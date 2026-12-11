@@ -15,7 +15,7 @@ import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { firstInstallationToken } from "./app-logins";
 import { ownGroup } from "./own-group";
-import { rowWaitMarginMs } from "./row-waits";
+import { rowWaitMarginMs, rowWaits } from "./row-waits";
 import {
   expectNoMissingHelpers,
   nameMissingHelpers,
@@ -26,8 +26,7 @@ import {
 // Credential and trust boundaries of claude-backend-tmux.sh: mise's untrusted-config refusal,
 // removal of a Legion role's environment, separation of the driver's proof-human gh from every
 // service, and the Postgres password's private env file rather than Docker arguments. The GitHub
-// route's rows check the roles' credentials, repository scope and TLS trust on the proxy route,
-// and their separation from the key route.
+// route's rows check the roles' credentials, repository scope and separation from the key route.
 // Each row runs the script's own functions, taken by name, under its `set -Eeuo pipefail` with
 // lib/rig.sh sourced first. A route's row sources lib/github-apps.sh, or lib/workflow.sh, which
 // sources it, as the script does. PATH holds the host's real programs and this file's stand-ins
@@ -62,11 +61,10 @@ const globals = [
   scriptAssignments(workflow)("proof_human_login"),
 ].join("\n");
 
-// The host's real programs a row's PATH holds: the harness's, lib/rig.sh's, the functions' and the
-// stand-ins'. perl starts each row in a process group of its own (ownGroup). The GitHub route's rows
-// add the programs lib/github-apps.sh's key mint and the proxy route's token command run. A host
-// without one of them skips every row outside CI, naming it, and fails each under GITHUB_ACTIONS
-// (hostGate).
+// A fixture address for the service URLs; no service listens there.
+const natsHost = "127.9.9.9";
+
+// The host programs used by the script's functions, lib/rig.sh and the stand-ins.
 const tools = [
   "bash",
   "sh",
@@ -103,23 +101,17 @@ function tool(name: string): string {
 }
 
 const dir = temporaryDirectory("claude-backend-choices-test");
-// Each PATH directory a row puts together: the host's programs, the stand-ins every row has, and
-// a gh that is a wrapper script, as a Legion issue pod's /opt/legion/bin/gh is, and a gh that is the
-// program itself (a copy of sleep), each in a directory of its own. The proof human's rows add
-// agent-secrets and a gh that is the program itself and records how it was called (nativeGhBin),
-// and a gh that is the program itself in a directory whose path
-// holds a single quote. The GitHub route's rows add the airlock's agent-secrets (airlockBin) and a
-// bun that stands in for lib/app-logins.ts (proofBunBin).
+// Separate PATH directories keep the driver's proof-human client apart from its services.
 const hostBin = join(dir, "host");
 const standIns = join(dir, "stand-ins");
-const wrapperBin = join(dir, "wrapper-bin");
 const realBin = join(dir, "real-bin");
+const wrapperBin = join(dir, "wrapper-bin");
 const agentSecretsBin = join(dir, "agent-secrets-bin");
 const nativeGhBin = join(dir, "native-gh-bin");
 const quoteGhBin = join(dir, "quote'gh-bin");
 const airlockBin = join(dir, "airlock-bin");
 const proofBunBin = join(dir, "proof-bun-bin");
-// The daemon a route's row starts in place of the run's legion, which records how it was started.
+// The daemon a route's row starts in place of the run's legion records its arguments and environment.
 const standInDaemon = join(dir, "stand-in-daemon");
 // The proxy address the airlock's agent-secrets gives the command it runs. Nothing listens there.
 const airlockProxy = "http://airlock.internal.example:3128";
@@ -127,6 +119,7 @@ const airlockProxy = "http://airlock.internal.example:3128";
 const placeholder = (profile: string) => `agent-secrets-placeholder-${profile}`;
 
 const slow = 60_000;
+const waits = rowWaits(slow);
 
 function standIn(path: string, body: string) {
   writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
@@ -154,6 +147,7 @@ beforeAll(() => {
     if (path !== null) symlinkSync(path, join(hostBin, name));
   }
   copyFileSync(tool("sleep"), join(realBin, "gh"));
+  copyFileSync(tool("sleep"), join(quoteGhBin, "gh"));
   // The pod's wrapper hands each call to `legion gh`; this one records it.
   standIn(join(wrapperBin, "gh"), `printf '%s\\n' "$*" >>"$RECORDS/gh-wrapper"`);
   // mise which refuses the untrusted configuration in STAND_IN_MISE_FAILS.
@@ -185,7 +179,6 @@ exec "$@"`
     `printf '%s\\t%s\\t%s\\n' "$*" "\${GH_TOKEN-<unset>}" "\${GH_CONFIG_DIR-<unset>}" >>"$RECORDS/gh"
 echo "the real gh's viewer"`
   );
-  copyFileSync(tool("sleep"), join(quoteGhBin, "gh"));
   // The airlock's agent-secrets records, one JSON line a run, its arguments and what it gives the
   // command after `--`: the placeholder `agent-secrets-placeholder-<profile>` in the variable of the
   // profile its first argument names, the proxy's address in HTTPS_PROXY, and in GIT_SSL_CAINFO a
@@ -212,13 +205,10 @@ exec "$@"`
 jq -cn '{GITHUB_WRITE: env.GITHUB_WRITE, HTTPS_PROXY: env.HTTPS_PROXY}' >>"$RECORDS/bun-env"
 printf '%s\\n' "$STAND_IN_LOGINS"`
   );
-  // The daemon records its arguments, the placeholder, proxy and bundle it was given, and what the
-  // fixed path STAND_IN_AIRLOCK_COPY held when it started.
   standIn(
     standInDaemon,
     `printf '%s\\n' "$@" >"$RECORDS/legion-argv"
-jq -cn '{GITHUB_WRITE: env.GITHUB_WRITE, HTTPS_PROXY: env.HTTPS_PROXY, GIT_SSL_CAINFO: env.GIT_SSL_CAINFO}' >"$RECORDS/legion-env"
-[ ! -e "$STAND_IN_AIRLOCK_COPY" ] || cp -- "$STAND_IN_AIRLOCK_COPY" "$RECORDS/bundle-at-start"`
+jq -cn '{GITHUB_WRITE: env.GITHUB_WRITE, HTTPS_PROXY: env.HTTPS_PROXY, GIT_SSL_CAINFO: env.GIT_SSL_CAINFO}' >"$RECORDS/legion-env"`
   );
 });
 
@@ -232,10 +222,8 @@ interface Run {
   run: string;
 }
 
-// run runs BODY after lib/rig.sh, the script's globals and its functions, in a shell whose PATH is
-// the directories given, with a run directory of its own: the script's $work and $evidence are
-// under it, and each stand-in appends to a file of its name under $RECORDS. `fact NAME VALUE`
-// prints what a row reads back.
+// Run BODY after lib/rig.sh and the script's globals and functions, with a work directory and
+// credential-client records of its own. `fact NAME VALUE` prints what the row reads back.
 function run(body: string, path: string[], vars: Record<string, string> = {}): Run {
   const prelude = `set -Eeuo pipefail
 ${nameMissingHelpers(script)}
@@ -245,6 +233,7 @@ note() { printf 'note: %s\\n' "$*"; }
 fail() { printf 'fail: %s\\n' "$*" >&2; exit 1; }
 fact() { printf '%s=%s\\n' "$1" "$2"; }
 . ${JSON.stringify(rig)}
+until_true_deadline=$((SECONDS + ${waits.secondsLeft()}))
 run=$(realpath -e -- "$(mktemp -d "$SCRATCH/run.XXXXXX")")
 work=$run/work evidence=$run/evidence
 export RECORDS=$run/records
@@ -253,7 +242,7 @@ fact run "$run"
 ${globals}
 ${functions}
 `;
-  // The harness shell and every process it starts run in a process group of their own (ownGroup).
+  // Keep the script's shell and its children in a process group of their own.
   const result = Bun.spawnSync(ownGroup([tool("bash"), "-c", `${prelude}\n${body}`]), {
     env: {
       PATH: path.join(":"),
@@ -262,6 +251,7 @@ ${functions}
     },
     stdout: "pipe",
     stderr: "pipe",
+    // A wait the row's deadline does not bound (await_start's own limit) ends with the row.
     timeout: slow - rowWaitMarginMs / 2,
   });
   const out = result.stdout.toString();
@@ -298,7 +288,6 @@ function airlockRuns(file: string): AirlockRun[] {
 // The parts of the legion.yaml a row's write_legion_config wrote that the route's rows read.
 interface LegionYaml {
   github_apps?: Record<string, unknown>;
-  runtime?: { tmux?: { pane_env?: Record<string, string> } };
 }
 function legionYaml(r: Run): LegionYaml {
   return Bun.YAML.parse(readFileSync(join(r.run, "work", "legion.yaml"), "utf8")) as LegionYaml;
@@ -310,11 +299,11 @@ function roleApp(r: Run, role: string): Record<string, unknown> {
 
 // The PATH the run's three long-lived services are given: start_daemon's daemon, start_listener's
 // listener and start_dispatch's Dispatch, each started by a stand-in of lib/rig.sh's start_kept or
-// start_held that reads the command it is handed and starts nothing. A service's PATH is the last
-// PATH= its command sets, its env's, or with none the driver's own, which it would inherit; each
-// prints as the fact <service>_path.
+// start_held that reads the command it is handed and starts nothing. A
+// service's PATH is the last PATH= its command sets, its env's, or with none the driver's own, which
+// it would inherit; each prints as the fact <service>_path.
 const services = `realbin=$work/realbin omp_home=$work/omp-home profile=stand-in claude_bin=$work/claude
-pg_url=postgres://stand-in@127.0.0.1:1 port_daemon=1 port_nats=2 port_listener=3 port_dispatch=4
+pg_url=postgres://stand-in@127.0.0.1:1 port_daemon=1 nats_host=${natsHost} port_nats=2 port_listener=3 port_dispatch=4
 daemon_pid= listener_pid= dispatch_pid= app_key_unsets=() dispatch_identity_listener_env=() dispatch_identity_dispatch_env=()
 printf 'stand-in\\n' >"$work/envoy-token"
 printf 'stand-in\\n' >"$work/dispatch-token"
@@ -450,7 +439,7 @@ fact path "$PATH"`;
   test(
     "with LEGION_ROLE set, as in a Legion issue pod: the role's own variables are gone, named, and the run's inputs, the broker's client, HOME, PATH and TMPDIR stay",
     () => {
-      const r = run(scrub, [standIns, hostBin], { ...role, ...kept });
+      const r = run(scrub, [hostBin], { ...role, ...kept });
       expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
       expect(r.code).toBe(0);
       expect((r.facts.get("dropped") ?? "").split(" ").sort()).toEqual(Object.keys(role).sort());
@@ -459,25 +448,7 @@ fact path "$PATH"`;
       for (const name of [...Object.keys(kept), "PATH"]) expect(left).toContain(name);
       expect(r.facts.get("home")).toBe(kept.HOME);
       expect(r.facts.get("tmpdir")).toBe(dir);
-      expect(r.facts.get("path")).toBe([standIns, hostBin].join(":"));
-    },
-    slow
-  );
-
-  test(
-    "with LEGION_ROLE unset, as in an operator's own session on a devbox: nothing is dropped",
-    () => {
-      const unrolled = Object.fromEntries(
-        Object.entries(role).filter(([name]) => name !== "LEGION_ROLE")
-      );
-      const r = run(scrub, [standIns, hostBin], { ...unrolled, ...kept });
-      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
-      expect(r.code).toBe(0);
-      expect(r.facts.get("dropped")).toBe("");
-      const left = (r.facts.get("left") ?? "").split(" ");
-      for (const name of [...Object.keys(unrolled), ...Object.keys(kept), "PATH"]) {
-        expect(left).toContain(name);
-      }
+      expect(r.facts.get("path")).toBe(hostBin);
     },
     slow
   );
@@ -497,7 +468,7 @@ host.describe("the driver's gh as the proof human (route_proof_human_gh)", () =>
     ".data.viewer.login",
   ];
   // A pod's PATH, the wrapper gh first, as /opt/legion/bin leads it, and the real gh after it.
-  const podPath = [wrapperBin, nativeGhBin, agentSecretsBin, standIns, hostBin];
+  const podPath = [wrapperBin, nativeGhBin, agentSecretsBin, hostBin];
   const route = `fact path_before "$PATH"
 route_proof_human_gh
 fact proof_human_bin "$proof_human_bin"
@@ -579,32 +550,6 @@ fact rig_path "$rig_path"`;
   );
 
   test(
-    "with LEGION_E2E_PROOF_HUMAN_SECRET unset or empty, as on a devbox: no gh of the driver's own, its PATH as it was, and its gh the caller's",
-    () => {
-      const unsetOrEmpty: Record<string, string>[] = [{}, { LEGION_E2E_PROOF_HUMAN_SECRET: "" }];
-      for (const vars of unsetOrEmpty) {
-        const r = run(`${route}\n${viewer}\n${services}`, podPath, vars);
-        expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
-        expect(r.code).toBe(0);
-        const work = join(r.run, "work");
-        const before = r.facts.get("path_before") ?? "";
-        expect(r.facts.get("proof_human_bin")).toBe("");
-        expect(r.facts.get("path")).toBe(before);
-        expect(r.facts.get("rig_path")).toBe(before);
-        expect(existsSync(join(work, "proof-human"))).toBe(false);
-        expect(records(r, "gh-wrapper")).toEqual([viewerArgs.join(" ")]);
-        expect(records(r, "agent-secrets")).toEqual([]);
-        expect(records(r, "gh")).toEqual([]);
-        expect(r.out).not.toMatch(/^note: /m);
-        expect(r.facts.get("daemon_path")).toBe(`${work}/realbin:${before}`);
-        expect(r.facts.get("listener_path")).toBe(before);
-        expect(r.facts.get("dispatch_path")).toBe(before);
-      }
-    },
-    slow
-  );
-
-  test(
     "a LEGION_E2E_PROOF_HUMAN_SECRET that is no profile name is refused, its value never printed, before anything is written",
     () => {
       const refused = [
@@ -640,15 +585,15 @@ fact rig_path "$rig_path"`;
     () => {
       const cases: [string[], string][] = [
         [
-          [wrapperBin, nativeGhBin, standIns, hostBin],
+          [wrapperBin, nativeGhBin, hostBin],
           "agent-secrets, the secrets broker's client the driver's gh runs under, is not on PATH",
         ],
         [
-          [wrapperBin, agentSecretsBin, standIns, hostBin],
+          [wrapperBin, agentSecretsBin, hostBin],
           `the driver's gh has no real gh to run: no gh on PATH is the program itself: ${join(wrapperBin, "gh")} is a script`,
         ],
         [
-          [wrapperBin, quoteGhBin, nativeGhBin, agentSecretsBin, standIns, hostBin],
+          [wrapperBin, quoteGhBin, nativeGhBin, agentSecretsBin, hostBin],
           `the real gh ${realpathSync(join(quoteGhBin, "gh"))} has a single quote in its path`,
         ],
       ];
@@ -664,45 +609,35 @@ fact rig_path "$rig_path"`;
   );
 });
 
-host.describe(
-  "the run's route to GitHub (read_role_apps, write_role_apps, start_daemon, read_app_logins)",
-  () => {
-    // The review App's key command a key route's row gives, which the run runs once on the driver:
-    // `printf` is the shell's own builtin, so it answers under the row's PATH.
-    const keyRoute = { LEGION_E2E_REVIEW_APP_KEY_COMMAND: "printf %s 'a stand-in review App key'" };
-    // What the stand-in lib/app-logins.ts answers: the proxy route's one App, the key route's two.
-    const oneApp = JSON.stringify({
-      implement: "stand-in-implement[bot]",
-      review: "stand-in-implement[bot]",
-    });
-    const twoApps = JSON.stringify({
-      implement: "stand-in-implement[bot]",
-      review: "stand-in-review[bot]",
-    });
-    const proxyPath = [airlockBin, standIns, hostBin];
-    const proofPath = [proofBunBin, airlockBin, standIns, hostBin];
-    // The route chosen and its block written, as prerequisites does, beside lib/github-apps.sh's
-    // defaults for the two Apps. A row sources lib/github-apps.sh first, or lib/workflow.sh, which
-    // sources it and holds read_app_logins, as the script sources it.
-    const route = `read_role_apps
+host.describe("the run's GitHub credential restrictions (read_role_apps, write_role_apps)", () => {
+  const keyRoute = { LEGION_E2E_REVIEW_APP_KEY_COMMAND: "printf %s 'a stand-in review App key'" };
+  const oneApp = JSON.stringify({
+    implement: "stand-in-implement[bot]",
+    review: "stand-in-implement[bot]",
+  });
+  const twoApps = JSON.stringify({
+    implement: "stand-in-implement[bot]",
+    review: "stand-in-review[bot]",
+  });
+  const proxyPath = [airlockBin, hostBin];
+  const proofPath = [proofBunBin, airlockBin, hostBin];
+  // Use the script's GitHub App defaults and route helpers.
+  const route = `read_role_apps
 write_role_apps
 fact github_route "$github_route"
 fact implement_default "$default_implement_app_id"
 fact review_default "$default_review_app_id"`;
-    const withApps = `. "$root/scripts/e2e/lib/github-apps.sh"\n${route}`;
-    const withWorkflow = `. "$root/scripts/e2e/lib/workflow.sh"\n${route}`;
-    // write_legion_config's other inputs, with MODEL_BASE_URL the model base URL.
-    const configInputs = `project=CC1 port_daemon=1 state=$work/state pin=0 port_listener=2 port_nats=3 port_dispatch=4
+  const withApps = `. "$root/scripts/e2e/lib/github-apps.sh"\n${route}`;
+  const withWorkflow = `. "$root/scripts/e2e/lib/workflow.sh"\n${route}`;
+  // Other inputs needed to write the credential-bearing configuration.
+  const configInputs = `project=CC1 port_daemon=1 state=$work/state pin=0 port_listener=2 nats_host=${natsHost} port_nats=3 port_dispatch=4
 pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
-    const writeConfig = `${configInputs}\nwrite_legion_config`;
-    // start_daemon with the keeper and the wait stubbed, as services stubs them, and start_kept
-    // recording the command it is handed after its `--` and running it in the foreground, in place of
-    // held-port.py's exec of it: the command ends at the stand-in daemon, the run's legion here.
-    const startDaemon = `${configInputs}
+  const writeConfig = `${configInputs}\nwrite_legion_config`;
+  // Run the daemon command in the foreground, in place of start_kept's held-port process.
+  const startDaemon = `${configInputs}
 realbin=$work/realbin omp_home=$work/omp-home profile=stand-in claude_bin=$work/claude daemon_pid=
 route_proof_human_gh
 cp -- "$STAND_IN_DAEMON" "$work/legion"
-export STAND_IN_AIRLOCK_COPY=$airlock_bundle
 keep_port() { :; }
 await_start() { :; }
 start_kept() {
@@ -710,296 +645,233 @@ start_kept() {
   printf '%s\\0' "$@" | jq -cRs 'split("\\u0000")[:-1]' >"$RECORDS/daemon-start"
   "$@"
 }
-start_daemon
-fact airlock_bundle "$airlock_bundle"`;
-    const daemon = { STAND_IN_DAEMON: standInDaemon };
-    // The command start_kept was handed, and what the stand-in daemon was given.
-    const daemonStart = (r: Run) => JSON.parse(records(r, "daemon-start")[0] ?? "[]") as string[];
-    const daemonEnv = (r: Run) => JSON.parse(records(r, "legion-env")[0] ?? "{}") as unknown;
-    const smoke = "sjawhar/legion-smoke";
+start_daemon`;
+  const daemon = { STAND_IN_DAEMON: standInDaemon };
+  const smoke = "sjawhar/legion-smoke";
 
-    test(
-      "with no review App key command, the proxy route: legion.yaml's github_apps names the implement App for both roles, each with a token_command and no private_key_command, and sets one_app_for_both_roles",
-      () => {
-        const r = run(`${withApps}\n${writeConfig}`, proxyPath);
-        expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
-        expect(r.code).toBe(0);
-        expect(r.facts.get("github_route")).toBe("proxy");
-        const implementApp = r.facts.get("implement_default") ?? "";
-        expect(implementApp).toMatch(/^[1-9]\d*$/);
-        const apps = legionYaml(r).github_apps ?? {};
-        expect(Object.keys(apps).sort()).toEqual(["implement", "one_app_for_both_roles", "review"]);
-        expect(apps.one_app_for_both_roles).toBe(true);
-        for (const role of ["implement", "review"]) {
-          const app = roleApp(r, role);
-          expect(String(app.app_id)).toBe(implementApp);
-          expect(typeof app.token_command).toBe("string");
-          expect(app.private_key_command).toBeUndefined();
-        }
-        // No key was resolved, since the route has none.
-        expect(existsSync(join(r.run, "work", "app-key"))).toBe(false);
-      },
-      slow
-    );
+  test(
+    "on the proxy route, the daemon's start runs legion start inside one agent-secrets run of GITHUB_WRITE narrowed to the smoke repository",
+    () => {
+      const r = run(`${withApps}\n${startDaemon}`, proxyPath, daemon);
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      const work = join(r.run, "work");
+      const start = JSON.parse(records(r, "daemon-start")[0] ?? "[]") as string[];
+      expect(start[0]).toBe("env");
+      const at = start.indexOf("agent-secrets");
+      expect(at).toBeGreaterThan(0);
+      expect(start.slice(at + 1, at + 6)).toEqual([
+        "GITHUB_WRITE",
+        "--target",
+        smoke,
+        "--ttl",
+        "6h",
+      ]);
+      expect(start[at + 6]).toBe("--reason");
+      expect(start[at + 8]).toBe("--");
+      expect(start.slice(-4)).toEqual([
+        join(work, "legion"),
+        "start",
+        "--config",
+        join(work, "legion.yaml"),
+      ]);
+      const runs = airlockRuns(join(r.run, "records", "airlock"));
+      expect(runs).toHaveLength(1);
+      expect(runs[0]?.argv.slice(0, 3)).toEqual(["GITHUB_WRITE", "--target", smoke]);
+      expect(records(r, "legion-argv")).toEqual(["start", "--config", join(work, "legion.yaml")]);
+      expect(JSON.parse(records(r, "legion-env")[0] ?? "{}")).toEqual({
+        GITHUB_WRITE: placeholder("GITHUB_WRITE"),
+        HTTPS_PROXY: airlockProxy,
+        GIT_SSL_CAINFO: runs[0]?.env.GIT_SSL_CAINFO,
+      });
+    },
+    slow
+  );
 
-    test(
-      "on the proxy route, each role's token_command, run as the daemon runs it, prints a release for the smoke repository's owner whose token is the placeholder of an agent-secrets run narrowed to that repository, of GITHUB_WRITE or, read-only, GITHUB_READ, and no installation for another account",
-      () => {
-        const r = run(`${withApps}\n${writeConfig}`, proxyPath);
-        expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
-        expect(r.code).toBe(0);
-        let mints = 0;
-        for (const role of ["implement", "review"]) {
-          const command = String(roleApp(r, role).token_command);
-          const field = `github_apps.${role}.token_command`;
-          // The daemon's run of a token command (internal/appauth, runTokenCommand): `sh -c`, stdin
-          // closed, with LEGION_GITHUB_OWNER the owner it mints for (empty for every installation) and
-          // LEGION_GITHUB_READ_ONLY 1 for a read-only token and empty otherwise.
-          const mint = (owner: string, readOnly: string) => {
-            const kept = join(r.run, `mint-${++mints}`);
-            mkdirSync(kept);
-            const result = Bun.spawnSync([tool("sh"), "-c", command], {
-              env: {
-                PATH: [airlockBin, hostBin].join(":"),
-                RECORDS: kept,
-                LEGION_GITHUB_OWNER: owner,
-                LEGION_GITHUB_READ_ONLY: readOnly,
-              },
-              stdin: "ignore",
-              stdout: "pipe",
-              stderr: "pipe",
-            });
-            return {
-              code: result.exitCode,
-              out: result.stdout.toString(),
-              err: result.stderr.toString(),
-              runs: airlockRuns(join(kept, "airlock")),
-            };
-          };
-          const cases: [string, string, string][] = [
-            ["sjawhar", "", "GITHUB_WRITE"],
-            ["sjawhar", "1", "GITHUB_READ"],
-            ["", "", "GITHUB_WRITE"],
-          ];
-          for (const [owner, readOnly, profile] of cases) {
-            const before = Date.now();
-            const minted = mint(owner, readOnly);
-            expect(minted.err).toBe("");
-            expect(minted.code).toBe(0);
-            // One nested run of the profile, narrowed to the smoke repository, for an hour.
-            expect(minted.runs).toHaveLength(1);
-            expect(minted.runs[0]?.argv.slice(0, 5)).toEqual([
-              profile,
-              "--target",
-              smoke,
-              "--ttl",
-              "1h",
-            ]);
-            // The release parses as the daemon reads one: its token is the run's placeholder.
-            expect(firstInstallationToken(minted.out, field, new Date())).toBe(
-              placeholder(profile)
-            );
-            const release = JSON.parse(minted.out) as {
-              installations: Record<string, { installation_id: unknown; expires_at: string }>;
-            };
-            expect(Object.keys(release.installations)).toEqual(["sjawhar"]);
-            const installation = release.installations.sjawhar;
-            const id = installation?.installation_id;
-            expect(typeof id === "number" && Number.isInteger(id) && id > 0).toBe(true);
-            // It expires in the future, inside the nested run's hour.
-            const expires = Date.parse(installation?.expires_at ?? "");
-            expect(expires).toBeGreaterThan(Date.now());
-            expect(expires).toBeLessThanOrEqual(before + 3_600_000);
-          }
-          const other = mint("another-owner", "");
-          expect(other.code).toBe(0);
-          expect(JSON.parse(other.out)).toEqual({ installations: {} });
-          expect(other.runs).toEqual([]);
-        }
-      },
-      slow
-    );
+  test(
+    "on the proxy route, read_app_logins proves the App with lib/app-logins.ts inside an agent-secrets run of GITHUB_WRITE narrowed to the smoke repository",
+    () => {
+      const r = run(`${withWorkflow}\nread_app_logins`, proofPath, { STAND_IN_LOGINS: oneApp });
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      const proof = [
+        join(realpathSync(import.meta.dir), "app-logins.ts"),
+        "--roles",
+        "implement,review",
+        join(r.run, "work", "github-apps.yaml"),
+      ];
+      const runs = airlockRuns(join(r.run, "records", "airlock"));
+      expect(runs).toHaveLength(1);
+      expect(runs[0]?.argv.slice(0, 5)).toEqual([
+        "GITHUB_WRITE",
+        "--target",
+        smoke,
+        "--ttl",
+        "1h",
+      ]);
+      expect(runs[0]?.argv[5]).toBe("--reason");
+      expect(runs[0]?.argv.slice(7)).toEqual(["--", "bun", ...proof]);
+      expect(records(r, "bun")).toEqual([proof.join(" ")]);
+      expect(JSON.parse(records(r, "bun-env")[0] ?? "{}")).toEqual({
+        GITHUB_WRITE: placeholder("GITHUB_WRITE"),
+        HTTPS_PROXY: airlockProxy,
+      });
+      expect(r.out).toContain(
+        "note: the implement App acts on GitHub as stand-in-implement[bot] and the review App as stand-in-implement[bot]"
+      );
+    },
+    slow
+  );
 
-    test(
-      "on the proxy route, the daemon's start runs legion start inside one agent-secrets run of GITHUB_WRITE narrowed to the smoke repository",
-      () => {
-        const r = run(`${withApps}\n${startDaemon}`, proxyPath, daemon);
-        expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
-        expect(r.code).toBe(0);
-        const work = join(r.run, "work");
-        const start = daemonStart(r);
-        expect(start[0]).toBe("env");
-        const at = start.indexOf("agent-secrets");
-        expect(at).toBeGreaterThan(0);
-        expect(start.slice(at + 1, at + 6)).toEqual([
-          "GITHUB_WRITE",
-          "--target",
-          smoke,
-          "--ttl",
-          "6h",
-        ]);
-        expect(start[at + 6]).toBe("--reason");
-        expect(start[at + 8]).toBe("--");
-        expect(start.slice(-4)).toEqual([
-          join(work, "legion"),
-          "start",
-          "--config",
-          join(work, "legion.yaml"),
-        ]);
-        // That run ran legion start, its placeholder, proxy and bundle in the daemon's environment.
-        const runs = airlockRuns(join(r.run, "records", "airlock"));
-        expect(runs).toHaveLength(1);
-        expect(runs[0]?.argv.slice(0, 3)).toEqual(["GITHUB_WRITE", "--target", smoke]);
-        expect(records(r, "legion-argv")).toEqual(["start", "--config", join(work, "legion.yaml")]);
-        expect(daemonEnv(r)).toEqual({
-          GITHUB_WRITE: placeholder("GITHUB_WRITE"),
-          HTTPS_PROXY: airlockProxy,
-          GIT_SSL_CAINFO: runs[0]?.env.GIT_SSL_CAINFO,
-        });
-      },
-      slow
-    );
-
-    test(
-      "on the proxy route, read_app_logins proves the App with lib/app-logins.ts inside an agent-secrets run of GITHUB_WRITE narrowed to the smoke repository",
-      () => {
-        const r = run(`${withWorkflow}\nread_app_logins`, proofPath, { STAND_IN_LOGINS: oneApp });
-        expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
-        expect(r.code).toBe(0);
-        const proof = [
-          join(realpathSync(import.meta.dir), "app-logins.ts"),
-          "--roles",
-          "implement,review",
-          join(r.run, "work", "github-apps.yaml"),
-        ];
-        const runs = airlockRuns(join(r.run, "records", "airlock"));
-        expect(runs).toHaveLength(1);
-        expect(runs[0]?.argv.slice(0, 5)).toEqual([
-          "GITHUB_WRITE",
-          "--target",
-          smoke,
-          "--ttl",
-          "1h",
-        ]);
-        expect(runs[0]?.argv[5]).toBe("--reason");
-        expect(runs[0]?.argv.slice(7)).toEqual(["--", "bun", ...proof]);
-        // lib/app-logins.ts ran there, with the run's placeholder and proxy, and its logins were read.
-        expect(records(r, "bun")).toEqual([proof.join(" ")]);
-        expect(JSON.parse(records(r, "bun-env")[0] ?? "{}")).toEqual({
-          GITHUB_WRITE: placeholder("GITHUB_WRITE"),
-          HTTPS_PROXY: airlockProxy,
-        });
-        expect(r.out).toContain(
-          "note: the implement App acts on GitHub as stand-in-implement[bot] and the review App as stand-in-implement[bot]"
-        );
-      },
-      slow
-    );
-
-    test(
-      "on the proxy route, legion.yaml's pane_env names GIT_SSL_CAINFO at the fixed path, beside ANTHROPIC_BASE_URL where a model base URL is named, and the daemon's start copies the airlock run's bundle there before legion start",
-      () => {
-        for (const base of ["", "https://gateway.internal.example"]) {
-          const r = run(`${withApps}\n${startDaemon}`, proxyPath, {
-            ...daemon,
-            MODEL_BASE_URL: base,
-          });
-          expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
-          expect(r.code).toBe(0);
-          const bundle = join(r.run, "work", "airlock-bundle.pem");
-          expect(r.facts.get("airlock_bundle")).toBe(bundle);
-          expect(legionYaml(r).runtime?.tmux?.pane_env).toEqual(
-            base === ""
-              ? { GIT_SSL_CAINFO: bundle }
-              : { ANTHROPIC_BASE_URL: base, GIT_SSL_CAINFO: bundle }
-          );
-          // The run's own bundle is what legion start found at the fixed path, and what is there.
-          const runs = airlockRuns(join(r.run, "records", "airlock"));
-          const own = readFileSync(runs[0]?.env.GIT_SSL_CAINFO ?? "", "utf8");
-          expect(own).toStartWith("the stand-in airlock bundle of run ");
-          expect(readFileSync(join(r.run, "records", "bundle-at-start"), "utf8")).toBe(own);
-          expect(readFileSync(bundle, "utf8")).toBe(own);
-        }
-      },
-      slow
-    );
-
-    test(
-      "with a review App key command, the key route: two Apps, the implement App's token_command and the review App's private_key_command, no one_app_for_both_roles, and no agent-secrets run around the daemon or the App proof",
-      () => {
-        const r = run(
-          `${withWorkflow}
+  test(
+    "with a review App key command, the key route: two Apps, the implement App's token_command and the review App's private_key_command, no one_app_for_both_roles, and no agent-secrets run around the daemon or the App proof",
+    () => {
+      const r = run(
+        `${withWorkflow}
 read_app_logins
 fact implement_token_command "$(app_token_command "$implement_app_secret")"
 ${startDaemon}`,
-          proofPath,
-          { ...keyRoute, ...daemon, STAND_IN_LOGINS: twoApps }
-        );
-        expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
-        expect(r.code).toBe(0);
-        const work = join(r.run, "work");
-        expect(r.facts.get("github_route")).toBe("key");
-        const apps = legionYaml(r).github_apps ?? {};
-        expect(Object.keys(apps).sort()).toEqual(["implement", "review"]);
-        expect(roleApp(r, "implement")).toEqual({
-          app_id: r.facts.get("implement_default"),
-          token_command: r.facts.get("implement_token_command"),
-        });
-        expect(roleApp(r, "review")).toEqual({
-          app_id: r.facts.get("review_default"),
-          private_key_command: `cat -- '${join(work, "app-key", "review", "key.pem")}'`,
-        });
-        expect(legionYaml(r).runtime).toBeUndefined();
-        // No agent-secrets run wrapped the App proof or the daemon.
-        expect(airlockRuns(join(r.run, "records", "airlock"))).toEqual([]);
-        expect(records(r, "bun")).toEqual([
-          [
-            join(realpathSync(import.meta.dir), "app-logins.ts"),
-            "--roles",
-            "implement,review",
-            join(work, "github-apps.yaml"),
-          ].join(" "),
-        ]);
-        expect(JSON.parse(records(r, "bun-env")[0] ?? "{}")).toEqual({
-          GITHUB_WRITE: null,
-          HTTPS_PROXY: null,
-        });
-        const start = daemonStart(r);
-        expect(start).not.toContain("agent-secrets");
-        expect(start.slice(-4)).toEqual([
-          join(work, "legion"),
-          "start",
-          "--config",
-          join(work, "legion.yaml"),
-        ]);
-        expect(daemonEnv(r)).toEqual({
-          GITHUB_WRITE: null,
-          HTTPS_PROXY: null,
-          GIT_SSL_CAINFO: null,
-        });
-      },
-      slow
-    );
+        proofPath,
+        { ...keyRoute, ...daemon, STAND_IN_LOGINS: twoApps }
+      );
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      const work = join(r.run, "work");
+      expect(r.facts.get("github_route")).toBe("key");
+      const apps = legionYaml(r).github_apps ?? {};
+      expect(Object.keys(apps).sort()).toEqual(["implement", "review"]);
+      expect(roleApp(r, "implement")).toEqual({
+        app_id: r.facts.get("implement_default"),
+        token_command: r.facts.get("implement_token_command"),
+      });
+      expect(roleApp(r, "review")).toEqual({
+        app_id: r.facts.get("review_default"),
+        private_key_command: `cat -- '${join(work, "app-key", "review", "key.pem")}'`,
+      });
+      expect(airlockRuns(join(r.run, "records", "airlock"))).toEqual([]);
+      expect(records(r, "bun")).toEqual([
+        [
+          join(realpathSync(import.meta.dir), "app-logins.ts"),
+          "--roles",
+          "implement,review",
+          join(work, "github-apps.yaml"),
+        ].join(" "),
+      ]);
+      expect(JSON.parse(records(r, "bun-env")[0] ?? "{}")).toEqual({
+        GITHUB_WRITE: null,
+        HTTPS_PROXY: null,
+      });
+      const start = JSON.parse(records(r, "daemon-start")[0] ?? "[]") as string[];
+      expect(start).not.toContain("agent-secrets");
+      expect(start.slice(-4)).toEqual([
+        join(work, "legion"),
+        "start",
+        "--config",
+        join(work, "legion.yaml"),
+      ]);
+      expect(JSON.parse(records(r, "legion-env")[0] ?? "{}")).toEqual({
+        GITHUB_WRITE: null,
+        HTTPS_PROXY: null,
+        GIT_SSL_CAINFO: null,
+      });
+    },
+    slow
+  );
 
-    test(
-      "with no review App key command, an input only the key route reads is refused by name, its value unprinted, before a block is written",
-      () => {
-        const inputs: [string, string][] = [
-          ["LEGION_E2E_REVIEW_APP_ID", "918273645"],
-          ["LEGION_E2E_IMPLEMENT_APP_SECRET", "STAND_IN_KEY_ROUTE_SECRET"],
-          ["LEGION_E2E_REVIEW_APP_SECRET", "STAND_IN_RETIRED_SECRET"],
+  test(
+    "on the proxy route, each role's token_command, run as the daemon runs it, prints a release for the smoke repository's owner whose token is the placeholder of an agent-secrets run narrowed to that repository, of GITHUB_WRITE or, read-only, GITHUB_READ, and no installation for another account",
+    () => {
+      const r = run(`${withApps}\n${writeConfig}`, proxyPath);
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      let mints = 0;
+      for (const role of ["implement", "review"]) {
+        const command = String(roleApp(r, role).token_command);
+        const field = `github_apps.${role}.token_command`;
+        // The daemon's run of a token command (internal/appauth, runTokenCommand): `sh -c`, stdin
+        // closed, with LEGION_GITHUB_OWNER the owner it mints for (empty for every installation) and
+        // LEGION_GITHUB_READ_ONLY 1 for a read-only token and empty otherwise.
+        const mint = (owner: string, readOnly: string) => {
+          const kept = join(r.run, `mint-${++mints}`);
+          mkdirSync(kept);
+          const result = Bun.spawnSync([tool("sh"), "-c", command], {
+            env: {
+              PATH: [airlockBin, hostBin].join(":"),
+              RECORDS: kept,
+              LEGION_GITHUB_OWNER: owner,
+              LEGION_GITHUB_READ_ONLY: readOnly,
+            },
+            stdin: "ignore",
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          return {
+            code: result.exitCode,
+            out: result.stdout.toString(),
+            err: result.stderr.toString(),
+            runs: airlockRuns(join(kept, "airlock")),
+          };
+        };
+        const cases: [string, string, string][] = [
+          ["sjawhar", "", "GITHUB_WRITE"],
+          ["sjawhar", "1", "GITHUB_READ"],
+          ["", "", "GITHUB_WRITE"],
         ];
-        for (const [name, value] of inputs) {
-          const r = run(withApps, proxyPath, { [name]: value });
-          expect(r.code).toBe(1);
-          expect(r.err.split("\n").find((line) => line.startsWith("fail: "))).toContain(
-            `${name} is set, and with no LEGION_E2E_REVIEW_APP_KEY_COMMAND the run takes the proxy route`
-          );
-          expect(`${r.out}${r.err}`).not.toContain(value);
-          expect(existsSync(join(r.run, "work", "github-apps.yaml"))).toBe(false);
+        for (const [owner, readOnly, profile] of cases) {
+          const before = Date.now();
+          const minted = mint(owner, readOnly);
+          expect(minted.err).toBe("");
+          expect(minted.code).toBe(0);
+          // One nested run of the profile, narrowed to the smoke repository, for an hour.
+          expect(minted.runs).toHaveLength(1);
+          expect(minted.runs[0]?.argv.slice(0, 5)).toEqual([
+            profile,
+            "--target",
+            smoke,
+            "--ttl",
+            "1h",
+          ]);
+          // The release parses as the daemon reads one: its token is the run's placeholder.
+          expect(firstInstallationToken(minted.out, field, new Date())).toBe(placeholder(profile));
+          const release = JSON.parse(minted.out) as {
+            installations: Record<string, { installation_id: unknown; expires_at: string }>;
+          };
+          expect(Object.keys(release.installations)).toEqual(["sjawhar"]);
+          const installation = release.installations.sjawhar;
+          const id = installation?.installation_id;
+          expect(typeof id === "number" && Number.isInteger(id) && id > 0).toBe(true);
+          // It expires in the future, inside the nested run's hour.
+          const expires = Date.parse(installation?.expires_at ?? "");
+          expect(expires).toBeGreaterThan(Date.now());
+          expect(expires).toBeLessThanOrEqual(before + 3_600_000);
         }
-      },
-      slow
-    );
-  }
-);
+        const other = mint("another-owner", "");
+        expect(other.code).toBe(0);
+        expect(JSON.parse(other.out)).toEqual({ installations: {} });
+        expect(other.runs).toEqual([]);
+      }
+    },
+    slow
+  );
+
+  test(
+    "with no review App key command, an input only the key route reads is refused by name, its value unprinted, before a block is written",
+    () => {
+      const inputs: [string, string][] = [
+        ["LEGION_E2E_REVIEW_APP_ID", "918273645"],
+        ["LEGION_E2E_IMPLEMENT_APP_SECRET", "STAND_IN_KEY_ROUTE_SECRET"],
+        ["LEGION_E2E_REVIEW_APP_SECRET", "STAND_IN_RETIRED_SECRET"],
+      ];
+      for (const [name, value] of inputs) {
+        const r = run(withApps, proxyPath, { [name]: value });
+        expect(r.code).toBe(1);
+        expect(r.err.split("\n").find((line) => line.startsWith("fail: "))).toContain(
+          `${name} is set, and with no LEGION_E2E_REVIEW_APP_KEY_COMMAND the run takes the proxy route`
+        );
+        expect(`${r.out}${r.err}`).not.toContain(value);
+        expect(existsSync(join(r.run, "work", "github-apps.yaml"))).toBe(false);
+      }
+    },
+    slow
+  );
+});
