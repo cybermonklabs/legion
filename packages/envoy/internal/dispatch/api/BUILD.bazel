@@ -1765,6 +1765,7 @@ go_test(
         "write_answers_test.go",
         "write_attempt_rework_test.go",
         "write_attempts_database_test.go",
+        "write_attempts_query_contract_test.go",
         "write_attempts_test.go",
         "write_batch_test.go",
         "write_bound_bench_test.go",
