@@ -27,8 +27,8 @@ const routes = [
   ["open an ask, all callers", "GET", "/api/v1/asks/{id}", false],
 ] as const;
 
-// The script's line formats, verbatim as it printed them before it left out missing keys, so an
-// expected line comes from the format earlier readings were printed in, never from the script.
+// The line formats a reading keeps for a route whose lines carry every key, so a reading compares
+// with earlier readings; a row builds its expected lines from these, never from the script.
 const windowFormat = "window %s to %s (end exclusive)";
 const pendingFormat = "%-26s %-11s %s %s: n=%d, fewer than 20: pending";
 const routeFormat =
@@ -86,14 +86,16 @@ function python(): string {
 }
 
 /**
- * Runs the script over the window with `environment` and a stand-in gcloud first on PATH, which
- * prints `entries[i]` for the query of routes[i] (nothing for a route `entries` does not hold) and
- * writes each argument vector it was given, each argument on a line and a blank line after it.
- * Answers the exit status, the printed lines, the error output and those argument vectors.
+ * Runs the script with `args` (the window's START and END unless given) and `environment`, with a
+ * stand-in gcloud first on PATH, which prints `entries[i]` for the query of routes[i] (nothing for
+ * a route `entries` does not hold) and writes each argument vector it was given, each argument on a
+ * line and a blank line after it. Answers the exit status, the printed lines, the error output and
+ * those argument vectors.
  */
 function run(
   entries: Record<number, readonly string[]>,
-  environment: Record<string, string> = { LOGGING_PROJECT: project }
+  environment: Record<string, string> = { LOGGING_PROJECT: project },
+  args: readonly string[] = [start, end]
 ) {
   const dir = scratch();
   const log = join(dir, "gcloud.args");
@@ -109,7 +111,7 @@ function run(
     `#!/bin/sh\nprintf '%s\\n' "$@" "" >>${shellQuote(log)}\ncase "$3" in\n${cases.join("\n")}\nesac\n`,
     { mode: 0o755 }
   );
-  const ran = Bun.spawnSync([python(), script, start, end], {
+  const ran = Bun.spawnSync([python(), script, ...args], {
     env: { PATH: `${dir}:${process.env.PATH ?? ""}`, ...environment },
     stdout: "pipe",
     stderr: "pipe",
@@ -224,7 +226,22 @@ for (const [state, environment] of [
 ] as const) {
   test(`an ${state} LOGGING_PROJECT is refused in one line with exit 2, and nothing is read`, () => {
     const r = run({}, environment);
-    expect(r.err).toBe("required environment variable LOGGING_PROJECT is unset\n");
+    expect(r.err).toBe("required environment variable LOGGING_PROJECT is unset or empty\n");
+    expect(r.out).toEqual([]);
+    expect(r.calls).toEqual([]);
+    expect(r.code).toBe(2);
+  });
+}
+
+for (const [given, args] of [
+  ["no arguments", []],
+  ["only START", [start]],
+] as const) {
+  test(`a run with ${given} is refused with the usage line and exit 2, and nothing is read`, () => {
+    const r = run({}, { LOGGING_PROJECT: project }, args);
+    expect(r.err).toBe(
+      "usage: LOGGING_PROJECT=<project of the container logs> python3 c-server-production-route-p90.py START END\n"
+    );
     expect(r.out).toEqual([]);
     expect(r.calls).toEqual([]);
     expect(r.code).toBe(2);

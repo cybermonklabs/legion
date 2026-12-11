@@ -13,9 +13,11 @@ LOGGING_PROJECT=<project of the container logs> \
 
 `START` and `END` are RFC 3339 times, and `END` is exclusive;
 a full UTC day is the check's unit.
+A run without exactly these two arguments is refused before it reads anything:
+the script prints `usage: LOGGING_PROJECT=<project of the container logs> python3 c-server-production-route-p90.py START END` on stderr and exits 2.
 `LOGGING_PROJECT` names the Google Cloud project that holds the deployment's container logs.
 This public repository names no such project, so the script refuses an unset or empty `LOGGING_PROJECT` before it reads anything:
-it prints `required environment variable LOGGING_PROJECT is unset` on stderr and exits 2.
+it prints `required environment variable LOGGING_PROJECT is unset or empty` on stderr and exits 2.
 
 For each route the script runs one `gcloud logging read` of the containers of the `dispatch` namespace in the window, for the log lines that hold `method=<method> route=<route> `, with `--limit=200000` and `--format=value(textPayload)`, so `gcloud` prints one log line for each entry.
 The first five routes read the web app's requests alone, the lines that carry `web_build=` (the page's own build), which are the check's cohort;
@@ -55,11 +57,11 @@ counted as 0, such a line can only lower the column's 90th percentile.
 A column that no line carries prints `n/a`, as in `db_wait_ms p90=n/a (25 left out)`.
 A route whose read is under the limit and whose lines all carry every key prints its line in the format earlier readings were printed in, byte for byte, so a reading compares with them.
 
-The script exits 0 when every route's read was under the limit, 1 when one reached it, and 2 when it refused `LOGGING_PROJECT`.
+The script exits 0 when every route's read was under the limit, 1 when one reached it, and 2 when it refused a run without exactly two arguments or an unset or empty `LOGGING_PROJECT`.
 A `gcloud` that fails prints its own error on stderr, and the script then stops with Python's traceback, which names the command, and exit 1.
 
 ## Its test
 
 `scripts/e2e/lib/c-server-production-route-p90.test.ts` runs the script with `python3` and a stand-in `gcloud` first on `PATH`, which prints the log lines a row gives each route's query and records the arguments it was given.
-Its rows hold the limit, the left-out lines, `n/a`, the pending count, the refusal of `LOGGING_PROJECT`, and the line of a route whose lines carry every key, which the row builds from the script's earlier format rather than from the script.
+Its rows hold the limit, the left-out lines, `n/a`, the pending count, the refusals of a wrong argument count and of `LOGGING_PROJECT`, and the line of a route whose lines carry every key, which the row builds from the format earlier readings were printed in rather than from the script.
 `bun test scripts/e2e/lib/c-server-production-route-p90.test.ts` runs it, and CI runs it in `//scripts/e2e/lib:bun_test` with the rest of `scripts/e2e/lib`.

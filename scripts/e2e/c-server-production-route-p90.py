@@ -15,7 +15,8 @@ A route with fewer than 20 lines that carry a number in elapsed_ms is pending an
 A route whose read reaches the 200000-entry limit may be cut short: it is incomplete, prints no
 percentiles, and the script exits 1 after printing every route. A line without a value for a
 database column is left out of that column, which names how many lines it left out; a column
-with no values prints n/a. An unset or empty LOGGING_PROJECT is refused with exit 2 before any read.
+with no values prints n/a. A run without exactly two arguments, or with an unset or empty
+LOGGING_PROJECT, is refused with exit 2 before any read.
 """
 import os
 import re
@@ -64,11 +65,15 @@ def column(lines, key):
 
 
 def main(argv) -> int:
+    if len(argv) != 2:
+        print("usage: LOGGING_PROJECT=<project of the container logs> python3 c-server-production-route-p90.py START END",
+              file=sys.stderr)
+        return 2
     project = os.environ.get("LOGGING_PROJECT", "")
     if not project:
-        print("required environment variable LOGGING_PROJECT is unset", file=sys.stderr)
+        print("required environment variable LOGGING_PROJECT is unset or empty", file=sys.stderr)
         return 2
-    start, end = argv[0], argv[1]
+    start, end = argv
     print(f"window {start} to {end} (end exclusive)")
     incomplete = False
     for label, method, route, web in ROUTES:
