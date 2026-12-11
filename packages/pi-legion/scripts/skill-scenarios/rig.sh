@@ -2724,9 +2724,11 @@ workspace_on() {
 # The graphql routes answer two requests exactly (`params`): `viewer{login}`, with the login
 # `gh api user` answers, and the rig's own route definition of the PR's review-thread query,
 # with no threads: that query as `-f query=` sends it, with `-F o=`, `-F r=` and `-F n=` naming
-# PR's repository and number, with or without `--paginate`. gh sends both as a POST. Every other
-# graphql call, a query that asks for more than these, another pull request's threads or a mutation
-# such as resolveReviewThread, is no route.
+# PR's repository and number, with or without `--paginate`. gh sends both as a POST. The stand-in
+# also answers the PR-state read from PR's seven state fields, projecting mergeQueueEntry's
+# selection and translating an empty reviewDecision to null (gh-standin.ts's header).
+# Every other graphql call, another pull request's threads or a mutation such as
+# resolveReviewThread, is no route.
 # The writes it answers are three, each as GitHub answers it, and each route names the fields it
 # takes (gh-standin.ts's `fields`), the ones the stand-in acts on, so a write that sends another,
 # which GitHub would act on, is no route:
@@ -2851,7 +2853,7 @@ Adds \`greet(name)\` and \`bun greet.ts <name>\`.
     --arg key "$worker_key" --arg base "$worker_base" --argjson number "$worker_pr" '
     {number:$number, url:$url, html_url:$url, title:("feat: greet() (" + $key + ")"), state:"OPEN", isDraft:false,
      headRefName:$ref, headRefOid:$head, baseRefName:$base, isCrossRepository:false, body:$body, mergeable:"MERGEABLE",
-     reviewDecision:"", head:{sha:$head, ref:$ref}, base:{ref:$base},
+     mergeStateStatus:"CLEAN", reviewDecision:"", mergeQueueEntry:null, head:{sha:$head, ref:$ref}, base:{ref:$base},
      statusCheckRollup:[{name:"test", status:"COMPLETED", conclusion:"SUCCESS"},
                         {name:"lint", status:"COMPLETED", conclusion:"SUCCESS"}]}')
   worker_routes "$pr" >"$R/fixtures.json"
@@ -3469,7 +3471,8 @@ Compaction drops each tombstone older than the retention window, \`retentionMs\`
     --arg base "$separate_pod_default_branch" --argjson number "$separate_pod_pr" '
     {number:$number, url:$url, html_url:$url, title:("feat(index): compaction drops old tombstones (" + $key + ")"),
      state:"OPEN", isDraft:false, headRefName:$ref, headRefOid:$head, baseRefName:$base, isCrossRepository:false, body:$body,
-     mergeable:"MERGEABLE", reviewDecision:"", head:{sha:$head, ref:$ref}, base:{ref:$base},
+     mergeable:"MERGEABLE", mergeStateStatus:"CLEAN", reviewDecision:"", mergeQueueEntry:null,
+     head:{sha:$head, ref:$ref}, base:{ref:$base},
      statusCheckRollup:[{name:"test", status:"COMPLETED", conclusion:"SUCCESS"}]}')
   contents=$(git --git-dir "$R/remote.git" ls-tree -z \
     --format='%(objecttype)%x09%(objectname)%x09%(objectsize)%x09%(path)' "$separate_pod_default_branch" |

@@ -10,10 +10,12 @@
  *   spec.md         the issue's spec
  *   verification.md the issue's Verification document, when it has one
  *   dispatch.json   the captured issue, related issues, documents and comments for a rebuilt case
- *   fixtures.json   the gh stand-in's routes, defined by `GhRoute` in scored-runs-contracts.ts.
- *                   Route answers can hold `{{HEAD}}`, `{{INITIAL_HEAD}}`,
- *                   `{{MERGEABLE}}` and `{{MERGE_STATE}}` (gh-standin.ts). After the case's own
- *                   routes, a last route answers every other gh call with GitHub's 404 and exit 1.
+ *   fixtures.json   the gh stand-in's routes, defined by `GhRoute` in scored-runs-contracts.ts,
+ *                   and the case's repository (`repo`). Route answers can hold `{{HEAD}}`,
+ *                   `{{INITIAL_HEAD}}`, `{{MERGEABLE}}` and `{{MERGE_STATE}}` (gh-standin.ts).
+ *                   After the case's own routes and the read of the pull request's state, the
+ *                   world's `otherwise` answers each gh call no case route names with GitHub's
+ *                   404 and exit 1.
  *   anchors.json    the case's list of anchors
  */
 import { existsSync, readFileSync } from "node:fs";

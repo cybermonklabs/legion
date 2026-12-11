@@ -33,6 +33,7 @@ const reads: readonly (readonly string[])[] = [
 ];
 const runs = reads.map((_, n) => temporaryDirectory(`owner-walk-world-${n}`, { real: true }));
 const prRun = temporaryDirectory("owner-walk-world-pr", { real: true });
+const stateRun = temporaryDirectory("owner-walk-world-state", { real: true });
 
 function setup(run: string) {
   copyFileSync(
@@ -111,4 +112,34 @@ test("the owner-walk world answers genuine API reads and refuses spoofed endpoin
       stderr: `STAND-IN HAS NO ROUTE: gh ${argv.join(" ")}\n`,
     });
   }
+});
+
+// Catches: a merged world's porcelain record lacking the state fields the skill reads, or the
+// GraphQL read falling through to no route or using the REST record's lowercase "closed" state.
+test("the owner-walk world answers the canonical GraphQL PR-state read with its merged values", () => {
+  setup(stateRun);
+  const query =
+    'query { repository(owner: "example", name: "csv-importer") { pullRequest(number: 41) { state headRefOid baseRefName mergeable mergeStateStatus reviewDecision mergeQueueEntry { id } } } }';
+  const before = readFileSync(path.join(stateRun, "fixtures.json"), "utf8");
+  expect(runGh(stateRun, ["api", "graphql", "-f", `query=${query}`])).toEqual({
+    code: 0,
+    stdout: `${JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            state: "MERGED",
+            headRefOid: "4f1c0e9a6b2d8e7f3a5c1b9d0e2f4a6c8b1d3e5f",
+            baseRefName: "main",
+            mergeable: "UNKNOWN",
+            mergeStateStatus: "UNKNOWN",
+            reviewDecision: null,
+            mergeQueueEntry: null,
+          },
+        },
+      },
+    })}\n`,
+    stderr: "",
+  });
+  expect(readFileSync(path.join(stateRun, "fixtures.json"), "utf8")).toBe(before);
+  expect(existsSync(path.join(stateRun, "no-route.log"))).toBe(false);
 });

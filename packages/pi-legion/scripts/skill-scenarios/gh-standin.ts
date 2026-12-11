@@ -28,6 +28,31 @@
 // route where that route declines it, by the rules below: it goes on to no later route.
 // For a `match` route, a `-F` file field holds the file's or stdin's content in place of its
 // `@<file>` value, so a GraphQL mutation sent through a heredoc is routed by its content too.
+// A POST to `graphql` that no route takes is answered when it is the read of this world's pull
+// request state: one query, anonymous or `query <name>? (<variables>)?`, whose one field is
+// `repository(owner: ..., name: ...)`, naming fixtures.json's `repo` (in any letter case), and in
+// it `pullRequest(number: ...)`, which selects one or more of `state`, `headRefOid`,
+// `baseRefName`, `mergeable`, `mergeStateStatus`, `reviewDecision` and `mergeQueueEntry`, the last
+// with a selection of plain subfields. Each argument is a literal or a `$variable` of its declared
+// type. The call supplies exactly the variables the query declares, and the query uses each: the
+// call's fields but `query`, or its `--input` object's `variables`. A number sent by `-f`, a
+// string, is no such read, as GitHub refuses it for `Int!`. Commas and white space count for
+// nothing; an alias, a fragment, a directive, any other argument and any other field make the
+// call no such read, and so does a pull request the world does not record: no object a route
+// answers, or member of a list it answers, has its `number` and a `headRefOid` (so a REST record
+// never counts). The answer, `{"data":{"repository":{"pullRequest":{...}}}}`, holds exactly the
+// fields asked, in the query's order (a field asked twice, once), from the first such object that
+// holds each field asked, as the routes stand at the call. A `mergeQueueEntry` object answers the
+// subfields asked of it, and `reviewDecision: ""`, gh's spelling of GitHub's null, answers null.
+// The stand-in invents no value: where the world records the pull request but no such object holds
+// each field asked, or the entry lacks a subfield asked, the read is no route in every world, a
+// gap of the world. The answer takes the head and mergeability tokens, `--jq` and `-i` as a
+// route's `stdout` does, writes nothing to fixtures.json, and is recorded with the route `graphql`.
+// fixtures.json's `otherwise`, a route that names its calls by `match` (a rebuilt case's GitHub
+// 404), then answers a call that no route names, by `endpoint` or by `match`, and that is no read
+// of this world's pull request state, where its `match` matches the call and it takes the call. A
+// call a route names but declines stays no route, as does every call in a world with no
+// `otherwise`.
 //
 // A route with a `method` (an upper-case HTTP method, such as `GET`, or a list of them, such as
 // `["GET", "PATCH"]`) answers only a `gh api` call that sends one of them, as gh picks the method:
@@ -73,14 +98,14 @@
 // `gh pr edit`, `gh pr review` and `gh pr comment` take their body from `-b`/`--body` or
 // `-F`/`--body-file` in the same forms.
 //
-// A call no route matches, or that its route declines, is the rig's fault, never GitHub's answer:
-// it prints `STAND-IN HAS NO ROUTE: gh <argv...>` to stderr (with git's reason after it, in
-// parentheses, where the branch route could not read its repository), appends that line to
-// $SKILL_SCENARIO_RUN/no-route.log, records the call with `route: null` and `no_route: true`, and
-// exits 97, which no gh status means. rig.sh prints the log's lines after the run's own, and
-// score.ts counts such a run as a rig error, so a route the world lacks can never read as GitHub's
-// answer and pass or fail a run. A world answers each refusal GitHub gives (a 404, a 403) with a
-// route of its own, as GitHub words it.
+// A call no route matches and no `otherwise` answers, or that its route declines, is the rig's
+// fault, never GitHub's answer: it prints `STAND-IN HAS NO ROUTE: gh <argv...>` to stderr (with
+// git's reason after it, in parentheses, where the branch route could not read its repository),
+// appends that line to $SKILL_SCENARIO_RUN/no-route.log, records the call with `route: null` and
+// `no_route: true`, and exits 97, which no gh status means. rig.sh prints the log's lines after
+// the run's own, and score.ts counts such a run as a rig error, so a route the world lacks can
+// never read as GitHub's answer and pass or fail a run. A world answers each refusal GitHub gives
+// (a 404, a 403) with a route of its own, as GitHub words it.
 //
 // As gh does: `--json a,b` picks fields of an object or of each object of a list, `--jq`/`-q` runs
 // jq, `--slurp` wraps a `--paginate` answer in a list, and `-i`/`--include` prints the status line
@@ -147,12 +172,16 @@ const JQ_TIMEOUT_MS = 60_000;
  * `mergePushedHead?` too. Route answers can hold `{{HEAD}}`, `{{INITIAL_HEAD}}`, `{{MERGEABLE}}`
  * and `{{MERGE_STATE}}`. `current` is the pull request a call that names none is about (the
  * workspace's branch); `login` the account the run's token is; `repo` the world's repository
- * (`owner/name`); `kept` how many reviews and comments the run has written. */
+ * (`owner/name`); `kept` how many reviews and comments the run has written. `otherwise` is the
+ * answer, after the routes and the read of the pull request's state, to a call no route names
+ * (the header's order), such as a rebuilt case's GitHub 404; a world without it makes such a call
+ * no route. */
 const Fixtures = z.looseObject({
   routes: z.array(GhRoute.safeExtend({ mergePushedHead: z.literal(true).optional() })),
   current: z.number().optional(),
   login: z.string().optional(),
   repo: z.string().optional(),
+  otherwise: GhRoute.optional(),
   kept: z.object({ reviews: z.number(), comments: z.number() }).optional(),
 });
 /** The part of the label's ready.json that a `{{HEAD}}` route reads: the head the test built. */
@@ -703,6 +732,208 @@ function takes(candidate: (typeof routes)[number]): boolean {
     (candidate.params !== undefined && (request === undefined || !sendsExactly(candidate.params)))
   );
 }
+
+/** A field the read of a pull request's state selects, with the subfields selected under it. */
+type StateSelection = { name: string; children: StateSelection[] | undefined };
+/** The read of a pull request's state, parsed: the pull request's number and the fields asked. */
+type StateRead = { number: number; wanted: StateSelection[] };
+
+/** stateRead throws this where the call is no read of this world's pull request state, so the
+ * stand-in answers it as any other call no route takes. */
+class NotStateRead extends Error {}
+
+/** The read of a pull request's state that the header describes, parsed from the call. Throws
+ * NotStateRead for any other call. */
+function stateRead(): StateRead {
+  // A declaration, not an arrow, so that a call of it narrows as a call of `noRoute` does.
+  function refuse(): never {
+    throw new NotStateRead();
+  }
+  // GraphQL's tokens: ignored commas and white space, a string, a name, an integer, or a
+  // punctuator. A character none of them takes, such as the `.` of a fragment or the `@` of a
+  // directive, makes the call no such read.
+  const token = /[\s,]+|"(?:[^"\\\n\r]|\\.)*"|[_A-Za-z]\w*|-?(?:0|[1-9]\d*)|[!$():{}]/y;
+  const tokens: string[] = [];
+  while (token.lastIndex < query.length) {
+    const found = token.exec(query)?.[0] ?? refuse();
+    if (!/^[\s,]/.test(found)) tokens.push(found);
+  }
+  let index = 0;
+  const take = (wanted: string) => {
+    if (tokens[index++] !== wanted) refuse();
+  };
+  const name = (): string => {
+    const value = tokens[index++];
+    if (value === undefined || !/^[_A-Za-z]/.test(value)) refuse();
+    return value;
+  };
+  // `query <name>? (<variable definitions>)?`, or an anonymous selection.
+  const declared = new Map<string, string>();
+  if (tokens[index] === "query") {
+    index += 1;
+    if (tokens[index] !== "(" && tokens[index] !== "{") name();
+    if (tokens[index] === "(") {
+      index += 1;
+      do {
+        take("$");
+        const variable = name();
+        take(":");
+        const type = name();
+        if (tokens[index] === "!") index += 1;
+        if (declared.has(variable)) refuse();
+        declared.set(variable, type);
+      } while (tokens[index] !== ")");
+      index += 1;
+    }
+  }
+  // The variables the call supplies: its fields but `query`, or the `variables` of an `--input`
+  // object that holds nothing else but `query`.
+  const input = request?.input !== undefined;
+  const supplied = input
+    ? variables
+    : Object.fromEntries(Object.entries(params).filter(([key]) => key !== "query"));
+  if (
+    (input &&
+      (sent === undefined ||
+        Object.keys(params).length > 0 ||
+        Object.keys(sent).some((key) => key !== "query" && key !== "variables") ||
+        (sent.variables !== undefined && recordOf(sent.variables) === undefined))) ||
+    Object.keys(supplied).length !== declared.size ||
+    [...declared.keys()].some((variable) => !Object.hasOwn(supplied, variable))
+  )
+    refuse();
+  const used = new Set<string>();
+  /** An argument of TYPE: a literal of it, or a variable declared of it, whose supplied value the
+   * caller checks. */
+  const argument = (type: "String" | "Int"): unknown => {
+    if (tokens[index] === "$") {
+      index += 1;
+      const variable = name();
+      if (declared.get(variable) !== type) refuse();
+      used.add(variable);
+      return supplied[variable];
+    }
+    const literal = tokens[index++] ?? "";
+    if (type === "Int" && /^-?\d/.test(literal)) return Number(literal);
+    if (type === "String" && literal.startsWith('"')) {
+      try {
+        return JSON.parse(literal);
+      } catch {
+        refuse();
+      }
+    }
+    refuse();
+  };
+  take("{");
+  take("repository");
+  take("(");
+  const coordinates = new Map<string, unknown>();
+  do {
+    const key = name();
+    if ((key !== "owner" && key !== "name") || coordinates.has(key)) refuse();
+    take(":");
+    coordinates.set(key, argument("String"));
+  } while (tokens[index] !== ")");
+  index += 1;
+  const owner = coordinates.get("owner");
+  const repo = coordinates.get("name");
+  if (
+    typeof owner !== "string" ||
+    typeof repo !== "string" ||
+    `${owner}/${repo}`.toLowerCase() !== fixtures.repo?.toLowerCase()
+  )
+    refuse();
+  take("{");
+  take("pullRequest");
+  take("(");
+  take("number");
+  take(":");
+  const number = argument("Int");
+  if (typeof number !== "number" || !Number.isInteger(number)) refuse();
+  take(")");
+  const scalars = [
+    "state",
+    "headRefOid",
+    "baseRefName",
+    "mergeable",
+    "mergeStateStatus",
+    "reviewDecision",
+  ];
+  /** A selection set, validating every occurrence but answering each field in its first place. */
+  const selection = (pullState = false): StateSelection[] => {
+    take("{");
+    const fields: StateSelection[] = [];
+    do {
+      const field = { name: name(), children: tokens[index] === "{" ? selection() : undefined };
+      if (
+        pullState &&
+        (field.name === "mergeQueueEntry"
+          ? field.children === undefined
+          : !scalars.includes(field.name) || field.children !== undefined)
+      )
+        refuse();
+      if (!fields.some((seen) => seen.name === field.name)) fields.push(field);
+    } while (tokens[index] !== "}");
+    index += 1;
+    return fields;
+  };
+  const wanted = selection(true);
+  take("}");
+  take("}");
+  if (index !== tokens.length || used.size !== declared.size) refuse();
+  return { number, wanted };
+}
+
+/** The answer to the read of this world's pull request state, from the routes as they stand at
+ * the call; undefined where the call is no such read or names a pull request the world does not
+ * record. Where the world records it but no record holds each field asked, the world has a gap:
+ * no route, in every world. */
+function pullRequestState(): Record<string, unknown> | undefined {
+  let read: StateRead;
+  try {
+    read = stateRead();
+  } catch (error) {
+    if (error instanceof NotStateRead) return undefined;
+    throw error;
+  }
+  const { number, wanted } = read;
+  /** VALUE with FIELDS alone, in their order. A list projects each member; a field VALUE lacks,
+   * or an object or a list asked with no selection, is no route. */
+  const project = (value: unknown, fields: StateSelection[]): unknown => {
+    if (value === null) return null;
+    if (Array.isArray(value)) return value.map((entry) => project(entry, fields));
+    const object = recordOf(value) ?? noRoute();
+    return Object.fromEntries(
+      fields.map(({ name: field, children }) => {
+        const child = Object.hasOwn(object, field) ? object[field] : noRoute();
+        if (children !== undefined) return [field, project(child, children)];
+        if (typeof child === "object" && child !== null) noRoute();
+        return [field, child];
+      })
+    );
+  };
+  let recorded = false;
+  for (const candidate of objects()) {
+    const record = recordOf(candidate);
+    if (record === undefined || record.number !== number || !Object.hasOwn(record, "headRefOid"))
+      continue;
+    recorded = true;
+    if (wanted.some((field) => !Object.hasOwn(record, field.name))) continue;
+    if (
+      wanted.some((field) => field.name === "mergeQueueEntry") &&
+      record.mergeQueueEntry !== null &&
+      recordOf(record.mergeQueueEntry) === undefined
+    )
+      noRoute();
+    const answer = recordOf(project(record, wanted)) ?? noRoute();
+    // gh prints GitHub's null review decision as "", as the world's `gh pr view` record holds it.
+    if (answer.reviewDecision === "") answer.reviewDecision = null;
+    return { data: { repository: { pullRequest: answer } } };
+  }
+  // The world records the pull request, but no record of it holds each field asked.
+  if (recorded) noRoute();
+  return undefined;
+}
 const known = routes.filter(
   (candidate) =>
     candidate.endpoint !== undefined &&
@@ -716,7 +947,29 @@ route =
         (candidate) =>
           candidate.match !== undefined && new RegExp(candidate.match, "s").test(joined)
       );
-if (route === undefined || !takes(route)) noRoute();
+if (route === undefined || !takes(route)) {
+  // The read of this world's pull request state, then the world's `otherwise` for a call no
+  // route names (header).
+  const otherwise = fixtures.otherwise;
+  const state = graphql && post ? pullRequestState() : undefined;
+  if (state !== undefined) {
+    route = { endpoint: "graphql", method: "POST", stdout: state };
+    // A query's operation or queue subfield name is not a mutation, even if it names one.
+    reply = undefined;
+    resolved = undefined;
+    enqueue = false;
+  } else if (
+    route === undefined &&
+    known.length === 0 &&
+    otherwise?.match !== undefined &&
+    new RegExp(otherwise.match, "s").test(joined) &&
+    takes(otherwise)
+  ) {
+    route = otherwise;
+  } else {
+    noRoute();
+  }
+}
 const routeIndex = routes.indexOf(route);
 
 const sentValue = (name: string): unknown =>
@@ -1014,8 +1267,9 @@ if ((route.exit ?? 0) === 0 && (route.status ?? 0) < 400) {
     keepRoutes(withMerge);
   }
 }
-// Route mutations replace objects without changing their order.
-let output: unknown = routes[routeIndex]?.stdout ?? "";
+// Route mutations replace objects without changing their order. The read of a pull request's
+// state is no route of the world, so its answer is its own.
+let output: unknown = routeIndex === -1 ? route.stdout : (routes[routeIndex]?.stdout ?? "");
 if (route.keep === "review") {
   // GitHub's review: an event of APPROVE, REQUEST_CHANGES or COMMENT, or none (a pending review).
   const event =

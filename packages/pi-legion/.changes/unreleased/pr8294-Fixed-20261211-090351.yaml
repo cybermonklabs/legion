@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The skill-scenario gh stand-in answers a GraphQL read of a pull request's state (its state, head, base, mergeability, merge state, review decision and merge queue entry) from the world's pull request record, as the record stands at the call; a field the record lacks makes the read a rig error, never a default value.
+  Rebuilt case worlds name their repository and answer a gh call that no captured route names and no such read answers with GitHub's 404.
+  The tester, separate-pod and owner-walk worlds' pull requests hold the merge state, review decision and merge queue fields that read needs.
+time: 2026-12-11T09:03:51Z
+custom:
+  Issue: pr8294

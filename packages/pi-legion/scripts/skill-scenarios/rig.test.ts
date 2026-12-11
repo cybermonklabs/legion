@@ -2787,6 +2787,12 @@ describe("worker_routes", () => {
   const pr = {
     number: 1001,
     url: "https://github.com/example/widgets/pull/1001",
+    state: "OPEN",
+    baseRefName: "main",
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    reviewDecision: "",
+    mergeQueueEntry: null,
     headRefName: `legion/${worldIssueKey(1)}`,
     headRefOid: "099b05dc19f7f7e5058e791d16ae05f0b123a2cc",
     isCrossRepository: false,
@@ -2980,6 +2986,32 @@ describe("worker_routes", () => {
     expect(
       gh("api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login")
     ).toEqual({ code: 0, stdout: "rig[bot]\n", stderr: "" });
+  });
+
+  // Catches: the two exact GraphQL routes declining the skill's PR-state read even though the
+  // worker world holds the PR, so a role that follows the skill ends as a rig error.
+  test("the worker world answers the canonical GraphQL PR-state read from its pull request", () => {
+    const query =
+      'query { repository(owner: "example", name: "widgets") { pullRequest(number: 1001) { state headRefOid baseRefName mergeable mergeStateStatus reviewDecision mergeQueueEntry { id } } } }';
+    expect(gh("api", "graphql", "-f", `query=${query}`)).toEqual({
+      code: 0,
+      stdout: `${JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              state: "OPEN",
+              headRefOid: pr.headRefOid,
+              baseRefName: "main",
+              mergeable: "MERGEABLE",
+              mergeStateStatus: "CLEAN",
+              reviewDecision: null,
+              mergeQueueEntry: null,
+            },
+          },
+        },
+      })}\n`,
+      stderr: "",
+    });
   });
 
   // Catches: a graphql route that answers a mutation with the review threads' answer, exit 0, so a

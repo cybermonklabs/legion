@@ -25,6 +25,10 @@ import {
 import { commitId, GhRoute, nonEmpty, RigDaemonRequest, repository } from "./scored-runs-contracts";
 import { capturedSeedDocuments } from "./seed-documents";
 
+/** A rebuilt world's `otherwise` (gh-standin.ts): GitHub's 404 and exit 1, as gh prints them, for
+ * a gh call that no route of the case names and no read of the pull request's state answers. */
+const NOT_FOUND = { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 };
+
 // The version-1 wire format from rebuild.ts. The producer and this Job can run different heads.
 const ReadPath = z
   .string()
@@ -458,15 +462,11 @@ async function writeCaseWorld(
     });
     write("spec.md", issue.spec);
     if (verification !== undefined) write("verification.md", verification);
-    // After the case's own routes, one that matches every gh call answers each call they lack
-    // with GitHub's 404 and exit 1, as owner-walk's world does: the stand-in makes a call no route
-    // matches a rig error (gh-standin.ts, NO_ROUTE_EXIT).
-    json("fixtures.json", {
-      routes: [
-        ...github,
-        { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 },
-      ],
-    });
+    // The world names its repository, as the staged replay's does, so the gh stand-in answers the
+    // read of the pull request's state from the case's own record. A gh call that no route of the
+    // case names and no such read answers gets GitHub's 404 and exit 1 (`otherwise`), never the
+    // rig's error (gh-standin.ts, NO_ROUTE_EXIT).
+    json("fixtures.json", { repo: repository, routes: github, otherwise: NOT_FOUND });
     json("anchors.json", anchors);
     json("dispatch.json", dispatch);
   } catch (error) {

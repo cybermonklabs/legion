@@ -1156,3 +1156,416 @@ test("a REST pull request PATCH answers with the new body, as does the next read
   expect(read.code).toBe(0);
   expect(JSON.parse(read.stdout)).toEqual(updated);
 });
+
+const stateFields =
+  "state headRefOid baseRefName mergeable mergeStateStatus reviewDecision mergeQueueEntry { id }";
+const stateQuery = `query { repository(owner: "example", name: "widgets") { pullRequest(number: 41) { ${stateFields} } } }`;
+const statePull = {
+  number: 41,
+  state: "OPEN",
+  headRefOid: "{{HEAD}}",
+  baseRefName: "main",
+  mergeable: "{{MERGEABLE}}",
+  mergeStateStatus: "{{MERGE_STATE}}",
+  reviewDecision: "",
+  mergeQueueEntry: null,
+};
+const initialStateHead = "a".repeat(40);
+const stateAnswer = (pull: object) => ({ data: { repository: { pullRequest: pull } } });
+const initialState = {
+  state: "OPEN",
+  headRefOid: initialStateHead,
+  baseRefName: "main",
+  mergeable: "CONFLICTING",
+  mergeStateStatus: "DIRTY",
+  reviewDecision: null,
+  mergeQueueEntry: null,
+};
+
+/** A world with an exact GraphQL viewer route, a REST PR and a porcelain PR in a direct list.
+ * The state read must not take the viewer answer or the REST record, which has no headRefOid. */
+function stateWorld(pull: object = statePull): string {
+  const run = runWith(
+    [
+      {
+        endpoint: "graphql",
+        method: "POST",
+        params: { query: "{viewer{login}}" },
+        stdout: { data: { viewer: { login: "rig[bot]" } } },
+      },
+      {
+        endpoint: "/repos/example/widgets/pulls/41",
+        method: "GET",
+        stdout: {
+          number: 41,
+          state: "closed",
+          baseRefName: "main",
+          reviewDecision: "",
+          mergeQueueEntry: null,
+          head: { sha: "{{HEAD}}" },
+          mergeable: "{{MERGEABLE}}",
+          mergeStateStatus: "{{MERGE_STATE}}",
+        },
+      },
+      { match: "^gh pr list", stdout: [pull] },
+      { match: "^gh pr edit", stdout: "" },
+      { match: "^gh pr merge", stdout: "Squashed and merged pull request example/widgets#41" },
+    ],
+    { repo: "example/widgets", current: 41 }
+  );
+  writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head: initialStateHead }));
+  return run;
+}
+
+/** Checks the rig's full no-route answer, including the call record, for this state query. */
+function noStateRoute(run: string, query: string, ...fields: string[]) {
+  const argv = ["api", "graphql", "-f", `query=${query}`, ...fields];
+  const { code, stdout, stderr, call } = ask(run, ...argv);
+  expect({ code, stdout, stderr }).toEqual({
+    code: 97,
+    stdout: "",
+    stderr: `STAND-IN HAS NO ROUTE: gh ${argv.join(" ")}\n`,
+  });
+  expect(call).toMatchObject({ route: null, no_route: true, exit: 97 });
+}
+
+// Catches: the skill's read ending as a rig error behind exact endpoint routes, a porcelain
+// empty review decision leaking into GraphQL, or a read that bypasses the run's head substitution.
+test("the inline GraphQL PR-state read projects all seven fields in order at the same head as REST", () => {
+  const run = stateWorld();
+  const fixture = path.join(run, "fixtures.json");
+  const before = readFileSync(fixture, "utf8");
+  const first = ask(run, "api", "graphql", "-f", `query=${stateQuery}`);
+  expect({ code: first.code, stdout: first.stdout, stderr: first.stderr }).toEqual({
+    code: 0,
+    stdout: `${JSON.stringify(stateAnswer(initialState))}\n`,
+    stderr: "",
+  });
+  expect(first.call).toMatchObject({ route: "graphql", exit: 0 });
+  const anonymous = stateQuery.replace("query ", "");
+  expect(ask(run, "api", "graphql", "-f", `query=${anonymous}`).stdout).toBe(
+    `${JSON.stringify(stateAnswer(initialState))}\n`
+  );
+  expect(first.call.no_route).toBeUndefined();
+  for (const pushed of [undefined, { head: "b".repeat(40), mergeable: true }]) {
+    if (pushed !== undefined)
+      writeFileSync(path.join(run, "pushed-head.json"), JSON.stringify(pushed));
+    const expected = {
+      ...initialState,
+      ...(pushed === undefined
+        ? {}
+        : { headRefOid: pushed.head, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN" }),
+    };
+    expect(ask(run, "api", "graphql", "-f", `query=${stateQuery}`).stdout).toBe(
+      `${JSON.stringify(stateAnswer(expected))}\n`
+    );
+    const rest = ask(run, "api", "repos/example/widgets/pulls/41");
+    expect(rest.code).toBe(0);
+    const restPull = JSON.parse(rest.stdout);
+    expect([restPull.head.sha, restPull.mergeable, restPull.mergeStateStatus]).toEqual([
+      expected.headRefOid,
+      expected.mergeable,
+      expected.mergeStateStatus,
+    ]);
+    const paginated = ["api", "graphql", "--paginate", "-f", `query=${stateQuery}`];
+    for (const filter of ["--jq", "-q"]) {
+      const { stdout } = ask(run, ...paginated, filter, ".data.repository.pullRequest.headRefOid");
+      expect(stdout).toBe(`${expected.headRefOid}\n`);
+    }
+  }
+  expect(readFileSync(fixture, "utf8")).toBe(before);
+  expect(existsSync(path.join(run, "no-route.log"))).toBe(false);
+});
+
+// Catches: a read keyed to one query spelling, string-only variable lookup, or projection in the
+// world's field order rather than the query's order. Both flags and --input supply typed variables.
+test("the GraphQL PR-state read accepts typed variables, commas and whitespace in its own field order", () => {
+  const run = stateWorld();
+  const query = `query PullState ( $number : Int!, $owner : String!, $repo : String! ) {
+    repository ( name : $repo, owner : $owner ) {
+      pullRequest ( number : $number ) {
+        mergeQueueEntry { id }, reviewDecision, mergeStateStatus,
+        mergeable, baseRefName, headRefOid, state, state
+      }
+    }
+  }`;
+  const expected = stateAnswer({
+    mergeQueueEntry: null,
+    reviewDecision: null,
+    mergeStateStatus: "DIRTY",
+    mergeable: "CONFLICTING",
+    baseRefName: "main",
+    headRefOid: initialStateHead,
+    state: "OPEN",
+  });
+  const fromFields = ask(
+    run,
+    "api",
+    "graphql",
+    "-F",
+    "repo=widgets",
+    "-F",
+    "number=41",
+    "-f",
+    `query=${query}`,
+    "-F",
+    "owner=example"
+  );
+  const fromInput = ghWith(
+    run,
+    JSON.stringify({ query, variables: { number: 41, owner: "example", repo: "widgets" } }),
+    "api",
+    "graphql",
+    "--input",
+    "-"
+  );
+  for (const { code, stdout, stderr } of [fromFields, fromInput])
+    expect({ code, stdout, stderr }).toEqual({
+      code: 0,
+      stdout: `${JSON.stringify(expected)}\n`,
+      stderr: "",
+    });
+});
+
+const numberedStateQuery = `query($number: Int!) { repository(owner: "example", name: "widgets") { pullRequest(number: $number) { ${stateFields} } } }`;
+
+// Each control first needs a successful state read: removing the read must fail these rows too,
+// not leave a passing suite of refusals around a stand-in that refuses every state query.
+test.each([
+  ["an unknown PR field", stateQuery.replace("state headRefOid", "title state headRefOid")],
+  ["an alias", stateQuery.replace("state headRefOid", "s: state headRefOid")],
+  ["a fragment", stateQuery.replace("state headRefOid", "... on PullRequest { state } headRefOid")],
+  ["a directive", stateQuery.replace("state headRefOid", "state @skip(if: true) headRefOid")],
+  ["another repository", stateQuery.replace('"widgets"', '"elsewhere"')],
+  ["another PR", stateQuery.replace("number: 41", "number: 42")],
+  ["a scalar selection", stateQuery.replace("state headRefOid", "state { id } headRefOid")],
+  [
+    "a repeated scalar selection",
+    stateQuery.replace("state headRefOid", "state state { id } headRefOid"),
+  ],
+  [
+    "a queue field without a selection",
+    stateQuery.replace("mergeQueueEntry { id }", "mergeQueueEntry"),
+  ],
+  ["a scalar argument", stateQuery.replace("state headRefOid", "state(number: 1) headRefOid")],
+  ["a queue subfield argument", stateQuery.replace("{ id }", "{ id(number: 1) }")],
+  ["a queue subfield alias", stateQuery.replace("{ id }", "{ entry: id }")],
+  ["a queue subfield fragment", stateQuery.replace("{ id }", "{ ... on MergeQueueEntry { id } }")],
+  ["an extra root field", stateQuery.replace("query {", "query { viewer { login }")],
+  [
+    "an extra repository field",
+    stateQuery.replace("pullRequest(number:", "name pullRequest(number:"),
+  ],
+  ["an empty selection", stateQuery.replace(stateFields, "")],
+  ["a mutation", stateQuery.replace("query", "mutation")],
+  ["a subscription", stateQuery.replace("query", "subscription")],
+  ["a second document", `${stateQuery} ${stateQuery}`],
+])("the GraphQL PR-state read refuses %s", (_reason, query) => {
+  const run = stateWorld();
+  expect(ask(run, "api", "graphql", "-f", `query=${stateQuery}`).code).toBe(0);
+  const fixture = path.join(run, "fixtures.json");
+  const before = readFileSync(fixture, "utf8");
+  noStateRoute(run, query);
+  expect(readFileSync(fixture, "utf8")).toBe(before);
+});
+
+test.each([
+  ["a string number from -f", numberedStateQuery, ["-f", "number=41"]],
+  [
+    "an undeclared variable",
+    numberedStateQuery.replace("query($number: Int!)", "query"),
+    ["-F", "number=41"],
+  ],
+  [
+    "an unused declaration",
+    stateQuery.replace("query", "query($number: Int!)"),
+    ["-F", "number=41"],
+  ],
+  ["an extra supplied variable", stateQuery, ["-F", "number=41"]],
+  ["a missing supplied variable", numberedStateQuery, []],
+  [
+    "a variable with the wrong type",
+    numberedStateQuery.replace("Int!", "String!"),
+    ["-F", "number=41"],
+  ],
+  [
+    "a duplicate declaration",
+    numberedStateQuery.replace("Int!)", "Int!, $number: Int!)"),
+    ["-F", "number=41"],
+  ],
+] as const)("the GraphQL PR-state read refuses %s", (_reason, query, fields) => {
+  const run = stateWorld();
+  expect(ask(run, "api", "graphql", "-f", `query=${stateQuery}`).code).toBe(0);
+  noStateRoute(run, query, ...fields);
+});
+
+test.each(Object.keys(statePull).filter((key) => key !== "number"))(
+  "the GraphQL PR-state read invents no missing %s field",
+  (missing) => {
+    const run = stateWorld();
+    expect(ask(run, "api", "graphql", "-f", `query=${stateQuery}`).code).toBe(0);
+    const incomplete = Object.fromEntries(
+      Object.entries(statePull).filter(([key]) => key !== missing)
+    );
+    noStateRoute(stateWorld(incomplete), stateQuery);
+  }
+);
+
+// Catches: a queued entry replaced by null or copied whole, or a missing nested field silently
+// omitted rather than reported as a gap in the world.
+test("the GraphQL PR-state read projects queued subfields recursively and refuses missing subfields", () => {
+  const run = stateWorld({
+    ...statePull,
+    mergeQueueEntry: {
+      id: "MQE_41",
+      position: 2,
+      headCommit: { oid: "{{HEAD}}", message: "not selected" },
+      state: "QUEUED",
+    },
+  });
+  const query = stateQuery.replace(
+    stateFields,
+    "mergeQueueEntry { headCommit { oid } position id position } state mergeQueueEntry { state }"
+  );
+  const { code, stdout, stderr } = ask(run, "api", "graphql", "-f", `query=${query}`);
+  const expected = stateAnswer({
+    mergeQueueEntry: { headCommit: { oid: initialStateHead }, position: 2, id: "MQE_41" },
+    state: "OPEN",
+  });
+  expect({ code, stdout, stderr }).toEqual({
+    code: 0,
+    stdout: `${JSON.stringify(expected)}\n`,
+    stderr: "",
+  });
+  noStateRoute(run, query.replace("position id", "position enqueuedAt id"));
+  noStateRoute(run, query.replace("{ oid }", "{ oid messageHeadline }"));
+});
+
+// Catches: a read of fixtures.json as the run began, before earlier calls rewrote it (a body edit,
+// then a merge), and a read that writes its answer into the routes, which later calls would read.
+test("the GraphQL PR-state read answers a merge an earlier call persisted, and writes nothing", () => {
+  const run = stateWorld({ ...statePull, body: "Before" });
+  expect(ask(run, "pr", "edit", "41", "--body", "After").code).toBe(0);
+  expect(ask(run, "api", "graphql", "-f", `query=${stateQuery}`).stdout).toBe(
+    `${JSON.stringify(stateAnswer(initialState))}\n`
+  );
+  expect(ask(run, "pr", "merge", "41", "--squash").code).toBe(0);
+  const fixture = path.join(run, "fixtures.json");
+  const before = readFileSync(fixture, "utf8");
+  const { code, stdout, stderr } = ask(run, "api", "graphql", "-f", `query=${stateQuery}`);
+  expect({ code, stdout, stderr }).toEqual({
+    code: 0,
+    stdout: `${JSON.stringify(stateAnswer({ ...initialState, state: "MERGED" }))}\n`,
+    stderr: "",
+  });
+  const stored = JSON.parse(before).routes.find(
+    (route: { match?: string }) => route.match === "^gh pr list"
+  );
+  expect(stored.stdout[0].body).toBe("After");
+  expect(readFileSync(fixture, "utf8")).toBe(before);
+});
+
+test("the GraphQL PR-state read uses the first complete direct PR record in route order", () => {
+  const run = runWith(
+    [
+      { match: "^gh nested", stdout: { data: { repository: { pullRequest: statePull } } } },
+      { match: "^gh wrong", stdout: { ...statePull, number: 42 } },
+      {
+        match: "^gh incomplete",
+        stdout: { number: 41, headRefOid: "not-the-head", state: "CLOSED" },
+      },
+      { match: "^gh first", stdout: [statePull] },
+      { match: "^gh second", stdout: { ...statePull, state: "MERGED" } },
+    ],
+    { repo: "example/widgets" }
+  );
+  writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head: initialStateHead }));
+  expect(ask(run, "api", "graphql", "-f", `query=${stateQuery}`).stdout).toBe(
+    `${JSON.stringify(stateAnswer(initialState))}\n`
+  );
+  const withoutHead = stateQuery.replace("headRefOid ", "");
+  const rest = Object.fromEntries(
+    Object.entries({ ...statePull, state: "closed" }).filter(([key]) => key !== "headRefOid")
+  );
+  const routes = JSON.parse(readFileSync(path.join(run, "fixtures.json"), "utf8")).routes;
+  routes.unshift({ match: "^gh REST", stdout: rest });
+  writeFileSync(
+    path.join(run, "fixtures.json"),
+    JSON.stringify({ repo: "example/widgets", routes })
+  );
+  const answer = stateAnswer({
+    state: "OPEN",
+    baseRefName: "main",
+    mergeable: "CONFLICTING",
+    mergeStateStatus: "DIRTY",
+    reviewDecision: null,
+    mergeQueueEntry: null,
+  });
+  expect(ask(run, "api", "graphql", "-f", `query=${withoutHead}`).stdout).toBe(
+    `${JSON.stringify(answer)}\n`
+  );
+});
+
+// Catches: a state read answering a GET or DELETE merely because it carries a query, or a query
+// operation name being logged as a successful thread mutation by the mutation-name recognizer.
+test("the GraphQL PR-state read answers only POST and records no thread mutation", () => {
+  const run = stateWorld();
+  const query = stateQuery.replace("query {", "query resolveReviewThread {");
+  const { code, stdout, call } = ask(run, "api", "graphql", "-f", `query=${query}`);
+  expect({ code, stdout }).toEqual({
+    code: 0,
+    stdout: `${JSON.stringify(stateAnswer(initialState))}\n`,
+  });
+  expect(call.resolved).toBeUndefined();
+  expect(call.reply).toBeUndefined();
+  expect(call.enqueue).toBeUndefined();
+  noStateRoute(run, stateQuery, "--method", "GET");
+  noStateRoute(run, stateQuery, "--method", "DELETE");
+});
+
+// Catches: a world's `otherwise` that answers before the read of the pull request's state, or that
+// answers with GitHub's 404 a gap of the world's record or a call a route names but declines:
+// each would read as GitHub's answer where the rig cannot say what GitHub would answer.
+test("a world's otherwise answers a call no route names and no state read answers, after both", () => {
+  const otherwise = { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 };
+  const lacking = Object.fromEntries(
+    Object.entries(statePull).filter(([key]) => key !== "mergeStateStatus")
+  );
+  const run = runWith(
+    [
+      { endpoint: "/repos/example/widgets/pulls/41", method: "GET", stdout: lacking },
+      { match: "^gh pr list", stdout: [lacking] },
+    ],
+    { repo: "example/widgets", otherwise }
+  );
+  writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head: initialStateHead }));
+  const answer = stateAnswer({
+    state: "OPEN",
+    headRefOid: initialStateHead,
+    baseRefName: "main",
+    mergeable: "CONFLICTING",
+    reviewDecision: null,
+    mergeQueueEntry: null,
+  });
+  const partial = stateQuery.replace("mergeStateStatus ", "");
+  const read = ask(run, "api", "graphql", "-f", `query=${partial}`);
+  expect({ code: read.code, stdout: read.stdout }).toEqual({
+    code: 0,
+    stdout: `${JSON.stringify(answer)}\n`,
+  });
+  for (const argv of [
+    ["api", "graphql", "-f", `query=${stateQuery.replace("state ", "title state ")}`],
+    ["pr", "view", "41"],
+  ]) {
+    const { code, stdout, stderr, call } = ask(run, ...argv);
+    expect({ code, stdout, stderr }).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: "gh: Not Found (HTTP 404)\n",
+    });
+    expect(call).toMatchObject({ route: otherwise.match, exit: 1 });
+  }
+  noStateRoute(run, stateQuery);
+  const declined = ["api", "-X", "PATCH", "repos/example/widgets/pulls/41", "-f", "body=x"];
+  expect(ask(run, ...declined)).toMatchObject({ code: 97, call: { no_route: true } });
+});
