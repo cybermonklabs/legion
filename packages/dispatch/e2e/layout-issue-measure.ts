@@ -495,6 +495,84 @@ export function measureIssueGeometry({
   };
 }
 
+/** What the new page's header draws where its parts follow the page frame P (`layout-md:`), read
+ *  with P in one sample, so the judge (`judgeHeaderFrame`) holds the parts to the P they were
+ *  drawn in. A part the page draws no element for is named in `missing`; the waiting count, which
+ *  an issue may not show, is read only where it is drawn. */
+export interface HeaderFrameReading {
+  /** `[data-page-frame]`'s width, the root's client width, and the open comment drawer's width. */
+  readonly frame: { readonly page: number; readonly client: number; readonly drawer: number };
+  readonly missing: readonly string[];
+  /** Pin and Close issue: the box and the clip of each one's words, and whether its mark draws. */
+  readonly acts: readonly {
+    readonly name: string;
+    readonly words: { readonly width: number; readonly height: number; readonly clipPath: string };
+    readonly markDrawn: boolean;
+  }[];
+  /** The identity row's tree's `flex-wrap`. */
+  readonly treeWrap?: string;
+  readonly editTitleHeight?: number;
+  readonly pullPaddingTop?: number;
+  readonly stateColumnGap?: number;
+  readonly whoseTurnHeight?: number;
+}
+
+/** Reads `HeaderFrameReading` in the page. Like `measureIssueGeometry`, it closes over nothing. */
+export function measureHeaderFrame(): HeaderFrameReading {
+  const missing: string[] = [];
+  const find = (selector: string): Element | null => {
+    const el = document.querySelector(selector);
+    if (el === null) missing.push(selector);
+    return el;
+  };
+  const header = "[data-issue-header]";
+  const pageFrame = find("[data-page-frame]");
+  const drawer = document.querySelector('[data-testid="desktop-margin-shell"][data-details]');
+  const frame = {
+    page: pageFrame?.getBoundingClientRect().width ?? 0,
+    client: document.documentElement.clientWidth,
+    drawer: drawer?.checkVisibility() ? drawer.getBoundingClientRect().width : 0,
+  };
+  const acts = (
+    [
+      ["Pin", '[data-issue-action="pin"]'],
+      ["Close issue", '[data-issue-action="close"]'],
+    ] as const
+  ).flatMap(([name, act]) => {
+    const words = find(`${header} ${act} > span`);
+    const mark = find(`${header} ${act} > svg`);
+    if (words === null || mark === null) return [];
+    const box = words.getBoundingClientRect();
+    const markBox = mark.getBoundingClientRect();
+    return [
+      {
+        name,
+        words: { width: box.width, height: box.height, clipPath: getComputedStyle(words).clipPath },
+        markDrawn: mark.checkVisibility() && markBox.width > 0 && markBox.height > 0,
+      },
+    ];
+  });
+  const tree = find('[data-testid="issue-identity"] > div');
+  const editTitle = find(`${header} [data-edit-title]`);
+  const pullLine = find(`${header} [data-testid="issue-pull-line"]`);
+  const stateLine = find(`${header} [data-testid="issue-state-actions"]`);
+  const whoseTurn = document.querySelector(`${header} [data-testid="issue-whose-turn"]`);
+  return {
+    acts,
+    editTitleHeight: editTitle?.getBoundingClientRect().height,
+    frame,
+    missing,
+    pullPaddingTop:
+      pullLine === null ? undefined : Number.parseFloat(getComputedStyle(pullLine).paddingTop),
+    stateColumnGap:
+      stateLine === null ? undefined : Number.parseFloat(getComputedStyle(stateLine).columnGap),
+    treeWrap: tree === null ? undefined : getComputedStyle(tree).flexWrap,
+    whoseTurnHeight: whoseTurn?.checkVisibility()
+      ? whoseTurn.getBoundingClientRect().height
+      : undefined,
+  };
+}
+
 type IssueBoxDifference =
   | {
       readonly kind: "invalid";

@@ -6,9 +6,10 @@ import { userPreferenceStorageKey } from "../web/src/features/shell/userPreferen
 import { expectTimeout } from "./expect-timeout";
 import { installEditorBoxProbe } from "./layout-editor-box";
 import { readEqualFrame } from "./layout-equal-frame";
-import { measureIssueGeometry } from "./layout-issue-measure";
+import { measureHeaderFrame, measureIssueGeometry } from "./layout-issue-measure";
 import {
   judgeGrowth,
+  judgeHeaderFrame,
   judgeIssueGeometry,
   judgeListParts,
   judgeReading,
@@ -506,7 +507,14 @@ export async function checkLayout(
           if (route.documentComments === true && COMMENT_PRESERVATION_WIDTHS.includes(read.width)) {
             await preserveDocumentComments(page, seed);
             await settleForComparison(page, inFlight);
-            await unmodified({ ...place, state: "comments-preserved" });
+            const preserved = { ...place, state: "comments-preserved" };
+            await unmodified(preserved);
+            // At 900 px the drawer, open at its default width, leaves P below 768 px in a wider
+            // window: the header follows P there, not the window.
+            if (read.width === 900)
+              failures.push(
+                ...judgeHeaderFrame(preserved, await page.evaluate(measureHeaderFrame))
+              );
           }
         }
         continue;

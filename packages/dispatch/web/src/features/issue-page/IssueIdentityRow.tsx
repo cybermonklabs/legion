@@ -65,25 +65,26 @@ export function IssueIdentityRow({
   const wholeTree = JSON.stringify([project, drawn, folded]);
   return (
     // The tree takes the room the row's acts leave, wrapping inside that room rather than
-    // pushing Pin, Close issue or "⋯" onto another line at 1024 and 1146 px. From 768 px
-    // those acts stand at the tree's first line; its keys, the copy control beside the issue's
-    // key and the parent's word-cut title stay whole. Below 768 px the phone's layout is
-    // unchanged: the tree keeps one line, the acts are marks, and Copy reference stays in "⋯".
+    // pushing Pin, Close issue or "⋯" onto another line at 1024 and 1146 px. From a 768 px
+    // frame those acts stand at the tree's first line; its keys, the copy control beside the
+    // issue's key and the parent's word-cut title stay whole. Below a 768 px frame the phone's
+    // layout is unchanged: the tree keeps one line, the acts are marks, and Copy reference stays
+    // in "⋯".
     <div
-      className="flex min-h-[22px] min-w-0 items-center gap-x-2 gap-y-1 max-md:gap-y-2 md:items-start"
+      className="flex min-h-[22px] min-w-0 items-center gap-x-2 gap-y-2 layout-md:items-start layout-md:gap-y-1"
       data-testid="issue-identity"
       {...{ [WHOLE_TREE_ATTRIBUTE]: wholeTree }}
     >
       <ShellNavigationButton className={pageHeaderControl} />
-      {/* Below 768 px the tree does not wrap inside itself (`max-md:flex-nowrap`) and its gaps
+      {/* Below a 768 px frame the tree does not wrap inside itself (`flex-nowrap`) and its gaps
           are a step narrower: the copy control wrapped under the keys there and stood on a
           line of its own, with the row's acts centred on a second
-          (`header-481-new-390x844-whole-1.png`). The copy control itself is drawn only from
-          768 px up: the design's 390 px picture draws the crumb as the parent's key, the
+          (`header-481-new-390x844-whole-1.png`). The copy control itself is drawn only from a
+          768 px frame up: the design's 390 px picture draws the crumb as the parent's key, the
           issue's key and the acts at its right (`accepted-step9b.md` row 4), and the "⋯" holds
           Copy reference one press away (11.3). */}
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-2 text-xs leading-[18px] font-medium max-md:flex-auto max-md:flex-nowrap max-md:gap-x-1 md:min-h-7 md:flex-1 ${pageQuietText}`}
+        className={`flex min-w-0 flex-auto flex-nowrap items-center gap-x-1 gap-y-2 text-xs leading-[18px] font-medium layout-md:min-h-7 layout-md:flex-1 layout-md:flex-wrap layout-md:gap-x-2 ${pageQuietText}`}
       >
         {/* The project and the "›" after it are the two parts of the tree the phone's picture
             draws none of: it begins at the parent (18.1's 390 px pictures draw
@@ -92,17 +93,20 @@ export function IssueIdentityRow({
             ancestors below: it is the key and the title on one line. */}
         {condensed ? null : (
           <>
-            <span className="min-w-0 [overflow-wrap:anywhere] max-md:hidden" {...authorText}>
+            <span
+              className="hidden min-w-0 [overflow-wrap:anywhere] layout-md:inline"
+              {...authorText}
+            >
               {project}
             </span>
-            <span aria-hidden="true" className="shrink-0 max-md:hidden" {...pageChrome}>
+            <span aria-hidden="true" className="hidden shrink-0 layout-md:inline" {...pageChrome}>
               ›
             </span>
           </>
         )}
         {(condensed ? [] : drawn).map((ancestor, index) => (
           <span
-            className="flex min-w-0 flex-wrap items-center gap-2 max-md:shrink-0 max-md:flex-nowrap max-md:gap-x-1"
+            className="flex min-w-0 shrink-0 flex-nowrap items-center gap-x-1 gap-y-2 layout-md:shrink layout-md:flex-wrap layout-md:gap-x-2"
             key={ancestor.key}
           >
             {/* No `dispatch-inline-link`: that class is for a link inside a sentence's line box,
@@ -146,7 +150,7 @@ export function IssueIdentityRow({
                   {" "}
                   <span
                     aria-hidden="true"
-                    className={`inline-block align-bottom whitespace-nowrap max-md:hidden ${pageInkText}`}
+                    className={`hidden align-bottom whitespace-nowrap layout-md:inline-block ${pageInkText}`}
                     data-breadcrumb-title=""
                   >
                     {chipWords(ancestor.title, CRUMB_TITLE_LIMIT)}
@@ -184,7 +188,7 @@ export function IssueIdentityRow({
             44 px press square a finger is owed, which the floors it overrides carried (Part 5,
             22.3, read by the hit-target audit of `e2e/header-ask-card.e2e.ts`). */}
         <CopyRefButton
-          className="ds-control size-7 min-h-7! min-w-7! max-md:hidden!"
+          className="ds-control hidden! size-7 min-h-7! min-w-7! layout-md:inline-flex!"
           primary={{ label: `issue key ${issueKey}`, value: issueKey }}
           route={{ key: issueKey, kind: "issue" }}
         />

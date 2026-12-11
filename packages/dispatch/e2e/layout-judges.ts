@@ -1,10 +1,12 @@
 /** The layout rows' judges: each turns one reading the page returned (`measureLayout`,
- *  `measureWidths`, `measureIssueGeometry`) into the failures a row prints. They touch no page,
- *  so the unit tests (`e2e/__tests__/layout-check.test.ts`) and the instrument's own rows
- *  (`e2e/layout-measure.stub.e2e.ts`) judge readings they write as well. `e2e/layout-check.ts`
- *  and `e2e/layout-equal-frame.ts` take the readings in the browser. */
+ *  `measureWidths`, `measureIssueGeometry`, `measureHeaderFrame`) into the failures a row prints.
+ *  They touch no page, so the unit tests (`e2e/__tests__/layout-check.test.ts`) and the
+ *  instrument's own rows (`e2e/layout-measure.stub.e2e.ts`) judge readings they write as well.
+ *  `e2e/layout-check.ts` and `e2e/layout-equal-frame.ts` take the readings in the browser. */
+import { DEFAULT_MARGIN_WIDTH } from "../web/src/features/margin/margin-width";
 import {
   compareIssueBoxes,
+  type HeaderFrameReading,
   type IssueBox,
   type IssueGeometry,
   type IssueSnapshot,
@@ -306,6 +308,58 @@ export function judgeIssueGeometry(place: ReadingPlace, reading: IssueGeometry):
   }
   return details.map((detail) => ({
     message: `${where}: ${detail}`,
+    place,
+    type: "issue-geometry",
+  }));
+}
+
+/** Judges the header where the comment drawer, open at its default width, leaves the page frame
+ *  P below 768 px in a window wider than that (`measureHeaderFrame`). P comes first: the root's
+ *  client width less that drawer, 516 px at 900 px with no classic scrollbar, and no part is
+ *  judged against another P. Then each part must take its value below a 768 px frame
+ *  (`layout-md:`), not the window's: Pin's and Close issue's words in a 1 px clipped box with
+ *  their marks drawn, the identity row's tree on one line, Edit title and the waiting count
+ *  36 px tall, and the pull-request line's top padding and the state line's column gap 12 px. */
+export function judgeHeaderFrame(
+  place: ReadingPlace,
+  reading: HeaderFrameReading
+): LayoutFailure[] {
+  const where = placeText(place);
+  const { client, drawer, page } = reading.frame;
+  const expectedPage = client - DEFAULT_MARGIN_WIDTH;
+  if (Math.abs(page - expectedPage) > 1)
+    return [
+      {
+        message:
+          `${where}: [data-page-frame] is ${px(page)} wide beside a ${px(drawer)} drawer, not ` +
+          `the ${px(expectedPage)} a ${px(client)} root leaves beside the comment drawer's ` +
+          `default ${DEFAULT_MARGIN_WIDTH} px`,
+        place,
+        type: "issue-geometry",
+      },
+    ];
+  const details = reading.missing.map((selector) => `no ${selector} to read`);
+  for (const { markDrawn, name, words } of reading.acts) {
+    if (words.width > 1 || words.height > 1 || words.clipPath === "none")
+      details.push(
+        `${name}'s words are drawn in a ${px(words.width)} × ${px(words.height)} box ` +
+          `(clip-path ${words.clipPath}), not hidden in a 1 px clipped box`
+      );
+    if (!markDrawn) details.push(`${name}'s mark is not drawn`);
+  }
+  if (reading.treeWrap !== undefined && reading.treeWrap !== "nowrap")
+    details.push(`the identity row's tree has flex-wrap ${reading.treeWrap}, not nowrap`);
+  for (const [part, value, expected] of [
+    ["Edit title's height", reading.editTitleHeight, 36],
+    ["the pull-request line's top padding", reading.pullPaddingTop, 12],
+    ["the state line's column gap", reading.stateColumnGap, 12],
+    ["the waiting count's height", reading.whoseTurnHeight, 36],
+  ] as const) {
+    if (value !== undefined && roundHundredths(value) !== expected)
+      details.push(`${part} is ${px(value)}, not ${expected} px`);
+  }
+  return details.map((detail) => ({
+    message: `${where}: ${detail} (P ${px(page)}, below a 768 px frame)`,
     place,
     type: "issue-geometry",
   }));

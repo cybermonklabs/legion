@@ -161,11 +161,11 @@ export function IssueHeader({
   // Pin and Close issue, at the right of the tree: `data-issue-action="pin"` is the pin's
   // contract with `Shift+P` (`useHeaderKeys.ts`), which presses this control.
   //
-  // Below 768 px each is its mark alone, with its words in its name and drawn nowhere
-  // (`max-md:sr-only`, as the Inbox's own controls shrink): drawn, "Pin" and "Close issue" took
-  // more room than the row has at 390 px, so the two fell onto a row of their own under the
-  // tree (step 9's review, fix 7; the design's Part 5, 21.2 rule 9). Each keeps the 44 px press
-  // square `ds-control` draws around it under a finger (`pageHeaderAct`).
+  // Below a 768 px frame each is its mark alone, with its words in its name and drawn nowhere
+  // (`sr-only layout-md:not-sr-only`, as the Inbox's own controls shrink): drawn, "Pin" and
+  // "Close issue" took more room than the row has at 390 px, so the two fell onto a row of their
+  // own under the tree (step 9's review, fix 7; the design's Part 5, 21.2 rule 9). Each keeps the
+  // 44 px press square `ds-control` draws around it under a finger (`pageHeaderAct`).
   const controls = (
     <>
       <button
@@ -182,8 +182,8 @@ export function IssueHeader({
         type="button"
         {...pageChrome}
       >
-        <PinIcon className="md:hidden" pinned={state.pinned} />
-        <span className="max-md:sr-only">
+        <PinIcon className="layout-md:hidden" pinned={state.pinned} />
+        <span className="sr-only layout-md:not-sr-only">
           {state.pinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
         </span>
       </button>
@@ -196,8 +196,8 @@ export function IssueHeader({
           type="button"
           {...pageChrome}
         >
-          <CloseIssueIcon className="md:hidden" />
-          <span className="max-md:sr-only">
+          <CloseIssueIcon className="layout-md:hidden" />
+          <span className="sr-only layout-md:not-sr-only">
             {pendingStatus === "done" ? ANSWER_LINES.saving_close : CONTROL_LABELS.close_issue}
           </span>
         </button>
@@ -247,9 +247,9 @@ export function IssueHeader({
           filled the screen, which the change exists to prevent.
 
           The band takes no padding under its last row. The line under it (`IssuePropertiesRow`)
-          holds the gap: 4 px with a mouse from 768 px up, and 12 px below that width or under
-          any coarse pointer, so the line clears Edit title's box and its touch square without
-          changing the band's height. */}
+          holds the gap: 4 px with a mouse from a 768 px frame up, and 12 px below that width or
+          under any coarse pointer, so the line clears Edit title's box and its touch square
+          without changing the band's height. */}
       {/* The box that holds the block's place in the page's flow. While the block draws its slim
           band the box keeps the height the block draws whole (`useIdentityBlock`), so the page
           under it stays where the reader left it: a block that shrank in the flow would move the

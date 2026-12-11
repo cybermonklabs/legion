@@ -124,9 +124,9 @@ export function DeclineIcon({ className }: { className?: string }) {
   );
 }
 
-/** Close issue's mark, which stands for its words below 768 px, where the header's row has no
- *  room for them (step 9's review, fix 7): a ring with a check in it, the mark an issue that is
- *  done carries. */
+/** Close issue's mark, which stands for its words below a 768 px frame, where the header's row
+ *  has no room for them (step 9's review, fix 7): a ring with a check in it, the mark an issue
+ *  that is done carries. */
 export function CloseIssueIcon({ className }: { className?: string }) {
   return (
     <StrokeIcon className={className}>

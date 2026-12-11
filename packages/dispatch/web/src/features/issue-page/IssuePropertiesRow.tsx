@@ -72,23 +72,23 @@ export function IssuePropertiesRow({
     <div
       // The `state` part stands inside the identity block, which has the header's own padding
       // already, so it draws bare there, 12 px below the row above it and 8 px above the
-      // title. A control is 36 px tall below 768 px and its press square 44 px (the design's
-      // 15.1), so each line's squares reach 4 px past it: at 8 px the waiting count's square,
-      // which `styles.css` centres a pixel above its box, reached 1 px into the square of the
-      // copy control and of Pin on the row above (step 9's review, the 390 px hit targets of
-      // Part 5, 22.3). 12 px is the step of the scale that leaves the two lines apart.
-      // Below 768 px the state line's controls stand 12 px apart, not 8: each is 36 px with a
-      // 44 px press square, which reaches 4 px past it on each side, so at 8 px the status's
-      // square and the priority's overlapped by 3 px (the audit of press squares, Part 5,
-      // 22.3). The card's head holds its controls apart by the same step (`AskFrameHead`).
-      // The line below the title leaves 12 px below 768 px, where Edit title's 36 px box
+      // title. A control is 36 px tall below a 768 px frame and its press square 44 px (the
+      // design's 15.1), so each line's squares reach 4 px past it: at 8 px the waiting count's
+      // square, which `styles.css` centres a pixel above its box, reached 1 px into the square
+      // of the copy control and of Pin on the row above (step 9's review, the 390 px hit targets
+      // of Part 5, 22.3). 12 px is the step of the scale that leaves the two lines apart.
+      // Below a 768 px frame the state line's controls stand 12 px apart, not 8: each is 36 px
+      // with a 44 px press square, which reaches 4 px past it on each side, so at 8 px the
+      // status's square and the priority's overlapped by 3 px (the audit of press squares,
+      // Part 5, 22.3). The card's head holds its controls apart by the same step (`AskFrameHead`).
+      // The line below the title leaves 12 px below a 768 px frame, where Edit title's 36 px box
       // extends past the title's 30 px line, and under any coarse pointer, where its 44 px
       // press square extends farther. The title and its sticky band keep their own height;
       // this line clears the whole target without changing either control's press behavior.
-      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-2 text-sm leading-5 empty:hidden ${
+      className={`flex min-w-0 flex-wrap items-center gap-y-2 text-sm leading-5 empty:hidden ${
         part === "state"
-          ? "mt-3 pb-2 max-md:gap-x-3"
-          : `border-b pt-1 pb-2 max-md:pt-3 [@media(any-pointer:coarse)]:pt-3 @min-[761px]/frame:gap-x-3 ${frameRailOffset} ${framePageInset} ${pageLineBorder}`
+          ? "mt-3 gap-x-3 pb-2 layout-md:gap-x-2"
+          : `gap-x-2 border-b pt-3 pb-2 layout-md:pt-1 [@media(any-pointer:coarse)]:pt-3 @min-[761px]/frame:gap-x-3 ${frameRailOffset} ${framePageInset} ${pageLineBorder}`
       } ${pageMutedText}`}
       data-issue-header-inset={part === "state" ? undefined : "properties"}
       data-testid={part === "pull" ? "issue-pull-line" : "issue-state-actions"}
@@ -190,7 +190,7 @@ function WhoseTurnCount({ issue }: { issue: IssueDetails }): ReactNode {
     // 21.2 rules 7 and 8; the triage's item 55). It is a control, because the reader
     // acts on what it counts (the prototype's `.waitchip`).
     <button
-      className={`ds-control inline-flex h-7 shrink-0 items-center gap-2 text-xs font-semibold max-md:h-9 ${dsOrangeText} ${focusVisibleRing}`}
+      className={`ds-control inline-flex h-9 shrink-0 items-center gap-2 text-xs font-semibold layout-md:h-7 ${dsOrangeText} ${focusVisibleRing}`}
       data-testid="issue-whose-turn"
       onClick={pressCount}
       type="button"
@@ -207,7 +207,7 @@ function WhoseTurnCount({ issue }: { issue: IssueDetails }): ReactNode {
     </button>
   ) : agentsTurn > 0 ? (
     <span
-      className={`inline-flex h-7 shrink-0 items-center text-xs font-semibold max-md:h-9 ${pageQuietText}`}
+      className={`inline-flex h-9 shrink-0 items-center text-xs font-semibold layout-md:h-7 ${pageQuietText}`}
       data-testid="issue-whose-turn"
       {...pageChrome}
     >

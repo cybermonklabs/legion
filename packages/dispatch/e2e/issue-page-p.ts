@@ -494,7 +494,7 @@ export function shortControls(page: Page, key: string): Promise<string[]> {
           .filter(([, control]) => control !== null)
           // A control the width does not draw is no control held to 24 px: below 768 px the
           // control that copies the key is hidden and the "⋯" menu's Copy reference stands for it
-          // (`IssueIdentityRow`'s `max-md:hidden`; the design's 11.3).
+          // (`IssueIdentityRow`'s `hidden! layout-md:inline-flex!`; the design's 11.3).
           .filter(([, control]) => (control?.getClientRects().length ?? 0) > 0)
           .map(([name, control]) => [name, control?.getBoundingClientRect().height ?? 0] as const)
           .filter(([, height]) => height < 24 - 0.5)
