@@ -355,15 +355,36 @@ func ApprovalQuestion(documents []model.AskApprovalDocument, summary string) str
 	return question + " " + summary
 }
 
-// ApprovalQuestionText is the question an approval request stores, ApprovalQuestion of documents
-// and summary with line feeds alone but in the body of a display formula, whose bytes are the
-// formula's (pmdoc.DisplayGrammar.LineFeeds), since every reader is shown the question as the
-// tree the server reads it into. The summary is read where the question holds it, after the
-// documents' names, whatever a name holds: a `$$` that starts the summary opens no formula, and a
-// formula of the summary that a name's code fence holds is code, whose line endings are line
-// feeds. A read that panicked is the error, pmdoc.ErrPanic.
+// ApprovalQuestionText is the question an approval request stores: the prefix ApprovalQuestion
+// builds, as built, then summary with line feeds alone but in the body of a display formula, whose
+// bytes are the formula's (pmdoc.DisplayGrammar.LineFeeds), since every reader is shown the
+// question as the tree the server reads it into. The summary is read where the question holds it,
+// after the documents' names, whatever a name holds: a `$$` that starts the summary opens no
+// formula, and a formula of the summary that a name's code fence holds is code, whose line endings
+// are line feeds. The prefix keeps its bytes, a name's carriage return among them, so the release
+// before, which reads a summary only after the prefix as built (ApprovalAskSummary), reads each
+// question this one writes. The prefix reads alone as it reads in the question, since its last
+// line, which ends "(version N)?", opens and closes no formula. A read that panicked is the error,
+// pmdoc.ErrPanic.
 func ApprovalQuestionText(documents []model.AskApprovalDocument, summary string) (string, error) {
-	return pmdoc.DisplayGrammarNow().LineFeeds(ApprovalQuestion(documents, summary))
+	prefix := ApprovalQuestion(documents, "")
+	if summary == "" {
+		return prefix, nil
+	}
+	grammar := pmdoc.DisplayGrammarNow()
+	lined, err := grammar.LineFeeds(ApprovalQuestion(documents, summary))
+	if err != nil {
+		return "", err
+	}
+	linedPrefix, err := grammar.LineFeeds(prefix)
+	if err != nil {
+		return "", err
+	}
+	read, ok := strings.CutPrefix(lined, linedPrefix+" ")
+	if !ok {
+		return "", fmt.Errorf("the approval question's prefix %q reads otherwise beside its summary", prefix)
+	}
+	return prefix + " " + read, nil
 }
 
 func joinWithAnd(parts []string) string {
@@ -376,9 +397,10 @@ func joinWithAnd(parts []string) string {
 // ApprovalAskSummary parses the summary after the server-owned approval question prefix. A
 // question naming the request's first document alone is read too: that is what the release before
 // the one that grew a request to two documents writes when a version move rewords such a request
-// during a rolling deploy. Each prefix is tried as built and then with its line endings read as
-// the question that holds it stores them (ApprovalQuestionText), which a name holding a carriage
-// return changes. A read of a prefix's line endings that panicked is the error, pmdoc.ErrPanic.
+// during a rolling deploy. Each prefix is tried as built, as this release writes it, and then with
+// its line endings read, as a question a later release stores with them read holds it, which a
+// name holding a carriage return changes. A read of a prefix's line endings that panicked is the
+// error, pmdoc.ErrPanic.
 func ApprovalAskSummary(ask model.Ask) (string, error) {
 	candidates := [][]model.AskApprovalDocument{ask.Approval.Documents}
 	if len(ask.Approval.Documents) > 1 {

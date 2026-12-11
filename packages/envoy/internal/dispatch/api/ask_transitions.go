@@ -180,19 +180,17 @@ func answerLineFeeds(text *string) (*string, error) {
 }
 
 // reviewReasonOf is a review's reason as the review stores it, nil for none or for a blank one:
-// trimmed first, then read as an answer's text is (answerLineFeeds), so its formulas are found in
-// the text as it is stored. A trim after the read could turn an indented code line into a fence,
-// or an indented `$$` into a formula's opening, and store its carriage returns the wrong way. A
-// read of its line endings that panicked is the error.
+// trimmed, then read as an answer's text is (trimmedDisplayLineFeeds). A read of its line endings
+// that panicked is the error.
 func reviewReasonOf(text *string) (*string, error) {
 	if text == nil {
 		return nil, nil
 	}
-	trimmed := strings.TrimSpace(*text)
-	if trimmed == "" {
-		return nil, nil
+	lined, err := trimmedDisplayLineFeeds(*text)
+	if err != nil || lined == "" {
+		return nil, err
 	}
-	return answerLineFeeds(&trimmed)
+	return &lined, nil
 }
 
 // parseAnswerPrecondition decodes one of an answer's tri-state precondition fields, named field.
@@ -274,11 +272,13 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		return model.Ask{}, false
 	}
 	// The answer's text with line feeds alone but in the body of a display formula, whose bytes are
-	// the formula's (answerLineFeeds), read once: the ask's row, a block ask's document, the parties
-	// it names and an approval's review all take this one text, and every reader is shown it as the
-	// tree the server reads it into. A read of its line endings that fails refuses the answer. It is
-	// bounded so, before the transition opens its own transaction: it rides the ask.answered event
-	// beside the ask's wording, so it takes the same bound.
+	// the formula's (answerLineFeeds), as sent, untrimmed: the ask's row, a block ask's document and
+	// the parties it names take this text, and every reader is shown it as the tree the server
+	// reads it into. An approval's review takes the text as a review stores it instead, trimmed
+	// and then read (reviewReasonOf, from the text as sent), since a trim can change which lines
+	// are a formula. A read of its line endings that fails refuses the answer. It is bounded so,
+	// before the transition opens its own transaction: it rides the ask.answered event beside the
+	// ask's wording, so it takes the same bound.
 	raw := input.Text
 	if input.Text != nil {
 		lined, err := answerLineFeeds(input.Text)
@@ -475,13 +475,10 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor model.Actor, kind, reason string, readBack askReadBack) (model.Ask, bool) {
 	kind = strings.TrimSpace(kind)
 	// The reason is markdown every reader of the resolution is shown as the tree the server reads
-	// it into, so it is trimmed and then read with line feeds alone but in the body of a display
-	// formula, whose bytes are the formula's (displayLineFeedsIn), as a comment's body is, before
-	// any rule below reads it. Trimmed first, so the formulas it keeps are those of the text it
-	// stores: a trim after the read could turn an indented line the read took for code into a
-	// fence or a formula's opener.
-	reason = strings.TrimSpace(reason)
-	if err := displayLineFeedsIn(&reason); err != nil {
+	// it into, so it is stored trimmed and with line feeds alone but in the body of a display
+	// formula (trimmedDisplayLineFeeds), as a comment's body is, before any rule below reads it.
+	reason, err := trimmedDisplayLineFeeds(reason)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
@@ -611,14 +608,15 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	if !ok {
 		return model.Ask{}, false
 	}
-	// Trimmed and then read, as recordResolution reads a reason (displayLineFeedsIn).
+	// Read as recordResolution reads a reason (trimmedDisplayLineFeeds).
 	note := ""
 	if input.Note != nil {
-		note = strings.TrimSpace(*input.Note)
-		if err := displayLineFeedsIn(&note); err != nil {
+		lined, err := trimmedDisplayLineFeeds(*input.Note)
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return model.Ask{}, false
 		}
+		note = lined
 	}
 	// The note is the resolution's reason and rides the ask.resolved event, so it takes the
 	// event's bound; before the transition opens its transaction, so nothing is written.

@@ -891,14 +891,19 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == body.State {
-			// The reasons compared as each is stored: the sent one as recordResolution stores it,
-			// trimmed and then read with line feeds alone but in the body of a display formula,
-			// whose bytes are the formula's (displayLineFeedsIn), and the stored one, which a write
-			// stored trimmed, read the same way, as every reader of it reads it, so a reason an
-			// earlier write stored with its carriage returns is still the reason sent again.
+			// The reasons compared as each is stored: the sent one as recordResolution stores it
+			// (trimmedDisplayLineFeeds), and the stored one, which a write stored trimmed, read with
+			// line feeds alone but in the body of a display formula (displayLineFeedsIn), as every
+			// reader of it reads it, so a reason an earlier write stored with its carriage returns is
+			// still the reason sent again.
 			sent, current := body, body
-			sent.Reason, current.Reason = strings.TrimSpace(sent.Reason), resolution.Reason
-			if err := displayLineFeedsIn(&sent.Reason, &current.Reason); err != nil {
+			current.Reason = resolution.Reason
+			lined, err := trimmedDisplayLineFeeds(sent.Reason)
+			if err == nil {
+				sent.Reason = lined
+				err = displayLineFeedsIn(&current.Reason)
+			}
+			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -917,16 +922,20 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == model.AskResolutionDeclined {
 			warnLoneCRActSession(r, actor, body.Actor)
-			// The notes compared as each is stored: the sent one as recordDecline stores it,
-			// trimmed and then read with line feeds alone but in the body of a display formula
-			// (displayLineFeedsIn), and the stored one, which a write stored trimmed, read the same
-			// way, as every reader of it reads it, so a note an earlier write stored with its
-			// carriage returns is still the note sent again.
+			// The notes compared as each is stored: the sent one as recordDecline stores it
+			// (trimmedDisplayLineFeeds), and the stored one, which a write stored trimmed, read with
+			// line feeds alone but in the body of a display formula (displayLineFeedsIn), as every
+			// reader of it reads it, so a note an earlier write stored with its carriage returns is
+			// still the note sent again.
 			note, stored := "", resolution.Reason
+			var err error
 			if body.Reason != nil {
-				note = strings.TrimSpace(*body.Reason)
+				note, err = trimmedDisplayLineFeeds(*body.Reason)
 			}
-			if err := displayLineFeedsIn(&note, &stored); err != nil {
+			if err == nil {
+				err = displayLineFeedsIn(&stored)
+			}
+			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}

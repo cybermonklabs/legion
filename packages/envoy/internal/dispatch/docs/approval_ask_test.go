@@ -49,13 +49,14 @@ func TestApprovalAskSummaryRoundTripsATwoDocumentQuestion(t *testing.T) {
 	}
 }
 
-// On a build that creates math, an approval request's question is stored with line feeds alone but
-// in the body of a display formula (ApprovalQuestionText), its summary read where the question
-// holds it, after the documents' names: a name that opens a code fence holds the summary's formula
-// in code, whose carriage returns are line feeds; a formula on a later line of the summary keeps its
-// body's; and a `$$` that starts the summary opens no formula, so its carriage returns are line
-// feeds. ApprovalAskSummary reads each summary back as the question holds it, from a question whose
-// prefix the read changed too, a name holding a CR LF.
+// On a build that creates math, an approval request's question is stored as ApprovalQuestionText
+// makes it: its prefix as built, then its summary with line feeds alone but in the body of a
+// display formula, read where the question holds it, after the documents' names. A name that opens
+// a code fence holds the summary's formula in code, whose carriage returns are line feeds; a
+// formula on a later line of the summary keeps its body's; a `$$` that starts the summary opens no
+// formula, so its carriage returns are line feeds; and a name's CR LF stays in the prefix, which
+// the release before reads only as built. ApprovalAskSummary reads each summary back, and also
+// reads a question whose prefix a later release stores with its line endings read.
 func TestAnApprovalQuestionReadsItsSummaryWhereTheQuestionHoldsIt(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes pmdoc's process-wide creation policy.
 	defer pmdoc.CreateStagedForTest()()
@@ -70,7 +71,7 @@ func TestAnApprovalQuestionReadsItsSummaryWhereTheQuestionHoldsIt(t *testing.T) 
 		{"a summary that starts with $$ after the name", "spec.md", "$$\r\na\r\nb\n$$",
 			"Approve spec.md (version 2)? $$\na\nb\n$$", "$$\na\nb\n$$"},
 		{"a name holding a CR LF", "notes\r\nx.md", "Ships it.",
-			"Approve notes\nx.md (version 2)? Ships it.", "Ships it."},
+			"Approve notes\r\nx.md (version 2)? Ships it.", "Ships it."},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			documents := []model.AskApprovalDocument{{ArtifactID: "artifact-1", Name: row.document, Version: 2, RequestedVersion: 2}}
@@ -87,6 +88,13 @@ func TestAnApprovalQuestionReadsItsSummaryWhereTheQuestionHoldsIt(t *testing.T) 
 			}
 		})
 	}
+	t.Run("a later release's question whose prefix it read", func(t *testing.T) {
+		documents := []model.AskApprovalDocument{{ArtifactID: "artifact-1", Name: "notes\r\nx.md", Version: 2, RequestedVersion: 2}}
+		later := model.Ask{ID: "approval-2", Question: "Approve notes\nx.md (version 2)? Ships it.", Approval: &model.AskApproval{Documents: documents}}
+		if read, err := ApprovalAskSummary(later); err != nil || read != "Ships it." {
+			t.Errorf("ApprovalAskSummary of the question %q = %q, %v, want %q", later.Question, read, err, "Ships it.")
+		}
+	})
 }
 
 // A rewording in a transaction no ledger joined is refused and changes nothing. With no ledger

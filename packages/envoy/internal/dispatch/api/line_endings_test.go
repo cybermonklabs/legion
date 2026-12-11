@@ -309,17 +309,19 @@ func TestACommentBodyKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 // On a build that creates math, each other write of a text a reader is shown as the tree the
 // server reads it into keeps every byte of the body of its display formula, as a comment's creation
 // does: an edited comment's body, a message's body, an edited message's body, an ask's answer, an
-// ask's question and option description, opened and edited, a resolution's reason, a decline's
-// note, an approval request's summary, a priority's description, written and edited over the
+// ask's question and option description, opened and edited, an ask's option label, a resolution's
+// reason, a review's reason, the review reason of an approval request's answer, a decline's note,
+// an approval request's summary, a priority's description, written and edited over the
 // description it read, the reason an issue is not architectural, written and edited, a question's
 // words, a constraint's five fields, a lens's verdict and finding, a finding added to a lens, a
 // risk's three texts and a result's reading are each stored with the formula's CR LF and lone
 // carriage return as they were sent and each other line ending a line feed, trimmed where the write
 // trims, and the display read of what is stored gives the formula the source it was sent with. A
-// write that trims a text it stores as a text of its own - a resolution's reason, a decline's note,
-// the reason an issue is not architectural and a question's words - trims it before it reads its
-// formulas, so those it keeps are the formulas of the text it stores, whatever an indented line the
-// trim moves to the margin opens there: a code fence or a display formula.
+// write that trims a text it stores as a text of its own - an option's label, a resolution's or a
+// review's reason, a decline's note, the reason an issue is not architectural and a question's
+// words - trims it before it reads its formulas, so those it keeps are the formulas of the text it
+// stores, whatever an indented line the trim moves to the margin opens there: a code fence or a
+// display formula.
 func TestEachBodyWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes pmdoc's process-wide creation policy.
 	handler, _ := blockAskHandler(t)
@@ -505,6 +507,16 @@ func TestEachBodyWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 			}), http.StatusOK, "edit the ask")
 			return askTexts(t, ask.ID)
 		}},
+		{"an ask's option label", trimmedAlone, func(t *testing.T, sent string) []string {
+			opened := answered(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey(t)+"/asks", map[string]any{
+				"question": "Which way?", "options": []map[string]string{{"label": sent}, {"label": "Hold"}},
+			}, "alice"), http.StatusCreated, "open the ask")
+			ask := readBlockAsk(t, handler, decodeBody[model.Ask](t, opened).ID)
+			if len(ask.Options) != 2 {
+				t.Fatalf("the ask holds the options %#v, want the two written", ask.Options)
+			}
+			return []string{ask.Options[0].Label}
+		}},
 		{"a resolution's reason", trimmedAlone, func(t *testing.T, sent string) []string {
 			key, _ := issueOn(t, rig.handler)
 			askID := openAskAs(t, rig.handler, key, "session-asking", "Which transport ships first?")
@@ -512,6 +524,36 @@ func TestEachBodyWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 				"kind": "resolved", "reason": sent,
 			}, "alice"), http.StatusOK, "resolve the ask")
 			return resolutionReason(t, askID)
+		}},
+		{"a review's reason", trimmedAlone, func(t *testing.T, sent string) []string {
+			_, artifactID := issueOn(t, handler)
+			answered(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", map[string]any{
+				"state": "changes_requested", "reason": sent,
+			}, "alice"), http.StatusCreated, "request changes")
+			reason := readApproval(t, handler, artifactID).Approval.Reason
+			if reason == nil {
+				t.Fatalf("the review of %s holds no reason", artifactID)
+			}
+			return []string{*reason}
+		}},
+		{"the review reason of an approval request's answer", trimmedAlone, func(t *testing.T, sent string) []string {
+			_, artifactID := issueOn(t, rig.handler)
+			requested := answered(t, sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests", map[string]any{
+				"actor": sessionActor(), "summary": "Approve the plan.",
+			}), http.StatusCreated, "request approval")
+			askID := decodeBody[struct {
+				Ask struct {
+					ID string `json:"id"`
+				} `json:"ask"`
+			}](t, requested).Ask.ID
+			answered(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
+				"selected": []string{docs.ApprovalOptionRequestChanges}, "text": sent, "expected_answer_at": nil,
+			}, "alice"), http.StatusOK, "answer the approval request")
+			reason := readApproval(t, rig.handler, artifactID).Approval.Reason
+			if reason == nil {
+				t.Fatalf("the review of %s the answer wrote holds no reason", artifactID)
+			}
+			return []string{*reason}
 		}},
 		{"a decline's note", trimmedAlone, func(t *testing.T, sent string) []string {
 			key, _ := issueOn(t, rig.handler)
@@ -669,7 +711,9 @@ func TestACompareOrRewriteReadsADisplayFormulaAsItsWriteStoresIt(t *testing.T) {
 	}
 	// closedAgain closes an ask of a new issue in state through PUT /api/v2/asks/{id}/state with
 	// sent as its reason, sends sent again, a retry that writes nothing, and then relined, another
-	// reason, which the route refuses as it refuses any reason sent over a closed ask.
+	// reason, which the route refuses as it refuses any reason sent over a closed ask. It then
+	// closes an ask with each text whose indentation the trim takes, and sends it again: a retry
+	// only where the route trims the reason sent before it reads its formulas, as the close did.
 	closedAgain := func(t *testing.T, state string) {
 		key, _ := issue(t)
 		askID := openAskAs(t, rig.handler, key, "session-asking", "Which transport ships first?")
@@ -695,6 +739,21 @@ func TestACompareOrRewriteReadsADisplayFormulaAsItsWriteStoresIt(t *testing.T) {
 		}
 		if reason := storedAskResolution(t, rig.database, askID).Reason; reason != stored {
 			t.Errorf("the ask's resolution holds the reason %q, want %q as the close stored it", reason, stored)
+		}
+		for _, indented := range []string{"    ```\n$$\na\rb\n$$", "    $$\na\rb\n$$"} {
+			key, _ := issue(t)
+			askID := openAskAs(t, rig.handler, key, "session-asking", "Which transport ships last?")
+			put := func() *httptest.ResponseRecorder {
+				t.Helper()
+				return dispatchRequest(t, rig.handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+					"state": state, "reason": indented,
+				}, "alice")
+			}
+			answered(t, put(), http.StatusOK, "close the ask "+state+" with an indented reason")
+			answered(t, put(), http.StatusOK, "close the ask "+state+" again with the same indented reason")
+			if count := countRows(t, rig.database, `select count(*) from events where issue_key = $1 and type = 'ask.resolved'`, key); count != 1 {
+				t.Errorf("the indented reason %q sent again left %d ask.resolved events, want 1", indented, count)
+			}
 		}
 	}
 	for _, entry := range []struct {

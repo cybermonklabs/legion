@@ -75,16 +75,16 @@ func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
 		return parsed, true, nil
 	case "none":
 		// The reason is markdown every reader of the issue is shown as the tree the server reads it
-		// into, so it is trimmed and then read with line feeds alone but in the body of a display
-		// formula, whose bytes are the formula's (displayLineFeedsIn), as a comment's body is:
-		// trimmed first, so the formulas it keeps are those of the text it stores. A read of its
-		// line endings that panicked is no refusal of the reason: it is answered as it is.
+		// into, so it is stored trimmed and with line feeds alone but in the body of a display
+		// formula (trimmedDisplayLineFeeds), as a comment's body is. A read of its line endings that
+		// panicked is no refusal of the reason: it is answered as it is.
 		reason := ""
 		if input.Reason != nil {
-			reason = strings.TrimSpace(*input.Reason)
-			if err := displayLineFeedsIn(&reason); err != nil {
+			lined, err := trimmedDisplayLineFeeds(*input.Reason)
+			if err != nil {
 				return nil, true, err
 			}
+			reason = lined
 		}
 		if reason == "" {
 			return nil, true, errorf(apicode.ComponentsInput, "components.reason must say why the issue is not architectural for mode none")
