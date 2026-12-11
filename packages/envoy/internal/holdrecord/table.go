@@ -92,13 +92,14 @@ type rules struct {
 	StreamsLower bool
 	// StoreRecovery: the store-recovery workflow, `envoy-infra store restore` and `envoy-infra store
 	// new-epoch` as the hold's operator after a loss of the hub's stores. Each is final and
-	// Stoppable like every other command: a lost store's or region's recovery restores each store
-	// in a run of its own and runs no new epoch (a restore stamps a new stream id itself), so each
-	// done restore completes the record, and a lost quorum's runs the new epoch alone. The restore
-	// is Repeatable and, with the new epoch, admitted after completion, so the next store's restore
-	// follows a complete record (afterComplete). A table without it, the one a command client or a
-	// broker built before it carries, refuses the workflow's commands ErrNotAdmitted; so a held
-	// restore runs only once the broker that serves the hold routes carries this table.
+	// Stoppable like every other command: a lost store's or region's recovery restores every
+	// backed-up store from one complete backup run in one restore operation and runs no new epoch
+	// (restore stamps new stream ids itself), so that operation's done entry completes the record.
+	// A lost quorum's recovery runs the new epoch alone. Restore is Repeatable; it and new-epoch
+	// are admitted after completion (afterComplete), so a later complete-run restore may follow a
+	// complete record. A table without it, the one a command client or a broker built before it
+	// carries, refuses the workflow's commands ErrNotAdmitted; so a held restore runs only once
+	// the broker that serves the hold routes carries this table.
 	StoreRecovery bool
 	// SelectionTTL: the selection-ttl workflow (WorkflowSelectionTTL), whose one command,
 	// CommandSelectionTTLRewrite, writes again with the record TTL each record of

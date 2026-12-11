@@ -10,12 +10,14 @@ go_library(
         "held.go",
         "manifest.go",
         "restore.go",
+        "run.go",
         "store.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/store",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/internal/flagerr",
+        "//packages/envoy/infra/internal/operatorname",
         "//packages/envoy/infra/writerhold",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/holdrecord",
@@ -37,6 +39,7 @@ go_test(
     srcs = [
         "manifest_test.go",
         "restore_run_test.go",
+        "run_validation_test.go",
         "store_test.go",
     ],
     data = glob(["testdata/**"]),

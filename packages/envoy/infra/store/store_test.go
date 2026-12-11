@@ -397,7 +397,7 @@ func loneHub(t *testing.T) (*natsgo.Conn, natsgo.JetStreamContext) {
 // archiveOf snapshots store on nc as a backup does (snapshotArchive) and uploads the archive to
 // bucket of storage under a name of its own (uploadArchive), returning the archive's name as its
 // receipt gives it.
-func archiveOf(t *testing.T, nc *natsgo.Conn, storage *Storage, bucket, store string) ArchiveRef {
+func archiveOf(t *testing.T, nc *natsgo.Conn, storage *Storage, bucket, store string) ObjectRef {
 	t.Helper()
 	mgr, err := jsm.New(nc, jsm.WithTimeout(snapshotRequest))
 	require.NoError(t, err)
@@ -406,7 +406,23 @@ func archiveOf(t *testing.T, nc *natsgo.Conn, storage *Storage, bucket, store st
 	object := "envoy-store/test-" + nuid.Next() + "/" + store + archiveSuffix
 	receipt, err := uploadArchive(testwait.Context(t), storage, io.Discard, store, bucket, object, archive.path)
 	require.NoError(t, err)
-	return ArchiveRef{Bucket: receipt.Bucket, Object: receipt.Object, Generation: receipt.Generation}
+	return ObjectRef{Bucket: receipt.Bucket, Object: receipt.Object, Generation: receipt.Generation}
+}
+
+// restoreOne exercises the actual private single-store machinery for per-archive wire tests.
+// Complete-run selection and preflight tests use RestoreRun or Command instead.
+func restoreOne(t *testing.T, ctx context.Context, nc *natsgo.Conn, storage *Storage, opts restoreOptions, stdout io.Writer) (Restored, error) {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "archive"+archiveSuffix)
+	if _, err := download(ctx, storage, opts.archive, path); err != nil {
+		return Restored{}, err
+	}
+	archive, err := readArchive(path, t.TempDir())
+	if err != nil {
+		return Restored{}, err
+	}
+	return restoreUnpacked(ctx, nc, archive, opts, stdout)
 }
 
 // streamID is stream's StreamIDMetadataKey on js.
@@ -551,19 +567,18 @@ func TestTheBackupLogsTheObjectAndGenerationOfEachUpload(t *testing.T) {
 	})
 }
 
-// A backup of a three-server hub, taken as the backup service (natsgrant.Backup, as a static
-// user) and restored on the same hub once every store is gone, as the topology service
-// (natsgrant.Topology, as the rehearsal's static user), from the copy outside the region, brings
+// A backup of a three-server hub, taken as the backup service and restored in one complete run
+// once every store is gone, as the synthetic HELD operator, from the copy outside the region, brings
 // back each store marked for backup: each message at its own stream sequence with its subject and
 // data, the first and last sequence and the message count as at the backup, and each bucket's
 // keys.
 func TestABackupRestoresEveryStoreOnAnEmptyHub(t *testing.T) {
 	t.Parallel()
 	backupSeed, backupKey := testnats.User(t)
-	topologySeed, topologyKey := testnats.User(t)
+	operatorSeed, operatorKey := testnats.User(t)
 	_, adminKey := testnats.User(t)
 	cluster := testnats.StartClusterConfig(t, 3, grantedAuthorization(adminKey,
-		grantedUser(backupKey, natsgrant.Backup()), grantedUser(topologyKey, natsgrant.Topology())))
+		grantedUser(backupKey, natsgrant.Backup()), grantedUser(operatorKey, natsgrant.Operator(natsgrant.OperatorPhaseHeld))))
 	url := cluster.Servers[0].URL()
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
@@ -597,17 +612,14 @@ func TestABackupRestoresEveryStoreOnAnEmptyHub(t *testing.T) {
 		require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "%s is still there", row.Name())
 	}
 
-	restoreConn := testnats.Connect(t, url, testnats.SeedOption(t, topologySeed), natsgo.CustomInboxPrefix(natsgrant.TopologyInbox))
+	restoreConn := testnats.Connect(t, url, testnats.SeedOption(t, operatorSeed), natsgo.CustomInboxPrefix(natsgrant.OperatorInbox), natsgo.Name(operatorname.Name()))
 	t.Cleanup(restoreConn.Close)
+	run, err := RestoreRun(testwait.Context(t), restoreConn, fake.storage(),
+		RestoreRunOptions{Bucket: outRegionBucket, ManifestPrefix: "envoy-store/manifests/", LostAt: time.Now()}, &out)
+	require.NoError(t, err)
 	restoredStores := map[string]Restored{}
-	for _, receipt := range receipts {
-		if receipt.Bucket != outRegionBucket {
-			continue
-		}
-		restored, err := Restore(testwait.Context(t), restoreConn, fake.storage(),
-			RestoreOptions{Archive: ArchiveRef{Bucket: receipt.Bucket, Object: receipt.Object, Generation: receipt.Generation}}, &out)
-		require.NoError(t, err, "restore %s", receipt.Store)
-		restoredStores[receipt.Store] = restored
+	for _, restored := range run.Stores {
+		restoredStores[restored.Store] = restored
 	}
 
 	for _, row := range rows {
@@ -696,7 +708,7 @@ func TestRestoreRefusesAStoreThatExists(t *testing.T) {
 	writeMessages(t, js, rowNamed(t, topology.Stream), 1)
 	id := streamID(t, js, topology.Stream)
 
-	_, err := Restore(testwait.Context(t), conn, fake.storage(), RestoreOptions{Archive: ref}, io.Discard)
+	_, err := restoreOne(t, testwait.Context(t), conn, fake.storage(), restoreOptions{archive: ref}, io.Discard)
 	require.ErrorContains(t, err, "refusing to restore ENVOY_NOTIFICATIONS: it exists, holding 3 messages and 0 consumers")
 	info, err := js.StreamInfo(topology.Stream)
 	require.NoError(t, err)
@@ -705,7 +717,7 @@ func TestRestoreRefusesAStoreThatExists(t *testing.T) {
 
 	t.Run("control: the store gone", func(t *testing.T) {
 		require.NoError(t, js.DeleteStream(topology.Stream))
-		restored, err := Restore(testwait.Context(t), conn, fake.storage(), RestoreOptions{Archive: ref}, io.Discard)
+		restored, err := restoreOne(t, testwait.Context(t), conn, fake.storage(), restoreOptions{archive: ref}, io.Discard)
 		require.NoError(t, err)
 		require.Equal(t, uint64(2), restored.Messages)
 	})
@@ -743,7 +755,7 @@ func TestRestoreReplacesOnlyAnEmptyStore(t *testing.T) {
 				require.NoError(t, err)
 			}
 			id := streamID(t, js, topology.Stream)
-			restored, err := Restore(testwait.Context(t), conn, fake.storage(), RestoreOptions{Archive: ref, ReplaceEmpty: true}, io.Discard)
+			restored, err := restoreOne(t, testwait.Context(t), conn, fake.storage(), restoreOptions{archive: ref, replaceEmpty: true}, io.Discard)
 			info, infoErr := js.StreamInfo(topology.Stream)
 			require.NoError(t, infoErr)
 			require.Equal(t, uint64(tc.wantMsgs), info.State.Msgs)
@@ -783,7 +795,7 @@ func TestARestoredStreamCarriesANewStreamID(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = updates.Unsubscribe() })
 
-			restored, err := Restore(testwait.Context(t), conn, fake.storage(), RestoreOptions{Archive: ref}, io.Discard)
+			restored, err := restoreOne(t, testwait.Context(t), conn, fake.storage(), restoreOptions{archive: ref}, io.Discard)
 			require.NoError(t, err)
 			require.Equal(t, previous, restored.PreviousStreamID)
 			require.NotEmpty(t, restored.StreamID)
@@ -827,7 +839,7 @@ func TestRestoreTakesTheArchiveItsReceiptNames(t *testing.T) {
 	require.NoError(t, js.DeleteStream(topology.Stream))
 	before := len(fake.taken())
 
-	restored, err := Restore(testwait.Context(t), conn, fake.storage(), RestoreOptions{Archive: ref}, io.Discard)
+	restored, err := restoreOne(t, testwait.Context(t), conn, fake.storage(), restoreOptions{archive: ref}, io.Discard)
 	require.NoError(t, err)
 	require.Equal(t, uint64(1), restored.Messages, "the restore took another archive than its receipt names")
 	requests := fake.taken()[before:]
@@ -942,10 +954,14 @@ no_auth_user: "admin"
 		{"--as operator on --servers", []string{"new-epoch", "--servers", uri, "--token-file", token, "--as", "operator", "--reason", "a lost quorum"},
 			"--servers is not taken with --as operator"},
 		{"--as operator without the hold's flags", []string{"restore", "--token-file", token, "--as", "operator", "--reason", "a lost store",
-			"--bucket", outRegionBucket, "--object", "envoy-store/x/ENVOY_NOTIFICATIONS.tar.gz", "--generation", "1"}, "--broker-url is required"},
+			"--bucket", outRegionBucket, "--manifest-prefix", "envoy-store/manifests/", "--lost-at", time.Now().Format(time.RFC3339Nano)}, "--broker-url is required"},
 		{"--as operator without --reason", []string{"new-epoch", "--token-file", token, "--as", "operator", "--nats", uri}, "--reason is required"},
 		{"the hold's flags --as topology", []string{"new-epoch", "--servers", uri, "--token-file", token, "--as", "topology", "--nats", uri},
 			"--nats is the hold's operator's"},
+		{"restore's retired topology identity", []string{"restore", "--as", "topology"}, "--as must be rehearsal or operator"},
+		{"restore's retired archive selector", []string{"restore", "--object", "archive"}, "a flag this command does not take"},
+		{"restore requires a prefix", []string{"restore", "--as", "rehearsal", "--bucket", outRegionBucket}, "--manifest-prefix is required"},
+		{"restore requires a fault time", []string{"restore", "--as", "rehearsal", "--bucket", outRegionBucket, "--manifest-prefix", "envoy-store/manifests/"}, "--lost-at is required"},
 	} {
 		var stdout, stderr bytes.Buffer
 		code := Command(testwait.Context(t), c.args, &stdout, &stderr, Deps{})
@@ -992,7 +1008,7 @@ func TestTheOperatorRestoreGrantCoversEveryRowMarkedForBackup(t *testing.T) {
 	require.NoError(t, err)
 	makeStores(t, js, rows, 1)
 	fake := newFakeStorage(t)
-	refs := map[string]ArchiveRef{}
+	refs := map[string]ObjectRef{}
 	for _, row := range rows {
 		writeMessages(t, js, row, 2)
 		refs[row.Name()] = archiveOf(t, admin, fake.storage(), outRegionBucket, row.Name())
@@ -1002,7 +1018,7 @@ func TestTheOperatorRestoreGrantCoversEveryRowMarkedForBackup(t *testing.T) {
 
 	// restoreAs restores ref's store as the user of seed, as the operator connects, and returns
 	// the restore's answer and each subject the server refused it.
-	restoreAs := func(seed string, ref ArchiveRef) (Restored, []string, error) {
+	restoreAs := func(seed string, ref ObjectRef) (Restored, []string, error) {
 		work, cancel := context.WithCancelCause(testwait.Context(t))
 		defer cancel(nil)
 		var mu sync.Mutex
@@ -1018,7 +1034,7 @@ func TestTheOperatorRestoreGrantCoversEveryRowMarkedForBackup(t *testing.T) {
 			}))
 		require.NoError(t, err)
 		defer nc.Close()
-		restored, err := Restore(work, nc, fake.storage(), RestoreOptions{Archive: ref, ReplaceEmpty: true}, io.Discard)
+		restored, err := restoreOne(t, work, nc, fake.storage(), restoreOptions{archive: ref, replaceEmpty: true}, io.Discard)
 		mu.Lock()
 		defer mu.Unlock()
 		return restored, slices.Clone(refused), err
@@ -1121,7 +1137,7 @@ func TestTheHeldOperatorRestoresTheCIStreamWithNoUpdate(t *testing.T) {
 		}))
 	require.NoError(t, err)
 	t.Cleanup(operator.Close)
-	restored, err := Restore(testwait.Context(t), operator, fake.storage(), RestoreOptions{Archive: ref, ReplaceEmpty: true}, io.Discard)
+	restored, err := restoreOne(t, testwait.Context(t), operator, fake.storage(), restoreOptions{archive: ref, replaceEmpty: true}, io.Discard)
 	require.NoError(t, err, "the held operator's restore of %s", stream)
 	msgs := sent(t)
 	subjects := subjectsOf(msgs)
@@ -1244,19 +1260,20 @@ func TestARegionRestoreRestoresBeforeTheProvisioningApply(t *testing.T) {
 	receipts, err := Backup(testwait.Context(t), admin, fake.storage(),
 		BackupOptions{Destinations: []string{inRegionBucket, outRegionBucket}, Prefix: "envoy-store", Started: time.Now(), RunID: nuid.Next()}, io.Discard)
 	require.NoError(t, err)
-	var outside []ArchiveRef
+	var outside []Receipt
 	for _, receipt := range receipts {
 		if receipt.Bucket == outRegionBucket {
-			outside = append(outside, ArchiveRef{Bucket: receipt.Bucket, Object: receipt.Object, Generation: receipt.Generation})
+			outside = append(outside, receipt)
 		}
 	}
 	require.Len(t, outside, len(rows), "one archive of each backed-up store outside the region")
 	emptyHub()
 
+	opts := RestoreRunOptions{Bucket: outRegionBucket, ManifestPrefix: "envoy-store/manifests/", LostAt: time.Now()}
+	run, err := RestoreRun(testwait.Context(t), admin, fake.storage(), opts, io.Discard)
+	require.NoError(t, err)
 	ids := map[string]string{}
-	for _, ref := range outside {
-		restored, err := Restore(testwait.Context(t), admin, fake.storage(), RestoreOptions{Archive: ref}, io.Discard)
-		require.NoError(t, err, "restore gs://%s/%s", ref.Bucket, ref.Object)
+	for _, restored := range run.Stores {
 		state := before[restored.Store]
 		require.Equal(t, state.Msgs, restored.Messages, "%s's messages", restored.Store)
 		require.Equal(t, state.LastSeq, restored.LastSeq, "%s's last sequence", restored.Store)
@@ -1304,10 +1321,9 @@ func TestARegionRestoreRestoresBeforeTheProvisioningApply(t *testing.T) {
 		_, err := reconcile.Apply(testwait.Context(t), js, updater, declared, reconcile.FixedNames)
 		require.NoError(t, err)
 		settle()
-		for _, ref := range outside {
-			_, err := Restore(testwait.Context(t), admin, fake.storage(), RestoreOptions{Archive: ref}, io.Discard)
-			require.ErrorContains(t, err, "refusing to restore", "a restore after the apply, of gs://%s/%s", ref.Bucket, ref.Object)
-			require.ErrorContains(t, err, "it exists, holding 0 messages")
+		_, err = RestoreRun(testwait.Context(t), admin, fake.storage(), opts, io.Discard)
+		for _, row := range rows {
+			require.ErrorContains(t, err, "refusing to restore "+row.Name()+": it exists, holding 0 messages", "a whole-run restore after the apply")
 		}
 		for _, row := range rows {
 			info, err := js.StreamInfo(row.Name())

@@ -1115,15 +1115,17 @@ const TopologyInbox = ReplyRoot + "._topology"
 // create and update of its stream by the stream's exact name, a bucket's stream being KV_<bucket>
 // and an object store's OBJ_<store> (topology.Store.Name), and the restore of that stream with its
 // chunks ($JS.API.STREAM.RESTORE.<stream> and $JS.SNAPSHOT.RESTORE.<stream>.*, the subject
-// nats-server names for a restore's chunks), which envoy-infra store restore sends in the
-// recovery rehearsal, whose hub runs no auth service and no writer hold and admits the synthetic
-// topology user in place of the hold's operator; and, after each store, for each of its declared
+// nats-server names for a restore's chunks); and, after each store, for each of its declared
 // consumers, the durable's info and create by its exact name, and the create with a filter token
 // after the name ($JS.API.CONSUMER.CREATE.<stream>.<durable>.>), since nats.go v1.55.0 sends the
 // create of a consumer of one filter subject other than > on the subject that ends in that filter
 // subject (jsm.go:515-525). It names no wildcard over a stream or a consumer. The table holds the
 // notification stream, so the grant holds its info, create, update and restore, and no consumer
 // of it.
+// Direct `envoy-infra store restore --as rehearsal` does not use this grant: on a hub without an
+// auth service or writer hold it uses the synthetic HELD operator, OperatorInbox and the canonical
+// operator client name, `envoy-infra hold <build> selection-ttl`. The separate
+// `store new-epoch --as topology` mode still uses the synthetic topology user.
 //
 // That is the grant before the cut, while the hub's streams are not operator-made: the topology
 // service makes and changes the stores the table declares and no other. Once they are, the auth

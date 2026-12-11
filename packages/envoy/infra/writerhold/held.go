@@ -50,6 +50,11 @@ type HeldCommand struct {
 	// Reads, when set, is what Change has read so far, which a stop after an UNKNOWN names
 	// (unknownLeft) beside RunHeld's own readings.
 	Reads func() []string
+	// Left, when set, supplements the change account in a stop after Postcheck or AppendDone
+	// fails. It names facts Change recorded that Change's stream-kind/write counts do not hold,
+	// such as restored stream ids. It must distinguish observed results from planned ids.
+	// A Change error still supplies its own *Left, as before.
+	Left func() string
 }
 
 // preflightAbsent are the streams of c.Absent that Set's preflight records as expected absence:
@@ -160,11 +165,20 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 		}
 		return id, stop(err, left)
 	}
+	changed := func() string {
+		left := describeChanges(changes)
+		if c.Left != nil {
+			if detail := c.Left(); detail != "" {
+				left += "; " + detail
+			}
+		}
+		return left
+	}
 	if _, err := Postcheck(ctx, nc, before, changes); err != nil {
-		return id, stop(err, describeChanges(changes))
+		return id, stop(err, changed())
 	}
 	if err := records.AppendDone(ctx, id, c.Command, outputs); err != nil {
-		return id, stop(err, describeChanges(changes))
+		return id, stop(err, changed())
 	}
 	if holdrecord.Final(d.Workflow, c.Command) {
 		fmt.Fprintf(stdout, "%s done in hold %s: release it with envoy-infra hold release --hold %s\n", c.Command, id, id)

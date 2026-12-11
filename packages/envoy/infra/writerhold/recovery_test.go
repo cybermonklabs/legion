@@ -25,7 +25,6 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest"
 	"github.com/sjawhar/envoy/internal/streamset"
@@ -764,7 +763,7 @@ func TestRecoveryModeRunsOnASurvivorWithNoMetaLeaderAndTwoGatedPods(t *testing.T
 
 // The recovery mode's hold is a store-recovery hold, whose journal takes the mode's commands in
 // order: `hold set` with the recovery id, then `store new-epoch` (a lost quorum) or `store restore`
-// (a lost store or region, repeatable, each done entry completing the record), then `hold release`.
+// (a lost store or region, one complete backup run per operation, repeatable), then `hold release`.
 // A mode that stops after its intent writes set's stop, after which `hold abort` ends the hold.
 // The mode sets only a store-recovery hold: --recovery beside another --workflow, an empty or
 // spaced recovery id, and --recovery on another word are usage errors (2), and --hold of a hold of
@@ -810,20 +809,28 @@ func TestRecoveryModesJournalTakesTheStoreRecoveryCommands(t *testing.T) {
 	require.Equal(t, []string{"hold set intent", "hold set done", "store new-epoch intent", "store new-epoch done", "hold release intent", "hold release done"},
 		journalEntries(r.journal(quorum)))
 
-	// A lost store: the mode on three gated servers, a restore of each of two stores, the release.
+	// A lost store: the mode on three gated servers, one complete-run restore, then release.
 	r.set(gatedPod(), gatedPod(), gatedPod())
 	code, _, stderr = r.recoveryMode()
 	require.Zero(t, code, "the mode for a lost store: %s", stderr)
 	store := r.row().HoldID
 	require.Equal(t, holdrecord.WorkflowStoreRecovery, r.journal(store).Workflow)
-	for _, restored := range []string{"KV_" + bus.SessionBucket, bus.Stream} {
-		_, err := r.records.Admit(ctx, store, holdrecord.Request{Command: "store restore"}, map[string]string{"store": restored})
-		require.NoError(t, err, "store restore of %s", restored)
-		require.NoError(t, r.records.AppendDone(ctx, store, "store restore", map[string]string{"store": restored}))
+	inputs := map[string]string{
+		"run_id": "complete-run", "bucket": "recovery-backup",
+		"manifest": "envoy-store/manifests/complete-run.json", "manifest_generation": "1796886923481029012",
+		"lost_at": "2026-12-08T00:46:12Z", "recovery_point": "2026-12-08T00:16:12Z", "age": "30m0s",
 	}
-	require.True(t, r.journal(store).Complete, "a done restore completes the record")
+	outputs := map[string]string{"run_id": "complete-run"}
+	_, err = r.records.Admit(ctx, store, holdrecord.Request{Command: "store restore"}, inputs)
+	require.NoError(t, err, "complete-run store restore after the mode's set")
+	require.NoError(t, r.records.AppendDone(ctx, store, "store restore", outputs))
+	recovered := r.journal(store)
+	require.True(t, recovered.Complete, "one done complete-run restore completes the record")
+	require.Len(t, recovered.Ops, 4, "hold set and one complete-run restore, each intent and done")
 	code, _, stderr = r.run(actionRelease, "--hold", store, "--reason", "the store is restored")
-	require.Zero(t, code, "release after the restores: %s", stderr)
+	require.Zero(t, code, "release after the complete-run restore: %s", stderr)
+	require.Equal(t, []string{"hold set intent", "hold set done", "store restore intent", "store restore done", "hold release intent", "hold release done"},
+		journalEntries(r.journal(store)))
 
 	// A mode that stops after its intent: set's stop, then hold abort.
 	r.set(r.runningPod("envoy-nats-0", "", nil, listenerConn()), gatedPod(), gatedPod())

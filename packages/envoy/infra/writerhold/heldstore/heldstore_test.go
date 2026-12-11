@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,7 +59,7 @@ func (d stackDisks) DiskID(_ context.Context, disk writerhold.DiskRef) (uint64, 
 // /upload/storage/v1/b/<bucket>/o?uploadType=media&name=<object>&ifGenerationMatch=0) stores the
 // body as a new generation and answers the bucket, the name and the generation, and a media read
 // (GET /storage/v1/b/<bucket>/o/<object>?alt=media&generation=<n>) answers exactly that
-// generation. Every other request is answered 400.
+// generation. objects.list returns only matching manifest names. Every other request is answered 400.
 type fakeStorage struct {
 	server  *httptest.Server
 	mu      sync.Mutex
@@ -96,6 +97,30 @@ func (f *fakeStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.objects[bucket+"\x00"+object+"\x00"+generation] = body
 		w.Header().Set("Content-Type", "application/json; charset=UTF-8")
 		_ = json.NewEncoder(w).Encode(map[string]string{"bucket": bucket, "name": object, "generation": generation, "size": strconv.Itoa(len(body))})
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/storage/v1/b/") && strings.HasSuffix(path, "/o"):
+		bucket, err := url.PathUnescape(strings.TrimSuffix(strings.TrimPrefix(path, "/storage/v1/b/"), "/o"))
+		prefix := query.Get("prefix")
+		if err != nil || bucket == "" || prefix == "" {
+			http.Error(w, "a list needs a bucket and prefix", http.StatusBadRequest)
+			return
+		}
+		latest := map[string]map[string]string{}
+		for key := range f.objects {
+			parts := strings.Split(key, "\x00")
+			if parts[0] != bucket || !strings.HasPrefix(parts[1], prefix) {
+				continue
+			}
+			old, _ := strconv.ParseUint(latest[parts[1]]["generation"], 10, 64)
+			generation, _ := strconv.ParseUint(parts[2], 10, 64)
+			if generation > old {
+				latest[parts[1]] = map[string]string{"bucket": bucket, "name": parts[1], "generation": parts[2]}
+			}
+		}
+		items := make([]map[string]string, 0, len(latest))
+		for _, name := range slices.Sorted(maps.Keys(latest)) {
+			items = append(items, latest[name])
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/storage/v1/b/"):
 		bucketPart, objectPart, named := strings.Cut(strings.TrimPrefix(path, "/storage/v1/b/"), "/o/")
 		bucket, bucketErr := url.PathUnescape(bucketPart)
@@ -115,11 +140,16 @@ func (f *fakeStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// archives backs up, on a server of the test's own, every store the table marks for backup, as the
-// lost hub held them, with n messages in each of written (archivedSubject), the notification
-// stream and the CI events stream each under a stream id of its own, which a restore replaces, and
-// returns each store's receipt.
-func archives(t *testing.T, fake *fakeStorage, written map[string]int) map[string]store.ArchiveRef {
+// archivedRun names a real complete backup and the fault time after its captures.
+type archivedRun struct {
+	receipt  store.ManifestReceipt
+	manifest store.Manifest
+	lostAt   time.Time
+}
+
+// archives backs up every marked store on a real server, with written's message counts, and
+// returns the complete manifest and a fault time after every capture.
+func archives(t *testing.T, fake *fakeStorage, written map[string]int) archivedRun {
 	t.Helper()
 	_, uri := testnats.Start(t)
 	conn := testnats.Connect(t, uri)
@@ -150,16 +180,52 @@ func archives(t *testing.T, fake *fakeStorage, written map[string]int) map[strin
 			}
 		}
 	}
-	receipts, err := store.Backup(testwait.Context(t), conn, fake.storage(),
-		store.BackupOptions{Destinations: []string{archiveBucket}, Prefix: "envoy-store", Started: time.Now(), RunID: nuid.Next()}, io.Discard)
+	var out bytes.Buffer
+	_, err = store.Backup(testwait.Context(t), conn, fake.storage(),
+		store.BackupOptions{Destinations: []string{archiveBucket}, Prefix: "envoy-store", Started: time.Now(), RunID: nuid.Next()}, &out)
 	if err != nil {
 		t.Fatalf("the backup: %v", err)
 	}
-	refs := map[string]store.ArchiveRef{}
-	for _, receipt := range receipts {
-		refs[receipt.Store] = store.ArchiveRef{Bucket: receipt.Bucket, Object: receipt.Object, Generation: receipt.Generation}
+	run := archivedRun{lostAt: time.Now().UTC()}
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var receipt store.ManifestReceipt
+		if err := json.Unmarshal([]byte(line), &receipt); err != nil {
+			t.Fatal(err)
+		}
+		if receipt.Event == store.ManifestEvent {
+			run.receipt = receipt
+		}
 	}
-	return refs
+	if run.receipt.Generation == "" {
+		t.Fatal("the backup printed no complete-run receipt")
+	}
+	fake.mu.Lock()
+	raw := fake.objects[run.receipt.Bucket+"\x00"+run.receipt.Object+"\x00"+run.receipt.Generation]
+	fake.mu.Unlock()
+	if err := json.Unmarshal(raw, &run.manifest); err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
+
+// inputs is the complete-run intent the command must record, including each capture and reference.
+func (r archivedRun) inputs(t *testing.T) map[string]string {
+	t.Helper()
+	earliest, err := time.Parse(time.RFC3339Nano, r.receipt.EarliestCapturedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := map[string]string{
+		"run_id": r.manifest.RunID, "bucket": r.receipt.Bucket, "manifest": r.receipt.Object,
+		"manifest_generation": r.receipt.Generation, "lost_at": r.lostAt.Format(time.RFC3339Nano),
+		"recovery_point": r.receipt.EarliestCapturedAt, "age": r.lostAt.Sub(earliest).String(), "replace_empty": "true",
+	}
+	for _, entry := range r.manifest.Archives {
+		inputs["object."+entry.Store] = entry.Object
+		inputs["generation."+entry.Store] = entry.Generation
+		inputs["captured_at."+entry.Store] = entry.CapturedAt
+	}
+	return inputs
 }
 
 // archivedSubject is the subject archives stores message i of a stream on, from first, the
@@ -240,16 +306,16 @@ func (h *heldStore) deps(op *writerhold.Operator) store.Deps {
 	}
 }
 
-// restore runs `envoy-infra store restore --as operator --replace-empty` of the archive ref names
-// on d, with the hold's flags and then extra, and returns its exit code, its stdout and its stderr.
-func (h *heldStore) restore(d store.Deps, ref store.ArchiveRef, extra ...string) (int, string, string) {
-	return h.restoreWith(d, io.Discard, ref, extra...)
+// restore runs one complete-run restore with the hold's flags and then extra.
+func (h *heldStore) restore(d store.Deps, run archivedRun, extra ...string) (int, string, string) {
+	return h.restoreWith(d, io.Discard, run, extra...)
 }
 
 // restoreWith is restore with each write of the command's stdout written to stdout too, as the
 // command writes it.
-func (h *heldStore) restoreWith(d store.Deps, stdout io.Writer, ref store.ArchiveRef, extra ...string) (int, string, string) {
-	args := append([]string{"restore", "--as", "operator", "--bucket", ref.Bucket, "--object", ref.Object, "--generation", ref.Generation,
+func (h *heldStore) restoreWith(d store.Deps, stdout io.Writer, run archivedRun, extra ...string) (int, string, string) {
+	args := append([]string{"restore", "--as", "operator", "--bucket", run.receipt.Bucket,
+		"--manifest-prefix", "envoy-store/manifests/", "--lost-at", run.lostAt.Format(time.RFC3339Nano),
 		"--replace-empty", "--reason", "the store is lost", "--broker-url", "https://broker.holdtest", "--token-file", h.hub.TokenFile,
 		"--verify-keys", "AAAA", "--signing-key-secret", "projects/holdtest/secrets/" + writerhold.SigningKeySecret,
 		"--nats", h.s.Cluster.URL()}, extra...)
@@ -398,108 +464,108 @@ func (w *atLine) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// `envoy-infra store restore --as operator` runs inside a store-recovery hold as the hold's
-// operator and writes its journal. On holdtest's stack, whose auth service refuses a held
-// operator connection whose client name lacks selection-ttl (BROKER_NATS_REQUIRE_SELECTION_TTL),
-// the command reaches the hub through writerhold.NewOperator's own connect (ConnectOperator, the
-// operator's one client name, operatorname.Name), with its archive read from a fake Cloud Storage:
-//
-//   - with no --hold, a restore with --replace-empty of the interest bucket, empty as the seeded
-//     hub holds it, prepares and sets a store-recovery hold, writes its intent naming the store
-//     and the archive, restores the archive's three messages under a new stream id, and writes its
-//     done entry naming that id, which completes the record;
-//   - the same restore again in that hold, the bucket now holding messages, is refused and writes
-//     a stop recording that it left the hub unchanged;
-//   - the notification stream's restore in that hold then completes the record again, and the hold
-//     is released.
-//
-// The control is the operator connecting under the client name the store command presented before
-// it ran in a hold, envoy-infra-store-restore: the auth service refuses it under the held grant,
-// so its restore changes nothing and writes no entry. It fails when restore --as operator runs
-// outside the hold (no hold set, no journal), when the table admits no `store restore`, or when the
-// command's operator connection lacks the operator's name.
+// One held command restores a complete run, records every capture/reference and every new stream
+// id, and refuses a repeated run over live stores without changing any target. The misnamed
+// operator control cannot connect or write a journal entry. Recovery starts again from empty
+// stores, not at the next archive of a partially completed command.
 func TestAHeldStoreRestoreRunsAsTheOperatorAndWritesItsJournal(t *testing.T) {
 	h := startHeldStore(t)
 	interest := "KV_" + bus.InterestBucket
-	refs := archives(t, h.fake, map[string]int{interest: 3, topology.Stream: 2})
+	run := archives(t, h.fake, map[string]int{interest: 3, topology.Stream: 2})
 	operator := h.deps(writerhold.NewOperator(h.hub, h.host))
 
-	code, stdout, _ := h.restore(operator, refs[interest], "--probe-token-file", h.hub.ProbeTokenFile)
+	code, stdout, stderr := h.restore(operator, run, "--probe-token-file", h.hub.ProbeTokenFile)
 	if code != 0 {
-		t.Fatalf("store restore --as operator with no --hold = %d, want 0", code)
+		t.Fatalf("whole-run restore = %d, want 0\n%s%s", code, stdout, stderr)
 	}
 	row := h.row()
 	if row.Phase != natsgrant.OperatorPhaseHeld || !strings.Contains(stdout, "prepared hold "+row.HoldID+" ("+string(holdrecord.WorkflowStoreRecovery)+")") {
-		t.Fatalf("the row is %s under hold %q after the restore, and its output does not name that store-recovery hold as prepared", row.Phase, row.HoldID)
+		t.Fatalf("the row/output does not name the held store-recovery operation: %+v\n%s", row, stdout)
 	}
 	id := row.HoldID
 	d := h.journal(id)
 	if d.Workflow != holdrecord.WorkflowStoreRecovery || !d.Complete || len(d.Ops) != 4 {
-		t.Fatalf("hold %s's journal is %s, complete %v, with %d entries, want a complete store-recovery record of hold set and store restore: %+v", id, d.Workflow, d.Complete, len(d.Ops), d.Ops)
+		t.Fatalf("want one complete restore operation after hold set: %+v", d)
 	}
 	intent, done := d.Ops[2], d.Ops[3]
-	wantInputs := map[string]string{"store": interest, "bucket": refs[interest].Bucket, "object": refs[interest].Object,
-		"generation": refs[interest].Generation, "replace_empty": "true"}
-	if intent.Command != store.CommandRestore || intent.State != holdrecord.StateIntent || !maps.Equal(intent.Inputs, wantInputs) {
-		t.Fatalf("the restore's intent is %+v, want store restore's intent with inputs %v", intent, wantInputs)
+	if intent.Command != store.CommandRestore || intent.State != holdrecord.StateIntent || !maps.Equal(intent.Inputs, run.inputs(t)) {
+		t.Fatalf("the restore intent is %+v, want inputs %v", intent, run.inputs(t))
 	}
-	if done.Command != store.CommandRestore || done.State != holdrecord.StateDone || done.Outputs["messages"] != "3" || done.Outputs["last_seq"] != "3" {
-		t.Fatalf("the restore's last entry is %+v, want its done entry naming 3 messages to seq 3", done)
+	if done.Command != store.CommandRestore || done.State != holdrecord.StateDone || done.Outputs["run_id"] != run.manifest.RunID {
+		t.Fatalf("want the whole-run done entry: %+v", done)
 	}
-	info := h.streamInfo(interest)
-	if info.State.Msgs != 3 || info.Config.Metadata[bus.StreamIDMetadataKey] == "" || info.Config.Metadata[bus.StreamIDMetadataKey] != done.Outputs["stream_id"] {
-		t.Fatalf("%s holds %d messages under stream id %q, and the done entry names stream id %q: want the archive's 3 under that id",
-			interest, info.State.Msgs, info.Config.Metadata[bus.StreamIDMetadataKey], done.Outputs["stream_id"])
+	for _, name := range store.BackedUpStores() {
+		info := h.streamInfo(name)
+		want := uint64(0)
+		if name == interest {
+			want = 3
+		} else if name == topology.Stream {
+			want = 2
+		}
+		newID := done.Outputs["stream_id."+name]
+		if info.State.Msgs != want || newID == "" || info.Config.Metadata[bus.StreamIDMetadataKey] != newID ||
+			done.Outputs["messages."+name] != strconv.FormatUint(want, 10) || done.Outputs["last_seq."+name] != strconv.FormatUint(want, 10) {
+			t.Fatalf("%s's state/id do not match its complete done entry: %+v / %+v", name, info, done)
+		}
 	}
-
-	code, _, stderr := h.restore(operator, refs[interest], "--hold", id)
+	notificationID := done.Outputs["stream_id."+topology.Stream]
+	code, _, stderr = h.restore(operator, run, "--hold", id)
 	if code != 1 || !strings.Contains(stderr, "refusing to restore "+interest+": it holds 3 messages") {
-		t.Fatalf("the restore over a store holding messages = %d, want 1 naming the refusal", code)
+		t.Fatalf("restore over live stores = %d, want refusal: %s", code, stderr)
 	}
 	d = h.journal(id)
 	stop := d.Ops[len(d.Ops)-1]
-	if d.Complete || stop.Command != store.CommandRestore || stop.State != holdrecord.StateStop || stop.Outputs["left"] != holdrecord.LeftUnchanged ||
-		!strings.Contains(stop.Outputs["reason"], "refusing to restore "+interest) {
-		t.Fatalf("after the refused restore the journal is complete %v and ends %+v, want store restore's stop recording %q", d.Complete, stop, holdrecord.LeftUnchanged)
+	if d.Complete || stop.State != holdrecord.StateStop || stop.Outputs["left"] != holdrecord.LeftUnchanged {
+		t.Fatalf("want an unchanged whole-run refusal: %+v", d)
 	}
-	if info := h.streamInfo(interest); info.State.Msgs != 3 {
-		t.Fatalf("the refused restore left %s holding %d messages, not 3", interest, info.State.Msgs)
+	if h.streamInfo(interest).State.Msgs != 3 || h.streamInfo(topology.Stream).Config.Metadata[bus.StreamIDMetadataKey] != notificationID {
+		t.Fatal("the refused whole-run preflight changed an earlier target")
 	}
 	entries := len(d.Ops)
-
 	t.Run("control: the operator under the store command's former name", func(t *testing.T) {
 		misnamed := writerhold.NewOperator(h.hub, h.host)
 		misnamed.Connect = func(context.Context) (*nats.Conn, error) {
 			return nats.Connect(h.s.Cluster.URL(), nats.UserInfo("service", holdrecordtest.OperatorToken), nats.CustomInboxPrefix(natsgrant.OperatorInbox),
 				nats.Name("envoy-infra-store-restore"), nats.Timeout(10*time.Second), nats.MaxReconnects(0))
 		}
-		code, _, stderr := h.restore(h.deps(misnamed), refs[topology.Stream], "--hold", id)
+		code, _, stderr := h.restore(h.deps(misnamed), run, "--hold", id)
 		if code == 0 || !strings.Contains(stderr, "connect to the hub as the operator") {
-			t.Fatalf("the restore whose operator lacks the operator's name = %d, want refused at its connect", code)
+			t.Fatalf("want refusal at the operator connect: %d %s", code, stderr)
 		}
-		if got := len(h.journal(id).Ops); got != entries {
-			t.Fatalf("the refused connect wrote %d journal entries", got-entries)
-		}
-		if info := h.streamInfo(topology.Stream); info.State.Msgs != 0 {
-			t.Fatalf("the refused connect restored %s: it holds %d messages", topology.Stream, info.State.Msgs)
+		if len(h.journal(id).Ops) != entries || h.streamInfo(topology.Stream).State.Msgs != 2 ||
+			h.streamInfo(topology.Stream).Config.Metadata[bus.StreamIDMetadataKey] != notificationID {
+			t.Fatal("the refused connect changed a stream or wrote a journal entry")
 		}
 	})
-
-	if code, _, _ := h.restore(operator, refs[topology.Stream], "--hold", id); code != 0 {
-		t.Fatalf("the notification stream's restore in hold %s = %d, want 0", id, code)
+	h.emptyBackedUpStores()
+	if code, _, stderr := h.restore(operator, run, "--hold", id); code != 0 {
+		t.Fatalf("restore restarted from empty stores = %d: %s", code, stderr)
 	}
 	d = h.journal(id)
 	done = d.Ops[len(d.Ops)-1]
-	if !d.Complete || done.Command != store.CommandRestore || done.State != holdrecord.StateDone || done.Outputs["store"] != topology.Stream {
-		t.Fatalf("after the notification stream's restore the journal is complete %v and ends %+v, want its done entry", d.Complete, done)
-	}
-	info = h.streamInfo(topology.Stream)
-	if info.State.Msgs != 2 || info.Config.Metadata[bus.StreamIDMetadataKey] != done.Outputs["stream_id"] ||
-		done.Outputs["stream_id"] == done.Outputs["previous_stream_id"] || done.Outputs["previous_stream_id"] == "" {
-		t.Fatalf("%s holds %d messages under %q, and the done entry names %q after %q: want the archive's 2 under a new id",
-			topology.Stream, info.State.Msgs, info.Config.Metadata[bus.StreamIDMetadataKey], done.Outputs["stream_id"], done.Outputs["previous_stream_id"])
+	if !d.Complete || done.State != holdrecord.StateDone || done.Outputs["stream_id."+topology.Stream] == notificationID {
+		t.Fatalf("want another complete whole-run restore with new ids: %+v", d)
 	}
 	h.s.Release(t, id)
+}
+
+// emptyBackedUpStores restarts the store-loss procedure from absent targets under the held grant.
+func (h *heldStore) emptyBackedUpStores() {
+	h.t.Helper()
+	nc, err := h.s.ConnectOperator(h.ctx)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer nc.Close()
+	js, err := nc.JetStream(testnats.MaxWait(h.t))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, name := range store.BackedUpStores() {
+		if err := js.DeleteStream(name); err != nil && err != nats.ErrStreamNotFound {
+			h.t.Fatalf("delete %s: %v", name, err)
+		}
+	}
 }
 
 // `envoy-infra store restore --as operator` restores the CI events stream (topology.CIEventsStream)
@@ -530,7 +596,7 @@ func TestAHeldStoreRestoreRunsAsTheOperatorAndWritesItsJournal(t *testing.T) {
 func TestAHeldStoreRestoreRestoresTheCIEventsStreamAsTheOperator(t *testing.T) {
 	h := startHeldStore(t)
 	ci := topology.CIEventsStream
-	ref := archives(t, h.fake, map[string]int{ci: 3})[ci]
+	run := archives(t, h.fake, map[string]int{ci: 3})
 	first := topology.CIEventsSubjectPrefix + ">"
 	spy := &requestSpy{}
 	op := writerhold.NewOperator(h.hub, h.host)
@@ -548,7 +614,7 @@ func TestAHeldStoreRestoreRestoresTheCIEventsStreamAsTheOperator(t *testing.T) {
 		return func(r spiedRequest) bool { return r.phase == natsgrant.OperatorPhaseHeld && r.subject == subject }
 	}
 
-	code, stdout, _ := h.restore(operator, ref, "--probe-token-file", h.hub.ProbeTokenFile)
+	code, stdout, _ := h.restore(operator, run, "--probe-token-file", h.hub.ProbeTokenFile)
 	if code != 0 {
 		t.Fatalf("store restore --as operator of %s with no --hold = %d, want 0", ci, code)
 	}
@@ -562,16 +628,21 @@ func TestAHeldStoreRestoreRestoresTheCIEventsStreamAsTheOperator(t *testing.T) {
 		t.Fatalf("hold %s's journal is %s, complete %v, with %d entries, want a complete store-recovery record of hold set and store restore: %+v", id, d.Workflow, d.Complete, len(d.Ops), d.Ops)
 	}
 	intent, done := d.Ops[2], d.Ops[3]
-	wantInputs := map[string]string{"store": ci, "bucket": ref.Bucket, "object": ref.Object, "generation": ref.Generation, "replace_empty": "true"}
+	wantInputs := run.inputs(t)
 	if intent.Command != store.CommandRestore || intent.State != holdrecord.StateIntent || !maps.Equal(intent.Inputs, wantInputs) {
 		t.Fatalf("the restore's intent is %+v, want store restore's intent with inputs %v", intent, wantInputs)
 	}
-	if done.Command != store.CommandRestore || done.State != holdrecord.StateDone || done.Outputs["store"] != ci ||
-		done.Outputs["messages"] != "3" || done.Outputs["last_seq"] != "3" {
-		t.Fatalf("the restore's last entry is %+v, want its done entry naming %s's 3 messages to seq 3", done, ci)
+	if done.Command != store.CommandRestore || done.State != holdrecord.StateDone || done.Outputs["run_id"] != run.manifest.RunID ||
+		done.Outputs["messages."+ci] != "3" || done.Outputs["last_seq."+ci] != "3" {
+		t.Fatalf("the restore's last entry is %+v, want its whole-run done entry naming %s's 3 messages to seq 3", done, ci)
 	}
-	if done.Outputs["previous_stream_id"] == "" || done.Outputs["stream_id"] == "" || done.Outputs["stream_id"] == done.Outputs["previous_stream_id"] {
-		t.Fatalf("the done entry names stream id %q after the archive's %q, want a new one", done.Outputs["stream_id"], done.Outputs["previous_stream_id"])
+	if done.Outputs["previous_stream_id."+ci] == "" || done.Outputs["stream_id."+ci] == "" || done.Outputs["stream_id."+ci] == done.Outputs["previous_stream_id."+ci] {
+		t.Fatalf("the done entry must name a new CI stream id: %+v", done)
+	}
+	for _, name := range store.BackedUpStores() {
+		if done.Outputs["stream_id."+name] == "" {
+			t.Fatalf("the whole-run done entry omits %s", name)
+		}
 	}
 	wantSubjects := map[string]uint64{}
 	for i := range 3 {
@@ -579,9 +650,9 @@ func TestAHeldStoreRestoreRestoresTheCIEventsStreamAsTheOperator(t *testing.T) {
 	}
 	info := h.streamInfo(ci, &nats.StreamInfoRequest{SubjectsFilter: ">"})
 	if info.State.Msgs != 3 || info.State.FirstSeq != 1 || info.State.LastSeq != 3 || !maps.Equal(info.State.Subjects, wantSubjects) ||
-		info.Config.Metadata[bus.StreamIDMetadataKey] != done.Outputs["stream_id"] {
+		info.Config.Metadata[bus.StreamIDMetadataKey] != done.Outputs["stream_id."+ci] {
 		t.Fatalf("%s holds %d messages, seq %d to %d, per subject %v, under stream id %q: want the archive's %v, seq 1 to 3, under the done entry's %q",
-			ci, info.State.Msgs, info.State.FirstSeq, info.State.LastSeq, info.State.Subjects, info.Config.Metadata[bus.StreamIDMetadataKey], wantSubjects, done.Outputs["stream_id"])
+			ci, info.State.Msgs, info.State.FirstSeq, info.State.LastSeq, info.State.Subjects, info.Config.Metadata[bus.StreamIDMetadataKey], wantSubjects, done.Outputs["stream_id."+ci])
 	}
 
 	sent := spy.requests()
@@ -614,23 +685,12 @@ func TestAHeldStoreRestoreRestoresTheCIEventsStreamAsTheOperator(t *testing.T) {
 	}
 	t.Logf("the spy read %d requests: %d under the prepare grant, none naming %s, and %s's info after its restore", len(sent), len(prepared), ci, ci)
 
-	// The control: the restored stream deleted, and the same restore in the hold, with a republish
-	// of one of its subjects set on the restored stream before its postcheck.
-	nc, err := h.s.ConnectOperator(h.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	js, err := nc.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := js.DeleteStream(ci); err != nil {
-		t.Fatalf("delete %s as the held operator: %v", ci, err)
-	}
-	nc.Close()
+	// The control restarts from empty targets, then sets a republish on CI between that store's
+	// restore and the whole-run postcheck. Other restored stores must also appear in the stop.
+	h.emptyBackedUpStores()
 	source, destination := archivedSubject(first, 0), "ciaudit.k0"
 	var republished error
-	republish := &atLine{line: `"event":"` + store.RestoreEvent + `"`, do: func() {
+	republish := &atLine{line: `"event":"` + store.RestoreEvent + `","store":"` + ci + `"`, do: func() {
 		republished = func() error {
 			nc, err := op.Connect(h.ctx)
 			if err != nil {
@@ -652,7 +712,7 @@ func TestAHeldStoreRestoreRestoresTheCIEventsStreamAsTheOperator(t *testing.T) {
 		}()
 	}}
 	mark := len(spy.requests())
-	code, _, stderr := h.restoreWith(operator, republish, ref, "--hold", id)
+	code, _, stderr := h.restoreWith(operator, republish, run, "--hold", id)
 	if !republish.ran || republished != nil {
 		t.Fatalf("control: the republish at the restore's line ran %v: %v", republish.ran, republished)
 	}
@@ -669,4 +729,122 @@ func TestAHeldStoreRestoreRestoresTheCIEventsStreamAsTheOperator(t *testing.T) {
 		!strings.Contains(stop.Outputs["reason"], refusal) || !strings.Contains(stop.Outputs["left"], ci+" restored") {
 		t.Fatalf("control: after the postcheck's refusal the journal is complete %v and ends %+v, want store restore's stop naming the refusal and the restored %s", d.Complete, stop, ci)
 	}
+	for _, name := range store.BackedUpStores() {
+		newID := h.streamInfo(name).Config.Metadata[bus.StreamIDMetadataKey]
+		if newID == "" || !strings.Contains(stop.Outputs["left"], name+" restored under the new stream id "+newID) ||
+			!strings.Contains(stop.Outputs["left"], name+" restored with 0 writes") {
+			t.Fatalf("postcheck stop lost %s's id or the existing change account: %+v", name, stop)
+		}
+	}
+	h.requireReleaseRefused(id)
+}
+
+func (h *heldStore) requireReleaseRefused(id string) {
+	h.t.Helper()
+	if _, err := h.s.Records.Admit(h.ctx, id, holdrecord.Request{Command: holdrecord.CommandRelease}, nil); err == nil {
+		h.t.Fatal("release was admitted after a stopped whole-run restore")
+	}
+	if h.row().Phase != natsgrant.OperatorPhaseHeld {
+		h.t.Fatal("a stopped whole-run restore left the held phase")
+	}
+}
+
+// A journal write failure after the real all-store restore and Postcheck must retain every new
+// id, supplementing rather than replacing RunHeld's original stream-kind/write account.
+func TestAHeldStoreRestoreKeepsIDsWhenDoneCannotBeRecorded(t *testing.T) {
+	h := startHeldStore(t)
+	run := archives(t, h.fake, nil)
+	var refused atomic.Bool
+	h.s.Broker.Intercept(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPut || r.URL.Path != "/v1/nats-hold/records" {
+			return false
+		}
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return true
+		}
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		var body struct {
+			Kind  string          `json:"kind"`
+			Value holdrecord.Done `json:"value"`
+		}
+		if json.Unmarshal(raw, &body) != nil || body.Kind != holdrecord.JournalKind || len(body.Value.Ops) == 0 {
+			return false
+		}
+		last := body.Value.Ops[len(body.Value.Ops)-1]
+		if last.Command != store.CommandRestore || last.State != holdrecord.StateDone || refused.Swap(true) {
+			return false
+		}
+		http.Error(w, "the complete-run done write was refused", http.StatusServiceUnavailable)
+		return true
+	})
+	operator := h.deps(writerhold.NewOperator(h.hub, h.host))
+	code, stdout, stderr := h.restore(operator, run, "--probe-token-file", h.hub.ProbeTokenFile)
+	if code == 0 || !refused.Load() {
+		t.Fatalf("want failure at the whole-run done write: %d %s%s", code, stdout, stderr)
+	}
+	if strings.Contains(stdout, `"event":"`+store.RestoreRunEvent+`"`) {
+		t.Fatal("a failed done write printed whole-run completion")
+	}
+	id := h.row().HoldID
+	d := h.journal(id)
+	stop := d.Ops[len(d.Ops)-1]
+	if d.Complete || stop.State != holdrecord.StateStop {
+		t.Fatalf("want an incomplete stopped journal: %+v", d)
+	}
+	for _, name := range store.BackedUpStores() {
+		newID := h.streamInfo(name).Config.Metadata[bus.StreamIDMetadataKey]
+		if newID == "" || !strings.Contains(stop.Outputs["left"], name+" restored under the new stream id "+newID) ||
+			!strings.Contains(stop.Outputs["left"], name+" restored with 0 writes") {
+			t.Fatalf("done-write stop lost %s's id or change account: %+v", name, stop)
+		}
+	}
+	h.requireReleaseRefused(id)
+}
+
+// failingReceipt is a consumer that loses its output at one store's real restore result.
+type failingReceipt struct{ store string }
+
+func (w failingReceipt) Write(p []byte) (int, error) {
+	var result store.Restored
+	if json.Unmarshal(p, &result) == nil && result.Event == store.RestoreEvent && result.Store == w.store {
+		return 0, io.ErrClosedPipe
+	}
+	return len(p), nil
+}
+
+// A failure between stores stops the actual command, records every new id including the store
+// whose result could not be printed, records every unstarted store, and refuses release.
+func TestAHeldStoreRestoreRecordsPartialProgressAndRefusesRelease(t *testing.T) {
+	h := startHeldStore(t)
+	run := archives(t, h.fake, nil)
+	names := store.BackedUpStores()
+	if len(names) < 3 {
+		t.Fatal("partial-progress control needs at least three backed-up stores")
+	}
+	operator := h.deps(writerhold.NewOperator(h.hub, h.host))
+	code, stdout, stderr := h.restoreWith(operator, failingReceipt{store: names[1]}, run, "--probe-token-file", h.hub.ProbeTokenFile)
+	if code != 1 || !strings.Contains(stderr, "closed pipe") {
+		t.Fatalf("want the second store's output failure: %d %s%s", code, stdout, stderr)
+	}
+	if strings.Contains(stdout, `"event":"`+store.RestoreRunEvent+`"`) {
+		t.Fatal("a partial restore printed whole-run completion")
+	}
+	id := h.row().HoldID
+	d := h.journal(id)
+	stop := d.Ops[len(d.Ops)-1]
+	if d.Complete || len(d.Ops) != 4 || stop.State != holdrecord.StateStop {
+		t.Fatalf("want one incomplete restore operation: %+v", d)
+	}
+	for _, name := range names[:2] {
+		newID := h.streamInfo(name).Config.Metadata[bus.StreamIDMetadataKey]
+		if newID == "" || !strings.Contains(stop.Outputs["left"], name+" restored under the new stream id "+newID) {
+			t.Fatalf("partial stop lost the restored %s/%s: %+v", name, newID, stop)
+		}
+	}
+	if !strings.Contains(stop.Outputs["left"], "not started: "+strings.Join(names[2:], ", ")) {
+		t.Fatalf("partial stop omitted an unstarted store: %+v", stop)
+	}
+	h.requireReleaseRefused(id)
 }

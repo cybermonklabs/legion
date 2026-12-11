@@ -3,11 +3,9 @@ package store
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"slices"
-	"strconv"
 
 	"github.com/nats-io/nats.go"
 
@@ -72,19 +70,10 @@ func (h held) run(ctx context.Context, deps Deps, op *writerhold.Operator, c wri
 	return err
 }
 
-// runHeldRestore is restore --as operator. It downloads and checks the archive first
-// (fetchArchive), so a hold is set only for a whole archive of a store the table marks for backup
-// (BackedUpStores), and then runs the restore inside a store-recovery hold: its intent names the
-// store and the archive, the protected streams are read, the store is restored on the operator's
-// connection under the held grant (restoreUnpacked, its placement sent again within the hold's
-// restart limit), the postcheck reads the restored stream at the archive's state, and the done
-// entry names the stream ids and the state. A store outside the streams the hold's preflight reads
-// (streamset.HoldStreams), the CI events stream (topology.CIEventsStream) among them, is the
-// command's extra stream (writerhold.HeldCommand.ExtraStreams): its STREAM.INFO is the held
-// grant's alone, so the preflight under the prepare grant never reads it, and the command's own
-// reading before the restore and the postcheck after it read it under the held grant. A restore
-// that fails after its intent writes a stop naming what it left (writerhold.Left).
-func runHeldRestore(ctx context.Context, h held, opts RestoreOptions, deps Deps, stdout io.Writer) (err error) {
+// runHeldRestore stages and checks the selected complete run before preparing or setting any
+// hold. One RunHeld command then preflights every target, restores every store, postchecks the
+// whole change and writes one done record. A partial failure stops without starting later stores.
+func runHeldRestore(ctx context.Context, h held, opts RestoreRunOptions, deps Deps, stdout io.Writer) (err error) {
 	storage, err := deps.Storage(ctx, ReadScope)
 	if err != nil {
 		return err
@@ -94,43 +83,40 @@ func runHeldRestore(ctx context.Context, h held, opts RestoreOptions, deps Deps,
 		return err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(scratch)) }()
-	archive, err := fetchArchive(ctx, storage, opts.Archive, scratch)
+	run, err := stageNewestRun(ctx, storage, opts, scratch)
 	if err != nil {
 		return err
 	}
-	store := archive.meta.Store
-	if !slices.Contains(BackedUpStores(), store) {
-		return fmt.Errorf("refusing to restore %s as the hold's operator: the archive gs://%s/%s#%s is of a store the topology table does not mark for backup",
-			store, opts.Archive.Bucket, opts.Archive.Object, opts.Archive.Generation)
-	}
 	var extra []string
-	if !slices.Contains(streamset.HoldStreams(), store) {
-		extra = []string{store}
+	protected := streamset.HoldStreams()
+	for _, store := range run.stores {
+		if !slices.Contains(protected, store.entry.Store) {
+			extra = append(extra, store.entry.Store)
+		}
 	}
 	op, err := deps.Hold.Operator(ctx, h.hub)
 	if err != nil {
 		return err
 	}
-	opts.PlacementBound = op.RestartLimit
-	ref := opts.Archive
-	return h.run(ctx, deps, op, writerhold.HeldCommand{
+	var restored []Restored
+	err = h.run(ctx, deps, op, writerhold.HeldCommand{
 		Command:      CommandRestore,
 		ExtraStreams: extra,
-		Inputs: map[string]string{"store": store, "bucket": ref.Bucket, "object": ref.Object, "generation": ref.Generation,
-			"replace_empty": strconv.FormatBool(opts.ReplaceEmpty)},
+		Inputs:       run.inputs(opts.ReplaceEmpty),
+		Left:         func() string { return restoredLeft(restored) },
 		Change: func(ctx context.Context, nc *nats.Conn, _ string) (map[string]writerhold.Change, map[string]string, error) {
-			restored, err := restoreUnpacked(ctx, nc, archive, opts, stdout)
+			var err error
+			restored, err = restoreStores(ctx, nc, run, opts.ReplaceEmpty, op.RestartLimit, stdout)
 			if err != nil {
 				return nil, nil, err
 			}
-			change := writerhold.Change{Kind: writerhold.ChangeRestored,
-				Archive:  writerhold.ArchiveState{LastSeq: archive.meta.LastSeq, Messages: archive.meta.Messages},
-				Restored: writerhold.ArchiveState{LastSeq: restored.LastSeq, Messages: restored.Messages}}
-			return map[string]writerhold.Change{store: change}, map[string]string{"store": store,
-				"previous_stream_id": restored.PreviousStreamID, "stream_id": restored.StreamID,
-				"messages": strconv.FormatUint(restored.Messages, 10), "last_seq": strconv.FormatUint(restored.LastSeq, 10)}, nil
+			return run.changes(restored), run.outputs(restored), nil
 		},
 	}, stdout)
+	if err != nil {
+		return err
+	}
+	return printJSON(stdout, run.restoredRun(restored))
 }
 
 // runHeldNewEpoch is new-epoch --as operator: NewEpoch on the notification stream inside a

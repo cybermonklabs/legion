@@ -314,13 +314,15 @@ A hold has one workflow. Its journal admits only that workflow's commands, in or
 | `streams-update` | `streams update` |
 | `streams-census` | `streams census` |
 | `hub-restore` | `hold prove` (repeatable), `streams census`, `hold abort` |
-| `store-recovery` | `store restore` (repeatable), `store new-epoch`: each is final, so one done restore completes the record, and the next store's restore is admitted after it |
+| `store-recovery` | `store restore` (repeatable), `store new-epoch`: each is final; one restore completes the record only after every store of its chosen complete run succeeds |
 | `selection-ttl` | `hold selection-ttl-rewrite` |
 
 `store-recovery` is the hold of `envoy-infra store restore` and `envoy-infra store new-epoch` run
 `--as operator` (package `infra/store`). Its hold set expects every protected stream possibly
-absent, since a lost store or region loses them all and the restores bring them back one at a
-time. `store restore` takes every store the topology table marks for backup. A store outside the
+absent, since a lost store or region loses them all. One `store restore` takes every store the
+topology table marks for backup from one complete manifest, selected with `--bucket`,
+`--manifest-prefix` and `--lost-at`. It checks the whole run before setting a hold, and every target
+before clearing any target. A store outside the
 streams the preflight reads, such as the CI events stream `ENVOY_CI_EVENTS`, is the restore's
 extra stream (`HeldCommand.ExtraStreams`): its info is the held operator's grant's alone, so the
 preflight, under the prepare grant, never reads it. The restore reads it under the held grant
@@ -330,6 +332,12 @@ set is the recovery mode (`hold set --recovery`, above), which prepares this wor
 command client or a broker built before the workflow refuses its commands ("the workflow does not
 admit this command"), so the broker that serves the hold routes must carry this table before a
 held restore runs in production.
+
+The restore intent records the fault time, every capture cutoff, recovery-point age and exact chosen references.
+Its one done entry records every restored store/id.
+A partial failure records all restored or possibly created ids and all unstarted stores through `Left`; the hold stays set and release remains refused.
+Restart from empty stores with serving still stopped, not at the next archive.
+`HeldCommand.Left` supplements the ordinary change account with those ids if the later postcheck or done write fails; callers without it keep their existing stop records.
 
 Every command writes an `intent` entry before its first change, and then `done`, or `stop` with
 what it left. Once `hold release` or `hold abort` is `done`, the hold has ended and no command is

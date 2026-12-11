@@ -2229,9 +2229,13 @@ gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace
   --project <project> --freshness 2h --format json
 ```
 
-Select a run from a complete-run receipt in the bucket the runbook names, even if another destination made that Job fail.
-Use the exact manifest generation and its named archive generations, never an object's newest generation or archive receipts assembled from different runs.
-The existing single-store restore still takes an archive's exact bucket, object and generation; an archive receipt alone is not evidence that all stores are recoverable.
+Restore takes `--bucket`, explicit `--manifest-prefix <prefix>/manifests/` and `--lost-at <fault time, RFC3339 with optional nanoseconds>`.
+It lists only that prefix, follows every page and reads candidate manifests at their listed exact generations.
+It selects the newest run whose every archive was captured at or before the fault, using the earliest cutoff as the run's recovery point, never object generation order or upload completion.
+It refuses a future fault time and a chosen run whose earliest cutoff lies more than one hour before the fault; that refusal means the one-hour guarantee is broken, and there is no stale override.
+A newer archive-only directory is not a complete run.
+Before setting a hold or changing a target, restore checks the selected schema, complete backed-up inventory, bucket, exact archive references, whole-archive SHA-256 and each archive's run/capture/last-sequence binding.
+A mixed, partial or corrupt selected run is refused, never replaced silently with an older run.
 
 A 30-minute schedule alone does not prove the one-hour recovery point.
 The deployment must measure the maximum complete-run duration `D` at ten times the load and choose an interval no greater than `(60m-D)/2`, allowing one failed run.
@@ -2240,10 +2244,17 @@ Record the measured duration, selected interval and alert threshold in the rehea
 
 **The connection to the hub.**
 In production `envoy-infra store restore` and `envoy-infra store new-epoch` run `--as operator`, as held commands of the writer hold's `store-recovery` workflow: they take the hold's flags, `--hold <hold id>` and `--reason`, reach the hub as `envoy-infra hold` does, and connect as the hold's operator (inbox prefix `_INBOX_envoy._operator`, named `envoy-infra hold legion@<commit> selection-ttl` as `envoy-infra hold` names its own connection, so the auth service admits the held grant with `BROKER_NATS_REQUIRE_SELECTION_TTL` on).
-Each run writes its intent to the hold's journal before it changes anything, then its done entry naming the store and both stream ids, or a stop naming why and what it left; `envoy-infra hold status --hold <hold id>` prints the journal.
-A restore's done entry completes the record, so `hold release` follows the last store's restore; a restore that stops leaves the record open, and its rerun with `--replace-empty`, or `hold abort`, is the way on.
+One restore writes one intent naming the selected manifest, exact archive references, `lost_at`, every `captured_at` and the recovery-point age, then restores every backed-up store in that one held operation.
+Its done entry names every restored store and both stream ids; per-store output is not whole-run completion.
+A failure stops before any later store starts and journals every restored id, any planned id a lost restore answer may have created, and every unstarted store.
+The hold stays set and release is refused after partial progress.
+Keep serving stopped and restart the store-loss procedure from empty stores; there is no automatic continuation.
+`envoy-infra hold status --hold <hold id>` prints the journal.
 The broker that serves the hold routes must carry the `store-recovery` workflow (`internal/holdrecord`'s table) before a held restore runs: an older broker refuses the workflow's commands.
 The archive's read uses the operator's own Google sign-in (Application Default Credentials).
+For a direct synthetic rehearsal only, `restore --as rehearsal --servers <urls> --seed-file <synthetic held-operator seed>` uses the HELD-operator grant, operator inbox and canonical operator client name.
+It does not combine topology and backup grants.
+Restore no longer takes `--as topology`; the separate `new-epoch --as topology` mode is unchanged.
 The hub's client port is reached through a port-forward, as `envoy-infra hold` reaches it, `--nats nats://127.0.0.1:4222` among the hold's flags:
 
 ```sh
@@ -2370,19 +2381,21 @@ When every server's store is lost, the stores marked for backup come back from t
 3. Stop every process that watches a restored store, as [What every recovery uses](#what-every-recovery-uses) lists them: set `servingHold` in `envoy-cluster`, Dispatch's program, intake's and the role service's, and apply each; stop each VM and edge listener by its supervisor; and wait until `kubectl get pods` in each namespace shows none of the old pods and each supervisor reports its process stopped.
 4. Set the writer hold's recovery mode, `envoy-infra hold set --recovery <recovery id> --reason "the store is lost" <the hold's flags>`.
    The servers start empty, wait at the start gate, and the recovery mode releases them.
-5. Read the receipts of the last successful backup, one for each store.
-6. Through the port-forward, restore each store from its receipt in the recovery mode's hold:
+5. Record the fault time and read the complete-run receipts in the selected backup bucket.
+6. Through the port-forward, restore the newest eligible complete run in the recovery mode's hold:
 
    ```sh
    envoy-infra store restore --as operator --hold <hold id> --reason "the store is lost" <the hold's flags> \
-     --bucket <receipt's bucket> --object <receipt's object> --generation <receipt's generation>
+     --bucket <backup bucket> --manifest-prefix <prefix>/manifests/ --lost-at <fault time, RFC3339>
    ```
 
-   Each prints one line, `{"event":"envoy_store_restore","store":"<store>","bucket":…,"object":…,"generation":…,"previous_stream_id":"<archive's id>","stream_id":"<new id>","messages":<n>,"last_seq":<n>}`: the restored stream holds the archive's messages to its last sequence, each at its own sequence, under a new stream id.
-   Its intent in the hold's journal names the store and the archive, and its done entry the stream ids and the state.
-   A restore refuses a store that exists.
+   Each restored store prints `{"event":"envoy_store_restore","store":"<store>","bucket":…,"object":…,"generation":…,"previous_stream_id":"<archive's id>","stream_id":"<new id>","messages":<n>,"last_seq":<n>}`.
+   Only after the whole held operation completes does it print `envoy_store_restore_run`, naming the run, exact manifest, recovery point and every restored store.
+   All targets are preflighted before the first is cleared or restored.
+   Without `--replace-empty` all must be absent; with it each existing target must hold zero messages and consumers.
    A restore JetStream cannot place yet, as for a while after the hold's restart, is sent again for up to 10 minutes, printing `restore <store>: JetStream could not place it yet (attempt <n>)` before each try.
-   A restore that stops part way can leave an empty stream, which its stop in the journal names: run it again with `--replace-empty`, which deletes a store that holds no message and no consumer first, and still refuses one that holds either.
+   A restore that stops part way records every restored or possibly created id and every unstarted store, stays held and refuses release.
+   Keep serving stopped and restart the store-loss procedure from empty targets; do not continue from the next archive.
 7. Take the holder-generation advance with the recovery id, and record `show` before and after.
 8. End the hold: `envoy-infra hold release --hold <hold id> --reason "the store is restored"`.
 9. Run the provisioning step's apply and then its check, which make each declared store no backup holds and each declared consumer still missing, and move the restored settings toward the table.
@@ -2390,7 +2403,7 @@ When every server's store is lost, the stores marked for backup come back from t
     The recovery is complete once each fresh process has a new process identity and has logged its first full read of each bucket it watches.
 11. Resume the backup: clear `storeBackupSuspend` and apply `envoy-cluster`; the next backup runs on the restored hub.
 
-The recovery loses at most 1 hour of acknowledged messages, since the backup runs every 30 minutes, and the hub serves again within 2 hours of the fault.
+The selected run's earliest cutoff must be at most one hour before the stated fault, and the hub must serve again within two hours of the fault.
 Every recipient whose resume names the stream id from before the restore is answered `gap: true`.
 
 ### The loss of the region
@@ -2398,12 +2411,12 @@ Every recipient whose resume names the stream id from before the restore is answ
 When `us-central1` is lost, a new hub in another region takes the stores from the backup's copy outside the lost region alone, and restores them before the provisioning step makes any store.
 The order is fixed: the provisioning step makes every declared store, and a restore refuses a store that exists, so every store it made first is refused (`TestARegionRestoreRestoresBeforeTheProvisioningApply`'s control).
 
-1. Choose the recovery id, such as `storage-region-20261208T004612Z`, and read the receipts of the last successful backup whose bucket is the copy outside `us-central1`.
+1. Choose the recovery id, such as `storage-region-20261208T004612Z`, record the fault time and identify the complete-run manifest prefix in the copy outside the lost region.
 2. Apply the new hub with `startGateBootstrapRelease` set to `bootstrap-<UTC time, RFC 3339>`, and `storeBackupSuspend`, `servingHold` and `topologyJobHold` set.
    Set `servingHold` in the stack config of every other program that renders a serving Deployment before that program's first apply there, `dispatch/` among them, since it declares the cluster `envoy-cluster` runs in.
    So the first apply renders no provisioning Job and each serving Deployment at 0 replicas, and waits on no Deployment that cannot become ready; each VM and edge listener stays stopped by its supervisor.
 3. Once the three servers have formed, remove `startGateBootstrapRelease` and apply, then set the writer hold's recovery mode, `envoy-infra hold set --recovery <recovery id> --reason "the region is lost" <the hold's flags>`, which takes a formed hub whose protected streams are all absent.
-4. Through the port-forward to the new hub, restore each store from its receipt in the copy outside the lost region, as step 6 of [The loss of the store](#the-loss-of-the-store) runs `envoy-infra store restore`.
+4. Through the port-forward to the new hub, restore one complete run from the copy outside the lost region, as step 6 of [The loss of the store](#the-loss-of-the-store) runs `envoy-infra store restore`.
 5. Take the holder-generation advance with the recovery id, and record `show` before and after.
 6. End the hold, clear `topologyJobHold` and apply: the apply runs the provisioning Job's `topology apply`.
    Then run the provisioning step's check as its own step; together they make each store and declared consumer still missing, `dispatch-ci-revisions` and intake's durables among them, and move the restored settings toward the table.

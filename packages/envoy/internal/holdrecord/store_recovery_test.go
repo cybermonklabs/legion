@@ -10,11 +10,11 @@ import (
 
 // A command client built with the workflow table before the store-recovery workflow refuses its
 // commands ErrNotAdmitted. The current table admits `store restore` and `store new-epoch` after
-// hold set, each final and Stoppable: one done restore completes the record, so a lost store's
-// recovery, which runs no new epoch, can be released; the next store's restore is admitted after
-// that completion, and leaves the record incomplete until its own done entry; and a lost quorum's
-// new epoch completes the record alone, once. The table rows run with no broker; the client rows
-// run against the broker's routes (holdrecordtest), which skip without BROKER_TEST_DATABASE_URL.
+// hold set, each final and Stoppable: one done complete-run restore completes the record, so a
+// lost store's recovery, which runs no new epoch, can be released; another complete-run restore
+// is admitted after that completion, and leaves the record incomplete until its own done entry.
+// A lost quorum's new epoch completes the record alone, once. The table rows run with no broker;
+// the client rows run against the broker's routes (holdrecordtest), which skip without BROKER_TEST_DATABASE_URL.
 // It fails when the table has no store-recovery row (the old table's answer), when a restore does
 // not complete the record (release refused after it), or when a second restore is refused after
 // the first completed it.
@@ -53,11 +53,11 @@ func TestTheOldWorkflowTableRefusesAStoreRecoveryCommand(t *testing.T) {
 			t.Fatalf("release after a done restore answered %v, want admitted: the restore completes the record", err)
 		}
 		if err := holdrecord.Decide(restored, cmd(restore)); err != nil {
-			t.Fatalf("the next store's restore after a complete record answered %v, want admitted", err)
+			t.Fatalf("another complete-run restore after a complete record answered %v, want admitted", err)
 		}
 		pending := with(restored, false, intent(restore))
 		if err := holdrecord.Decide(pending, cmd(holdrecord.CommandRelease)); !errors.Is(err, holdrecord.ErrBusy) {
-			t.Fatalf("release while the next restore is pending answered %v, want ErrBusy", err)
+			t.Fatalf("release while another complete-run restore is pending answered %v, want ErrBusy", err)
 		}
 		epoch := with(held, true, intent(newEpoch), done(newEpoch))
 		if err := holdrecord.Decide(epoch, cmd(holdrecord.CommandRelease)); err != nil {
@@ -87,13 +87,13 @@ func TestTheOldWorkflowTableRefusesAStoreRecoveryCommand(t *testing.T) {
 		release(t, current, "h-old")
 
 		hold(t, current, "h-restore", w, nil)
-		run(t, current, "h-restore", cmd(restore), map[string]string{"store": "KV_envoy_interest"}, nil)
+		run(t, current, "h-restore", cmd(restore), map[string]string{"run_id": "complete-run-1"}, map[string]string{"run_id": "complete-run-1"})
 		if d, _ := journal(t, current, "h-restore"); !d.Complete {
-			t.Fatal("a done restore did not complete the record")
+			t.Fatal("the first complete run's done restore did not complete the record")
 		}
-		run(t, current, "h-restore", cmd(restore), map[string]string{"store": "ENVOY_NOTIFICATIONS"}, nil)
+		run(t, current, "h-restore", cmd(restore), map[string]string{"run_id": "complete-run-2"}, map[string]string{"run_id": "complete-run-2"})
 		if d, _ := journal(t, current, "h-restore"); !d.Complete {
-			t.Fatal("the second store's done restore did not complete the record")
+			t.Fatal("the second complete run's done restore did not complete the record")
 		}
 		release(t, current, "h-restore")
 

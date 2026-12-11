@@ -1,7 +1,6 @@
 // Package store is `envoy-infra store`: the backup of every store topology's public table marks
-// for backup (topology.Store.BackedUp) to Cloud Storage, the restore of one such store from the
-// archive one upload receipt names, and the new stream id a recovery from a lost quorum stamps on
-// a stream.
+// for backup (topology.Store.BackedUp) to Cloud Storage, the restore of all those stores from one
+// complete run, and the new stream id a recovery from a lost quorum stamps on a stream.
 //
 // backup snapshots each marked store with JetStream's stream snapshot (jsm.go's
 // SnapshotToDirectory) as the backup service (natsgrant.Backup, inbox prefix
@@ -10,10 +9,10 @@
 // (Storage.Upload), printing one JSON receipt line (Receipt) for each accepted archive. Once all
 // stores are captured, each destination that accepted them all gets a complete-run Manifest,
 // created last, and its own ManifestReceipt. An archive receipt alone proves no complete run.
-// restore downloads the exact archive a receipt names (bucket, object and generation), refuses a
-// store that exists unless --replace-empty finds it holding no message and no consumer, and
-// restores it with jsm.go's RestoreSnapshotFromDirectory under a new StreamIDMetadataKey, so the
-// restored stream starts a new epoch and needs no update after it. new-epoch stamps a new
+// restore lists only its explicit manifest prefix and chooses the newest complete run captured
+// whole at or before the stated fault time. It reads exact generations, checks every archive and
+// every target before clearing any target, and restores every store under a new StreamIDMetadataKey
+// with jsm.go's RestoreSnapshotFromDirectory and no update afterward. new-epoch stamps a new
 // StreamIDMetadataKey on a stream that a recovery from a lost quorum kept, since new writes after a
 // lossy recovery reuse the lost sequence numbers and a resume whose cursor they pass reads no gap
 // from its sequence alone.
@@ -22,8 +21,9 @@
 // held command of the store-recovery workflow (holdrecord.WorkflowStoreRecovery): with the hold's
 // flags, reaching the hub as `envoy-infra hold` does, their intent, done or stop entries in the
 // hold's journal, through writerhold.RunHeld as `envoy-infra buckets restore` runs. In the
-// recovery rehearsal, whose hub runs no auth service and no writer hold, they connect as the
-// synthetic topology user (--as topology) on --servers.
+// recovery rehearsal, whose hub runs no auth service and no writer hold, restore connects as the
+// synthetic held operator (--as rehearsal); new-epoch keeps its synthetic topology user
+// (--as topology).
 package store
 
 import (
@@ -57,9 +57,10 @@ const archiveSuffix = ".tar.gz"
 
 // The event of each JSON line the commands print.
 const (
-	UploadEvent   = "envoy_store_backup_upload"
-	RestoreEvent  = "envoy_store_restore"
-	NewEpochEvent = "envoy_store_new_epoch"
+	UploadEvent     = "envoy_store_backup_upload"
+	RestoreEvent    = "envoy_store_restore"
+	RestoreRunEvent = "envoy_store_restore_run"
+	NewEpochEvent   = "envoy_store_new_epoch"
 )
 
 // Metadata is an archive's MetadataFile. CapturedAt is the conservative UTC cutoff immediately
@@ -80,7 +81,7 @@ type Metadata struct {
 // Receipt is the line backup prints for each archive upload Cloud Storage accepted: the store,
 // and the bucket, object and generation the insert's answer named, the generation a decimal
 // string exactly as Cloud Storage wrote it. It proves that archive was accepted, not that a run
-// is complete. restore takes the same three as --bucket, --object and --generation.
+// is complete; a restore selects a complete Manifest, not an archive receipt.
 type Receipt struct {
 	Event      string `json:"event"`
 	Store      string `json:"store"`

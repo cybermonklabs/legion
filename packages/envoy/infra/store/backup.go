@@ -56,7 +56,7 @@ func (opts BackupOptions) manifestName() string {
 // ManifestReceipt printed. Failures are joined, so the command ends with a nonzero status even
 // when another destination has a complete run. Each archive is removed once its uploads end, so
 // scratch holds one store's at a time. The return value remains the accepted archive receipts;
-// complete-run receipts are distinct stdout lines, not archives a single-store Restore can read.
+// complete-run receipts are distinct stdout lines that name a whole run's manifest.
 func Backup(ctx context.Context, nc *nats.Conn, storage *Storage, opts BackupOptions, stdout io.Writer) (receipts []Receipt, err error) {
 	if len(opts.Destinations) == 0 {
 		return nil, errors.New("a backup needs at least one destination bucket")
