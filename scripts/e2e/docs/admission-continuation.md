@@ -88,13 +88,16 @@ The script removes the broker store and driver work directory after stopping its
 `TestAnOldAndANewDaemonOverOneDispatch` is untagged.
 Only an absent `LEGION_E2E_ADMISSION_OLD_BIN` skips ordinary CI.
 When it is supplied, missing or wrong fixture inputs fail rather than skip.
-The released executable must report `v27.3.0 commit 1dbd77d96f91ad4ef9db6da8ac056ab708d33354`.
+The released executable must report `v27.5.3 commit 79c3b57a8cf745927ab972f78d3827e266b8da6b`.
+It is `legion-v27.5.3`, the newest release that is an ancestor of this head and whose migrations differ from this head only by this change's `20261208082032_run_permit` and by migrations that carry no way back and whose header says an earlier release runs unchanged with them in place.
+That holds one such migration, `20261211093621_outbox_state_tx`, whose header says: "It carries no way back: a release before this one reads and writes the outbox the same with the index in place."
+A migration with no way back stays in place on the real way back from this release, so the test leaves it in place, and its documented rollback still removes only `20261208082032_run_permit`.
 Its contract is read from that executable's `version --contracts` output and passed to the existing RPC stand-in.
 Neither release sources nor current production files are overlaid onto it.
 
 ```sh
 export LEGION_E2E_REPO_ROOT="$PWD"
-export LEGION_E2E_ADMISSION_OLD_BIN='<verified legion-v27.3.0 executable>'
+export LEGION_E2E_ADMISSION_OLD_BIN='<verified legion-v27.5.3 executable>'
 export LEGION_E2E_ADMISSION_OMP_STANDIN='<internal/runtime/tmux/testdata/omp-standin.go, built from this head>'
 export LEGION_E2E_ADMISSION_DISPATCH_BIN='<prebuilt Dispatch from this head>'
 export LEGION_E2E_ADMISSION_CURRENT_BIN='<prebuilt legion from this head>'
