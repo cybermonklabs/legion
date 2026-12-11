@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -69,22 +68,26 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if ciCheck, declared := served.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
 		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
 	}
-	// Reader-first elements remain readable without enabling their writers.
-	for _, name := range []string{"ci_repo", "ci_target", "ci_test", "ci_config"} {
+	// The writer creates only the target selectors; ci_repo remains staged.
+	ciRepo, declared := served.Types[4].Attributes.Lookup("ci_repo")
+	if !declared || ciRepo.Kind != pmdoc.BlockAttributeString || ciRepo.Since > served.Version || ciRepo.CreatableSince <= served.Version {
+		t.Fatalf("check attribute ci_repo = %+v (declared %v), want readable but not creatable in schema %d", ciRepo, declared, served.Version)
+	}
+	for _, name := range []string{"ci_target", "ci_test", "ci_config"} {
 		attribute, declared := served.Types[4].Attributes.Lookup(name)
-		if !declared || attribute.Kind != pmdoc.BlockAttributeString || attribute.Since > served.Version || attribute.CreatableSince <= served.Version {
-			t.Fatalf("check attribute %s = %+v (declared %v), want readable but not creatable in schema %d", name, attribute, declared, served.Version)
+		if !declared || attribute.Kind != pmdoc.BlockAttributeString || attribute.Since != 16 || attribute.CreatableSince != 17 || attribute.CreatableSince > served.Version {
+			t.Fatalf("check attribute %s = %+v (declared %v), want readable from 16 and creatable from 17 in schema %d", name, attribute, declared, served.Version)
 		}
 	}
-	const staged = ":::check{#target ci_target=\"//example:checks_test\" ci_test=\"TestA/sub\" ci_config=\"race\"}\nTarget evidence.\n:::\n"
-	stored, err := pmdoc.Parse(staged)
+	const selectors = ":::check{#target ci_target=\"//example:checks_test\" ci_test=\"TestA/sub\" ci_config=\"race\"}\nTarget evidence.\n:::\n"
+	stored, err := pmdoc.Parse(selectors)
 	if err != nil {
 		t.Fatalf("read stored target selectors: %v", err)
 	}
-	if _, err := pmdoc.ParseForWrite(staged, nil); !errors.Is(err, pmdoc.ErrSchema) {
-		t.Fatalf("new document introduced reader-only selectors: %v", err)
+	if _, err := pmdoc.ParseForWrite(selectors, nil); err != nil {
+		t.Fatalf("current writer creates target selectors: %v", err)
 	}
-	if _, err := pmdoc.ParseForWrite(staged+"\nAn edit beside the check.\n", stored); err != nil {
+	if _, err := pmdoc.ParseForWrite(selectors+"\nAn edit beside the check.\n", stored); err != nil {
 		t.Fatalf("edit beside stored selectors: %v", err)
 	}
 	if parents := served.Types[6].Parents; !slices.Equal(parents, []string{"decision", "ask"}) {

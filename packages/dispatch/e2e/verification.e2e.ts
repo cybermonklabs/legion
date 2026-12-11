@@ -25,7 +25,7 @@ import {
   spec,
   tester,
 } from "./verification";
-import { shipStagedCheckAttributes, targetChecksRow } from "./verification-targets";
+import { targetChecksRow } from "./verification-targets";
 
 // SLOW(>=2s): 2.3 s - a project, its default repository, a pull request in the fake GitHub, a
 // Verification document of three checks and two recorded results, each result's record route
@@ -716,18 +716,13 @@ End.
   }
 });
 
-test.describe(() => {
-  test.beforeEach(shipStagedCheckAttributes);
-  test.afterEach(shipStagedCheckAttributes);
-
-  // A check a Bazel target proves reads its result at the pull request's head from the target's
-  // reports, and the tab says where that result came from. Writing a report sends the page no
-  // event, so the page is loaded again after each report, as a reader does; the move of the head
-  // is a recorded result's, whose event the open page hears.
-  // SLOW(>=2s): it waits for the server to install the schema twice, seeds a document of five
-  // checks and three recorded results, and loads the tab three times, one load for each state of
-  // the reports, besides the two reads of the results that recorded results' events start.
-  test("target checks show their current head and provenance", async ({ browser }, testInfo) => {
-    await targetChecksRow(browser, testInfo);
-  });
+// A check a Bazel target proves reads its result at the pull request's head from the target's
+// reports, and the tab says where that result came from. Writing a report sends the page no
+// event, so the page is loaded again after each report, as a reader does; the move of the head
+// is a recorded result's, whose event the open page hears.
+// SLOW(>=2s): it seeds a document of five checks and three recorded results, and loads the tab
+// three times, one load for each state of the reports, besides the two reads of the results that
+// recorded results' events start.
+test("target checks show their current head and provenance", async ({ browser }, testInfo) => {
+  await targetChecksRow(browser, testInfo);
 });

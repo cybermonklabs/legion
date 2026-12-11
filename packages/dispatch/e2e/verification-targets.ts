@@ -1,18 +1,10 @@
 // The implementation of verification.e2e.ts's row "target checks show their current head and
 // provenance": the target and selection reports it stores as Dispatch's report routes store them,
-// its Verification document, the hook that puts the target selectors back at the schema the store
-// ships, and the row's body. verification.e2e.ts registers the row and runs the hook before and
-// after it.
+// its Verification document and the row's body. Target selectors are created under the shipped
+// schema.
 import type { IssueCheckResults } from "@legion/contracts";
 
 import { createIssueArtifact, recordCheckResult } from "./api";
-import {
-  builtSchemaVersion,
-  makeStagedCheckAttributesCreatable,
-  restoreStagedCheckAttributes,
-  servedCheckAttributesCreatableSince,
-  shippedCheckAttributesCreatableSince,
-} from "./block-schema";
 import { holdFirstRequest } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { sql } from "./psql";
@@ -200,32 +192,9 @@ async function recordRunAt(issueKey: string, commit: string): Promise<void> {
   );
 }
 
-/** Puts the target selectors of a check back at the creatable_since the store ships them with,
- *  and waits until the server serves them so. The row below has the store create them
- *  (`makeStagedCheckAttributesCreatable`), and the reset keeps the schema's own nodes
- *  (e2e/seed.ts), so verification.e2e.ts does this before and after it: a row that failed before
- *  its end must not leave the next one on another schema. */
-export async function shipStagedCheckAttributes(): Promise<void> {
-  await restoreStagedCheckAttributes();
-  await expect
-    .poll(() => servedCheckAttributesCreatableSince())
-    .toEqual(shippedCheckAttributesCreatableSince());
-}
-
 /** The body of the row "target checks show their current head and provenance". */
 export async function targetChecksRow(browser: Browser, testInfo: TestInfo): Promise<void> {
   const issue = await seedIssue("Target checks", firstHead);
-  // This build reads ci_target, ci_test and ci_config and creates them only from the next block
-  // schema version (blocks.json), so the store creates them first, and the document is written
-  // once the server serves that.
-  await makeStagedCheckAttributesCreatable();
-  await expect
-    .poll(() => servedCheckAttributesCreatableSince())
-    .toEqual({
-      ci_config: builtSchemaVersion,
-      ci_target: builtSchemaVersion,
-      ci_test: builtSchemaVersion,
-    });
   await createIssueArtifact(issue.key, {
     content: targetChecksDocument(issue.key),
     name: "verification.md",

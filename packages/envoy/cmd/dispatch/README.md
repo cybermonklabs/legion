@@ -2804,18 +2804,22 @@ So for each surface the two builds share, this is what build N+1 may change whil
   This build reads and creates `decision`, `reading` and `ask`'s `shaped`, which version 12 reads and version 15 creates.
   A build of version 12, 13 or 14 refuses a write that adds any of them to a document not already holding that element.
   It accepts a write that adds one where the document already holds that element, and states none of its typed facts; the drain of `refs_decisions_forms_owed` indexes such a version with this build's pass, which states them (migration `20261126040100`, Database migrations, below).
-  This build reads the typed block `plan_role` from version 13 and creates it from version 17, so it refuses a write that adds `plan_role` to a document not already holding it.
-  It reads `check`'s `ci_repo` from version 14 and creates it from version 17, so it refuses a write that adds `ci_repo` to a document that does not already hold it.
+  This build reads the typed block `plan_role` from version 13 and creates it from version 18, so it refuses a write that adds `plan_role` to a document not already holding it.
+  It reads `check`'s `ci_repo` from version 14 and creates it from version 18, so it refuses a write that adds `ci_repo` to a document that does not already hold it.
   Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, and manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16 (The type migrations of the block schema, below).
-  Version 16 reads `check`'s `ci_target`, optional exact-case `ci_test` and optional exact-configuration `ci_config`; all three are creatable from 17.
-  An omitted or blank `ci_config` is unbound; naming `ci`, alone or in a set, is refused with the attribute and value.
-  `ci_target` excludes `ci_check`, keeps the CI-owned rules and permits `ci_repo`.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
   settlement writes no version of it and leaves an approval to carry over to a build that reads it; and the excerpt reconciliation leaves its mentions owed.
   A renderer change (the markdown a tree renders as) and a reference-grammar change (what a body's references parse as) are reader-first too:
   a build whose renderer writes an unchanged document differently writes no new version of it, and a rewrite of a body keeps the reference edges to node kinds this build does not know.
+
+- **Stored documents: target selectors.**
+  Version 16 reads `check`'s `ci_target`, optional exact-case `ci_test` and optional exact-configuration `ci_config`; this build, version 17, creates all three.
+  Version 16 moved `plan_role` and `ci_repo`'s creation gates from 16 to 17, and version 17 moves them to 18: neither release writes those unrelated features.
+  Deploy the version-16 reader release before this writer so every live process reads the selectors it creates.
+  An omitted or blank `ci_config` is unbound; naming `ci`, alone or in a set, is refused with the attribute and value.
+  `ci_target` excludes `ci_check`, keeps the CI-owned rules and permits `ci_repo`.
 
 - **Stored documents: the document socket, and ygo's encoding.**
   A page's document socket is writable by the whole fleet's numbers (`internal/dispatch/docs/socket_admission.go`, `authorize`):
@@ -6643,6 +6647,13 @@ Migration `20261209215000` moves every block type to version 16, preserves ask's
 It uses the same bounded-write and image-only rollback rules.
 It requires `20261209083726_primary_version_issue_lock_order` to be applied first: while `20261203165024` and `20261203165025` are pending, their triggers take the bounded-write admission of `graph_nodes` and `graph_tuples` from every later pending migration, and once they apply, the `graph_tuples` proof refuses a migration after an earlier pending one that creates or replaces a view, function, procedure or trigger, as the migrations through `20261209083726` do ([Pre-deploy census](#pre-deploy-census)).
 So its release follows `legion-envoy-v35.152.0`, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes this migration's census with the migrations through `20261209083726` applied first.
+Migration `20261211032453_graph_supertags_check_ci_target_create` moves every block type to version 17 with complete literal primary-key updates, preserving ask's `waits_on_person`, and appends the changed version tuples.
+It leaves `ci_target`, `ci_test` and `ci_config` at `since` 16 and `creatable_since` 17, so this build creates them, and moves only the unrelated `plan_role` and `ci_repo` creation gates from 17 to 18, with their changed tuples appended and earlier history retained.
+It requires the reader release holding `20261209215000` and `20261209215100` to have deployed first, after the checkpoint through `20261209083726` above, so every live process reads the selectors this build creates.
+`20261209215100` creates the function `ci_report_is_immutable` and the triggers that run it, so while it is pending the `graph_tuples` proof refuses this migration too ([Pre-deploy census](#pre-deploy-census)), and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes this migration's census with the migrations through `20261209215100` applied first.
+Its census answers `0`: nine complete-value primary-key updates and ten literal tuple inserts read, refuse or rewrite no application row.
+The existing bounded-write proof discovers the migration without a new list or a change to its limits.
+Rollback is the reader image alone, keeping the schema nodes, tuples and migration record; that reader reads and edits stored selectors but still refuses creation.
 
 ### Target observations
 

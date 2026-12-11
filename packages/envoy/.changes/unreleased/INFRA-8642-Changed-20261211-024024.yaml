@@ -4,6 +4,16 @@ body: |-
   An unserved report route, resource or credential refusal, proxy failure or unknown write outcome
   fails the reporting step instead of continuing as a missing-route compatibility skip.
   The reporter keeps its per-call and total deadlines, and spec-file result reporting is unchanged.
+  Schema 17 now creates check's ci_target, ci_test and ci_config, read from schema 16.
+  Deploy the reader release holding 20261209215000_graph_supertags_check_ci_target and
+  20261209215100_ci_target_reports before this writer, with legion-envoy-v35.152.0 through
+  20261209083726 already applied. While 20261209215100's function and triggers are pending,
+  the pre-deploy census refuses this writer's type migration
+  20261211032453_graph_supertags_check_ci_target_create where graph_tuples is above 1 GiB.
+  The bounded type migration preserves history and keeps plan_role and ci_repo staged
+  until schema 18. Positive process and browser proofs use shipped creation; only the
+  isolated reader-before-create refusal row temporarily stages the selectors and restores them.
+  Rollback uses the reader image alone, retaining the schema nodes, tuples and migration record.
 time: 2026-12-11T02:40:24Z
 custom:
   Issue: INFRA-8642

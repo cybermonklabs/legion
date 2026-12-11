@@ -556,10 +556,18 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // procedure, a trigger or a view (pgmigrate's questionEarlier and codeChange). Migrations through
 // 20261209083726 do, 20261209083726 the newest of them, so the release that holds the type
 // migration 20261209215000_graph_supertags_check_ci_target follows legion-envoy-v35.152.0 (the
-// change entry INFRA-8642-Added-20261210-021031 of packages/envoy says so). A deployment meets
-// each migration numbered above one of these over a store where it is applied already, and the
-// census judges it there (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
-var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918, 20261209083726}
+// change entry INFRA-8642-Added-20261210-021031 of packages/envoy says so).
+// 20261209215100_ci_target_reports ships in the reader release that holds 20261209215000, beside
+// it. It creates the function ci_report_is_immutable and the triggers that run it, so while it is
+// pending the same proof takes the bounded-write admission of graph_tuples from every later
+// pending migration, and the release that holds the writer type migration
+// 20261211032453_graph_supertags_check_ci_target_create follows that reader release, as the writer
+// already requires so that every live build reads the selectors it creates (that migration's
+// comment and the change entry INFRA-8642-Changed-20261211-024024 of packages/envoy say so). A
+// deployment meets each migration numbered above one of these over a store where it is applied
+// already, and the census judges it there
+// (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
+var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918, 20261209083726, 20261209215100}
 
 // deploySteps is the newest version of each step in which a deployment meets the migrations
 // pending over the store, in order, the newest of this tree's migrations last. A step ends at each
@@ -572,14 +580,16 @@ var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 2026120
 // writes with it ("neither the migration nor an earlier pending one may hold a statement whose
 // effect the census cannot read"). 20261209083726 is the newest of the pending trigger and function
 // changes that take the bounded-write admission of graph_nodes and graph_tuples from the type
-// migrations after them ("Pre-deploy census", the graph_tuples proof: no earlier pending migration
-// may "create or replace a view, function, procedure or trigger"). So a census that read a type
-// migration pending after one of them would refuse that type migration at any size, and its
-// release ships before the type migrations after it, as 20261125125703_btree_gin says of itself
-// ("ships in a release before the index"). The next release's census meets the migrations after it
-// once the runner has applied it. One census over every migration pending after the backfill would
-// read the migrations of appliedBeforeLaterMigrations pending ahead of the type migrations numbered
-// after them, which no deployment's census reads.
+// migrations after them, and 20261209215100, which the reader release that holds 20261209215000
+// carries beside it, takes that of graph_tuples the same way ("Pre-deploy census", the graph_tuples
+// proof: no earlier pending migration may "create or replace a view, function, procedure or
+// trigger"). So a census that read a type migration pending after one of them would refuse that
+// type migration at any size, and its release ships before the type migrations after it, as
+// 20261125125703_btree_gin says of itself ("ships in a release before the index"). The next
+// release's census meets the migrations after it once the runner has applied it. One census over
+// every migration pending after the backfill would read the migrations of
+// appliedBeforeLaterMigrations pending ahead of the type migrations numbered after them, which no
+// deployment's census reads.
 func deploySteps(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration) []int {
 	t.Helper()
 	var recorded []int64
