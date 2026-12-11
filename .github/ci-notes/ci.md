@@ -1702,6 +1702,10 @@ Neither posts a check run: the job's own check is the result, in the suite of it
 | `envoy-go-build / unit envoy-go-build/openapi` | completed, exit-zero receipts from this run and attempt establish `dispatch openapi --check` execution over both API versions | the step "Check the OpenAPI document is generated from the route table" of `ci-job-envoy-go-build.yaml`, which runs the `//packages/envoy/cmd/dispatch:dispatch` binary through `ci_unit_results.py record-openapi` |
 | `envoy-infra-build / unit envoy-infra-build/component-inputs` | every planned leg of the unit `envoy-infra-build/envoy-infra-build` passed, and `//packages/envoy/infra/gcp:gcp_test` and `//packages/envoy/infra/provider:provider_test` each reported every case required of it in `.github/ci/stable-proofs.json` as passed | the unit `.github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/envoy-infra-build` |
 
+The component proof reads assertion-bearing tests, not a substitute selector.
+Both targets must already be in the selector's plan.
+It requires exact subtests, so a parent-only result cannot stand in for the two credential forms or the other-secret mounts.
+
 OpenAPI's `needs: envoy-go-build` waits until the producer can upload its receipt.
 The producer's overall result is not native evidence.
 A later, unrelated check can fail without invalidating a completed OpenAPI command.
@@ -1734,14 +1738,17 @@ The planned legs come from the selector's answer (`bazel_units` and the files of
 Each leg's evidence is the `bazel-bep-<job>-<unit>-<leg>` artifact that `.github/actions/bazel-test` uploads: its `targets.txt`, `provenance.json`, the BEP file and each target's native report.
 The evaluator reads each from a directory of that artifact's name, and refuses a planned leg that has none, so one artifact never proves two planned legs.
 How the action downloads them, and why one planned leg downloads by name, is the comment above `.github/actions/ci-unit-result/action.yml#download-leg`.
-`provenance.json` records the producing job, unit and leg, the GitHub head, run id and run attempt, and the workflow path.
+`provenance.json` records the producing job, unit and leg, the GitHub head, run id and run attempt.
 The evaluator compares that identity with the expected job, unit, leg, head, run and attempt, and refuses evidence from another head, run or attempt.
+A leg's provenance names the attempt that produced it, so re-running only a unit proof's consumer refuses an earlier attempt's artifact.
+For the component proof, re-run `envoy-infra-build-share` together with `unit envoy-infra-build/component-inputs`, or the whole run.
 A successful whole-unit leg with an empty `targets.txt` and no BEP contributes no targets.
 An empty non-whole leg, an empty leg with BEP, or a unit whose legs are all empty cannot prove a unit.
 A target's result counts as the same pass whether Bazel executed it or reused it, and the result keeps which.
 
 For each required target, the evaluator reads that target's own native report: rules_go's `test.xml` or Playwright's `test.outputs/playwright-report.json`.
-A target with neither report or with both reports is refused.
+Bazel writes a `test.xml` for every result, so the evaluator reads the Playwright report when both reports are listed.
+A target with neither report is refused.
 A Playwright case's name is the report's suite titles and the spec's title joined with ` > `, the same spelling `tools/bazelci/cmd/bazel-cache/playwright.go` uses.
 A row counts as passed when it holds at least one test and every test of it has status `expected` or `flaky`.
 Every declared case must be reported passed, and a required target planned but omitted from execution is refused.
