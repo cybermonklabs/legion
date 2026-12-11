@@ -11,7 +11,8 @@ import (
 
 func TestAuditTeeSurvivesDiscardedPoolLogger(t *testing.T) {
 	// Not parallel: this diagnostic control replaces stderr for its process.
-	t.Setenv("LEGION_S0_AUDIT_TEE", "1")
+	// Simulate fixtureenv.MustGuard clearing LEGION_ after package initialization.
+	t.Setenv("LEGION_S0_AUDIT_TEE", "")
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)

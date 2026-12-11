@@ -186,6 +186,9 @@ func (p *Pool) logRefusal() {
 // nonPoolNoWriteSites deduplicates warnings for TxPool implementations without a Pool of their own.
 var nonPoolNoWriteSites = refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}
 
+// Scratch audit only: retain the opt-in before a test's TestMain scrubs LEGION_.
+var auditTeeEnabled = os.Getenv("LEGION_S0_AUDIT_TEE") == "1"
+
 // logWroteNothing reports a stack once for this pool.
 func (p *Pool) logWroteNothing(stack *[refusalDepth]uintptr) {
 	p.wroteNothing.logWroteNothing(p.logger(), stack)
@@ -211,7 +214,7 @@ func (sites *refusalSites) logWroteNothing(logger *slog.Logger, stack *[refusalD
 			break
 		}
 	}
-	if os.Getenv("LEGION_S0_AUDIT_TEE") == "1" {
+	if auditTeeEnabled {
 		_, _ = fmt.Fprintf(os.Stderr, "AUDIT_TEE_WARN: a read-write transaction committed without writing; stack=%q\n", text.String())
 	}
 	logger.Warn("legion: a read-write transaction committed without writing; a candidate for a read-only transaction or a read before its write",
