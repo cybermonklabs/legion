@@ -7,4 +7,4 @@ body: |-
   artifact provides measurements for updating only the committed timing entries that need it.
 time: 2026-12-11T09:39:26Z
 custom:
-    Issue: bun-test-output-files
+    Issue: pr8367
