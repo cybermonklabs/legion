@@ -1504,12 +1504,31 @@ func (r *contractProofRow) retired(before contractProofBefore, marker string) {
 // next launch spec carries the configured pair. It answers that first relaunch.
 func (r *contractProofRow) staleBy(before contractProofBefore) contractProofAsk {
 	r.t.Helper()
+	first := r.staleAsk(before)
+	r.staleRefusal(before, first)
+	return first
+}
+
+// staleAsk holds that the relaunch first after before is a Resume carrying no pair, and answers it.
+func (r *contractProofRow) staleAsk(before contractProofBefore) contractProofAsk {
+	r.t.Helper()
 	first := r.awaitAsk("stale", "the Resume after "+string(r.token)+"'s retirement", before.asks, func(ask contractProofAsk) bool {
 		return ask.claim == r.token
 	})
 	if first.op != "Resume" || first.plugins != nil {
 		r.fails("stale", "the relaunch after the retirement was a %s carrying %s, want a Resume carrying no pair", first.op, describePair(first.plugins))
 	}
+	return first
+}
+
+// staleRefusal holds that the first registration of the process first, a Resume carrying no pair,
+// started was refused on D-1. The daemon answers that registration only once the relaunch it raises
+// has run (staleRegistration's relaunchStale replaces the process in the same decision), so the
+// recorder keeps it then: as the daemon's refusal, or as the recorder's 502 where the relaunch
+// stopped the registering process before the answer reached it. A row that holds that relaunch's
+// Resume reads the refusal only once it has let the Resume go.
+func (r *contractProofRow) staleRefusal(before contractProofBefore, first contractProofAsk) {
+	r.t.Helper()
 	var refused []contractProofRegistration
 	r.within("stale", "the registration of "+string(r.token)+"'s generation "+strconv.FormatUint(first.generation, 10), func() bool {
 		refused = r.registrationsOf(r.token, before.claim.Session, first.at)
@@ -1520,7 +1539,6 @@ func (r *contractProofRow) staleBy(before contractProofBefore) contractProofAsk 
 			refused[0], r.older)
 	}
 	contractProofNote("the Resume of generation %d carried no pair and installed nothing; its process registered %s: the claim is stale", first.generation, refused[0])
-	return first
 }
 
 // ---- the rows ----------------------------------------------------------------------------------------
@@ -1598,15 +1616,16 @@ func (r *contractProofRow) staleClaim() {
 // replacedPod is staleClaim's stale claim whose pod the stand-in reports ended while the runtime
 // holds the Resume that carries the pair: the launch reads a pod that is not live and replaces it
 // onto the configured image, which clears the pair, so the new pod installs nothing and its image's
-// pair registers D.
+// pair registers D. The refusal that made the claim stale is read only once the held Resume is let
+// go, since the daemon answers that registration once the relaunch it raises has run
+// (staleRefusal).
 func (r *contractProofRow) replacedPod() {
 	before := r.ready()
 	r.buildOn(r.olderImage, r.contract, true, before.claim)
 	rt := r.runtime()
 	hold := rt.holdInstallingResume(r.t, r.token)
 	marker := r.silent()
-	r.staleBy(before)
-	r.retired(before, marker)
+	first := r.staleAsk(before)
 	select {
 	case <-hold.reached:
 	case <-time.After(contractProofWithin):
@@ -1619,6 +1638,8 @@ func (r *contractProofRow) replacedPod() {
 	})
 	contractProofNote("held the Resume of %s carrying a pair, and the stand-in reported its pod %s ended", r.token, before.uid)
 	hold.let()
+	r.staleRefusal(before, first)
+	r.retired(before, marker)
 	ask := r.awaitAsk("spec", "the held relaunch of "+string(r.token), before.asks, func(ask contractProofAsk) bool {
 		return ask.claim == r.token && ask.plugins != nil
 	})
