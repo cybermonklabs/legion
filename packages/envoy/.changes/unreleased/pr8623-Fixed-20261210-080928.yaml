@@ -1,0 +1,5 @@
+kind: Fixed
+body: An issue's references read (`GET /api/v1/issues/{key}/references`) tests whether the reader may see each comment, block and document of the issue against the store's small set of hidden nodes, rather than probing the whole node store once for each of them. Over an issue of 2,515 comments with 7,527 blocks the read's two statements read 36,000 shared blocks where they read 106,000, so a large issue's read stays further inside its 2 s bound. The answer does not change.
+time: 2026-12-10T08:09:28Z
+custom:
+    Issue: pr8623

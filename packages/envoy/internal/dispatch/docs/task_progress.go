@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -123,12 +124,19 @@ const taskProgressMaintenance = time.Minute
 // The retries of a round: taskProgressRoundRetries is how many more passes a round runs after its
 // first while drift it could not lock or record remains, the first taskProgressRoundRetryFirst
 // after the first pass, each later one waiting twice as long as the one before, never more than
-// taskProgressRoundRetryCeiling.
+// taskProgressRoundRetryCeiling (taskProgressRoundBackoff). Six retries from one second wait 63 s
+// in all, so an issue a writer holds for up to about a minute is still counted in the round that
+// found it; the ceiling bounds a retry's wait should the count or the first wait grow, and is
+// never reached by the six.
 const (
 	taskProgressRoundRetries      = 6
 	taskProgressRoundRetryFirst   = time.Second
 	taskProgressRoundRetryCeiling = time.Minute
 )
+
+// taskProgressRoundBackoff is a round's retries' schedule, read by the wait the last retry used
+// (Next): taskProgressRoundRetryFirst doubling up to taskProgressRoundRetryCeiling.
+var taskProgressRoundBackoff = retry.Backoff{Base: taskProgressRoundRetryFirst, Cap: taskProgressRoundRetryCeiling}
 
 // RunTaskProgressReconciliation counts the primary document of every issue whose stored task count
 // is not this build's count of its latest version (TaskProgressDrift), in batches, for as long as
@@ -149,7 +157,8 @@ const (
 // than its header - is still counted; an issue whose spec the reader cannot read at all is logged
 // and counted as holding none, so one broken document does not hold the rest back. No wait of the
 // loop holds a transaction or an owner lock, and every wait and retry ends with ctx, which is
-// when the loop returns. Under the test hooks (Deps.TestHooks) the tick runs every
+// when the loop returns. A round's waits, and those of each pass, run on the service's clock
+// (Deps.Clock). Under the test hooks (Deps.TestHooks) the tick runs every
 // Deps.TaskProgressMaintenance where it names a period (testhooks_task_progress.go); a deployment
 // ticks every minute.
 func (s *Service) RunTaskProgressReconciliation(ctx context.Context) {
@@ -196,46 +205,43 @@ func awaitTaskProgressTick(ctx context.Context, tick <-chan time.Time, worker *t
 }
 
 // reconcileTaskProgressRound runs one round (RunTaskProgressReconciliation): a pass, then its
-// retries while drift remains. It reports whether it gave up with drift left, which it logs; a
-// round ctx ended reports none.
+// retries while drift remains, each after the wait its schedule gives (roundBackoffInForce). It
+// reports whether it gave up with drift left, which it logs; a round ctx ended reports none.
 func (s *Service) reconcileTaskProgressRound(ctx context.Context) (driftLeft bool) {
 	if !s.ReconcileTaskProgress(ctx) {
 		return false
 	}
-	wait := s.taskProgressTest.firstRetryInForce()
+	backoff := s.taskProgressTest.roundBackoffInForce()
+	var wait time.Duration
 	for range taskProgressRoundRetries {
-		if !sleepUnlessDone(ctx, wait) {
+		wait = backoff.Next(wait)
+		if s.clock.Sleep(ctx, wait) != nil {
 			return false
 		}
 		if !s.ReconcileTaskProgress(ctx) {
 			return false
 		}
-		wait = min(2*wait, taskProgressRoundRetryCeiling)
 	}
 	s.log().Warn("dispatch: issue task progress reconciliation left drift it could not lock or record to the next maintenance tick")
 	return true
 }
 
-// sleepUnlessDone waits d, and reports false when ctx ends first.
-func sleepUnlessDone(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
-}
-
 // taskProgressPassRetries is how many failed or short batches one reconciliation pass retries
-// before it gives up, and taskProgressRetryBackoffStep the wait before the first retry,
-// multiplied by the retry's number. Five retries halve a batch of taskProgressBatch down to one
+// before it gives up, the attempt'th retry waiting taskProgressPassBackoff's Ceiling(attempt):
+// taskProgressPassRetryFirst before the first, doubling up to taskProgressPassRetryCeiling. A
+// retry follows a batch that failed or a pass that reached the end of the issues with drift left,
+// and the five wait 3.4 s in all before the pass leaves what is left to its round's retries
+// (reconcileTaskProgressRound). Five retries halve a batch of taskProgressBatch down to one
 // issue (ReconcileTaskProgress).
 const (
 	taskProgressPassRetries      = 5
-	taskProgressRetryBackoffStep = 200 * time.Millisecond
+	taskProgressPassRetryFirst   = 200 * time.Millisecond
+	taskProgressPassRetryCeiling = time.Second
 )
+
+// taskProgressPassBackoff is how long a reconciliation pass waits before its attempt'th retry of a
+// failed or short batch, read by attempt (Ceiling(attempt)).
+var taskProgressPassBackoff = retry.Backoff{Base: taskProgressPassRetryFirst, Cap: taskProgressPassRetryCeiling}
 
 // ReconcileTaskProgress runs one reconciliation pass: batches (reconcileTaskProgressBatch) in key
 // order from a cursor, until no drift it can lock and record remains. A batch whose snapshot was
@@ -293,7 +299,7 @@ pass:
 			driftLeft = true
 			break
 		}
-		if !sleepUnlessDone(ctx, time.Duration(retries)*taskProgressRetryBackoffStep) {
+		if s.clock.Sleep(ctx, taskProgressPassBackoff.Ceiling(retries)) != nil {
 			return false
 		}
 	}
@@ -596,7 +602,7 @@ func (s *Service) runTaskProgressTransaction(
 
 // taskProgressTest is what a test sets on a service to drive its reconciliation's rounds and
 // batches (Service.taskProgressTest); nil, as every server leaves it, runs them under
-// taskProgressRoundRetryFirst and taskProgressLimits with no hook. firstRetry, when set, replaces
+// taskProgressRoundBackoff and taskProgressLimits with no hook. firstRetry, when set, replaces
 // taskProgressRoundRetryFirst as the wait before a round's first retry, and bounds, when set,
 // replaces taskProgressLimits. inCount runs in a batch's count phase, once its snapshot has
 // committed and before it counts, with no transaction and no owner lock of the batch open, and
@@ -611,13 +617,14 @@ type taskProgressTest struct {
 	afterTransaction func(taskProgressTransaction)
 }
 
-// firstRetryInForce is the wait before a round's first retry: taskProgressRoundRetryFirst, unless
-// the test names another.
-func (t *taskProgressTest) firstRetryInForce() time.Duration {
-	if t == nil || t.firstRetry == 0 {
-		return taskProgressRoundRetryFirst
+// roundBackoffInForce is the schedule of a round's retries: taskProgressRoundBackoff, from the
+// test's first wait where it names one.
+func (t *taskProgressTest) roundBackoffInForce() retry.Backoff {
+	backoff := taskProgressRoundBackoff
+	if t != nil && t.firstRetry != 0 {
+		backoff.Base = t.firstRetry
 	}
-	return t.firstRetry
+	return backoff
 }
 
 // boundsInForce is the bounds a batch's transactions run under: taskProgressLimits, unless the

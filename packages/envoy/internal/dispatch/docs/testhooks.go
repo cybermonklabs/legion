@@ -348,7 +348,7 @@ func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Dur
 // before ctx ends. For the first two it waits on the service's own signals: the evictions' group
 // (waitEvictions) and each such room's idle signal (waitForPendingUpdates, waitForDurableAppends),
 // and it looks the rooms over again after each wait, since an eviction or an append can leave work
-// behind it. Nothing signals a settlement's end - settleWG counts the armed timers too, and a
+// behind it. Nothing signals a settlement's end - settles counts the armed timers too, and a
 // service whose settle delay outlasts its test keeps one armed throughout - so IdleForTest does
 // not wait for a settlement: it answers an error naming the document one runs on
 // (roomState.settling) or is armed for (isSettleTimerArmed, which holds for a fired timer until
@@ -642,7 +642,7 @@ func AppendNestedLinkForTest(ctx context.Context, database *store.Store, artifac
 }
 
 // DocumentReadWeightForTest is the cache weight of markdown parsed as a document read. The
-// memory-process test uses it to choose enough distinct documents to cross documentReadBudget
+// memory-process test uses it to choose enough distinct documents to cross ColdReadBudgetDefault
 // without duplicating the cache's accounting.
 func DocumentReadWeightForTest(markdown string) (int64, error) {
 	tree, err := pmdoc.Parse(markdown)

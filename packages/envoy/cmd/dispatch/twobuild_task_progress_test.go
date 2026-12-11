@@ -4,7 +4,21 @@
 // build is the captured main, never a moving release. The source is seeded by a fixture hook,
 // not by a version writer of the old build: its own startup reconciliation writes the old count.
 // Neither reconciliation writes a version. The shared harness is untagged so either this bare
-// tag or twobuild can use it (.github/scripts/go-tagged-tests.sh).
+// tag or twobuild can use it (.github/scripts/go-tagged-tests.sh), and the two-build lane leaves
+// these rows out by their own tag.
+//
+// The rows run this checkout's own commit, built and stamped by scripts/build-dispatch-build.sh,
+// beside the build of main at taskProgressCapturedMain, whose reader counted a box that opens a
+// heading as a task, and no other: each fails a DISPATCH_PREVIOUS_BUILD of another commit and a
+// DISPATCH_CURRENT_BUILD that is not of the commit `git rev-parse HEAD` names. They drive the
+// head's task progress worker through its test hooks (taskProgressWorkerPath). From
+// packages/envoy:
+//
+//	bash scripts/build-dispatch-build.sh --commit f6e969538d9747d457ad3cf40e39593b7e7e07c6 --out "$TMPDIR/dispatch-pinned"
+//	bash scripts/build-dispatch-build.sh --commit "$(git rev-parse HEAD)" --out "$TMPDIR/dispatch-head"
+//	DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-pinned" DISPATCH_CURRENT_BUILD="$TMPDIR/dispatch-head" \
+//	  go test -tags 'twobuild taskprogressroll' -count=1 -timeout 30m -v \
+//	  -run '^TestTaskProgress(RuleUpgradeFromCapturedMain|LateOldReconciliationDuringRollout)$' ./cmd/dispatch
 package main
 
 import (
