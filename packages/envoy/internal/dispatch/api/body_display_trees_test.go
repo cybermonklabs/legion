@@ -386,7 +386,6 @@ func TestFirstLineTreesAreChosenPastTheMarkTheirTextStartsWith(t *testing.T) {
 		{"two marks, a blank line and a line", "\ufeff\ufeff\nShip it", "\ufeff\ufeff", "\ufeff", "fe000002"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// requireParagraph fails unless tree is one paragraph whose text is row.paragraph.
 			requireParagraph := func(what string, tree json.RawMessage) {
 				t.Helper()
 				if len(tree) == 0 {
