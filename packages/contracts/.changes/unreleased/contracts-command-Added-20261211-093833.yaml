@@ -6,6 +6,8 @@ body: |-
   the int64 bound on the fixture contract: the generated check takes `[]`, takes `null` only where
   the schema allows it, and the report fails an int64 member with no maximum at or below
   9007199254740991.
+  The copy inventory keeps seven structural matches for the shared-case fixture-input wrapper,
+  whose body is a Thing payload rather than a Dispatch message, comment or wording string.
 time: 2026-12-11T09:38:33Z
 custom:
   Issue: contracts-command
