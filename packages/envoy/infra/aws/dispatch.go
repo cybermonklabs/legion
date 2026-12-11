@@ -90,6 +90,8 @@ type DispatchArgs struct {
 	DatabaseUser           string                      `pulumi:"databaseUser,optional"` // unset: dispatch
 	DatabaseMinCapacity    *float64                    `pulumi:"databaseMinCapacity,optional"`
 	DatabaseMaxCapacity    *float64                    `pulumi:"databaseMaxCapacity,optional"`
+	// DatabaseTls verifies RDS endpoints by default; require keeps encrypted, unverified connections.
+	DatabaseTls string `pulumi:"databaseTls,optional"`
 
 	// The way in: exactly one.
 	Listener *DispatchListenerArgs `pulumi:"listener,optional"`
@@ -284,6 +286,9 @@ var (
 func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) {
 	if err := seededPlainInput(*args); err != nil {
 		return dispatchSettings{}, err
+	}
+	if args.DatabaseTls != "" && args.DatabaseTls != "verify" && args.DatabaseTls != "require" {
+		return dispatchSettings{}, core.InputErrorf("databaseTls", "databaseTls must be verify or require")
 	}
 	if !dispatchImageShape.MatchString(args.Image) {
 		return dispatchSettings{}, core.InputErrorf("image", "image %q is not an image by digest, <repository>@sha256:<64 hex>: a tag can move under a running Dispatch", args.Image)
