@@ -2999,9 +2999,9 @@ Standard runners on this public repository bill no money; the cost is runner con
 ## A job split into legs is judged through its caller
 
 ci-ok needs the ci.yaml job that calls a legs file (daemon-go, envoy-go, envoy-go-race,
-envoy-go-race-api, envoy-go-race-docs), and GitHub makes that caller's result out of every job of
-the called file: a job that failed fails it, and a cancelled one fails it too. A job that its own
-`if:` skipped fails nothing.
+envoy-go-race-api, envoy-go-race-docs, envoy-infra-go), and GitHub makes that caller's result
+out of every job of the called file: a job that failed fails it, and a cancelled one fails it
+too. A job that its own `if:` skipped fails nothing.
 Native fallback legs have no unit-presence condition and always run their static matrices.
 Modelled jobs read their own units' presence in `bazel_units`, with the existing fail-open term
 where their workflow declares it.
@@ -3015,8 +3015,8 @@ waits for a runner of its own on the run's critical path.
 `envoy-go-race-api-database-skips` still waits for its modelled legs to count their combined
 database skips, because the package's tests can fall in several selected legs.
 The native `envoy-go` unit legs count their own complete packages directly.
-`.github/scripts/ci-ok.test.sh` holds each caller to its combined verdict and permits only
-the modelled unit-presence and existing fail-open conditions inside a split workflow.
+`.github/scripts/ci-ok.test.sh` holds each caller but envoy-infra-go to its combined verdict and
+permits only the modelled unit-presence and existing fail-open conditions inside a split workflow.
 It also hands ci-ok.sh
 each caller's result as GitHub would make it: a failed caller fails ci-ok and names it, a failed
 caller whose leg the platform killed reads as a runner shutdown, and a caller that succeeded
@@ -3340,6 +3340,8 @@ Both rows usually miss the key because it includes the commit.
 The first row to finish successfully saves it; the other row's save of the same key produces a warning, not a job failure.
 The saved disk-cache entry holds that one row's outputs; the two runners' disk caches do not merge.
 A row can save even when the other row fails.
+Where setup-bazel starts the shared remote cache (`.github/ci-notes/ci-caches.md#the-remote-cache`), the lines it adds to the preserved `~/.bazelrc` also give the nested fixture Bazel that cache.
+`cache-policy.txt` records only the two local cache-path lines; `runner-bazelrc.sha256` hashes the whole file, remote-cache lines included.
 
 The native test stops only its fixture's Bazel servers, never the outer unit's server.
 Go's timeout can end the test before its synchronous `t.Cleanup` expunge finishes, leaving writers alive.
@@ -3350,6 +3352,7 @@ It sends SIGTERM and waits up to 10 seconds, then SIGKILLs any remaining writers
 If a writer remains or listing fails, it keeps scratch and exits non-zero.
 A failed scratch removal also exits non-zero.
 Cleanup never replaces the script's existing non-zero status.
+If the script itself gets SIGKILL, no trap runs: writer termination and scratch removal can stay incomplete until the runner is torn down.
 
 Native Bazel keeps `--jobs=2`; host Go also uses two-way compilation.
 The unit reuses the Go/Bazel caches from runner setup.
@@ -3362,6 +3365,8 @@ An unreadable deadline or insufficient remaining allowance fails by name.
 The positive Go binary's timeout is the smaller of the remaining outer target allowance and the time left to that fixed deadline, less another 60 seconds for event checks and receipts.
 It must be positive and below both outer target and whole-job deadlines; otherwise the script fails by name.
 These margins allow timeout diagnostics and evidence processing but do not guarantee capture or upload if GitHub cancels the job or work overruns them.
+The same 32-minute row limit also covers the job's post steps: the disk-cache save where it applies, and the remote-cache drain where setup-bazel started that cache.
+The drain waits up to 60 seconds for queued uploads, and the workflow's 60-second reserve does not guarantee that either post step finishes.
 
 When both units are selected, two physical standard runners run instead of one.
 The conservative ceiling is 64 ARM runner-minutes instead of 32.

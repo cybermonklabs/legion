@@ -79,16 +79,20 @@ writers() {
 }
 
 stop_writers() {
-  local pids signal tries limit
+  local pids signal grace deadline
   pids=$(writers) || return 1
   for signal in TERM KILL; do
     [ -n "$pids" ] || return 0
     # PIDs come only from ps; re-listing decides whether they stopped, including already-gone PIDs.
     # shellcheck disable=SC2086
     kill -s "$signal" $pids 2>/dev/null || true
-    limit=100
-    [ "$signal" = TERM ] || limit=50
-    for ((tries = 0; tries < limit; tries++)); do
+    # Each wait is bounded by elapsed time, not by a count of listings, which take time of their
+    # own: 10s after TERM, 5s after KILL. SECONDS counts whole seconds, so a wait can end up to
+    # one second early, and the listing running at the deadline still finishes.
+    grace=10
+    [ "$signal" = TERM ] || grace=5
+    deadline=$((SECONDS + grace))
+    while [ "$SECONDS" -lt "$deadline" ]; do
       sleep 0.1
       pids=$(writers) || return 1
       [ -n "$pids" ] || return 0
@@ -103,9 +107,7 @@ cleanup() {
   if ! stop_writers; then
     echo "native clock cleanup kept $scratch: could not confirm all writers stopped" >&2
     [ "$status" -ne 0 ] || status=1
-    exit "$status"
-  fi
-  if ! rm -rf -- "$scratch"; then
+  elif ! rm -rf -- "$scratch"; then
     echo "native clock cleanup could not remove $scratch" >&2
     [ "$status" -ne 0 ] || status=1
   fi

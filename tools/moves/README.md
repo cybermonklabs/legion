@@ -634,6 +634,8 @@ Both rows usually miss the key because it includes the commit.
 The first row to finish successfully saves it; the other row's save of the same key produces a warning, not a job failure.
 The saved disk-cache entry holds that one row's outputs; the two runners' disk caches do not merge.
 A row can save even when the other row fails.
+Where setup-bazel starts the shared remote cache (`.github/ci-notes/ci-caches.md#the-remote-cache`), the lines it adds to the preserved `~/.bazelrc` also give the nested fixture Bazel that cache.
+`cache-policy.txt` records only the two local cache-path lines; `runner-bazelrc.sha256` hashes the whole file, remote-cache lines included.
 
 The native test stops only its fixture's Bazel servers, never the outer unit's server.
 Go's timeout can end the test before its synchronous `t.Cleanup` expunge finishes, leaving writers alive.
@@ -644,6 +646,7 @@ It sends SIGTERM and waits up to 10 seconds, then SIGKILLs any remaining writers
 If a writer remains or listing fails, it keeps scratch and exits non-zero.
 A failed scratch removal also exits non-zero.
 Cleanup never replaces the script's existing non-zero status.
+If the script itself gets SIGKILL, no trap runs: writer termination and scratch removal can stay incomplete until the runner is torn down.
 
 Each row uses its own `ubuntu-24.04-arm` standard runner and its own unchanged 32-minute job limit.
 On the native row, the workflow calls `_gh_read_deadline` from `.github/scripts/gh-read.sh` in its own shell, where the actual `Runner.Worker` ancestry is available.
@@ -651,6 +654,8 @@ The helper reads that row's start, so live work no longer reduces the native all
 The workflow leaves 60 seconds before the whole-job deadline for the action's evidence upload and ci-ok report, then caps the remaining allowance at 1,500 seconds.
 It passes that fixed absolute deadline as `CARRY_NATIVE_CLOCK_DEADLINE` and the corresponding allowance as the outer target's `timeout`, including setup, all five controls and the positive scenario.
 An unreadable deadline or an allowance of at most 60 seconds fails by name, rather than skipping the unit or starting a fresh 1,500-second budget.
+The same 32-minute row limit also covers the job's post steps: the disk-cache save where it applies, and the remote-cache drain where setup-bazel started that cache.
+The drain waits up to 60 seconds for queued uploads, and the workflow's 60-second reserve does not guarantee that either post step finishes.
 The expanded outer invocation uses that computed `timeout`:
 
 ```bash
@@ -695,7 +700,7 @@ Under the target's undeclared outputs, `native-clock/` holds:
 - Source identity, selected tool/module pins, actual tool build information and binary/SDK hashes, plus explicit compile/cache policy.
   `compile-policy.txt` records the actual exported `GOMAXPROCS`, `GOFLAGS`, `GOTOOLCHAIN`, `GOWORK` and `GOENV` values, not an environment dump.
   `native-bazel.txt`, `native-bazel-metadata.txt` and `native-bazel.sha256` identify the fixture-selected backend independently of the outer checkout's backend.
-  The runner's own `.bazelrc` is hashed (`runner-bazelrc.sha256`), not copied, and only its two cache lines are kept (`cache-policy.txt`), so authentication configuration is not published.
+  The runner's own `.bazelrc` is hashed (`runner-bazelrc.sha256`), not copied, and only its two local cache-path lines are kept (`cache-policy.txt`), so authentication configuration is not published.
 
 When both units are selected, two physical standard runners run instead of one.
 The conservative ceiling is 64 ARM runner-minutes instead of 32.
