@@ -29,6 +29,7 @@ go_library(
         "//packages/envoy/topology",
         "@com_github_nats_io_jsm_go//:jsm_go",
         "@com_github_nats_io_jsm_go//api",
+        "@com_github_nats_io_jsm_go//registry",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nuid//:nuid",
         "@org_golang_x_oauth2//google",
@@ -40,6 +41,7 @@ go_test(
     srcs = [
         "manifest_test.go",
         "restore_run_test.go",
+        "restore_transfer_test.go",
         "restore_verify_test.go",
         "run_validation_test.go",
         "store_test.go",
@@ -57,6 +59,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
         "@com_github_nats_io_jsm_go//:jsm_go",
+        "@com_github_nats_io_jsm_go//api",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nuid//:nuid",

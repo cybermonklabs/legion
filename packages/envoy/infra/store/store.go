@@ -12,8 +12,9 @@
 // restore lists only its explicit manifest prefix and chooses the newest complete run captured
 // whole at or before the stated fault time. It reads exact generations, checks every archive and
 // every target before clearing any target, and restores every store under a new StreamIDMetadataKey
-// with jsm.go's RestoreSnapshotFromDirectory and no update afterward, verifying each restored
-// store's records against its archive as its restore returns (infra/internal/restoreverify); a
+// with restoreRun's transfer, which sends the archive directory's meta and data files as jsm.go's
+// RestoreSnapshotFromDirectory would, and no update afterward, verifying each restored store's
+// records against its archive as its restore returns (infra/internal/restoreverify); a
 // held restore's postcheck verifies them again. new-epoch stamps a new StreamIDMetadataKey on a
 // stream that a recovery from a lost quorum kept, since new writes after a lossy recovery reuse the
 // lost sequence numbers and a resume whose cursor they pass reads no gap from its sequence alone.
@@ -198,8 +199,8 @@ func addFile(archive *tar.Writer, path string, modTime time.Time) error {
 }
 
 // unpacked is an archive extracted into a directory: its metadata, jsm.go's meta file as a restore
-// request (the stream's configuration and its state at the snapshot), the directory, which
-// RestoreSnapshotFromDirectory reads, and the path of the snapshot's data file in it.
+// request (the stream's configuration and its state at the snapshot), the directory, whose meta
+// and data files restoreRun's transfer reads, and the path of the snapshot's data file in it.
 type unpacked struct {
 	meta    Metadata
 	request api.JSApiStreamRestoreRequest
