@@ -74,6 +74,7 @@ go_test(
         "identitywake_test.go",
         "lapse_test.go",
         "login_poll_test.go",
+        "machinefile_broker_linux_test.go",
         "machinefile_test.go",
         "membership_held_test.go",
         "nocredential_test.go",
