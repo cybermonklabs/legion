@@ -377,21 +377,47 @@ func requireIsolationRefusal(t *testing.T, conn *nats.Conn, errs <-chan error, r
 	})
 }
 
+// requireAnswered runs call, a request the client's grant serves, on a goroutine of its own and
+// requires it to return no error. A refused publish gets no answer, so a refused call would wait
+// out its own bound: an asynchronous error reaching errs first, the server's permissions
+// violation among them, fails t at once, naming what. call calls no method of t.
+func requireAnswered(t *testing.T, errs <-chan error, what string, call func() error) {
+	t.Helper()
+	returned := make(chan error, 1)
+	go func() { returned <- call() }()
+	testwait.Until(t, "an answer to "+what, func() (string, bool) {
+		select {
+		case err := <-returned:
+			require.NoError(t, err, what)
+			return "answered", true
+		case err := <-errs:
+			t.Fatalf("%s drew an asynchronous error instead of its answer: %v", what, err)
+		default:
+		}
+		return "neither an answer nor an asynchronous error", false
+	})
+}
+
 // Every service kind is exercised through calloutd, plus the session and static host grants, in
 // fixed consumer-name mode and then on a fresh name of Dispatch's durable.
 //
 // In the fixed mode every identity is refused five requests: a create of Dispatch's durable, a
 // pull from it, a direct get, a stored-message get and a delete of it. The topology service may
 // create its declared durable (TestApplyUnderTheTopologyGrantAloneSucceeds), so it is probed for
-// the delete alone, which it is refused. The held operator is excluded because
-// calloutd reads no hold row and therefore answers its listed operator with the released grant
+// the delete alone, which it is refused. Dispatch's grant binds, pulls and acknowledges that
+// durable for its reader of the revisions (natsgrant.Dispatch), so Dispatch is probed for the
+// create, both gets and the delete, each refused; its bind, pull and acknowledgement are served
+// through calloutd, as the production grant gives them, on the reader's own inbox prefix
+// (natsgrant.DispatchCIRevisionsInbox). The held operator is excluded because calloutd reads no
+// hold row and therefore answers its listed operator with the released grant
 // (natsgrant.OperatorPhase), which is exercised here instead; the held grant's consumer delete is
-// the one exception kept. Dispatch has no revisions binding yet: its row must refuse all five
-// requests, including the pull. Adding that binding requires deliberately changing this row, not
-// detecting an exception. The admin then shows each request served: the creates and reads first,
-// and once the revision is still stored unacknowledged, the delete, after which the stream drops
-// the pending revision, since interest retention keeps a revision only for a consumer that has yet
-// to acknowledge it.
+// the one exception kept. The admin then shows each request served: the creates and reads first,
+// its pull leaving the revision delivered and unacknowledged. Dispatch then binds the durable
+// without creating it, pulls a second revision, since the admin's pull still holds the first, and
+// acknowledges it, after which the stream drops the second, which no consumer has yet to
+// acknowledge. Once the first revision is shown still stored unacknowledged, the admin's delete is
+// served, after which the stream drops that pending revision, since interest retention keeps a
+// revision only for a consumer that has yet to acknowledge it.
 //
 // On a fresh name, dispatch-ci-revisions~<nuid>, every identity, the topology and dispatch kinds
 // included, is refused the durable's create, a pull from it, an acknowledgement of a revision it
@@ -429,10 +455,13 @@ func TestNoServingGrantReadsTheRevisionsStream(t *testing.T) {
 	require.NoError(t, err)
 	requests := revisionsRequests(t, ack.Sequence)
 	consumerDelete := requestNamed(t, requests, "consumer delete")
+	pull := requestNamed(t, requests, "durable pull")
+	dispatchRefused := slices.DeleteFunc(slices.Clone(requests), func(request isolationRequest) bool { return request.name == pull.name })
 
 	t.Log("topology probed for its consumer delete alone: R5 allows its declared consumer create, which TestApplyUnderTheTopologyGrantAloneSucceeds tests")
+	t.Log("dispatch probed for all but its durable pull: its grant binds, pulls and acknowledges the fixed durable, which the dispatch subtest below serves through calloutd")
 	requireRefusedByEach(t, h.cluster.Servers[0].URL(), services, statics, requests,
-		map[config.NATSServiceKind][]isolationRequest{config.NATSTopology: {consumerDelete}})
+		map[config.NATSServiceKind][]isolationRequest{config.NATSTopology: {consumerDelete}, config.NATSDispatch: dispatchRefused})
 	t.Log("held operator omitted: calloutd reads no hold row; the operator row above uses the released grant")
 	t.Run("admin serves all four requests", func(t *testing.T) {
 		for _, request := range requests {
@@ -444,6 +473,39 @@ func TestNoServingGrantReadsTheRevisionsStream(t *testing.T) {
 				requireServed(t, request, reply, topology.DispatchCIRevisionsDurable, ack.Sequence, payload)
 			})
 		}
+	})
+	t.Run("dispatch binds, pulls and acknowledges its durable", func(t *testing.T) {
+		// The listed dispatch service on the inbox prefix its reader of the revisions connects with
+		// (cmd/dispatch's bus.WithInboxPrefix), which its grant subscribes.
+		reader := serviceOfKind(t, config.NATSDispatch)
+		reader.inbox = natsgrant.DispatchCIRevisionsInbox
+		conn, errs := reader.connect(t, h.cluster.Servers[0].URL())
+		js := isolationJetStream(t, conn)
+		ctx := testwait.Context(t)
+		subject, revision := revisionSubject(2), []byte("a second revision, which Dispatch reads")
+		_, err := h.admin.Publish(subject, revision, nats.Context(ctx))
+		require.NoError(t, err)
+		// The admin's pull still holds the first revision unacknowledged, so Dispatch's pull
+		// delivers the second.
+		h.awaitDeliveries(t, topology.DispatchCIRevisionsDurable, 1, 1)
+		var sub *nats.Subscription
+		requireAnswered(t, errs, "Dispatch's bind of its durable", func() (err error) {
+			// A bind names the durable's filter, the reader's subjects (cievidence.RevisionsSubjects).
+			sub, err = js.PullSubscribe(topology.CIRevisionsSubjectPrefix+">", topology.DispatchCIRevisionsDurable,
+				nats.Bind(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable))
+			return err
+		})
+		var msgs []*nats.Msg
+		requireAnswered(t, errs, "Dispatch's pull of its durable", func() (err error) {
+			msgs, err = sub.Fetch(1, nats.Context(ctx))
+			return err
+		})
+		require.Len(t, msgs, 1)
+		require.Equal(t, subject, msgs[0].Subject)
+		require.Equal(t, revision, msgs[0].Data)
+		requireAnswered(t, errs, "Dispatch's acknowledgement of its revision", func() error { return msgs[0].AckSync(nats.Context(ctx)) })
+		// The first revision stays the admin's, unacknowledged; nothing is left undelivered.
+		h.awaitDeliveries(t, topology.DispatchCIRevisionsDurable, 1, 0)
 	})
 	t.Run("admin serves the consumer delete", func(t *testing.T) {
 		state := h.awaitStored(t, 1)
