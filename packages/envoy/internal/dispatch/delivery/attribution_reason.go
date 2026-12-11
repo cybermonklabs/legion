@@ -48,13 +48,15 @@ func mentionsIssue(text, key string) bool {
 	return slices.Contains(issueKeyCandidate.FindAllString(text, -1), key)
 }
 
-// decidingTrailer keeps the first line that names key, trimmed of surrounding spaces and tabs.
+// decidingTrailer keeps the first line that names key, trimmed of surrounding spaces, tabs and
+// carriage returns: dispatchTrailer's `.` matches a `\r`, so a line of a text with CRLF line
+// endings (GitHub's web editor writes them) ends in one.
 func decidingTrailer(text, key string) string {
 	for _, match := range dispatchTrailer.FindAllStringSubmatch(text, -1) {
 		if !mentionsIssue(match[1], key) {
 			continue
 		}
-		return strings.Trim(match[0], " \t")
+		return strings.Trim(match[0], " \t\r")
 	}
 	return ""
 }

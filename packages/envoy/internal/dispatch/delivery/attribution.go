@@ -121,7 +121,10 @@ const (
 	sourceNone            attributionSource = "none"
 )
 
-// These ranks distinguish trailers from mentions even where they share an attributionSource.
+// These ranks order the attribution's sources, best first, and distinguish trailers from mentions
+// even where they share an attributionSource. They are the one statement of that order:
+// attributionCandidates' union arms take their ranks from these constants, and attributeHead's
+// stop test (commitMessagesCanDecide) and reason read them.
 const (
 	rankExternalLink = iota
 	rankCitedIssue
@@ -391,25 +394,25 @@ const attributionCandidateBound = 25
 func attributionCandidates(renames refs.Renames, c attributionColumns) string {
 	return `select s.key, s.source, s.rank, s.n from (
 	select u.key, u.source, u.rank, u.n, u.rank = min(u.rank) over () as first_source from (
-		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, 0 as rank, 0 as n
+		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, ` + strconv.Itoa(rankExternalLink) + ` as rank, 0 as n
 			from issue_external_links l where lower(l.url) = any(` + refs.URLSpellingsSQL(renames, c.URL) + `)
 		union all
-		select k.key, '` + string(sourceGitHubIssueLink) + `', 1, k.n
+		select k.key, '` + string(sourceGitHubIssueLink) + `', ` + strconv.Itoa(rankCitedIssue) + `, k.n
 			from unnest(` + c.CitedKeys + `, ` + c.CitedNs + `) k(key, n)
 		union all
-		select b.key, '` + string(sourceBranch) + `', 2, b.n
+		select b.key, '` + string(sourceBranch) + `', ` + strconv.Itoa(rankBranch) + `, b.n
 			from unnest(` + c.BranchKeys + `) with ordinality b(key, n) join issues i on i.key = b.key
 		union all
-		select t.key, '` + string(sourceTitleBody) + `', 3, t.n
+		select t.key, '` + string(sourceTitleBody) + `', ` + strconv.Itoa(rankBodyTrailer) + `, t.n
 			from unnest(` + c.BodyTrailerKeys + `) with ordinality t(key, n) join issues i on i.key = t.key
 		union all
-		select m.key, '` + string(sourceCommitMessage) + `', 4, m.n
+		select m.key, '` + string(sourceCommitMessage) + `', ` + strconv.Itoa(rankCommitTrailer) + `, m.n
 			from unnest(` + c.CommitTrailerKeys + `) with ordinality m(key, n) join issues i on i.key = m.key
 		union all
-		select t.key, '` + string(sourceTitleBody) + `', 5, t.n
+		select t.key, '` + string(sourceTitleBody) + `', ` + strconv.Itoa(rankTitleBodyMention) + `, t.n
 			from unnest(` + c.TitleKeys + `) with ordinality t(key, n) join issues i on i.key = t.key
 		union all
-		select m.key, '` + string(sourceCommitMessage) + `', 6, m.n
+		select m.key, '` + string(sourceCommitMessage) + `', ` + strconv.Itoa(rankCommitMention) + `, m.n
 			from unnest(` + c.CommitKeys + `) with ordinality m(key, n) join issues i on i.key = m.key
 	) u
 	) s where s.first_source order by s.n, s.key collate "C" limit ` + strconv.Itoa(attributionCandidateBound)
