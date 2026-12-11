@@ -299,8 +299,7 @@ A tester completion that rejects the implementer's results goes back to the impl
 the earlier step its completion names; a worker that reports no surface reaches the changed path gets the surface built
 in its own small pull request from the default branch, under the issue, and waits, with its
 phase and its task kept, until you tell it to continue (`envoy_publish` to its role topic, which
-wakes it when its idle pod was released): once the surface's pull request
-merges.
+wakes it when its idle pod was released).
 
 A merge is never a human to-do: open no `dispatch ask` for it. The merger merges each pull request
 itself, at the head it read and under the repository's own rules. Only what no worker can do — a
