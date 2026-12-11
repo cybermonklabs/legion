@@ -153,8 +153,14 @@ func TestDailyAgreement(t *testing.T) {
 
 func TestDailyRejectsSameInvocationAndKeepsPair(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"same path", "separate copies"} {
-		t.Run(name, func(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		separateCopy bool
+	}{
+		{name: "same path"},
+		{name: "separate copies", separateCopy: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
 			cachedPath := filepath.Join(dir, "cached.jsonl")
 			freshPath := cachedPath
@@ -162,7 +168,7 @@ func TestDailyRejectsSameInvocationAndKeepsPair(t *testing.T) {
 			if err := os.WriteFile(cachedPath, data, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if name == "separate copies" {
+			if test.separateCopy {
 				freshPath = filepath.Join(dir, "fresh.jsonl")
 				if err := os.WriteFile(freshPath, data, 0o644); err != nil {
 					t.Fatal(err)

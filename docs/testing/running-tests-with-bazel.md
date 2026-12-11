@@ -16,6 +16,8 @@ Run `bazel run //:gazelle` whenever a Go change adds or removes a file or change
 `ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` on every non-draft run and fails on drift.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
+For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
+Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
 The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
@@ -29,7 +31,9 @@ In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx15
 Merge those fields into the target and put `--run_under=//bazel/tools:with_tools` in that suite's Bazel flags.
 The wrapper is not a global setting.
 The Go `go_test` and `go_test_part` macros also accept `tools = [...]` and merge those fields for the caller.
-A part never inherits its base target's tool activation; it names its own `tools`.
+When `data` is omitted, a part with no `tools` drops the data added for its base target's tools, and a part naming tools keeps the base data.
+Explicit `data` replaces inherited data, with the package's `all_files`, `//:bazel_pins` and the part's own tool data added.
+Tool activation is never inherited; each part activates only the tools it names.
 A browser or shell suite can use the same interface without changing the Go macros.
 The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
 
@@ -47,7 +51,7 @@ The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
 
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.
-  A target that runs host Go also declares `//:go_work` and its source inputs.
+  It also declares `//:go_work`, the workspace and module files its go reads; a target that runs it also declares its source inputs.
 
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.

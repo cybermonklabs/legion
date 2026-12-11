@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// These fixtures decode the JSON text in value with UseNumber, as the command does.
+// UseNumber keeps an integer's every digit, and keeps it apart from a float.
 func TestPythonFixtures(t *testing.T) {
 	for _, c := range []struct {
 		name, value, canonical, identity string
