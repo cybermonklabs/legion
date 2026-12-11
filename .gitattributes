@@ -121,6 +121,7 @@ docs/superpowers/**              quality-class=history
 docs/research/**                 quality-class=research
 packages/proof-editor/copies/**   quality-class=vendored
 packages/dispatch/e2e/fonts/**   quality-class=vendored
+tools/bazelci/cmd/ci-test-results/pinned/** quality-class=vendored
 **/testdata/**                   quality-class=test-data
 **/fixtures/**                   quality-class=test-data
 **/__fixtures__/**               quality-class=test-data

@@ -51,6 +51,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [shared-clone-kind.sh](docs/shared-clone-kind.md)
 
+## [shared-review-kind.sh](docs/shared-review-kind.md)
+
 ## [cache-remake-kind.sh](docs/cache-remake-kind.md)
 
 ## [issue-pod-start-kind.sh](docs/issue-pod-start-kind.md)
@@ -70,6 +72,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
 ## [hook-prompt-two-builds.sh](docs/hook-prompt-two-builds.md)
+
+## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
 
 ## [verification-results.sh](docs/verification-results.md)
 
@@ -149,6 +153,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [review-range.sh](docs/review-range.md)
 
+## [review-head-relaunch.sh](docs/review-head-relaunch.md)
+
 ## [owner-steps.sh](docs/owner-steps.md)
 
 ## [look-names-its-check.sh](docs/look-names-its-check.md)
@@ -158,6 +164,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [owner-steps-client.sh](docs/owner-steps-client.md)
 
 ## [delivery-rank.sh](docs/delivery-rank.md)
+
+## [admission-pass-load.sh](docs/admission-pass-load.md)
 
 ## [experiment.sh](docs/experiment.md)
 
@@ -188,6 +196,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/port-file.sh](docs/lib/port-file.md)
 
 ## [lib/report-port.sh](docs/lib/report-port.md)
+
+## [lib/subreaper.sh and lib/subreaper.py](docs/lib/subreaper.md)
 
 ## [lib/built-from.sh](docs/lib/built-from.md)
 

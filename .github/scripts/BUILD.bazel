@@ -221,7 +221,8 @@ harness_test(
     ],
 )
 
-# Job test: the image trigger path check.
+# Job test: the image trigger path check. Its fixtures link the two files the check reads its
+# context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl.
 harness_test(
     name = "check_image_trigger_paths_test",
     src = "check-image-trigger-paths.test.sh",
@@ -230,6 +231,8 @@ harness_test(
         "test-lib.sh",
         "workflow_paths.py",
         "//bazel:bazel_patterns.py",
+        "//bazel:tree-aggregates.sh",
+        "//bazel/go:defs.bzl",
     ],
 )
 
@@ -246,8 +249,10 @@ harness_test(
 )
 
 # Job test: the CI image check. Its last case runs the package mode over this repository's own
-# image list, whose built row it holds to the recipe ci_images.recipe_sha256 hashes: every file of
-# .github/docker and the build workflow.
+# image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes: every
+# file of that row's Dockerfile directory (.github/docker for the browser image,
+# .github/pgvector-textsearch for the pgvector-textsearch image) and
+# .github/workflows/ci-image-build.yaml, the build workflow.
 harness_test(
     name = "check_ci_images_test",
     src = "check-ci-images.test.sh",
@@ -263,7 +268,8 @@ harness_test(
     ],
 )
 
-# Job test: the CI image mirror. A case hashes this repository's recipe as the check above does.
+# Job test: the CI image mirror. A case hashes this repository's recipes as the check above does:
+# both Dockerfile directories and the build workflow.
 harness_test(
     name = "mirror_ci_images_test",
     src = "mirror-ci-images.test.sh",
@@ -661,6 +667,7 @@ harness_test(
         "gh-read.sh",
         "large-pr-lanes.sh",
         "test-lib.sh",
+        "workflow-run-pages.jq",
         "testdata/gh-read/api-404.stderr",
         "testdata/gh-read/label-post.stderr",
         "testdata/gh-read/label-delete.stderr",
@@ -925,7 +932,8 @@ harness_test(
 
 # Job test: e2e.yaml's head-worker-image job, which dispatches the worker image's build of the
 # run's commit or waits on one that runs (a stand-in gh). The stand-in answers with GitHub's
-# captured answers under testdata/dispatch-worker-image, and the script sources gh-read.sh.
+# captured answers under testdata/dispatch-worker-image.
+# The script sources gh-read.sh and includes workflow-run-pages.jq.
 harness_test(
     name = "dispatch_worker_image_test",
     src = "dispatch-worker-image.test.sh",
@@ -933,6 +941,7 @@ harness_test(
         "dispatch-worker-image.sh",
         "gh-read.sh",
         "test-lib.sh",
+        "workflow-run-pages.jq",
         "testdata/gh-read/api-401.stderr",
         "testdata/gh-read/api-403.stderr",
         "testdata/gh-read/api-404.stderr",
@@ -1128,8 +1137,10 @@ harness_test(
 # Job ci-images: "Check the package holds every row of .github/ci-images.yaml", whose bazel-test
 # step runs this target, `.github/scripts/check-ci-images.sh package`. It asks the
 # package (ghcr.io) for each row with crane, which the job's install-crane puts on PATH, and holds
-# the built row to the recipe ci_images.recipe_sha256 hashes: every file of .github/docker and the
-# browser image's workflow. The job's other two steps copy into the package, outside Bazel.
+# each built row to the recipe ci_images.recipe_sha256 hashes: every file of that row's Dockerfile
+# directory (.github/docker for the browser image, .github/pgvector-textsearch for the
+# pgvector-textsearch image) and .github/workflows/ci-image-build.yaml, the build workflow. The
+# job's other two steps copy into the package, outside Bazel.
 harness_test(
     name = "check_ci_images_package",
     src = "check-ci-images.sh",
