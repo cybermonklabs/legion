@@ -218,6 +218,7 @@ go_test(
         "extension_log_test.go",
         "forwarded_consumers_test.go",
         "frame_origins_test.go",
+        "freeze_warm_test.go",
         "github_api_base_test.go",
         "github_reads_test.go",
         "graph_cost_test.go",

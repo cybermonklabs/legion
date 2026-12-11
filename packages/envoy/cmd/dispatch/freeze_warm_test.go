@@ -1,0 +1,264 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
+	// Not parallel: one real Dispatch drains the fixture before this test stops its consumers.
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	process := startDispatchProcess(t, database.Pool.Config().ConnString())
+	process.waitHealthy(t)
+	issue, document := process.createIssue(t)
+	items := make(map[refs.ItemKind]string)
+	for _, item := range []struct {
+		kind   refs.ItemKind
+		insert string
+	}{
+		{refs.ItemComment, `insert into comments (issue_key, author, body)
+			values ($1, '{"kind":"user","id":"alice"}', 'A comment.') returning id::text`},
+		{refs.ItemMessage, `insert into messages (issue_key, author, body)
+			values ($1, '{"kind":"user","id":"alice"}', 'A message.') returning id::text`},
+		{refs.ItemAsk, `insert into asks (issue_key, author, question, options)
+			values ($1, '{"kind":"user","id":"alice"}', 'Which transport?', '[{"label":"REST"}]') returning id::text`},
+	} {
+		var id string
+		if err := database.Pool.QueryRow(ctx, item.insert, issue).Scan(&id); err != nil {
+			t.Fatalf("create the %s: %v", item.kind, err)
+		}
+		items[item.kind] = id
+	}
+
+	// Establish the fixture's indexed blocks and windows independently of Warm.
+	// Only the real server writes these completion markers.
+	testwait.Until(t, "the server to index and window every fixture owner", func() (bool, bool) {
+		var done bool
+		if err := database.Pool.QueryRow(ctx, `select
+			exists(select from document_block_versions where artifact_id = $1::uuid
+				and version > 0 and store_version = version and store_owed_at is null and windows_owed_at is null)
+			and exists(select from comment_block_state where comment_id = $2::uuid
+				and body_sha256 is not null and owed_at is null and windows_owed_at is null)
+			and exists(select from message_block_state where message_id = $3::uuid
+				and body_sha256 is not null and owed_at is null and windows_owed_at is null)
+			and exists(select from ask_block_state where ask_id = $4::uuid
+				and body_sha256 is not null and owed_at is null and windows_owed_at is null)
+			and not exists(select from block_grammar_owed)
+			and not exists(select from refs_grammar_owed)
+			and not exists(select from doc_settlements_pending)`, document,
+			items[refs.ItemComment], items[refs.ItemMessage], items[refs.ItemAsk]).Scan(&done); err != nil {
+			t.Fatalf("read the fixture's indexing and windows: %v", err)
+		}
+		return done, done
+	})
+	record := func(label string, value any) error {
+		t.Logf("%s: %+v", label, value)
+		return nil
+	}
+	h := freezetest.Harness{DB: database, Record: record}
+	if err := h.Warm(ctx, freezetest.Process{URL: process.url("")}, "live-baseline"); err != nil {
+		t.Fatalf("warm the real server's fills and queues: %v", err)
+	}
+	process.Terminate(t)
+	process.WaitExit(t, "the barrier test stopped its own server")
+
+	// Reuse the actual health handler and decision step, without any background consumers.
+	step := docs.NewDecisionStep(database, "c0ffee", slog.New(slog.DiscardHandler))
+	if err := step.Boot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := step.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, nil, "", nil, step, issuers{}, nil)
+	p := freezetest.Process{URL: serviceDescServer(t, handler)}
+	if err := h.Warm(ctx, p, "handler-baseline"); err != nil {
+		t.Fatalf("warm against the real health handler: %v", err)
+	}
+
+	clearMark := fmt.Sprintf(`update document_block_versions
+		set store_version = version, store_owed_at = null, store_owed_rule = %d where artifact_id = $1::uuid`, refs.BlockIndexMarkingRule)
+	for _, row := range []struct {
+		name      string
+		id        string
+		probe     string
+		owe       string
+		clear     string
+		wantReady bool
+	}{
+		{
+			name:  "document_missing_index",
+			id:    document,
+			probe: "block_index_documents_empty",
+			owe:   `update document_block_versions set version = null where artifact_id = $1::uuid`,
+			clear: `update document_block_versions set version = store_version where artifact_id = $1::uuid`,
+		},
+		{
+			name:  "document_current_rule_mark",
+			id:    document,
+			probe: "block_index_documents_empty",
+			owe:   `update document_block_versions set store_owed_at = now() where artifact_id = $1::uuid`,
+			clear: clearMark,
+		},
+		{
+			name:  "document_higher_rule_with_older_store_stand",
+			id:    document,
+			probe: "block_index_documents_empty",
+			owe: fmt.Sprintf(`update document_block_versions set store_owed_at = now(), store_owed_rule = %d,
+				store_version = version - 1 where artifact_id = $1::uuid`, refs.BlockIndexMarkingRule+1),
+			clear: clearMark,
+		},
+		{
+			name:      "document_higher_rule_with_current_store_stand",
+			id:        document,
+			probe:     "block_index_documents_empty",
+			owe:       fmt.Sprintf(`update document_block_versions set store_owed_at = now(), store_owed_rule = %d where artifact_id = $1::uuid`, refs.BlockIndexMarkingRule+1),
+			clear:     clearMark,
+			wantReady: true,
+		},
+		{
+			name:  "retired_document_missing_index",
+			id:    document,
+			probe: "block_index_documents_empty",
+			owe: `with retired as (insert into artifact_retirements (artifact_id) values ($1::uuid))
+				update document_block_versions set version = null where artifact_id = $1::uuid`,
+			clear: `with restored as (delete from artifact_retirements where artifact_id = $1::uuid)
+				update document_block_versions set version = store_version where artifact_id = $1::uuid`,
+			wantReady: true,
+		},
+		{
+			name:  "block_grammar",
+			id:    items[refs.ItemComment],
+			probe: "block_grammar_owed_empty",
+			owe:   `insert into block_grammar_owed (kind, id) values ('comment', $1::uuid)`,
+			clear: `delete from block_grammar_owed where kind = 'comment' and id = $1::uuid`,
+		},
+		{
+			name:  "whole_grammar",
+			id:    items[refs.ItemComment],
+			probe: "refs_grammar_owed_empty",
+			owe:   `insert into refs_grammar_owed (kind, id) values ('comment', $1::uuid)`,
+			clear: `delete from refs_grammar_owed where kind = 'comment' and id = $1::uuid`,
+		},
+		{
+			name:  "comment_block_index",
+			id:    items[refs.ItemComment],
+			probe: "item_block_index_owed_empty",
+			owe:   `update comment_block_state set owed_at = now() where comment_id = $1::uuid`,
+			clear: `update comment_block_state set owed_at = null where comment_id = $1::uuid`,
+		},
+		{
+			name:  "message_block_index",
+			id:    items[refs.ItemMessage],
+			probe: "item_block_index_owed_empty",
+			owe:   `update message_block_state set owed_at = now() where message_id = $1::uuid`,
+			clear: `update message_block_state set owed_at = null where message_id = $1::uuid`,
+		},
+		{
+			name:  "ask_block_index",
+			id:    items[refs.ItemAsk],
+			probe: "item_block_index_owed_empty",
+			owe:   `update ask_block_state set owed_at = now() where ask_id = $1::uuid`,
+			clear: `update ask_block_state set owed_at = null where ask_id = $1::uuid`,
+		},
+		{
+			name:  "document_settlement",
+			id:    document,
+			probe: "doc_settlements_pending_empty",
+			owe:   `insert into doc_settlements_pending (artifact_id) values ($1::uuid)`,
+			clear: `delete from doc_settlements_pending where artifact_id = $1::uuid`,
+		},
+		{
+			name:  "document_windows",
+			id:    document,
+			probe: "document_windows_empty",
+			owe:   `update document_block_versions set windows_owed_at = now() where artifact_id = $1::uuid`,
+			clear: `update document_block_versions set windows_owed_at = null where artifact_id = $1::uuid`,
+		},
+		{
+			name:  "comment_windows",
+			id:    items[refs.ItemComment],
+			probe: "comment_windows_empty",
+			owe:   `update comment_block_state set windows_owed_at = now() where comment_id = $1::uuid`,
+			clear: `update comment_block_state set windows_owed_at = null where comment_id = $1::uuid`,
+		},
+		{
+			name:  "message_windows",
+			id:    items[refs.ItemMessage],
+			probe: "message_windows_empty",
+			owe:   `update message_block_state set windows_owed_at = now() where message_id = $1::uuid`,
+			clear: `update message_block_state set windows_owed_at = null where message_id = $1::uuid`,
+		},
+		{
+			name:  "ask_windows",
+			id:    items[refs.ItemAsk],
+			probe: "ask_windows_empty",
+			owe:   `update ask_block_state set windows_owed_at = now() where ask_id = $1::uuid`,
+			clear: `update ask_block_state set windows_owed_at = null where ask_id = $1::uuid`,
+		},
+	} {
+		if !t.Run(row.name, func(t *testing.T) {
+			changed, err := database.Pool.Exec(ctx, row.owe, row.id)
+			if err != nil || changed.RowsAffected() != 1 {
+				t.Fatalf("owe the fixture's work: changed %d rows: %v", changed.RowsAffected(), err)
+			}
+			probeCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			var sample map[string]any
+			h.Record = func(label string, value any) error {
+				sample = value.(map[string]any)
+				t.Logf("%s: %+v", label, sample)
+				// Cancel after a complete real observation, never after an elapsed-time guess.
+				cancel()
+				return nil
+			}
+			err = h.Warm(probeCtx, p, row.name)
+			if row.wantReady {
+				if err != nil {
+					t.Fatalf("Warm blocked on debt this build does not owe: %v", err)
+				}
+			} else if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Warm returned %v with persisted debt; want cancellation after observing not-ready", err)
+			}
+			for _, key := range []string{
+				"embeddings_project_key", "search_items", "priority_members",
+				"priority_members_fields", "priority_members_order", "issue_resolved",
+				"boot_cursors_empty", "refs_and_search_queues_empty", "coverage_filled", "current_display_tree_done",
+				"block_index_documents_empty", "block_grammar_owed_empty", "refs_grammar_owed_empty",
+				"item_block_index_owed_empty", "doc_settlements_pending_empty", "document_windows_empty",
+				"comment_windows_empty", "message_windows_empty", "ask_windows_empty",
+			} {
+				want := key != row.probe || row.wantReady
+				if sample[key] != want {
+					t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
+				}
+			}
+			decisions, ok := sample["decisions_step_owed"].(*int64)
+			if !ok || decisions == nil || *decisions != 0 {
+				t.Errorf("decisions_step_owed = %#v, want non-null zero", sample["decisions_step_owed"])
+			}
+			changed, err = database.Pool.Exec(ctx, row.clear, row.id)
+			if err != nil || changed.RowsAffected() != 1 {
+				t.Fatalf("clear only the fixture's debt: changed %d rows: %v", changed.RowsAffected(), err)
+			}
+			h.Record = record
+			if err := h.Warm(ctx, p, "cleared-"+row.name); err != nil {
+				t.Fatalf("Warm did not become ready after clearing the debt: %v", err)
+			}
+		}) {
+			return
+		}
+	}
+}

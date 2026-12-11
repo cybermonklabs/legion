@@ -193,7 +193,7 @@ case "$mode" in
     run_stage seed-proof "$output/seed.log" \
       "$output/bin/freeze-test" --mode seed --binary "$output/bin/dispatch-head" \
       --main-binary "$output/bin/dispatch-main" --seed-binary "$output/bin/dispatch-seed" \
-      --root "$root" --output "$output/seed"
+      --root "$root" --output "$output/seed" --timeout 5h
     jq -e '.pass == true' "$output/seed/seed/verdict.json" > /dev/null
     printf '{"check":"cf-seed","pass":true,"scale":1,"main_control":true,"high_threshold_control":true}\n' > "$output/verdict.json"
     ;;

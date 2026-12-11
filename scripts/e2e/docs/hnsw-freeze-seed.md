@@ -40,6 +40,16 @@ The completion barrier requires all of these facts:
 
 - `search_coverage_filled` has its row, and `search_coverage_deltas` and `search_items_queue` are empty.
 
+- No document owes this build a block index, as read through `refs.OwedBlockIndexDebts` at `refs.BlockIndexMarkingRule`.
+  Retired documents and higher-rule marks whose store stand is current are not this build's debt.
+
+- `block_grammar_owed` and `refs_grammar_owed` are empty, and no `comment_block_state`, `message_block_state` or `ask_block_state` row has a non-null `owed_at`.
+
+- `doc_settlements_pending` is empty.
+
+- `refs.DocumentsOwedWindows` and `refs.ItemsOwedWindows` find no owner owed embedding windows.
+  The item reads cover comments, messages and asks with the window consumer's own predicates.
+
 - `PriorityMembersFillDone`, `PriorityMembersFieldsFillDone`, `PriorityMembersOrderFillDone` and `IssueResolvedFillDone` return true.
 
 - `/healthz` includes a non-null numeric `decisions_step_owed` equal to zero.
@@ -57,7 +67,11 @@ High-threshold and main-control JSON records preserve before/after frozen xids.
 `verdict.json` is successful only if the measurement and both controls succeed.
 The [shared helper's checkpoint contract](lib/hnsw-freeze.md) uses only a supplied optional `RT_STORE` to retain closed stage records, small JSON evidence, the closed seed report and produced verdicts before final artifact packing.
 Live probes keep their existing one-second cadence; only their last closed-stage sample is checkpointed.
-The high-threshold one-second and low-threshold one-hour duty periods, every completion predicate, both controls and the CLI's four-hour default remain unchanged.
-In a Job bounded at 10800 seconds, wrap the whole invocation with `timeout --kill-after=5m 165m` to leave shutdown and artifact-packing margin.
-This execution bound changes no proof predicate or CLI flag.
+The barrier observes persisted debt at the existing one-second cadence; it starts no consumer and drains no work itself.
+High-threshold head processes use a one-second duty period; the low-threshold head uses one hour.
+The proof uses both controls and the unmodified scale-1 corpus.
+The direct CLI default is four hours.
+Only the shared helper's seed invocation passes `--timeout 5h`, bounding the entire driver, including database setup, seeding, drain, measurements and controls.
+Use a builds Job with `--deadline 21600` and wrap the whole invocation with `timeout --kill-after=5m 330m` to leave shutdown and artifact-packing margin.
+These are execution bounds, not a promise that the fixture and drain finish within them.
 Retain the evidence directory with the builds runner's `--artifacts /work/freeze-seed`.

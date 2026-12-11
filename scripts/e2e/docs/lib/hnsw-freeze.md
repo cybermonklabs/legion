@@ -18,14 +18,14 @@ The output copy stays alive during an INT or TERM sent to the process group so t
 `stages/<label>.txt` holds each shell stage's closed end record.
 EXIT cleanup explicitly binds `GOMODCACHE` to that directory's `go-mod` child and runs `go clean -modcache` before removing the exact mktemp directory.
 Go removes its read-only module-cache directories; cleanup never clears an inherited or shared cache, even when setup failed before exporting the private cache settings.
-The helper prints `PASS` once only after proof work, the final verdict checkpoint and both cleanup operations succeed.
-The helper uses `lib/run-verdict.sh` and sets its completion mark with `run_end` only after the final verdict checkpoint.
-A zero exit status before that mark is a failure.
-INT and TERM before completion print no `PASS` and retain their signal termination status.
-During EXIT cleanup, handlers record INT as 130 and TERM as 143 while the helper still attempts both cleanup operations.
-A cleanup signal prevents `PASS` even when proof work reached its completion mark and both cleanup commands return zero.
-A failed proof keeps its original nonzero exit status ahead of cleanup signals, command failures and evidence errors.
-Cleanup failure after successful proof work also exits nonzero and prints no `PASS`.
+The helper uses [`lib/run-verdict.sh`](run-verdict.md) and calls `run_end` only after the final verdict checkpoint.
+A zero exit status before that completion mark is a failure.
+It prints `PASS` once only if proof work, the final checkpoint and both cleanup operations succeed without a signal.
+INT and TERM outside EXIT cleanup retain their signal termination status.
+During EXIT cleanup, handlers record INT as 130 and TERM as 143 while still attempting both cleanup operations.
+An original proof failure keeps its status ahead of cleanup signals, cleanup command failures and evidence errors.
+Without a proof failure, cleanup signals take precedence over cleanup command failures, which take precedence over capture/checkpoint failures.
+The failure verdict is `FAIL cf-<mode>; evidence: <dir>` on stderr.
 Evidence under `--output` is retained on success and failure.
 
 When the runner supplies `RT_STORE`, the helper checkpoints source identities, closed binary-hash snapshots, stage records and the produced top-level verdict with visible `"$RT_STORE" put <file> <name>` calls.
@@ -45,7 +45,6 @@ If the command succeeds, a capture, closed-stage write or checkpoint failure sti
 Expected wrong-build failures are checked separately from capture/store failures: their driver runs without `RT_STORE`, and the wrapper checkpoints their closed JSON before accepting their exact behavioral verdict.
 Go-side child, close and checkpoint errors keep that order, reporting secondary errors without replacing an existing proof failure.
 JSON evidence keeps its existing shape, indented bytes, final newline and permissions.
-Cleanup keeps the original proof failure first; otherwise its command failures keep their prior ordering ahead of new capture/checkpoint failures.
 
 `dispatch-freeze-test` constructs the complete environment of each server instead of inheriting Dispatch, Envoy, NATS or cloud credentials.
 It adopts sockets through the existing `lib/held-port.py` helper, waits for the actual listening log and `/healthz`, and stops only its own processes.
@@ -66,7 +65,13 @@ DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" /work/freeze-scenarios/bin/freeze-tes
 ```
 
 The command's `--timeout` bounds the whole drive, not the product's VACUUM statement.
-The default is four hours for the scale-1 seed; scenario lock waits retain the product's real 30 seconds.
+The direct CLI default is four hours; the shared helper's seed invocation alone passes `--timeout 5h`.
+See the [seed guide](../hnsw-freeze-seed.md) for the enclosing Job and timeout recipe.
+Scenario lock waits use the product's real 30 seconds.
+Before each seed measurement or control, the driver passively observes the persisted fill and queue markers, this build's document block-index debt, whole/block grammar and item block-index debt, pending document settlements and embedding-window debt.
+It reuses the document block-index consumer's SQL and the window consumers' APIs, including their retired-document and marking-rule semantics.
+It reads grammar queues, item block-index markers and pending settlements directly in one SQL snapshot.
+The observation cadence is one second; the [seed guide](../hnsw-freeze-seed.md) lists the complete barrier.
 A failed behavior is distinguished from a failed prerequisite in each `verdict.json`, so shell controls cannot accept an unrelated nonzero exit.
 An unfinished stage's begin line and latest labelled records identify where execution stopped; a silent interval alone is not evidence that seeding or VACUUM is slow.
 

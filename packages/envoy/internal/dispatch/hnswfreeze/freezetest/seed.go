@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // Warm reads the persisted completion of every background fill that the seed leaves owed.
@@ -55,6 +56,35 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 		probes["boot_cursors_empty"], probes["refs_and_search_queues_empty"], probes["coverage_filled"], probes["current_display_tree_done"] = cursors, queues, coverage, tree
 		probes["display_tree_version"] = pmdoc.DisplayTreeVersionNow()
 		ready = ready && cursors && queues && coverage && tree
+		var documentsEmpty, blockGrammarEmpty, refsGrammarEmpty, itemBlocksEmpty, settlementsEmpty bool
+		if err := h.DB.Pool.QueryRow(ctx, `select
+			not exists(`+refs.OwedBlockIndexDebts+`),
+			not exists(select from block_grammar_owed),
+			not exists(select from refs_grammar_owed),
+			not exists(select from comment_block_state where owed_at is not null)
+			and not exists(select from message_block_state where owed_at is not null)
+			and not exists(select from ask_block_state where owed_at is not null),
+			not exists(select from doc_settlements_pending)`, refs.BlockIndexMarkingRule).Scan(
+			&documentsEmpty, &blockGrammarEmpty, &refsGrammarEmpty, &itemBlocksEmpty, &settlementsEmpty); err != nil {
+			return err
+		}
+		probes["block_index_documents_empty"], probes["block_grammar_owed_empty"], probes["refs_grammar_owed_empty"] = documentsEmpty, blockGrammarEmpty, refsGrammarEmpty
+		probes["item_block_index_owed_empty"], probes["doc_settlements_pending_empty"] = itemBlocksEmpty, settlementsEmpty
+		ready = ready && documentsEmpty && blockGrammarEmpty && refsGrammarEmpty && itemBlocksEmpty && settlementsEmpty
+		documents, err := refs.DocumentsOwedWindows(ctx, h.DB.Pool, "", 1)
+		if err != nil {
+			return err
+		}
+		probes["document_windows_empty"] = len(documents) == 0
+		ready = ready && len(documents) == 0
+		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+			items, err := refs.ItemsOwedWindows(ctx, h.DB.Pool, kind, "", 1)
+			if err != nil {
+				return err
+			}
+			probes[string(kind)+"_windows_empty"] = len(items) == 0
+			ready = ready && len(items) == 0
+		}
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.URL+"/healthz", nil)
 		if err != nil {
 			return err
