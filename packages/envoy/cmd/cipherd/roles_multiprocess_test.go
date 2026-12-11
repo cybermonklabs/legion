@@ -303,6 +303,9 @@ func newRoleFixture(t *testing.T, in roleInputs, prepared bool) *roleFixture {
 	f.creation = append(f.creation, "-- testdb.DatabaseOn created "+pgx.Identifier{f.database}.Sanitize()+" using file_copy and database-level jit=off; the PostgreSQL schema export records the exact database definition.")
 	if prepared {
 		dir := t.TempDir()
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 		script := filepath.Join(in.path(t, in.head.Source), "packages/envoy/scripts/bootstrap-cipher-roles-fixture.sh")
 		cmd := exec.CommandContext(t.Context(), "bash", script, "--admin-dsn-env", "CIPHER_ROLE_FIXTURE_ADMIN", "--inventory", in.path(t, in.head.Inventory), "--out", dir)
 		cmd.Env = roleDatabaseEnvironment("CIPHER_ROLE_FIXTURE_ADMIN=" + f.adminURL)

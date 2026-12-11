@@ -30,6 +30,9 @@ func roleFreshBootstrapSmoke(t *testing.T, in roleInputs) {
 		f := newRoleFixture(t, in, false)
 		before := f.capture(t, in, "fresh-bootstrap-smoke/before")
 		private := t.TempDir()
+		if err := os.Chmod(private, 0o700); err != nil {
+			t.Fatal(err)
+		}
 		script := filepath.Join(in.path(t, in.target.Source), "packages/envoy/scripts/testdata/bootstrap-cipher-roles-fixture.test.py")
 		cmd := exec.CommandContext(t.Context(), "python3", script, "--admin-dsn-env", "CIPHER_ROLE_SMOKE_ADMIN", "--broker", in.path(t, in.target.Broker), "--out", private)
 		cmd.Env = roleDatabaseEnvironment("CIPHER_ROLE_SMOKE_ADMIN=" + f.adminURL)
