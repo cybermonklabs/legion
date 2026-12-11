@@ -146,11 +146,10 @@ build_mode() (
 		packages/envoy/internal/cipher/ciphertest/pgrelay/*.go packages/envoy/internal/explaintest/envelope.go \
 		packages/envoy/internal/explaintest/batch.go) >"$OUT/capture-source.sha256" || return 1
 	printf '[]\n' >"$work/mutants.json"
-	for patch_file in "$SOURCE_ROOT/packages/envoy/scripts/testdata/pending-cap-mutants/"*.patch; do
-		name="${patch_file##*/}"; name="${name%.patch}"
-		declaration="$(patch_headers "$patch_file")" || return 1
-		jq -e '(.binary=="broker" or .binary=="dispatch") and (.check|length>0) and (.must_fail|length>0)' <<<"$declaration" >/dev/null || return 1
+	while IFS= read -r declaration; do
+		name="$(jq -r .name <<<"$declaration")"
 		binary="$(jq -r .binary <<<"$declaration")"; package=./cmd/cipherd
+		patch_file="$SOURCE_ROOT/packages/envoy/scripts/testdata/pending-cap-mutants/$name.patch"
 		[[ "$binary" != dispatch ]] || package=./cmd/dispatch
 		printf 'pending-cap-check: building mutant %s (%s)\n' "$name" "$binary"
 		target="$work/$name"; mkdir -p "$target/packages/envoy" "$OUT/mutants/$name" || return 1
@@ -162,7 +161,7 @@ build_mode() (
 		cp "$patch_file" "$OUT/mutants/$name/mutation.patch" || return 1
 		record="$(binary_record "$OUT/mutants/$name/$binary" "$OUT/mutants/$name/mutation.patch")" || return 1
 		jq --argjson binary "$record" --argjson declaration "$declaration" --arg name "$name" '.+[$declaration+{name:$name,binary_record:$binary}]' "$work/mutants.json" >"$work/next.json" && mv "$work/next.json" "$work/mutants.json" || return 1
-	done
+	done <"$work/declarations.jsonl"
 	jq -n --arg source_commit "$SOURCE_COMMIT" --arg source_root "$SOURCE_ROOT" --slurpfile binaries "$work/binaries.json" --slurpfile mutants "$work/mutants.json" \
 		'{source_commit:$source_commit,source_root:$source_root,binaries:$binaries[0],mutants:$mutants[0]}' >"$OUT/manifest.json" || return 1
 	printf 'PENDING_CAP_BINARIES=%s\n' "$OUT"
@@ -277,7 +276,9 @@ stack_start() {
 header_cookie() {
 	jq -Rsr 'split("\n") | map(select(test("^set-cookie:";"i"))|sub("^[^:]+: *";"")|split(";")[0])|join("; ")' "$1"
 }
-header_location() { jq -Rsr 'split("\n")|map(select(test("^location:";"i"))|sub("^[^:]+: *";"")|gsub("\r";""))|if length==1 then .[0] else empty end' "$1"; }
+header_value() {
+	jq -Rsr --arg name "$2" 'split("\n")|map(select(test("^"+$name+":";"i"))|sub("^[^:]+: *";"")|gsub("\r";""))|if length==1 then .[0] else empty end' "$1"
+}
 broker_sql() { pg_url_run "$BROKER_DB_URL" psql -X -q -v ON_ERROR_STOP=1 "$@"; }
 seed() {
 	local count="$1" label="$2"
@@ -496,9 +497,9 @@ relays() {
 approval_page() {
 	local id="$1" url cookie
 	curl -sS --max-time 10 -D "$WORK/signin-start" -o /dev/null "$AGENT_SECRETS_URL/approve/$id" || return 1
-	url="$(header_location "$WORK/signin-start")"; cookie="$(header_cookie "$WORK/signin-start")"; [[ -n "$url" && -n "$cookie" ]] || return 1
+	url="$(header_value "$WORK/signin-start" location)"; cookie="$(header_cookie "$WORK/signin-start")"; [[ -n "$url" && -n "$cookie" ]] || return 1
 	curl -sS --max-time 10 -D "$WORK/signin-auth" -o /dev/null "$url" || return 1
-	url="$(header_location "$WORK/signin-auth")"; [[ -n "$url" ]] || return 1
+	url="$(header_value "$WORK/signin-auth" location)"; [[ -n "$url" ]] || return 1
 	curl -sS --max-time 10 -D "$WORK/signin-callback" -o /dev/null -H "Cookie: $cookie" "$url" || return 1
 	cookie="$(header_cookie "$WORK/signin-callback")"; [[ -n "$cookie" ]] || return 1
 	HTTP="$(curl -sS --max-time 20 -H "Cookie: $cookie" -o "$WORK/approval.html" -w '%{http_code}' "$AGENT_SECRETS_URL/approve/$id")" || return 1
@@ -548,9 +549,6 @@ hidden_scenario() {
 	adapter '/hidden?action=clear' >"$WORK/hidden-clear.json" || return 1
 	jq -e '.status=="PASS"' "$WORK/hidden-clear.json" >/dev/null
 }
-header_retry_after() {
-	jq -Rsr 'split("\n")|map(select(test("^retry-after:";"i"))|sub("^[^:]+: *";"")|gsub("\r";""))|if length==1 then .[0] else "" end' "$1"
-}
 generation_fault_call() { # each real HTTP call must add exactly one WARN and one metric
 	local kind="$1" shape="$2" name="$3" offset before property_name=generation-refusal probe=false compare_v1=false retry_after=""
 	adapter /state >"$WORK/state-before.json" || return 1
@@ -567,7 +565,7 @@ generation_fault_call() { # each real HTTP call must add exactly one WARN and on
 			[[ "$kind" != v1 ]] || { route+='?approver=me'; compare_v1=true; }
 			HTTP="$(curl -sS --max-time 20 -D "$WORK/broker.headers" -o "$WORK/fault.json" -w '%{http_code}' -H "Cookie: $DISPATCH_COOKIE" "$DISPATCH_URL$route")" || return 1 ;;
 	esac
-	retry_after="$(header_retry_after "$WORK/broker.headers")"
+	retry_after="$(header_value "$WORK/broker.headers" retry-after)"
 	trace_end "$name" 1 "$probe" "$WORK/fault.json" "$compare_v1" "$retry_after" || return 1
 	# Missing selector activity in a genuine startup-cache control is a valid
 	# structural FAIL. It must not stop the scenario before post-commit G3.
@@ -707,7 +705,11 @@ update requests set pending_expires_at=now()-interval '1 second'
  where record_id in(select id from credential_requests where approver=:'approver' order by created_at desc,id desc limit 7);
 SQL
 		deadline=$((SECONDS+60))
-		until [[ "$(broker_sql -Atc "select count(*) from requests where state='expired'")" == 7 ]]; do ((SECONDS<deadline)) || return 3; sleep 0.1; done
+		until [[ "$(broker_sql -At -v approver="$AGENT_SECRETS_APPROVER" <<'SQL'
+select count(*) from requests where state='expired'
+ and record_id in(select id from credential_requests where approver=:'approver' order by created_at desc,id desc limit 7);
+SQL
+)" == 7 ]]; do ((SECONDS<deadline)) || return 3; sleep 0.1; done
 		expected states "$WORK/mixed-ids.json" || return 3
 		jq -e --arg approver "$AGENT_SECRETS_APPROVER" '
 		 [.[]|select(.approver==$approver)] |
@@ -897,7 +899,8 @@ registry_capture() (
 	need docker && need sha256sum || return 2
 	[[ "$IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/:+-]*@sha256:[a-f0-9]{64}$ ]] ||
 		{ echo 'pending-cap-check: --image must be an image pinned by its full sha256 digest' >&2; return 2; }
-	local media platforms platform labels hash captured_at
+	local media platforms platform labels hash captured_at format
+	local real_platforms=()
 	mkdir -p "$EVIDENCE" || return 1
 	observe_read docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest.MediaType}}' >"$EVIDENCE/media-type.json" || return 1
 	observe_read docker buildx imagetools inspect "$IMAGE" --raw >"$EVIDENCE/image-manifest.json" || return 1
@@ -908,8 +911,13 @@ registry_capture() (
 			platforms="$(observe_read docker buildx imagetools inspect "$IMAGE" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}}{{if .Platform.Variant}}/{{.Platform.Variant}}{{end}} {{end}}')" || return 1
 			for platform in $platforms; do
 				[[ "$platform" != unknown/unknown ]] || continue
+				real_platforms+=("$platform")
+			done
+			for platform in "${real_platforms[@]}"; do
 				[[ "$platform" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?$ ]] || return 1
-				labels="$(observe_read docker buildx imagetools inspect "$IMAGE" --format "{{json (index .Image \"$platform\").Config.Labels}}")" || return 1
+				format='{{json .Image.Config.Labels}}'
+				if ((${#real_platforms[@]}>1)); then format="{{json (index .Image \"$platform\").Config.Labels}}"; fi
+				labels="$(observe_read docker buildx imagetools inspect "$IMAGE" --format "$format")" || return 1
 				jq --arg platform "$platform" --argjson labels "$labels" '.+[{platform:$platform,labels:$labels}]' "$EVIDENCE/platforms.json" >"$EVIDENCE/next.json" &&
 					mv "$EVIDENCE/next.json" "$EVIDENCE/platforms.json" || return 1
 			done ;;
@@ -949,8 +957,6 @@ deploy_inputs() {
 ancestry() {
 	local required="$1" served="$2" code
 	if [[ ! "$required" =~ ^[a-f0-9]{40}$ || ! "$served" =~ ^[a-f0-9]{40}$ ]]; then echo unread; return; fi
-	if ! git -C "$SOURCE_ROOT" cat-file -e "$required^{commit}" 2>/dev/null ||
-		! git -C "$SOURCE_ROOT" cat-file -e "$served^{commit}" 2>/dev/null; then echo unread; return; fi
 	code=0; git -C "$SOURCE_ROOT" merge-base --is-ancestor "$required" "$served" 2>/dev/null || code=$?
 	case "$code" in 0) echo compatible ;; 1) echo incompatible ;; *) echo unread ;; esac
 }

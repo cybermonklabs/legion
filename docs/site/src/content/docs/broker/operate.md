@@ -1971,7 +1971,7 @@ Once its initialization commits ready, the next call uses the bounded page witho
 **While the cap serves, do not roll Dispatch back below the release whose broker client sends `limit` and follows every `next_after`.**
 Read Dispatch's `/healthz` and require both `commit` and a non-null `fleet_commit` to descend from that reader release before deploying the cap.
 An HTTP `200` from the relay alone does not prove that the serving reader traverses pages.
-`packages/envoy/scripts/pending-cap-check.sh readers --required-commit "$COMPATIBLE_READER_MERGE_ON_MAIN"` records each inventoried reader's identity and compatibility, using the reader release's actual merge commit on main, never the cap checkout's HEAD.
+`packages/envoy/scripts/pending-cap-check.sh readers --required-commit "$COMPATIBLE_READER_MERGE_ON_MAIN" --inventory-source packages/envoy/internal/textcheck/pending_readers_test.go --evidence "$EVIDENCE_DIR"` records each inventoried reader's identity and compatibility, using the reader release's actual merge commit on main, never the cap checkout's HEAD.
 Its required inventory and evidence arguments, deployment inputs and bound registry receipt are documented in `packages/envoy/scripts/README.md`.
 This traversal proof applies to a configured broker: brokerless v1's valid `200 null` records zero pages and is not a qualifying production traversal.
 

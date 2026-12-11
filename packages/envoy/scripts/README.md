@@ -96,7 +96,7 @@ without a broker, database or build.
 ## pending-cap-check.sh
 
 Builds immutable stack and mutant binaries, drives the broker and Dispatch as real processes, and saves redacted paging, statement-plan, reader-identity and production evidence.
-It needs Bash 5.1, jq, Bun, curl, psql, git, GNU coreutils (`dd` with `iflag=skip_bytes`, `stat` and `sha256sum`); `build` also needs Go, tar and patch.
+It needs Bash 5.1, jq, Bun, curl, psql, python3, git, GNU coreutils (`dd` with `iflag=skip_bytes`, `stat` and `sha256sum`); `build` also needs Go, tar and patch.
 Run `build`, `capture`, `run` and `controls` outside an issue pod.
 The runtime commands use `dev-stack.sh --binaries`, its disposable databases, its dev issuer and its Dispatch dev sign-in.
 Live deployment reads need `gh` for the apply record and pin, `kubectl` for the rollout, and `gcloud` for the complete production log window.

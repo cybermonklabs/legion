@@ -142,7 +142,7 @@ scenario_history_once() (
 	}
 	offline_fixture() { printf 'offline-%s\n' "$1" >>"$work/scenario-$kind-order"; }
 	broker_sql() {
-		if [[ "$1" == -Atc ]]; then printf '7\n'
+		if [[ "$1" == -At ]]; then cat >/dev/null; printf '7\n'
 		else printf 'sql\n' >>"$work/scenario-$kind-order"; cat >/dev/null; fi
 	}
 	seed_history() { printf 'history\n' >>"$work/scenario-$kind-order"; }
@@ -407,15 +407,26 @@ check 'both real platforms and only real platform digests are retained' jq -e '
  .source=="https://github.com/cybermonklabs/legion"' "$work/stdout"
 capture_registry_commands() (
 	IMAGE="$pin"; EVIDENCE="$work/registry-command"; export IMAGE EVIDENCE
+	local single="${1:-false}" manifest="$registry_fixture/image-manifest.json" hash commands="$work/registry-commands.txt"
+	if [[ "$single" == true ]]; then
+		EVIDENCE="$work/registry-one-platform"; commands="$work/registry-one-platform-commands.txt"
+		manifest="$work/one-platform-manifest.json"
+		jq '.manifests|=.[0:2]' "$registry_fixture/image-manifest.json" >"$manifest" || return 1
+		hash="$(sha256sum "$manifest")" || return 1
+		IMAGE="${pin%@*}@sha256:${hash%% *}"
+	fi
 	docker() {
 		[[ "$1 $2 $3 $4" == "buildx imagetools inspect $IMAGE" ]] || return 1
-		printf '%s\n' "$*" >>"$work/registry-commands.txt"
+		printf '%s\n' "$*" >>"$commands"
 		case "${5:-} ${6:-}" in
-			"--raw ") cat "$registry_fixture/image-manifest.json" ;;
+			"--raw ") cat "$manifest" ;;
 			'--format {{json .Manifest.MediaType}}') cat "$registry_fixture/media-type.json" ;;
-			'--format {{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}}{{if .Platform.Variant}}/{{.Platform.Variant}}{{end}} {{end}}') printf 'linux/amd64 unknown/unknown linux/arm64 unknown/unknown \n' ;;
-			'--format {{json (index .Image "linux/amd64").Config.Labels}}') jq '.[0].labels' "$registry_fixture/platforms.json" ;;
-			'--format {{json (index .Image "linux/arm64").Config.Labels}}') jq '.[1].labels' "$registry_fixture/platforms.json" ;;
+			'--format {{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}}{{if .Platform.Variant}}/{{.Platform.Variant}}{{end}} {{end}}')
+				if [[ "$single" == true ]]; then printf 'linux/amd64 unknown/unknown \n'
+				else printf 'linux/amd64 unknown/unknown linux/arm64 unknown/unknown \n'; fi ;;
+			'--format {{json .Image.Config.Labels}}') [[ "$single" == true ]] && jq '.[0].labels' "$registry_fixture/platforms.json" ;;
+			'--format {{json (index .Image "linux/amd64").Config.Labels}}') [[ "$single" == false ]] && jq '.[0].labels' "$registry_fixture/platforms.json" ;;
+			'--format {{json (index .Image "linux/arm64").Config.Labels}}') [[ "$single" == false ]] && jq '.[1].labels' "$registry_fixture/platforms.json" ;;
 			*) return 1 ;;
 		esac
 	}
@@ -424,6 +435,9 @@ capture_registry_commands() (
 check 'registry capture uses the release gate inspection commands without container execution' exit_is 0 capture_registry_commands
 check 'registry capture inspects exactly the index, raw bytes, platform list and both real platforms' test "$(wc -l <"$work/registry-commands.txt")" = 5
 check 'registry capture preserves the digest-bound raw manifest' cmp "$registry_fixture/image-manifest.json" "$work/registry-command/image-manifest.json"
+check 'registry capture handles an index with one real platform and an attestation' exit_is 0 capture_registry_commands true
+check 'one-platform registry capture records the real platform and its labels' jq -e --slurpfile platforms "$registry_fixture/platforms.json" '.platforms==[$platforms[0][0]]' "$work/registry-one-platform/receipt.json"
+check 'one-platform registry capture inspects labels as one image config' test "$(wc -l <"$work/registry-one-platform-commands.txt")" = 4
 check 'registry capture requires an absolute evidence directory' exit_is 2 bash "$script_dir/pending-cap-check.sh" registry-capture --image "$pin" --evidence relative
 registry_bad() (
 	local defect="$1"
@@ -476,9 +490,23 @@ attestation="$(jq -r '.manifests[]|select(.platform.os=="unknown" and .platform.
 jq --arg image "registry.example/envoy@$attestation" '.items[0].status.containerStatuses[0].imageID=$image' "$captured/pods.json" >"$work/next.json" && mv "$work/next.json" "$captured/pods.json"
 check 'an attestation digest can never be a serving pod image' exit_is 1 bash "$script_dir/pending-cap-check.sh" production --merge "$sha" --infra-merge "$sha" --from-captured "$captured" --evidence "$work/attestation"
 cp "$work/original-pods.json" "$captured/pods.json"
-check 'the reader environment input supplies an explicit source receipt' exit_is 0 env PENDING_READER_COMMIT="$sha" bash "$script_dir/pending-cap-check.sh" readers --inventory-source "$root/packages/envoy/internal/textcheck/pending_readers_test.go" --from-captured "$captured" --evidence "$work/environment-reader"
-check 'the source receipt names the supplied compatible-reader merge rather than cap HEAD' jq -e --arg sha "$sha" '.required_commit==$sha and .source=="explicit compatible-reader merge on main"' "$work/environment-reader/reader-source.json"
-check 'operator procedures retain released source and actual traversal test in evidence' jq -se --arg sha "$sha" '
+reader_commit="$(
+	unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+	git clone -q --shared --no-checkout "$root" "$work/reader-src" || exit 1
+	GIT_AUTHOR_NAME=reader GIT_AUTHOR_EMAIL=reader@example.com GIT_AUTHOR_DATE=2000-01-01T00:00:00Z \
+		GIT_COMMITTER_NAME=reader GIT_COMMITTER_EMAIL=reader@example.com GIT_COMMITTER_DATE=2000-01-01T00:00:00Z \
+		git -C "$work/reader-src" commit-tree 'HEAD^{tree}' -p HEAD -m reader
+)" || exit 1
+git -C "$work/reader-src" ls-tree -r --name-only "$reader_commit" >"$work/reader-members.txt" || exit 1
+check 'the supplied reader source contains every inventoried member' jq -se --rawfile members "$work/reader-members.txt" '
+ ($members|split("\n")) as $members | all(.[];.member as $member|$members|index($member)!=null)' "$work/inventory.jsonl"
+cp -R "$captured" "$work/reader-captured" || exit 1
+jq -n --arg sha "$reader_commit" '{commit:$sha,fleet_commit:$sha}' >"$work/reader-captured/health.json"
+jq --arg sha "$reader_commit" 'map(.labels["org.opencontainers.image.revision"]=$sha)' "$registry_fixture/platforms.json" >"$work/reader-captured/registry/platforms.json"
+jq --slurpfile platforms "$work/reader-captured/registry/platforms.json" '.platforms=$platforms[0]' "$registry_fixture/receipt.json" >"$work/reader-captured/registry/receipt.json"
+check 'the reader environment input supplies an explicit source receipt' exit_is 0 env PENDING_READER_COMMIT="$reader_commit" bash "$script_dir/pending-cap-check.sh" readers --source-root "$work/reader-src" --inventory-source "$root/packages/envoy/internal/textcheck/pending_readers_test.go" --from-captured "$work/reader-captured" --evidence "$work/environment-reader"
+check 'the source receipt names the supplied compatible-reader merge rather than cap HEAD' jq -e --arg required "$reader_commit" --arg head "$sha" '.required_commit==$required and .required_commit!=$head and .source=="explicit compatible-reader merge on main"' "$work/environment-reader/reader-source.json"
+check 'operator procedures retain released source and actual traversal test in evidence' jq -se --arg sha "$reader_commit" '
  any(.[];.member=="packages/envoy/scripts/judge-check.sh" and .verdict=="operator-procedure" and .source_commit==$sha and
  .tests[0].name=="listed finds a request on page three" and .identity_source=="released source and inventory traversal tests")' "$work/environment-reader/readers.jsonl"
 check 'an external receipt can be supplied separately from deployment documents' exit_is 0 bash "$script_dir/pending-cap-check.sh" production --merge "$sha" --infra-merge "$sha" --from-captured "$captured" --registry-evidence "$captured/registry" --evidence "$work/separate-registry"
@@ -508,7 +536,7 @@ check 'refused-only production traffic is pending' exit_is 3 bash "$script_dir/p
 cp "$fixtures/legacy-409.jsonl" "$captured/dispatch-lines.jsonl"
 jq '.fleet_commit=null' "$captured/health.json" >"$work/next.json" && mv "$work/next.json" "$captured/health.json"
 check 'a 409 line fails even beside a pending fleet' exit_is 1 bash "$script_dir/pending-cap-check.sh" production --merge "$sha" --infra-merge "$sha" --from-captured "$captured" --evidence "$work/conflict"
-# Only these two git ancestry queries are adapted: the captured old commit is not in every
+# Only this git ancestry query is adapted: the captured old commit is not in every
 # shallow CI clone. Everything else, including identical-commit ancestry above, uses real git.
 real_git="$(command -v git)"
 {
@@ -516,7 +544,6 @@ real_git="$(command -v git)"
 	printf 'old=5f38fc74b966fd82f7a4f125c4661574a24e112e\n'
 	cat <<'EOF'
 case "${3:-}" in
-cat-file) [[ "${5:-}" != "$old^{commit}" ]] || exit 0 ;;
 merge-base) [[ "${6:-}" != "$old" ]] || exit 1 ;;
 esac
 EOF

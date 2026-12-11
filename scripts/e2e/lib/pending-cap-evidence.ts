@@ -8,11 +8,22 @@ const read = (path: string): string => readFileSync(path, "utf8");
 const emit = (value: unknown): void => console.log(JSON.stringify(value));
 const quoted = (text: string): string[] =>
   [...text.matchAll(/"(?:[^"\\]|\\.)*"/g)].map((match) => JSON.parse(match[0]) as string);
+const sourceRepository = "https://github.com/cybermonklabs/legion";
 
 function object(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value))
     throw new Error("expected an object");
   return value as Record<string, unknown>;
+}
+
+function roleOf(member: string, reader: boolean, artifact: boolean): string {
+  if (reader && !artifact && member.startsWith("packages/envoy/internal/cipher/")) return "broker";
+  if (reader && !artifact && member.startsWith("packages/envoy/internal/dispatch/"))
+    return "dispatch";
+  if (!artifact && member.startsWith("packages/dispatch/web/")) return "web";
+  if (!artifact && member.startsWith("packages/envoy-client/src/")) return "client";
+  if (reader && (!artifact || member.endsWith(".md"))) return "operator-procedure";
+  return "artifact";
 }
 
 function inventory(path: string): void {
@@ -65,24 +76,12 @@ function inventory(path: string): void {
           member
         );
       const reader = /^(reader|reader\/producer|reader\/contract|documented reader)/.test(reason);
-      const role =
-        reader && !artifact && member.startsWith("packages/envoy/internal/cipher/")
-          ? "broker"
-          : reader && !artifact && member.startsWith("packages/envoy/internal/dispatch/")
-            ? "dispatch"
-            : !artifact && member.startsWith("packages/dispatch/web/")
-              ? "web"
-              : !artifact && member.startsWith("packages/envoy-client/src/")
-                ? "client"
-                : reader && (!artifact || member.endsWith(".md"))
-                  ? "operator-procedure"
-                  : "artifact";
+      const role = roleOf(member, reader, artifact);
       emit({ member, required_behavior: reason, tests, role });
     }
   }
   if (!seen.size) throw new Error("empty inventory");
 }
-
 
 function approval(path: string, current: string, redacted?: string): void {
   const html = read(path);
@@ -184,7 +183,7 @@ function image(directory: string, pin: string): void {
     const named = labels["org.opencontainers.image.revision"];
     if (
       platform.platform !== expected[index] ||
-      labels["org.opencontainers.image.source"] !== "https://github.com/cybermonklabs/legion" ||
+      labels["org.opencontainers.image.source"] !== sourceRepository ||
       typeof named !== "string" ||
       !/^[a-f0-9]{40}$/.test(named) ||
       (revision !== undefined && revision !== named)
@@ -198,7 +197,7 @@ function image(directory: string, pin: string): void {
     manifest_sha256: digest,
     captured_at: receipt.captured_at,
     revision,
-    source: "https://github.com/cybermonklabs/legion",
+    source: sourceRepository,
     platforms: expected,
     serving_digests: serving,
   });
