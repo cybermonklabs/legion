@@ -630,7 +630,7 @@ type keptCounts struct {
 	// supersededTimeouts is every catch-up whose receipt timeout drew no copy from the re-hold:
 	// the operation that ran inside its publish superseded it, or the copy was the last the
 	// re-hold queues. Either way what the row claims is handed to a fresh catch-up
-	// (notice_exceptions.go's reholdNotice, supersededKeptIn and spentKept).
+	// (notice_exceptions.go's reholdNotice, supersededKeptIn and spentKeptIn).
 	supersededTimeouts int
 	// refusedConfirmations is every send a turn of the agent's own confirmed while it was in
 	// flight and the agent then answered busy, so the machine took that confirmation back
@@ -958,7 +958,7 @@ type keptRun struct {
 // Three the machinery has are left out. A newer decision on a reference already kept replaces its
 // row (Store.AddParkedDecision), so that reference is told twice by design and "told once per
 // reference" stops meaning anything; every decision here is made on a reference of its own. The
-// outbox's own parkDecision, which keeps the decision a spec-decision notice could not deliver,
+// outbox's own parkDecisionIn, which keeps the decision a spec-decision notice could not deliver,
 // reaches the same record.RelayParkedDecision this test calls directly, and adds only the notice
 // routing its own tests cover. The notice the executor cannot route (errNoticeUnroutable) needs a
 // record with no such issue, no tree or no recorded root, which the rest of the run reads as a

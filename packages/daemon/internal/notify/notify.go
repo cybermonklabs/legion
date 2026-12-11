@@ -184,8 +184,8 @@ func (e ErrStreamRefused) Error() string {
 type ErrRefused struct {
 	Status int
 	Code   string
-	// TokenInvalidated is true only when cipherclient.NewTokenTransport dropped its exact
-	// presented broker token on a complete coded 401 BROKER_TOKEN_NOT_ACTIVE refusal.
+	// TokenInvalidated reports the broker transport's invalidated or already superseded
+	// presentation; the next request uses the current token and trades only when it must.
 	TokenInvalidated bool
 }
 
@@ -232,10 +232,6 @@ func RetryAfter(err error, now time.Time) time.Duration {
 // message is taken, so it is no final refusal.
 const ReasonSenderRateLimited = "sender_rate_limited"
 
-// CodeBrokerTokenNotActive is the listener's 401 code for a broker access token that the broker
-// no longer holds live.
-const CodeBrokerTokenNotActive = "BROKER_TOKEN_NOT_ACTIVE"
-
 // FinalRefusal is the one rule of the daemon for which answers of the listener end a role message
 // for good, and returns the refusal it read, whose status and code the ERROR line that ends the
 // row names. It is final where err carries the listener's answer (ErrRefused) with a 4xx status,
@@ -260,7 +256,7 @@ func FinalRefusal(err error) (ErrRefused, bool) {
 	if refused.Status < http.StatusBadRequest || httpoutage.Is(refused.Status) {
 		return ErrRefused{}, false
 	}
-	if refused.Status == http.StatusUnauthorized && refused.Code == CodeBrokerTokenNotActive && refused.TokenInvalidated {
+	if refused.TokenInvalidated {
 		return ErrRefused{}, false
 	}
 	return refused, true
@@ -446,11 +442,8 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{}, unread
 	}
 	code := answerCode(answered)
-	tokenInvalidated := response.StatusCode == http.StatusUnauthorized &&
-		code == CodeBrokerTokenNotActive &&
-		cipherclient.TokenInvalidated(response)
 	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s (%w)", topic, response.Status, excerpt(answered, cut),
-		ErrRefused{Status: response.StatusCode, Code: code, TokenInvalidated: tokenInvalidated})
+		ErrRefused{Status: response.StatusCode, Code: code, TokenInvalidated: cipherclient.TokenInvalidated(response)})
 	if response.StatusCode == http.StatusTooManyRequests {
 		var bodySeconds int
 		if code == ReasonSenderRateLimited {

@@ -196,6 +196,16 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 	return nil
 }
 
+// NoticeIssuesOfRows reads the notice lanes affected by dropping ids, before the drop can remove
+// their rows. Claimed continuations that survive the drop still need their lanes woken.
+func NoticeIssuesOfRows(ctx context.Context, tx pgx.Tx, ids []int64) ([]string, error) {
+	rows, err := tx.Query(ctx, `select distinct issue from outbox where kind='notice' and id=any($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 func noticeKeysOfRows(ctx context.Context, tx pgx.Tx, ids []int64) ([]int64, error) {
 	rows, err := tx.Query(ctx, `select distinct `+noticeLogicalID+` from outbox
 		where kind='notice' and id=any($1) order by 1`, ids)

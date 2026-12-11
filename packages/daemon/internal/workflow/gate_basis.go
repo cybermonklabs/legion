@@ -163,7 +163,7 @@ const ancestorOpenedStep = "An ancestor's approval opened the %s step of %s."
 //
 // The notice tells a person's decision, so it is asked first whether that decision is still the
 // person's word, as every sender of one asks and as the relay of this notice asks it again
-// (NoticeSuperseded, the outbox's parkDecision): of gate as the opening leaves it, under the steps
+// (NoticeSuperseded, the outbox's parkDecisionIn): of gate as the opening leaves it, under the steps
 // the deployment gates. One that is no longer their word is told to nobody. A basis names the
 // ancestor's document, which no gate of root holds, so it is asked of no gate and stands
 // (RefSuperseded).

@@ -33,7 +33,7 @@ import (
 // of a step through ClaimRow before any of them runs (runTogether), so it no longer makes that
 // schedule either (dispatch://INFRA-2836); 701 spent a catch-up's re-holds while
 // its architect held its launch, and the row's deletion left the decision with nothing to name it
-// (reholdNotice now hands it to a fresh catch-up, spentKept), a state 713's run reaches and is
+// (reholdNotice now hands it to a fresh catch-up, spentKeptIn), a state 713's run reaches and is
 // kept for; 41 published a catch-up (row 112)
 // whose own telling write then failed, so the decision stood kept and a later catch-up (row 115)
 // named it again — the second telling the architect ruled acceptable
@@ -54,7 +54,7 @@ import (
 // not relaunch the held architect after a refusal (relaunchAfterRefusal), and for the held tree it
 // leaves out the death of the process in a task's turn (deathInTheTasksTurn), the root's park
 // where that tree is the root, and the adoption of the queued root into it (adoptQueued); so only
-// the spent branch's own hand-over (spentKept) can name what the spent copy claimed. The hold
+// the spent branch's own hand-over (spentKeptIn) can name what the spent copy claimed. The hold
 // changes no other seed's drive. Each seek steers the catch-ups of every tree the run drives, the
 // root's and those of the trees its members leave it for.
 var keptLongRegressionSeeds = []int64{11, 41, 48, 69, 73, 96, 125, 262, 311, 363, 365, 366, 367, 388, 414, 427, 432, 459, 475, 479, 713}

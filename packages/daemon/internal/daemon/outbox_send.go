@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -26,6 +27,11 @@ func (d sendDeferred) Error() string {
 func (sendDeferred) Is(err error) bool { return err == wait.ErrWaiting }
 func (sendDeferred) Routine() bool     { return true }
 
+func (d sendDeferred) scheduleRetry(_ time.Time, retry *record.OutboxRetry) {
+	retry.NextAt = d.at
+	retry.EvaluateAt = &d.at
+}
+
 // boundedRoleRetry carries the applicable end already read by keptRoleMessageEnded. It is not
 // persisted state: the next evaluation re-reads LastReady and wake-coming before deciding an end.
 type boundedRoleRetry struct {
@@ -35,6 +41,37 @@ type boundedRoleRetry struct {
 
 func (e boundedRoleRetry) Error() string { return e.err.Error() }
 func (e boundedRoleRetry) Unwrap() error { return e.err }
+
+func (e boundedRoleRetry) scheduleRetry(now time.Time, retry *record.OutboxRetry) {
+	scheduleOutboxRetry(e.err, now, retry)
+	if e.at.After(now) && (retry.EvaluateAt == nil || e.at.Before(*retry.EvaluateAt)) {
+		retry.EvaluateAt = &e.at
+	}
+}
+
+// listenerRetry adapts the publisher's wait at the publication boundary. The notification
+// package knows the HTTP answer, but no daemon scheduling types.
+type listenerRetry struct{ err error }
+
+func (e listenerRetry) Error() string { return e.err.Error() }
+func (e listenerRetry) Unwrap() error { return e.err }
+
+func (e listenerRetry) scheduleRetry(now time.Time, retry *record.OutboxRetry) {
+	if after := notify.RetryAfter(e.err, now); after > 0 {
+		retry.RetryAfterAt = new(now.Add(after))
+	}
+}
+
+func withListenerRetry(err error) error {
+	if err == nil {
+		return nil
+	}
+	var after notify.ErrRetryAfter
+	if errors.As(err, &after) {
+		return listenerRetry{err: err}
+	}
+	return err
+}
 
 func (r *outbox) beforeRoleSend(ctx context.Context, row record.OutboxRow) error {
 	var state record.OutboxSendState
@@ -59,8 +96,8 @@ func (r *outbox) beforeRoleSend(ctx context.Context, row record.OutboxRow) error
 
 // noticeEndedLocally is a Notice row whose own execution already ran its pre-end action (a
 // hand-over, a parked decision or a controller copy, each written under the row's lease by
-// leasedSettle, or a final-refusal log) and now commits its logical terminal end beside its
-// leased finish. Bare record.ErrNoticeEnded instead marks a surviving continuation that observed
+// leasedSettle, or a final-refusal log) and now commits or reaffirms its logical terminal end
+// beside its leased finish. Bare record.ErrNoticeEnded instead marks a surviving continuation that observed
 // state.Ended and still must run its own kept-claim hand-over before finishing.
 type noticeEndedLocally struct{}
 
@@ -87,15 +124,15 @@ type settleLocks struct {
 // those catch-ups releases; then for a hand-over the catch-up lock of the row's issue, which a
 // claim of the row and that drop take (record.LockCatchUps). After the row's key, the settlement
 // waits on no kept row it does not hold already.
-func (r *outbox) lockSettlement(ctx context.Context, tx pgx.Tx, row record.OutboxRow, lock settleLocks) error {
+func (r *outbox) lockSettlement(ctx context.Context, tx pgx.Tx, issue string, claims int64, lock settleLocks) error {
 	if !lock.kept && !lock.handOver {
 		return nil
 	}
-	tree, err := r.treeOfIssue(ctx, tx, row.Issue)
+	tree, err := r.treeOfIssue(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	claimed, err := record.KeptClaimTrees(ctx, tx, row.ID)
+	claimed, err := record.KeptClaimTrees(ctx, tx, claims)
 	if err != nil {
 		return err
 	}
@@ -104,10 +141,10 @@ func (r *outbox) lockSettlement(ctx context.Context, tx pgx.Tx, row record.Outbo
 			return fmt.Errorf("serialize the settlement with every fact: %w", err)
 		}
 		// Read again under the facts, which every move of an issue between trees holds.
-		if tree, err = r.treeOfIssue(ctx, tx, row.Issue); err != nil {
+		if tree, err = r.treeOfIssue(ctx, tx, issue); err != nil {
 			return err
 		}
-		if claimed, err = record.KeptClaimTrees(ctx, tx, row.ID); err != nil {
+		if claimed, err = record.KeptClaimTrees(ctx, tx, claims); err != nil {
 			return err
 		}
 	}
@@ -115,11 +152,11 @@ func (r *outbox) lockSettlement(ctx context.Context, tx pgx.Tx, row record.Outbo
 	if lock.handOver {
 		trees = append(trees, claimed...)
 	}
-	if err := record.LockKept(ctx, tx, record.KeptSet{Trees: trees, ClaimedBy: row.ID, CatchUps: lock.handOver}); err != nil {
+	if err := record.LockKept(ctx, tx, record.KeptSet{Trees: trees, ClaimedBy: claims, CatchUps: lock.handOver}); err != nil {
 		return err
 	}
 	if lock.handOver {
-		if err := record.LockCatchUps(ctx, tx, row.Issue); err != nil {
+		if err := record.LockCatchUps(ctx, tx, issue); err != nil {
 			return err
 		}
 	}
@@ -133,7 +170,7 @@ func (r *outbox) lockSettlement(ctx context.Context, tx pgx.Tx, row record.Outbo
 // lapsed changes no decision, claim, mark or row of the run that holds the row now.
 func (r *outbox) leasedSettle(ctx context.Context, row record.OutboxRow, lock settleLocks, write func(context.Context, pgx.Tx) error) error {
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.lockSettlement(ctx, tx, row, lock); err != nil {
+		if err := r.lockSettlement(ctx, tx, row.Issue, row.ID, lock); err != nil {
 			return err
 		}
 		if _, err := record.LockLeasedNotice(ctx, tx, row); err != nil {
@@ -169,11 +206,17 @@ func (r *outbox) finishEndedNotice(ctx context.Context, row record.OutboxRow, ha
 	lock := settleLocks{kept: kept, handOver: kept && handOverKept}
 	_, key := notice.Published(row.ID)
 	err = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.lockSettlement(ctx, tx, row, lock); err != nil {
+		if err := r.lockSettlement(ctx, tx, row.Issue, row.ID, lock); err != nil {
 			return err
 		}
 		if err := r.records.EndNotice(ctx, tx, row, r.clockNow()); err != nil {
 			return err
+		}
+		if handOverKept {
+			store.OnCommit(ctx, func() {
+				r.log.Info("outbox notice finished without publishing: its logical notice already ended",
+					"row", row.ID, "kind", notice.Kind, "issue", row.Issue)
+			})
 		}
 		if lock.kept {
 			if err := r.settleToldIn(ctx, tx, row, notice); err != nil {
@@ -194,16 +237,6 @@ func (r *outbox) finishEndedNotice(ctx context.Context, row record.OutboxRow, ha
 		return nil
 	}
 	return err
-}
-
-// endReportedNotice records the logical end of a listener's report in a transaction of its own.
-// The report holds no row, so the end takes the logical key alone (endReportedNoticeIn); the
-// re-hold a run makes from its own answer writes the same end under the run's lease instead
-// (reholdNotice, leasedSettle).
-func (r *outbox) endReportedNotice(ctx context.Context, reported reportedNotice) error {
-	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.endReportedNoticeIn(ctx, tx, reported)
-	})
 }
 
 // endReportedNoticeIn ends reported's logical notice inside tx (record.EndNoticeSend) and wakes

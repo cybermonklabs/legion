@@ -207,6 +207,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	var notDelivered notify.ErrNotDelivered
 	var refused notify.ErrRefusedByHolder
 	var denied notify.ErrPublishDenied
+	refusal := classifyRoleRefusal(published)
 	switch {
 	case published == nil:
 		r.noticePublished(row, payload, architect)
@@ -251,10 +252,9 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "reason", denied.Message, "error", published)
 		return r.endNoticeLocally(ctx, row, payload,
 			"not delivered: the listener's NATS grant denied the forward to its architect")
-	case r.refusedForGood(published, "outbox notice finished undelivered: the message bus stream refused the notice to its architect",
-		"outbox notice finished undelivered: the listener refuses the notice to its architect however often it is sent",
+	case r.refusedForGood(refusal, "the notice",
 		"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect):
-		return r.endNoticeLocally(ctx, row, payload, finalRefusalOutcome(published))
+		return r.endNoticeLocally(ctx, row, payload, refusal.noticeOutcome())
 	case errors.Is(published, notify.ErrHolderUnresponsive):
 		return wait.Errorf("the notice for %s waits for its architect %s, whose session the listener reports %s: %w",
 			row.Issue, architect, notify.StateUnresponsive, published)
@@ -298,18 +298,6 @@ func (r *outbox) endNoticeLocally(ctx context.Context, row record.OutboxRow, not
 	return noticeEndedLocally{}
 }
 
-// finalRefusalOutcome is the durable no-reader outcome for a listener refusal refusedForGood ended.
-func finalRefusalOutcome(err error) string {
-	var stream notify.ErrStreamRefused
-	if errors.As(err, &stream) {
-		return fmt.Sprintf("not delivered: the message bus stream refused the notice (%s)", stream.Message)
-	}
-	if refusal, final := notify.FinalRefusal(err); final {
-		return fmt.Sprintf("not delivered: the listener refused the notice (%s)", refusal.Error())
-	}
-	return "not delivered: the listener refuses the notice however often it is sent"
-}
-
 // leasedNoticeSettle adds the no-reader record's lifecycle serializer before the settlement's
 // facts, kept rows, logical key and leased row. Transact joins the open transaction, so the
 // lifecycle write and every re-hold action still commit under the same lease (leasedSettle).
@@ -340,11 +328,10 @@ func (r *outbox) leasedNoticeSettle(ctx context.Context, row record.OutboxRow, n
 func (r *outbox) noReaderNoticeEnded(ctx context.Context, row record.OutboxRow, notice record.Notice, recipient store.NoReaderRecipient, outcome string) error {
 	observed := cmp.Or(notice.ResendOf, row.ID)
 	if recipient != store.NoReaderArchitect || notice.Kind != record.WorkspaceNoReaderNotice {
-		return r.noReaderRecordEnded(ctx, row.Issue, observed, notice, recipient, "", outcome)
+		return r.noReaderRecordEnded(ctx, row.Issue, observed, notice, recipient, outcome)
 	}
 	if err := r.leasedNoticeSettle(ctx, row, notice, settleLocks{}, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.noReaderRecordEndedIn(ctx, tx, row.Issue, observed, notice, recipient, "", outcome)
-		return err
+		return r.noReaderRecordEndedIn(ctx, tx, row.Issue, observed, notice, recipient, outcome)
 	}); err != nil {
 		return fmt.Errorf("record how the %s's notice row %d of %s's pod that no path can read ended: %w", recipient, observed, row.Issue, err)
 	}
@@ -392,47 +379,37 @@ func reholdMark(key string, resends int) string {
 }
 
 // reholdMarks is the namespace of the processed marks of reported failed forwards (reholdMark).
-// reholdNotice and noReaderRecordEnded mark under it, and noReaderNoticeDelivered reads under it:
-// that read finds a re-hold's mark only in the namespace the re-hold wrote it in.
+// reholdNotice writes it and noReaderNoticeDelivered reads it to preserve a report's outcome.
 const reholdMarks = "envoy-exception"
 
 // noReaderRecordEnded writes outcome on the record of issue's notice row observed, the row the
 // store queued with the record of a read of a pod no path can read (noReaderNoticeEnded), for
-// notice, a notice of observed or of a copy of it. A notice of any other kind writes nothing. A
-// re-hold names the mark of the publish it answers (reholdNotice), marked processed in the same
-// transaction, so a second report of that publish writes nothing: it can arrive after a later copy
-// wrote its own end, which it must not overwrite.
-func (r *outbox) noReaderRecordEnded(ctx context.Context, issue string, observed int64, notice record.Notice, recipient store.NoReaderRecipient, mark, outcome string) error {
+// notice. A notice of any other kind writes nothing. A re-hold takes its publish's processed
+// mark in the same transaction, so another report cannot overwrite a later copy's outcome.
+func (r *outbox) noReaderRecordEnded(ctx context.Context, issue string, observed int64, notice record.Notice, recipient store.NoReaderRecipient, outcome string) error {
 	if notice.Kind != record.WorkspaceNoReaderNotice {
 		return nil
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.noReaderRecordEndedIn(ctx, tx, issue, observed, notice, recipient, mark, outcome)
-		return err
+		return r.noReaderRecordEndedIn(ctx, tx, issue, observed, notice, recipient, outcome)
 	}); err != nil {
 		return fmt.Errorf("record how the %s's notice row %d of %s's pod that no path can read ended: %w", recipient, observed, issue, err)
 	}
 	return nil
 }
 
-// noReaderRecordEndedIn writes the same record inside a fenced settlement or a report's own
-// transaction. It answers false for a report already processed, so its caller ends no newer copy.
-// The serializer precedes the mark and all logical-key locks; leased callers already hold it.
-func (r *outbox) noReaderRecordEndedIn(ctx context.Context, tx pgx.Tx, issue string, observed int64, notice record.Notice, recipient store.NoReaderRecipient, mark, outcome string) (bool, error) {
+// noReaderRecordEndedIn writes the same record inside a fenced settlement or a controller's
+// transaction. The lifecycle serializer precedes every logical-key lock; settlements hold it.
+func (r *outbox) noReaderRecordEndedIn(ctx context.Context, tx pgx.Tx, issue string, observed int64, notice record.Notice, recipient store.NoReaderRecipient, outcome string) error {
 	if notice.Kind != record.WorkspaceNoReaderNotice {
-		return true, nil
+		return nil
 	}
 	if err := treelifecycle.Serialize(ctx, tx); err != nil {
-		return false, err
-	}
-	if mark != "" {
-		if fresh, err := r.records.MarkProcessed(ctx, tx, reholdMarks, mark); err != nil || !fresh {
-			return false, err
-		}
+		return err
 	}
 	recorded, err := store.EndNoReaderNoticeTx(ctx, tx, recipient, observed, outcome, r.clockNow())
 	if err != nil {
-		return false, err
+		return err
 	}
 	if !recorded {
 		store.OnCommit(ctx, func() {
@@ -440,7 +417,7 @@ func (r *outbox) noReaderRecordEndedIn(ctx context.Context, tx pgx.Tx, issue str
 				"recipient", recipient, "outcome", outcome)
 		})
 	}
-	return true, nil
+	return nil
 }
 
 // noReaderNoticeGone preserves an end recorded by another run and leaves a queued row or copy
@@ -464,31 +441,19 @@ func (r *outbox) noReaderNoticeGone(ctx context.Context, row record.OutboxRow, n
 				return nil
 			}
 		}
-		_, err = r.noReaderRecordEndedIn(ctx, tx, row.Issue, observed, notice, store.NoReaderArchitect, "",
+		return r.noReaderRecordEndedIn(ctx, tx, row.Issue, observed, notice, store.NoReaderArchitect,
 			"not delivered: its outbox row was deleted before it ran")
-		return err
 	}); err != nil {
 		return fmt.Errorf("record how the %s's notice row %d of %s's pod that no path can read ended: %w", store.NoReaderArchitect, observed, row.Issue, err)
 	}
 	return nil
 }
 
-// endReholdNotice keeps a report's lifecycle end and logical end in one transaction.
-// A repeated report writes neither, leaving any later copy and its outcome unchanged.
-func (r *outbox) endReholdNotice(ctx context.Context, reported reportedNotice, outcome string) error {
-	if reported.notice.Kind != record.WorkspaceNoReaderNotice {
-		return r.endReportedNotice(ctx, reported)
-	}
-	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.endReholdNoticeIn(ctx, tx, reported, outcome)
-	})
-}
-
-// endReholdNoticeIn is the same end inside the leased re-hold's settlement.
+// endReholdNoticeIn writes the lifecycle outcome and logical end inside the settlement, after
+// its lock prelude checked terminal state and took the publish's processed mark.
 func (r *outbox) endReholdNoticeIn(ctx context.Context, tx pgx.Tx, reported reportedNotice, outcome string) error {
 	observed := cmp.Or(reported.notice.ResendOf, reported.row)
-	mark := reholdMark(record.OutboxKey(reported.row), reported.notice.Resends)
-	if fresh, err := r.noReaderRecordEndedIn(ctx, tx, reported.issue, observed, reported.notice, store.NoReaderArchitect, mark, outcome); err != nil || !fresh {
+	if err := r.noReaderRecordEndedIn(ctx, tx, reported.issue, observed, reported.notice, store.NoReaderArchitect, outcome); err != nil {
 		return err
 	}
 	return r.endReportedNoticeIn(ctx, tx, reported)
@@ -548,7 +513,7 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, ar
 // supersededKeptIn), the copy that would have carried its claims on never being written. Nor is
 // a notice whose architect stopped with its finished tree (stoppedWithTree): nothing of the close
 // is sent to it, and a person's spec decision such a notice reports goes to the controller instead
-// (parkDecision), as does a notice of the issue pod's disk (tellControllerOfKeptPod). Those checks
+// (parkDecisionIn), as does a notice of the issue pod's disk (tellControllerOfKeptPodIn). Those checks
 // read the claim from memory, outside ApplyFact's lock, which the
 // ready handler holds, so a copy can still lose the race to a ready; the notice executor checks
 // again when it runs the row. An owner-step that is not queued again writes no end of its notice
@@ -580,177 +545,149 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	mark := reholdMark(key, notice.Resends)
 	topic := notify.RoleTopicPrefix + string(reported.architect)
 	held := r.supervisedClaim(reported.architect)
-	claims := reported.leased.ID
 	kept := notice.CatchUp != nil && notice.CatchUp.Kept != nil
+	var root string
+	stopped := false
 	if !holdsRole(held) {
-		root, lingers, err := r.issueTree(ctx, issue)
+		var lingers bool
+		var err error
+		root, lingers, err = r.issueTree(ctx, issue)
 		if err != nil {
 			return err
 		}
-		if stoppedWithTree(lingers, held) {
-			stopped := func() {
-				r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",
-					"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State, "stopping", held.Stopping)
-			}
-			if claims != 0 {
-				return r.leasedNoticeSettle(ctx, reported.leased, notice, settleLocks{kept: kept}, func(ctx context.Context, tx pgx.Tx) error {
-					if err := r.parkDecisionIn(ctx, tx, issue, root, notice, key, reported.row); err != nil {
-						return fmt.Errorf("send the controller the decision %s carried on %s: %w", key, issue, err)
-					}
-					if err := r.tellControllerOfKeptPodIn(ctx, tx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
-						return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
-					}
-					store.OnCommit(ctx, stopped)
-					return r.endReholdNoticeIn(ctx, tx, reported, "not delivered: its architect stopped with its finished tree")
-				})
-			}
-			if err := r.parkDecision(ctx, issue, root, notice, key, reported.row); err != nil {
-				return err
-			}
-			if err := r.tellControllerOfKeptPod(ctx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
-				return err
-			}
-			stopped()
-			return r.endReholdNotice(ctx, reported, "not delivered: its architect stopped with its finished tree")
-		}
+		stopped = stoppedWithTree(lingers, held)
 	}
-	if notice.Resends >= len(noticeReholdDelays) {
-		spent := func() {
-			r.log.Warn("outbox notice not re-held again: it was queued again the most times a notice is",
-				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
-		}
-		// No copy carries a catch-up's claims on now, so what it named is handed over rather than
-		// left to the row's deletion (spentKept): while the root has an architect to hear it, a
-		// fresh catch-up of that architect's launch claims and names it; while it has none
-		// (lingering, out of the workflow, waiting for its slot), nothing is written and the
-		// decisions wait KEPT for the root's next start or ready to name (CatchUpTheTreesOwed).
-		outcome := fmt.Sprintf("not delivered: the listener could not forward it (%s), and it was sent again the most times a notice is", reason)
-		if claims != 0 {
-			return r.leasedNoticeSettle(ctx, reported.leased, notice, settleLocks{kept: kept, handOver: kept}, func(ctx context.Context, tx pgx.Tx) error {
-				if kept {
-					if err := r.spentKeptIn(ctx, tx, issue, claims, key); err != nil {
-						return fmt.Errorf("settle the decisions outbox row %d named to %s: %w", claims, issue, err)
-					}
-				}
-				store.OnCommit(ctx, spent)
-				return r.endReholdNoticeIn(ctx, tx, reported, outcome)
-			})
-		}
-		spent()
-		if kept {
-			if err := r.spentKept(ctx, issue, 0, key); err != nil {
-				return err
-			}
-		}
-		return r.endReholdNotice(ctx, reported, outcome)
-	}
-	due := r.now().Add(noticeReholdDelays[notice.Resends])
-	if copyDueAtOnce(held.Claim, notice.Resends, recipient) {
-		due = r.now()
-	}
-	notice.Resends++
-	notice.ResendOf = reported.row
-	row, err := record.NewOutboxRow(issue, notice, due)
-	if err != nil {
-		return fmt.Errorf("the copy is a notice the outbox refuses: %w", err)
-	}
-	superseded := false
+	_, decision := record.SpecDecision(notice.Kind)
+	lock := settleLocks{kept: kept || stopped && decision, handOver: kept && !stopped}
 	ended := false
-	// The re-hold is its own transaction, so it owns the commit hook the row's write registers
-	// (projectRecords, store.OnCommit), as ApplyFact does for a fact's rows, and the hook that
-	// logs the copy it queued.
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		// Reopening the no-reader record takes the global facts lock. Take it before the
-		// settlement, logical key and lease, never while holding any of those locks.
+	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		// Lifecycle, facts and kept decisions precede the logical key. A report has no row
+		// claims; its lock prelude still covers the unclaimed work its settlement may name.
 		if notice.Kind == record.WorkspaceNoReaderNotice {
 			if err := treelifecycle.Serialize(ctx, tx); err != nil {
 				return err
 			}
 		}
-		// A run's own re-hold holds its row under its lease before it writes anything on the row's
-		// behalf (lockSettlement, then record.LockLeasedNotice, which takes the logical key too).
-		if claims != 0 {
-			if err := r.lockSettlement(ctx, tx, reported.leased, settleLocks{kept: kept, handOver: kept}); err != nil {
-				return err
-			}
+		if err := r.lockSettlement(ctx, tx, issue, reported.leased.ID, lock); err != nil {
+			return err
+		}
+		if reported.leased.ID != 0 {
 			if _, err := record.LockLeasedNotice(ctx, tx, reported.leased); err != nil {
 				return err
 			}
-		}
-		if err := record.LockNoticeSend(ctx, tx, reported.row); err != nil {
+		} else if err := record.LockNoticeSend(ctx, tx, reported.row); err != nil {
 			return err
 		}
 		state, err := record.NoticeSendState(ctx, tx, reported.row)
 		if err != nil {
 			return err
 		}
-		if state.Ended {
-			ended = true
+		processed, err := r.records.Processed(ctx, tx, reholdMarks, mark)
+		if err != nil {
+			return err
+		}
+		if state.Ended || processed {
+			ended = state.Ended
+			// Preserve the relay's diagnostic for a repeated stopped-tree report, without
+			// creating a decision or even a processed mark after the logical end.
+			if stopped && decision {
+				relayed, err := r.records.Processed(ctx, tx, parkedDecisionSource, key)
+				if err != nil {
+					return err
+				}
+				if relayed {
+					store.OnCommit(ctx, func() {
+						r.log.Info("outbox parked decision handled before under this key",
+							"row", reported.row, "kind", notice.Kind, "issue", issue, "root", root, "key", key)
+					})
+				}
+			}
 			return nil
 		}
-		row.RetryAfterAt = state.RetryAfterAt
+		if fresh, err := r.records.MarkProcessed(ctx, tx, reholdMarks, mark); err != nil || !fresh {
+			return err
+		}
+		if stopped {
+			if err := r.parkDecisionIn(ctx, tx, issue, root, notice, key, reported.row); err != nil {
+				return fmt.Errorf("send the controller the decision %s carried on %s: %w", key, issue, err)
+			}
+			if err := r.tellControllerOfKeptPodIn(ctx, tx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
+				return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
+			}
+			store.OnCommit(ctx, func() {
+				r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",
+					"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State, "stopping", held.Stopping)
+			})
+			return r.endReholdNoticeIn(ctx, tx, reported, "not delivered: its architect stopped with its finished tree")
+		}
+		if notice.Resends >= len(noticeReholdDelays) {
+			// No copy carries the claims on. Reports hand over only unclaimed work; a run
+			// hands over its own claims, under the lease the lock prelude just checked.
+			if kept {
+				if err := r.spentKeptIn(ctx, tx, issue, reported.leased.ID, key); err != nil {
+					return fmt.Errorf("settle the decisions outbox row %d named to %s: %w", reported.leased.ID, issue, err)
+				}
+			}
+			store.OnCommit(ctx, func() {
+				r.log.Warn("outbox notice not re-held again: it was queued again the most times a notice is",
+					"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
+			})
+			outcome := fmt.Sprintf("not delivered: the listener could not forward it (%s), and it was sent again the most times a notice is", reason)
+			return r.endReholdNoticeIn(ctx, tx, reported, outcome)
+		}
 		if notice.CatchUp != nil {
 			recorded, err := r.records.Issue(ctx, tx, issue)
 			if err != nil {
 				return err
 			}
-			if superseded = catchUpSuperseded(*notice.CatchUp, held.Claim, recorded); superseded {
-				if err := record.EndNoticeSend(ctx, tx, reported.row, r.now().UTC()); err != nil {
-					return err
-				}
-				store.OnCommit(ctx, func() { r.wake(issue, record.OutboxKindNotice) })
-				// The copy this re-hold would have queued is the only thing that would have taken
-				// the row's claims on (MoveKeptClaims), so what the row named is handed over here,
-				// in this transaction, exactly as a superseded catch-up's own ending hands it over
-				// (supersededKeptIn): unclaimed, and named at once by a fresh catch-up while the root
-				// has an architect to tell. Only a root's catch-up names kept decisions, and it is
-				// enqueued on the root whose tree it states (workflow.QueueCatchUp), so the row's
-				// issue is that root. A receipt timeout marks no telling, so the told check
-				// supersededKeptIn makes answers no here unless an earlier run of this row published.
-				if kept && claims != 0 {
-					if err := r.supersededKeptIn(ctx, tx, claims, key); err != nil {
-						return fmt.Errorf("settle the decisions outbox row %d named to %s: %w", claims, issue, err)
+			if catchUpSuperseded(*notice.CatchUp, held.Claim, recorded) {
+				if kept && reported.leased.ID != 0 {
+					if err := r.supersededKeptIn(ctx, tx, reported.leased.ID, key); err != nil {
+						return fmt.Errorf("settle the decisions outbox row %d named to %s: %w", reported.leased.ID, issue, err)
 					}
 				}
-				return nil
+				store.OnCommit(ctx, func() {
+					r.log.Info("outbox catch-up not re-held: a newer catch-up supersedes it; what it named is handed over",
+						"issue", issue, "key", key, "generation", notice.CatchUp.Generation, "launch", notice.CatchUp.Launch, "reason", reason)
+				})
+				return r.endReportedNoticeIn(ctx, tx, reported)
 			}
 		}
-		fresh, err := r.records.MarkProcessed(ctx, tx, reholdMarks, mark)
-		if err != nil || !fresh {
-			return err
+		due := r.now().Add(noticeReholdDelays[notice.Resends])
+		if copyDueAtOnce(held.Claim, notice.Resends, recipient) {
+			due = r.now()
 		}
-		store.OnCommit(ctx, func() {
-			r.log.Info("outbox notice re-held: the listener could not forward it to its architect's session",
-				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason)
-		})
+		copied := notice
+		copied.Resends++
+		copied.ResendOf = reported.row
+		row, err := record.NewOutboxRow(issue, copied, due)
+		if err != nil {
+			return fmt.Errorf("the copy is a notice the outbox refuses: %w", err)
+		}
+		row.RetryAfterAt = state.RetryAfterAt
 		if notice.Kind == record.WorkspaceNoReaderNotice {
 			if _, err := store.ReopenNoReaderNoticeTx(ctx, tx, observed); err != nil {
 				return err
 			}
 		}
-		// A copy of a catch-up whose row still claims decisions (the confirmed route's answer, in the
-		// row's own run) takes those claims over before the row finishes and its deletion releases
-		// them, so no other start or catch-up names what the copy will.
-		if kept && claims != 0 {
+		store.OnCommit(ctx, func() {
+			r.log.Info("outbox notice re-held: the listener could not forward it to its architect's session",
+				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason)
+		})
+		if kept && reported.leased.ID != 0 {
 			id, err := r.records.EnqueueID(ctx, tx, row)
 			if err != nil {
 				return err
 			}
-			return r.records.MoveKeptClaims(ctx, tx, claims, id)
+			return r.records.MoveKeptClaims(ctx, tx, reported.leased.ID, id)
 		}
 		return r.records.Enqueue(ctx, tx, row)
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
-	if ended {
-		if claims != 0 {
-			return record.ErrNoticeEnded
-		}
-		return nil
-	}
-	if superseded {
-		r.log.Info("outbox catch-up not re-held: a newer catch-up supersedes it; what it named is handed over",
-			"issue", issue, "key", key, "generation", notice.CatchUp.Generation, "launch", notice.CatchUp.Launch, "reason", reason)
+	if ended && reported.leased.ID != 0 {
+		return record.ErrNoticeEnded
 	}
 	return nil
 }

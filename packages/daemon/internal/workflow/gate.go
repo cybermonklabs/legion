@@ -418,7 +418,7 @@ func registeredVerdict(built record.DesignGate, stored *record.DesignGate, fact 
 // has the review named by the task that resumes it, and the mark keeps a redelivery after that
 // resume from telling it again. reviewer is the person who asked the changes, named on the notice:
 // the decision a parked tree's undelivered notice carries goes to the controller (the outbox's
-// parkDecision), which needs to know who made it.
+// parkDecisionIn), which needs to know who made it.
 //
 // Before anything is marked or sent, the gates as the record holds them now are asked whether an
 // approval of the document followed the review (SupersedingApproval), whichever path carried the review
@@ -951,7 +951,7 @@ func (e *Engine) gateRequestFound(ctx context.Context, tx pgx.Tx, fact intake.Ga
 // (fact.StatusChangedSeq). It queues nothing, and is no silent drop: the root's own gate takes it
 // as quietly (recordHandover), and the controller is told (refuseHandover). Through applyArtifact
 // the root's own gate would write a design-approved notice that nobody in the parked tree hears,
-// which the outbox would relay to the controller (its parkDecision) with no word of the refusal,
+// which the outbox would relay to the controller (its parkDecisionIn) with no word of the refusal,
 // so the gate's quiet record is what leaves refuseHandover's relay the one parked-decision of the
 // approval.
 //
@@ -1597,7 +1597,7 @@ func (e *Engine) seedOlderReview(ctx context.Context, tx pgx.Tx, gate record.Des
 //
 // The notice tells a person's approval, so it is asked first whether that approval is still the
 // person's word (SupersedingApproval), as every sender of one asks and as the relay of the notice
-// asks it again (NoticeSuperseded, the outbox's parkDecision): of updated, the row as this fact
+// asks it again (NoticeSuperseded, the outbox's parkDecisionIn): of updated, the row as this fact
 // writes it, under whether a person approves the step (gatesStep), for the version the notice
 // names and Dispatch's mark of that approval. One that is no longer their word is told to nobody:
 // an opening Dispatch's verdict gives on a row that records no person's approval would name a
@@ -1606,7 +1606,7 @@ func (e *Engine) tellArtifactOpening(ctx context.Context, tx pgx.Tx, gate, updat
 	carried, withApproval bool) error {
 	key := gate.Issue
 	// Who approved is named on the notice, since nobody in a parked tree hears it and the decision
-	// then goes to the controller instead (the outbox's parkDecision).
+	// then goes to the controller instead (the outbox's parkDecisionIn).
 	version, review, actor := fact.Version, fact.Mark, fact.Actor.Name()
 	if !withApproval {
 		version, review, actor = updated.LatestVersion, record.EventMark{}, ""

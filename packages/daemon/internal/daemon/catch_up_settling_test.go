@@ -329,7 +329,7 @@ func TestAReceiptTimeoutOnASupersededCatchUpHandsOverWhatItNamed(t *testing.T) {
 // re-holds (noticeReholdDelays), so no copy carries its claims on. Its architect still holds the
 // launch the catch-up was written for, so no ready of a new launch is coming to name what the row's
 // deletion would release. What it named is handed to a fresh catch-up of that launch instead
-// (spentKept): the decision waits in the outbox, claimed, and reaches the architect once it
+// (spentKeptIn): the decision waits in the outbox, claimed, and reaches the architect once it
 // confirms a delivery. Left to the row's deletion, the decision would wait unclaimed with nothing
 // to name it while the architect worked the tree.
 func TestACatchUpWhoseReholdsAreSpentHandsOverWhatItNamed(t *testing.T) {
@@ -380,7 +380,7 @@ func TestACatchUpWhoseReholdsAreSpentHandsOverWhatItNamed(t *testing.T) {
 }
 
 // An earlier listener reports the spent copy's failed forward after the row has finished: its
-// deletion released what it claimed, and no row is left to hand over from (spentKept's claims of
+// deletion released what it claimed, and no row is left to hand over from (spentKeptIn's claims of
 // 0). What the tree is owed and nothing claims is named by a fresh catch-up while the root has an
 // architect to hear it, and waits KEPT, with nothing written, while it has none — a lingering
 // root's next start or ready names it.

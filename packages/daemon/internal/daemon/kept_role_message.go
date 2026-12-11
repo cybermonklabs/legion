@@ -4,10 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"time"
-
-	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -27,8 +24,8 @@ const keptRoleMessageHoldBound = time.Hour
 
 // keptRoleMessage is one row that publishes with keep to the role of its issue and names no source
 // session, as its executor words it. publishKeptToRole runs the one flow every such executor
-// takes; the executors differ only in the claim they publish to, in these words and in what they
-// do with the row's end (keptRoleMessageUndelivered).
+// takes; the executors differ in the claim, the message's words and what they do with its end
+// (keptRoleMessageOutcome).
 type keptRoleMessage struct {
 	// what names the kind in the end's error: "the hook prompt".
 	what string
@@ -45,18 +42,17 @@ type keptRoleMessage struct {
 	message string
 	// kept is the Info line logged, with fields, when a listener keeps the message for the role's
 	// next holder.
-	kept string
-	// streamRefused is the Error line logged, with fields and the stream's refusal, when the
-	// message bus stream refuses the message (notify.ErrStreamRefused).
-	streamRefused string
-	// refused is the Error line logged, with fields and the answer's status and code, when the
-	// listener refuses the message however often it is sent (notify.FinalRefusal, refusedForGood).
-	refused string
-	// refusalUndelivered returns *keptRoleMessageUndelivered on refusedForGood so executors that
-	// tell the issue (hookPrompt) post their issue message through finishRefused while keeping
-	// refusedForGood's single ERROR line.
-	refusalUndelivered bool
-	fields             []any
+	kept   string
+	fields []any
+}
+
+// keptRoleMessageOutcome separates a refusal already logged at ERROR from an end before a
+// publish. Only hookPrompt converts either outcome to an issue-message failure.
+type keptRoleMessageOutcome struct {
+	what    string
+	why     string
+	cause   error
+	refusal *roleRefusal
 }
 
 // keptRoleMessageUndelivered is a kept role message's row ending undelivered
@@ -106,11 +102,11 @@ func (pastItsHour) Is(target error) bool { return target == errKeptRoleMessagePa
 //
 // So a session that held the role all along is not handed a message past its hour, and a failed
 // or retired role is never published to.
-func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow, wake claimWake, m keptRoleMessage) (*keptRoleMessageUndelivered, time.Time, error) {
+func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow, wake claimWake, m keptRoleMessage) (*keptRoleMessageOutcome, time.Time, error) {
 	start := row.CreatedAt
 	if wake.machine != nil {
 		if supervise.FailedOrRetired(wake.view.State) {
-			return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageRoleNotComing,
+			return &keptRoleMessageOutcome{what: m.what, cause: errKeptRoleMessageRoleNotComing,
 				why: fmt.Sprintf("%s's claim is %s, so no session of it will hold the role again", m.who, wake.view.State)}, time.Time{}, nil
 		}
 		coming, err := r.wakeComing(ctx, row.Issue, wake)
@@ -123,7 +119,7 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 	}
 	bound := start.Add(keptRoleMessageHoldBound)
 	if !r.now().Before(bound) {
-		return &keptRoleMessageUndelivered{what: m.what, cause: pastItsHour{after: m.after},
+		return &keptRoleMessageOutcome{what: m.what, cause: pastItsHour{after: m.after},
 			why: fmt.Sprintf("the hour after %s passed and no session of %s took %s", m.after, m.who, m.took)}, time.Time{}, nil
 	}
 	return nil, bound, nil
@@ -134,7 +130,7 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //
 //   - The row's end, read before anything wakes or publishes (keptRoleMessageEnded): a role whose
 //     claim failed or was retired, or an hour that passed with no wake coming. It is answered as
-//     the *keptRoleMessageUndelivered, with no error, and the executor words the end.
+//     a typed outcome, with no error, and the executor words the end.
 //   - A role whose pod was released is not "no live session holds the role": its session is intact
 //     and its pod is one wake away, so the row wakes it and waits on its backoff, and the row's
 //     first attempt after that resume has launched publishes (deliveryWake). A launch the wake
@@ -165,15 +161,10 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //     inside the hour. A refused publish stores nothing, so the one publish a session takes is the
 //     one it is handed, and a retry of a publish whose answer was lost is stored once, under the
 //     row's own key (record.OutboxKey), which every attempt sends;
-//   - the message bus stream refused the message for a live holder (notify.ErrStreamRefused): the
-//     row ends undelivered, logging streamRefused at Error with fields and the stream's refusal,
-//     with no error, since the stream refuses it however often it is sent, until an operator
-//     changes the stream;
-//   - every other answer the listener gives the message however often it is sent
-//     (notify.FinalRefusal: a 4xx other than 408, 429, the 404s above, and a broker-invalidated
-//     401): the row ends undelivered, logging refused at Error with fields and the answer's
-//     status and code (refusedForGood), and returning *keptRoleMessageUndelivered where
-//     refusalUndelivered is set;
+//   - a final refusal, including a message bus stream refusal: the row ends undelivered with
+//     one ERROR line built from the flow's name and the classified status, code and stream
+//     detail (refusedForGood). A typed outcome lets only the hook prompt turn this end into an
+//     atomic issue-message failure;
 //   - every other failure (a 5xx, a 504, a transport error, a 408, any 429, or a broker
 //     401 whose token was dropped): the error is returned, wrapped with the message's subject,
 //     and the row keeps its retry under its own key.
@@ -212,7 +203,7 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 // (notify.ErrStreamRefused) and on every other answer the listener gives the message however often
 // it is sent (notify.FinalRefusal, refusedForGood), a 403 capability or publish denial among them:
 // a retry could only repeat the refusal for ever.
-func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
+func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageOutcome, error) {
 	wake, err := r.claimWakeOf(ctx, token)
 	if err != nil {
 		return nil, err
@@ -230,6 +221,7 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 		return nil, boundedRoleRetry{at: bound, err: wait.Errorf("%s waits for its %s's released pod to come back", m.subject, m.role)}
 	}
 	keeps, err := r.publishKept(ctx, row, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxKey(row.ID))
+	refusal := classifyRoleRefusal(err)
 	switch {
 	case err == nil:
 		if keeps {
@@ -238,29 +230,8 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 		return nil, nil
 	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
 		return nil, boundedRoleRetry{at: bound, err: wait.Errorf("%s waits for a session to hold its %s's role: %w", m.subject, m.role, err)}
-	case r.refusedForGood(err, m.streamRefused, m.refused, m.fields...):
-		if m.refusalUndelivered {
-			return &keptRoleMessageUndelivered{
-				what:  m.what,
-				why:   keptRoleMessageRefusalWhy(err),
-				cause: err,
-			}, nil
-		}
-		return nil, nil
+	case r.refusedForGood(refusal, m.what, m.fields...):
+		return &keptRoleMessageOutcome{what: m.what, cause: err, refusal: refusal}, nil
 	}
 	return nil, boundedRoleRetry{at: bound, err: fmt.Errorf("publish %s to its %s: %w", m.subject, m.role, err)}
-}
-
-func keptRoleMessageRefusalWhy(err error) string {
-	var stream notify.ErrStreamRefused
-	if errors.As(err, &stream) {
-		return fmt.Sprintf("the Envoy listener refused it with status %d and code %s", http.StatusConflict, listenerwire.CodeStreamRefused)
-	}
-	if refusal, final := notify.FinalRefusal(err); final {
-		if refusal.Code != "" {
-			return fmt.Sprintf("the Envoy listener refused it with status %d and code %s", refusal.Status, refusal.Code)
-		}
-		return fmt.Sprintf("the Envoy listener refused it with status %d", refusal.Status)
-	}
-	return "the Envoy listener refused it"
 }

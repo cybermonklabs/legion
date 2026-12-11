@@ -73,7 +73,7 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 // RelayParkedDecision is the one rule for a decision made where nobody in its tree hears it, which
 // both paths that find one follow: the workflow's answer, resolution or reply on an ask of a tree
 // nobody runs (workflow's ask_mirror.go), and the outbox's spec decision whose notice no architect
-// took (the daemon's parkDecision). issue is where in Dispatch the decision was made, root its
+// took (the daemon's parkDecisionIn). issue is where in Dispatch the decision was made, root its
 // tree's root, and nobodyHears says the caller found nobody inside the tree to hear it. The rules,
 // in order:
 //
@@ -95,7 +95,7 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 //     slot, and the one parked-decision controller notice that names it, the decision, where in
 //     Dispatch, who made it, and what spec says of it.
 //
-// spec is the notice that reported a spec decision (the daemon's parkDecision passes the one no
+// spec is the notice that reported a spec decision (the daemon's parkDecisionIn passes the one no
 // architect took), and the controller notice carries what it says as it says it: the version, a
 // changes request's reason, and Dispatch's mark of the review with the document reviewed
 // (Notice.Review, Notice.Artifact). A decision no notice reported, an ask's, passes the zero

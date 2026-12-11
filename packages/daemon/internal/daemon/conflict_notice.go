@@ -40,10 +40,8 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, token: token, role: role,
 		what: "the conflict notice for " + row.Issue, message: record.ConflictNotice(pr), attributes: attributes,
-		claimEnded:    "outbox conflict notice finished undelivered: the role's claim has failed or retired",
-		streamRefused: "outbox conflict notice finished undelivered: the message bus stream refused the message",
-		refused:       "outbox conflict notice finished undelivered: the listener refuses it however often it is sent",
-		delivered:     "outbox conflict notice delivered",
+		claimEnded: "outbox conflict notice finished undelivered: the role's claim has failed or retired",
+		delivered:  "outbox conflict notice delivered",
 		end: func(ctx context.Context, delivered bool, told uint64) error {
 			return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				if err := intake.SerializeFacts(ctx, tx); err != nil {

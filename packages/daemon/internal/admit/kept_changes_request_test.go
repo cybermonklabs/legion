@@ -17,7 +17,7 @@ import (
 // the moment a task about it is sent, and a changes request a later approval followed is not.
 // Here a person requested changes to the spec of a root in the backlog while nobody in its tree
 // could hear it,
-// so the daemon kept that decision for the root's next architect (the outbox's parkDecision, or
+// so the daemon kept that decision for the root's next architect (the outbox's parkDecisionIn, or
 // the relay: record.Store.AddParkedDecision). The same person then approved the latest version,
 // which is their hand-over (sjawhar/legion#2619): the daemon queues the root's todo, keeps
 // nothing, and so replaces nothing on the spec's reference. The re-admission's start must not

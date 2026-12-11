@@ -653,7 +653,7 @@ type Notice struct {
 	// Review is where Dispatch recorded the review a design-approved or design-changes-requested
 	// notice reports: its event's sequence and Dispatch's time of it, each zero when the event or
 	// the read gave none. The outbox keeps it with the decision when nobody in the tree hears the
-	// notice (the daemon's parkDecision, ParkedDecision.At and Seq), so the kept decision is later
+	// notice (the daemon's parkDecisionIn, ParkedDecision.At and Seq), so the kept decision is later
 	// judged against the gate's approval by Dispatch's order, never by the daemon's clock. The
 	// parked-decision controller notice that relays one of those two carries it as the notice did,
 	// and the publish of a relayed changes request asks again of it whether the review stands (the
@@ -4972,7 +4972,7 @@ const VolumeNearFullNotice NoticeKind = "volume-near-full"
 // the architect's because no live role of the issue is there to push the work, and the architect
 // is who can bring one back. Where the owning architect will not hold its role again, the notice
 // reaches the project's controller instead, as a ControllerNotice of the same kind and words
-// (internal/daemon's tellControllerOfKeptPod), since the pod counts as told once its notice is
+// (internal/daemon's tellControllerOfKeptPodIn), since the pod counts as told once its notice is
 // queued. No earlier release decodes it, so a rollback deletes its unsent rows, the controller's
 // among them, first (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
 //

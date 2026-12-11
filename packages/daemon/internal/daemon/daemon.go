@@ -4556,11 +4556,7 @@ func (s projectRecords) EndNotice(ctx context.Context, tx pgx.Tx, row record.Out
 }
 
 func (s projectRecords) DropOutboxRows(ctx context.Context, tx pgx.Tx, ids []int64) error {
-	rows, err := tx.Query(ctx, `select distinct issue from outbox where kind='notice' and id=any($1)`, ids)
-	if err != nil {
-		return err
-	}
-	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	issues, err := record.NoticeIssuesOfRows(ctx, tx, ids)
 	if err != nil {
 		return err
 	}

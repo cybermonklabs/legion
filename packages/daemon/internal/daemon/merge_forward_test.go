@@ -24,10 +24,9 @@ import (
 
 // The log lines of the merge-forward executor (mergeForwardMessage) these tests read.
 const (
-	mergeForwardDelivered     = "outbox merge-forward message delivered"
-	mergeForwardLeftLine      = "outbox merge-forward message finished undelivered: the workflow no longer delivers it"
-	mergeForwardEnded         = "outbox merge-forward message finished undelivered: the role's claim has failed or retired"
-	mergeForwardStreamRefused = "outbox merge-forward message finished undelivered: the message bus stream refused the message"
+	mergeForwardDelivered = "outbox merge-forward message delivered"
+	mergeForwardLeftLine  = "outbox merge-forward message finished undelivered: the workflow no longer delivers it"
+	mergeForwardEnded     = "outbox merge-forward message finished undelivered: the role's claim has failed or retired"
 )
 
 // mergeForwardRunner is an outbox runner over an isolated database holding LEGION-208 in testing
@@ -348,11 +347,8 @@ func TestAMergeForwardMessageTheStreamRefusesEndsTheRow(t *testing.T) {
 	if left := outboxRows(t, pool); left != 0 {
 		t.Fatalf("outbox rows left = %d, want the row the stream refused ended", left)
 	}
-	line := streamRefusedLine(t, logs.String(), map[string]any{"row": float64(id), "issue": "LEGION-208",
+	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(id), "issue": "LEGION-208",
 		"role": string(claim.RoleImplementer), "step": string(record.MergeForwardAsk), "head": "sha-1", "topic": topic})
-	if line["msg"] != mergeForwardStreamRefused {
-		t.Fatalf("the ERROR line is %q, want %q", line["msg"], mergeForwardStreamRefused)
-	}
 
 	cause := notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_i"}
 	publisher.err = fmt.Errorf("publish notice to the implementer's topic: %w", cause)

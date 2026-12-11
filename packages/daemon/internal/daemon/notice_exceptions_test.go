@@ -389,6 +389,9 @@ func TestANoticeIsQueuedAgainAtMostThreeTimes(t *testing.T) {
 	if got := queuedNotices(t, pool); len(got) != 1 || got[0] != `LEGION-2 {"kind": "pr-blocked", "role": "architect", "resends": 3, "resend_of": 7}` {
 		t.Fatalf("queued %v, want the third copy", got)
 	}
+	// Its failed-forward report can arrive while the third copy's publish answer is still in
+	// flight. Give that executor the lease a real publish holds, so the end preserves its row.
+	leaseOutboxRow(t, pool, noticeRowID(t, pool))
 	third := laneReport{"evt-third", "delivery_failed", topic, "pr-blocked on LEGION-2", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Resends: 3}, "legion-outbox:7", "ses_live"}
 	if err := runner.rehold(context.Background(), third.envelope(t)); err != nil {
 		t.Fatalf("rehold the third copy: %v", err)

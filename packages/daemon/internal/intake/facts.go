@@ -488,7 +488,7 @@ const (
 // version does to it: a version with neither a mark nor that cannot be placed against a root's
 // wait on its gate, and answers none. Actor is the event's actor: for a review, the person who
 // reviewed, named on the notice the review sends, since that notice goes to the controller when
-// nobody in its tree can hear it (the daemon's parkDecision); the gate seed's read names the
+// nobody in its tree can hear it (the daemon's parkDecisionIn); the gate seed's read names the
 // reviewer that read found (ReadApproval).
 type DispatchArtifact struct {
 	Key                 string
@@ -2094,7 +2094,7 @@ func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }
 // was handed to the person): the registration writes that request's mirror row as the read found
 // it, at Since. ReviewedBy is who gave the review either version names (ReadApproval), zero with
 // neither: the notice the registration sends names that person, since it goes to the controller
-// when nobody in the tree can hear it (the daemon's parkDecision).
+// when nobody in the tree can hear it (the daemon's parkDecisionIn).
 //
 // Basis is the ancestor's approval the registration rests the step on, or, while its Pending is
 // set, the ancestor's open approval request the step waits on (dispatch://INFRA-3320, R1), as

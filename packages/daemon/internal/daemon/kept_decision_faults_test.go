@@ -901,7 +901,7 @@ func keptArchitectStart(tree *keptTree, row record.OutboxRow) (record.SuperviseR
 // architect (relaunchAfterRefusal); and for the held tree it leaves out the death of the process in
 // a task's turn (deathInTheTasksTurn), the root's park (park) where the held tree is the root, and
 // the adoption of the queued root into it (adoptQueued) (spentHoldOn). Every other step stays. So
-// nothing but the spent branch's own hand-over (spentKept) names what the spent copy claimed: with
+// nothing but the spent branch's own hand-over (spentKeptIn) names what the spent copy claimed: with
 // that hand-over its fresh catch-up tells it, and without it the decision is left with nothing to
 // tell it, which held reports.
 func (r *keptRun) seekTheSpentRehold() keptSeekPlan {
@@ -944,7 +944,7 @@ func (r *keptRun) seekTheSpentRehold() keptSeekPlan {
 // claim holds its role, has said it is ready on that launch, and the workflow has been told that
 // ready (readyFactEnabled), so no ready of that architect is coming that would name what c claims,
 // and the re-hold does not find it stopped with its tree (reholdNotice's stoppedWithTree). Without
-// the spent branch's hand-over (spentKept), what c claims would then wait for that architect's next
+// the spent branch's hand-over (spentKeptIn), what c claims would then wait for that architect's next
 // launch, which may never come.
 func (r *keptRun) holdsItsLaunch(c keptSoughtCatchUp) bool {
 	held := r.runner.supervisedClaim(c.tree.token)
