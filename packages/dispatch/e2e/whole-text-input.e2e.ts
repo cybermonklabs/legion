@@ -466,6 +466,13 @@ async function expectSaved(
         return copies(after).map(read);
       })
       .toEqual(expected);
+    if (place === "heading" || place === "middle") {
+      expect(
+        copies(after)[0]
+          .split("\n")
+          .filter((line) => line !== "")
+      ).toEqual(place === "heading" ? ["# AlphaZed", "More"] : ["# AlphaZed", "# MoreBravo"]);
+    }
   } finally {
     await test.info().attach(`markdown ${place}.json`, {
       body: JSON.stringify({ after, before, shapes }, null, 2),
@@ -493,17 +500,29 @@ function composed(cdp: CDPSession): (words: string) => Promise<void> {
   };
 }
 
-/** Puts `words` in as an input method's composition that grows as an input method updates it at
- *  each key, one character more at each step, then commits them. */
+/** The prefixes an input method sets as its words grow, skipping a prefix that ends in a line
+ *  break so that a break arrives with the next letter. The whole text is always the last step,
+ *  even when it ends in one or more line breaks. */
+function compositionSteps(words: string): string[] {
+  const steps: string[] = [];
+  for (let end = 1; end < words.length; end += 1) {
+    const step = words.slice(0, end);
+    if (!step.endsWith("\n")) steps.push(step);
+  }
+  steps.push(words);
+  return steps;
+}
+
+/** Puts `words` in as a composition that grows through `compositionSteps`, then commits them. */
 function composedInSteps(cdp: CDPSession): (words: string) => Promise<void> {
   return async (words) => {
-    for (let end = 1; end <= words.length; end += 1) await compose(cdp, words.slice(0, end));
+    for (const step of compositionSteps(words)) await compose(cdp, step);
     await cdp.send("Input.insertText", { text: words });
   };
 }
 
 /** Opens a spec of `spec`, selects with `select`, puts `words` in with `put`, and waits until the
- *  server saves `expected`. Attaches the Markdown the server saved. */
+ *  server saves `expected`. Attaches the Markdown the server saved before and after. */
 async function expectSavedOver(
   page: Page,
   spec: string,
@@ -519,6 +538,7 @@ async function expectSavedOver(
     title: "Words put in over a selection",
   });
   await openSpec(page, issue.key, "Bravo");
+  const before = (await getArtifactText(issue.primary_artifact_id)).markdown;
   await select();
   await put(words);
   let markdown = "";
@@ -531,7 +551,7 @@ async function expectSavedOver(
       .toBe(expected);
   } finally {
     await test.info().attach("markdown over a selection.json", {
-      body: JSON.stringify({ markdown }, null, 2),
+      body: JSON.stringify({ before, markdown }, null, 2),
       contentType: "application/json",
     });
   }
@@ -647,55 +667,42 @@ test("**Zed** and a line break put in as one inserted text keep the delimiters a
   );
 });
 
-// A rule applies to an inserted text only where its match covers all of that text, as
-// prosemirror-inputrules' own `run` skips a match shorter than the text; the match may start in
-// text already in the document. A build that applies the strong rule where its match covers only
-// the end of the inserted text makes `Zed` bold in the two rows below, and a build that asks the
-// match to start where the inserted text starts leaves `Zed` plain in the third. The rows read the
-// words as GFM reads the saved Markdown, so they hold the delimiters however the writer escapes
-// them.
-// SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
-// @webkit @firefox: the edit the engine makes for a text inserted in one piece, as the rows above.
-test("x **Zed** put in as one inserted text keeps its delimiters as typed text @firefox @webkit", async ({
-  page,
-}) => {
-  await expectSaved(
-    page,
-    "paragraph",
-    ["x **Zed**"],
-    (words) => page.keyboard.insertText(words),
-    ["Alpha x **Zed**Bravo"],
-    markedWords
-  );
-});
+// A rule applies to inserted text only where its match covers all of that text; the match may
+// start in text already in the document. These shapes keep their delimiters: a rule matches only
+// the end of `x **Zed**`, or none matches `**Zed**More`. The rows read words as GFM reads saved
+// Markdown, keeping literal delimiters however the writer escapes them.
+for (const shape of ["x **Zed**", "**Zed**More"]) {
+  const expected = [`Alpha ${shape}Bravo`];
 
-// SLOW(>=2s): Opens a real spec, composes the text, and reads the Markdown the server saves.
-test("x **Zed** an input method composes keeps its delimiters as typed text", async ({ page }) => {
-  const cdp = await page.context().newCDPSession(page);
-  await expectSaved(
+  // SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
+  // @webkit @firefox: the edit the engine makes for a text inserted in one piece, as the rows above.
+  test(`${shape} put in as one inserted text keeps its delimiters as typed text @firefox @webkit`, async ({
     page,
-    "paragraph",
-    ["x **Zed**"],
-    composed(cdp),
-    ["Alpha x **Zed**Bravo"],
-    markedWords
-  );
-});
+  }) => {
+    await expectSaved(
+      page,
+      "paragraph",
+      [shape],
+      (words) => page.keyboard.insertText(words),
+      expected,
+      markedWords
+    );
+  });
 
-// SLOW(>=2s): Opens a real spec, composes the text, and reads the Markdown the server saves.
-test("x **Zed** an input method composes one character more at each step keeps its delimiters as typed text", async ({
-  page,
-}) => {
-  const cdp = await page.context().newCDPSession(page);
-  await expectSaved(
+  // SLOW(>=2s): Opens a real spec, composes the text, and reads the Markdown the server saves.
+  test(`${shape} an input method composes keeps its delimiters as typed text`, async ({ page }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await expectSaved(page, "paragraph", [shape], composed(cdp), expected, markedWords);
+  });
+
+  // SLOW(>=2s): Opens a real spec, composes the text, and reads the Markdown the server saves.
+  test(`${shape} an input method composes one character more at each step keeps its delimiters as typed text`, async ({
     page,
-    "paragraph",
-    ["x **Zed**"],
-    composedInSteps(cdp),
-    ["Alpha x **Zed**Bravo"],
-    markedWords
-  );
-});
+  }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await expectSaved(page, "paragraph", [shape], composedInSteps(cdp), expected, markedWords);
+  });
+}
 
 // SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
 // @webkit @firefox: the edit the engine makes for a text inserted in one piece, as the rows above.
@@ -721,16 +728,9 @@ test("words with a line break an input method composes in growing steps inside a
 }) => {
   const cdp = await page.context().newCDPSession(page);
   const lineBreak = SHAPES.indexOf("Zed\nMore");
-  await expectSaved(
-    page,
-    "paragraph",
-    ["Zed\nMore"],
-    async (words) => {
-      for (const step of ["Z", "Ze", "Zed", "Zed\nM", words]) await compose(cdp, step);
-      await cdp.send("Input.insertText", { text: words });
-    },
-    [WHOLE.paragraph[lineBreak]]
-  );
+  await expectSaved(page, "paragraph", ["Zed\nMore"], composedInSteps(cdp), [
+    WHOLE.paragraph[lineBreak],
+  ]);
 });
 
 // A selection that runs from one paragraph into the next, or over the whole document, ends in
@@ -818,7 +818,7 @@ for (const { name, saved, select } of SELECTIONS) {
  *  `Other`, types `Zed` and Enter there in another such spec, and expects each editor to draw the
  *  paragraphs `AlphaZed`, an empty one and `Other`, with `Zed` the typist's and the rest no one's,
  *  and the server to save the same Markdown for both, with no backslash after `AlphaZed`. Attaches
- *  both. */
+ *  the Markdown the server saved before and after each input. */
 async function expectWhatEnterGives(
   page: Page,
   words: string,
@@ -827,8 +827,10 @@ async function expectWhatEnterGives(
   await createProject({ key: "CORE", name: "Core" });
   const drawn = ["paragraph 0: AlphaZed", "paragraph 0: ", "paragraph 0: Other"];
   const authored: Authorship = [[unmarked("Alpha"), typed("Zed")], [], [unmarked("Other")]];
+  const before: Record<string, string> = {};
   const saved = async (title: string, act: () => Promise<void>) => {
     const issue = await createIssue({ project: "CORE", spec: "Alpha\n\nOther\n", title });
+    before[title] = (await getArtifactText(issue.primary_artifact_id)).markdown;
     await openSpec(page, issue.key, "Other");
     await placeCaret(page, "after", "Alpha");
     await act();
@@ -845,7 +847,7 @@ async function expectWhatEnterGives(
   });
   const whole = await saved("Words put in whole", () => put(words));
   await test.info().attach("markdown paragraph end.json", {
-    body: JSON.stringify({ enter, whole }, null, 2),
+    body: JSON.stringify({ before, enter, whole }, null, 2),
     contentType: "application/json",
   });
   expect(whole).toBe(enter);
@@ -956,7 +958,7 @@ for (const [how, put] of [
  *  end of `Alpha`, presses `keys` there in another such spec, and expects both editors to draw the
  *  same paragraphs, each character in them by the same person, and the server to save the same
  *  Markdown for both. The keys leave the typist's authorship mark on each character they type and
- *  on no other. Attaches both. */
+ *  on no other. Attaches the Markdown the server saved before and after each input. */
 async function expectWhatTheKeysGive(
   page: Page,
   spec: string,
@@ -966,8 +968,10 @@ async function expectWhatTheKeysGive(
   caret: () => Promise<void> = () => placeCaret(page, "after", "Alpha")
 ): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
+  const before: Record<string, string> = {};
   const open = async (title: string) => {
     const issue = await createIssue({ project: "CORE", spec, title });
+    before[title] = (await getArtifactText(issue.primary_artifact_id)).markdown;
     await openSpec(page, issue.key, "Other");
     await caret();
     return async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
@@ -1000,7 +1004,11 @@ async function expectWhatTheKeysGive(
   } finally {
     if (!whole) whole = await wholeSaved();
     await test.info().attach("markdown keys and words.json", {
-      body: JSON.stringify({ drawn, enter, keysAuthorship, whole, wholeAuthorship }, null, 2),
+      body: JSON.stringify(
+        { before, drawn, enter, keysAuthorship, whole, wholeAuthorship },
+        null,
+        2
+      ),
       contentType: "application/json",
     });
   }
@@ -1102,37 +1110,114 @@ for (const [how, put] of [
   });
 }
 
-// One undo takes back a composition that holds a line break, and nothing else, whether the
-// composition was set once or one character more at each step. A build whose repair leaves the
-// composition's own reads as an undo step of their own brings back doubled words or a stray `M`
-// here.
-// SLOW(>=2s): Opens a real spec, composes the text, undoes it, and reads the Markdown the server
-// saves after each.
-test("one undo after a composition that holds a line break gives back the document from before it", async ({
-  page,
-}) => {
-  const cdp = await page.context().newCDPSession(page);
-  const lineBreak = SHAPES.indexOf("Zed\nMore");
-  const saved = await expectSaved(page, "paragraph", ["Zed\nMore"], composed(cdp), [
-    WHOLE.paragraph[lineBreak],
-  ]);
-  await page.keyboard.press("ControlOrMeta+z");
-  await expect.poll(async () => copies(await saved())).toEqual([PLACES.paragraph.block]);
-});
+/** The two timings of shared Undo: all composition writes inside one capture window, or a pause
+ *  past the 500 ms window before every step and its commit or cancel. */
+const COMPOSITION_PACES = [
+  { name: "with no pause", paused: false },
+  { name: "at a person's pace", paused: true },
+] as const;
 
-// SLOW(>=2s): Opens a real spec, composes the text, undoes it, and reads the Markdown the server
-// saves after each.
-test("one undo after a composition that holds a line break and grows one character more at each step gives back the document from before it", async ({
-  page,
-}) => {
-  const cdp = await page.context().newCDPSession(page);
-  const lineBreak = SHAPES.indexOf("Zed\nMore");
-  const saved = await expectSaved(page, "paragraph", ["Zed\nMore"], composedInSteps(cdp), [
-    WHOLE.paragraph[lineBreak],
-  ]);
-  await page.keyboard.press("ControlOrMeta+z");
-  await expect.poll(async () => copies(await saved())).toEqual([PLACES.paragraph.block]);
-});
+type CompositionPace = (typeof COMPOSITION_PACES)[number];
+
+/** Installs before the page loads because lib0 binds `Date.now` at module load. Both editors of a
+ *  two-editor row share this context's clock. A paced run crosses Yjs's capture window before each
+ *  step; a no-pause run fixes Date before any typing through the Undo, so even a server read
+ *  cannot separate `Kilo` from the composition. Timers and animation frames keep running in both
+ *  runs: neither the repair, saving nor the collab socket waits on a stopped clock. */
+async function prepareCompositionPace(page: Page, pace: CompositionPace): Promise<void> {
+  await page.clock.install();
+  if (!pace.paused) await page.clock.setFixedTime(Date.now());
+}
+
+/** Spends a pause longer than Yjs's 500 ms capture window only in a paced Undo or cancel row. */
+async function compositionPause(page: Page, pace: CompositionPace): Promise<void> {
+  if (pace.paused) await page.clock.fastForward(600);
+}
+
+/** Sets each of `steps`, with the row's pause before the first step and between later steps. */
+async function composeStepsAtPace(
+  page: Page,
+  cdp: CDPSession,
+  steps: readonly string[],
+  pace: CompositionPace
+): Promise<void> {
+  for (const step of steps) {
+    await compositionPause(page, pace);
+    await compose(cdp, step);
+  }
+}
+
+/** Sets a composition's steps at the row's pace, then pauses at that pace before its commit. */
+function composedAtPace(
+  page: Page,
+  cdp: CDPSession,
+  steps: (words: string) => readonly string[],
+  pace: CompositionPace
+): (words: string) => Promise<void> {
+  return async (words) => {
+    await composeStepsAtPace(page, cdp, steps(words), pace);
+    await compositionPause(page, pace);
+    await cdp.send("Input.insertText", { text: words });
+  };
+}
+
+// One undo takes back the composition alone at both paces: a repair must not leave the browser's
+// reads as undo steps, and a composition must not take back `Kilo` typed just before it, even
+// inside the same capture window. The composition with no line break checks that boundary without
+// the line-break repair.
+for (const pace of COMPOSITION_PACES) {
+  for (const [how, steps] of [
+    ["", (words: string) => [words]],
+    [" and grows one character more at each step", compositionSteps],
+  ] as const) {
+    // SLOW(>=2s): Opens a real spec, composes the text, undoes it, and reads the saved Markdown.
+    test(`one undo after a composition that holds a line break${how} gives back the document from before it ${pace.name}`, async ({
+      page,
+    }) => {
+      await prepareCompositionPace(page, pace);
+      const cdp = await page.context().newCDPSession(page);
+      const lineBreak = SHAPES.indexOf("Zed\nMore");
+      const saved = await expectSaved(
+        page,
+        "paragraph",
+        ["Zed\nMore"],
+        composedAtPace(page, cdp, steps, pace),
+        [WHOLE.paragraph[lineBreak]]
+      );
+      await page.keyboard.press("ControlOrMeta+z");
+      await expect.poll(async () => copies(await saved())).toEqual([PLACES.paragraph.block]);
+    });
+
+    for (const { name, words } of [
+      { name: "that holds a line break", words: "Zed\nMore" },
+      { name: "that holds no line break", words: "Zed" },
+    ]) {
+      // SLOW(>=2s): Opens a real spec, types Kilo, composes, undoes once, and reads saved Markdown.
+      test(`one undo after a composition ${name}${how} keeps Kilo typed before it ${pace.name}`, async ({
+        page,
+      }) => {
+        await prepareCompositionPace(page, pace);
+        const cdp = await page.context().newCDPSession(page);
+        const put = composedAtPace(page, cdp, steps, pace);
+        const saved = await expectSaved(
+          page,
+          "paragraph",
+          [words],
+          async (text) => {
+            await placeCaret(page, "after", "Bravo");
+            await page.keyboard.type("Kilo");
+            await expect(documentEditor(page)).toContainText("Alpha BravoKilo");
+            await placeCaret(page, "before", "Bravo");
+            await put(text);
+          },
+          [`Alpha ${words.replaceAll("\n", "\\\n")}BravoKilo`]
+        );
+        await page.keyboard.press("ControlOrMeta+z");
+        await expect.poll(async () => copies(await saved())).toEqual(["Alpha BravoKilo"]);
+      });
+    }
+  }
+}
 
 /** The steps of the composition the cancel rows set before they end it with no text: `Zed`, then
  *  `Zed`, a line break and `M`. */
@@ -1189,11 +1274,9 @@ async function cancelComposition(
 // drops a cancelled composition's recording, leaves `Alpha Zed` and a paragraph `MBravo` here, and
 // one whose cancel records an undo step of its own brings back `Zed` or `M` on the undo, or keeps
 // `Kilo`.
-// SLOW(>=2s): Opens a real spec, types a word, composes the text and cancels it, undoes once, and
-// reads what the server saves and the page draws after each.
-test("words with a line break an input method composes inside a paragraph and then cancels leave the paragraph as it was, and one undo takes back the word typed before them", async ({
-  page,
-}) => {
+/** Cancels the grown composition at `pace`, then undoes once: only the earlier `Kilo` goes. */
+async function expectCancelledComposition(page: Page, pace: CompositionPace): Promise<void> {
+  await prepareCompositionPace(page, pace);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
@@ -1227,7 +1310,7 @@ test("words with a line break an input method composes inside a paragraph and th
     events = await compositionEvents(page);
     const cdp = await page.context().newCDPSession(page);
     await placeCaret(page, "before", "Bravo");
-    for (const step of CANCELLED_STEPS) await compose(cdp, step);
+    await composeStepsAtPace(page, cdp, CANCELLED_STEPS, pace);
     // The editor reads the composed words into the document and the server saves them, so the
     // cancel has words of its own to take back.
     await expect
@@ -1242,6 +1325,7 @@ test("words with a line break an input method composes inside a paragraph and th
         return uncommitted.saved;
       }, "the server saves the composed words")
       .toMatch(/Zed[\s\S]*M/);
+    await compositionPause(page, pace);
     await cancelComposition(page, cdp, events);
     await expect
       .poll(async () => {
@@ -1288,7 +1372,16 @@ test("words with a line break an input method composes inside a paragraph and th
       contentType: "application/json",
     });
   }
-});
+}
+
+for (const pace of COMPOSITION_PACES) {
+  // SLOW(>=2s): Opens a spec, types Kilo, composes and cancels, undoes once, and reads saved text.
+  test(`words with a line break an input method composes inside a paragraph and then cancels leave the paragraph as it was, and one undo takes back the word typed before them ${pace.name}`, async ({
+    page,
+  }) => {
+    await expectCancelledComposition(page, pace);
+  });
+}
 
 /** Where the caret stands in `page`'s document editor: the editor's text before the page's
  *  selection, whether the selection is a caret, and whether the editor holds the focus. */
@@ -1341,6 +1434,10 @@ test("Escape with no composition in progress leaves the paragraph, the focus and
     ),
     markdown: await settledValue("the Markdown the server saves after Escape", saved),
   };
+  await test.info().attach("markdown escape with no composition.json", {
+    body: JSON.stringify({ after, before }, null, 2),
+    contentType: "application/json",
+  });
   expect(after).toEqual({ caret: placed, drawn: seed, markdown: before });
 });
 
@@ -1424,27 +1521,30 @@ interface Reading {
 // of the outer item's paragraph. One undo in the composing editor then takes back the composition
 // alone, in both editors: a build whose undo also takes back the other editor's `Peer`, or leaves
 // a composed word, fails here too.
-// SLOW(>=2s): Opens one spec in two pages, composes in one while the other types, undoes the
-// composition, and reads what the server saves and each page draws after each.
-test("a composition that holds a line break keeps every word while another editor types", async ({
-  context,
-  page,
-}) => {
+/** Commits in an outer list item at `pace` while `peer` types in another paragraph, then undoes. */
+async function expectPeerBesideComposed(
+  page: Page,
+  peer: Page,
+  pace: CompositionPace
+): Promise<void> {
+  await prepareCompositionPace(page, pace);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
     spec: "- - Bravo\n\nOther\n",
     title: "A composition beside another editor",
   });
-  const peer = await context.newPage();
+  const before = (await getArtifactText(issue.primary_artifact_id)).markdown;
   await Promise.all([openSpec(page, issue.key, "Other"), openSpec(peer, issue.key, "Other")]);
   const cdp = await page.context().newCDPSession(page);
   await caretIn(page, "outer", 0);
+  await compositionPause(page, pace);
   await compose(cdp, "Zed\nMore");
   await placeCaret(peer, "after", "Other");
   await peer.keyboard.type("Peer");
   // The peer's words reach the composing editor before its composition ends.
   await expect(documentEditor(page)).toContainText("OtherPeer");
+  await compositionPause(page, pace);
   await cdp.send("Input.insertText", { text: "Zed\nMore" });
   const expected = ["paragraph 1: Zed\nMore", "paragraph 2: Bravo", "paragraph 0: OtherPeer"];
   let markdown = "";
@@ -1457,7 +1557,7 @@ test("a composition that holds a line break keeps every word while another edito
       .toEqual(expected);
   } finally {
     await test.info().attach("markdown two editors.json", {
-      body: JSON.stringify({ markdown }, null, 2),
+      body: JSON.stringify({ before, markdown }, null, 2),
       contentType: "application/json",
     });
   }
@@ -1499,7 +1599,17 @@ test("a composition that holds a line break keeps every word while another edito
       contentType: "application/json",
     });
   }
-});
+}
+
+for (const pace of COMPOSITION_PACES) {
+  // SLOW(>=2s): Opens a spec in two pages, composes while the peer types, undoes, and reads saves.
+  test(`a composition that holds a line break keeps every word while another editor types ${pace.name}`, async ({
+    context,
+    page,
+  }) => {
+    await expectPeerBesideComposed(page, await context.newPage(), pace);
+  });
+}
 
 /** The text `page`'s document editor draws, without the chrome that is no text of the document,
  *  such as a collaborator's cursor label (`documentTexts` in ./editor.ts). */
@@ -1565,8 +1675,10 @@ async function expectPeerAmongComposed(
   peer: Page,
   { block, hardBreaks, kind }: (typeof AMONG)[number],
   steps: readonly string[],
+  pace: CompositionPace,
   ending: "cancelled" | "committed" = "committed"
 ): Promise<void> {
+  await prepareCompositionPace(page, pace);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
@@ -1626,7 +1738,7 @@ async function expectPeerAmongComposed(
     events = await compositionEvents(page);
     const cdp = await page.context().newCDPSession(page);
     await placeCaret(page, "before", "Bravo");
-    for (const step of steps) await compose(cdp, step);
+    await composeStepsAtPace(page, cdp, steps, pace);
     // The composed words reach the other editor, which types `Peer` among them, right after the
     // composed `Zed`, and `Peer` reaches the composing editor, all before the composition ends.
     await expect
@@ -1646,6 +1758,7 @@ async function expectPeerAmongComposed(
         return uncommitted.composer;
       }, "Peer reaches the composing editor before its composition ends")
       .toContain("Peer");
+    await compositionPause(page, pace);
     if (ending === "cancelled") {
       await cancelComposition(page, cdp, events);
       await expectBothShow(ended, alone);
@@ -1686,23 +1799,21 @@ async function expectPeerAmongComposed(
 // in the composing editor then takes back the composition alone, in both editors, and leaves
 // `Peer` where the composition began: a build whose undo also takes back `Peer`, or leaves a
 // composed word, fails these rows too.
-for (const among of AMONG) {
-  for (const [how, steps] of [
-    ["", ["Zed\nMore"]],
-    [
-      " one character more at each step",
-      ["Z", "Ze", "Zed", "Zed\n", "Zed\nM", "Zed\nMo", "Zed\nMor", "Zed\nMore"],
-    ],
-  ] as const) {
-    // SLOW(>=2s): Opens one spec in two pages, composes in one while the other types among the
-    // composed words, undoes the composition, and reads what the server saves and each page draws
-    // after each.
-    test(`words with a line break an input method composes${how} ${among.name} keep every word once while another editor types among them`, async ({
-      context,
-      page,
-    }) => {
-      await expectPeerAmongComposed(page, await context.newPage(), among, steps);
-    });
+for (const pace of COMPOSITION_PACES) {
+  for (const among of AMONG) {
+    for (const [how, steps] of [
+      ["", ["Zed\nMore"]],
+      [" one character more at each step", compositionSteps("Zed\nMore")],
+    ] as const) {
+      // SLOW(>=2s): Opens a spec in two pages, composes while the peer types among the words,
+      // undoes once, and reads what the server saves and both pages draw after each.
+      test(`words with a line break an input method composes${how} ${among.name} keep every word once while another editor types among them ${pace.name}`, async ({
+        context,
+        page,
+      }) => {
+        await expectPeerAmongComposed(page, await context.newPage(), among, steps, pace);
+      });
+    }
   }
 }
 
@@ -1710,17 +1821,20 @@ for (const among of AMONG) {
 // its own words, and `Peer` stays once, where the composition began, with `Alpha ` and `Bravo` as
 // they were. A repair that puts back the range as it stood before the composition loses `Peer`
 // here, and one that drops a cancelled composition's recording leaves `Zed` and `M`.
-// SLOW(>=2s): Opens one spec in two pages, composes in one while the other types among the composed
-// words, cancels the composition, and reads what the server saves and each page draws.
-test("words with a line break an input method composes inside a paragraph and then cancels leave none of their own and keep the words another editor types among them", async ({
-  context,
-  page,
-}) => {
-  await expectPeerAmongComposed(
+for (const pace of COMPOSITION_PACES) {
+  // SLOW(>=2s): Opens a spec in two pages, composes while the peer types among the words,
+  // cancels, and reads what the server saves and both pages draw.
+  test(`words with a line break an input method composes inside a paragraph and then cancels leave none of their own and keep the words another editor types among them ${pace.name}`, async ({
+    context,
     page,
-    await context.newPage(),
-    AMONG[0],
-    CANCELLED_STEPS,
-    "cancelled"
-  );
-});
+  }) => {
+    await expectPeerAmongComposed(
+      page,
+      await context.newPage(),
+      AMONG[0],
+      CANCELLED_STEPS,
+      pace,
+      "cancelled"
+    );
+  });
+}
