@@ -147,8 +147,8 @@ type hubVerdicts struct {
 }
 
 // read reads the server's record once the replica that answered its requests is gone: it closes
-// that replica (closeAnswerer), whose connection server lists under connectionName, and waits
-// until server lists no connection under connectionName any more.
+// that replica (closeAnswerer), which the storm starts with no Hold, and waits until server lists no
+// connection under connectionName(false) any more.
 //
 // That is the fact the answers wait for. The server reads a connection's messages in order and
 // passes each answer on to the record as it reads it, and it closes the connection only once it has

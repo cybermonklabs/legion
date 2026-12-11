@@ -64,7 +64,7 @@ func sortedTopics(sets ...[]string) []string {
 // NATS server of the test's own whose max payload is kvchunktest.MaxPayload
 // (kvchunktest.SmallPayloadURL), so the deadlines the bus arms for the bucket calls of a registry
 // opened on it run on that client's clock, held to the test's give-up. The client closes when the
-// test ends.
+// test ends. It is marked as a fixture's connection so stores may create their copied buckets.
 func smallPayloadConn(t *testing.T) *natsgo.Conn {
 	t.Helper()
 	conn := bustest.Fixture(bustest.HeldClient(t, kvchunktest.SmallPayloadURL(t)).Connection())

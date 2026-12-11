@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/infra/streams"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -381,7 +384,8 @@ func awaitBucketBarrier(ctx context.Context, nc *nats.Conn, bucket, holdID, of s
 }
 
 // lastBySubject is the last record of key in bucket, read with STREAM.MSG.GET, which the stream's
-// leader alone answers, under the held grant.
+// leader alone answers. The held grant names that read for the session consumers' bucket and for
+// each copied bucket (natsgrant.Operator's held phase), the buckets ReadBucket barrier-reads.
 func lastBySubject(ctx context.Context, nc *nats.Conn, bucket, key string) (string, error) {
 	var answer struct {
 		Message *struct {
@@ -395,4 +399,108 @@ func lastBySubject(ctx context.Context, nc *nats.Conn, bucket, key string) (stri
 		return "", fmt.Errorf("STREAM.MSG.GET of %s answered no message", key)
 	}
 	return string(answer.Message.Data), nil
+}
+
+// readBarrierKey reads bucket's fixed barrier key and reports whether a record exists.
+// Only `message not found` (err_code 10037) means the key is absent.
+func readBarrierKey(ctx context.Context, nc *nats.Conn, bucket string) (string, bool, error) {
+	value, err := lastBySubject(ctx, nc, bucket, kvrecords.HoldBarrierKey)
+	var apiErr *jetstream.APIError
+	if errors.As(err, &apiErr) && apiErr.ErrorCode == jetstream.JSErrCodeMessageNotFound {
+		return "", false, nil
+	}
+	return value, err == nil, err
+}
+
+// barrierBuckets are the buckets a hold's barrier key can be in, the buckets the held grant names
+// its put, its read back and its purge for: the session consumers' records and each copied bucket.
+func barrierBuckets() []string {
+	return append([]string{bus.SessionConsumersBucket}, bus.CopiedBuckets()...)
+}
+
+// removeBarriers runs purgeBarriers on op's own connection under the held grant, last before
+// hold release or hold abort moves the row out of held.
+func removeBarriers(ctx context.Context, op *Operator) error {
+	nc, err := op.Connect(ctx)
+	if err != nil {
+		return unknownf(StepBarrier, err, "connect to remove the barrier key %s", kvrecords.HoldBarrierKey)
+	}
+	defer nc.Close()
+	return purgeBarriers(ctx, nc)
+}
+
+// purgeBarriers removes the barrier key, $KV.<bucket>.hold.barrier, from every bucket it can be
+// in (barrierBuckets), on nc, the operator's connection under the held grant. STREAM.NAMES
+// (streams.ListStreamNames) is read once, and must be whole. A bucket it lists takes the purge and
+// the read back (purgeBarrier), whatever its STREAM.INFO would answer: while a stream's group has
+// no leader, a member without a local copy answers that STREAM.INFO `stream not found`, so one
+// reply says nothing of the stream, and the purge sent to a leaderless group draws no answer or an
+// error, which keeps the row held. A bucket it does not list holds no key, and takes no purge,
+// only under the census's absence rule (absentOnEveryMember): every reply to its STREAM.INFO
+// answers `stream not found` (err_code 10059), with at least one. Every other reading is UNKNOWN
+// naming the bucket. The purge removes every record of the key, whichever hold left it, and leaves
+// no marker (a KV delete or purge of the key writes one, which the bucket's history of 1 keeps and
+// an older reader reads). Removal runs before ordinary clients are admitted, so no reader meets
+// the key. A failed removal writes the command's stop and keeps the row held. A rerun purges again,
+// and a purge that finds no key is no change. Each absence reading waits its whole window
+// (streamInfoReplies), so the buckets STREAM.NAMES does not list are read at once, in one window,
+// before any purge.
+func purgeBarriers(ctx context.Context, nc *nats.Conn) error {
+	names, err := streams.ListStreamNames(ctx, nc)
+	if err != nil {
+		return unknownf(StepBarrier, err, "the stream names, read before the removal of the barrier key %s", kvrecords.HoldBarrierKey)
+	}
+	var listed, unlisted []string
+	for _, bucket := range barrierBuckets() {
+		if slices.Contains(names, kvStreamPrefix+bucket) {
+			listed = append(listed, bucket)
+		} else {
+			unlisted = append(unlisted, bucket)
+		}
+	}
+	absent := make([]error, len(unlisted))
+	var reads sync.WaitGroup
+	for i, bucket := range unlisted {
+		reads.Go(func() {
+			stream := kvStreamPrefix + bucket
+			absent[i] = absentOnEveryMember(ctx, nc, StepBarrier, stream, fmt.Sprintf("%s does not list %s", natsserver.JSApiStreams, stream))
+		})
+	}
+	reads.Wait()
+	for _, err := range absent {
+		if err != nil {
+			return err
+		}
+	}
+	for _, bucket := range listed {
+		if err := purgeBarrier(ctx, nc, bucket); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// purgeBarrier removes bucket's barrier key with a subject-filtered stream purge and read-back,
+// as purgeBarriers requires for a listed stream.
+func purgeBarrier(ctx context.Context, nc *nats.Conn, bucket string) error {
+	stream := kvStreamPrefix + bucket
+	subject := "$KV." + bucket + "." + kvrecords.HoldBarrierKey
+	var purged struct {
+		Success bool `json:"success"`
+	}
+	if err := streams.Request(ctx, nc, fmt.Sprintf(natsserver.JSApiStreamPurgeT, stream), map[string]string{"filter": subject}, &purged); err != nil {
+		return unknownf(StepBarrier, err, "the purge of %s from %s", subject, stream)
+	}
+	if !purged.Success {
+		return unknownf(StepBarrier, nil, "the purge of %s from %s answered no success", subject, stream)
+	}
+	value, found, err := readBarrierKey(ctx, nc, bucket)
+	switch {
+	case err != nil:
+		return unknownf(StepBarrier, err, "the read back of %s from %s after its purge", subject, stream)
+	case found:
+		return unknownf(StepBarrier, nil, "%s still holds %s after its purge, holding %q", stream, subject, value)
+	default:
+		return nil
+	}
 }

@@ -341,7 +341,7 @@ func TestApplyMakesTheRevisionsStreamAndDispatchsDurable(t *testing.T) {
 		{"stream max age", stream.MaxAge, time.Duration(0)},
 		{"stream duplicate window", stream.Duplicates, 2 * time.Minute},
 		{"stream max bytes", stream.MaxBytes, int64(revisionsMaxBytes)},
-		{"stream metadata envoy.topology.version", stream.Metadata["envoy.topology.version"], "2"},
+		{"stream metadata envoy.topology.version", stream.Metadata["envoy.topology.version"], topology.Version},
 		{"stream metadata envoy.topology.inputs", stream.Metadata["envoy.topology.inputs"], defaultDigest()},
 		{"stream mirror", stream.Mirror, (*nats.StreamSource)(nil)},
 		{"stream sources", len(stream.Sources), 0},

@@ -33,8 +33,7 @@
 # is missing or is not, naming each such file. It copies them into this run's own bin directory,
 # where a build would have put them, so everything after that step is the same either way. They
 # must be built from this revision: natsd above all, which this script starts with -claim-for
-# (below), a flag a natsd built before it existed refuses at its start ("flag provided but not
-# defined").
+# (below), a flag a natsd built before it existed refuses at its start ("flag provided but not defined").
 #
 # With --project-access the broker asks this run's Dispatch whether a project is private and who
 # may see it, and the stack runs the airlock beside it: the broker's own proxy, and

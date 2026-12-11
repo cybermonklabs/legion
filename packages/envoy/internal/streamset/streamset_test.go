@@ -448,3 +448,27 @@ func TestARowCarriesItsAllowAtomic(t *testing.T) {
 		require.False(t, stream.AllowAtomicPublish, "the table's row %s declares allow_atomic", stream.Name)
 	}
 }
+
+// The active task declaration remains a file-backed bucket with one revision, no age limit and
+// the deployment's replicas.
+func TestDeclaredTaskBucketKeepsItsConfiguration(t *testing.T) {
+	t.Parallel()
+	for _, replicas := range []int{0, 1, 3} {
+		stream, ok := streamset.Find(streamset.Declared(streamset.Settings{Replicas: replicas}), "KV_legion_tasks")
+		require.True(t, ok)
+		require.True(t, stream.Protected)
+		require.False(t, stream.Copied)
+		require.False(t, stream.Transient)
+		bucket := &nats.KeyValueConfig{
+			Bucket: "legion_tasks", History: 1, Storage: nats.FileStorage, Replicas: max(replicas, 1),
+			MaxBytes: 64 << 20,
+		}
+		require.Equal(t, bucket, stream.Bucket)
+		config := (topology.Store{Bucket: bucket}).Config()
+		config.Metadata = map[string]string{
+			topology.VersionMetadataKey: topology.Version,
+			topology.InputsMetadataKey:  topology.InputsDigest(topology.Inputs{Replicas: replicas}),
+		}
+		require.Equal(t, config, stream.Config)
+	}
+}

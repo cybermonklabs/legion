@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -22,10 +23,11 @@ import (
 // the writer hold's create-bucket step, and not of the declared set the build configures.
 const recordsStream = "KV_" + bus.SessionConsumersBucket
 
-// retiredLegionTasksStream stays outside the census's undeclared-stream deletion path even after
-// its active topology declaration is retired: retiring the declaration does not authorize deleting
-// the stream or its data.
-const retiredLegionTasksStream = "KV_legion_tasks"
+// retainedTaskStream is a physical stream retained after its active declaration retires. This
+// prevents only undeclared-stream deletion: the census still checks settings the server cannot
+// turn off, removes server writes it can turn off and reconciles consumers. Retention neither
+// creates the stream nor adds it to streams update's declared set.
+const retainedTaskStream = "KV_" + legiontasks.Bucket
 
 // CutoverDone is a family's cutover row's state once the writer hold's convert has moved it.
 const CutoverDone = "done"
@@ -165,10 +167,13 @@ type CensusInput struct {
 var ErrNotConverted = errors.New("the census runs only after convert")
 
 // Census lists every stream of the account on conn and every consumer of each stream it keeps, and
-// removes what the kept set does not name: a stream outside it, removed with STREAM.DELETE; a
-// consumer whose name matches no shape, or whose configuration differs from its shape's, removed
-// with CONSUMER.DELETE. A declared stream that the server writes with no client
-// (streamset.ServerWrites: a source, a mirror, a republish, a subject transform or delete markers) it fails naming
+// removes what the declared set does not name, except retainedTaskStream: a stream outside it,
+// removed with STREAM.DELETE; a consumer whose name matches no shape, or whose configuration
+// differs from its shape's, removed with CONSUMER.DELETE. Retention exempts only stream deletion:
+// the same setting checks, repairs and consumer reconciliation still apply. A declared or retained
+// stream that the server writes with no client
+// (streamset.ServerWrites: a source, a mirror, a republish, a subject transform or delete markers)
+// it fails naming
 // the setting, and one that the hold's preflight does not read (outside streamset.HoldStreams:
 // ENVOY_MEASURE and the Legion task bucket) it updates back to the build's configuration with
 // STREAM.UPDATE, its allow_atomic kept (streamset.Info.UpdateConfig), never deleted. One the
@@ -177,10 +182,10 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 // to remove the setting before the hold, so under a hold the census never meets one. The declared
 // mailbox's exact republish is kept only after MailboxDisjoint proves its whole destination
 // language disjoint from every declared, protected and listed subject; an unsafe mailbox stops the
-// census before any reconcile. A declared stream that is sealed, allows undeclared per-message
-// TTL or allows message schedules, settings nats-server cannot turn off, fails the census naming
-// the setting, and it stops: the hold's window restores that stream from its backup. Every listing
-// it relies on runs inside in.MetaBarrier, and the
+// census before any reconcile. A declared or retained stream that is sealed, allows undeclared
+// per-message TTL or allows message schedules, settings nats-server cannot turn off, fails the
+// census naming the setting, and it stops: the hold's window restores that stream from its backup.
+// Every listing it relies on runs inside in.MetaBarrier, and the
 // census decides and changes nothing until that barrier and its listings were answered by one meta
 // leader; a listing is complete only when STREAM.LIST's own total equals the streams it returned,
 // its missing list is empty and STREAM.NAMES agrees (ListStreams), and each kept stream's
@@ -194,10 +199,13 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 // their bucket. It keeps an existing KV_legion_tasks stream even after its active declaration is
 // retired, without declaring or creating it.
 func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error) {
-	return censusWithDeclared(ctx, conn, in, streamset.Declared(in.Settings))
+	return census(ctx, conn, in, streamset.Declared(in.Settings))
 }
 
-func censusWithDeclared(ctx context.Context, conn *nats.Conn, in CensusInput, declared []streamset.Stream) (Report, error) {
+// census uses the active declarations supplied by Census. Keeping them as an argument also lets
+// the real-server regression exercise a later build whose active set no longer names a retained
+// stream, without changing the declarations of concurrent calls.
+func census(ctx context.Context, conn *nats.Conn, in CensusInput, declared []streamset.Stream) (Report, error) {
 	if err := requirePhase(ctx, "streams census", in.Phase, natsgrant.OperatorPhaseHeld); err != nil {
 		return Report{}, err
 	}
@@ -322,18 +330,17 @@ func censusWithDeclared(ctx context.Context, conn *nats.Conn, in CensusInput, de
 	return report, nil
 }
 
-// keptStream returns the active declaration named name, or a stream kept without a configuration
-// of the build's: the records bucket, made by the writer hold's create-bucket step, or the retired
-// Legion task stream. Retiring its declaration does not authorize deleting its data.
+// keptStream is the declared stream named name, or a protected stream with no configuration of
+// the build's: the records bucket, which the writer hold's create-bucket step makes, or the
+// retained task stream. An active declaration always takes precedence.
 func keptStream(declared []streamset.Stream, name string) (streamset.Stream, bool) {
-	if name == recordsStream {
+	if stream, ok := streamset.Find(declared, name); ok {
+		return stream, true
+	}
+	if name == recordsStream || name == retainedTaskStream {
 		return streamset.Stream{Name: name, Protected: true}, true
 	}
-	stream, ok := streamset.Find(declared, name)
-	if !ok && name == retiredLegionTasksStream {
-		return streamset.Stream{Name: name}, true
-	}
-	return stream, ok
+	return streamset.Stream{}, false
 }
 
 // requireConverted refuses a census, naming convert, until every family in.Families names has a

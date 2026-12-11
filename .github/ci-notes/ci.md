@@ -302,7 +302,7 @@ test binary with no race detector — step-models-chain, which compiles that
 package's test binary under the `e2e` tag, and pi-legion; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
-envoy-refill, which build the same listener and natsd, listener-server-change and
+envoy-refill, which build the same listener, natsd and fixturebuckets, listener-server-change and
 envoy-go-build, which builds the listener and the paired architecture-check and spec-check commands,
 and envoy-go-checks, whose script tests run under the setup they had in envoy-go-build's job;
 envoy-go-build's readme-guard job builds the Dispatch server twice), go-envoy-test (envoy-go,
@@ -2469,7 +2469,7 @@ The secrets broker's TypeScript client likewise has no build because its consume
 test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
 call ci-job-envoy-infra-go.yaml,
-envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
+envoy-e2e-local and envoy-refill, which build the same listener, natsd and fixturebuckets, call
 ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
 `if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the

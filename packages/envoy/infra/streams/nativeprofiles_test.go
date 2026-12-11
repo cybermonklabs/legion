@@ -154,7 +154,7 @@ func TestStreamsProvisionNoRollupAndWorkQueueProfiles(t *testing.T) {
 			input.Consumers = append(input.Consumers, streams.ConsumerShape{
 				Stream: queue.Name, Name: durable, FilterSubjects: stores[1].Stream.Subjects, AckPolicy: nats.AckExplicitPolicy,
 			})
-			report, err = streams.CensusDeclared(ctx, nc, input, slices.Concat(streamset.Declared(streamset.Settings{}), rows))
+			report, err = streams.CensusWithDeclared(ctx, nc, input, slices.Concat(streamset.Declared(streamset.Settings{}), rows))
 			require.NoError(t, err)
 			require.Equal(t, []string{"CLEAN"}, report.Lines())
 			require.Empty(t, c.writes.Take(t), "the second apply, update or census sent a stream write")

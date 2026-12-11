@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/dev-stack.test.sh
 #
-# Checks dev-stack.sh's credential isolation with one run of its shell driver and local stand-ins.
-# The run owns its signing records and the second box's credential stores. PostgreSQL passwords
+# Checks dev-stack.sh's credential isolation and callout bootstrap with its shell driver and local stand-ins.
+# Each run owns its signing records and the second box's credential stores. PostgreSQL passwords
 # reach psql through PGPASSWORD, client-secret files stay private, and no broker, listener,
 # Dispatch, env or python3 argument reveals a password or bearer token.
 #
 # The stand-ins report the startup lines the driver needs without opening network sockets.
+# NATS stand-ins share a store and an address lease; the listener starts only after that store is
+# provisioned through the live server's endpoint, and an unretained lease is lost at bootstrap stop.
 set -euo pipefail
 # Give the stack a process group of its own so a failed cleanup can stop its descendants.
 set -m
@@ -273,39 +275,74 @@ ISSUER
 echo "fake broker: environ=$(tr '\0' '\n' </proc/$$/environ | sed 's/=.*//' | sort | tr '\n' ' ')" >&2
 echo "fake broker: cmdline=$(tr '\0' ' ' </proc/$$/cmdline)" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:%s"}\n' "$$" >&2
+if [[ -n "${BROKER_NATS_URLS:-}" ]]; then
+  echo "the NATS auth service is answering" >&2
+fi
 BROKER
       ;;
     natsd)
       cat >"$target" <<'NATSD'
 #!/usr/bin/env bash
+set -euo pipefail
+run="${0%/bin/*}"
 echo "[INF] Starting nats-server" >&2
-# The ports it was given, bound as nats-server binds them: -1 is its own choice, which this stub's
-# PID stands for, and any other port is that port. Its address is one of its own outside
-# 127.0.0.1, as the real natsd claims one when it is given no -a.
-client=$$ host="127.66.$(($$ / 250 % 250 + 1)).$(($$ % 250 + 1))" callout=""
+# PIDs stand for kernel-chosen ports. Each first start claims a non-default loopback host;
+# -a reuses it, but only while its owner's lease survives the bootstrap server stopping.
+client=$$ host="127.66.$(($$ / 250 % 250 + 1)).$(($$ % 250 + 1))"
+owner=$$ explicit=false store="" monitor="" callout=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -callout-keys)
-      callout="$2"
-      shift 2
-      ;;
-    -p)
-      [[ "$2" == -1 ]] || client="$2"
-      shift 2
-      ;;
-    *) shift ;;
+    -p) [[ "$2" == -1 ]] || client="$2"; shift 2 ;;
+    -a) host="$2"; explicit=true; shift 2 ;;
+    -claim-for) owner="$2"; shift 2 ;;
+    -store_dir) store="$2"; shift 2 ;;
+    -m) monitor="$2"; [[ "$monitor" != -1 ]] || monitor=$((client + 1)); shift 2 ;;
+    -callout-keys) callout=true; shift 2 ;;
+    *) echo "fake natsd: unexpected argument $1" >&2; exit 2 ;;
   esac
 done
+mkdir -p "$store"
+if [[ "$explicit" == true ]]; then
+  [[ -f "$store/claim-owner" && "$host" == "$(<"$store/claim-host")" ]] &&
+    kill -0 "$(<"$store/claim-owner")" 2>/dev/null || {
+      echo "fake natsd: bootstrap address lease was lost to another stack" >&2
+      exit 1
+    }
+else
+  printf '%s\n' "$host" >"$store/claim-host"
+  printf '%s\n' "$owner" >"$store/claim-owner"
+fi
+server_cleanup() {
+  # A lease owned by the bootstrap server dies with it; one owned by the driver survives.
+  if [[ "$(<"$store/claim-owner")" == "$$" ]]; then
+    rm -f "$store/claim-owner"
+  fi
+  rm -f "$run/nats-endpoint" "$run/nats-pid" "$run/nats-open"
+}
+printf '%s\n' "$store" >"$run/nats-store-path"
+printf '%s\n' "$host:$client" >"$run/nats-endpoint"
+printf '%s\n' "$$" >"$run/nats-pid"
+[[ "$callout" == true ]] || touch "$run/nats-open"
+[[ -z "$monitor" ]] || echo "[INF] Starting http monitor on $host:$monitor" >&2
 echo "[INF] Listening for client connections on $host:$client" >&2
 echo "[INF] Server is ready" >&2
 # Behind the callout the real natsd then makes the declared streams as its own admin user.
-[[ -z "$callout" ]] || echo "natsd: made the declared streams as its admin user"
+[[ "$callout" != true ]] || echo "natsd: made the declared streams as its admin user"
 NATSD
       ;;
     listener)
       cat >"$target" <<'LISTENER'
 #!/usr/bin/env bash
+run="${0%/bin/*}"
+store="$(cat "$run/nats-store-path")"
+if [[ ! -f "$store/copied-buckets" ||
+  "${NATS_URLS:-}" != "nats://$(cat "$run/nats-endpoint")" ]] ||
+  ! kill -0 "$(cat "$run/nats-pid")" 2>/dev/null; then
+  echo "fake listener: its NATS has no provisioned copied buckets or is not serving" >&2
+  exit 1
+fi
 printf '{"level":"INFO","msg":"listener API auth: none","nats":"%s"}\n' "${NATS_URLS:-}" >&2
+echo "fake listener: operator-made=${ENVOY_STREAMS_OPERATOR_MADE:-}" >&2
 echo "fake listener: environ=$(tr '\0' '\n' </proc/$$/environ | sed 's/=.*//' | sort | tr '\n' ' ')" >&2
 echo "fake listener: cmdline=$(tr '\0' ' ' </proc/$$/cmdline)" >&2
 # It serves the socket it was handed, whose port held-port.py put in ENVOY_PUBLIC_URL; its own PID
@@ -318,6 +355,7 @@ LISTENER
     dispatch)
       cat >"$target" <<'DISPATCH'
 #!/usr/bin/env bash
+echo "fake dispatch: operator-made=${ENVOY_STREAMS_OPERATOR_MADE:-}" >&2
 echo "fake dispatch: environ=$(tr '\0' '\n' </proc/$$/environ | sed 's/=.*//' | sort | tr '\n' ' ')" >&2
 echo "fake dispatch: cmdline=$(tr '\0' ' ' </proc/$$/cmdline)" >&2
 port=$$
@@ -332,13 +370,20 @@ CLIENT
       chmod +x "$target"
       continue
       ;;
-    # fixturebuckets runs once and exits: its stub says what it was given, into the log
-    # dev-stack.sh keeps of it.
+    # Provision the live, unauthenticated server's store. The listener consumes this state,
+    # so skipping provisioning or addressing a different endpoint prevents startup.
     fixturebuckets)
       cat >"$target" <<'FIXTUREBUCKETS'
 #!/usr/bin/env bash
-echo "fake fixturebuckets: $*" >&2
-exit 0
+set -euo pipefail
+run="${0%/bin/*}"
+if [[ $# != 2 || "$1" != -url || "$2" != "nats://$(cat "$run/nats-endpoint")" ||
+  ! -f "$run/nats-open" ]] || ! kill -0 "$(cat "$run/nats-pid")" 2>/dev/null; then
+  echo "fake fixturebuckets: no unauthenticated NATS at the supplied endpoint" >&2
+  exit 1
+fi
+store="$(cat "$run/nats-store-path")"
+touch "$store/copied-buckets"
 FIXTUREBUCKETS
       chmod +x "$target"
       continue
@@ -351,7 +396,7 @@ FIXTUREBUCKETS
   # Stop the stand-in's sleep when the driver stops the server.
   cat >>"$target" <<'IDLE'
 sleeper=""
-trap 'kill "$sleeper" 2>/dev/null; exit 0' TERM INT
+trap 'kill "$sleeper" 2>/dev/null; if declare -F server_cleanup >/dev/null; then server_cleanup; fi; exit 0' TERM INT
 sleep 999999 &
 sleeper=$!
 wait "$sleeper"
@@ -365,6 +410,7 @@ chmod +x "${fake_bin_dir}/go"
 # to this test, and neither database URL variable is inherited from the host.
 run_instance() {
   local log_file="$1" psql_call_file="$2"
+  shift 2
   : >"$log_file"
   : >"$psql_call_file"
   : >"${psql_call_file}.pgpassword"
@@ -372,7 +418,7 @@ run_instance() {
     PATH="${fake_bin_dir}:${PATH}" TMPDIR="$temporary_dir" \
     DEV_STACK_TEST_PSQL_CALL_FILE="$psql_call_file" \
     DEV_STACK_TEST_ARGV_FILE="$DEV_STACK_TEST_ARGV_FILE" \
-    bash "$driver" --database-url "$admin_url" >"$log_file" 2>&1 &
+    bash "$driver" --database-url "$admin_url" "$@" >"$log_file" 2>&1 &
   instance_pid=$!
 }
 
@@ -380,6 +426,7 @@ wait_for_ready() {
   local log_file="$1"
   for _ in $(seq 1 150); do
     rig_banner_complete "$log_file" "${DEV_STACK_BANNER[@]}" && return 0
+    kill -0 "$instance_pid" 2>/dev/null || return 1
     sleep 0.1
   done
   return 1
@@ -431,12 +478,6 @@ assert_instance_ready() {
   fi
   work_dir="$(work_dir_of "$log_file")"
   [[ -n "$work_dir" && -d "$work_dir" ]] || fail "$label named no work directory"
-  # No listener creates a bucket it copies: fixturebuckets must use the NATS address this run
-  # reports, including its distinct loopback host, before the listener starts.
-  exported_value="$(exported "$log_file" NATS_URLS)"
-  [[ -n "$exported_value" ]] || fail "$label exported no NATS_URLS"
-  grep -qxF "fake fixturebuckets: -url $exported_value" "${work_dir}/logs/fixturebuckets.log" ||
-    fail "$label: fixturebuckets did not provision the run's NATS: $(cat "${work_dir}/logs/fixturebuckets.log" 2>/dev/null)"
   # The records file this run's helper keeps its sessions in, under this run's own work
   # directory: a named session's record holds that session's signing key, and the helper keeps
   # its records beside its machine login by default, so a run that exported only a socket would
@@ -480,6 +521,9 @@ DEV_STACK_TEST_ARGV_FILE="$argv1" run_instance "$log1" "$psql_calls1"
 
 assert_instance_ready 'instance 1' "$log1" "$psql_calls1"
 work_dir1="$work_dir"
+grep -qx 'fake listener: operator-made=' "${work_dir1}/logs/listener.log" || fail "instance 1, run without --callout, set its listener's ENVOY_STREAMS_OPERATOR_MADE"
+grep -qx 'fake dispatch: operator-made=' "${work_dir1}/logs/dispatch.log" || fail "instance 1, run without --callout, set Dispatch's ENVOY_STREAMS_OPERATOR_MADE"
+
 # The broker, the listener and Dispatch are started with exactly the settings env -i gave
 # them, and neither the database URL, whose password is s3cret, nor the listener's bearer token
 # (the banner's ENVOY_TOKEN) is in any process's arguments: not the broker's, the listener's or
@@ -510,6 +554,30 @@ if grep -qF -- "$listener_token" "$argv1"; then
 fi
 printf 'PASS: instance 1 started its broker, listener and Dispatch with exactly the settings env -i gave them, and neither the database URL'"'"'s password nor the listener'"'"'s token in any process'"'"'s arguments\n'
 
+kill -TERM "$instance_pid"
+wait_for_exit
+
+log_callout="${temporary_dir}/callout.log"
+psql_calls_callout="${temporary_dir}/psql-calls-callout"
+argv_callout="${temporary_dir}/argv-callout"
+: >"$argv_callout"
+DEV_STACK_TEST_ARGV_FILE="$argv_callout" run_instance "$log_callout" "$psql_calls_callout" --callout
+assert_instance_ready 'callout startup' "$log_callout" "$psql_calls_callout"
+bootstrap_address="$(sed -n 's/.*Listening for client connections on \([^ ]*\)$/\1/p' "$work_dir/logs/natsd-buckets.log")"
+[[ -n "$bootstrap_address" ]] || fail "callout startup reported no bootstrap address"
+callout_url="$(exported "$log_callout" NATS_URLS)"
+[[ "$callout_url" == "nats://${bootstrap_address%:*}:"* ]] ||
+  fail "callout startup moved from its claimed bootstrap host: $bootstrap_address -> $callout_url"
+[[ "$(exported "$log_callout" DEV_STACK_CALLOUT)" == 1 &&
+  "$(exported "$log_callout" NATS_AUTH)" == broker ]] ||
+  fail "callout startup did not export its authenticated stack"
+# Neither makes a stream beside the auth service: each is started with ENVOY_STREAMS_OPERATOR_MADE=1.
+# This checks that setting alone, not that natsd made the streams before either started.
+grep -qx 'fake listener: operator-made=1' "${work_dir}/logs/listener.log" ||
+  fail "the --callout run's listener was not started with ENVOY_STREAMS_OPERATOR_MADE=1"
+grep -qx 'fake dispatch: operator-made=1' "${work_dir}/logs/dispatch.log" ||
+  fail "the --callout run's Dispatch was not started with ENVOY_STREAMS_OPERATOR_MADE=1"
+printf 'PASS: callout startup provisions the reported address and retains its lease across bootstrap restart\n'
 kill -TERM "$instance_pid"
 wait_for_exit
 

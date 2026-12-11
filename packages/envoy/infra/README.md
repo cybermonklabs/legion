@@ -4749,7 +4749,7 @@ envoy-infra hold set           (--hold ID | --workflow W) --reason R
                                --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H
                                [--restored T=D]... [--snapshot T=S]...
 envoy-infra hold abort         --hold ID --reason R --nats URL...
-envoy-infra hold release       --hold ID --reason R
+envoy-infra hold release       --hold ID --reason R --nats URL...
 envoy-infra hold restore       [--bootstrap | --hold ID] --reason R
 envoy-infra hold prove         --hold ID --restored T=D...
 envoy-infra hold keygen        --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing
@@ -4788,9 +4788,11 @@ every change they made and did not undo (a recreate that deleted a bucket, a res
 stream deleted, a census's removals and its barrier key in the selection bucket), and after an
 UNKNOWN `unknown: read …; unread …; <what changed>`, never `unchanged`; `hold release`
 then ends the hold when every stop left nothing changed, and `hold abort` when one changed
-something. Once `hold release` or `hold abort` is done, no command is admitted in that hold. The
-hold stays set until then: `envoy-infra hold release --hold ID` ends it. A `create` that finds
-every bucket it names already there changes nothing and needs no hold: it prints
+something; each removes the barrier key from every bucket before the row leaves `held` (below,
+"The barrier key at a hold's end"). Once `hold release` or `hold abort` is done, no command is
+admitted in that hold. The hold stays set until then:
+`envoy-infra hold release --hold ID --reason R --nats URL...` ends it. A `create` that finds every
+bucket it names already there changes nothing and needs no hold: it prints
 `every bucket named exists (<buckets>): nothing to create, so no hold is set` and exits 0.
 
 `create` makes each missing bucket with its row of the topology table (`streamset.BucketConfig`:
@@ -4867,8 +4869,9 @@ with `ENVOY_STREAMS_OPERATOR_MADE=1`, reads its streams and makes none. A missin
 named, with `envoy-infra streams update`: a listener's start stops there; Dispatch, which connects
 in the background, fails its client's reconnect hook on a missing `ENVOY_NOTIFICATIONS`, which its
 client runs again, and each webhook sweep's open on a missing redelivery bucket, which the next
-sweep tries again ([the deploy README](../deploy/README.md)). A missing copied bucket is
-`envoy-infra buckets create`'s to make, and a listener waits for it.
+sweep tries again
+([Running Dispatch](../../../docs/site/src/content/docs/dispatch/running-dispatch.md)). A missing
+copied bucket is `envoy-infra buckets create`'s to make, and a listener waits for it.
 
 The declared set is built from the code's own names, never written as a list:
 `ENVOY_NOTIFICATIONS`, each listener bucket, the webhook redelivery bucket, the Legion daemons'
@@ -4939,6 +4942,13 @@ headed `envoy-infra streams update` or `envoy-infra streams census`.
   whose row is not `done`. `--family` is optional: when any is given, the values must be exactly
   the rows' families, or the census is `UNKNOWN`, naming each family a row holds that they leave out
   and each value no row holds, before it reads or removes anything.
+
+The physical stream `KV_legion_tasks` is also explicitly retained outside the active declared set.
+While its declaration exists, the normal declared-stream checks and repairs above take precedence.
+If a later build removes that declaration, `census` never sends `STREAM.DELETE` for this stream merely because it is undeclared.
+It still checks settings the server cannot turn off, removes server writes it can turn off and reconciles consumers.
+On a stream with no such changes to make, its configuration, creation time, state and stored messages remain unchanged.
+This exemption does not declare or create a stream, and other undeclared streams are still deleted.
 
 In this build no census runs to its end. Its three readers (the recorded session consumers, the
 recorded fresh names and the daemon stores' stream-id writer) are `envoy-infra consumer-names`',
@@ -6500,9 +6510,13 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   stream `ENVOY_HOLD_BARRIER`'s create and delete; `STREAM.LIST`, `STREAM.NAMES` and
   `CONSUMER.LIST.*`; the consumer delete on `ENVOY_NOTIFICATIONS`; the create of `ENVOY_MEASURE`;
   the info and create of the Legion task bucket, `$JS.API.STREAM.INFO.KV_legion_tasks` and
-  `STREAM.CREATE.KV_legion_tasks`; the session consumers' records, their bucket's create, snapshot
-  and restore; each copied bucket's create, update, delete, snapshot and restore with its chunks,
-  and its barrier key `$KV.<bucket>.hold.barrier`; the create and update of
+  `STREAM.CREATE.KV_legion_tasks`; the session consumers' records, their bucket's create, snapshot,
+  restore and purge, `$JS.API.STREAM.PURGE.KV_envoy_session_consumers`; each copied bucket's
+  create, update, delete, snapshot and restore with its chunks, its barrier key
+  `$KV.<bucket>.hold.barrier`, that key's read back, `$JS.API.STREAM.MSG.GET.KV_<bucket>`, and its
+  purge, `$JS.API.STREAM.PURGE.KV_<bucket>`, which `hold release` and `hold abort` send filtered to
+  the barrier key to remove it (a purge removes records alone, and `held` already deletes and
+  restores these streams); the create and update of
   `ENVOY_NOTIFICATIONS`, `KV_legion_agents`, `KV_envoy_dpop_proofs` and
   `KV_envoy_webhook_redelivery`; the updates of `ENVOY_MEASURE` and of the Legion task bucket,
   `STREAM.UPDATE.KV_legion_tasks`; every stream's and consumer's delete; the snapshot and
@@ -6698,6 +6712,9 @@ Older journals grant no preflight ownership, and later readings never acquire it
 Abort ends the hold with `complete` false and does not certify recovery.
 Release the prerequisite writer-hold support before this coupled broker/operator change.
 Deploy the broker and operator together before using a `store-recovery` journal.
+
+**The barrier key at a hold's end.** Last before the row leaves `held`, `hold release` and `hold abort` remove `$KV.<bucket>.hold.barrier` from `KV_envoy_session_consumers` and each copied bucket with subject-filtered stream purges.
+The purge, read-back and absence rules are described in [The barrier key at a hold's end](writerhold/README.md#the-barrier-key-at-a-holds-end).
 
 **The hold row and records a broker replica has seen.** Each broker replica keeps a floor of the
 hold row (`holdRowFloor`, a `signedrecord.Floor`, in `internal/cipher/api`): the highest verified

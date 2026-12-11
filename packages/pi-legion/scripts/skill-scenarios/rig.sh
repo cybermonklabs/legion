@@ -405,10 +405,10 @@
 #                                 of the batch's own: the listener, every tester-proof run's agent
 #                                 (as ENVOY_NATS_URL) and a forward run's Dispatch for a world with
 #                                 comments get this URL, so never give a pod's own ENVOY_NATS_URL
-#                                 or a shared hub here. The batch provisions it with every bucket
-#                                 a listener copies before its listener starts (fixturebuckets),
-#                                 so it must name one server, with no `,` list nats.go would dial
-#                                 any server of, on this machine's loopback
+#                                 or a shared hub here. The batch provisions it with every bucket a
+#                                 listener copies before its listener starts (fixturebuckets), so
+#                                 it must name one server, with no `,` list nats.go would dial any
+#                                 server of, on this machine's loopback
 # Set both and the batch starts no container, so it needs neither docker nor a docker daemon. It
 # needs psql and python3 instead: it reads the Postgres URL with python3 and libpq, and reaches the
 # server with psql. Set one without the other and the batch ignores it and starts both
@@ -1943,7 +1943,7 @@ connections_needed() {
 services_up() {
   local owner=()
   evidence=$S
-  local parallel=${1:-${SKILL_SCENARIOS_PARALLEL:-5}} per_run needs admits fits nats_port pg_host nats_host nats_at endpoint run_url tool rest param key postgres
+  local parallel=${1:-${SKILL_SCENARIOS_PARALLEL:-5}} per_run needs admits fits nats_port pg_host endpoint_host nats_at endpoint run_url tool rest param key postgres
   local -a params=()
   if given_services; then
     case $SKILL_SCENARIOS_POSTGRES_URL in
@@ -1973,15 +1973,15 @@ services_up() {
     # hold credential text where the parser reads a host, so no part of it is printed.
     endpoint=$(nats_endpoint "$SKILL_SCENARIOS_NATS_URL") ||
       fail "SKILL_SCENARIOS_NATS_URL must name one server on this machine's loopback (127.0.0.1, localhost or ::1), and it names none the batch can read as one: the batch provisions that server with every bucket a listener copies (fixturebuckets), which provisions only a server on this machine's loopback"
-    nats_host=${endpoint% *} nats_port=${endpoint##* }
-    nats_at=$nats_host:$nats_port
-    [[ $nats_host != *:* ]] || nats_at="[$nats_host]:$nats_port"
+    endpoint_host=${endpoint% *} nats_port=${endpoint##* }
+    nats_at=$endpoint_host:$nats_port
+    [[ $endpoint_host != *:* ]] || nats_at="[$endpoint_host]:$nats_port"
     connections_needed
     pg_url=$SKILL_SCENARIOS_POSTGRES_URL
     nats_url=$SKILL_SCENARIOS_NATS_URL
     printf '%s\n' "$pg_url" | owner_only "$services_postgres"
     until_true 60 "Postgres at $(safe_url "$pg_url") to answer a query" pg_sql "$pg_url" 'select 1'
-    until_true 60 "NATS at $nats_at to send its INFO line" nats_ready "$nats_host" "$nats_port"
+    until_true 60 "NATS at $nats_at to send its INFO line" nats_ready "$endpoint_host" "$nats_port"
     admits=$(pg_sql "$pg_url" 'SHOW max_connections')
     fits=$(((admits - 20) / per_run))
     [ "$fits" -ge 1 ] ||

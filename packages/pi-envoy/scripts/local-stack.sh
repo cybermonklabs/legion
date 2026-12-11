@@ -4,8 +4,8 @@
 # buckets a listener copies (packages/envoy/internal/testnats/cmd/fixturebuckets) and the listener
 # (packages/envoy/cmd/listener), built from a checkout with `go build`, natsd and the listener each
 # on loopback ports the kernel chooses when the service binds them, read back from what the service
-# logs. natsd listens on a loopback address it claims for itself (127.0.0.1 off Linux), and names it
-# with each port in its log, which the caller reads (natsd_address).
+# logs. natsd listens on a loopback address it claims for itself (127.0.0.1 off Linux), and names
+# it with each port in its log, which the caller reads (natsd_address).
 # smoke-role-takeover.sh and smoke-registration-stall.sh (--local-stack) source it, so what those
 # two know about the stack is written once; packages/envoy-client/test/envoy-stack.ts is the same
 # stack for the TypeScript suite.

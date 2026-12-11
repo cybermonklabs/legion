@@ -14,11 +14,6 @@ func UpdateRows(ctx context.Context, conn *nats.Conn, rows []streamset.Stream, p
 	return update(ctx, conn, rows, phase)
 }
 
-// CensusDeclared is Census over a test's own declared set.
-func CensusDeclared(ctx context.Context, conn *nats.Conn, in CensusInput, declared []streamset.Stream) (Report, error) {
-	return censusWithDeclared(ctx, conn, in, declared)
-}
-
 // UpdateRowsWithoutTheMarkerRefusal is UpdateRows with only its refusal of a row that sets
 // subject_delete_marker_ttl (markerFailures) removed: the fault control of
 // TestStreamsUpdateRefusesToSetASubjectDeleteMarkerTTL.
@@ -86,3 +81,7 @@ const RecordsStream = recordsStream
 func Unswitchable(info streamset.Info, stream streamset.Stream) string {
 	return unswitchable(info, declaresMsgTTL(stream))
 }
+
+// CensusWithDeclared runs Census with the given active rows, so a real-server test can exercise
+// retention after a later build removes a row without changing any concurrent census's set.
+var CensusWithDeclared = census

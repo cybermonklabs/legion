@@ -6,9 +6,8 @@
 #
 # Builds and starts a NATS server of its own (internal/testnats/cmd/natsd, its file store under the
 # output directory, on a loopback address claimed for the run, 127.0.0.1 off Linux), gives each
-# new store the buckets a listener copies with fixturebuckets
-# (internal/testnats/cmd/fixturebuckets), since no listener creates one, and starts
-# the listener, as e2e-local.sh does, and drives them with refillrig
+# new store the buckets a listener copies with fixturebuckets (internal/testnats/cmd/fixturebuckets),
+# since no listener creates one, and starts the listener, as e2e-local.sh does, and drives them with refillrig
 # (internal/testnats/cmd/refillrig): it seeds the session and interest buckets, through the
 # listener's registration route and straight into the buckets, deletes and recreates a bucket,
 # polls GET /v1/sessions, GET /v1/interests/ and /metrics as fast as they answer, and judges each

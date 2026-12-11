@@ -1,12 +1,13 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
-    name = "holddriver_lib",
+    name = "holddriver",
+    testonly = True,
     srcs = [
         "bootstrap.go",
         "cases_exclusion.go",
         "cases_safety.go",
-        "main.go",
+        "holddriver.go",
         "probes.go",
         "stack.go",
     ],
@@ -22,6 +23,7 @@ go_library(
             "//packages/envoy/infra/writerhold/holdnative",
             "//packages/envoy/internal/buildversion",
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/holdrecord",
             "//packages/envoy/internal/streamset",
             "//packages/envoy/internal/testpg/testdb",
@@ -42,6 +44,7 @@ go_library(
             "//packages/envoy/infra/writerhold/holdnative",
             "//packages/envoy/internal/buildversion",
             "//packages/envoy/internal/bus",
+            "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/holdrecord",
             "//packages/envoy/internal/streamset",
             "//packages/envoy/internal/testpg/testdb",
@@ -57,12 +60,6 @@ go_library(
     }),
 )
 
-go_binary(
-    name = "holddriver",
-    embed = [":holddriver_lib"],
-    visibility = ["//packages/envoy/infra/writerhold/holdnative/holddriver:__pkg__"],
-)
-
 # The external-process runtime exclusion proof. Dependencies and every case are required.
 # keep
 go_test(
@@ -73,6 +70,7 @@ go_test(
         "exclusion_test.go",
         "unenforcing_replica_outcome_test.go",
         "unenforcing_replica_test.go",
+        "verdicts_test.go",
     ],
     data = [
         "testdata/nats-server-releases.json",
@@ -82,7 +80,7 @@ go_test(
         "@nats_server_2_15_1//:nats-server",
         "@nats_server_2_15_3//:nats-server",
     ],
-    embed = [":holddriver_lib"],
+    embed = [":holddriver"],
     env = {
         "HOLDDRIVER_CI_IMAGES": "$(rootpath //:.github/ci-images.yaml)",
         "HOLDDRIVER_CIPHERD": "$(rootpath //packages/envoy/cmd/cipherd)",

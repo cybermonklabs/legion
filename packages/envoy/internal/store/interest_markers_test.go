@@ -1046,8 +1046,7 @@ func startGrantedServer(t *testing.T, deny []string, options ...OpenOption) gran
 	srv, uri := testnats.StartConfig(t, config, []string{"-DV", "-js"}, false)
 	// StartConfig returned once the server refused a credential-less client with its own
 	// authorization violation, so it is up, speaking the client protocol and enforcing this user.
-	conn := bustest.HeldClient(t, uri, bus.WithEnvironment(testnats.SeedOnly(seed))).Connection()
-	bustest.Fixture(conn)
+	conn := bustest.Fixture(bustest.HeldClient(t, uri, bus.WithEnvironment(testnats.SeedOnly(seed))).Connection())
 	// The handler hands conn's permissions violations to the case, after the client's own handler
 	// (which records a refused publish) has had each, without ever blocking nats.go's callback
 	// goroutine: one past what the channel holds is dropped, and no case causes more. It is set as

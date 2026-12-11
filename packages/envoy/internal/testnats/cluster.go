@@ -143,9 +143,9 @@ func (l FileStoreLimit) require(t testing.TB) {
 }
 
 // startCluster starts the n members StartClusterConfig describes, each taking l as its file store
-// limit, or none for noFileStoreLimit, each member's relay and client port listening on a loopback
-// address of its own (start), with route authorization when auth is not nil, and returns without
-// waiting for JetStream.
+// limit, or none for noFileStoreLimit, and each member's relay listening on a loopback address of
+// its own (testport.ListenLoopback), with route authorization when auth is not nil, and returns
+// without waiting for JetStream.
 func (l FileStoreLimit) startCluster(t testing.TB, n int, config string, auth *routeAuth) *Cluster {
 	t.Helper()
 	if n < 2 {
@@ -180,7 +180,7 @@ func (l FileStoreLimit) startCluster(t testing.TB, n int, config string, auth *r
 	}
 	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, auth: auth, fileStoreLimit: l}
 	for i := range n {
-		server := start(t, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), auth, l)+config, []string{"-js"})
+		server := start(t, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l, auth)+config, []string{"-js"})
 		server.name = memberName(i)
 		members[i].Store(server)
 		cluster.Servers[i] = server
@@ -190,9 +190,9 @@ func (l FileStoreLimit) startCluster(t testing.TB, n int, config string, auth *r
 
 // clusterConfig is the configuration of member i of a cluster whose route relays listen at routes,
 // and whose members take limit as their file store limit (jetStreamConfig). The member's own route
-// listener takes host, the address of its route relay (testport.LoopbackIP). With auth, the
-// cluster block requires auth's credential of every route, and every route URL presents it.
-func clusterConfig(i int, routes []string, host string, auth *routeAuth, limit FileStoreLimit) string {
+// listener takes host, the address of its route relay (testport.LoopbackIP). With auth, the cluster
+// block requires auth's credential of every route, and every route URL presents it.
+func clusterConfig(i int, routes []string, host string, limit FileStoreLimit, auth *routeAuth) string {
 	credential, authorization := "", ""
 	if auth != nil {
 		credential = auth.user + ":" + auth.password + "@"

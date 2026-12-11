@@ -181,9 +181,9 @@ const (
 // Beside the revisions it returns what the scan delivered (kvwatch.KeyScan), whose count of delete
 // markers the log line of the run Open keeps carries. The run's idle bound runs on idleClock, the
 // scan's (roleScanSeams.clock). handed, which only this package's tests set (roleScanSeams), is
-// called after each claim the run is handed with how many it has been handed so far.
-// The hold barrier's key (kvrecords.HoldBarrierKey) holds no claim, so the run takes no revision
-// of it and hands it to nobody.
+// called after each claim the run is handed with how many it has been handed so far. The hold
+// barrier's key (kvrecords.HoldBarrierKey) holds no claim, so the run takes no revision of it and
+// hands it to nobody.
 func roleRevisions(ctx context.Context, kv bus.KeyValue, idle time.Duration, idleClock clock.Clock, log *slog.Logger, handed func(claims int)) (map[string]uint64, kvwatch.KeyScan, error) {
 	revisions := map[string]uint64{}
 	claims := 0

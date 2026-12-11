@@ -117,12 +117,14 @@ Run it in a build Job, never in an issue pod: it compiles the listener, and runs
 to five NATS servers. Run it from a checkout of this repository at the commit the fixtures are to
 be made at, in which `git status` shows no change under `packages/daemon` or `packages/envoy`,
 with `CAPTURE_OUT` at a scratch directory outside the checkout, and copy the fixtures into this
-directory once both runs passed:
+directory once both runs passed.
+In a build Job, set `CAPTURE_OUT` to a directory the Job collects on success and failure.
+Give each command a separate `CAPTURE_WORK` beneath it so the native logs are collected too:
 
 ```sh
-export CAPTURE_RUN='job/<capture-job>' CAPTURE_OUT="$(mktemp -d)"
-packages/daemon/internal/notify/testdata/publish/capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
-packages/daemon/internal/notify/testdata/publish/capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
+export CAPTURE_RUN='job/<capture-job>' CAPTURE_OUT=/path/to/collected/publish-capture
+CAPTURE_WORK="$CAPTURE_OUT/confirming" packages/daemon/internal/notify/testdata/publish/capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
+CAPTURE_WORK="$CAPTURE_OUT/receipt" packages/daemon/internal/notify/testdata/publish/capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
 cp "$CAPTURE_OUT"/*.json "$CAPTURE_OUT"/*.request.json.gz packages/daemon/internal/notify/testdata/publish/
 ```
 
@@ -154,11 +156,14 @@ creates its buckets where it finds none, and keeps a stream the table stamped as
 fixtures were captured before the script applied the table, from such listeners on bare servers.
 On the main server `fixturebuckets` connects as `admin`, and the listener's own user keeps its
 publish deny; that URL carries the login, so it reaches the command in its environment
-(`FIXTUREBUCKETS_URL`), never in its arguments, and the command gets only that variable and an
-explicit `PATH`, none of the run's own environment. Its output goes to
-`logs/<server>.fixturebuckets.log` in `CAPTURE_WORK`. A failed build of it fails the run, and a
-failed apply stops the run with that output, in which the command names the server by its host and
-port alone.
+(`FIXTUREBUCKETS_URL`), never in its arguments.
+A subshell attempts to unset each exported variable listed by `compgen -e` and ignores failures.
+It then exports `FIXTUREBUCKETS_URL` and `PATH=/usr/bin:/bin` and execs the command.
+Readonly exported variables and exported functions can remain.
+This does not guarantee an empty environment.
+Its output goes to `logs/<server>.fixturebuckets.log` in `CAPTURE_WORK`.
+A failed build fails the run, and a failed apply stops it with that output, in which the command
+names the server by its host and port alone.
 
 Its environment:
 
@@ -168,6 +173,15 @@ Its environment:
   `packages/daemon`, since a fixture written there is a change the next run refuses, and copy the
   fixtures into this directory after the run, as above.
 - `CAPTURE_WORK`: its scratch, where every process's log stays, a new `mktemp -d` when unset.
+  Set it beneath the Job's collected directory, outside the checkout, separately for each command.
+
+Collect `CAPTURE_WORK/logs` on success and failure; the script keeps the native logs there and
+copies none to another directory.
+When a readiness wait reaches its existing bound, it prints the last 40 lines of the native log
+whose path its caller supplied, then exits nonzero.
+Each caller names its process's log directly, such as `logs/open.log` for the open listener,
+without inferring a process from its port; cluster placement names `logs/placement.log`.
+A restarted listener appends to the same named log, keeping its earlier output.
 
 Each fixture's `base` is the checkout's `git rev-parse HEAD`, its `command` the script's command
 line (`capture.sh <listener commit> [<answer id>...]`, with the commit in full), and its `run` the

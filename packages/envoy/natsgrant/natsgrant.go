@@ -1312,11 +1312,10 @@ const OperatorInbox = ReplyRoot + "._operator"
 // grant names it exactly; envoy-infra's streams census and its hold take it from here.
 const HoldBarrierStream = "ENVOY_HOLD_BARRIER"
 
-// MeasureStream is the measurement job's stream, ENVOY_MEASURE (topology.MeasureStream), the one
-// stream no client depends on, which the operator creates only inside a hold (envoy-infra streams
-// update): a create carries a configuration of the caller's choosing, whose republish or source
-// can write any subject. Its name is literal, so the grants name it exactly; internal/streamset
-// declares it from here.
+// MeasureStream is the measurement job's stream, ENVOY_MEASURE, the one stream no client depends
+// on, which the operator creates only inside a hold (envoy-infra streams update): a create carries
+// a configuration of the caller's choosing, whose republish or source can write any subject.
+// internal/streamset and the grants use the topology table's name.
 const MeasureStream = topology.MeasureStream
 
 // copiedBuckets are the buckets envoy-infra buckets copies: their infos are read outside a hold,
@@ -1449,17 +1448,21 @@ func backedUpRecoveryCalls() []string {
 // refused: the barrier stream's create and delete; the stream and consumer lists the writer census
 // reads; the retired consumer names' delete; the session consumers' records, their bucket's
 // create, snapshot and restore; each copied bucket's create, update, delete, snapshot and restore
-// with its chunks, and its per-bucket barrier key; envoy-infra streams update's creates and
-// updates of every protected stream; the info, create and update of every store topology.Declared()
-// names, by exact name, each call an earlier entry does not hold already (declaredStoreCalls, in
-// the table's order); the census's removals of every undeclared stream and consumer; the snapshot
-// and restore of every other protected stream; and the snapshot with its chunks' acknowledgements
-// and the restore with its chunks of every row the table marks for backup, each call an earlier
-// entry does not hold already (backedUpRecoveryCalls), the CI events stream's
-// (topology.CIEventsStream) among them, whose snapshot a store restore takes to check the stream it
-// restored. Every snapshot is here, since its requester chooses where its chunks go. The stores of
-// internal/bus's lists are named here by their internal/bus names for their snapshot, restore and
-// delete calls, which the table does not give.
+// with its chunks, its barrier key and the read of that key back (STREAM.MSG.GET, which writes
+// nothing and reads no more than its snapshot does); the purge of the session consumers' bucket
+// and of each copied bucket, which hold release and hold abort send, filtered to the barrier key,
+// to remove that key before the row leaves held (a purge removes records alone, and held already
+// holds the delete of every stream); envoy-infra streams update's creates and updates of every
+// protected stream; the info, create and update of every store topology.Declared() names, by exact
+// name, each call an earlier entry does not hold already (declaredStoreCalls, in the table's order);
+// the census's removals of every undeclared stream and consumer; the snapshot and restore of every
+// other protected stream; and the snapshot with its chunks' acknowledgements and the restore with
+// its chunks of every row the table marks for backup, each call an earlier entry does not hold
+// already (backedUpRecoveryCalls), the CI events stream's (topology.CIEventsStream) among them,
+// whose snapshot a store restore takes to check the stream it restored. Every snapshot is here,
+// since its requester chooses where its chunks go. The stores of internal/bus's lists are named
+// here by their internal/bus names for their snapshot, restore and delete calls, which the table
+// does not give.
 func operatorHeld() []string {
 	publish := append(operatorPrepare(),
 		jsAPI+"STREAM.CREATE."+HoldBarrierStream,
@@ -1474,6 +1477,7 @@ func operatorHeld() []string {
 		"$JS.SNAPSHOT.ACK."+kvStream+bus.SessionConsumersBucket+".>",
 		jsAPI+"STREAM.RESTORE."+kvStream+bus.SessionConsumersBucket,
 		"$JS.SNAPSHOT.RESTORE."+kvStream+bus.SessionConsumersBucket+".*",
+		jsAPI+"STREAM.PURGE."+kvStream+bus.SessionConsumersBucket,
 	)
 	for _, bucket := range copiedBuckets() {
 		stream := kvStream + bucket
@@ -1486,6 +1490,8 @@ func operatorHeld() []string {
 			jsAPI+"STREAM.RESTORE."+stream,
 			"$JS.SNAPSHOT.RESTORE."+stream+".*",
 			kvSubjects+bucket+".hold.barrier",
+			jsAPI+"STREAM.MSG.GET."+stream,
+			jsAPI+"STREAM.PURGE."+stream,
 		)
 	}
 	for _, stream := range otherDeclaredStreams() {

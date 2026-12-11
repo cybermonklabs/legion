@@ -53,22 +53,25 @@ func TestASeedGivenAsNatsIsRefusedUnechoed(t *testing.T) {
 	}
 }
 
-// `hold abort` can dial the hub: hub-restore's abort reconciles the daemon stores on an operator
-// connection (abortReconcile), which with no --nats nats.go would dial at its own default,
-// nats://127.0.0.1:4222, with the operator's token. So abort, as every word of the hold that can
-// dial, takes --nats: without it the run is a usage error, 2, naming --nats, before anything opens.
-// The control is an abort that takes no --nats, which opens the broker's routes.
-func TestHoldAbortTakesNats(t *testing.T) {
-	opened := false
-	deps := Deps{Records: func(context.Context, HubFlags, bool) (*holdrecord.Client, error) {
-		opened = true
-		return nil, errors.New("the broker's routes, which a usage error never opens")
-	}}
-	var stdout, stderr bytes.Buffer
-	code := Command(context.Background(), append([]string{actionAbort, "--hold", "h", "--reason", "r"}, commonArgs...), &stdout, &stderr, deps)
-	require.Equal(t, 2, code, "abort with no --nats: %s%s", stdout.String(), stderr.String())
-	require.Contains(t, stderr.String(), "--nats is required")
-	require.False(t, opened, "abort with no --nats opened the broker's routes")
+// `hold release` and `hold abort` dial the hub to remove barrier keys before their row moves.
+// A hub-restore abort also reconciles the daemon stores on an operator connection.
+// Without --nats each command is a usage error, 2, naming --nats, before anything opens.
+// The control is a command that takes no --nats, which opens the broker's routes.
+func TestHoldReleaseAndAbortTakeNats(t *testing.T) {
+	for _, action := range []string{actionAbort, actionRelease} {
+		t.Run(action, func(t *testing.T) {
+			opened := false
+			deps := Deps{Records: func(context.Context, HubFlags, bool) (*holdrecord.Client, error) {
+				opened = true
+				return nil, errors.New("the broker's routes, which a usage error never opens")
+			}}
+			var stdout, stderr bytes.Buffer
+			code := Command(context.Background(), append([]string{action, "--hold", "h", "--reason", "r"}, commonArgs...), &stdout, &stderr, deps)
+			require.Equal(t, 2, code, "%s with no --nats: %s%s", action, stdout.String(), stderr.String())
+			require.Contains(t, stderr.String(), "--nats is required")
+			require.False(t, opened, "%s with no --nats opened the broker's routes", action)
+		})
+	}
 }
 
 // The broker's token is read from --token-file at each request, and a file that cannot be read is

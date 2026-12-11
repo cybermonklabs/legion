@@ -63,8 +63,9 @@ its done entry; census, once every cutover row's family is done, removes each st
 the declared set does not name, inside a streams-census, cutover or hub-restore hold. With no --hold
 each prepares and sets a hold of its own workflow (streams-update for update and lower,
 streams-census), as hold set does; with --hold it runs in that hold, setting it first when its hold
-set is not done. The hold stays set: envoy-infra hold release --hold ID ends it. lower does not
-complete the hold: run update --hold ID next with the same settings, then hold release; update
+set is not done. The hold stays set: envoy-infra hold release --hold ID --reason R --nats URL...
+ends it. lower does not complete the hold: run update --hold ID next with the same settings, then
+hold release; update
 refuses a topology version, inputs digest, copy count or stream byte limit other than lower's
 before it writes any store.
 
@@ -879,15 +880,8 @@ func leftBy(r streams.Report, holdID string, barriers map[string]uint64, err err
 // barrier key ($KV.<bucket>.hold.barrier), read via STREAM.MSG.GET (last_by_subj) so a barrier put
 // that replaces it is counted as a replacement by the postcheck.
 func barrierExists(ctx context.Context, nc *nats.Conn, bucket string) (bool, error) {
-	_, err := lastBySubject(ctx, nc, bucket, kvrecords.HoldBarrierKey)
-	if err == nil {
-		return true, nil
-	}
-	var apiErr *jetstream.APIError
-	if errors.As(err, &apiErr) && apiErr.ErrorCode == jetstream.JSErrCodeMessageNotFound {
-		return false, nil
-	}
-	return false, err
+	_, found, err := readBarrierKey(ctx, nc, bucket)
+	return found, err
 }
 
 // reconcileStreamIDs has stores bring every daemon store's StreamID to ENVOY_NOTIFICATIONS'
@@ -1130,9 +1124,10 @@ func streamsRefusal(r streams.Report, err error) error {
 // streamChanges is what a streams run did to each protected stream, for the postcheck: a stream it
 // made is recreated, with no write of its own; one it raised or put back is kept. A stream outside
 // streamset.HoldStreams that update makes or raises, or that the census updates back, is not the
-// postcheck's, since step 1 reads only those: ENVOY_MEASURE, which the hold does not protect
-// (streamset.MeasureStream), and the Legion task bucket (legiontasks.Bucket). No program writes
-// either store, so neither change holds a write the hold must account for.
+// postcheck's, since step 1 reads only those: ENVOY_MEASURE (streamset.MeasureStream), which the
+// hold does not protect, and the retained task bucket KV_legion_tasks. This build writes no task
+// values, and the hold refuses older clients that do, so neither change holds an application write
+// the hold must account for.
 func streamChanges(r streams.Report) map[string]Change {
 	protected := streamset.HoldStreams()
 	changes := map[string]Change{}

@@ -465,6 +465,8 @@ a set value is logged once and changes nothing.
 A missing notification stream ends startup once NATS answers its absence, and a missing redelivery bucket fails the sweep's open.
 `/healthz` names them in `missing_streams` or `missing_buckets`.
 
+[Running Dispatch](../../../docs/site/src/content/docs/dispatch/running-dispatch.md) describes Dispatch's provisioning order and missing-stream behavior.
+
 The Dispatch signing material is a named volume; the database is external.
 
 ## Dispatch's identity at the Envoy listener

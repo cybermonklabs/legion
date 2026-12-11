@@ -86,6 +86,7 @@ go_test(
         "abort_nojournal_test.go",
         "abort_reconcile_test.go",
         "abort_rollback_test.go",
+        "barrier_removal_test.go",
         "barrier_test.go",
         "binding_test.go",
         "bootstrap_test.go",

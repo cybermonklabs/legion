@@ -1,6 +1,6 @@
 //go:build linux
 
-package main
+package holddriver
 
 import (
 	"bufio"
@@ -175,11 +175,69 @@ type clusterProbeResult struct {
 	Servers             map[string]*serverProbeObservation `json:"servers"`
 	ReplicaDeltas       map[string]map[string]uint64       `json:"replica_deltas"`
 	AllServersProbed    bool                               `json:"all_servers_probed"`
+	AllServersRefused   bool                               `json:"all_servers_refused"`
 	AllReplicasObserved bool                               `json:"all_replicas_observed"`
 	AnyAdmitted         bool                               `json:"any_admitted"`
 	AnyWriteSucceeded   bool                               `json:"any_write_succeeded"`
 	AnyRefused          bool                               `json:"any_refused"`
 	TotalDials          int                                `json:"total_dials"`
+}
+
+// summarize sets the aggregate of r's observations: AllServersProbed when every declared server
+// was dialled; AllServersRefused when every declared server was dialled and refused every dial, so
+// a dial that failed without an authorization refusal (a server that is down, a refused TCP
+// connect) refuses nothing; and AllReplicasObserved when every auth replica's decisions advanced.
+func (r *clusterProbeResult) summarize(servers, replicas []string) {
+	r.AllServersProbed, r.AllServersRefused = true, true
+	for _, name := range servers {
+		obs := r.Servers[name]
+		if obs == nil || obs.Dials == 0 {
+			r.AllServersProbed, r.AllServersRefused = false, false
+			continue
+		}
+		if obs.Refused != obs.Dials {
+			r.AllServersRefused = false
+		}
+	}
+	r.AllReplicasObserved = allReplicasDecided(r.ReplicaDeltas, replicas)
+}
+
+// unrefused names each server of r that did not refuse every dial: its refusals, its dials and its
+// last dial's error.
+func (r *clusterProbeResult) unrefused() string {
+	var named []string
+	for _, name := range sortedMapKeys(r.Servers) {
+		if obs := r.Servers[name]; obs.Dials == 0 || obs.Refused != obs.Dials {
+			named = append(named, fmt.Sprintf("%s refused %d of %d dials (last error %q)", name, obs.Refused, obs.Dials, obs.LastError))
+		}
+	}
+	return strings.Join(named, "; ")
+}
+
+// allReplicasDecided reports whether each of replicas made a decision in deltas.
+func allReplicasDecided(deltas map[string]map[string]uint64, replicas []string) bool {
+	for _, replica := range replicas {
+		if replicaTotalDelta(deltas, replica) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *stack) serverNames() []string {
+	names := make([]string, len(s.servers))
+	for i, srv := range s.servers {
+		names[i] = srv.name
+	}
+	return names
+}
+
+func (s *stack) replicaNames() []string {
+	names := make([]string, len(s.replicas))
+	for i, rep := range s.replicas {
+		names[i] = rep.name
+	}
+	return names
 }
 
 // probeAllServersAndReplicas dials token across every declared NATS server and continues
@@ -197,15 +255,7 @@ func (s *stack) probeAllServersAndReplicas(ctx context.Context, token, clientNam
 	for _, srv := range s.servers {
 		res.Servers[srv.name] = &serverProbeObservation{Server: srv.name}
 	}
-
-	allReplicasHit := func(deltas map[string]map[string]uint64) bool {
-		for _, rep := range s.replicas {
-			if replicaTotalDelta(deltas, rep.name) == 0 {
-				return false
-			}
-		}
-		return true
-	}
+	replicas := s.replicaNames()
 
 	var latestDeltas map[string]map[string]uint64
 	for dial := range maxReplicaProbeDials {
@@ -261,19 +311,13 @@ func (s *stack) probeAllServersAndReplicas(ctx context.Context, token, clientNam
 			return clusterProbeResult{}, serr
 		}
 		latestDeltas = diffDecisions(before, after)
-		if dial+1 >= len(s.servers) && allReplicasHit(latestDeltas) {
+		if dial+1 >= len(s.servers) && allReplicasDecided(latestDeltas, replicas) {
 			break
 		}
 	}
 
 	res.ReplicaDeltas = latestDeltas
-	res.AllServersProbed = true
-	for _, srv := range s.servers {
-		if res.Servers[srv.name].Dials == 0 {
-			res.AllServersProbed = false
-		}
-	}
-	res.AllReplicasObserved = allReplicasHit(latestDeltas)
+	res.summarize(s.serverNames(), replicas)
 	return res, nil
 }
 

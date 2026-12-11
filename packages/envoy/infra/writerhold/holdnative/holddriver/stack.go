@@ -1,6 +1,6 @@
 //go:build linux
 
-package main
+package holddriver
 
 import (
 	"bytes"
@@ -1256,8 +1256,8 @@ func (s *stack) bootstrapHoldRow(ctx context.Context) error {
 // withSetupHold temporarily enters a real signed held phase through the broker's
 // /v1/nats-hold routes (using the run's own keygen signing key and operator token),
 // connects as the real operator under Operator(held) to run fn, and releases the
-// setup hold cleanly back to released. This isolates fixture seeding from the
-// broken topologies under test.
+// setup hold back to released. Its error joins fn's with the first failed release
+// step's. This isolates fixture seeding from the broken topologies under test.
 func (s *stack) withSetupHold(ctx context.Context, fn func(ctx context.Context, nc *nats.Conn) error) error {
 	flags := writerhold.HubFlags{
 		BrokerURL:  s.brokerURL(),
@@ -1338,14 +1338,21 @@ func (s *stack) withSetupHold(ctx context.Context, fn func(ctx context.Context, 
 		break
 	}
 
-	// Always release the setup hold back to released so the case starts cleanly.
-	_, admitErr := records.Admit(ctx, setupID, holdrecord.Request{Command: holdrecord.CommandRelease}, nil)
-	if admitErr == nil {
-		if latestRow, rerr := records.Row(ctx); rerr == nil {
-			if _, merr := records.MoveRow(ctx, latestRow.Gen, natsgrant.OperatorPhaseReleased, setupID, "fixture setup release"); merr == nil {
-				_ = records.AppendDone(ctx, setupID, holdrecord.CommandRelease, nil)
-			}
-		}
+	// Always release the setup hold back to released so the case starts cleanly. A release that
+	// fails leaves the row held under the setup hold, where the case's own hold set is refused as
+	// a second hold, so the release's error joins fnErr and the case names it.
+	if _, err := records.Admit(ctx, setupID, holdrecord.Request{Command: holdrecord.CommandRelease}, nil); err != nil {
+		return errors.Join(fnErr, fmt.Errorf("admit setup release: %w", err))
+	}
+	latestRow, err := records.Row(ctx)
+	if err != nil {
+		return errors.Join(fnErr, fmt.Errorf("read setup hold row before release: %w", err))
+	}
+	if _, err := records.MoveRow(ctx, latestRow.Gen, natsgrant.OperatorPhaseReleased, setupID, "fixture setup release"); err != nil {
+		return errors.Join(fnErr, fmt.Errorf("move setup hold to released: %w", err))
+	}
+	if err := records.AppendDone(ctx, setupID, holdrecord.CommandRelease, nil); err != nil {
+		return errors.Join(fnErr, fmt.Errorf("done setup release: %w", err))
 	}
 	return fnErr
 }
@@ -1372,8 +1379,7 @@ func (s *stack) seedStreams(ctx context.Context) error {
 			if config == nil {
 				return fmt.Errorf("the table declares no bucket %s", bucket)
 			}
-			_, err := legacyJS.CreateKeyValue(config)
-			return err
+			return streamset.CreateBucket(ctx, nc, legacyJS, *config)
 		}
 		if err := s.qualifyBootstrapPlacement(ctx, legacyJS); err != nil {
 			return err
@@ -1415,8 +1421,8 @@ func (s *stack) seedStreams(ctx context.Context) error {
 }
 
 // seedSessionConsumerKeys writes records into KV_envoy_session_consumers inside a real setup hold
-// so cases can verify operatorHeld bucket barrier reads on the one bucket Operator(held) grants
-// STREAM.MSG.GET on.
+// so cases can verify operatorHeld bucket barrier reads. Operator(held) grants STREAM.MSG.GET on
+// every copied bucket, including this one.
 func (s *stack) seedSessionConsumerKeys(ctx context.Context, records map[string]string) error {
 	return s.withSetupHold(ctx, func(ctx context.Context, nc *nats.Conn) error {
 		js, err := jetstream.New(nc)

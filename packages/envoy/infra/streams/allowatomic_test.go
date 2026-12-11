@@ -145,7 +145,7 @@ func TestStreamsKeepADeclaredAllowAtomicThroughEveryWrite(t *testing.T) {
 	adminUpdate("the admin's republish", func(row streamset.Stream, config *nats.StreamConfig) {
 		config.RePublish = &nats.RePublish{Source: config.Subjects[0], Destination: "atomic.republished." + strings.ToLower(row.Name) + ".>"}
 	})
-	report, err := streams.CensusDeclared(ctx, nc, c.input(), append(streamset.Declared(streamset.Settings{}), lowered...))
+	report, err := streams.CensusWithDeclared(ctx, nc, c.input(), append(streamset.Declared(streamset.Settings{}), lowered...))
 	require.NoError(t, err)
 	for _, failure := range report.Failures {
 		require.True(t, slices.ContainsFunc(rows, func(row streamset.Stream) bool { return row.Name == failure.Stream }),

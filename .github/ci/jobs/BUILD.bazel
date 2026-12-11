@@ -734,7 +734,7 @@ job_steps_test(
 
 # envoy-e2e-local: .github/workflows/ci-job-envoy-e2e-local.yaml. Its step "Local end-to-end
 # acceptance" runs packages/envoy/scripts/e2e-local.sh, which sends its GitHub fixtures, builds the
-# listener and natsd with the host go (their sources, the workspace and module files) and runs
+# listener, natsd and fixturebuckets with the host go (their sources, the workspace and module files) and runs
 # bun -e over nats from the install (//:bun_install_inputs) and @legion/envoy-client's modules. No
 # test target of the job holds them: this one does, so a change to any of them runs the job.
 job_steps_test(
@@ -940,9 +940,10 @@ job_steps_test(
     ],
 )
 
-# envoy-infra-go: .github/workflows/ci-job-envoy-infra-go.yaml. The live and writer-hold units
-# run through bazel-test. The three forced-order steps use the host go under the root workspace;
-# their Go sources are held by //packages/envoy:writer_hold_proof_go_srcs.
+# envoy-infra-go: .github/workflows/ci-job-envoy-infra-go.yaml. The live unit runs through
+# bazel-test; the writer-hold and runtime-exclusion proof steps run their targets directly and
+# whole. The three forced-order steps use the host go under the root workspace; their Go sources
+# are held by //packages/envoy:writer_hold_proof_go_srcs.
 job_steps_test(
     name = "envoy-infra-go_steps",
     data = [

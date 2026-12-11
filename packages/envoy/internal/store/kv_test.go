@@ -4109,7 +4109,7 @@ func TestOpenFailsWhenTheRoleRevisionScanStalls(t *testing.T) {
 	}
 	proxy.User = target.User
 	client := bustest.HeldClient(t, proxy.String())
-	stalled := client.Connection()
+	stalled := bustest.Fixture(client.Connection())
 	defer bustest.Close(t, client)
 
 	// The scan's timers run on a fake clock the test moves, and its watch says when the scan stops

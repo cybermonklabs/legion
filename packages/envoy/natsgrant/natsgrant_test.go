@@ -1544,9 +1544,10 @@ func operatorPrepare() []string {
 }
 
 // operatorHeld is Operator(OperatorPhaseHeld)'s publish list as the plan writes it, with every
-// snapshot, and the info, create and update of every store topology.Declared() names by exact
-// name, in the table's order, each call an earlier entry does not hold already: the Legion task
-// bucket, ENVOY_MEASURE, ENVOY_CI_EVENTS, ENVOY_CI_REVISIONS, intake's stores, the listener state
+// snapshot, the purge of every bucket the barrier key can be in, which hold release and hold abort
+// send to remove it, and the info, create and update of every store topology.Declared() names by
+// exact name, in the table's order, each call an earlier entry does not hold already: the Legion
+// task bucket, ENVOY_MEASURE, ENVOY_CI_EVENTS, ENVOY_CI_REVISIONS, intake's stores, the listener state
 // and last-seen buckets, the session consumers' records' update and the private projects bucket;
 // and last the snapshot with its chunks' acknowledgements and the restore with its chunks of
 // ENVOY_CI_EVENTS, the one row marked for backup whose recovery calls no earlier entry holds: a
@@ -1565,6 +1566,7 @@ func operatorHeld() []string {
 		"$JS.SNAPSHOT.ACK.KV_envoy_session_consumers.>",
 		"$JS.API.STREAM.RESTORE.KV_envoy_session_consumers",
 		"$JS.SNAPSHOT.RESTORE.KV_envoy_session_consumers.*",
+		"$JS.API.STREAM.PURGE.KV_envoy_session_consumers",
 	)
 	for _, b := range copiedBuckets {
 		publish = append(publish,
@@ -1576,6 +1578,8 @@ func operatorHeld() []string {
 			"$JS.API.STREAM.RESTORE.KV_"+b,
 			"$JS.SNAPSHOT.RESTORE.KV_"+b+".*",
 			"$KV."+b+".hold.barrier",
+			"$JS.API.STREAM.MSG.GET.KV_"+b,
+			"$JS.API.STREAM.PURGE.KV_"+b,
 		)
 	}
 	publish = append(publish,
@@ -1987,9 +1991,9 @@ func declaredBackingStreams() []string {
 // and restores as it does the notification stream, and no stream the table does not declare, and
 // acknowledges no chunk of such a snapshot; no phase reads a stored message (a stream message get,
 // a direct get) but through released's read of the session consumers' records, which each phase
-// keeps; prepare reads the infos of ENVOY_CI_REVISIONS and KV_envoy_listener exactly, which
-// released does not; and neither released nor prepare reads ENVOY_CI_EVENTS' info, which only held
-// reads first.
+// keeps, and held's exact read-back of every copied bucket's barrier key; prepare reads the infos
+// of ENVOY_CI_REVISIONS and KV_envoy_listener exactly, which released does not; and neither released
+// nor prepare reads ENVOY_CI_EVENTS' info, which only held reads first.
 func TestTheHeldStoreBoundaryCoversEveryDeclaredStore(t *testing.T) {
 	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish
 	for _, name := range declaredBackingStreams() {
@@ -2043,7 +2047,13 @@ func TestTheHeldStoreBoundaryCoversEveryDeclaredStore(t *testing.T) {
 				gets = append(gets, entry)
 			}
 		}
-		require.Equal(t, []string{recordsRead}, gets, "Operator(%s) reads stored messages through other entries than the session consumers' records read", phase)
+		want := []string{recordsRead}
+		if phase == natsgrant.OperatorPhaseHeld {
+			for _, bucket := range copiedBuckets {
+				want = append(want, "$JS.API.STREAM.MSG.GET.KV_"+bucket)
+			}
+		}
+		require.Equal(t, want, gets, "Operator(%s) reads stored messages outside the exact records and held barrier read-back entries", phase)
 	}
 	for _, info := range []string{"$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS", "$JS.API.STREAM.INFO.KV_envoy_listener"} {
 		require.Contains(t, prepare, info, "prepare does not read %s", info)

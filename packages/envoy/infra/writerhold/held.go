@@ -194,7 +194,7 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 		return id, stop(err, changed())
 	}
 	if holdrecord.Final(d.Workflow, c.Command) {
-		fmt.Fprintf(stdout, "%s done in hold %s: release it with envoy-infra hold release --hold %s\n", c.Command, id, id)
+		fmt.Fprintf(stdout, "%s done in hold %s: release it with envoy-infra hold release --hold %s --reason R --nats URL...\n", c.Command, id, id)
 	} else if next := nextCommand(d.Workflow, c.Command); next != "" {
 		fmt.Fprintf(stdout, "%s done in hold %s, which it does not complete: run envoy-infra %s --hold %s next\n", c.Command, id, next, id)
 	} else {

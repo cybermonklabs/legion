@@ -8,9 +8,10 @@
 #
 # It builds natsd, fixturebuckets and the listener from this checkout, or uses binaries from the
 # directory LEGION_ENVOY_STACK_BIN names. --base-rev and --listener-bin still choose the listener.
-# It starts natsd on a loopback address it claims for itself (127.0.0.1 off Linux), which the
-# smoke reads from its log, provisions its buckets with fixturebuckets, then starts the listener
-# on loopback, as packages/envoy-client/test/envoy-stack.ts does. Real client processes drive each row:
+# It starts natsd on loopback, provisions its buckets with fixturebuckets, then starts the listener
+# on loopback, as packages/envoy-client/test/envoy-stack.ts does. natsd listens on a loopback
+# address it claims for itself (127.0.0.1 off Linux), which the smoke reads from its log.
+# Real client processes drive each row:
 #
 #   - one Bun process per Oh My Pi Envoy extension instance (scripts/role-takeover/omp-client.ts),
 #     each loading this checkout's extensions/envoy.ts against the stand-in host the package's own

@@ -131,8 +131,8 @@ func (s *Stack[B, I]) HoldWithoutTheSteps(t testing.TB, id string) {
 	}
 }
 
-// Release releases the held hold id as `hold release` does: its admission, the row moved to
-// released, then its done entry, which ends the hold.
+// Release admits the held hold id, moves its row to released, then writes its done entry,
+// which ends the hold. Unlike `hold release`, this helper does not remove barrier keys.
 func (s *Stack[B, I]) Release(t testing.TB, id string) {
 	t.Helper()
 	ctx := context.Background()

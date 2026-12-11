@@ -79,10 +79,10 @@ jobs:
     # the one it ran under. The writer hold's three forced-order steps run here too, a slow suite
     # like the live tests: each runs under forced-order.sh's -timeout of 10 minutes and is given
     # 15, as the envoy-go-race job's are (at 67ead489fc each took under a minute: run 46781149870,
-    # job 143121793458). The writer-hold Bazel unit runs writerhold, buckets and
-    # internal/restoreverify under -race on linked 2.15.3 and on 2.15.1. A separate unconditional
-    # step runs external runtime exclusion on both releases, without bazel-reached selection. Each
-    # has a 40-minute test limit.
+    # job 143121793458). Two proof steps run whole whenever the job is not cancelled, without
+    # bazel-reached selection and after a red earlier step: writerhold, buckets, holdnative and
+    # internal/restoreverify under -race on linked 2.15.3 and on 2.15.1, and external runtime
+    # exclusion on both releases. Each has a 40-minute test limit.
     # The earlier allowance for the live tests and compile is 32 minutes; the three forced-order
     # steps get 15 each: 32 + 3 x 15 + 2 x 40 = 157.
     timeout-minutes: 157
@@ -94,7 +94,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -114,7 +114,8 @@ jobs:
         //packages/envoy/infra/seed:seed_test
         //packages/envoy/infra/gcp:gcp_test
         //.github/ci/jobs:envoy-infra-go_steps
-      # This second unit runs the hold tests and the 2.15.1 host-Go race run.
+      # This second unit decides that the job runs when a hold test is reached; the proof step runs
+      # its targets whole.
       BAZEL_UNIT_2: envoy-infra-go/writer-hold
       BAZEL_TARGETS_2: >-
         //packages/envoy/infra/writerhold/...
@@ -186,17 +187,54 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-go
           flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1500 --test_env=TESTCONTAINERS_RYUK_DISABLED
-      - name: Writer hold and buckets against Postgres
-        uses: ./.github/actions/bazel-test
-        with:
-          workflow: ${{ job.workflow_file_path }}
-          job: envoy-infra-go
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: writer-hold
-          flags: --config=race --nocache_test_results --test_timeout=2400
-      # ALWAYS_RUN_STEPS in ci-bazel-jobs.test.sh accounts for this target outside every unit.
-      # Run it directly, even when bazel-reached narrows writer-hold, and after an earlier step
-      # failed: each proof step from here on reports in every round that is not cancelled.
+      # The two proof steps run their targets directly and whole, even when bazel-reached narrows
+      # the writer-hold unit, and after an earlier step failed: each reports in every round that
+      # is not cancelled. The writer-hold unit holds the hold's targets for the job's selection;
+      # ALWAYS_RUN_STEPS in ci-bazel-jobs.test.sh accounts for holddriver_test, which no unit holds.
+      - name: Writer hold, buckets and holdnative against Postgres
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/bazel-test/envoy-infra-go-writer-hold-1"
+          evidence="$RUNNER_TEMP/go-test-events/bazel/envoy-infra-go-writer-hold-1"
+          mkdir -p "$out" "$evidence"
+          unit=$(bazel/bazel-select.sh units | jq -ce '.["envoy-infra-go"]["writer-hold"]')
+          { echo whole; jq -r '.patterns[]' <<< "$unit"; } > "$out/whole.txt"
+          bazel/bazel-select.sh leg "$out/whole.txt" 1 1 test > "$out/targets.txt"
+          if [ ! -s "$out/targets.txt" ]; then
+            echo "::error::writer-hold: the whole unit selected no test target" >&2
+            exit 1
+          fi
+          cp "$out/targets.txt" "$evidence/targets.txt"
+          : > "$evidence/executed.jsonl"
+          jq -nc '{name: "envoy-infra-go-writer-hold-1"}' >> "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl"
+          status=0
+          # Keep local paths in the BEP so the following steps can read the runner's test logs,
+          # including when compiled objects come from a remote cache.
+          bazel test --config=ci --config=race --nocache_test_results --test_timeout=2400 \
+            --nozip_undeclared_test_outputs --build_event_json_file="$out/bep.json" \
+            --nobuild_event_json_file_path_conversion --target_pattern_file="$out/targets.txt" || status=$?
+          # Reject a skipped test in any selected target; run_2151_race.sh also checks its inner run.
+          while IFS= read -r label; do
+            logs=$(jq -r --arg label "$label" 'select(.id.testResult.label == $label) |
+              .testResult.testActionOutput[]? | select(.name == "test.log") | .uri | ltrimstr("file://")' "$out/bep.json" 2>/dev/null) || logs=
+            if [ -z "$logs" ]; then
+              echo "::error::writer-hold: $label has no test.log, so whether a test skipped is unread" >&2
+              status=1
+              continue
+            fi
+            while IFS= read -r log; do
+              if [ ! -f "$log" ]; then
+                echo "::error::writer-hold: $label's test.log is missing at $log, so whether a test skipped is unread" >&2
+                status=1
+              elif grep -q -- '--- SKIP:' "$log"; then
+                echo "::error::writer-hold: a test of $label skipped: every selected test must run" >&2
+                grep -- '--- SKIP:' "$log" >&2
+                status=1
+              fi
+            done <<< "$logs"
+          done < "$out/targets.txt"
+          exit "$status"
       - name: Runtime exclusion on both deployed nats-server releases
         if: ${{ !cancelled() }}
         run: |
@@ -211,60 +249,77 @@ jobs:
           # including when compiled objects come from a remote cache.
           bazel test --config=ci --config=race --nocache_test_results --test_timeout=2400 \
             --nozip_undeclared_test_outputs --build_event_json_file="$out/bep.json" \
-            --nobuild_event_json_file_path_conversion \
-            //packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test
-      # Keep the same BEP provenance, testlogs tree and per-result event ids as bazel-test.
-      - name: Keep runtime exclusion logs and Go test events
+            --nobuild_event_json_file_path_conversion --target_pattern_file="$out/targets.txt"
+      # Keep the same BEP provenance, testlogs tree and per-result event ids as bazel-test, for each
+      # proof step's executed Go test results.
+      - name: Keep the proof steps' logs and Go test events
         if: always()
         run: |
-          out="$RUNNER_TEMP/bazel-test/envoy-infra-go-runtime-exclusion-1"
-          evidence="$RUNNER_TEMP/go-test-events/bazel/envoy-infra-go-runtime-exclusion-1"
-          [ -f "$out/bep.json" ] || exit 0
-          cp "$out/bep.json" "$evidence/bep.json"
-          jq -c 'select(.id.testResult) |
-            {id: .id.testResult, status: .testResult.status,
-             execution: (if .testResult.cachedLocally then "reused-local"
-                         elif .testResult.executionInfo.cachedRemotely then "reused-remote"
-                         else "executed" end)}' "$out/bep.json" > "$out/test-results.jsonl"
-          jq -r 'select(.id.testResult) | .testResult.testActionOutput[]? | select(.name == "test.log") | .uri' "$out/bep.json" |
-            while IFS= read -r uri; do
-              log=${uri#file://}
-              dir=$(dirname -- "$log")
-              [ -d "$dir" ] || continue
-              relative=${dir#*/testlogs/}
-              mkdir -p "$out/testlogs/$relative"
-              cp -RL -- "$dir/." "$out/testlogs/$relative/"
-            done
-          jq -r '
-            select(.id.testResult) |
-            select((.testResult.cachedLocally // false) == false and
-                   (.testResult.executionInfo.cachedRemotely // false) == false) |
-            .id.testResult as $id | .testResult as $res |
-            ($res.testActionOutput[]? | select(.name == "test.log")) as $log |
-            (if $res.testAttemptDurationMillis != null then
-               $res.testAttemptDurationMillis | tonumber / 1000
-             elif ($res.testAttemptDuration // "" | test("^[0-9]+(\\.[0-9]+)?s$")) then
-               $res.testAttemptDuration | rtrimstr("s") | tonumber
-             else
-               "::error::runtime-exclusion: executed result has no test attempt duration\n" | halt_error(1)
-             end) as $elapsed |
-            [($id.run // 1), ($id.shard // 0), ($id.attempt // 1), $log.uri, ($id | tojson), $elapsed] | @tsv
-          ' "$out/bep.json" |
-            while IFS=$'\t' read -r run shard attempt uri id elapsed; do
-              log=${uri#file://}
-              if [ ! -f "$log" ]; then
-                echo "::error::runtime-exclusion: executed result $id has no test.log at $log" >&2
-                exit 1
-              fi
-              file="bazel-runtime-exclusion-1-packages-envoy-infra-writerhold-holdnative-holddriver-holddriver_test-$run-$shard-$attempt.jsonl"
-              go tool test2json -t -p github.com/sjawhar/envoy/infra/writerhold/holdnative/holddriver < "$log" |
-                jq -c --argjson elapsed "$elapsed" '
-                  del(.Time) |
-                  if (.Test | not) and (.Action == "pass" or .Action == "fail" or .Action == "skip")
-                  then .Elapsed = $elapsed else . end
-                ' > "$RUNNER_TEMP/go-test-events/$file"
-              jq -nc --argjson id "$id" --arg events "$file" '{id: $id, events: $events}' >> "$evidence/executed.jsonl"
-            done
+          set -euo pipefail
+          for name in writer-hold-1 runtime-exclusion-1; do
+            out="$RUNNER_TEMP/bazel-test/envoy-infra-go-$name"
+            evidence="$RUNNER_TEMP/go-test-events/bazel/envoy-infra-go-$name"
+            [ -f "$out/bep.json" ] || continue
+            cp "$out/bep.json" "$evidence/bep.json"
+            jq -c 'select(.id.testResult) |
+              {id: .id.testResult, status: .testResult.status,
+               execution: (if .testResult.cachedLocally then "reused-local"
+                           elif .testResult.executionInfo.cachedRemotely then "reused-remote"
+                           else "executed" end)}' "$out/bep.json" > "$out/test-results.jsonl"
+            jq -r 'select(.id.testResult) | .testResult.testActionOutput[]? | select(.name == "test.log") | .uri' "$out/bep.json" |
+              while IFS= read -r uri; do
+                log=${uri#file://}
+                dir=$(dirname -- "$log")
+                [ -d "$dir" ] || continue
+                relative=${dir#*/testlogs/}
+                mkdir -p "$out/testlogs/$relative"
+                cp -RL -- "$dir/." "$out/testlogs/$relative/"
+              done
+            jq -rs --arg step "$name" '
+              [ .[] | select(.id.targetConfigured and .configured.targetKind == "go_test rule") |
+                .id.targetConfigured.label ] as $go |
+              .[] | select(.id.testResult) |
+              select(.id.testResult.label as $label | $go | index($label)) |
+              select((.testResult.cachedLocally // false) == false and
+                     (.testResult.executionInfo.cachedRemotely // false) == false) |
+              .id.testResult as $id | .testResult as $res |
+              ($res.testActionOutput[]? | select(.name == "test.log")) as $log |
+              (if $res.testAttemptDurationMillis != null then
+                 $res.testAttemptDurationMillis | tonumber / 1000
+               elif ($res.testAttemptDuration // "" | test("^[0-9]+(\\.[0-9]+)?s$")) then
+                 $res.testAttemptDuration | rtrimstr("s") | tonumber
+               else
+                 "::error::\($step): executed result has no test attempt duration\n" | halt_error(1)
+               end) as $elapsed |
+              [$id.label, ($id.run // 1), ($id.shard // 0), ($id.attempt // 1), $log.uri, ($id | tojson), $elapsed] | @tsv
+            ' "$out/bep.json" |
+              while IFS=$'\t' read -r label run shard attempt uri id elapsed; do
+                package=${label#//}
+                package=${package%%:*}
+                log=${uri#file://}
+                if [ ! -f "$log" ]; then
+                  echo "::error::$name: executed result $id has no test.log at $log" >&2
+                  exit 1
+                fi
+                file="bazel-$name-${package//\//-}-${label##*:}-$run-$shard-$attempt.jsonl"
+                go tool test2json -t -p "github.com/sjawhar/envoy/infra${package#packages/envoy/infra}" < "$log" |
+                  jq -c --argjson elapsed "$elapsed" '
+                    del(.Time) |
+                    if (.Test | not) and (.Action == "pass" or .Action == "fail" or .Action == "skip")
+                    then .Elapsed = $elapsed else . end
+                  ' > "$RUNNER_TEMP/go-test-events/$file"
+                jq -nc --argjson id "$id" --arg events "$file" '{id: $id, events: $events}' >> "$evidence/executed.jsonl"
+              done
+          done
+      - name: Upload writer hold BEP and test outputs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-bep-envoy-infra-go-writer-hold-1
+          path: ${{ runner.temp }}/bazel-test/envoy-infra-go-writer-hold-1
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
       - name: Upload runtime exclusion BEP and test outputs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

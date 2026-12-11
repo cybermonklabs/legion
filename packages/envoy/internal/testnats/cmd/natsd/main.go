@@ -135,12 +135,12 @@ func run(args []string) error {
 	// The signals are caught before the server starts, so one that comes as soon as the log names
 	// the address (a script stops a stack it has only just started) still shuts the server down
 	// and releases the claim, rather than killing the process with the claim left behind. The wait
-	// for the server to accept connections runs beside the wait for a signal, so one that comes
-	// while the server is still starting (JetStream reading back its store, say) does the same.
+	// for readiness and the admin's stream creation run beside the wait for a signal, so a signal
+	// during either shuts down the server and releases the claim.
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 	go srv.Start()
-	ready := make(chan struct{})
+	ready := make(chan error, 1)
 	go func() {
 		for !srv.ReadyForConnections(readyPace) {
 			select {
@@ -149,16 +149,18 @@ func run(args []string) error {
 			default:
 			}
 		}
-		close(ready)
+		if admin != nil {
+			ready <- makeStreams(srv.ClientURL(), admin)
+			return
+		}
+		ready <- nil
 	}()
 	select {
-	case <-ready:
-		if admin != nil {
-			if err := makeStreams(srv.ClientURL(), admin); err != nil {
-				srv.Shutdown()
-				srv.WaitForShutdown()
-				return err
-			}
+	case err := <-ready:
+		if err != nil {
+			srv.Shutdown()
+			srv.WaitForShutdown()
+			return err
 		}
 		<-signals
 	case <-signals:

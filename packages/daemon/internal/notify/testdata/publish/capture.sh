@@ -38,7 +38,8 @@
 #                 (job/<capture-job>), which names no host and no private name
 #   CAPTURE_OUT   where the fixtures are written (default: fixtures/ in CAPTURE_WORK); copy them
 #                 into this directory after the run
-#   CAPTURE_WORK  scratch directory, kept with every process's log (default: a new mktemp -d)
+#   CAPTURE_WORK  scratch directory, kept with every process's log (default: a new mktemp -d);
+#                 set beneath the Job's collected output, separately for each command
 #
 # Each fixture names the checkout's HEAD as the commit the capture program was built at (base),
 # and the program and the notify test binary are built from the checkout's packages/daemon, whose
@@ -158,22 +159,23 @@ wrong_bearer=$work/bearer.wrong
 
 pids=()
 cleanup() {
-	local pid
+	local status=$? pid
 	for pid in "${pids[@]}"; do
 		kill -CONT "$pid" 2>/dev/null || true
 		kill "$pid" 2>/dev/null || true
 	done
 	wait 2>/dev/null || true
 	git -C "$repo" worktree remove --force "$work/listener" 2>/dev/null || true
+	return "$status"
 }
 trap cleanup EXIT
 
-# start <name> <command...> runs the command in the background, its output in logs/<name>.log,
-# and leaves its pid in started.
+# start <name> <command...> runs the command in the background, appending its output to
+# logs/<name>.log so a restart keeps the earlier output, and leaves its pid in started.
 start() {
 	local name=$1
 	shift
-	"$@" >"$logs/$name.log" 2>&1 &
+	"$@" >>"$logs/$name.log" 2>&1 &
 	started=$!
 	pids+=("$started")
 }
@@ -185,12 +187,17 @@ stop() {
 	wait "$1" 2>/dev/null || true
 }
 
-# until_true <seconds> <what> <command...> runs the command once a second until it succeeds.
+# until_true <seconds> <what> <log> <command...> runs the command once a second until it succeeds.
+# At the bound it prints the tail of the caller's known native log, then fails the run.
 until_true() {
-	local deadline=$((SECONDS + $1)) what=$2
-	shift 2
+	local deadline=$((SECONDS + $1)) what=$2 log=$3
+	shift 3
 	until "$@"; do
-		[ "$SECONDS" -lt "$deadline" ] || die "$what did not happen within its bound"
+		if [ "$SECONDS" -ge "$deadline" ]; then
+			echo "capture.sh: the last 40 lines of $log:" >&2
+			tail -n 40 -- "$log" >&2 || true
+			die "$what did not happen within its bound"
+		fi
 		sleep 1
 	done
 }
@@ -239,12 +246,13 @@ nats_login_url() {
 # with keep a stream the table stamped as it is. No server here sets a file store limit that holds
 # the table's byte limits, so each is capped at 256 MiB; a flag's own row limit wins over the cap.
 # The run calls it once per server, so each later listener on the server, a restart included, finds
-# the stores as the run left them. The URL can carry a login, so fixturebuckets reads it in its
-# environment (FIXTUREBUCKETS_URL), never in its arguments, and gets no variable of this run's
-# environment, only that one and an explicit PATH, as a listener started under env -i does: a
-# subshell unsets every exported variable, exports those two and execs it. Its output goes to
-# logs/<server>.fixturebuckets.log, and a failure stops the run with that output, in which
-# fixturebuckets names the server by its host and port alone.
+# the stores as the run left them. The URL can carry a login, so fixturebuckets reads it through
+# FIXTUREBUCKETS_URL in its environment, never in its arguments. A subshell attempts to unset each
+# exported variable listed by compgen -e and ignores failures, then exports FIXTUREBUCKETS_URL and
+# PATH=/usr/bin:/bin and execs the command. Readonly exported variables and exported functions can
+# remain; this does not guarantee an empty environment. Its output goes to
+# logs/<server>.fixturebuckets.log. A failure stops the run with that output, where fixturebuckets
+# names only the server's host and port.
 apply_table() {
 	local name=$1 url=$2 binary=$bin/fixturebuckets log=$logs/$1.fixturebuckets.log var
 	shift 2
@@ -287,9 +295,9 @@ v1_answers() {
 	fi
 }
 
-# await_v1 <port> waits until the listener's /v1 serves the capture's bearer.
+# await_v1 <port> <log> waits until the listener's /v1 serves the capture's bearer.
 await_v1() {
-	until_true 180 "the listener on $1 opening /v1" v1_answers "$1" 200 bearer
+	until_true 180 "the listener on $1 opening /v1" "$2" v1_answers "$1" 200 bearer
 }
 
 # api <port> <method> <path> [body] is one call of the listener's own routes with the capture's
@@ -428,11 +436,11 @@ authorization {
   ]
 }"
 	main_nats_pid=$started
-	until_true 60 "the main NATS server answering" nats_healthy 8221
+	until_true 60 "the main NATS server answering" "$logs/main-nats.log" nats_healthy 8221
 	apply_table main-nats "$(nats_login_url admin capture-admin 4221)"
 	listener main "$main_port" NATS_URLS="$(nats_login_url listener capture-listener 4221)" ENVOY_API_TOKEN="$token"
 	main_pid=$started
-	await_v1 "$main_port"
+	await_v1 "$main_port" "$logs/main.log"
 
 	# 404-lapsed-unresponsive: a holder that registers now and never again, so its record is past
 	# the live window (5 min) and inside the gone horizon (1 h) when it is read.
@@ -463,7 +471,7 @@ main_answers() {
 		# listener waits it out (180 s), and its /v1 gate stays shut while /healthz answers.
 		listener gate 19021 NATS_URLS="$(nats_login_url listener wrong-password 4221)" ENVOY_API_TOKEN="$token"
 		local gate=$started
-		until_true 60 "the starting listener answering on its port" answers_http 19021 /healthz
+		until_true 60 "the starting listener answering on its port" "$logs/gate.log" answers_http 19021 /healthz
 		capture 503-starting http://127.0.0.1:19021 -issue ACME-9001 -row 101
 		stop "$gate"
 		expect 503-starting
@@ -478,7 +486,7 @@ main_answers() {
 		listener oidc 19022 NATS_URLS="$(nats_login_url listener capture-listener 4221)" \
 			ENVOY_OIDC_ISSUER=http://127.0.0.1:19059 ENVOY_OIDC_AUDIENCE=envoy-capture
 		local oidc=$started
-		until_true 180 "the OIDC listener opening /v1" v1_answers 19022 401
+		until_true 180 "the OIDC listener opening /v1" "$logs/oidc.log" v1_answers 19022 401
 		capture 503-identity-unchecked http://127.0.0.1:19022 -token-file "$jwt_bearer" -issue ACME-9001 -row 103
 		stop "$oidc"
 		expect 503-identity-unchecked
@@ -489,7 +497,7 @@ main_answers() {
 		# (RFC 5737), on a connection to 127.0.0.1: the listener judges the request's Host.
 		listener open 19023 NATS_URLS="$(nats_login_url listener capture-listener 4221)" ENVOY_ALLOWED_HOSTS=capture.invalid
 		local open=$started
-		await_v1 19023
+		await_v1 19023 "$logs/open.log"
 		capture 421-host http://127.0.0.1:19023 -host 192.0.2.1:19023 -issue ACME-9001 -row 104
 		stop "$open"
 		expect 421-host
@@ -715,13 +723,13 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 		cluster_pids+=("$started")
 	done
 	for i in 1 2 3; do
-		until_true 120 "n$i's JetStream answering" nats_healthy "823$i"
+		until_true 120 "n$i's JetStream answering" "$logs/n$i.log" nats_healthy "823$i"
 	done
 	apply_table n1 nats://127.0.0.1:4231 -replicas 1
 	listener cluster 19030 NATS_URLS=nats://127.0.0.1:4231 ENVOY_API_TOKEN="$token"
 	local cluster_listener=$started
-	await_v1 19030
-	until_true 300 "the stream and the buckets placed on n1" placed
+	await_v1 19030 "$logs/cluster.log"
+	until_true 300 "the stream and the buckets placed on n1" "$logs/placement.log" placed
 	register 19030 ses_capture_cluster
 	claim 19030 ses_capture_cluster ACME-9008
 	setup_publish http://127.0.0.1:19030 -issue ACME-9008 -row 1170
@@ -730,7 +738,7 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 	done
 	local try row
 	for try in 1 2 3; do
-		until_true 300 "the stream and the buckets placed on n1" placed
+		until_true 300 "the stream and the buckets placed on n1" "$logs/placement.log" placed
 		row=$((1170 + try))
 		[ "$try" = 1 ] && row=117
 		kill -STOP "${cluster_pids[1]}" "${cluster_pids[2]}"
@@ -739,7 +747,7 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 		judge 503-maybe-stored-in-process && break
 		echo "capture.sh: 503-maybe-stored-in-process: try $try answered $(jq -c '.response | {status, body}' "$out/503-maybe-stored-in-process.json" 2>/dev/null | cut -c1-400)"
 		for i in 1 2 3; do
-			until_true 120 "n$i's JetStream answering again" nats_healthy "823$i"
+			until_true 120 "n$i's JetStream answering again" "$logs/n$i.log" nats_healthy "823$i"
 		done
 	done
 	expect 503-maybe-stored-in-process
@@ -758,7 +766,7 @@ full_nats() { "$bin/nats" --server nats://127.0.0.1:4241 "$@"; }
 full_listener() {
 	listener full "$full_port" NATS_URLS=nats://127.0.0.1:4241 ENVOY_API_TOKEN="$token"
 	full_pid=$started
-	await_v1 "$full_port"
+	await_v1 "$full_port" "$logs/full.log"
 }
 
 # fill fills the listener's stream to its byte limit (1 MiB, its row's limit the full server's
@@ -789,7 +797,7 @@ listen: 127.0.0.1:4241
 http: 127.0.0.1:8241
 jetstream { store_dir: \"$work/full-nats\" }"
 	local full_nats_pid=$started
-	until_true 60 "the full NATS server answering" nats_healthy 8241
+	until_true 60 "the full NATS server answering" "$logs/full-nats.log" nats_healthy 8241
 	apply_table full-nats nats://127.0.0.1:4241 -row-max-bytes ENVOY_NOTIFICATIONS=1048576
 	full_listener
 	register "$full_port" ses_capture_full_a
@@ -842,11 +850,11 @@ listen: 127.0.0.1:4251
 http: 127.0.0.1:8251
 jetstream { store_dir: \"$work/receipt-nats\" }"
 	local receipt_nats_pid=$started
-	until_true 60 "the receipt NATS server answering" nats_healthy 8251
+	until_true 60 "the receipt NATS server answering" "$logs/receipt-nats.log" nats_healthy 8251
 	apply_table receipt-nats nats://127.0.0.1:4251
 	listener receipt 19050 NATS_URLS=nats://127.0.0.1:4251 ENVOY_API_TOKEN="$token"
 	local receipt_pid=$started
-	await_v1 19050
+	await_v1 19050 "$logs/receipt.log"
 	register_receipt 19050 ses_capture_receipt
 	claim 19050 ses_capture_receipt ACME-9011
 	capture 504-receipt-timeout http://127.0.0.1:19050 -issue ACME-9011 -row 121

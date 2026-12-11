@@ -325,8 +325,8 @@ ENVOY_URL=<listener> ENVOY_TOKEN_FILE=<0600 file> \
 bash packages/pi-envoy/scripts/smoke-registration-stall.sh --arm recover --local-stack
 ```
 
-`--local-stack` builds natsd and the listener from the checkout and runs both on loopback ports of
-its own, as `smoke-role-takeover.sh` does, so the run needs no deployment and no bearer: it ignores
+`--local-stack` builds natsd, fixturebuckets and the listener from the checkout, provisions NATS,
+and runs both services on loopback ports of its own, as `smoke-role-takeover.sh` does, so the run needs no deployment and no bearer: it ignores
 `ENVOY_URL` and `ENVOY_TOKEN_FILE`, says so, and keeps both out of the pane it spawns. Its one
 remaining live dependency is the model provider the pane's turn needs, which the pane inherits
 from the caller's environment. `--heartbeat-ms <n>` shortens the pane's refresh interval, which
@@ -337,12 +337,14 @@ that failed, and 2 is a refusal.
 ## local-stack.sh
 
 The loopback Envoy stack the two smokes above bring up, in one sourced file: the binary builds
-(`build_natsd`, `build_fixturebuckets`, `build_listener`, each taking the `packages/envoy`
-directory to build from, which is how `smoke-role-takeover.sh --base-rev` builds the listener
-from another revision), NATS provisioning (`provision_natsd`), the argv and assignments each
-service is run with (`set_natsd_argv`, `set_listener_env`), when it is up (`natsd_serving`,
-`listener_healthy`, polled with `poll_until`) and the addresses it reports it bound
-(`natsd_address`, `listener_addr`). Each service binds port 0 and names the port the
+(`build_natsd`, `build_fixturebuckets`, `build_listener`, each taking the `packages/envoy` directory
+to build from, which is how `smoke-role-takeover.sh --base-rev` builds the listener from another
+revision), NATS provisioning (`provision_natsd`), the argv and assignments each service is run with
+(`set_natsd_argv`, `set_listener_env`), when it is up (`natsd_serving`, `listener_healthy`, polled
+with `poll_until`) and the addresses it reports it bound (`natsd_address`, `listener_addr`).
+The caller starts natsd, waits for it to serve, runs `provision_natsd` once to create the copied buckets with fixturebuckets, and only then starts the listener.
+No listener creates a bucket it copies.
+Each service binds port 0 and names the port the
 kernel gave it: no port is picked free and handed to a service, since another process can take
 such a port before the service binds it. natsd listens on a loopback address it claims for itself
 (127.0.0.1 off Linux), on client and monitor ports the kernel chooses, and the smokes dial what its

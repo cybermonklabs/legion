@@ -258,9 +258,8 @@ func (f *forcedHub) barrierOffMetaLeader(t *testing.T, holdID string) int {
 // that holds the stream's one copy, which can be before the meta leader applies the delete; until
 // it does, the meta leader's STREAM.LIST names the stream, asks that member for its info, which no
 // one answers any more, and answers it missing after its own 4 s wait
-// (jsClusteredStreamListRequest), which the listing refuses (streams.ListStreams). CI's run
-// 48543134071 met it on 2.15.3: "$JS.API.STREAM.LIST at offset 0 answered missing
-// [ENVOY_HOLD_BARRIER]". Here the barrier's delete is held at the meta leader's api.worker while a
+// (jsClusteredStreamListRequest), which the listing refuses (streams.ListStreams). Here the
+// barrier's delete is held at the meta leader's api.worker while a
 // consumer of WORK is created, and the meta leader's meta layer is held at that consumer's
 // assignment (meta.apply), so it applies nothing after it, the delete among them, while the other
 // two members apply both and the stream's member answers the delete. The barrier then pages

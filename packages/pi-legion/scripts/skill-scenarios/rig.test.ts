@@ -157,7 +157,8 @@ const childEnv = {
 };
 /** Runs ARGV within WAIT's bound (spawnWithin), in childCwd, with childEnv and ENV over it.
  * The kept-notice row's rig.sh runs instead take the caller's whole environment in the checkout,
- * since the label's build needs the caller's Go and Bun caches. */
+ * since the label's build needs the caller's Go and Bun caches. nats_ready's probe gets PATH
+ * alone and is spawned asynchronously so this process can answer its INFO request. */
 function childSpawn(wait: Wait, argv: string[], env: Record<string, string> = {}) {
   return spawnWithin(wait, argv, { env: { ...childEnv, ...env }, cwd: childCwd });
 }
@@ -554,6 +555,81 @@ describe.skipIf(withoutPython)("nats_endpoint", () => {
       leaked: false,
     });
   });
+});
+
+test("services_down frees the NATS address lease after services_up returns", () => {
+  const dir = freshDir("services-address-lease");
+  const bin = path.join(dir, "bin");
+  const services = path.join(dir, "services");
+  const lease = path.join(dir, "lease");
+  const loopbackhost = path.join(dir, "loopbackhost");
+  mkdirSync(bin);
+  mkdirSync(services);
+  // The real claim/release helpers use this built stand-in. mkdir holds an exclusive lease:
+  // another claim must fail before services_down and succeed afterwards, not just record a call.
+  writeFileSync(
+    loopbackhost,
+    `#!/bin/sh\nowner="" release=""\n` +
+      `while [ "$#" -gt 0 ]; do\n` +
+      `  case "$1" in -owner) owner=$2 ;; -release) release=$2 ;; *) exit 2 ;; esac\n` +
+      `  shift 2\n` +
+      `done\n` +
+      `lease=${JSON.stringify(lease)}\n` +
+      `if [ -n "$release" ]; then\n` +
+      `  [ "$release" = 127.66.10.11 ] && [ "$(cat "$lease/owner")" = "$owner" ] || exit 1\n` +
+      `  rm "$lease/owner" && rmdir "$lease"\n` +
+      `else\n` +
+      `  mkdir "$lease" 2>/dev/null || exit 1\n` +
+      `  printf '%s\\n' "$owner" >"$lease/owner"\n` +
+      `  echo 127.66.10.11\n` +
+      `fi\n`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    path.join(bin, "go"),
+    `#!/bin/sh\n[ "$1" = -C ] && shift 2\n` +
+      `[ "$1" = build ] && [ "$2" = -o ] || exit 2\n` +
+      `cp "$FAKE_LOOPBACKHOST" "$3"\n`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    path.join(bin, "docker"),
+    `#!/bin/sh\ncase "$1" in\n` +
+      `  run) echo fixture-container ;;\n` +
+      `  logs) printf '[INF] Listening for client connections on 127.66.10.11:%s\\n[INF] Server is ready\\n' "$$" ;;\n` +
+      `  exec | rm) ;;\n` +
+      `  *) exit 2 ;;\n` +
+      `esac\n`,
+    { mode: 0o755 }
+  );
+  const result = bash(
+    `set -euo pipefail\n. "$1"\n` +
+      `${fn("fail")}\n${fn("given_services")}\n${fn("owner_only")}\n` +
+      `${fn("services_up")}\n${fn("services_down")}\n` +
+      `connections_needed() { per_run=1; needs=32; }\n` +
+      `until_true() { shift 2; "$@"; }\n` +
+      `listener_up() { envoy_port=$$; }\n` +
+      `stop_tree() { :; }\nnote() { :; }\n` +
+      // No socket is opened by the stand-ins, so keep even the modeled Postgres socket in S.
+      `mktemp() {\n` +
+      `  if [[ "$*" == "-d /tmp/rig-pg.XXXXXX" ]]; then command mktemp -d "$S/pg.XXXXXX";\n` +
+      `  else command mktemp "$@"; fi\n` +
+      `}\n` +
+      `unset SKILL_SCENARIOS_POSTGRES_URL SKILL_SCENARIOS_NATS_URL\n` +
+      `root=$2\nS=$3\ntag=fixture\npg_socket=""\n` +
+      `services_env=$S/env\nservices_postgres=$S/postgres-url\n` +
+      `services_up\n` +
+      `if "$S/loopbackhost" -owner "$$" >"$S/contender-host"; then\n` +
+      `  echo "the batch's address was free while its services were up" >&2; exit 1\n` +
+      `fi\n` +
+      `services_down\n` +
+      `"$S/loopbackhost" -owner "$$"\n` +
+      `release_nats_host`,
+    [path.join(root, "packages/envoy/scripts/lib/nats-host.sh"), root, services],
+    { PATH: `${bin}:${callerPath}`, FAKE_LOOPBACKHOST: loopbackhost }
+  );
+  expect(result).toEqual({ code: 0, stdout: "127.66.10.11\n", stderr: "" });
+  expect(existsSync(lease)).toBe(false);
 });
 
 describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {

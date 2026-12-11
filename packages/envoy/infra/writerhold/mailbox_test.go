@@ -318,6 +318,7 @@ func mailboxRefusedSettings(t *testing.T) {
 
 func mailboxInventoryFailures(t *testing.T) {
 	h := newHeldStack(t)
+	h.seedProtectedStreams()
 	ctx := mailboxTestContext(t)
 	url, lists := mailboxCrafted(t, ctx, nil)
 	op := &Operator{Connect: func(context.Context) (*nats.Conn, error) {

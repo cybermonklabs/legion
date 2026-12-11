@@ -124,7 +124,8 @@ func (h *heldBuckets) row() holdrecord.Row {
 	return row
 }
 
-// release ends the row's hold as `hold release` does, after awaiting stream leaders.
+// release ends the row's hold and awaits stream leaders.
+// Unlike `hold release`, this helper does not remove barrier keys.
 func (h *heldBuckets) release() {
 	h.t.Helper()
 	row := h.row()

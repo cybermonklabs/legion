@@ -52,7 +52,7 @@ const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|
            waits at its start gate as gated, and releases those with the recovery id RID once no
            connection but the auth service's remains.
   abort    --hold ID --reason R --nats URL...
-  release  --hold ID --reason R
+  release  --hold ID --reason R --nats URL...
   restore  [--bootstrap | --hold ID] --reason R
   prove    --hold ID --restored T=D...
   keygen   --signing-key-secret projects/P/secrets/` + SigningKeySecret + `
@@ -244,15 +244,14 @@ func (o options) usageProblem() string {
 		}
 		problems = append(problems, o.HubFlags.Problems("")...)
 		problems = append(problems, o.broker.problems()...)
-	case actionAbort:
+	case actionAbort, actionRelease:
 		add(need("hold", o.holdID))
-		// hub-restore's abort reconciles the daemon stores on an operator connection
+		// Each removes the barrier key on an operator connection before its row move
+		// (removeBarriers), and hub-restore's abort reconciles the daemon stores on one too
 		// (abortReconcile); with no URL nats.go would dial its own default with the operator's token.
 		if len(o.NATS) == 0 {
 			add("--nats is required: the hub's client URLs")
 		}
-	case actionRelease:
-		add(need("hold", o.holdID))
 	case actionRestore:
 		if o.bootstrap && o.holdID != "" {
 			add("--bootstrap and --hold are exclusive: --bootstrap writes the first row into an empty log")

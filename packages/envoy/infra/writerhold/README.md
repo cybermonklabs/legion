@@ -67,8 +67,8 @@ Writing a row is a separate operation: `hold restore` writes a lost row back, an
 | `hold prepare --workflow W --reason R` | Refuses a row that is not `released` (a second hold is refused), and otherwise moves the row to `prepare` under a new hold id and starts the hold's journal. It prints the hold id alone on stdout, so `id=$(envoy-infra hold prepare …)` takes it. |
 | `hold set (--hold ID \| --workflow W) --reason R --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H` | Runs the steps listed below and moves the row to `held`. Last before its intent it reads the serving broker (see "The serving broker's read" below) and prints what it read on stdout. |
 | `hold set --recovery RID [--hold ID] --reason R --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H` | The recovery mode, the set of a hub that lost its quorum, its store or its region, in a `store-recovery` hold: see "The recovery mode" below. |
-| `hold abort --hold ID --reason R --nats URL...` | The way out of a hold: see "Abort" below. It takes `--nats`, since a hub-restore abort connects to the hub to reconcile the daemon stores. |
-| `hold release --hold ID --reason R` | Ends a hold whose stops all left nothing changed, or whose workflow is complete. In hub-restore, each claim must first be on its expected disk, and after its row move it reads the disks again: a disk that changed between its check and its move (a restore outside any hold) is named, and it exits 1 with the hold released; a read that fails is UNKNOWN and claims no change. On a row restored `released` from `prepare`, whose hold has not ended, it is refused, naming `hold abort`. |
+| `hold abort --hold ID --reason R --nats URL...` | The way out of a hold: see "Abort" below. It takes `--nats`, since from `held` it removes the barrier key from every bucket before its row move (see "The barrier key at a hold's end" below), and a hub-restore abort reconciles the daemon stores on the hub. |
+| `hold release --hold ID --reason R --nats URL...` | Ends a hold whose stops all left nothing changed, or whose workflow is complete. In hub-restore, each claim must first be on its expected disk, and after its row move it reads the disks again: a disk that changed between its check and its move (a restore outside any hold) is named, and it exits 1 with the hold released; a read that fails is UNKNOWN and claims no change. Last before its row move it removes the barrier key from every bucket, which takes `--nats` (see "The barrier key at a hold's end" below). On a row restored `released` from `prepare`, whose hold has not ended, it is refused, naming `hold abort`. |
 | `hold restore [--bootstrap \| --hold ID] --reason R` | Writes a lost row back. See "Restore" below. |
 | `hold prove --hold ID --restored T=D...` | hub-restore's proof of the disks a restore landed on: a restart of the hub by eviction, with step 4's proof of each restored server. |
 | `hold keygen --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing` | Makes the operator's hold signing key and prints its public half. |
@@ -391,12 +391,13 @@ admitted in it: "the hold has ended: hold release is done".
 
 A held command's stop records every change its runs in the hold made and did not undo: each stream
 it made or changed, each consumer or stream it removed, and this hold's barrier key in each bucket
-the census put it in, which nothing deletes. It records `unchanged` only when no run changed
-anything outside the journal and every reading was whole. After an UNKNOWN it records `unknown:
-read <what the run read since its intent>; unread <what it could not read>; <what the runs
-changed>`, never `unchanged`. `hold release` follows only stops that record `unchanged`; over any
-other, `hold abort` is the way out. `hold set`'s own stops record no such account: its restart and
-its meta barrier change no stored data, and release's rule reads none of set's entries.
+the census put it in, which stays until `hold release` or `hold abort` removes it. It records
+`unchanged` only when no run changed anything outside the journal and every reading was whole.
+After an UNKNOWN it records `unknown: read <what the run read since its intent>; unread <what it
+could not read>; <what the runs changed>`, never `unchanged`. `hold release` follows only stops
+that record `unchanged`; over any other, `hold abort` is the way out. `hold set`'s own stops record
+no such account: its restart and its meta barrier change no stored data, and release's rule reads
+none of set's entries.
 
 `streams census` reads and reconciles every family the broker's cutover rows hold (`session`,
 `dispatch` and each `daemon/<P>`), as hub-restore's abort reads the daemon ones, and its convert
@@ -486,8 +487,9 @@ audit: the bound stands once it reads CLEAN.
   when the journal holds `hold set`'s `done` entry, because such a row was put back by a database
   writer. A prepared hold with no journal at all, where `hold prepare` moved the row and its
   journal insert did not land, takes the same path: with no journal there is no `hold set` entry.
-- In a set hold, it is admitted once a command has stopped and no intent is pending. It prints
-  what each stop left.
+- In a set hold, it is admitted once a command has stopped and no intent is pending.
+  It prints what each stop left.
+  Last before its row move it removes the barrier key from every bucket (see "The barrier key at a hold's end").
 - In hub-restore, after a done `hold prove`, it is admitted only after a stop. It then checks each
   claim against the newest done prove's disk, and names a proven disk that is gone (a 404, or
   another id under the name). Before it releases, it reconciles each daemon store of the
@@ -507,6 +509,26 @@ audit: the bound stands once it reads CLEAN.
   written), it deletes the cohort record alone and writes no entry, since there is no journal.
 - A crashed abort's rerun runs the whole abort again. An abort killed after its row move writes its
   `done` entry when rerun.
+
+## The barrier key at a hold's end
+
+A held command's bucket barrier (`ReadBucket`, and the census's on `KV_envoy_session_consumers`) puts `$KV.<bucket>.hold.barrier`, with the hold id as its value, in the bucket it reads.
+A command that stops leaves the key, and its stop names it.
+Last before the row leaves `held`, `hold release` and `hold abort` remove it from every bucket it can be in, `KV_envoy_session_consumers` and each copied bucket (`removeBarriers`).
+No reader, including an older one that does not skip the key, meets it once ordinary clients are admitted again.
+
+- `STREAM.NAMES` is read once, and must be whole.
+
+- Each bucket it lists takes `$JS.API.STREAM.PURGE.KV_<bucket>` filtered to exactly the key's subject, whatever its `STREAM.INFO` would answer.
+  Then the key read back with `STREAM.MSG.GET` (`last_by_subj`) must answer `message not found` (10037).
+  A stream purge by subject leaves no marker, where a KV delete or purge leaves one that the bucket's history of 1 keeps and an older reader reads.
+
+- A bucket it does not list holds no key, and takes no purge, only by the census's absence rule: every reply to its `STREAM.INFO` within the window is `stream not found` (10059), with at least one.
+  A leaderless group's member without a copy answers `stream not found` too, so one such reply proves nothing.
+  The cutover and selection-recovery workflows can stand `held` with `KV_envoy_session_consumers` absent, and a stopped recreate can leave a copied bucket absent.
+
+- Any other answer is UNKNOWN (exit 2): a listing that is not whole, a purge refused or unanswered, the key read back, a member that answers the stream present, a reply of another error, or none.
+  The command writes its stop, the row stays `held`, and its rerun purges again: the purge removes the key whichever hold left it.
 
 ## Restore
 

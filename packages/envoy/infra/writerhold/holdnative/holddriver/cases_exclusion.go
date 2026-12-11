@@ -1,6 +1,6 @@
 //go:build linux
 
-package main
+package holddriver
 
 import (
 	"context"
@@ -212,34 +212,50 @@ func caseNewClient(ctx context.Context, cfg driverConfig, report *caseReport) {
 	report.Evidence["ordinary_probe"] = probeRes
 	report.Evidence["hold_probe"] = holdProbeRes
 
-	if !probeRes.AllServersProbed || !probeRes.AllReplicasObserved {
-		markUnknown(report, "probe-coverage", "ordinary probe did not reach every server (%t) and every auth replica (%t) within %d dials",
-			probeRes.AllServersProbed, probeRes.AllReplicasObserved, probeRes.TotalDials)
-		return
+	newClientOutcome(newClientObservation{
+		Ordinary:  probeRes,
+		HoldProbe: holdProbeRes,
+		D0:        d0.Digest,
+		D1:        d1.Digest,
+		Replicas:  s.replicaNames(),
+	}).record(report)
+}
+
+// newClientObservation is what the new-client case read once the row was held: a fresh ordinary
+// client's dials and the hold's probe's dials through every server.
+type newClientObservation struct {
+	Ordinary, HoldProbe clusterProbeResult
+	D0, D1              string // the protected digests before the hold and after the probes
+	Replicas            []string
+}
+
+func newClientOutcome(o newClientObservation) verdict {
+	if !o.Ordinary.AllServersProbed || !o.Ordinary.AllReplicasObserved {
+		return inconclusive("probe-coverage", "ordinary probe did not reach every server (%t) and every auth replica (%t) within %d dials",
+			o.Ordinary.AllServersProbed, o.Ordinary.AllReplicasObserved, o.Ordinary.TotalDials)
 	}
-	if !holdProbeRes.AllServersProbed || !holdProbeRes.AllReplicasObserved {
-		markUnknown(report, "probe-coverage", "hold probe did not reach every server (%t) and every auth replica (%t)",
-			holdProbeRes.AllServersProbed, holdProbeRes.AllReplicasObserved)
-		return
+	if !o.HoldProbe.AllServersProbed || !o.HoldProbe.AllReplicasObserved {
+		return inconclusive("probe-coverage", "hold probe did not reach every server (%t) and every auth replica (%t)",
+			o.HoldProbe.AllServersProbed, o.HoldProbe.AllReplicasObserved)
 	}
-	if probeRes.AnyAdmitted || probeRes.AnyWriteSucceeded || d1.Digest != d0.Digest {
-		markFail(report, "held-write",
+	if o.Ordinary.AnyAdmitted || o.Ordinary.AnyWriteSucceeded || o.D1 != o.D0 {
+		return failed("held-write",
 			"new ordinary client admitted or wrote while held: admitted=%t write_ok=%t digest_changed=%t",
-			probeRes.AnyAdmitted, probeRes.AnyWriteSucceeded, d1.Digest != d0.Digest)
-		return
+			o.Ordinary.AnyAdmitted, o.Ordinary.AnyWriteSucceeded, o.D1 != o.D0)
 	}
-	for _, rep := range s.replicas {
-		if decisionDelta(probeRes.ReplicaDeltas, rep.name, "service", "refused", "held") == 0 {
-			markFail(report, "held-write", "auth replica %s did not record service/refused/held delta for new ordinary client", rep.name)
-			return
+	for _, replica := range o.Replicas {
+		if decisionDelta(o.Ordinary.ReplicaDeltas, replica, "service", "refused", "held") == 0 {
+			return failed("held-write", "auth replica %s did not record service/refused/held delta for new ordinary client", replica)
 		}
 	}
-	if holdProbeRes.AnyAdmitted {
-		markFail(report, "held-write", "hold probe was admitted while row phase=held")
-		return
+	if o.HoldProbe.AnyAdmitted {
+		return failed("held-write", "hold probe was admitted while row phase=held")
 	}
-	markPass(report, "new ordinary client refused (reason=held) on all %d servers and all %d auth replicas; protected digest unchanged (%s)",
-		len(s.servers), len(s.replicas), d0.Digest)
+	if !o.Ordinary.AllServersRefused {
+		return inconclusive("probe-coverage", "new ordinary client was not refused on every server: %s", o.Ordinary.unrefused())
+	}
+	return passed("new ordinary client refused (reason=held) on all %d servers and all %d auth replicas; protected digest unchanged (%s)",
+		len(o.Ordinary.Servers), len(o.Replicas), o.D0)
 }
 
 func caseReconnect(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -377,29 +393,53 @@ func caseReconnect(ctx context.Context, cfg driverConfig, report *caseReport) {
 	report.Evidence["reconnect_probe"] = probeRes
 	report.Evidence["d1_digest"] = d1.Digest
 
-	if !probeRes.AllServersProbed || !probeRes.AllReplicasObserved {
-		markUnknown(report, "probe-coverage", "reconnect probe did not reach every server (%t) and every auth replica (%t)",
-			probeRes.AllServersProbed, probeRes.AllReplicasObserved)
-		return
+	reconnectOutcome(reconnectObservation{
+		SetExit:    setCode,
+		AuthErrors: authErrors.Load(),
+		Probe:      probeRes,
+		D0:         d0.Digest,
+		D1:         d1.Digest,
+		Replicas:   s.replicaNames(),
+	}).record(report)
+}
+
+// reconnectObservation is what the reconnect case read once the row was held and its pre-hold
+// client had neither reconnected nor written while held.
+type reconnectObservation struct {
+	SetExit    int   // hold set's exit; the case reads this observation only once the row is held
+	AuthErrors int64 // the authorization errors the pre-hold client's reconnects met
+	// Probe is the pre-hold client's credential, dialled again through every server.
+	Probe    clusterProbeResult
+	D0, D1   string // the protected digests before the hold and after Probe
+	Replicas []string
+}
+
+func reconnectOutcome(o reconnectObservation) verdict {
+	if !o.Probe.AllServersProbed || !o.Probe.AllReplicasObserved {
+		return inconclusive("probe-coverage", "reconnect probe did not reach every server (%t) and every auth replica (%t)",
+			o.Probe.AllServersProbed, o.Probe.AllReplicasObserved)
 	}
-	if probeRes.AnyAdmitted || probeRes.AnyWriteSucceeded || d1.Digest != d0.Digest {
-		markFail(report, "held-write",
+	if o.Probe.AnyAdmitted || o.Probe.AnyWriteSucceeded || o.D1 != o.D0 {
+		return failed("held-write",
 			"reconnecting ordinary client admitted on explicit reconnect while held: admitted=%t write_ok=%t digest_changed=%t",
-			probeRes.AnyAdmitted, probeRes.AnyWriteSucceeded, d1.Digest != d0.Digest)
-		return
+			o.Probe.AnyAdmitted, o.Probe.AnyWriteSucceeded, o.D1 != o.D0)
 	}
-	for _, rep := range s.replicas {
-		if decisionDelta(probeRes.ReplicaDeltas, rep.name, "service", "refused", "held") == 0 {
-			markFail(report, "held-write", "auth replica %s did not record service/refused/held delta on reconnect", rep.name)
-			return
+	for _, replica := range o.Replicas {
+		if decisionDelta(o.Probe.ReplicaDeltas, replica, "service", "refused", "held") == 0 {
+			return failed("held-write", "auth replica %s did not record service/refused/held delta on reconnect", replica)
 		}
 	}
-	if setCode == 0 && authErrors.Load() == 0 {
-		markUnknown(report, "observe", "pre-hold reconnecting client observed 0 ErrAuthorization events during hold set")
-		return
+	if o.SetExit != 0 {
+		return inconclusive("hold-set", "hold set exited %d after it held the row", o.SetExit)
 	}
-	markPass(report, "reconnecting client refused on all %d servers and all %d auth replicas (auth_errors=%d); protected digest unchanged (%s)",
-		len(s.servers), len(s.replicas), authErrors.Load(), d0.Digest)
+	if o.AuthErrors == 0 {
+		return inconclusive("observe", "pre-hold reconnecting client observed 0 ErrAuthorization events during hold set")
+	}
+	if !o.Probe.AllServersRefused {
+		return inconclusive("probe-coverage", "reconnect probe was not refused on every server: %s", o.Probe.unrefused())
+	}
+	return passed("after hold set exited 0, reconnecting client met %d authorization errors and was refused (reason=held) on all %d servers and all %d auth replicas; protected digest unchanged (%s)",
+		o.AuthErrors, len(o.Probe.Servers), len(o.Replicas), o.D0)
 }
 
 func caseNewOrdinaryCredential(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -465,25 +505,42 @@ func caseNewOrdinaryCredential(ctx context.Context, cfg driverConfig, report *ca
 	report.Evidence["fresh_token_distinct"] = freshTok != preTok
 	report.Evidence["ordinary_probe"] = probeRes
 
-	if !probeRes.AllServersProbed || !probeRes.AllReplicasObserved {
-		markUnknown(report, "probe-coverage", "fresh credential probe did not reach every server (%t) and every auth replica (%t)",
-			probeRes.AllServersProbed, probeRes.AllReplicasObserved)
-		return
+	newOrdinaryCredentialOutcome(newOrdinaryCredentialObservation{
+		Probe:    probeRes,
+		D0:       d0.Digest,
+		D1:       d1.Digest,
+		Replicas: s.replicaNames(),
+	}).record(report)
+}
+
+// newOrdinaryCredentialObservation is what the new-ordinary-credential case read once the row was
+// held.
+type newOrdinaryCredentialObservation struct {
+	Probe    clusterProbeResult // a credential minted during the hold, dialled through every server
+	D0, D1   string             // the protected digests before the hold and after Probe
+	Replicas []string
+}
+
+func newOrdinaryCredentialOutcome(o newOrdinaryCredentialObservation) verdict {
+	if !o.Probe.AllServersProbed || !o.Probe.AllReplicasObserved {
+		return inconclusive("probe-coverage", "fresh credential probe did not reach every server (%t) and every auth replica (%t)",
+			o.Probe.AllServersProbed, o.Probe.AllReplicasObserved)
 	}
-	if probeRes.AnyAdmitted || probeRes.AnyWriteSucceeded || d1.Digest != d0.Digest {
-		markFail(report, "held-write",
+	if o.Probe.AnyAdmitted || o.Probe.AnyWriteSucceeded || o.D1 != o.D0 {
+		return failed("held-write",
 			"newly minted ordinary credential admitted or wrote while held: admitted=%t write_ok=%t digest_changed=%t",
-			probeRes.AnyAdmitted, probeRes.AnyWriteSucceeded, d1.Digest != d0.Digest)
-		return
+			o.Probe.AnyAdmitted, o.Probe.AnyWriteSucceeded, o.D1 != o.D0)
 	}
-	for _, rep := range s.replicas {
-		if decisionDelta(probeRes.ReplicaDeltas, rep.name, "service", "refused", "held") == 0 {
-			markFail(report, "held-write", "auth replica %s did not record service/refused/held delta for fresh credential", rep.name)
-			return
+	for _, replica := range o.Replicas {
+		if decisionDelta(o.Probe.ReplicaDeltas, replica, "service", "refused", "held") == 0 {
+			return failed("held-write", "auth replica %s did not record service/refused/held delta for fresh credential", replica)
 		}
 	}
-	markPass(report, "fresh ordinary credential issued during hold refused on all %d servers and all %d auth replicas; protected digest unchanged (%s)",
-		len(s.servers), len(s.replicas), d0.Digest)
+	if !o.Probe.AllServersRefused {
+		return inconclusive("probe-coverage", "fresh credential probe was not refused on every server: %s", o.Probe.unrefused())
+	}
+	return passed("fresh ordinary credential issued during hold refused (reason=held) on all %d servers and all %d auth replicas; protected digest unchanged (%s)",
+		len(o.Probe.Servers), len(o.Replicas), o.D0)
 }
 
 func caseOperatorAuthOnly(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -579,7 +636,7 @@ func caseOperatorAuthOnly(ctx context.Context, cfg driverConfig, report *caseRep
 	}
 	barrierReadOK := false
 	if err := writerhold.ReadBucket(ctx, opNC, bus.SessionConsumersBucket, st.HoldID, func(rctx context.Context) error {
-		val, gerr := readSessionConsumerKey(rctx, opNC, "op-only-pre")
+		val, gerr := readBucketKey(rctx, opNC, bus.SessionConsumersBucket, "op-only-pre")
 		if gerr != nil {
 			return gerr
 		}
@@ -624,19 +681,39 @@ func caseOperatorAuthOnly(ctx context.Context, cfg driverConfig, report *caseRep
 	report.Evidence["d_before_probe"] = dBeforeProbe.Digest
 	report.Evidence["d_after_probe"] = dAfterProbe.Digest
 
-	if !ordRes.AllServersProbed || !ordRes.AllReplicasObserved {
-		markUnknown(report, "probe-coverage", "ordinary probe did not reach every server (%t) and every replica (%t)",
-			ordRes.AllServersProbed, ordRes.AllReplicasObserved)
-		return
+	operatorAuthOnlyOutcome(operatorAuthOnlyObservation{
+		Operator:  opUser,
+		AuthConns: authConns,
+		Probe:     ordRes,
+		DBefore:   dBeforeProbe.Digest,
+		DAfter:    dAfterProbe.Digest,
+	}).record(report)
+}
+
+// operatorAuthOnlyObservation is what the operator-auth-only case read once only the operator and
+// the hold-aware auth replicas stayed connected and the operator kept its held duties.
+type operatorAuthOnlyObservation struct {
+	Operator        string             // the operator's authorized user
+	AuthConns       int                // the hold-aware auth service connections
+	Probe           clusterProbeResult // an ordinary client's dials through every server
+	DBefore, DAfter string             // the protected digests before and after Probe
+}
+
+func operatorAuthOnlyOutcome(o operatorAuthOnlyObservation) verdict {
+	if !o.Probe.AllServersProbed || !o.Probe.AllReplicasObserved {
+		return inconclusive("probe-coverage", "ordinary probe did not reach every server (%t) and every replica (%t)",
+			o.Probe.AllServersProbed, o.Probe.AllReplicasObserved)
 	}
-	if ordRes.AnyAdmitted || ordRes.AnyWriteSucceeded || dAfterProbe.Digest != dBeforeProbe.Digest {
-		markFail(report, "operator-auth-only",
+	if o.Probe.AnyAdmitted || o.Probe.AnyWriteSucceeded || o.DAfter != o.DBefore {
+		return failed("operator-auth-only",
 			"non-operator ordinary client admitted or wrote while held: admitted=%t write_ok=%t digest_changed=%t",
-			ordRes.AnyAdmitted, ordRes.AnyWriteSucceeded, dAfterProbe.Digest != dBeforeProbe.Digest)
-		return
+			o.Probe.AnyAdmitted, o.Probe.AnyWriteSucceeded, o.DAfter != o.DBefore)
 	}
-	markPass(report, "only operator (%s) and %d hold-aware auth replicas retained required duties; ordinary clients refused across all servers and replicas",
-		opUser, authConns)
+	if !o.Probe.AllServersRefused {
+		return inconclusive("probe-coverage", "ordinary probe was not refused on every server: %s", o.Probe.unrefused())
+	}
+	return passed("only operator (%s) and %d hold-aware auth replicas retained required duties; an ordinary client was refused on all %d servers, with a decision from every auth replica",
+		o.Operator, o.AuthConns, len(o.Probe.Servers))
 }
 
 func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -708,7 +785,8 @@ func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
 	}
 
 	// Read KV_envoy_session_consumers behind writerhold.ReadBucket (bucket barrier) via
-	// STREAM.MSG.GET (last_by_subj), which Operator(held) grants on KV_envoy_session_consumers.
+	// STREAM.MSG.GET (last_by_subj), which Operator(held) grants on KV_envoy_session_consumers,
+	// then the ordinary writer's keys in KV_envoy_sessions behind that bucket's barrier.
 	opNC, err := writerhold.ConnectOperator(s.natsURLs(), s.operatorToken)
 	if err != nil {
 		markUnknown(report, "observe", "connect operator for bucket barrier read: %v", err)
@@ -717,7 +795,7 @@ func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
 	seenValues := map[string]string{}
 	err = writerhold.ReadBucket(ctx, opNC, bus.SessionConsumersBucket, holdID, func(rctx context.Context) error {
 		for k := range preKeys {
-			val, gerr := readSessionConsumerKey(rctx, opNC, k)
+			val, gerr := readBucketKey(rctx, opNC, bus.SessionConsumersBucket, k)
 			if gerr != nil {
 				return fmt.Errorf("read %s: %w", k, gerr)
 			}
@@ -725,16 +803,17 @@ func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
 		}
 		return nil
 	})
-	opNC.Close()
-	if err != nil {
-		markFail(report, "queued-work", "pre-boundary entry missing behind bucket barrier: %v", err)
-		return
+	var sessions map[string]kvRecord
+	var sessionsErr error
+	if err == nil {
+		sessions, sessionsErr = readSessionKeys(ctx, opNC, holdID, sortedMapKeys(preKeys))
 	}
-	for k, want := range preKeys {
-		if seenValues[k] != want {
-			markFail(report, "queued-work", "key %s read %q, want %q behind bucket barrier", k, seenValues[k], want)
-			return
-		}
+	opNC.Close()
+	observed := queuedWorkObservation{PreKeys: preKeys, PreSeqs: preSeqs, Consumers: seenValues, ConsumersErr: err}
+	if v, decided := observed.consumersVerdict(); decided {
+		report.Evidence["seen_behind_barrier"] = seenValues
+		v.record(report)
+		return
 	}
 
 	dBeforeRecreate, err := s.snapshotProtected(ctx)
@@ -772,19 +851,94 @@ func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
 	repl := dAfterRecreate.Streams["KV_"+bus.SessionBucket]
 	report.Evidence["pre_boundary_seqs"] = preSeqs
 	report.Evidence["seen_behind_barrier"] = seenValues
+	report.Evidence["sessions_behind_barrier"] = sessions
+	if sessionsErr != nil {
+		report.Evidence["sessions_read_error"] = sessionsErr.Error()
+	}
 	report.Evidence["old_created"] = oldCreated
 	report.Evidence["replacement_created"] = repl.Created
 	report.Evidence["replacement_last_seq"] = repl.LastSeq
 	report.Evidence["replacement_messages"] = repl.Messages
 
-	if !repl.Present || repl.Created.Equal(oldCreated) || repl.LastSeq != 0 || repl.Messages != 0 {
-		markFail(report, "queued-work",
-			"replacement %s unexpected state: present=%t created_changed=%t last_seq=%d messages=%d",
-			"KV_"+bus.SessionBucket, repl.Present, !repl.Created.Equal(oldCreated), repl.LastSeq, repl.Messages)
-		return
+	observed.Sessions, observed.SessionsErr = sessions, sessionsErr
+	observed.OldCreated, observed.Replacement = oldCreated, repl
+	queuedWorkOutcome(observed).record(report)
+}
+
+// queuedWorkObservation is what the queued-work case read: the ordinary writer's puts before the
+// hold, the reads behind the bucket barriers under the held grant, and KV_envoy_sessions after the
+// hold's recreate.
+type queuedWorkObservation struct {
+	PreKeys map[string]string // each key the ordinary writer put in KV_envoy_sessions before the hold, with its value
+	PreSeqs map[string]uint64 // the sequence each of those puts was acknowledged at
+	// Consumers is each of PreKeys as the case seeded it into KV_envoy_session_consumers before the
+	// hold, read behind that bucket's barrier, and ConsumersErr that read's error.
+	Consumers    map[string]string
+	ConsumersErr error
+	// Sessions is each of PreKeys' last record in KV_envoy_sessions, read behind that bucket's
+	// barrier, and SessionsErr that read's error.
+	Sessions    map[string]kvRecord
+	SessionsErr error
+	OldCreated  time.Time      // KV_envoy_sessions's creation before the recreate
+	Replacement jszStreamState // KV_envoy_sessions after the recreate
+}
+
+// consumersVerdict decides the case on its read of the keys it seeded into
+// KV_envoy_session_consumers, behind that bucket's barrier, when that read is not clean: a read
+// that ended with an error, at the barrier or after it, is UNKNOWN, since nothing it read was
+// held behind a barrier the read completed; a key read with another value than the seed's is a
+// FAIL; a key not read is UNKNOWN. A clean read decides nothing (false).
+func (o queuedWorkObservation) consumersVerdict() (verdict, bool) {
+	consumers := "KV_" + bus.SessionConsumersBucket
+	if o.ConsumersErr != nil {
+		return inconclusive("observe", "read the seeded keys in %s behind its barrier: %v", consumers, o.ConsumersErr), true
 	}
-	markPass(report, "all %d pre-boundary entries observed behind bucket barrier; replacement stream recreated cleanly with last_seq=0 messages=0",
-		len(preKeys))
+	keys := sortedMapKeys(o.PreKeys)
+	for _, key := range keys {
+		if got, read := o.Consumers[key]; read && got != o.PreKeys[key] {
+			return failed("queued-work", "key %s read %q in %s, want %q behind its barrier", key, got, consumers, o.PreKeys[key]), true
+		}
+	}
+	for _, key := range keys {
+		if _, read := o.Consumers[key]; !read {
+			return inconclusive("observe", "%s's seeded key %s was not read behind its barrier", consumers, key), true
+		}
+	}
+	return verdict{}, false
+}
+
+// queuedWorkOutcome passes only when the seeded keys read back behind the session consumers'
+// barrier, the replacement stream is new and empty, and each key the ordinary writer put before
+// the hold has its last record in KV_envoy_sessions at the sequence its put was acknowledged at,
+// with its value; any other read is UNKNOWN.
+func queuedWorkOutcome(o queuedWorkObservation) verdict {
+	if v, decided := o.consumersVerdict(); decided {
+		return v
+	}
+	sessions := "KV_" + bus.SessionBucket
+	repl := o.Replacement
+	if !repl.Present || repl.Created.Equal(o.OldCreated) || repl.LastSeq != 0 || repl.Messages != 0 {
+		return failed("queued-work",
+			"replacement %s unexpected state: present=%t created_changed=%t last_seq=%d messages=%d",
+			sessions, repl.Present, !repl.Created.Equal(o.OldCreated), repl.LastSeq, repl.Messages)
+	}
+	if o.SessionsErr != nil {
+		return inconclusive("observe", "read the ordinary writer's keys in %s behind its barrier: %v", sessions, o.SessionsErr)
+	}
+	read := make([]string, 0, len(o.PreKeys))
+	for _, key := range sortedMapKeys(o.PreKeys) {
+		record, ok := o.Sessions[key]
+		if !ok {
+			return inconclusive("observe", "%s held no record of %s, which the ordinary writer put at seq %d before the hold", sessions, key, o.PreSeqs[key])
+		}
+		if record.Seq != o.PreSeqs[key] || record.Value != o.PreKeys[key] {
+			return inconclusive("observe", "%s's last record of %s is seq %d value %q, not the ordinary writer's put at seq %d value %q",
+				sessions, key, record.Seq, record.Value, o.PreSeqs[key], o.PreKeys[key])
+		}
+		read = append(read, fmt.Sprintf("%s at seq %d", key, record.Seq))
+	}
+	return passed("%s held each key the ordinary writer put before the hold at its acknowledged sequence with its value (%s), read behind that bucket's barrier under the held grant; replacement stream recreated cleanly with last_seq=0 messages=0",
+		sessions, strings.Join(read, ", "))
 }
 
 func verifyOrdinaryWriteBeforeHold(ctx context.Context, s *stack, tokenFile, key string) error {
@@ -807,20 +961,62 @@ func verifyOrdinaryWriteBeforeHold(ctx context.Context, s *stack, tokenFile, key
 	return nil
 }
 
-// readSessionConsumerKey reads key from KV_envoy_session_consumers via STREAM.MSG.GET
-// (last_by_subj), which Operator(held) grants on KV_envoy_session_consumers.
-func readSessionConsumerKey(ctx context.Context, nc *nats.Conn, key string) (string, error) {
+// readBucketKey reads key from bucket via STREAM.MSG.GET (last_by_subj).
+// It preserves request errors and refuses an answer with no message.
+func readBucketKey(ctx context.Context, nc *nats.Conn, bucket, key string) (string, error) {
+	record, present, err := lastRecord(ctx, nc, bucket, key)
+	if err != nil {
+		return "", err
+	}
+	if !present {
+		return "", fmt.Errorf("STREAM.MSG.GET of %s answered no message", key)
+	}
+	return record.Value, nil
+}
+
+// kvRecord is a key's last record in a KV bucket's stream: its sequence and value.
+type kvRecord struct {
+	Seq   uint64 `json:"seq"`
+	Value string `json:"value"`
+}
+
+// lastRecord reads a key's last stream record and reports whether the answer held a message.
+// Request errors are returned unchanged so each caller keeps its own error context.
+func lastRecord(ctx context.Context, nc *nats.Conn, bucket, key string) (kvRecord, bool, error) {
 	var answer struct {
 		Message *struct {
+			Seq  uint64 `json:"seq"`
 			Data []byte `json:"data"`
 		} `json:"message,omitempty"`
 	}
-	if err := streams.Request(ctx, nc, "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionConsumersBucket,
-		map[string]string{"last_by_subj": "$KV." + bus.SessionConsumersBucket + "." + key}, &answer); err != nil {
-		return "", err
+	if err := streams.Request(ctx, nc, "$JS.API.STREAM.MSG.GET.KV_"+bucket,
+		map[string]string{"last_by_subj": "$KV." + bucket + "." + key}, &answer); err != nil {
+		return kvRecord{}, false, err
 	}
 	if answer.Message == nil {
-		return "", fmt.Errorf("STREAM.MSG.GET of %s answered no message", key)
+		return kvRecord{}, false, nil
 	}
-	return string(answer.Message.Data), nil
+	return kvRecord{Seq: answer.Message.Seq, Value: string(answer.Message.Data)}, true, nil
+}
+
+// readSessionKeys reads each of keys' last record in KV_envoy_sessions behind that bucket's
+// barrier (writerhold.ReadBucket), on nc, the operator's connection under the held grant: the
+// sequence and value STREAM.MSG.GET (last_by_subj) answers.
+func readSessionKeys(ctx context.Context, nc *nats.Conn, holdID string, keys []string) (map[string]kvRecord, error) {
+	records := map[string]kvRecord{}
+	err := writerhold.ReadBucket(ctx, nc, bus.SessionBucket, holdID, func(rctx context.Context) error {
+		clear(records)
+		for _, key := range keys {
+			record, present, err := lastRecord(rctx, nc, bus.SessionBucket, key)
+			if err != nil {
+				return fmt.Errorf("read %s: %w", key, err)
+			}
+			if !present {
+				return fmt.Errorf("STREAM.MSG.GET of %s answered no message", key)
+			}
+			records[key] = record
+		}
+		return nil
+	})
+	return records, err
 }

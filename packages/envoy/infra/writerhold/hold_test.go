@@ -161,7 +161,7 @@ func (h *heldStack) run(args ...string) (int, string, string) {
 	if args[0] == actionSet || args[0] == actionProve || args[0] == actionSelectionTTLRewrite {
 		full = append(full, "--probe-token-file", "/dev/null")
 	}
-	if args[0] == actionSet || args[0] == actionProve || args[0] == actionAbort || args[0] == actionSelectionTTLAudit || args[0] == actionSelectionTTLRewrite {
+	if args[0] == actionSet || args[0] == actionProve || args[0] == actionAbort || args[0] == actionRelease || args[0] == actionSelectionTTLAudit || args[0] == actionSelectionTTLRewrite {
 		full = append(full, "--nats", h.s.Cluster.URL())
 	}
 	if args[0] == actionSet || args[0] == actionBrokerCheck {

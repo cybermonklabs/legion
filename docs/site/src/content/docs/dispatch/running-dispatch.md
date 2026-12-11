@@ -58,12 +58,15 @@ A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet side
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
 handed each server's host name unresolved.
-Dispatch's server, like the Envoy listener, makes and changes no stream or bucket: the
-provisioning step makes `ENVOY_NOTIFICATIONS` and the webhook redelivery bucket, and a bus that
-answers that the stream does not exist ends Dispatch's start, naming it. `ENVOY_NATS_REPLICAS`,
-`ENVOY_STREAM_MAX_BYTES` and `ENVOY_STREAMS_OPERATOR_MADE=1` are retired: each one set is logged once
-at start and changes nothing
-([Keeping the stream](/legion/dispatch/envoy/#keeping-the-stream)).
+
+Dispatch's server, like the Envoy listener, makes and changes no stream or bucket.
+The provisioning step makes `ENVOY_NOTIFICATIONS` and the webhook redelivery bucket.
+A bus that answers that the notification stream does not exist ends Dispatch's start, naming it.
+`ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` are retired: each one set is logged once at start and changes nothing.
+`ENVOY_STREAMS_OPERATOR_MADE=1`, or unset, selects the only serving mode; `0` or any other value refuses startup.
+A missing redelivery bucket fails the sweep's open, and the next sweep tries again.
+Each error names the missing stream; Dispatch creates neither while it waits.
+The operator procedures and deployment order are in `packages/envoy/infra/README.md`, under `envoy-infra streams` and `envoy-infra topology`.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the

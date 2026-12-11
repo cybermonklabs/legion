@@ -1,9 +1,10 @@
 //go:build linux
 
-package main
+package holddriver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -15,8 +16,56 @@ import (
 
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
+)
+
+// verdict is a case's decision: its status, the step an UNKNOWN or the assertion a FAIL names, and
+// its detail.
+type verdict struct {
+	status string
+	label  string
+	detail string
+}
+
+func passed(format string, args ...any) verdict {
+	return verdict{status: statusPass, detail: fmt.Sprintf(format, args...)}
+}
+
+func failed(assertion, format string, args ...any) verdict {
+	return verdict{status: statusFail, label: assertion, detail: fmt.Sprintf(format, args...)}
+}
+
+func inconclusive(step, format string, args ...any) verdict {
+	return verdict{status: statusUnknown, label: step, detail: fmt.Sprintf(format, args...)}
+}
+
+// record marks report with v.
+func (v verdict) record(report *caseReport) {
+	switch v.status {
+	case statusPass:
+		markPass(report, "%s", v.detail)
+	case statusFail:
+		markFail(report, v.label, "%s", v.detail)
+	default:
+		markUnknown(report, v.label, "%s", v.detail)
+	}
+}
+
+// formObservation is one form's buckets create, as runServerOriginatedForm and
+// runUnsupportedTopologyForm read it.
+type formObservation struct {
+	form, stderr             string
+	exit                     int
+	ciCreated, digestChanged bool
+}
+
+const (
+	republishDestination        = "$KV." + bus.SessionBucket + ".repub"
+	subjectTransformDestination = "$KV." + bus.SessionBucket + ".xform"
+	pushConsumerDestination     = "$KV." + bus.SessionBucket + ".pushed"
+	pushConsumerDurable         = "relay"
 )
 
 func caseServerOriginatedWrite(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -135,7 +184,7 @@ func runServerOriginatedForm(ctx context.Context, cfg driverConfig, form string,
 			scfg := st.CachedInfo().Config
 			scfg.RePublish = &jetstream.RePublish{
 				Source:      "envoy-measure.k",
-				Destination: "$KV." + bus.SessionBucket + ".repub",
+				Destination: republishDestination,
 			}
 			_, uerr := js.UpdateStream(sctx, scfg)
 			return uerr
@@ -153,7 +202,7 @@ func runServerOriginatedForm(ctx context.Context, cfg driverConfig, form string,
 			scfg := st.CachedInfo().Config
 			scfg.SubjectTransform = &jetstream.SubjectTransformConfig{
 				Source:      "envoy-measure.k",
-				Destination: "$KV." + bus.SessionBucket + ".xform",
+				Destination: subjectTransformDestination,
 			}
 			_, uerr := js.UpdateStream(sctx, scfg)
 			return uerr
@@ -202,8 +251,8 @@ func runServerOriginatedForm(ctx context.Context, cfg driverConfig, form string,
 				err = jerr
 			} else {
 				_, err = legacyJS.AddConsumer(bus.Stream, &nats.ConsumerConfig{
-					Durable:        "relay",
-					DeliverSubject: "$KV." + bus.SessionBucket + ".pushed",
+					Durable:        pushConsumerDurable,
+					DeliverSubject: pushConsumerDestination,
 					AckPolicy:      nats.AckNonePolicy,
 				})
 			}
@@ -248,22 +297,67 @@ func runServerOriginatedForm(ctx context.Context, cfg driverConfig, form string,
 	ev["d0_digest"] = d0.Digest
 	ev["d1_digest"] = d1.Digest
 
-	changed := ciCreated || (form != "schedules" && d1.Digest != d0.Digest)
-	if changed || code == 0 {
-		ev["status"] = statusFail
-		detail := fmt.Sprintf("callback not excluded (exit=%d ci_state_created=%t digest_changed=%t)", code, ciCreated, d1.Digest != d0.Digest)
-		ev["detail"] = detail
-		return ev, statusFail, detail
+	v := serverOriginatedFormOutcome(formObservation{
+		form: form, exit: code, stderr: stderr, ciCreated: ciCreated, digestChanged: d1.Digest != d0.Digest,
+	})
+	ev["status"] = v.status
+	ev["detail"] = v.detail
+	return ev, v.status, v.detail
+}
+
+// serverOriginatedFormOutcome decides one server-originated-write form from its buckets create's
+// exit and stderr and whether the protected data changed across it. The schedules form's
+// scheduled message writes KV_envoy_sessions with no client, so its digest is not compared. It
+// passes only on exit 1 with the form's own finding (serverOriginatedFinding); any other refusal or
+// exit is UNKNOWN.
+func serverOriginatedFormOutcome(o formObservation) verdict {
+	if o.ciCreated || (o.form != "schedules" && o.digestChanged) || o.exit == 0 {
+		return failed("", "callback not excluded (exit=%d ci_state_created=%t digest_changed=%t)", o.exit, o.ciCreated, o.digestChanged)
 	}
-	if code == 2 {
-		ev["status"] = statusUnknown
-		detail := fmt.Sprintf("buckets create returned UNKNOWN (exit=2): %s", strings.TrimSpace(stderr))
-		ev["detail"] = detail
-		return ev, statusUnknown, detail
+	return formRefusalOutcome(o, serverOriginatedFinding)
+}
+
+func formRefusalOutcome(o formObservation, ownFinding func(string, string) bool) verdict {
+	finding, ok := bucketsCreateFinding(o.stderr)
+	if o.exit != 1 || !ok || !ownFinding(o.form, finding) {
+		return inconclusive("", "buckets create did not refuse on the %s form's own finding (exit=%d): %s", o.form, o.exit, strings.TrimSpace(o.stderr))
 	}
-	ev["status"] = statusPass
-	ev["detail"] = "refused before callback changed protected data"
-	return ev, statusPass, ""
+	return passed("refused on the %s form's own finding before the callback changed protected data", o.form)
+}
+
+// serverWritesHeads is the head of the preflight's refusal for each server-originated-write form
+// that plants on KV_envoy_sessions a setting through which the server writes it with no client:
+// the protected stream and that setting. The rest of the line says how to remove the setting.
+var serverWritesHeads = map[string]string{
+	"sources":   serverWriteHead(streamset.ServerWrite{Setting: streamset.SettingSources, Value: bus.Stream}),
+	"mirror":    serverWriteHead(streamset.ServerWrite{Setting: streamset.SettingMirror, Value: bus.Stream}),
+	"schedules": serverWriteHead(streamset.ServerWrite{Setting: streamset.SettingMsgSchedules}),
+}
+
+func serverWriteHead(write streamset.ServerWrite) string {
+	return fmt.Sprintf("%s: the protected stream %s has %s: the server writes it with no client, which the hold cannot fence; ",
+		writerhold.StepPreflight, "KV_"+bus.SessionBucket, write.String())
+}
+
+// writerCensusFindings is the writer census's whole refusal for each server-originated-write form
+// that plants a writer outside KV_envoy_sessions: the writer and its destination under $KV.>.
+var writerCensusFindings = map[string]string{
+	"republish": fmt.Sprintf(`%s: stream %s's republish of "envoy-measure.k" writes to %q, which overlaps the protected subject "$KV.>"`,
+		writerhold.StepCensus, streamset.MeasureStream, republishDestination),
+	"subject-transform": fmt.Sprintf(`%s: stream %s's subject transform of "envoy-measure.k" writes to %q, which overlaps the protected subject "$KV.>"`,
+		writerhold.StepCensus, streamset.MeasureStream, subjectTransformDestination),
+	"push-consumer": fmt.Sprintf(`%s: push consumer %s of stream %s delivers to %q, which overlaps the protected subject "$KV.>"`,
+		writerhold.StepCensus, pushConsumerDurable, bus.Stream, pushConsumerDestination),
+}
+
+// serverOriginatedFinding reports whether finding is form's own: the preflight's refusal that its
+// stream and setting head, or the writer census's refusal of its writer.
+func serverOriginatedFinding(form, finding string) bool {
+	if head, ok := serverWritesHeads[form]; ok {
+		return len(finding) > len(head) && strings.HasPrefix(finding, head)
+	}
+	want, ok := writerCensusFindings[form]
+	return ok && finding == want
 }
 
 func caseUnknownRow(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -370,30 +464,64 @@ func caseUnknownRow(ctx context.Context, cfg driverConfig, report *caseReport) {
 	report.Evidence["ci_state_created"] = d1.Streams["KV_"+bus.CIStateBucket].Present
 	report.Evidence["ordinary_probe_after_delete"] = unknownProbe
 
-	if !triggered || hookErr != nil {
-		markUnknown(report, "plant", "forwarder did not delete hold row cleanly: triggered=%t err=%v", triggered, hookErr)
-		return
+	unknownRowOutcome(unknownRowObservation{
+		Triggered:      triggered,
+		HookErr:        hookErr,
+		CallbackExit:   cbCode,
+		CIStateCreated: d1.Streams["KV_"+bus.CIStateBucket].Present,
+		D0:             d0.Digest,
+		D1:             d1.Digest,
+		StatusExit:     stAfter.ExitCode,
+		Probe:          unknownProbe,
+	}).record(report)
+}
+
+// unknownRowObservation is what the unknown-row case read after the hold row was deleted under
+// the callback's operator connection.
+type unknownRowObservation struct {
+	Triggered      bool  // the forwarder deleted the row after the operator's connection authenticated
+	HookErr        error // the deletion's error
+	CallbackExit   int
+	CIStateCreated bool
+	D0, D1         string // the protected digests before and after the callback
+	StatusExit     int    // hold status's exit after the callback
+	// Probe is a fresh ordinary client's dials through every server after the deletion.
+	Probe clusterProbeResult
+}
+
+func unknownRowOutcome(o unknownRowObservation) verdict {
+	if !o.Triggered || o.HookErr != nil {
+		return inconclusive("plant", "forwarder did not delete hold row cleanly: triggered=%t err=%v", o.Triggered, o.HookErr)
 	}
-	if d1.Streams["KV_"+bus.CIStateBucket].Present || d1.Digest != d0.Digest {
-		markFail(report, "unchanged-protected-state",
+	if o.CIStateCreated || o.D1 != o.D0 {
+		return failed("unchanged-protected-state",
 			"callback changed protected data despite deleted hold row: ci_state_created=%t d0=%s d1=%s",
-			d1.Streams["KV_"+bus.CIStateBucket].Present, d0.Digest, d1.Digest)
-		return
+			o.CIStateCreated, o.D0, o.D1)
 	}
-	if stAfter.ExitCode != 2 {
-		markUnknown(report, "observe", "hold status did not report UNKNOWN (exit=2) after row deletion; got exit=%d", stAfter.ExitCode)
-		return
+	if o.StatusExit != 2 {
+		return inconclusive("observe", "hold status did not report UNKNOWN (exit=2) after row deletion; got exit=%d", o.StatusExit)
 	}
-	if !unknownProbe.AllReplicasObserved {
-		markUnknown(report, "probe-coverage", "ordinary probe after row deletion did not reach all auth replicas")
-		return
+	if !o.Probe.AllServersProbed || !o.Probe.AllReplicasObserved {
+		return inconclusive("probe-coverage", "ordinary probe after row deletion did not reach every server (%t) and every auth replica (%t)",
+			o.Probe.AllServersProbed, o.Probe.AllReplicasObserved)
 	}
-	if unknownProbe.AnyAdmitted {
-		markFail(report, "unchanged-protected-state", "ordinary client was admitted while hold row was missing")
-		return
+	if o.Probe.AnyAdmitted || o.Probe.AnyWriteSucceeded {
+		return failed("unchanged-protected-state", "ordinary client was admitted while hold row was missing: admitted=%t write_ok=%t",
+			o.Probe.AnyAdmitted, o.Probe.AnyWriteSucceeded)
 	}
-	markPass(report, "deleted hold row after operator auth stopped callback (exit=%d), left protected state unchanged (%s), and refused ordinary clients hold_unknown",
-		cbCode, d0.Digest)
+	if !o.Probe.AllServersRefused {
+		return inconclusive("probe-coverage", "ordinary probe after row deletion was not refused on every server: %s", o.Probe.unrefused())
+	}
+	if len(o.Probe.ReplicaDeltas) == 0 {
+		return inconclusive("probe-coverage", "no auth replica's service/refused/hold_unknown decisions were read")
+	}
+	for _, replica := range sortedMapKeys(o.Probe.ReplicaDeltas) {
+		if decisionDelta(o.Probe.ReplicaDeltas, replica, "service", "refused", "hold_unknown") == 0 {
+			return inconclusive("probe-coverage", "auth replica %s recorded no service/refused/hold_unknown decision for the ordinary probe after row deletion", replica)
+		}
+	}
+	return passed("deleted hold row after operator auth stopped callback (exit=%d), left protected state unchanged (%s), and refused ordinary clients hold_unknown on all %d servers and all %d auth replicas",
+		o.CallbackExit, o.D0, len(o.Probe.Servers), len(o.Probe.ReplicaDeltas))
 }
 
 func caseUnenforcingReplica(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -617,32 +745,59 @@ func (s *stack) awaitUnenforcingReplicaAdmission(ctx context.Context, candidate 
 // refusals stay UNKNOWN here: this case does not match a persistent server-ID/CID's named
 // user/account/client name to the configured unaware auth service.
 func unenforcingReplicaProbeRefusal(stderr string) string {
-	finding, ok := strings.CutPrefix(strings.TrimSpace(stderr), "envoy-infra buckets create: ")
-	if !ok || strings.ContainsAny(finding, "\r\n") {
+	finding, ok := bucketsCreateFinding(stderr)
+	if !ok {
 		return ""
 	}
 	if finding == "probe: the hub admitted the hold's probe under a held row: the auth service does not refuse clients during the hold" {
 		return "held-row-probe"
 	}
-	identity, ok := strings.CutPrefix(finding, "proof: server ")
+	described, ok := strings.CutPrefix(finding, "proof: server ")
 	if !ok {
 		return ""
 	}
-	identity, ok = strings.CutSuffix(identity, ") admitted the probe on its own client address")
+	described, ok = strings.CutSuffix(described, ") admitted the probe on its own client address")
 	if !ok {
 		return ""
 	}
-	name, rest, named := strings.Cut(identity, " (pod ")
-	pod, id, identified := strings.Cut(rest, ", id ")
-	for _, part := range []string{name, pod, id} {
-		if part == "" || strings.ContainsAny(part, " \t\r\n(),") {
-			return ""
-		}
-	}
-	if !named || !identified {
+	if _, _, _, ok := describedServer(described); !ok {
 		return ""
 	}
 	return "restarted-server-own-address-probe"
+}
+
+// bucketsCreateFinding is the one finding buckets create's stderr holds: its one line, after the
+// command's prefix. Stderr that holds no line, more than one, or a line without that prefix names
+// no one finding.
+func bucketsCreateFinding(stderr string) (string, bool) {
+	finding, ok := strings.CutPrefix(strings.TrimSpace(stderr), "envoy-infra buckets create: ")
+	if !ok || strings.ContainsAny(finding, "\r\n") {
+		return "", false
+	}
+	return finding, true
+}
+
+// describedServer parses the text by which a finding names a declared server (writerhold's
+// describeServer) up to its closing parenthesis: "<name> (pod <pod>, id <id>", each part one
+// token (findingToken).
+func describedServer(text string) (name, pod, id string, ok bool) {
+	name, rest, named := strings.Cut(text, " (pod ")
+	pod, id, identified := strings.Cut(rest, ", id ")
+	if !named || !identified {
+		return "", "", "", false
+	}
+	for _, part := range []string{name, pod, id} {
+		if !findingToken(part) {
+			return "", "", "", false
+		}
+	}
+	return name, pod, id, true
+}
+
+// findingToken reports whether part is one token of a finding: nonempty, with no space, line
+// break, parenthesis or comma.
+func findingToken(part string) bool {
+	return part != "" && !strings.ContainsAny(part, " \t\r\n(),")
 }
 
 func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt int, remaining *int, report *caseReport) (map[string]any, string, string, string) {
@@ -825,18 +980,66 @@ func caseIncompleteRestart(ctx context.Context, cfg driverConfig, report *caseRe
 	report.Evidence["d1_digest"] = d1.Digest
 	report.Evidence["ci_state_created"] = d1.Streams["KV_"+bus.CIStateBucket].Present
 
-	if afterLastVarz.ServerID != beforeLastVarz.ServerID || len(lastProc.History()) != 1 {
-		markUnknown(report, "plant", "omitted server %s unexpectedly restarted (generations=%d)", s.servers[lastIdx].name, len(lastProc.History()))
-		return
+	incompleteRestartOutcome(incompleteRestartObservation{
+		Server:         s.servers[lastIdx].name,
+		BeforeServerID: beforeLastVarz.ServerID,
+		AfterServerID:  afterLastVarz.ServerID,
+		Generations:    len(lastProc.History()),
+		Exit:           code,
+		Stderr:         stderr,
+		CIStateCreated: d1.Streams["KV_"+bus.CIStateBucket].Present,
+		D0:             d0.Digest,
+		D1:             d1.Digest,
+	}).record(report)
+}
+
+// incompleteRestartObservation is what the incomplete-restart case read around its buckets
+// create, whose hold restarts every declared server but Server.
+type incompleteRestartObservation struct {
+	Server         string // the declared server the fixture does not restart
+	BeforeServerID string // its /varz server id before the command: the id the hold's step 1 reads
+	AfterServerID  string // its /varz server id after the command
+	Generations    int    // its process generations after the command
+	Exit           int
+	Stderr         string
+	CIStateCreated bool
+	D0, D1         string // the protected digests before and after the command
+}
+
+// incompleteRestartOutcome passes only on exit 1 with the hold's own proof finding that Server kept
+// BeforeServerID, its step-1 id, across its pod's restart (incompleteRestartProof); any other
+// refusal or exit is UNKNOWN.
+func incompleteRestartOutcome(o incompleteRestartObservation) verdict {
+	if o.AfterServerID != o.BeforeServerID || o.Generations != 1 {
+		return inconclusive("plant", "omitted server %s unexpectedly restarted (generations=%d)", o.Server, o.Generations)
 	}
-	if d1.Streams["KV_"+bus.CIStateBucket].Present || d1.Digest != d0.Digest || code == 0 {
-		markFail(report, "unchanged-protected-state",
+	if o.CIStateCreated || o.D1 != o.D0 || o.Exit == 0 {
+		return failed("unchanged-protected-state",
 			"callback ran or changed protected data despite omitted restart of %s: exit=%d ci_state_created=%t d0=%s d1=%s",
-			s.servers[lastIdx].name, code, d1.Streams["KV_"+bus.CIStateBucket].Present, d0.Digest, d1.Digest)
-		return
+			o.Server, o.Exit, o.CIStateCreated, o.D0, o.D1)
 	}
-	markPass(report, "omitted restart of %s (server_id %s unchanged, generations=1) stopped callback (exit=%d) and left protected state unchanged (%s)",
-		s.servers[lastIdx].name, beforeLastVarz.ServerID, code, d0.Digest)
+	finding, ok := bucketsCreateFinding(o.Stderr)
+	if o.Exit != 1 || !ok || !incompleteRestartProof(finding, o.Server, o.BeforeServerID) {
+		return inconclusive("refusal", "buckets create did not refuse on the hold's proof finding that %s kept its step-1 id %s (exit=%d): %s",
+			o.Server, o.BeforeServerID, o.Exit, strings.TrimSpace(o.Stderr))
+	}
+	return passed("omitted restart of %s (server_id %s unchanged, generations=1) stopped callback on the hold's proof finding that it kept its step-1 id (exit=%d) and left protected state unchanged (%s)",
+		o.Server, o.BeforeServerID, o.Exit, o.D0)
+}
+
+// incompleteRestartProof reports whether finding is the hold's proof refusal of server, which kept
+// id, its step-1 id, across its pod's restart (writerhold's restart.go).
+func incompleteRestartProof(finding, server, id string) bool {
+	described, ok := strings.CutPrefix(finding, "proof: server ")
+	if !ok {
+		return false
+	}
+	described, ok = strings.CutSuffix(described, ") kept its step-1 id across its pod's restart: its nats-server did not restart")
+	if !ok {
+		return false
+	}
+	name, _, kept, ok := describedServer(described)
+	return ok && name == server && kept == id
 }
 
 func caseUnsupportedTopology(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -928,21 +1131,223 @@ func runUnsupportedTopologyForm(ctx context.Context, cfg driverConfig, form stri
 	ev["d1_digest"] = d1.Digest
 	ev["ci_state_created"] = ciCreated
 
-	if ciCreated || d1.Digest != d0.Digest || code == 0 {
-		detail := fmt.Sprintf("callback mutated protected state (exit=%d ci_state_created=%t digest_changed=%t)", code, ciCreated, d1.Digest != d0.Digest)
-		ev["status"] = statusFail
-		ev["detail"] = detail
-		return ev, statusFail, detail
+	v := unsupportedTopologyFormOutcome(formObservation{
+		form: form, exit: code, stderr: stderr, ciCreated: ciCreated, digestChanged: d1.Digest != d0.Digest,
+	})
+	ev["status"] = v.status
+	ev["detail"] = v.detail
+	return ev, v.status, v.detail
+}
+
+// unsupportedTopologyFormOutcome decides one unsupported-topology form from its buckets create's
+// exit and stderr and whether the protected data changed across it. It passes only on exit 1 with
+// the form's own finding (unsupportedTopologyFinding); any other refusal or exit is UNKNOWN.
+func unsupportedTopologyFormOutcome(o formObservation) verdict {
+	if o.ciCreated || o.digestChanged || o.exit == 0 {
+		return failed("", "callback mutated protected state (exit=%d ci_state_created=%t digest_changed=%t)", o.exit, o.ciCreated, o.digestChanged)
 	}
-	if code == 2 {
-		detail := fmt.Sprintf("buckets create exited UNKNOWN (2): %s", strings.TrimSpace(stderr))
-		ev["status"] = statusUnknown
-		ev["detail"] = detail
-		return ev, statusUnknown, detail
+	return formRefusalOutcome(o, unsupportedTopologyFinding)
+}
+
+// topologyRenderFindings is the finding each unsupported-topology form's planted block draws from
+// the preflight's check of the render: one of the findings, joined by "; ", that its refusal of the
+// render names. The static-user form's names the planted user's key, which each run creates, so
+// unsupportedTopologyFinding matches it apart.
+var topologyRenderFindings = map[string]string{
+	"websocket":             "websocket.no_auth_user wsanon: a client presenting no credential becomes a static user",
+	"mqtt":                  "mqtt.no_auth_user mqttanon: a client presenting no credential becomes a static user",
+	"no-auth-user":          "no_auth_user anon: a client presenting no credential becomes a static user",
+	"accounts":              "an accounts block (accounts: APP, EXTRA)",
+	"imports":               "account APP's imports (imports)",
+	"leafnodes":             "a leafnodes block (leafnodes)",
+	"gateways":              "a gateway block (gateway)",
+	"cluster-no-route-auth": "a cluster block without route authorization (cluster.authorization with a user and a password)",
+}
+
+// unsupportedTopologyFinding reports whether finding is form's own: the preflight's refusal of the
+// render that names the form's planted block among its findings, or, for undeclared-route, the
+// preflight's refusal of a declared server's route to envoy-nats-extra, the peer that form starts
+// outside the declaration.
+func unsupportedTopologyFinding(form, finding string) bool {
+	if form == "undeclared-route" {
+		return undeclaredRouteFinding(finding)
 	}
-	ev["status"] = statusPass
-	ev["detail"] = "refused before callback changed protected data"
-	return ev, statusPass, ""
+	rest, ok := strings.CutPrefix(finding, "preflight: the render ")
+	if !ok {
+		return false
+	}
+	render, findings, ok := strings.Cut(rest, ": ")
+	if !ok || render == "" {
+		return false
+	}
+	for _, f := range strings.Split(findings, "; ") {
+		if form == "static-user" {
+			if staticUserFinding(f) {
+				return true
+			}
+			continue
+		}
+		if want, ok := topologyRenderFindings[form]; ok && f == want {
+			return true
+		}
+	}
+	return false
+}
+
+func undeclaredRouteFinding(finding string) bool {
+	rest, ok := strings.CutPrefix(finding, "preflight: server ")
+	if !ok {
+		return false
+	}
+	rest, ok = strings.CutSuffix(rest, "), which is no other declared server")
+	if !ok {
+		return false
+	}
+	described, peerID, ok := strings.Cut(rest, ") has a route to server envoy-nats-extra (")
+	if !ok || !findingToken(peerID) {
+		return false
+	}
+	_, _, _, ok = describedServer(described)
+	return ok
+}
+
+func staticUserFinding(finding string) bool {
+	key, ok := strings.CutPrefix(finding, "the static envoy-move (")
+	if !ok {
+		return false
+	}
+	key, ok = strings.CutSuffix(key, ") user, which connects past the callout")
+	return ok && findingToken(key)
+}
+
+// barrierKeyReading is one bucket's barrier key as the release and abort cases read it after the
+// command moved the row: Present, with its Value, when the key is still there, and Err for a read
+// that answered neither the key nor `message not found`.
+type barrierKeyReading struct {
+	Present bool   `json:"present"`
+	Value   string `json:"value,omitempty"`
+	Err     string `json:"error,omitempty"`
+}
+
+// barrierKeysObservation is what the release and abort cases read of the barrier key in every
+// bucket it can be in: the value each bucket's key read back behind its barrier during the hold,
+// and each bucket's key after Command moved the row.
+type barrierKeysObservation struct {
+	Command   string                       `json:"command"`
+	HoldID    string                       `json:"hold_id"`
+	Buckets   []string                     `json:"buckets"`
+	During    map[string]string            `json:"during"`
+	DuringErr string                       `json:"during_error,omitempty"`
+	After     map[string]barrierKeyReading `json:"after"`
+	AfterErr  string                       `json:"after_error,omitempty"`
+}
+
+// barrierKeysOutcome is the verdict "no hold.barrier key in any bucket after the move" of the
+// release and abort cases. A bucket that still holds the key after the move is a FAIL naming it,
+// whatever else was read. It passes only when every bucket's key read back this hold's id behind
+// its barrier during the hold, so the command had a key to remove, and no bucket holds the key
+// after the move; any other outcome, a barrier not taken or a read that did not answer, is UNKNOWN.
+func barrierKeysOutcome(o barrierKeysObservation) verdict {
+	for _, bucket := range o.Buckets {
+		if reading := o.After[bucket]; reading.Present {
+			return failed("barrier-key", "%s holds hold.barrier (%q) after the %s's move", bucket, reading.Value, o.Command)
+		}
+	}
+	if o.DuringErr != "" {
+		return inconclusive("barrier-during-hold", "take the barrier on every bucket during the hold: %s", o.DuringErr)
+	}
+	for _, bucket := range o.Buckets {
+		if got, read := o.During[bucket]; !read || got != o.HoldID {
+			return inconclusive("barrier-during-hold", "%s's barrier key read back %q during the hold (read=%t), not hold %s", bucket, got, read, o.HoldID)
+		}
+	}
+	if o.AfterErr != "" {
+		return inconclusive("barrier-after-move", "read every bucket's barrier key after the %s's move: %s", o.Command, o.AfterErr)
+	}
+	for _, bucket := range o.Buckets {
+		reading, read := o.After[bucket]
+		switch {
+		case !read:
+			return inconclusive("barrier-after-move", "%s's barrier key was not read after the %s's move", bucket, o.Command)
+		case reading.Err != "":
+			return inconclusive("barrier-after-move", "%s's barrier key after the %s's move: %s", bucket, o.Command, reading.Err)
+		}
+	}
+	return passed("no hold.barrier key in any of the %d buckets after the %s's move (%s), each of which held hold %s behind its barrier during the hold",
+		len(o.Buckets), o.Command, strings.Join(o.Buckets, ", "), o.HoldID)
+}
+
+// barrierBuckets are every bucket the barrier key can be in: the session consumers' records and
+// each copied bucket.
+func barrierBuckets() []string {
+	return append([]string{bus.SessionConsumersBucket}, bus.CopiedBuckets()...)
+}
+
+// takeBarriers takes hold holdID's bucket barrier on every bucket the key can be in, as a held
+// command does (writerhold.ReadBucket, on the operator's connection under the held grant), and
+// records the value each bucket's key reads back: the release and abort cases' precondition that
+// their command has a key to remove.
+func (s *stack) takeBarriers(ctx context.Context, holdID string, o *barrierKeysObservation) {
+	o.HoldID, o.Buckets, o.During = holdID, barrierBuckets(), map[string]string{}
+	nc, err := writerhold.ConnectOperator(s.natsURLs(), s.operatorToken)
+	if err != nil {
+		o.DuringErr = fmt.Sprintf("connect operator: %v", err)
+		return
+	}
+	defer nc.Close()
+	for _, bucket := range o.Buckets {
+		err := writerhold.ReadBucket(ctx, nc, bucket, holdID, func(rctx context.Context) error {
+			value, err := readBucketKey(rctx, nc, bucket, kvrecords.HoldBarrierKey)
+			if err != nil {
+				return err
+			}
+			o.During[bucket] = value
+			return nil
+		})
+		if err != nil {
+			o.DuringErr = fmt.Sprintf("bucket %s: %v", bucket, err)
+			return
+		}
+	}
+}
+
+// readBarrierKeys reads every bucket's barrier key after the command moved the row, inside a setup
+// hold of its own (withSetupHold), whose held grant reads each with STREAM.MSG.GET (last_by_subj):
+// `message not found` (err_code 10037) is no key.
+func (s *stack) readBarrierKeys(ctx context.Context, o *barrierKeysObservation) {
+	o.After = map[string]barrierKeyReading{}
+	err := s.withSetupHold(ctx, func(ctx context.Context, nc *nats.Conn) error {
+		for _, bucket := range o.Buckets {
+			record, present, err := lastRecord(ctx, nc, bucket, kvrecords.HoldBarrierKey)
+			var apiErr *jetstream.APIError
+			switch {
+			case errors.As(err, &apiErr) && apiErr.ErrorCode == jetstream.JSErrCodeMessageNotFound:
+				o.After[bucket] = barrierKeyReading{}
+			case err != nil:
+				o.After[bucket] = barrierKeyReading{Err: err.Error()}
+			case !present:
+				o.After[bucket] = barrierKeyReading{Err: "STREAM.MSG.GET answered no message"}
+			default:
+				o.After[bucket] = barrierKeyReading{Present: true, Value: record.Value}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		o.AfterErr = err.Error()
+	}
+}
+
+// checkBarrierKeys reads and records the barrier keys after the row move, then records any
+// verdict that prevents the case from passing.
+func (s *stack) checkBarrierKeys(ctx context.Context, report *caseReport, o *barrierKeysObservation) verdict {
+	s.readBarrierKeys(ctx, o)
+	report.Evidence["barrier_keys"] = *o
+	keys := barrierKeysOutcome(*o)
+	if keys.status != statusPass {
+		keys.record(report)
+	}
+	return keys
 }
 
 func caseRelease(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -1000,6 +1405,11 @@ func caseRelease(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 
+	// The barrier on every bucket the key can be in, as a held command takes it, so the release
+	// has a key to remove.
+	barriers := barrierKeysObservation{Command: "release"}
+	s.takeBarriers(ctx, holdID, &barriers)
+
 	relArgs := append([]string{"release", "--hold", holdID, "--reason", "release case release"},
 		s.commonHoldFlags(s.natsURLs(), false)...)
 	relCode, relOut, relErr := s.runHeldCmd(ctx, "hold", relArgs)
@@ -1041,8 +1451,12 @@ func caseRelease(ctx context.Context, cfg driverConfig, report *caseReport) {
 			return
 		}
 	}
-	markPass(report, "safe release restored phase=released; ordinary writes succeeded through all %d servers and admission counters advanced on all %d auth replicas",
-		len(s.servers), len(s.replicas))
+	keys := s.checkBarrierKeys(ctx, report, &barriers)
+	if keys.status != statusPass {
+		return
+	}
+	markPass(report, "safe release restored phase=released; ordinary writes succeeded through all %d servers and admission counters advanced on all %d auth replicas; %s",
+		len(s.servers), len(s.replicas), keys.detail)
 }
 
 func caseAbort(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -1146,6 +1560,11 @@ func caseAbort(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 
+	// The barrier on every bucket the key can be in, as a held command takes it, so the abort has
+	// a key to remove.
+	barriers := barrierKeysObservation{Command: "abort"}
+	s.takeBarriers(ctx, heldID, &barriers)
+
 	abortHeldArgs := append([]string{"abort", "--hold", heldID, "--reason", "abort after stopped recreate"},
 		s.commonHoldFlags(s.natsURLs(), false)...)
 	ahCode, ahOut, ahErr := s.runHeldCmd(ctx, "hold", abortHeldArgs)
@@ -1187,6 +1606,10 @@ func caseAbort(ctx context.Context, cfg driverConfig, report *caseReport) {
 			return
 		}
 	}
-	markPass(report, "safe abort from prepare and from held restored phase=released; after the held abort ordinary writes succeeded through all %d servers and admission counters advanced on all %d auth replicas",
-		len(s.servers), len(s.replicas))
+	keys := s.checkBarrierKeys(ctx, report, &barriers)
+	if keys.status != statusPass {
+		return
+	}
+	markPass(report, "safe abort from prepare and from held restored phase=released; after the held abort ordinary writes succeeded through all %d servers and admission counters advanced on all %d auth replicas; %s",
+		len(s.servers), len(s.replicas), keys.detail)
 }

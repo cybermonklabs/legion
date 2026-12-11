@@ -1202,11 +1202,11 @@ filegroup(
 # or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are visible
 # inside this module alone, so the go_srcs live here.
 
-# natsd, fixturebuckets and the listener: the Envoy stack of
-# packages/envoy-client/test/envoy-stack.ts, which the session-stall suites and role takeover smoke
-# start, the commands packages/daemon/internal/daemon's daemon_test builds through
-# testbuild.EnvoyBinary besides cmd/dispatch, and those scripts/e2e-local.sh builds in
-# envoy-e2e-local's acceptance step (//.github/ci/jobs:envoy-e2e-local_steps).
+# natsd, fixturebuckets and the listener: the Envoy stack of packages/envoy-client/test/envoy-stack.ts,
+# which the session-stall suites and role takeover smoke start, the commands
+# packages/daemon/internal/daemon's daemon_test builds through testbuild.EnvoyBinary besides
+# cmd/dispatch, and the three scripts/e2e-local.sh builds in envoy-e2e-local's acceptance step
+# (//.github/ci/jobs:envoy-e2e-local_steps).
 # keep
 go_srcs(
     name = "envoy_stack_go_srcs",
@@ -1339,7 +1339,7 @@ go_srcs(
 )
 
 # What packages/pi-legion's skill-scenario scripts build: rig.sh's listener, fixturebuckets,
-# connections reader, loopbackhost, through packages/envoy/scripts/lib/nats-host.sh, and, through
+# connections reader, loopbackhost through packages/envoy/scripts/lib/nats-host.sh, and, through
 # packages/dispatch/e2e/run-server.sh, Dispatch server; dispatch-blocks.ts's overlaid parser, whose
 # imports are in cmd/dispatch's transitive source closure.
 # keep
