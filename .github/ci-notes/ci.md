@@ -291,7 +291,7 @@ A job split off another keeps its steps in that job's file instead: its caller p
 Caches: no merge queue job saves an Actions cache entry, and a pull request's job saves only
 setup-bazel's per-job Bazel disk cache, on a pull request from this repository, into that pull
 request's scope (.github/ci-notes/ci-caches.md#the-bazel-caches).
-On dispatch or on a scheduled run, setup-bun, architecture-check and spec-check can save one.
+On dispatch or on a scheduled run, setup-bun can save one.
 The formal-models deep fuzz legs can save one on main. dispatch-two-builds restores the two
 earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
 ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
@@ -303,10 +303,10 @@ package's test binary under the `e2e` tag, and pi-legion; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
 envoy-refill, which build the same listener and natsd, listener-server-change and
-envoy-go-build, which build the listener, and envoy-go-checks, whose script tests run under the
-setup they had in envoy-go-build's job, whose readme-guard job builds the Dispatch server
-twice), go-envoy-test (envoy-go, whose Bazel tests start host go
-builds, the multiprocess
+envoy-go-build, which builds the listener and the paired architecture-check and spec-check commands,
+and envoy-go-checks, whose script tests run under the setup they had in envoy-go-build's job;
+envoy-go-build's readme-guard job builds the Dispatch server twice), go-envoy-test (envoy-go,
+whose Bazel tests start host go builds, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
 whose ceiling step and twobuild test step build out of it too, the dispatch-memory job of
@@ -377,17 +377,21 @@ no job of ci-caches.yaml writes that entry. setup-bun reads and writes its cache
 (.github/actions/setup-bun), and
 not in the tool-fallback and tool-fallback-arm jobs at all: that action reads the id of the
 job that called it and passes no-cache for those two on every ref, so a restored Bun cannot
-stand in for the install each of their cases is a reading of. Two more families are the composite
-actions' own: `architecture-check-<os>-<arch>-go<version>-<hash>` is
+stand in for the install each of their cases is a reading of. Two more families belong to the
+standalone composite actions: `architecture-check-<os>-<arch>-go<version>-<hash>` is
 .github/actions/architecture-check's, and
-`spec-check-<os>-<arch>-go<version>-<hash>` is .github/actions/spec-check's; envoy-go-build runs
-both. Each action restores its family and saves it itself, from $RUNNER_TEMP/architecture-check
-or $RUNNER_TEMP/spec-check and not from the Go caches above, keyed on the Go version its own
-setup-go installed and on the SHA-256 of packages/envoy/go.sum (a miss restores the newest entry
-of that Go version), and the ci-caches.yaml job of the action's name fills it on main. Each
-action saves only in a push, schedule or workflow_dispatch run, so within this workflow, which
-runs on no push, only a dispatched or a scheduled run can save it (the bypass check dispatches
-one at main), only on a miss of the exact key, and into the scope of the ref it ran on.
+`spec-check-<os>-<arch>-go<version>-<hash>` is .github/actions/spec-check's.
+Without a `binary` input, each action restores its family and saves it itself, from
+$RUNNER_TEMP/architecture-check or $RUNNER_TEMP/spec-check and not from the Go caches above,
+keyed on the Go version and the SHA-256 of packages/envoy/go.sum (a miss restores the newest
+entry of that Go version).
+Each standalone action saves only on a miss of the exact key in a push, schedule or
+workflow_dispatch run, into the scope of the ref it ran on.
+Other repositories that call these standalone actions fill their entries through those saves.
+ci-caches.yaml fills neither standalone family.
+envoy-go-build instead restores go-envoy before building both commands together and passes their
+binaries to the actions, so those calls restore and save neither standalone family
+(.github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks).
 Rule 14 of check-workflow-files.sh (`.github/scripts/ci_workflow_rules.py#check_cache_round_trip`)
 reads each restore of a composite action once for every call, with that call's inputs or the
 action's defaults, and holds its key and paths to a fill workflow's save of its family.
@@ -445,8 +449,8 @@ instead.
 workflow_dispatch is the bypass check's (.github/workflows/main-bypass-check.yaml): it starts a
 run at main's tip when a commit reached main without a passing merge-group ci-ok, and `changes`
 selects every job there.
-A dispatch of any other branch selects what `bazel/affected.sh` reaches from that branch's merge
-base with main, as a merge group does, unless `every-job` is set
+A dispatch of any other branch, for the few results no run of a pull request or of a merge group gives,
+selects what `bazel/affected.sh` reaches from that branch's merge base with main, as a merge group does, unless `every-job` is set
 (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job),
 and it reports under names of its own
 (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
@@ -459,8 +463,8 @@ with no Bazel selection: the audit of Bazel selection
 workflow_call is .github/workflows/large-pr-lanes.yaml's: it calls this file on an approval's
 pull_request_review event, which the called run keeps as its own event, so `changes` selects as
 on a merge group (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
-It passes no input. The `migration-base`, `every-job`, `two-builds-previous`, `formal-models-deep`
-and `formal-models-models` inputs belong to a dispatch.
+It passes no input. The `migration-base`, `every-job`, `two-builds-previous`, `formal-models-deep`,
+`formal-models-models` and `round-trips` inputs belong to a dispatch.
 
 ## The daily run: every job a merge group can run, at main's tip
 
@@ -594,6 +598,22 @@ of `refs/heads/main` or a scheduled run does. Do not start `ci.yaml` by hand on 
 held-back suites before approval: add the `lane:<output>` label of the suite needed, and let the
 merge queue run every other reached suite on the tree that lands.
 A dispatch that names `as-pull-request-labels` selects as a pull request of the branch instead (#a-dispatch-that-selects-as-a-pull-request).
+
+A dispatch of a branch is for a result that no run of the pull request or of the merge group gives:
+
+- A measurement that sets an input only a dispatch takes, such as the `round-trips` choice below, or a full run of a branch to compare against main's.
+
+- A check that a suite still passes on the branch's tree after a change outside that suite's declared reads, which no run of the change selects.
+  The missing read in that suite's Bazel targets is a fix to make in the same change; once a target names the path, the change's own runs select the job.
+
+- A run of the formal models at depth `deep`, started with `formal-models-deep=true`, which selects the `formal-models` job alone among the reached jobs (#a-dispatch-can-run-the-formal-models-at-deep-depth).
+  A pull request and a merge group run that job at depth `ci` only.
+
+- A run of the two-build job alone beside a previous build the dispatch names, started with `two-builds-previous` (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+
+For the first two cases, `gh workflow run ci.yaml --ref <branch> -f every-job=true` sets `every-job`; the scope step refuses it beside `formal-models-deep` or `two-builds-previous`.
+The bypass check's run at main and release_publish's run at a release's tag are dispatches their workflows start.
+A person starts one of them by hand in place of a run its workflow could not give: release_publish's step names the command when its dispatch is refused (.github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-two-build-job-at-the-tag-it-pushed), and envoy-go-build's migration-base step says how to dispatch the bypass check's run again when the push's base cannot be fetched.
 
 The `round-trips` choice sets how a selected envoy-go job [measures its Postgres round trips](#the-round-trips-of-each-envoy-go-jobs-postgres) and defaults to `default`.
 It does not select jobs; use `every-job` when the branch's diff reaches no envoy-go target.
@@ -1535,9 +1555,11 @@ Two workflows make it:
     concurrency group, which on this event is the merge commit (`ci-<sha>`), and in
     ci-image-build.yaml's workflow-level group for each image, keyed the same way: GitHub keeps one running
     and one pending run per group, and a third arrival cancels the pending one, whatever
-    cancel-in-progress says, which would leave a failed ci-ok with nothing failed. A second call
-    that does start, after a refused read, lists no job while it waits in that group, so its own
-    ci-ok fails 300 s after its `lead` ended. The group keeps that call waiting rather than
+    cancel-in-progress says, which would leave a failed ci-ok with nothing failed.
+    A second call that starts after a refused read lists no job while it waits in that group.
+    Its own `ci-ok` fails on a readable unresolved response once the metadata-wait clock below
+    reaches its limit, 300 seconds by default.
+    The group keeps that call waiting rather than
     cancelling it (`cancel-in-progress` is false; only a third call would cancel it), so it starts
     once the first run ends and runs every suite again. Its failed ci-ok stays until that run
     has ended and its failed jobs are re-run (`gh run rerun <run> --failed`, which GitHub refuses with HTTP 403 while
@@ -1546,6 +1568,20 @@ Two workflows make it:
     weighed and not taken: ci-image-build.yaml is part of every built image's build recipe
     (ci_images.py's recipe_sha256), so any edit of it rebuilds those images and moves their rows, and
     following does the same work with no second run of the suites at all.
+    Both `lead` and a following `ci-ok` validate the entire filtered run list before selecting earlier runs of this workflow.
+    Every page must give the same nonnegative integer `total_count`, below GitHub's filtered-list cap of 1,000, and the distinct run IDs must account for that count without any duplicate IDs.
+    A missing or disagreeing count, a duplicate ID, a short list, or a count at the cap fails with its cause: `lead` writes no decision, and the follower neither retries that list nor concludes that an omitted run failed.
+    On a transport refusal, `lead` warns and runs the suites, while a genuine follower waits for a readable list.
+    A completed unsuccessful `lead` of the current attempt makes the hold fail immediately, naming that job and its URL; a skipped caller is not evidence of a follow decision.
+    The hold waits while `lead` is pending, ignoring older caller work and skips.
+    A successful current lead admits only current-attempt caller work or a current skip.
+    An older successful `lead` admits caller work or a skip from its own attempt or later.
+    A hold-only rerun can therefore retain that proven decision.
+    The caller's verdict wait keeps that attempt floor on every later jobs read, including when borrowing an older verdict because no caller work re-ran in the current attempt.
+    Without a listed lead, only current-attempt called work proves a run decision.
+    Otherwise, the hold uses its invocation-local metadata-wait clock.
+    An older unsuccessful lead also waits for current metadata under that clock.
+    An unresolved readable response at the limit fails with the relevant missing-decision or lead-conclusion message.
   - `approval` calls this file, through its `workflow_call` trigger, when `lead` says to run. A
     called workflow runs under its caller's event, and on pull_request_review the lane term
     of every held-back output (`!steps.event.outputs.pull_request || …`) is true, so each takes its
@@ -1556,9 +1592,18 @@ Two workflows make it:
     needs when it creates the run, and that of a job with needs only once they have ended.
     So `approval / ci-ok` appears only at the run's end, and this job, which needs nothing, holds a pending ci-ok on
     the head from the run's first seconds, then concludes as `approval / ci-ok` concluded, or as
-    the ci-ok of the run it follows (`.github/scripts/large-pr-lanes.sh hold`). A run that ends
-    with no verdict fails it, and so does a caller that never starts, five minutes after `lead`
-    ended, so a broken or cancelled run never holds the head pending until the job's timeout.
+    the ci-ok of the run it follows (`.github/scripts/large-pr-lanes.sh hold`).
+    A completed unsuccessful `lead` of the current attempt fails the hold immediately.
+    Without eligible decision or caller metadata, the default five-minute metadata-wait
+    limit applies.
+    The clock starts at the first readable unresolved response.
+    A pending `lead` clears it.
+
+    Once caller work is selected, an eligible completed verdict decides first.
+    Otherwise, closed caller work without a current-attempt verdict reaches the configured
+    ended-read limit and fails the hold.
+    A listed pending verdict of this attempt instead waits until completion or the job timeout.
+    The follower keeps its separate source-verdict wait.
     Every hold retry boundary consumes gh_read status 77 before another request or pause.
     The initial jobs read, caller refresh, earlier-run selection and followed-job polling
     fail with the non-reading `remedy -`. Exhausted transient reads retain their existing
@@ -2786,8 +2831,9 @@ internal/runnerlog, internal/dispatch/specgraph, cmd/architecture-check, cmd/spe
 cmd/ci-report and cmd/dispatch-readme-guard, whose one run this is (envoy-go's native unit legs leave them out).
 It runs the architecture-note check over this repository's own .dispatch/architecture through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec through the
-composite action .github/actions/spec-check,
-both of which other repositories can call. These come back on every push; the slow half, the
+composite action .github/actions/spec-check, passing each its binary from one shared multi-package
+build (.github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks).
+Both actions remain independently callable. These come back on every push; the slow half, the
 envoy-go job (the module's unit tests, the container-backed NATS matrix and the integration
 suite), and the script tests, envoy-go-checks, are slow suites
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue). No
@@ -4360,10 +4406,10 @@ means a step before it wrote the module cache. Read on 2026-11-24 over the 22 jo
 run 45317043698 (ci.yaml dispatched, every job selected) and the jobs of ci-caches.yaml run
 45323050174, lint's go-notices restore was the only one with such a line. A reading of every step
 before every restore of every workflow file, and of the scripts, actions and test files those steps
-run, found one other step that writes a path its restore names, in the envoy fill below. Two
-earlier go commands write elsewhere: envoy-go-build runs the architecture-note and spec-file
-actions before its restore of the module cache, and their builds keep module and build caches of
-their own under `$RUNNER_TEMP` (.github/scripts/build-envoy-command.sh).
+run, found one other step that writes a path its restore names, in the envoy fill below.
+envoy-go-build restores go-envoy before its paired architecture-note and spec-file build.
+The helper (.github/scripts/build-envoy-command.sh) uses the restored module and build stores,
+then passes the binaries to the actions; no second restore of those stores follows.
 No job restores `~/.bun/install/cache` or `node_modules`.
 The root `postinstall` runs `packages/contracts/scripts/gen-api.ts`, which assembles the two OpenAPI JSON documents under `packages/contracts/schemas/` and writes the two Dispatch API type modules under `packages/contracts/src/`, starting no Go command.
 Those outputs are not restored cache paths, so this `bun install` writes no restored path.

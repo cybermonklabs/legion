@@ -71,6 +71,10 @@
       },
       "type": "array"
     },
+    "targeted": {
+      "description": "True on a message the session's own delivery reached, whatever its target names: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy, each delivered to the session by an attempt of its own. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them.",
+      "type": "boolean"
+    },
     "text": {
       "type": "string"
     }
