@@ -33,12 +33,14 @@ const (
 // candidateRecordedRule contains only predicates verified at all four immutable commits.
 // It never reads record.MainRule or live daemon policy helpers. Native paths below are
 // under packages/daemon/internal.
+// Native citation abbreviations: A=0101acdf, B=9d1aabcf, C=4803fa09, D=fca92741.
 //
 // Their record.TreeSteps/JoinsByRegistration bodies are identical; blockers.waitsOf excludes
 // person resumes, unopened own-root architects and carried queued roots at each commit.
 // Their workflow childrenHolding/holdForChildren stop a started parent, acceptanceHeld holds
 // its acceptance, merge_forward keeps its phase, and retroAtClose can owe a retro after close.
-// 0101acdf already has the round-deferral predicate of classify.ConflictDefersForRound.
+// 0101acdf already has classify.ConflictDefersForRound; all four report that choice
+// while handling conflicts only at qualified reads and native phase entries.
 // All four readmit methods call releaseTreeSlots on their own root's new generation.
 func candidateRecordedRule(name string) slotRule {
 	return slotRule{
@@ -931,7 +933,7 @@ func (r *run) frozenConflictReadWork(iss *issueRun, read *window.MergeStateRead,
 		r.frozenConflictInput(iss, "conflict-read", reason)
 		return false
 	}
-	allowed, reason := r.frozenMergeForwardAllowed(*state, stands)
+	allowed, reason := r.frozenMergeForwardAllowed(state, stands)
 	if reason != "" {
 		r.frozenConflictInput(iss, "conflict-read", reason)
 		return false
@@ -941,13 +943,13 @@ func (r *run) frozenConflictReadWork(iss *issueRun, read *window.MergeStateRead,
 	}
 	moved := r.addConflictLoop(iss, ending, true)
 	if moved {
-		held.state.Ask = frozenNewAsk(*state, stands, read.At)
+		held.state.Ask = frozenNewAsk(state, stands, read.At)
 		iss.frozenConflicts[key] = held
 	}
 	return moved
 }
 
-func frozenOpenAsk(state window.ConflictState) bool {
+func frozenOpenAsk(state *window.ConflictState) bool {
 	return state.PullState == "open" && state.Ask != nil && state.Ask.Head == state.CurrentHead && state.Ask.Landed == ""
 }
 
@@ -963,7 +965,7 @@ func frozenAskOwed(ask *window.ConflictAsk, in phase.Phase) bool {
 	return true
 }
 
-func frozenNewAsk(state window.ConflictState, in phase.Phase, at time.Time) *window.ConflictAsk {
+func frozenNewAsk(state *window.ConflictState, in phase.Phase, at time.Time) *window.ConflictAsk {
 	role := "implementer"
 	if in == phase.Merging {
 		role = "merger"
@@ -973,7 +975,7 @@ func frozenNewAsk(state window.ConflictState, in phase.Phase, at time.Time) *win
 
 // frozenMergeForwardAllowed ports the guards before the native ask: A phase
 // standing; B/C/D actual task-place rank; and the independent PR/ask/linger fences.
-func (r *run) frozenMergeForwardAllowed(state window.ConflictState, in phase.Phase) (bool, string) {
+func (r *run) frozenMergeForwardAllowed(state *window.ConflictState, in phase.Phase) (bool, string) {
 	if state.PullState != "open" {
 		return false, ""
 	}
@@ -1075,10 +1077,10 @@ func (iss *issueRun) needsFrozenEntry(in phase.Phase, at time.Time, task *string
 	gen := frozenStageGeneration(stage, at)
 	for _, held := range iss.frozenConflicts {
 		if held.stage != stage || gen != 0 && held.generation != gen || task != nil && held.task != *task ||
-			held.clean && (!held.known || !frozenOpenAsk(held.state)) {
+			held.clean && (!held.known || !frozenOpenAsk(&held.state)) {
 			continue
 		}
-		if in == phase.Merging || in == phase.Held || !held.known || frozenOpenAsk(held.state) {
+		if in == phase.Merging || in == phase.Held || !held.known || frozenOpenAsk(&held.state) {
 			return true
 		}
 	}
@@ -1172,7 +1174,7 @@ func (r *run) frozenPhaseEntry(iss *issueRun, move *window.PhaseMove) bool {
 		r.withdrawFrozenAsk(iss, key, &held, stands, true)
 		return false
 	}
-	open := frozenOpenAsk(*state)
+	open := frozenOpenAsk(state)
 	if open && frozenAskOwed(state.Ask, stands) {
 		return false // Native re-tell/hold, not another merge-forward work request.
 	}
@@ -1188,7 +1190,7 @@ func (r *run) frozenPhaseEntry(iss *issueRun, move *window.PhaseMove) bool {
 			needs = !next
 		}
 		if needs {
-			allowed, reason := r.frozenMergeForwardAllowed(*state, stands)
+			allowed, reason := r.frozenMergeForwardAllowed(state, stands)
 			if reason != "" {
 				r.frozenConflictInput(iss, "conflict-entry", reason)
 				return false
@@ -1196,7 +1198,7 @@ func (r *run) frozenPhaseEntry(iss *issueRun, move *window.PhaseMove) bool {
 			if allowed {
 				moved = r.placeFrozenEntryLoop(iss, in)
 				if moved {
-					state.Ask = frozenNewAsk(*state, stands, move.At)
+					state.Ask = frozenNewAsk(state, stands, move.At)
 					iss.frozenConflicts[key] = held
 				}
 			}
@@ -1209,7 +1211,7 @@ func (r *run) frozenPhaseEntry(iss *issueRun, move *window.PhaseMove) bool {
 // withdrawFrozenAsk ports workflow/merge_forward.go withdrawUnowed (D:222-240).
 func (r *run) withdrawFrozenAsk(iss *issueRun, key raw.PullKey, held *frozenConflictState, stands phase.Phase, deferring bool) {
 	state := &held.state
-	if !frozenOpenAsk(*state) || state.Ask.Role == "merger" || state.Ask.Withdrawn ||
+	if !frozenOpenAsk(state) || state.Ask.Role == "merger" || state.Ask.Withdrawn ||
 		!deferring && frozenAskOwed(state.Ask, stands) {
 		return
 	}

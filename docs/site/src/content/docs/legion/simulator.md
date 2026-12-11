@@ -932,7 +932,7 @@ A rule's name carries its parameters, as `main+cap=150+p0bound=20`.
 
 - `legion-v22.14.1` is release 22.14.1: those slot choices, and a conflicting head whose implementer merges the base forward at once in every phase.
 
-- `legion-v26.39.2` is commit `0101acdf`: priority-banded and P0-outside-cap admission, children-first phase stops, merge-forward conflicts with round deferral, post-close retro, serial retro before merge, and slots through review without `step` or `verifying`.
+- `legion-v26.39.2` is commit `0101acdf`: priority-banded and P0-outside-cap admission, children-first phase stops, merge-forward conflicts with testing/reviewing continuing without a merge request, post-close retro, serial retro before merge, and slots through review without `step` or `verifying`.
 
 - `legion-v26.108.2` is commit `9d1aabcf`: adds `step` slot retention and excludes `verifying` children from holding their parents, still without approval-bound past-review slots or parallel retro.
 
@@ -965,8 +965,11 @@ Merging requests a merge first; a completed technical review at the conflicting 
 Unread native base rules and a strict base request a merge before the required-check branch.
 Only `legion-v26.134.1` defers that last branch while the head's rollup says `running`; an observed native unread rollup is not running.
 Before asking, the four policies enforce the native `MergeForwardStands`, PR-open, open-ask and `TreeLingers` fences: `legion-v26.39.2` reads phase positions on the task line, while `legion-v26.108.2`, `legion-v26.112.0` and `legion-v26.134.1` read the task's actual placement rank.
-Actual phase entries (`timeline.moves[].conflictEntry`) clear only their own task's PR ask in implementing, withdraw unowed implementer asks in testing and reviewing, keep owed asks without repeating them, and reconsider a confirmed conflict on an open ask or an entry into merging.
-An empty task names the unnamed task, not all tasks; without retained PR identity, an implementing entry clears an ask only when that task's tracked PR is unambiguous.
+Actual phase entries (`timeline.moves[].conflictEntry`) clear only their own task's PR ask in implementing.
+Entries into testing and reviewing withdraw open implementer asks even if still owed, subject to `TreeLingers`; other phases withdraw only unowed implementer asks and keep owed asks without repeating them.
+Merger asks are not withdrawn, and a confirmed conflict is reconsidered on an open ask or an entry into merging.
+`timeline.mergeStateReads[].task` must exactly equal `conflict.state.task`, and `timeline.moves[].task` must exactly equal `conflictEntry.state.task`.
+An empty or omitted task names the unnamed task, not a wildcard for all tasks; without retained PR identity, an implementing entry clears an ask only when that task's tracked PR is unambiguous.
 In `legion-v26.39.2` and `legion-v26.108.2`, accepting waits for merging only when the first accepting phase on the retained task line is immediately followed by retro.
 In `legion-v26.112.0` and `legion-v26.134.1`, accepting waits when it is the last step after removing at most one trailing merging phase and then one trailing retro phase.
 Neither predicate removes retro or merging phases elsewhere on the line, and a missing task line remains incomplete.
@@ -979,16 +982,16 @@ A known generation change expires earlier tracked conflict and ask state; an unk
 Absent or mismatched read or entry inputs refuse with `missing-conflict-input` only where the branch needs them; Actions workflow history is not a complete status-check rollup, and an elapsed worker segment or `MergeForwardRound` does not prove a native ask or entry.
 Ordinary collector filters and native merge-state log lines do not carry this full input set, so `build` leaves `conflict` and `conflictEntry` absent rather than manufacturing them.
 
-At `legion-v26.134.1`, rank coverage uses the complete post-release line, including returned work still blocked by an unfinished link.
+At `legion-v26.134.1`, rank coverage uses the complete post-release line, including returned work still blocked by an unfinished link or open children.
 That key remains in `returned` and its band's returned part, but not in `waiting` or the final promotion set.
-Unread rank holds promotion without holding releases or ending an unreached candidate's wait.
+Unread or expired rank states hold promotion without holding releases or ending an unreached candidate's wait.
+They do not read or refuse an irrelevant tie order; only the explicit no-route unread reason permits the frozen fallback.
 The `rankReads` intervals are half-open; a zero or omitted `to` means open-ended, and overlapping states are refused.
 Returned entries are ordered by return time, native entry ID, then key.
 Wait-release entries, answered roots and an own root's first phase at its retained gate-opening instant have ID zero and precede equal-time positive-ID owed starts.
 The simulator does not retain owed-start row IDs and does not assume zero when first-phase provenance is unestablished.
 If two positive-ID returns share an instant, or an unestablished ID category ties with another return, reading their order refuses with `unknown-returned-tie-order`, naming the keys and instant.
 The explicit no-route fallback uses this same returned order and refusal before ordering the starting part by board rank and stably grouping by priority.
-Unread or expired rank states hold promotion without reading or refusing an irrelevant tie order.
 
 Under `main` a link wait gives the slot back and the work goes on, except in accepting, retro and merging, where no wait on another issue gives a slot back.
 Only a wait on open children stops the phase, and what is left of that phase starts again where it stopped when the issue comes back.

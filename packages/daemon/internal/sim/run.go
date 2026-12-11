@@ -216,8 +216,9 @@ type event struct {
 	gen    uint64
 	// enter is the entry that joins a queue, nil for a fact that joins none, and read the
 	// recorded read of a pull request's merge state the fact is of, nil for a fact of none.
-	enter      *queueEntry
-	read       *window.MergeStateRead
+	enter *queueEntry
+	read  *window.MergeStateRead
+	// phaseEntry is the native phase move, and entryStage the run stage that placed it.
 	phaseEntry *window.PhaseMove
 	entryStage *stage
 	// back and backAt identify a send-back after a piece's end, where a phase visit
@@ -1271,7 +1272,9 @@ func (r *run) apply(ev event) bool {
 		if iss == nil || !r.placed(ev) {
 			return false
 		}
-		r.forgetFrozenHeads(iss, cmp.Or(workAt(iss, r.now), r.now))
+		if len(iss.frozenConflicts) > 0 {
+			r.forgetFrozenHeads(iss, cmp.Or(workAt(iss, r.now), r.now))
+		}
 		if !iss.bound {
 			iss.mergedEarly = false
 			return false

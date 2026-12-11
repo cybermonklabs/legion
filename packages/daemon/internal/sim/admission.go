@@ -209,10 +209,12 @@ type slotRule struct {
 	startsNow bool
 	// retroAfterClose says whether the close of an issue whose newest run started and had no
 	// retro opens that retro after the close, retroBesideMerge whether the pass of a task's
-	// last step starts the merge with the retro beside it rather than on its path, and
-	// conflictDefersForRound whether a conflict in testing or reviewing leaves the round to go
-	// on at the conflicting head. The run reads the work the record shows, so each says which
-	// choice that record was written under.
+	// last step starts the merge with the retro beside it rather than on its path.
+	// conflictDefersForRound selects coarse round-end conflict deferral in testing or
+	// reviewing only for legacy rules. The four frozen v26 profiles report native
+	// deferral as a recorded choice and act on qualified reads and native phase entries.
+	// The run reads the work the record shows, so each says which choice that record
+	// was written under.
 	retroAfterClose        bool
 	retroBesideMerge       bool
 	conflictDefersForRound bool
@@ -225,8 +227,9 @@ type slotRule struct {
 	// conflictDefersRunningChecks says a conflict read with checks still running
 	// defers a merge-forward request (fca92741 classify/decisions.go:1578-1602).
 	conflictDefersRunningChecks bool
-	// conflictByBaseRules reads the frozen ConflictNeedsMerge predicate, including
-	// its earlier merging, technical-review and merge-next branches.
+	// conflictByBaseRules selects complete native event-driven conflict handling,
+	// including confirmation and actual phase entries as well as ConflictNeedsMerge's
+	// merging, technical-review and merge-next branches.
 	conflictByBaseRules bool
 	// acceptanceMergeByLastStep selects C/D's trailing LineSteps predicate.
 	// A/B instead ask whether the first accepting is immediately followed by retro.

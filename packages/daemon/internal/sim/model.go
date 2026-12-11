@@ -245,7 +245,8 @@ type issueRun struct {
 	// (slotRule.conflictDefersForRound).
 	heldEnd  bool
 	deferred bool
-	// frozenConflicts holds current-PR identity, never a round-end rework timer.
+	// frozenConflicts holds each PR's retained head, confirmation, ask and read stamp,
+	// scoped to its task, run stage and membership generation.
 	frozenConflicts map[raw.PullKey]frozenConflictState
 	// gen is the generation of the running piece: a fact the piece placed is stale once a wait
 	// stops the piece and the generation moves.
