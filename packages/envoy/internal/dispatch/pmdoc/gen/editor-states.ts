@@ -46,7 +46,8 @@ export type Edit =
       readonly text: string;
       readonly mark?: "strong" | "emphasis" | "strike_through";
     }
-  /** Select `word` and type `text` over it, with `mark` turned on where set. */
+  /** Select `word` and type `text` over it; with `mark` set, delete `word`, turn `mark` on at the
+   *  caret and type `text` there, since ProseMirror keeps a stored mark only at a caret. */
   | {
       readonly kind: "replace";
       readonly word: string;
@@ -600,8 +601,10 @@ export function makeEdit(view: View, edit: Edit, TextSelection: TextSelectionCla
       view.dispatch(
         view.state.tr.setSelection(TextSelection.create(view.state.doc, at, at + edit.word.length))
       );
-      if (edit.mark)
+      if (edit.mark) {
+        view.dispatch(view.state.tr.deleteSelection());
         view.dispatch(view.state.tr.addStoredMark(view.state.schema.marks[edit.mark].create()));
+      }
       typeText(view, edit.text);
       return;
     }
