@@ -1101,8 +1101,6 @@ The session message-wait suite, in a job of its own: it is the one test of the t
 that needs a database, and a Postgres service there would start one for every change
 that selects any of that job's harness steps.
 
-`browser_image` output admits the whole native image workflow on every non-draft run except a `two-builds-previous` or `formal-models-deep` dispatch.
-
 ## The browser suite's two outputs, one per lane
 
 Two outputs, one for each caller of `.github/workflows/dispatch-browser.yaml` that `ci-ok` needs.

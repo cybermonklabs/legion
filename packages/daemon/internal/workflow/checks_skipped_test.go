@@ -278,30 +278,27 @@ func TestASettlementThatOnlyNamesARunSkippedIsToldAndMovesNothing(t *testing.T) 
 	}
 }
 
-// laneHold is a skipped hold-job name recorded on scratch pull request cybermonklabs/legion#5990
-// before the workflow was deleted. GitHub left the name expression unevaluated: at head dce35fe6,
-// review run 46121655040 left check run 140907301818 under this text.
+// laneHold is the unevaluated name GitHub posted for a skipped hold-job check run.
+// At head dce35fe6, review run 46121655040 left check run 140907301818 under this text.
 const laneHold = `github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') && 'ci-ok' || 'large-pr-lanes (not run)'`
 
-// laneLead is the skipped lead-job name from the same recorded review run, before workflow
-// deletion. Check run 140907302233 carried this unevaluated name expression.
+// laneLead is the unevaluated name GitHub posted for the skipped lead-job check run
+// 140907302233 in the same recorded review run.
 const laneLead = `github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') && 'lead' || 'large-pr-lanes lead (not run)'`
 
-// laneLabel is a skipped label-job name recorded on the same scratch pull request before workflow
-// deletion. GitHub joined its folded name expression with spaces. At the first title or body edit,
+// laneLabel is the unevaluated name GitHub posted for a skipped label-job check run.
+// GitHub joined its folded name expression with spaces. At the first title or body edit,
 // run 46120721451 left check run 140904411739 under this name, new to the head beside a newer
 // successful pr-title run; the push had run the job under the name label.
 const laneLabel = `(github.event.action != 'edited' || github.event.changes.base) && (github.event.pull_request.changed_files >= 100 || github.event.pull_request.additions >= 5000 || github.event.pull_request.deletions >= 5000 || contains(github.event.pull_request.labels.*.name, 'large-pr')) && 'label' || 'large-pr-label (not run)'`
 
-// lanesSkipped returns the three skipped checks from that recorded scratch pull request's review
-// run before workflow deletion, as the decoder reads them: laneLead, approval and laneHold,
-// numbered from id. None is named lead or ci-ok.
+// lanesSkipped returns the three skipped checks from that recorded review run, as the decoder
+// reads them: laneLead, approval and laneHold, numbered from id. None is named lead or ci-ok.
 func lanesSkipped(id int64) []record.AttemptRun {
 	return []record.AttemptRun{skippedRun(laneLead, id), skippedRun("approval", id+1), skippedRun(laneHold, id+2)}
 }
 
-// Scratch pull request cybermonklabs/legion#5990 recorded skipped jobs on reviews and title or body
-// edits before those workflows were deleted. These fixtures keep their unevaluated check names.
+// These fixtures keep the unevaluated check names GitHub posted for skipped review and edit jobs.
 // A settlement whose only changes are such skipped runs beside newer runs of checks that keep the
 // word success tells no role and is recorded, so the next settlement told names those checks:
 //
@@ -310,7 +307,7 @@ func lanesSkipped(id int64) []record.AttemptRun {
 //   - (g) after (a), one that names the same three under newer run ids;
 //   - (h) after a settlement told with a pr-title run concluded success, one that adds the label
 //     job's skipped run under its name text (laneLabel), a name new to the head, beside a newer
-//     pr-title run that stays success, as that scratch pull request's first title or body edit did.
+//     pr-title run that stays success, as the recorded first title or body edit did.
 //
 // Nor is (i) one told whose only change is a newer run of a told check that keeps its word, with
 // no skipped run among its changes: its line is the one told already.

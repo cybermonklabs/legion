@@ -72,7 +72,9 @@ def _producer_units(job, caller=None):
         if not PRODUCER_UNIT_KEY.fullmatch(str(key)):
             continue
         match = PRODUCER_UNIT.fullmatch(str(value).strip())
-        if match and (caller is None or match[1] == caller):
+        if not match:
+            raise Unreadable(f"{key} is {value!r}, which is no <ci.yaml job>/<unit>[<legs>]")
+        if caller is None or match[1] == caller:
             units[(match[1], match[2])] = list(range(1, int(match[3] or 1) + 1))
     return units
 

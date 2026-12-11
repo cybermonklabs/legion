@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Tests for `.github/workflows/ci.yaml#changes` expressions through ci_router_outputs.py,
-# evaluated over the supplied select-step answer. Production policy and concrete PR admission
-# are proved by the temporary verification driver, not by a second policy model in this CLI.
+# evaluated over the supplied select-step answer.
 # It holds a dispatched run's selection and the workflow's cancel key the same way, through the
 # changes job's own steps and the workflow's own `concurrency:`
 # (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job):

@@ -189,8 +189,8 @@ func TestWakeOnSettlementOfAnEarlyHeadWakesNobody(t *testing.T) {
 	}
 }
 
-// Scratch pull request cybermonklabs/legion#5990 recorded these skipped review and edit jobs
-// before their workflows were deleted. A settlement whose only changes are such skipped runs
+// These fixtures use the recorded unevaluated names of skipped review and edit jobs.
+// A settlement whose only changes are such skipped runs
 // beside newer runs of checks that keep the word success wakes nobody, as it tells nobody.
 // The wake rig uses their recorded names with LEGION-208 implementing, its pull request #42 at
 // head1 and its implementer released:
