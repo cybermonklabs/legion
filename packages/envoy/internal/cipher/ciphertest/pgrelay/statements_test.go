@@ -313,7 +313,7 @@ func TestARewriteChangesOnlyItsStatementsAnswer(t *testing.T) {
 // backend at once; a close once the answer of a statement starts ends the backend running it; and
 // a client lost without a close leaves its backend until the transaction's own idle bound.
 func TestEachLossEndsItsBackendItsOwnWay(t *testing.T) {
-	t.Parallel()
+	// Serial: the observer must read the backend's state before its live idle deadline.
 	dsn, through, relay := relayDatabase(t, "broker_relay_loss")
 	ctx := testwait.Context(t)
 	admin := connect(t, ctx, dsn)
@@ -345,6 +345,23 @@ func TestEachLossEndsItsBackendItsOwnWay(t *testing.T) {
 		if _, err := tx.Exec(ctx, "declare relay_l_"+row.name+" scroll cursor for select repeat('y', 1000000) from generate_series(1, 64)"); err != nil {
 			t.Fatal(err)
 		}
+		// The idle bound is PostgreSQL's: the backend records the moment it goes idle in its
+		// transaction (state_change) and arms the timer after it, both before the DECLARE's
+		// ReadyForQuery leaves, and the timer fires on the server's clock. The client's clock
+		// starts only once that reply has crossed the relay, so the silently lost backend can end
+		// less than 2 seconds after it, and its bound is read on the server's clock alone: from
+		// state_change to clock_timestamp() once the backend is gone. The closed rows' bound is an
+		// upper one on how long the client waited, so the client's monotonic clock measures it.
+		var idleSince time.Time
+		if row.loss == LoseSilently {
+			var state string
+			if err := admin.QueryRow(ctx, "select state, state_change from pg_stat_activity where pid = $1", int32(pid)).Scan(&state, &idleSince); err != nil {
+				t.Fatalf("read the silently lost client's backend after its DECLARE: %v", err)
+			}
+			if state != "idle in transaction" {
+				t.Fatalf("the silently lost client's backend is %q after its DECLARE; want idle in transaction", state)
+			}
+		}
 		lost := time.Now()
 		if _, err := tx.Exec(ctx, marker); err == nil {
 			t.Fatalf("%s: the statement whose client was lost answered", row.name)
@@ -355,8 +372,12 @@ func TestEachLossEndsItsBackendItsOwnWay(t *testing.T) {
 		})
 		switch row.loss {
 		case LoseSilently:
-			if gone < 2*time.Second {
-				t.Fatalf("the silently lost client's backend ended after %s, before its 2-second idle bound", gone)
+			var ended time.Time
+			if err := admin.QueryRow(ctx, "select clock_timestamp()").Scan(&ended); err != nil {
+				t.Fatalf("read the database's clock: %v", err)
+			}
+			if idle := ended.Sub(idleSince); idle < 2*time.Second {
+				t.Fatalf("on the database's clock, the silently lost client's backend was gone %s after it went idle in its transaction, before its 2-second idle bound", idle)
 			}
 		default:
 			if gone > 10*time.Second {

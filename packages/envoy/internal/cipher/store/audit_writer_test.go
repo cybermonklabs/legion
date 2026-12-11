@@ -572,9 +572,16 @@ var insertIntoAudit = regexp.MustCompile(`(?i)\binsert\s+into\s+(?:\w+\.)?(?:"au
 // rows the projection source reads of shapes no writer produces, a root string detail, JSON null
 // facts and deep and huge values (store/audit_projection_test.go), the 32-MiB scalar the resumed
 // native-FETCH cancellation proof needs to prove cleanup before the Store closes
-// (store/audit_projection_resources_test.go), and the backfill's fixtures: more rows with no
+// (store/audit_projection_resources_test.go), the backfill's fixtures: more rows with no
 // facts than one batch reads (store/audit_backfill_test.go), and one id in two generations on the
-// partitioned form (store/audit_backfill_partition_test.go).
+// partitioned form (store/audit_backfill_partition_test.go); and the database-rights proofs,
+// whose inserts witness a right rather than write history: the policy's operation witnesses for
+// audit's INSERT and audit_id_seq's USAGE (store/roles_operations_test.go), the serving login's
+// insert that the original rights refuse and the repair allows, its insert that needs the
+// default's helper EXECUTE inside the expansion's first index window, and a holder's uncommitted
+// insert that keeps the guarded concurrent index waiting (store/roles_repair_test.go), and the
+// serving role's insert before each change of audit or its trigger that it is refused
+// (store/roles_test.go).
 var auditTestFixtures = []string{
 	"api/grantlog_test.go",
 	"api/redact_record_test.go",
@@ -589,6 +596,9 @@ var auditTestFixtures = []string{
 	"store/audit_projection_test.go",
 	"store/auditpartitiontest/partition.go",
 	"store/grantlog_test.go",
+	"store/roles_operations_test.go",
+	"store/roles_repair_test.go",
+	"store/roles_test.go",
 }
 
 // TestOnlyTheAuditWriterInsertsIntoAudit scans every Go file of internal/cipher for an INSERT
