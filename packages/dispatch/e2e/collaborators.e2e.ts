@@ -430,10 +430,10 @@ test("an inline conversation reply keeps the active picker option visible as its
       // must lie between 0 and the page's greatest scroll: the newer turns put the row low
       // enough for it, and the earlier turn under the thread leaves the page room below the row.
       const room = await highlightedRow(list).evaluate((row) => {
-        const page = document.documentElement;
+        const root = document.documentElement;
         return {
-          most: page.scrollHeight - page.clientHeight,
-          needed: row.getBoundingClientRect().bottom + window.scrollY - page.clientHeight + 2,
+          most: root.scrollHeight - root.clientHeight,
+          needed: row.getBoundingClientRect().bottom + window.scrollY - root.clientHeight + 2,
         };
       });
       expect

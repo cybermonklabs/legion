@@ -541,9 +541,10 @@ export function IssueHeader({
           reaches 4 px past it above and below, and `styles.css` centres that square a pixel
           above its box, so at 8 px the status's square and Edit title's overlapped by a pixel
           (the audit of press squares, Part 5, 22.3). Under a finger below 768 px the tree's line
-          stands 12 px above them, not 4: with no parent its tallest part is the 36 px copy
-          control, and at 4 px that control's press square reached 4 px into the status's and the
-          priority's. A mouse draws no press square, so it keeps the 4 px. */}
+          stands 12 px above the first line, not 4: the state at 760 px and below, the title at
+          761–767 px. With no parent the tree's tallest part is the 36 px copy control, whose
+          press square at a 4 px gap reached into the next line's targets. A mouse draws no
+          press square, so it keeps the 4 px. */}
       <div className="-mx-1 mt-1 flex min-w-0 flex-col gap-2 px-1 max-md:gap-3 max-md:[@media(any-pointer:coarse)]:mt-3">
         <div className="-mx-1 flex min-w-0 items-start px-1">
           {editingTitle ? (

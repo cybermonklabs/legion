@@ -6074,7 +6074,8 @@ function treeOf(header: Locator): Locator {
 }
 
 /** The chevron that says a control opens a list (`ChevronDownIcon`), found by its one path. */
-const CHEVRON = 'svg:has(> path[d="M4.5 6.25 8 9.75l3.5-3.5"])';
+const CHEVRON_PATH = "M4.5 6.25 8 9.75l3.5-3.5";
+const CHEVRON = `svg:has(> path[d="${CHEVRON_PATH}"])`;
 
 /** A control of the header's status or priority that takes a press: one neither disabled nor
  *  held, which `MultiSelect` marks on its trigger as `aria-disabled`. */
@@ -6265,6 +6266,10 @@ const HEADER_CASES: Record<HeaderCase, (context: HeaderContext) => Promise<void>
     await soft(header.getByRole("button", { name: /^Reopen/ }), `${named}: no Reopen`).toHaveCount(
       0
     );
+    await soft(
+      header.locator(LIVE_STATE_CONTROL),
+      `${named}: the status and priority take a press`
+    ).toHaveCount(2);
   },
   closed: async ({ header, named }) => {
     await soft(header, `${named}: "This issue is closed."`).toContainText("This issue is closed.");
@@ -6790,7 +6795,8 @@ test("the new page's header and sidebar hold the design's fields @phone", async 
     // one (the design's Part 2, 11.1 row 4, and Part 5, 22.8 fault 7; the triage's item 56).
     const chevrons = async (control: Locator): Promise<number> =>
       control.evaluate(
-        (node) => node.querySelectorAll('path[d="M4.5 6.25 8 9.75l3.5-3.5"]').length
+        (node, path) => node.querySelectorAll(`path[d="${path}"]`).length,
+        CHEVRON_PATH
       );
     const priority = header.locator("[data-issue-priority]").first();
     await expect(priority, named("the header's priority control")).toBeVisible();
@@ -14113,7 +14119,7 @@ test("title editing and its pull request keep separate press targets", async ({
 /** How many "›" marks the header's tree `tree` draws before its crumb `crumb`: the project's own
  *  where the tree draws the project, and none where the crumb comes first. */
 async function marksBefore(tree: Locator, crumb: Locator): Promise<number> {
-  const left = (await crumb.boundingBox())?.x ?? Number.NaN;
+  const left = (await boxOf(crumb, "the parent crumb")).x;
   return tree.evaluate(
     (nav, edge) =>
       [...nav.querySelectorAll('[aria-hidden="true"]')].filter((mark) => {
