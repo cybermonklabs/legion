@@ -221,7 +221,9 @@ The committed baseline fixtures hold no `/varz` or `/healthz` body.
 | `physical-413.*`, `relay-413.*` | head `pi/probe-00.*`, `pi/probe-08.*` | curl `-D` headers and JSON body |
 | `pi-notice.jsonl`, `claude-notice.jsonl` | head transcript snapshots after the probes | Oh My Pi and Claude Code transcripts |
 | `pi-baseline.jsonl`, `claude-baseline.jsonl` | baseline transcript snapshots after the probes | Oh My Pi and Claude Code transcripts |
-| `codex-notice.jsonl`, `codex-notice-hook.jsonl`, `codex-baseline.jsonl` | composed: the notice queued and the later message by the hook, both in one hook record, and main's rollout with no notice | Codex rollouts |
+| `codex-notice.jsonl` | composed: the notice by the `queue` route, then the later message by the `hook` route, in a record of its own | Codex rollout |
+| `codex-notice-hook.jsonl` | composed: the notice and the later message together in one `hook` record | Codex rollout |
+| `codex-baseline.jsonl` | composed: main's rollout, with no notice | Codex rollout |
 | `baseline-admitted.*`, `baseline-physical-413.*` | baseline `pi/probe-08.*`, `pi/probe-00.*` | curl `-D` headers and JSON body |
 | `shared-head.log`, `shared-baseline.log` | listener `shared` log snapshots after the probes | listener JSON log lines |
 | `stored-publish.stdout`, `stored-publish.stderr` | head `pi/stored-publish.*` | `nats pub --jetstream` output |

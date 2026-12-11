@@ -12,10 +12,10 @@
 
   `--serve` runs the same stack and leaves it up instead of driving the windows, which is how a check that drives a browser gets a live stack to open.
   It serves Dispatch's web app built from the checkout: the build `SESSION_DELIVERY_WEB_DIST` names, else one it builds itself.
-  Both sessions use a Dispatch-enabled `envoy.json`, so a person's Send from the page can reach the session as that person's own turn.
-  The script prints the Dispatch URL, Agents page, session IDs, Claude Code's `CLAUDE_CONFIG_DIR` and transcript, database name, and evidence directory.
-  To restart only Claude Code, run the printed `kill -USR1 <pid>` command, including when you run `--serve --plugins-from <rev>`.
-  The script resumes Claude Code with the same session ID and transcript, without publishing test events or restarting Oh My Pi or Dispatch.
+  Each session it starts uses a Dispatch-enabled `envoy.json`, so a person's Send from the page can reach the session as that person's own turn.
+  The script prints the Dispatch URL, Agents page, each session's ID and transcript, Claude Code's `CLAUDE_CONFIG_DIR` and Codex's `CODEX_HOME` where they run, database name, and evidence directory.
+  When Claude Code runs, restart only it by running the printed `kill -USR1 <pid>` command, including when you run `--serve --plugins-from <rev>`.
+  The script resumes Claude Code with the same session ID and transcript, without publishing test events or restarting another session or Dispatch.
   Wait for `Claude Code restart complete:` before reopening its live view.
   See the [full guide](#envoy-session-deliverysh) for browser sign-in, request logs, and socket paths.
   `--serve --sessions <list>` starts only the sessions it names, from `pi`, `cc` and `codex`; `codex` is a real Codex CLI session, the `.codex-pin` release installed from npm and held to pinned integrities, whose model route a one-turn preflight holds to the key first.
@@ -54,7 +54,7 @@ LEGION_TEST_PG_DSN='postgres://postgres@127.0.0.1:<port>/postgres?sslmode=disabl
 
 The sessions' model key is read from a file, `/var/run/model-gateway-key/key` by default, where every role pod mounts the model gateway's key (no process of the pod carries it in its environment);
 `SESSION_DELIVERY_MODEL_KEY_FILE` names another.
-The script reads it once, into a shell variable it never exports, and hands it to the two sessions alone, as their `ANTHROPIC_API_KEY`, beside `ANTHROPIC_BASE_URL` when the caller sets it;
+The script reads it once, into a shell variable it never exports, and hands it to the Oh My Pi and Claude Code sessions it starts alone, as their `ANTHROPIC_API_KEY`, beside `ANTHROPIC_BASE_URL` when the caller sets it;
 it never prints it, and refuses (exit 2) a file it cannot read or one that is empty.
 A run whose `--sessions` names `codex` must name the file explicitly, and the Codex session gets the same value as its model provider's key.
 A caller's own `ANTHROPIC_API_KEY` reaches nothing the run starts.
@@ -64,7 +64,8 @@ In Playwright, set it in `extraHTTPHeaders`.
 The local stack trusts this header through `DISPATCH_IDENTITY=header:X-Dispatch-User` and `DISPATCH_IDENTITY_HEADER_TRUSTED=1`.
 
 Only `--serve` accepts `--log-model-requests`.
-This option gives both sessions a logging proxy in front of the model gateway that `ANTHROPIC_BASE_URL` specifies.
+This option gives the Oh My Pi and Claude Code sessions it starts a logging proxy in front of the model gateway that `ANTHROPIC_BASE_URL` specifies.
+A Codex session calls `SESSION_DELIVERY_CODEX_BASE_URL` itself, not through the proxy, so the proxy logs none of its requests.
 The proxy writes one JSON line per request to `logs/model-requests.jsonl` in the evidence directory.
 It records header names, the model, and the thinking configuration, but no header values or messages.
 
@@ -73,7 +74,7 @@ The publishing run judges Oh My Pi and Claude Code together, so without `--serve
 Under `--serve`, only the named sessions start, are waited for (each registered with listener `shared` and reporting `delivery` `consumer`), and appear in the banner.
 The banner's `restart Claude Code` line and the `USR1` restart exist only when `cc` is named.
 `--log-model-requests` is refused when neither `pi` nor `cc` is named, since only those two use its proxy.
-A run that names no `codex` prepares and runs exactly what it did before the option.
+A run that names no `codex` reads none of the Codex inputs, needs neither `npm` nor `tmux`, and installs, builds and starts nothing of Codex's.
 Every run builds pi-envoy, claude-envoy and the bridge and checks Oh My Pi and Claude Code, whichever sessions it starts.
 
 `codex` is a real Codex CLI session on listener `shared`, the counterpart of the Claude Code session.
@@ -88,9 +89,10 @@ The model preflight follows, with the key the script read once from `SESSION_DEL
 `GET <base>/models` must answer 200 and list the model.
 Then one non-streaming `POST <base>/responses` of `{"model": <model>, "input": "Reply with the one word: ready.", "stream": false}` must answer 200 with `status` `completed`, no `error`, and an assistant message whose `output_text` is not empty.
 The key reaches curl in a 0600 header file in a private directory under `/tmp`, which the preflight removes when it returns.
-Any other answer fails the run before any session starts, naming the call and its answer; no other key is tried.
+Any other answer fails the run before any session starts, naming the method, the URL, the HTTP status and the file that keeps the answer; the answer itself is never printed, since an endpoint may quote the key in it, and no other key is tried.
 
 codex-envoy is built and packed from the tree the other plugins come from, as `release.yaml` packs it (`scripts/build.ts --codex-out`, then `bun pm pack`), by [`lib/codex-host.sh`](./lib/codex-host.md#libcodex-hostsh)'s `codex_build_market`.
+Its build copies the `dist/` the run already built for claude-envoy from that tree (`--dist`), so the plugin's bundles are built once.
 Codex's own `codex plugin marketplace add` and `codex plugin add` install it from a marketplace of the run's own into the session's own Codex home, `sessions/codex/codex-home`, beside its own `HOME` and outside its `TMPDIR`.
 Its `envoy.json` names listener `shared`, a proxy of its own and, under `--serve`, this run's Dispatch with the agent token, as the Claude Code session's does.
 Its `config.toml` points its model provider at `SESSION_DELIVERY_CODEX_BASE_URL` with the Responses wire API, and runs `SESSION_DELIVERY_CODEX_MODEL`.
@@ -109,7 +111,7 @@ The evidence directory keeps the Codex session's evidence:
 
 - `logs/codex-version.txt`, the version line, with its standard error in `logs/codex-version.log`;
 
-- `codex-preflight/models.*` and `codex-preflight/responses.*`, each call's request (`.request.json`: the method, the URL, the names of the headers the script sets and the body, never a header's value), its HTTP status (`.status`) and its answer as the endpoint wrote it (`.body`, mode 0600);
+- `codex-preflight/models.*` and `codex-preflight/responses.*`, each call's request (`.request.json`: the method, the URL, the names of the headers the script sets and the body, never a header's value), its HTTP status (`.status`) and its answer as the endpoint wrote it (`.body`, mode 0600, never printed);
 
 - `logs/build-codex-envoy.log`, `logs/pack-codex-envoy.log` and `logs/codex-install.log`, the plugin's build, pack and install;
 

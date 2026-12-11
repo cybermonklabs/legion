@@ -20,7 +20,7 @@ It sends the key's header file `HEADER` and, when `BODY` is not empty, `BODY` as
 
 `responses_turn_preflight BASE HEADER MODEL DIR` holds an OpenAI Responses-compatible endpoint `BASE`, its `/v1` included, to the key in `HEADER`, a 0600 header file `Authorization: Bearer <key>` its caller wrote, with one turn.
 `GET BASE/models` must answer 200 and list `MODEL`; then one non-streaming `POST BASE/responses` of `{"model": MODEL, "input": "Reply with the one word: ready.", "stream": false}` must answer 200 with a result whose `status` is `completed`, whose `error` is null or absent, and whose `output` holds an assistant message with non-empty `output_text`.
-Any other answer fails the run, naming the call and its answer.
+Any other answer fails the run, naming the method, the URL, the HTTP status, what the run needed and the file that keeps the answer's body.
 Unlike `responses_key_preflight`, it keeps each of its two calls, `models` and `responses`, in `DIR` as evidence: `<call>.request.json` (the method, the URL, the names of the headers it sets and the body, never a header's value), `<call>.status` (the HTTP status, or `unreachable (curl exited N)`) and `<call>.body` (the answer as the endpoint wrote it).
-Each body is kept 0600, since an endpoint's refusal may quote part of the key.
-`HEADER` is removed before the function returns or fails (the caller's cleanup removes it too), and the note it prints on success quotes the assistant text, never the key.
+Each body is kept there alone, mode 0600, and never printed, in a failure or in a note, since an endpoint's answer may quote part of the key.
+`HEADER` is removed before the function returns or fails (the caller's cleanup removes it too), and the note it prints on success names the model and the completed status, never the assistant text or the key.

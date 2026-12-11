@@ -356,7 +356,11 @@ function selectionMutations(): Mutation[] {
       name: "banner (all): a Codex session the run did not request",
       expect: unrequested,
       apply: (copy) => {
-        rewrite(copy, MANIFEST, setJson(record(all, "sessions"), () => ["pi", "cc"]));
+        rewrite(
+          copy,
+          MANIFEST,
+          setJson(record(all, "sessions"), () => ["pi", "cc"])
+        );
         for (const key of ["codexSession", "codexHome", "codexTranscript"]) {
           rewrite(copy, MANIFEST, setJson(record(all, key), gone));
         }
@@ -447,7 +451,11 @@ function selectionMutations(): Mutation[] {
       expect: `${alone}: the serve banner names no Oh My Pi session, and the run requested one`,
       apply: (copy) => {
         const head = manifestOf(copy).head.independent.sessions.pi;
-        rewrite(copy, MANIFEST, setJson(record(alone, "sessions"), () => ["pi", "codex"]));
+        rewrite(
+          copy,
+          MANIFEST,
+          setJson(record(alone, "sessions"), () => ["pi", "codex"])
+        );
         rewrite(copy, MANIFEST, (text) => {
           const root = JSON.parse(text);
           Object.assign(root.sides.codex.banners[alone], {

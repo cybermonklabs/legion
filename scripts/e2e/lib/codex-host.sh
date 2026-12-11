@@ -23,18 +23,22 @@
 
 declare -A codex_transcript=()
 
-# codex_build_market TREE: release.yaml's claude_envoy_build of TREE's packages/claude-envoy,
+# codex_build_market TREE [DIST]: release.yaml's claude_envoy_build of TREE's packages/claude-envoy,
 # scripts/build.ts --codex-out then `bun pm pack` of that directory, unpacked into a marketplace of
 # the run's own, $work/codex-market: TREE's (.agents/plugins/marketplace.json) with the package's
 # npm source swapped for the unpacked tarball, so each session installs the plugin under a
-# release's name and keeps a release's state directory. Sets codex_plugin, codex_manifest,
-# codex_market_name and codex_plugin_version.
+# release's name and keeps a release's state directory. DIST, when given, is a dist/ the caller
+# already built from TREE: build.ts copies it (--dist) rather than bundling the plugin again, which
+# it does with no DIST. Sets codex_plugin, codex_manifest, codex_market_name and
+# codex_plugin_version.
 codex_build_market() {
   local tree=$1 marketplace=$1/.agents/plugins/marketplace.json tarballs
+  local -a dist=()
+  [ -z "${2:-}" ] || dist=(--dist "$2")
   jq -e 'any(.plugins[]?; .name == "codex-envoy")' "$marketplace" >/dev/null ||
     fail "$marketplace names no codex-envoy plugin"
   mkdir -p "$work/codex-pack" "$work/codex-market/.agents/plugins" "$work/codex-market/plugins/codex-envoy"
-  (cd "$tree/packages/claude-envoy" && bun scripts/build.ts --codex-out "$work/codex-envoy") \
+  (cd "$tree/packages/claude-envoy" && bun scripts/build.ts --codex-out "$work/codex-envoy" "${dist[@]}") \
     >"$work/logs/build-codex-envoy.log" 2>&1 || fail "codex-envoy did not build; see $work/logs/build-codex-envoy.log"
   (cd "$work/codex-envoy" && bun pm pack --destination "$work/codex-pack") >"$work/logs/pack-codex-envoy.log" 2>&1 ||
     fail "codex-envoy did not pack; see $work/logs/pack-codex-envoy.log"

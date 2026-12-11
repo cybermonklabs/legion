@@ -177,15 +177,16 @@
 #
 # --serve leaves the stack running instead of driving the windows, so a browser can open it. It
 # serves Dispatch's web app, the build SESSION_DELIVERY_WEB_DIST names or else one it builds
-# (`bun run build:web` in packages/dispatch), writes both sessions an envoy.json naming this run's
-# own Dispatch and its agent token (a person's Send from the Agents page becomes that person's own
-# turn only after the session's plugin asks Dispatch to accept the delivery attempt, which a
-# session with Dispatch off never does), and, once both sessions have registered, prints the
-# Dispatch URL, the Agents page, the header a browser must send to be that person, both session
-# ids, the Claude Code session's CLAUDE_CONFIG_DIR and transcript path, the Dispatch database
-# name, and the evidence directory.
-# Run the printed `kill -USR1 <pid>` command to restart only Claude Code, with `--resume` under
-# the same session id and with the same transcript. Wait for `Claude Code restart complete:`
+# (`bun run build:web` in packages/dispatch), writes each session --sessions names an envoy.json
+# naming this run's own Dispatch and its agent token (a person's Send from the Agents page becomes
+# that person's own turn only after the session's plugin asks Dispatch to accept the delivery
+# attempt, which a session with Dispatch off never does), and, once each of those sessions has
+# registered, prints the Dispatch URL, the Agents page, the header a browser must send to be that
+# person, each of those sessions' id and transcript path, the Claude Code session's
+# CLAUDE_CONFIG_DIR and the Codex session's CODEX_HOME where they run, the Dispatch database name,
+# and the evidence directory.
+# With cc, run the printed `kill -USR1 <pid>` command to restart only Claude Code, with `--resume`
+# under the same session id and with the same transcript. Wait for `Claude Code restart complete:`
 # before reopening its live view. This also works with `--serve --plugins-from <rev>`.
 # The run publishes no test events and runs no windows. Stop it with Ctrl-C or SIGTERM to the
 # script. Teardown stops every process and drops the database. Do not give --serve with
@@ -194,13 +195,15 @@
 # DISPATCH_TEST_RUM_INTAKE_ORIGIN capture origin. Only the isolated Dispatch process gets these values.
 #
 # --log-model-requests, which only --serve takes, starts a logging proxy in front of the model
-# gateway ANTHROPIC_BASE_URL names and hands both sessions that proxy as their own
-# ANTHROPIC_BASE_URL, so a turn's outgoing request is evidence: the proxy appends one JSON line
-# per request to logs/model-requests.jsonl in the evidence directory, holding the time, the
-# method, the path, the request's header names, its model, thinking, output_config, effort,
-# stream and max_tokens, how many tools and messages it carries, and the answer's status. It
-# writes no header value and no message text, so the log holds no key and no conversation. The
-# serve banner names the file. ANTHROPIC_BASE_URL is required with it: the proxy forwards there.
+# gateway ANTHROPIC_BASE_URL names and hands the Oh My Pi and Claude Code sessions --sessions names
+# that proxy as their own ANTHROPIC_BASE_URL, so a turn's outgoing request is evidence: the proxy
+# appends one JSON line per request to logs/model-requests.jsonl in the evidence directory, holding
+# the time, the method, the path, the request's header names, its model, thinking, output_config,
+# effort, stream and max_tokens, how many tools and messages it carries, and the answer's status.
+# It writes no header value and no message text, so the log holds no key and no conversation. The
+# serve banner names the file. ANTHROPIC_BASE_URL is required with it: the proxy forwards there. A
+# Codex session calls SESSION_DELIVERY_CODEX_BASE_URL itself, not through the proxy, so the log
+# holds none of its requests.
 #
 # --sessions LIST names the sessions the run starts: pi, cc and codex, each at most once, separated
 # by commas, pi,cc by default. The publishing run judges Oh My Pi and Claude Code together, so a
@@ -208,8 +211,8 @@
 # start, are waited for (each registered with listener shared, its own consumer delivering) and
 # are printed in the banner, each with its id and transcript; Claude Code's USR1 restart is armed
 # and printed only with cc, and --log-model-requests, whose proxy only Oh My Pi and Claude Code
-# use, is refused without one of them. A run that names no codex prepares and runs what it did
-# before the option.
+# use, is refused without one of them. A run that names no codex reads none of the Codex inputs,
+# needs neither npm nor tmux, and installs, builds and starts nothing of Codex's.
 #
 # codex is a real Codex CLI session on listener shared, the counterpart of the Claude Code one.
 # Before anything is built or started, the run refuses a missing one of the three inputs it needs
@@ -223,21 +226,24 @@
 # native binary's --version, run with no variable but PATH and HOME, to print codex-cli 0.171.0.
 # Then lib/model-endpoint.sh's responses_turn_preflight holds the base URL to the key: GET
 # /models must list the model, and one non-streaming POST /responses must answer a completed turn
-# with assistant text; any other answer fails the run, and no other key is tried. codex-envoy is
-# built and packed from the plugins tree as the release packs it (lib/codex-host.sh's
-# codex_build_market) and installed from a marketplace of the run's own into the session's own
-# Codex home, sessions/codex/codex-home, beside its own HOME, whose envoy.json names listener
-# shared, a proxy of its own and, under --serve, this run's Dispatch, as Claude Code's does. Codex
-# runs in a tmux server of its own, on a socket in a short private directory under /tmp, with the
-# model key in its environment alone, as its provider's key. Its first prompt makes its plugin's
-# SessionStart hook record the session id Codex minted and its rollout transcript, which lies under
-# that Codex home. The teardown keeps its terminal in sessions/codex/pane.txt, quits it with two
-# ^Cs, kills its tmux server after 15 s, and kills the Codex process and the tmux server by the
-# pids they had, if either is still up. The evidence keeps logs/codex-npm-install.log,
+# with assistant text; any other answer fails the run, naming the call, its HTTP status and the
+# private file that keeps its answer, which is never printed, and no other key is tried.
+# codex-envoy is built and packed from the plugins tree as the release packs it
+# (lib/codex-host.sh's codex_build_market), with the claude-envoy dist/ the run already built from
+# that tree, and installed from a marketplace of the run's own into the session's own Codex home,
+# sessions/codex/codex-home, beside its own HOME, whose envoy.json names listener shared, a proxy
+# of its own and, under --serve, this run's Dispatch, as Claude Code's does. Codex runs in a tmux
+# server of its own, on a socket in a short private directory under /tmp, with the model key in
+# its environment alone, as its provider's key. Its first prompt makes its plugin's SessionStart
+# hook record the session id Codex minted and its rollout transcript, which lies under that Codex
+# home. The teardown keeps its terminal in sessions/codex/pane.txt, quits it with two ^Cs, kills
+# its tmux server after 15 s, and kills the Codex process and the tmux server by the pids they
+# had, if either is still up. The evidence keeps logs/codex-npm-install.log,
 # logs/codex-integrity.txt (the two integrities read), logs/codex-version.txt (the version line),
-# codex-preflight/ (each call's request with no header value, its status and its answer),
-# logs/build-codex-envoy.log, logs/pack-codex-envoy.log, logs/codex-install.log,
-# logs/codex-tmux.log and the Codex home, with the session's record and its transcript.
+# codex-preflight/ (each call's request with no header value, its status, and its answer, kept
+# 0600 and never printed), logs/build-codex-envoy.log, logs/pack-codex-envoy.log,
+# logs/codex-install.log, logs/codex-tmux.log and the Codex home, with the session's record and
+# its transcript.
 #
 # --issue-topic-form old|new names the form of the issue topic each session is told to follow: old
 # (the default) is notifications.dispatch.issue.<KEY>.>, new is the form that names the key's
@@ -252,9 +258,11 @@
 #   SESSION_DELIVERY_MODEL_KEY_FILE  the model key's file (default /var/run/model-gateway-key/key,
 #                                 where every role pod mounts the model gateway's key; named
 #                                 explicitly with --sessions naming codex); the run reads it once,
-#                                 into no variable it exports, hands it to Oh My Pi and Claude Code
-#                                 alone as their ANTHROPIC_API_KEY and to Codex alone as its model
-#                                 provider's key, and never prints it
+#                                 into no variable it exports, and never prints it. The Oh My Pi
+#                                 and Claude Code sessions --sessions names get it as their
+#                                 ANTHROPIC_API_KEY; with codex, the preflight sends it to the
+#                                 Codex base URL from a private header file, and the Codex session
+#                                 gets it as its model provider's key
 #   ANTHROPIC_BASE_URL            when set, passed to Oh My Pi and Claude Code only, beside the key
 #                                 (a model gateway, such as an issue pod's, whose key it is);
 #                                 required with --log-model-requests, which proxies it
@@ -465,9 +473,10 @@ selected() { [[ " ${selected_sessions[*]} " == *" $1 "* ]]; }
   refuse "--sessions $sessions_list starts another set than Oh My Pi and Claude Code, which the publishing run judges together; give it with --serve"
 [[ -z "$log_model_requests" ]] || selected pi || selected cc ||
   refuse "--log-model-requests logs what the Oh My Pi and Claude Code sessions ask the model, and --sessions $sessions_list names neither"
-# How the notes and the banner name the sessions, as they did before --sessions for pi,cc: all of
-# them, and those the setup prompt makes follow the run's topics, which reach the model through
-# --log-model-requests' proxy (Oh My Pi and Claude Code; the Codex session gets no setup prompt).
+# How the notes and the banner name the sessions: all of them, and those the setup prompt makes
+# follow the run's topics, which reach the model through --log-model-requests' proxy (Oh My Pi and
+# Claude Code; the Codex session gets no setup prompt). For pi,cc both are `both sessions`, so the
+# default run prints the same words with or without --sessions.
 case "${selected_sessions[*]}" in
 pi) all_sessions="the Oh My Pi session" all_have="the session has" ;;
 cc) all_sessions="the Claude Code session" all_have="the session has" ;;
@@ -585,9 +594,11 @@ readonly prebuilt_natsd_sha256 prebuilt_dispatch_sha256 prebuilt_oidc_issuer_sha
 # The DSN itself is read by libpq alone, further down: run_database_url_env reads which host it
 # names, and rebuilds it to name this run's own database.
 [ -r "$model_key_file" ] ||
-  refuse "the model key file $model_key_file is not readable: both sessions run their turns on it (SESSION_DELIVERY_MODEL_KEY_FILE names another)"
-# Read into a shell variable that is never exported: isolated_exec hands it to the two sessions'
-# own environment alone. Its contents are never printed; only its being empty is checked.
+  refuse "the model key file $model_key_file is not readable: the sessions the run starts call their model with it (SESSION_DELIVERY_MODEL_KEY_FILE names another)"
+# Read into a shell variable that is never exported: isolated_exec hands it to each session
+# --sessions names, in that session's own environment alone, and with codex the preflight's private
+# header file holds it until the preflight returns. Its contents are never printed; only its being
+# empty is checked.
 anthropic_key=$(<"$model_key_file")
 [ -n "$anthropic_key" ] || refuse "the model key file $model_key_file is empty"
 # go builds each Go part no prebuilt input names, so a run with all five needs none.
@@ -1051,13 +1062,15 @@ install_codex() {
 # A run naming codex, before any session starts: the Codex CLI installed and held to its pins
 # (install_codex); the model route held to the key with one turn (responses_turn_preflight,
 # lib/model-endpoint.sh), the key reaching curl in a header file of the private directory that is
-# gone when it returns; and codex-envoy built and packed from the plugins tree as the release packs
-# it, into a marketplace of the run's own (codex_build_market, lib/codex-host.sh).
+# gone when it returns, and each answer kept in codex-preflight/, never printed; and codex-envoy
+# built and packed from the plugins tree as the release packs it, into a marketplace of the run's
+# own (codex_build_market, lib/codex-host.sh), with the dist/ claude-envoy was built with above
+# from the same tree, so its bundles are not built twice.
 if selected codex; then
   install_codex
   (umask 077 && printf 'Authorization: Bearer %s\n' "$anthropic_key" >"$codex_private_dir/authorization")
   responses_turn_preflight "$codex_base_url" "$codex_private_dir/authorization" "$codex_model" "$work/codex-preflight"
-  codex_build_market "$plugins_tree"
+  codex_build_market "$plugins_tree" "$claude_plugin/dist"
   note "Codex: $codex_reported ($codex_bin), npm's integrities as pinned; codex-envoy $codex_plugin_version from ${plugins_label}, packed into the marketplace $codex_market_name at $work/codex-market"
 fi
 # Dispatch's web app, for --serve alone: a run that drives the windows needs no page, and the
@@ -1525,9 +1538,10 @@ open_stdin() {
   fd[$label]=$f
 }
 
-# base_url_env: the ANTHROPIC_BASE_URL both sessions get. With no proxy it is the caller's own,
-# which isolated_exec keeps; --log-model-requests replaces it with the proxy in front of it, so
-# every request of a session is logged and none of the script's own tools is.
+# base_url_env: the ANTHROPIC_BASE_URL the Oh My Pi and Claude Code sessions get; a Codex session
+# gets none. With no proxy it is the caller's own, which isolated_exec keeps; --log-model-requests
+# replaces it with the proxy in front of it, so every request of those sessions is logged and none
+# of the script's own tools is.
 base_url_env=()
 [[ -z "$model_proxy_url" ]] || base_url_env=(ANTHROPIC_BASE_URL="$model_proxy_url")
 

@@ -135,7 +135,11 @@ function codexTranscriptMutations(): Mutation[] {
     const record = recordOf(copy, line);
     record.payload.item.id = other(record.payload.item.id);
     record.payload.item.content[0].text = text(record.payload.item.content[0].text);
-    rewrite(copy, file, relines((lines) => [...lines, JSON.stringify(record)]));
+    rewrite(
+      copy,
+      file,
+      relines((lines) => [...lines, JSON.stringify(record)])
+    );
   };
   return [
     edit(
@@ -605,7 +609,11 @@ function baselineMutations(): Mutation[] {
         later.payload.item.id = other(later.payload.item.id);
         later.payload.item.content[0].text = `summary: "${summary}"`;
         const notice = JSON.stringify(later);
-        rewrite(copy, file, relines((lines) => [...lines.slice(0, 5), notice, ...lines.slice(5)]));
+        rewrite(
+          copy,
+          file,
+          relines((lines) => [...lines.slice(0, 5), notice, ...lines.slice(5)])
+        );
       },
     },
   ];

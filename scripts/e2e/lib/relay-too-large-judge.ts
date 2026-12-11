@@ -25,8 +25,8 @@ import {
 import {
   answerFacts,
   asObject,
-  type BannerSession,
   at,
+  type BannerSession,
   fault,
   type HealthzKind,
   type Label,

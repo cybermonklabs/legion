@@ -652,7 +652,10 @@ describe("the judge of a run directory", () => {
       ["pi/probe-01.headers", "relay-413.headers"],
       ["pi/probe-01.body", "relay-413.body"],
     ];
-    writeAll(dir, copies.map(([to, from]): [string, string] => [to, fixture(from)]));
+    writeAll(
+      dir,
+      copies.map(([to, from]): [string, string] => [to, fixture(from)])
+    );
     const independent = head.independent;
     const clients = {
       pi: clientRecord("pi", facts("head", "pi"), independent.piTranscript),

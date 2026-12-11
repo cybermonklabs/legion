@@ -238,7 +238,8 @@ export function parseServeBanner(text: string): ServeBanner {
   }
   if (named.includes("cc")) {
     const pid = bannerField(block, BANNER.pid);
-    if (!/^[1-9][0-9]*$/.test(pid)) fault(`the serve banner's harness pid '${pid}' is no process id`);
+    if (!/^[1-9][0-9]*$/.test(pid))
+      fault(`the serve banner's harness pid '${pid}' is no process id`);
     if (pid !== stopPid) {
       fault(
         `the serve banner's 'restart Claude Code' line names pid ${pid}, and its 'stop it with' line ${stopPid}`
@@ -259,7 +260,11 @@ export function parseServeBanner(text: string): ServeBanner {
       continue;
     }
     const directory = bannerAfter(block, session, home);
-    sessions[label] = { id, home: directory, transcript: bannerAfter(block, home, BANNER.transcript) };
+    sessions[label] = {
+      id,
+      home: directory,
+      transcript: bannerAfter(block, home, BANNER.transcript),
+    };
   }
   return { dispatchUrl, sessions, evidenceDir, harnessPid: Number(stopPid) };
 }

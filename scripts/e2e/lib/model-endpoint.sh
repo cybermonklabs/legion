@@ -130,6 +130,7 @@ responses_call() {
   local code
   local -a args=(-sS --max-time 120 -X "$1" -o "$5" -w '%{http_code}' -H "@$3")
   [ -z "$4" ] || args+=(-H 'Content-Type: application/json' --data-binary "$4")
+  (umask 077 && : >"$5") || fail "could not create the response body file $5"
   code=$(umask 077 && curl "${args[@]}" "$2") || code="unreachable (curl exited $?)"
   printf '%s\n' "$code"
 }
@@ -142,12 +143,14 @@ responses_call() {
 # null or absent, and whose output holds an assistant message with non-empty output_text. Unlike
 # responses_key_preflight it keeps each call in DIR as evidence: <call>.request.json (the method,
 # the URL, the names of the headers it sets and the body, never a header's value), <call>.status
-# (the HTTP status, or `unreachable (curl exited N)`) and <call>.body (the answer, 0600: a refusal
-# may quote part of the key), for the calls `models` and `responses`. The key reaches curl in
-# HEADER, which is removed before this returns (a refusal is the caller's fail, an exit, so the
-# caller's cleanup removes HEADER too). A wrong answer fails, naming the call and its answer.
+# (the HTTP status, or `unreachable (curl exited N)`) and <call>.body (the answer, 0600), for the
+# calls `models` and `responses`. A response body is kept there alone and never printed, since an
+# endpoint may quote the key in it: a wrong answer fails naming the method, the URL, the HTTP
+# status, what the run needed and the body's file, and the note on success names the model and
+# the completed status alone. The key reaches curl in HEADER, which is removed before this returns
+# or fails (the caller's cleanup removes it too).
 responses_turn_preflight() {
-  local base=$1 header=$2 model=$3 dir=$4 code listed body text
+  local base=$1 header=$2 model=$3 dir=$4 code listed body
   mkdir -p "$dir"
   jq -n --arg url "$base/models" '{method: "GET", url: $url, header_names: ["Authorization"], body: null}' \
     >"$dir/models.request.json"
@@ -158,11 +161,11 @@ responses_turn_preflight() {
     listed=$(jq -r --arg m "$model" 'any(.data[]?; .id == $m)' "$dir/models.body" 2>/dev/null) || listed=false
   if [ "$code" != 200 ]; then
     rm -f "$header"
-    fail "the model endpoint $base refuses the key: GET $base/models answered $code: $(head -c 600 "$dir/models.body" 2>/dev/null | tr -s '\n' ' ') (kept in $dir)"
+    fail "the model endpoint $base refuses the key: GET $base/models answered $code; its body, never printed, is kept in $dir/models.body"
   fi
   if [ "$listed" != true ]; then
     rm -f "$header"
-    fail "the model endpoint $base answers the key but lists no model $model: GET $base/models answered 200: $(head -c 600 "$dir/models.body" | tr -s '\n' ' ') (kept in $dir)"
+    fail "the model endpoint $base answers the key but lists no model $model: GET $base/models answered 200; its body, never printed, is kept in $dir/models.body"
   fi
   body=$(jq -cn --arg model "$model" '{model: $model, input: "Reply with the one word: ready.", stream: false}')
   jq -n --arg url "$base/responses" --argjson body "$body" \
@@ -173,9 +176,7 @@ responses_turn_preflight() {
   if [ "$code" != 200 ] || ! jq -e '.status == "completed" and .error == null and
     any(.output[]?; .type == "message" and .role == "assistant" and
       any(.content[]?; .type == "output_text" and ((.text | strings | length) > 0)))' "$dir/responses.body" >/dev/null 2>&1; then
-    fail "the model endpoint $base gives the key no turn of $model: POST $base/responses answered $code: $(head -c 600 "$dir/responses.body" 2>/dev/null | tr -s '\n' ' '), not a completed result with no error and assistant text (kept in $dir)"
+    fail "the model endpoint $base gives the key no turn of $model: POST $base/responses answered $code, not 200 with a completed result, no error and assistant output_text; its body, never printed, is kept in $dir/responses.body"
   fi
-  text=$(jq -r '[.output[]? | select(.type == "message" and .role == "assistant") | .content[]?
-    | select(.type == "output_text") | .text | strings] | join(" ")' "$dir/responses.body")
-  note "the model endpoint $base gives the key a turn of $model: GET /models lists it, and POST /responses answered 200, completed, with the assistant text \"${text:0:80}\" (each call kept in $dir)"
+  note "the model endpoint $base gives the key a turn of $model: GET /models lists it, and POST /responses answered 200 with a completed result holding assistant text (each call kept in $dir)"
 }

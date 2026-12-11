@@ -181,7 +181,7 @@ while (($#)); do
   *) refuse "unknown argument '$1' (--help lists them)" ;;
   esac
 done
-# The sessions the run requests: --sessions', in the harness's own grammar (pi, cc and codex, each
+# The sessions the run requests: --sessions, in the harness's own grammar (pi, cc and codex, each
 # named once, separated by commas), or all three. labels holds them in the order the harness
 # starts them, which every step below takes them in.
 readonly default_sessions=pi,cc,codex
@@ -562,14 +562,21 @@ declare -A home_line=([cc]='  CLAUDE_CONFIG_DIR  ' [codex]='  CODEX_HOME        
 declare -A home_path=([cc]="$stack/sessions/cc/config" [codex]="$stack/sessions/codex/codex-home")
 readonly transcript_line='  transcript         '
 readonly restart_line='restart Claude Code  kill -USR1 '
-readonly stop_pattern='^Ctrl-C, or kill ([1-9][0-9]*): '
+# The rest of the `stop it with` line opens with this text, then the harness's pid, then `: `.
+readonly stop_prefix='Ctrl-C, or kill '
 dispatch_url="" banner_evidence="" banner_stop="" banner_pid="" restart_pid="" value="" home_after=""
 declare -A sid=() transcript=() home=()
 banner_field dispatch_url 'Dispatch             '
 banner_field banner_evidence 'evidence             '
 banner_field banner_stop 'stop it with         '
-[[ "$banner_stop" =~ $stop_pattern ]] || fail "the serve banner's 'stop it with' line names no process id: '$banner_stop'"
-banner_pid=${BASH_REMATCH[1]}
+# The pid is the text between stop_prefix and the first `: `, and must be a positive decimal
+# number, so the line is held to `^Ctrl-C, or kill ([1-9][0-9]*): `. It is cut out by literal
+# prefix and suffix removal, not read from BASH_REMATCH, whose words lib/start-settings.test.ts's
+# scan of every start cannot read.
+banner_pid=${banner_stop#"$stop_prefix"}
+banner_pid=${banner_pid%%: *}
+[[ "$banner_stop" == "$stop_prefix$banner_pid: "* && "$banner_pid" =~ ^[1-9][0-9]*$ ]] ||
+  fail "the serve banner's 'stop it with' line names no process id: '$banner_stop'"
 for label in pi cc codex; do
   if ! selected "$label"; then
     # A session the run did not request has no line in the banner.
@@ -821,9 +828,8 @@ readonly stream
 banner_sessions='{}'
 for label in "${labels[@]}"; do
   banner_sessions=$(jq -c --arg label "$label" --arg sid "${sid[$label]}" --arg transcript "${transcript[$label]}" \
-    --arg home "${home[$label]:-}" --arg home_line "${home_line[$label]:-}" \
-    '.[$label] = ({session: $sid, transcript: $transcript}
-      + (if $home == "" then {} else {home: $home, home_line: ($home_line | ltrimstr("  ") | rtrimstr(" "))} end))' \
+    --arg home "${home[$label]:-}" \
+    '.[$label] = ({session: $sid, transcript: $transcript} + (if $home == "" then {} else {home: $home} end))' \
     <<<"$banner_sessions")
 done
 mset '["discovery","banner"]' "$(jq -nc --arg file serve.stdout --arg dispatch "$dispatch_url" \
