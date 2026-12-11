@@ -1050,6 +1050,8 @@ func accountingControls(t *testing.T, f *accountingFixture, large bool) {
 			s, h   float64
 			refuse bool
 		}{
+			{"selection_below_ceiling", 0, 456, 0, false},
+			{"strict_selection_ceiling_457", 0, 457, 0, true},
 			{"selection_below_ceiling_C2", 2, 456, 0, false},
 			{"strict_selection_ceiling_457_C2", 2, 457, 0, true},
 			{"zero_candidates_no_loading", 0, 0, 0, false},
