@@ -11,7 +11,7 @@ The browser uses `browser-image.yaml` for an uncredentialed build and probe.
 Only `browser-image-publish.yaml`, on a push to main, publishes its exported OCI archive and attests its manifest digest.
 The PostgreSQL main-only entry is `pgvector-textsearch-image-publish.yaml`.
 It calls the PostgreSQL-only `ci-image-build.yaml`, which builds native amd64 and arm64 manifests, assembles their index, and attests that index.
-The inline `ci.yaml#pgvector-textsearch-image` native matrix job uses `.github/actions/pgvector-textsearch-image` to build and probe without login, push or signing rights.
+The inline `.github/workflows/ci.yaml#pgvector-textsearch-image` native matrix job uses `.github/actions/pgvector-textsearch-image` to build and probe without login, push or signing rights.
 The action checks out the built head and always restores the run revision's `.github` for the job's final top-level ci-ok report.
 `ci.yaml` runs only candidate routes for these images.
 Its worker-image call and remote-cache OIDC grants remain separate and unchanged.

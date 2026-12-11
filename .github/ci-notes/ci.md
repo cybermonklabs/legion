@@ -3827,7 +3827,7 @@ Remote-cache OIDC grants remain unchanged.
 
 ## Why the pgvector-textsearch image build runs on every change
 
-The inline `ci.yaml#pgvector-textsearch-image` matrix job runs on every admitted non-draft run, including every merge group.
+The inline `.github/workflows/ci.yaml#pgvector-textsearch-image` matrix job runs on every admitted non-draft run, including every merge group.
 Neither changed paths nor Bazel reach selects it, and it has no Bazel execution unit.
 Its policy-only `pgvector_textsearch_image` output excludes specialized two-build-only and deep-model-only dispatches.
 The caller still runs if `changes` fails.
