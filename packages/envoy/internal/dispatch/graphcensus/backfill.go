@@ -707,9 +707,23 @@ func writeEndedPreventions(ctx context.Context, database *store.Store, documents
 // write waits on, and writes only the statistics catalog.
 const walkedColumnsAnalysis = `analyze document_blocks (node_kind), block_refs (node_kind), comments (node_kind)`
 
-// analyzeWalkedColumns runs walkedColumnsAnalysis.
+// walkedColumnsAnalysisTimeout bounds walkedColumnsAnalysis, set transaction-local in a transaction
+// of its own: five minutes, the bound the migration runner gives a transactional migration's
+// statements (pgmigrate.MigrationStatementTimeout). The role's default (store.RoleStatementTimeout)
+// is a request's 30 s, and a cold, sampled analysis of three large tables can pass it, which
+// nothing has measured at production's size; a backfill that fails costs more than a slow
+// analysis does.
+const walkedColumnsAnalysisTimeout = 5 * time.Minute
+
+// analyzeWalkedColumns runs walkedColumnsAnalysis under walkedColumnsAnalysisTimeout.
 func analyzeWalkedColumns(ctx context.Context, database *store.Store) error {
-	if _, err := database.Pool.Exec(ctx, walkedColumnsAnalysis); err != nil {
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(walkedColumnsAnalysisTimeout)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, walkedColumnsAnalysis)
+		return err
+	}); err != nil {
 		return fmt.Errorf("analyze the columns the walks read their rows by: %w", err)
 	}
 	return nil
