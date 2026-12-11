@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -40,8 +41,8 @@ var updateApprovalReads = flag.Bool("update", false, "rewrite packages/contracts
 var approvalReaderFixtures = filepath.Join("..", "..", "..", "contracts", "fixtures", "approval-readers")
 
 // carriedReason is the reason Dispatch wrote on the approval it carried to version 3 of the
-// captured notes, which the baseline reads a carried approval by (intake's
-// CarriedApprovalReasonPrefix).
+// captured notes. The baseline tells that carry by its carries_version (Review.CarriesVersion,
+// intake's DispatchArtifact.Carry), never by these words.
 const carriedReason = "Carried forward from the approval of version 1: this version's text is that version's, unchanged."
 
 // approvalReaderAnswers is one captured fixture's answers, by scenario, each the bytes Dispatch
@@ -158,11 +159,12 @@ type approvalRead struct {
 // Dispatch carried to a later version, a plan review's, a stale approval, a request for changes,
 // an open request and a draft. None of them carries current_sha256 or digest_owed, so each
 // approval stands by today's rule, approved at its latest version, and the carried one stands as
-// a person's own does, told apart only by its reason. Each answer with carried_from_version (a
-// version on the carried approval, null on every other) and with members no release names, on
-// the approval and on the document, decodes to the same Approval: json.Unmarshal ignores what
-// the client does not declare. daemon-approval-reads.json holds each request and decode, which
-// -update writes and which a later Dispatch must still give this client.
+// a person's own does, told apart by its carries_version (Approval.CarriesVersion), never by its
+// reason. Each answer with carried_from_version (a version on the carried approval, null on every
+// other) and with members no release names, on the approval and on the document, decodes to the
+// same Approval: json.Unmarshal ignores what the client does not declare.
+// daemon-approval-reads.json holds each request and decode, which -update writes and which a
+// later Dispatch must still give this client.
 func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 	t.Parallel()
 	answers := approvalReaderAnswers(t, "v1-artifact.json")
@@ -288,12 +290,14 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 
 // The baseline daemon's review reads (D2 of the approval reader inventory): HTTPClient.Reviews
 // and ApprovedVersionBefore read GET /api/v1/artifacts/{id}/reviews into its version, state,
-// actor, reason and time, and leave the rest undecoded. So each review list Dispatch's route gave
-// in the capture (v1-reviews.json) decodes to the same reviews, and finds the same earlier
-// approval, with carried_from_version on each review (the approved version on the carried one,
-// null on a person's own and a plan review's) and a member no release names. The carried
-// review keeps its actor, alice, and its reason, which is how the baseline tells it from her own
-// act.
+// actor, reason, time, kind and carries_version (Review.Kind, CarriesVersion and CarryKnown), and
+// leave the rest undecoded. So each review list Dispatch's route gave in the capture
+// (v1-reviews.json) decodes to the same reviews, and ApprovedVersionBefore finds the same version
+// a person approved before the one asked about and passes over the same approvals below it that
+// are no person's (Review.ByPerson: the session's plan review of version 1), with
+// carried_from_version on each review (the approved version on the carried one, null on every
+// other) and a member no release names. The carried review keeps its actor, alice, and its
+// reason, and the baseline tells it from her own act by its carries_version alone.
 func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 	t.Parallel()
 	answers := approvalReaderAnswers(t, "v1-reviews.json")
@@ -307,21 +311,26 @@ func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 		return time.Date(2000, 1, 1, 0, 0, seconds, 0, time.UTC)
 	}
 	alice := Actor{Kind: "user", ID: "alice"}
+	sessionsPlanReview := Review{Version: 1, State: "approved", Actor: Actor{Kind: "session", ID: "session-0123456789abcdef"}, At: at(11),
+		Kind: new("plan_review"), CarryKnown: true}
 	wants := map[string]struct {
 		reviews []Review
-		// before is the version ApprovedVersionBefore is asked about, approved what it answers.
+		// before is the version ApprovedVersionBefore is asked about, approved the version it
+		// answers, and passed the approvals it passes over as no person's.
 		before, approved int
+		passed           []Review
 	}{
-		"own": {reviews: []Review{{Version: 1, State: "approved", Actor: alice, At: at(3)}}, before: 2, approved: 1},
+		"own": {reviews: []Review{{Version: 1, State: "approved", Actor: alice, At: at(3), Kind: new("person"), CarryKnown: true}}, before: 2, approved: 1},
 		"carried": {reviews: []Review{
-			{Version: 3, State: "approved", Actor: alice, At: at(8), Reason: carriedReason},
-			{Version: 1, State: "approved", Actor: alice, At: at(6)},
+			{Version: 3, State: "approved", Actor: alice, At: at(8), Reason: carriedReason, Kind: new("person"), CarriesVersion: new(1), CarryKnown: true},
+			{Version: 1, State: "approved", Actor: alice, At: at(6), Kind: new("person"), CarryKnown: true},
 		}, before: 3, approved: 1},
 		"plan_review": {reviews: []Review{
-			{Version: 2, State: "approved", Actor: alice, At: at(13)},
-			{Version: 1, State: "approved", Actor: Actor{Kind: "session", ID: "session-0123456789abcdef"}, At: at(11)},
-		}, before: 2, approved: 1},
-		"changes_requested": {reviews: []Review{{Version: 1, State: "changes_requested", Actor: alice, At: at(16), Reason: "Name the rollback path."}}, before: 2, approved: 0},
+			{Version: 2, State: "approved", Actor: alice, At: at(13), Kind: new("plan_review"), CarryKnown: true},
+			sessionsPlanReview,
+		}, before: 2, approved: 0, passed: []Review{sessionsPlanReview}},
+		"changes_requested": {reviews: []Review{{Version: 1, State: "changes_requested", Actor: alice, At: at(16), Reason: "Name the rollback path.",
+			Kind: new("person"), CarryKnown: true}}, before: 2, approved: 0},
 	}
 	for _, scenario := range scenarios {
 		t.Run(scenario, func(t *testing.T) {
@@ -346,7 +355,7 @@ func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: read the reviews of %s: %v", name, id, err)
 				}
-				approved, err := client.ApprovedVersionBefore(context.Background(), id, w.before)
+				approved, passed, err := client.ApprovedVersionBefore(context.Background(), id, w.before)
 				if err != nil {
 					t.Fatalf("%s: read the approval before version %d of %s: %v", name, w.before, id, err)
 				}
@@ -355,8 +364,10 @@ func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 						t.Fatalf("%s: the client sent %+v, want GET /api/v1/artifacts/%s/reviews with no query", name, request, id)
 					}
 				}
-				if !reflect.DeepEqual(reviews, w.reviews) || approved != w.approved {
-					t.Fatalf("%s: reviews = %#v and the approval before version %d = %d, want %#v and %d", name, reviews, w.before, approved, w.reviews, w.approved)
+				if !reflect.DeepEqual(reviews, w.reviews) || approved != w.approved || !reflect.DeepEqual(passed, w.passed) {
+					t.Fatalf("%s: reviews = %#v %v, the approval before version %d = %d and the approvals passed over = %v, want %#v %v, %d and %v",
+						name, reviews, recordsOfReviews(reviews), w.before, approved, recordsOfReviews(passed), w.reviews, recordsOfReviews(w.reviews), w.approved,
+						recordsOfReviews(w.passed))
 				}
 			}
 		})
@@ -368,10 +379,11 @@ func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 // describes.
 var approvalInventoryFile = filepath.Join("..", "..", "..", "contracts", "testdata", "approval-readers.json")
 
-// approvalInventory is what the daemon's scan reads of the inventory: each entry's anchors and
-// the other approvals.
+// approvalInventory is what the daemon's scan reads of the inventory: each entry's id and anchors,
+// and the other approvals.
 type approvalInventory struct {
 	Readers []struct {
+		ID      string     `json:"id"`
 		Anchors [][]string `json:"anchors"`
 	} `json:"readers"`
 	OtherApprovals map[string]string `json:"other_approvals"`
@@ -383,7 +395,10 @@ type approvalInventory struct {
 // inventory's other approvals (an ask's approval request, a check's approval). So a daemon file
 // that starts decoding a document's approval fails here until an entry of the inventory names it.
 // wire.go, D1's and D2's decoder, is among the files it finds, so a scan that recognizes no
-// decoder fails too.
+// decoder fails too. And each anchor of a daemon file cites text that file holds: an anchor whose
+// text is empty or not in its file, or whose file is gone, fails here naming its entry's id, its
+// file and its text, as the envoy arms fail on such an anchor of an envoy file
+// (failInvalidAnchors in packages/envoy/internal/dispatch/api).
 func TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(approvalInventoryFile)
@@ -394,16 +409,32 @@ func TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory(t *testing.T) {
 	if err := json.Unmarshal(data, &inventory); err != nil {
 		t.Fatalf("decode the inventory: %v", err)
 	}
+	packages := filepath.Join("..", "..", "..")
 	known := map[string]bool{}
+	var deadAnchors []string
 	for _, reader := range inventory.Readers {
 		for _, anchor := range reader.Anchors {
-			known[anchor[0]] = true
+			if len(anchor) != 2 {
+				t.Fatalf("an anchor of the inventory is not [file, text]: %q", anchor)
+			}
+			file, text := anchor[0], anchor[1]
+			known[file] = true
+			if !strings.HasPrefix(file, "daemon/") {
+				continue
+			}
+			content, err := os.ReadFile(filepath.Join(packages, filepath.FromSlash(file)))
+			if err != nil || text == "" || !bytes.Contains(content, []byte(text)) {
+				deadAnchors = append(deadAnchors, fmt.Sprintf("%s: %s: %q", reader.ID, file, text))
+			}
 		}
+	}
+	if len(deadAnchors) > 0 {
+		t.Errorf("these anchors of packages/contracts/testdata/approval-readers.json are empty or cite text their daemon file does not hold:\n\t%s",
+			strings.Join(deadAnchors, "\n\t"))
 	}
 	for file := range inventory.OtherApprovals {
 		known[file] = true
 	}
-	packages := filepath.Join("..", "..", "..")
 	decodesApproval := regexp.MustCompile(`json:"approval[",]`)
 	var found, unknown []string
 	for _, root := range []string{approvalScanInternal, approvalScanCmd} {

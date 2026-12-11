@@ -5,9 +5,10 @@
 // `deployedApprovalReaders` is the inventory's completeness scan of one package's deployed
 // sources: the test of each package that holds a tree of the inventory's `deployed_sources`
 // (`packages/contracts/testdata/approval-readers.json`) runs it over that package, in the CI job
-// that already runs for those sources. The other packages' tests take it as
-// `@legion/envoy-client/test/approval-readers`.
-import { readdirSync, readFileSync } from "node:fs";
+// that already runs for those sources, and fails on a file it finds that no entry anchors and on
+// an anchor of a file under those trees whose text is empty or not in that file. The other
+// packages' tests take it as `@legion/envoy-client/test/approval-readers`.
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, sep } from "node:path";
 
 type Json = Record<string, unknown>;
@@ -43,7 +44,10 @@ export function withAddedApproval(body: Json): Json {
 /** What the scan reads of the inventory, whose members
  *  `packages/contracts/src/approval-readers.test.ts` describes. */
 interface Inventory {
-  readonly readers: readonly { readonly anchors: readonly (readonly [string, string])[] }[];
+  readonly readers: readonly {
+    readonly id: string;
+    readonly anchors: readonly (readonly [string, string])[];
+  }[];
   readonly shape_parsers: readonly string[];
   readonly deployed_sources: readonly string[];
 }
@@ -54,6 +58,9 @@ export interface DeployedApprovalReaders {
   readonly readers: readonly string[];
   /** Each of those files that no entry of the inventory anchors. */
   readonly unregistered: readonly string[];
+  /** Each anchor of a file under the package's trees whose text is empty or not in that file, or
+   *  whose file is gone, as `<entry id>: <file>: <text as JSON>`. */
+  readonly deadAnchors: readonly string[];
 }
 
 /** The packages directory, which every path of the inventory is relative to. */
@@ -65,7 +72,10 @@ const PACKAGES = join(import.meta.dir, "..", "..");
  * test file (`*.test.ts`, `*.test.tsx`) and anything under a `__tests__`, `test` or `testdata`
  * directory, that names one of `shape_parsers` as a word. A package that holds none of those
  * trees, and a tree that holds no file the scan reads, are refused, since the scan would pass
- * without reading anything.
+ * without reading anything. It also reads the file of each entry's anchor under those trees,
+ * whether or not the scan above reads it, and returns each anchor whose text is empty or not in
+ * its file, or whose file is gone (`deadAnchors`), as the envoy arms fail on such an anchor of an
+ * envoy file (`failInvalidAnchors` in `packages/envoy/internal/dispatch/api`).
  */
 export function deployedApprovalReaders(packageDir: string): DeployedApprovalReaders {
   const inventory = JSON.parse(
@@ -91,5 +101,14 @@ export function deployedApprovalReaders(packageDir: string): DeployedApprovalRea
     if (sources.length === 0) throw new Error(`${root} holds no file the scan reads`);
     return sources.filter((file) => parserName.test(readFileSync(join(PACKAGES, file), "utf8")));
   });
-  return { readers, unregistered: readers.filter((file) => !anchored.has(file)) };
+  const deadAnchors = inventory.readers.flatMap((reader) =>
+    reader.anchors
+      .filter(([file]) => roots.some((root) => file.startsWith(`${root}/`)))
+      .filter(([file, text]) => {
+        const path = join(PACKAGES, file);
+        return text === "" || !existsSync(path) || !readFileSync(path, "utf8").includes(text);
+      })
+      .map(([file, text]) => `${reader.id}: ${file}: ${JSON.stringify(text)}`)
+  );
+  return { readers, unregistered: readers.filter((file) => !anchored.has(file)), deadAnchors };
 }

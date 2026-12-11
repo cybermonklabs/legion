@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { z } from "zod";
@@ -43,8 +43,11 @@ import * as contract from "./dispatch-api";
  * entry's anchor stands inside it (`TestEveryEnvoyReviewHolderIsInTheApprovalInventory`), and a
  * non-test file whose strings start naming `artifact_reviews` fails until the text of an entry's
  * anchor stands in the file (`TestEveryEnvoyReviewSelectIsInTheApprovalInventory`), both in
- * `packages/envoy/internal/dispatch/api`, and both fail on an anchor of an envoy file whose text is
- * empty or not in its file. Real parser replay
+ * `packages/envoy/internal/dispatch/api`. An anchor whose text is empty or not in its file, or
+ * whose file is gone, fails the test of the package that owns that file: both envoy arms for an
+ * envoy file, the daemon's scan for a daemon file, the deployed scan (`deadAnchors`) in the test
+ * of the package whose tree holds the file, and "every anchor of a contracts file cites text that
+ * file holds" below for a file of this package. Real parser replay
  * proves each parse mode: the captured answers under `fixtures/approval-readers` are what this
  * build's routes answered (`TestTheApprovalReaderFixturesAreThisBuildsAnswers` in
  * `packages/envoy/internal/dispatch/api`), and each replay reads the captured value it names
@@ -290,6 +293,19 @@ const ENTRIES = [
 describe("the approval reader inventory", () => {
   test("names every reader once, G1 to G22, D1 to D6, C1 to C10 and T1 to T12", () => {
     expect(READERS.map((reader) => reader.id)).toEqual(ENTRIES);
+  });
+
+  test("every anchor of a contracts file cites text that file holds", () => {
+    const dead = READERS.flatMap((reader) =>
+      reader.anchors
+        .filter(([file]) => file.startsWith("contracts/"))
+        .filter(
+          ([file, text]) =>
+            text === "" || !existsSync(path.join(PACKAGES, file)) || !source(file).includes(text)
+        )
+        .map(([file, text]) => `${reader.id}: ${file}: ${JSON.stringify(text)}`)
+    );
+    expect(dead).toEqual([]);
   });
 
   test("each contract parser's replayed parse mode matches REPLAYS", () => {

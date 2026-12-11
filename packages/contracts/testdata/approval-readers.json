@@ -420,13 +420,13 @@
     },
     {
       "id": "D3",
-      "reads": "the daemon's artifact.approved and changes_requested decoder and its carry prefix",
+      "reads": "the daemon's artifact.approved and changes_requested decoder and its carry rule",
       "anchors": [
         [
           "daemon/internal/intake/decode.go",
           "case \"artifact.approved\", \"artifact.changes_requested\":"
         ],
-        ["daemon/internal/intake/facts.go", "const CarriedApprovalReasonPrefix ="]
+        ["daemon/internal/intake/facts.go", "func (a DispatchArtifact) Carry() bool {"]
       ],
       "mode": "go json tolerant",
       "held": [
@@ -722,10 +722,7 @@
       "id": "T5",
       "reads": "envoy-client's artifact and event reads, shared by the CLI and the plugins",
       "anchors": [
-        [
-          "envoy-client/src/dispatch-http.ts",
-          "async getArtifact(id: string, read: AsOfRead = {}): Promise<Artifact> {"
-        ],
+        ["envoy-client/src/dispatch-http.ts", "async getArtifact("],
         ["envoy-client/src/dispatch-http.ts", "async getIssueEvents("]
       ],
       "mode": "ts json",

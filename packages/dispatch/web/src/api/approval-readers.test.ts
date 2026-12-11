@@ -79,6 +79,8 @@ test("baseline web client reads own and carried approvals", async () => {
   }
 });
 
-test("every deployed web file that parses the approval shapes is an inventory entry's", () => {
-  expect(deployedApprovalReaders("dispatch").unregistered).toEqual([]);
+test("every deployed web file that parses the approval shapes is an inventory entry's, and no anchor there is dead", () => {
+  const { unregistered, deadAnchors } = deployedApprovalReaders("dispatch");
+  expect(unregistered).toEqual([]);
+  expect(deadAnchors).toEqual([]);
 });

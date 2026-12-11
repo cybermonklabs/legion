@@ -7,6 +7,7 @@ import {
   LEGION_PHASES,
   LEGION_WORKFLOW_PHASES,
   type LegionPhase,
+  LegionPodReleaseConfirmationRequest,
   LegionProjectP0BoundClearRequest,
   LegionProjectP0BoundRequest,
   type LegionState,
@@ -282,6 +283,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "read_state",
         "set_status",
         "replace_pod",
+        "confirm_pod_release",
         "fresh_session",
         "compact",
         "stop",
@@ -348,6 +350,9 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     throughSeq: { type: "number" },
     bound: { type: "number" },
     unbounded: { type: "boolean" },
+    pod_uid: { type: "string" },
+    confirmed_by: { type: "string" },
+    source: { type: "string" },
   },
   required: ["op"],
   additionalProperties: false,
@@ -369,6 +374,7 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
     "pause",
     "set_p0_bound",
     "clear_p0_bound",
+    "confirm_pod_release",
     "register_gate",
     "discard_give_up",
     "replay_give_up",
@@ -387,6 +393,9 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
   throughSeq: ["consumer", "replay_give_up", "discard_give_up", "read_state"],
   bound: ["set_p0_bound", "unbounded"],
   unbounded: ["set_p0_bound", "true", "legion.yaml", "admission_p0_bound"],
+  pod_uid: ["confirm_pod_release", "workspace-no-reader"],
+  confirmed_by: ["confirm_pod_release", "Dispatch"],
+  source: ["confirm_pod_release", "dispatch://<KEY>/ask/<id>"],
 };
 
 test("the legion tool's parameter schema serializes to the exact schema Oh My Pi agents are given, for every session", () => {
@@ -1036,6 +1045,10 @@ const basisCall = {
   reason: "LEGION-208's checks serve P2 of LEGION-100's approved spec.",
 };
 
+/** The reads of an issue the Dispatch client sends: `getIssue` asks for no backlink count. */
+const ROOT_READ = "/api/v1/issues/LEGION-208?referenced_by_count=none";
+const ANCESTOR_READ = "/api/v1/issues/LEGION-100?referenced_by_count=none";
+
 /**
  * A Dispatch holding the root LEGION-208 and its ancestor LEGION-100, each with a spec and a
  * Verification document. The root's spec holds one ask block, as `block` gives it, and none
@@ -1146,7 +1159,7 @@ test("register_gate takes the document reference the Dispatch tools take, and re
   await expect(run("spec")).resolves.toMatchObject({ details: {} });
   await expect(run(ROOT_SPEC)).resolves.toMatchObject({ details: {} });
   expect(registrations(calls)).toEqual([registration, registration]);
-  expect(paths).toEqual(["/api/v1/issues/LEGION-208"]);
+  expect(paths).toEqual([ROOT_READ]);
 
   // A reference the lookup refuses registers nothing, and so does one in a pane with no
   // Dispatch. So does a call from anyone but the tree root's own architect, refused before any
@@ -1170,7 +1183,7 @@ test("register_gate takes the document reference the Dispatch tools take, and re
     expect(JSON.stringify(result.content)).toContain(message);
   }
   expect(calls).toHaveLength(sent);
-  expect(paths).toEqual(["/api/v1/issues/LEGION-208", "/api/v1/issues/LEGION-208"]);
+  expect(paths).toEqual([ROOT_READ, ROOT_READ]);
 });
 
 // A basis names the ancestor's document for the same step (dispatch://INFRA-3320, R1). Its
@@ -1211,9 +1224,9 @@ test("register_gate resolves a basis reference on the issue it names, and sends 
   };
 
   expect(await register("spec", 4, "spec", "dispatch://LEGION-100/spec", 3)).toEqual([
-    "/api/v1/issues/LEGION-208",
+    ROOT_READ,
     `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
-    "/api/v1/issues/LEGION-100",
+    ANCESTOR_READ,
   ]);
   expect(
     await register(
@@ -1223,13 +1236,9 @@ test("register_gate resolves a basis reference on the issue it names, and sends 
       "dispatch://LEGION-100/artifact/verification-md@v5",
       5
     )
-  ).toEqual([
-    "/api/v1/issues/LEGION-208",
-    `/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`,
-    "/api/v1/issues/LEGION-100",
-  ]);
+  ).toEqual([ROOT_READ, `/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`, ANCESTOR_READ]);
   expect(await register(ROOT_SPEC, 4, "spec", ANCESTOR_SPEC, 3)).toEqual([
-    "/api/v1/issues/LEGION-208",
+    ROOT_READ,
     `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
   ]);
 
@@ -1298,11 +1307,7 @@ test("register_gate refuses a basis reference whose artifact id is no document o
     isError: true,
   });
   expect(calls).toEqual([]);
-  expect(paths).toEqual([
-    "/api/v1/issues/LEGION-208",
-    `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
-    "/api/v1/issues/LEGION-100",
-  ]);
+  expect(paths).toEqual([ROOT_READ, `/api/v1/artifacts/${ROOT_SPEC}/blocks`, ANCESTOR_READ]);
 
   await expect(register(`dispatch://LEGION-100/artifact/${ANCESTOR_SPEC}`)).resolves.toMatchObject({
     details: {},
@@ -1402,7 +1407,7 @@ test("register_gate refuses a basis while the root's document holds an open ask 
   // The root's document was read as the approval request reads it; the ancestor never was.
   expect([...paths].sort()).toEqual(
     [
-      "/api/v1/issues/LEGION-208",
+      ROOT_READ,
       `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
       "/api/v1/issues/LEGION-208/asks",
       `/api/v1/artifacts/${ROOT_SPEC}/versions/4`,
@@ -3455,16 +3460,122 @@ test("the controller asks for the replacement of an issue's pod with its own gra
   ]);
 });
 
+// The controller's confirm_pod_release (the workspace-release-confirmation entry): the controller
+// records a person's confirmation that the workspace of an issue pod no path can read may go, under
+// its own grant, with the exact pod, the person and the reference to that person's answer. It goes
+// through the real daemon client, so the request is the one the contract describes, and the answer
+// the controller reads is the golden that the daemon's own route test,
+// TestPodReleaseConfirmationRouteGolden in packages/daemon/internal/api, wrote from its real
+// answer. A call that leaves out a field the daemon records, or names one it does not take, is
+// refused before any grant is minted. A daemon that answers 404 with no code is named as older than
+// the operation, and a refusal of the daemon's is the tool's failure, its code as the daemon gave it.
+test("confirm pod release uses the controller identity", async () => {
+  const route = "/legion/v1/issues/pod-release-confirmation";
+  const { posted, daemon } = goldenDaemon({ [route]: "pod-release-confirmation.json" });
+  const minted: string[] = [];
+  const tool = controllerTool(daemon, minted);
+  const run = (parameters: Record<string, unknown>) =>
+    tool.execute("", parameters, undefined, undefined, context("ses_controller"));
+  const reason = "The person answered the ask and lets the workspace go.";
+  const confirmation = {
+    issue: "LEGION-208",
+    pod_uid: "pod-a",
+    reason,
+    confirmed_by: "a person",
+    source: "dispatch://ACME-1115/ask/7",
+  };
+
+  const confirmed = await run({ op: "confirm_pod_release", ...confirmation });
+  expect(confirmed.isError).toBeUndefined();
+  expect(confirmed.details).toEqual(daemonFixture("pod-release-confirmation.json"));
+  expect(posted).toEqual([
+    [
+      route,
+      {
+        grantId: "controller-grant-1",
+        issue: "LEGION-208",
+        podUid: "pod-a",
+        reason,
+        confirmedBy: "a person",
+        source: "dispatch://ACME-1115/ask/7",
+      },
+    ],
+  ]);
+  expect(LegionPodReleaseConfirmationRequest.safeParse(posted[0]?.[1]).success).toBeTrue();
+  expect(minted).toEqual(["ses_controller"]);
+
+  for (const field of Object.keys(confirmation)) {
+    const without = Object.fromEntries(
+      Object.entries(confirmation).filter(([key]) => key !== field)
+    );
+    for (const parameters of [without, { ...confirmation, [field]: " " }]) {
+      await expect(run({ op: "confirm_pod_release", ...parameters })).resolves.toEqual({
+        content: [{ type: "text", text: `confirm_pod_release requires ${field}` }],
+        details: {},
+        isError: true,
+      });
+    }
+  }
+  const extra = await run({ op: "confirm_pod_release", ...confirmation, role: "tester" });
+  expect(extra.isError).toBe(true);
+  expect(extra.content).toEqual([
+    {
+      type: "text",
+      text: expect.stringContaining('confirm_pod_release does not accept field "role"'),
+    },
+  ]);
+  expect(posted).toHaveLength(1);
+  expect(minted).toHaveLength(1);
+
+  const older = goldenDaemon({ [route]: { status: 404, body: { error: "no route" } } });
+  const unknown = await controllerTool(older.daemon, []).execute(
+    "",
+    { op: "confirm_pod_release", ...confirmation },
+    undefined,
+    undefined,
+    context("ses_controller")
+  );
+  expect(unknown.isError).toBe(true);
+  expect(unknown.content).toEqual([
+    {
+      type: "text",
+      text: "confirm_pod_release: the daemon has no route for this operation, so it is older than this plugin. Nothing is recorded.",
+    },
+  ]);
+
+  const refusing = goldenDaemon({
+    [route]: {
+      status: 409,
+      body: {
+        code: "POD_NOT_NO_READER",
+        error:
+          "The daemon does not keep the pod pod-a of LEGION-208 because no path can read its workspace. Nothing is recorded.",
+      },
+    },
+  });
+  const refused = await controllerTool(refusing.daemon, []).execute(
+    "",
+    { op: "confirm_pod_release", ...confirmation },
+    undefined,
+    undefined,
+    context("ses_controller")
+  );
+  expect(refused.isError).toBe(true);
+  expect(refused.content).toEqual([
+    { type: "text", text: expect.stringContaining("POD_NOT_NO_READER") },
+  ]);
+});
+
 // The architect's operation set, pinned whole: every `op` the tool's schema lists that an
 // architect's session is not refused as unavailable. It is the tree's workflow operations, the
 // phase ops and read_build, which every session holds; the controller's read_state, set_status,
-// replace_pod, the six agent actions, pause, resume, set_p0_bound, clear_p0_bound and the
-// intake's replay_give_up and discard_give_up stay the controller's alone.
+// replace_pod, confirm_pod_release, the six agent actions, pause, resume, set_p0_bound,
+// clear_p0_bound and the intake's replay_give_up and discard_give_up stay the controller's alone.
 test("an architect's operation set is the tree's operations and none of the agent actions", async () => {
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
-  expect(declared).toHaveLength(31);
+  expect(declared).toHaveLength(32);
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const tool = toolFor(architect);
     const available: string[] = [];

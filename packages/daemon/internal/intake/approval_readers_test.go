@@ -17,8 +17,8 @@ import (
 
 // The baseline daemon's review events (D3 of the approval reader inventory in
 // packages/contracts/src/approval-readers.test.ts): the decoder reads an artifact.approved or
-// artifact.changes_requested payload's artifact_id, version and reason, with the event's actor
-// and place, and nothing else. It replays each event Dispatch's own event log answered
+// artifact.changes_requested payload's artifact_id, version, reason, kind and carries_version,
+// with the event's actor and place. It replays each event Dispatch's own event log answered
 // (packages/contracts/fixtures/approval-readers/events.json, which
 // TestTheApprovalReaderFixturesAreThisBuildsAnswers in packages/envoy/internal/dispatch/api
 // captures): a person's own approval, an approval Dispatch carried to a later version, a plan
@@ -26,8 +26,8 @@ import (
 // document's artifact.created, which is no fact. Each decodes whole, from the event log and from
 // an Envoy envelope, and decodes to the same fact with carried_from_version on its payload (the
 // approved version on the carried approval, null on every other event) and a member no release
-// names. The carried approval is told from a person's own act by its reason's prefix
-// (CarriedApprovalReasonPrefix), never by the new member: it stays the person's review in name,
+// names. The carried approval is told from a person's own act by its decoded CarriesVersion,
+// never its reason's words or carried_from_version: it stays the person's review in name,
 // queues no handover (PersonApproval false), and the person's own approval does.
 func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 	t.Parallel()
@@ -54,13 +54,17 @@ func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 		carried, person     bool
 	}{
 		{"own_approved", "artifact.approved", DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000002",
-			Kind: DispatchArtifactApproved, Version: 1, Actor: alice, Mark: mark(1, 3)}, false, true},
+			Kind: DispatchArtifactApproved, Version: 1, Actor: alice, Mark: mark(1, 3),
+			ReviewKind: new("person"), CarryKnown: true}, false, true},
 		{"carried_approved", "artifact.approved", DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000004",
-			Kind: DispatchArtifactApproved, Version: 3, Reason: carriedReason, Actor: alice, Mark: mark(3, 8)}, true, false},
+			Kind: DispatchArtifactApproved, Version: 3, Reason: carriedReason, Actor: alice, Mark: mark(3, 8),
+			ReviewKind: new("person"), CarriesVersion: new(1), CarryKnown: true}, true, false},
 		{"plan_review_approved", "artifact.approved", DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000006",
-			Kind: DispatchArtifactApproved, Version: 1, Actor: session, Mark: mark(5, 11)}, false, false},
+			Kind: DispatchArtifactApproved, Version: 1, Actor: session, Mark: mark(5, 11),
+			ReviewKind: new("plan_review"), CarryKnown: true}, false, false},
 		{"changes_requested", "artifact.changes_requested", DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000009",
-			Kind: DispatchArtifactChangesRequested, Version: 1, Reason: "Name the rollback path.", Actor: alice, Mark: mark(7, 16)}, false, false},
+			Kind: DispatchArtifactChangesRequested, Version: 1, Reason: "Name the rollback path.", Actor: alice, Mark: mark(7, 16),
+			ReviewKind: new("person"), CarryKnown: true}, false, false},
 		{"carried_version", "artifact.version", DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000004",
 			Kind: DispatchArtifactVersion, Version: 3, Actor: session, Mark: mark(4, 8)}, false, false},
 		{"draft_created", "artifact.created", nil, false, false},
@@ -101,9 +105,9 @@ func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 						name, subject, delivered.Fact, delivered.LegacyName, delivered.Unread, err, tc.want)
 				}
 				if review, ok := fact.(DispatchArtifact); ok && tc.want.(DispatchArtifact).Kind != DispatchArtifactVersion {
-					if review.CarriedApproval() != tc.carried || review.PersonApproval() != tc.person {
-						t.Fatalf("%s: CarriedApproval = %t and PersonApproval = %t, want %t and %t",
-							name, review.CarriedApproval(), review.PersonApproval(), tc.carried, tc.person)
+					if review.Carry() != tc.carried || review.PersonApproval() != tc.person {
+						t.Fatalf("%s: Carry = %t and PersonApproval = %t, want %t and %t",
+							name, review.Carry(), review.PersonApproval(), tc.carried, tc.person)
 					}
 				}
 			}

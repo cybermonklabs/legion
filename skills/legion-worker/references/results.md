@@ -46,6 +46,8 @@ A gap that a result lists, and that its author could close with the data and too
   The newest counting result chooses the commit whose verdicts decide the check.
   A pass and a fail at that commit leave the check not known until one is retracted.
 
+For a next change with no pull request, follow `skill://legion-worker/references/next-change-with-no-pull-request.md`.
+
 ## The rules every phase's evidence follows
 
 - The tester tries to break the changed surface (wrong and boundary inputs, the second and the concurrent run, the party it must refuse) and writes a failing test for each way it breaks that no existing test catches.
@@ -69,5 +71,5 @@ A gap that a result lists, and that its author could close with the data and too
 ## When no surface reaches the changed path
 
 Report it to the architect with `envoy_publish`, naming the missing surface and what it would have to do (a rig, a sandbox holding the resource, a credential, a command), and do not complete.
-The architect has it built in this tree and resumes you.
+The architect reuses an existing rig, else has one built in this tree, and resumes you.
 A code path that first runs after the merge (a deploy workflow's inline step, a post-merge helper, a production-only resource) is an `after_merge` check instead, recorded after the merge by the role the project's `production_check` names (under `off` nothing records it), unless the implementer can run it against a development stack before then.

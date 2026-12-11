@@ -521,7 +521,14 @@ func loadReviewModule() (*reviewModule, error) {
 			file, text := anchor[0], anchor[1]
 			relative, ok := strings.CutPrefix(file, "envoy/")
 			if !ok {
-				// Another package's scans read the anchors of its files.
+				// Another package's scans read the anchors of its files, each failing on one whose
+				// text is empty or not in its file: a daemon file's in
+				// TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory
+				// (packages/daemon/internal/dispatch), a contracts file's in "every anchor of a
+				// contracts file cites text that file holds"
+				// (packages/contracts/src/approval-readers.test.ts), and one of a file under a tree
+				// of deployed_sources in the approval-readers test of the package that holds the
+				// tree, through deployedApprovalReaders (packages/envoy-client/test/approval-readers.ts).
 				continue
 			}
 			content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relative)))

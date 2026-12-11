@@ -22,13 +22,19 @@ import (
 )
 
 // updateFixtures is this package's one -update flag: a test binary takes one flag of a name, and
-// every test here that writes a file the repository commits writes it under this flag:
-// packages/contracts/fixtures/live, packages/contracts/fixtures/ask-reply-recipients.json,
-// packages/contracts/fixtures/dispatch-version-blocks,
-// packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json, the route answers of
-// packages/contracts/fixtures/approval-readers (packages/daemon writes its
-// daemon-approval-reads.json), testdata/status-change and testdata/v1-ask-bytes.
-var updateFixtures = flag.Bool("update", false, "rewrite the files the tests of this package commit, rather than require them")
+// nine tests here write files the repository commits, in eight places:
+// TestTheLiveFixturesAreWhatTheDiffWrites (packages/contracts/fixtures/live),
+// TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers
+// (packages/contracts/fixtures/ask-reply-recipients.json),
+// TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock
+// (packages/contracts/fixtures/dispatch-version-blocks), TestRouteCLIMetadataValidationAndEmission
+// (packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json),
+// TestTheApprovalReaderFixturesAreThisBuildsAnswers (packages/contracts/fixtures/approval-readers),
+// TestHistoricalTreeFieldInventory (packages/contracts/fixtures/historical-tree),
+// TestStatusChangeAnswersMatchTheirFixtures (testdata/status-change) and
+// TestTheV1AskAnswersKeepTheirBytes (testdata/v1-ask-bytes).
+// packages/daemon separately writes daemon-approval-reads.json under packages/contracts/fixtures/approval-readers.
+var updateFixtures = flag.Bool("update", false, "rewrite the files these tests of this package commit: TestTheLiveFixturesAreWhatTheDiffWrites (packages/contracts/fixtures/live), TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers (packages/contracts/fixtures/ask-reply-recipients.json), TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock (packages/contracts/fixtures/dispatch-version-blocks), TestRouteCLIMetadataValidationAndEmission (packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json), TestTheApprovalReaderFixturesAreThisBuildsAnswers (packages/contracts/fixtures/approval-readers), TestHistoricalTreeFieldInventory (packages/contracts/fixtures/historical-tree), TestStatusChangeAnswersMatchTheirFixtures (testdata/status-change) and TestTheV1AskAnswersKeepTheirBytes (testdata/v1-ask-bytes)")
 
 // liveJSONField is one JSON field of a struct as encoding/json writes it: its name and type.
 type liveJSONField struct {

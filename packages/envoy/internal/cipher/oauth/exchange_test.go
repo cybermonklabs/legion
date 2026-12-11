@@ -1,7 +1,6 @@
 package oauth_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
@@ -2026,34 +2025,6 @@ func capturedLog(t *testing.T) *lockedBuffer {
 	buffer := &lockedBuffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(buffer, nil))
 	return buffer
-}
-
-type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-// lines is every logged line carrying each of fragments.
-func (b *lockedBuffer) lines(fragments ...string) []string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	var found []string
-	for _, line := range strings.Split(b.buf.String(), "\n") {
-		matches := line != ""
-		for _, fragment := range fragments {
-			matches = matches && strings.Contains(line, fragment)
-		}
-		if matches {
-			found = append(found, line)
-		}
-	}
-	return found
 }
 
 // TestANamedTokenStoresItsProjectUnderTheOlderClaimToo: while an older broker replica still

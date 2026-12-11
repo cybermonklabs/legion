@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -23,7 +24,7 @@ import (
 // whose work spans two repositories links the pull request it has in the second one, and a
 // result at that pull request's head names a commit of a repository the issue does not resolve
 // to. The record route takes such a commit (refuseUnknownCommit) and keeps the repository with
-// the row (model.CheckResult.CommitRepo); the results read says whose a result's commit is from
+// the row (displaymodel.CheckResult.CommitRepo); the results read says whose a result's commit is from
 // that row (commitRepositoryOf) and walks a branch check's result in a linked repository
 // (linkedBranchBases), where results_comparison.go walks every other result in the repository
 // the check's issue resolves to.
@@ -438,7 +439,7 @@ type commitRepository struct {
 }
 
 // commitRepositoryOf is whose the commit of a result of the check of issueKey is taken to be,
-// commitRepo being the linked repository the result's row names (model.CheckResult.CommitRepo).
+// commitRepo being the linked repository the result's row names (displaymodel.CheckResult.CommitRepo).
 // It is the one place the results read decides it, and commitStands, onNamedBranch and
 // readThroughRepository each read it, so no two of them can answer the question apart.
 //
@@ -485,7 +486,7 @@ func (c *comparisonReader) commitRepositoryName(ctx context.Context, issueKey st
 
 // linkedBranchBases chooses the branches of one linked repository, each naming its repository
 // and the merge a result there must hold. The memo is per issue, when and repository.
-func (c *comparisonReader) linkedBranchBases(ctx context.Context, check model.CheckBlock, repo string) comparison {
+func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
 	key := [3]string{check.IssueKey, check.When, strings.ToLower(repo)}
 	if compared, held := c.linkedBases[key]; held {
 		return compared

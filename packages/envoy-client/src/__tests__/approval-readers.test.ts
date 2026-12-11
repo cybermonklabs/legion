@@ -69,9 +69,10 @@ describe("the approval reader inventory's client reads (T5)", () => {
 });
 
 describe("the approval reader inventory's scan of envoy-client", () => {
-  test("every deployed envoy-client file that parses the approval shapes is an entry's", () => {
-    const { readers, unregistered } = deployedApprovalReaders("envoy-client");
+  test("every deployed envoy-client file that parses the approval shapes is an entry's, and no anchor there is dead", () => {
+    const { readers, unregistered, deadAnchors } = deployedApprovalReaders("envoy-client");
     expect(unregistered).toEqual([]);
+    expect(deadAnchors).toEqual([]);
     // delivery.ts, T8's renderer, is among the files the scan finds, so a scan that recognizes no
     // parser fails here too.
     expect(readers).toContain("envoy-client/src/delivery.ts");
