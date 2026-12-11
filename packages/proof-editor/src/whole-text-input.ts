@@ -26,6 +26,7 @@ import { markAsTyped } from "./authored-tracker";
 import { diffSpans } from "./editor/schema/block-ids-plugin";
 import { lineFeedText } from "./line-feeds";
 import { docViewOf, isTheDocumentsOwn } from "./progressive-build";
+import { type CompositionStep, holdCompositionStep } from "./shared-undo";
 
 /**
  * Puts in, itself, a text that arrives in one piece and holds a line break, so that every
@@ -76,6 +77,9 @@ import { docViewOf, isTheDocumentsOwn } from "./progressive-build";
  * composes: the plugin takes that Escape as the cancel, and no handler of the editor after it, nor
  * any listener on the page the key would bubble up to, gets it. An Escape the browser marks as
  * part of a composition, one it still holds, stays the browser's.
+ * In an editor with shared Undo, whose history Yjs groups by time, every composition opens a step
+ * of its own there, apart from the edit before it however soon it follows, and its reads and its
+ * repair stay that one step however long the person pauses (`holdCompositionStep`).
  */
 
 /** A line break as a text holds it: CR LF, CR or LF. Each is one line break. */
@@ -246,10 +250,17 @@ interface TheirChange {
   readonly after: Node;
 }
 
+/** A composition the plugin records, made at its `compositionstart`. */
+interface Composition {
+  /** Its own step of the editor's shared history (`holdCompositionStep`), which its end joins or
+   *  folds; null in an editor whose Undo is ProseMirror history's. */
+  readonly step: CompositionStep | null;
+}
+
 /** Every step applied from the first change after a composition's `compositionstart` on. */
 interface Recording {
-  /** The composition it belongs to: the token that composition's `compositionstart` made. */
-  readonly composition: object;
+  /** The composition it belongs to. */
+  readonly composition: Composition;
   /** The value of ProseMirror's `"composition"` meta on the first recorded transaction that
    *  carries it, which joins the repair to the composition's undo event; undefined until one does. */
   readonly meta: unknown;
@@ -893,9 +904,20 @@ function placeOf(
  * as an undo event of its own, so Undo takes back the text alone, which gives back the document
  * from before the composition with the collaborator's change kept. A cancelled composition's
  * repair ends before that, and leaves no undo event of its own.
+ *
+ * In an editor with shared Undo, Undo keys never reach prosemirror-history (`withSharedUndoKeys`),
+ * so the repair takes nothing off that history, and each of its transactions goes into the shared
+ * history, whose Undo keeps a collaborator's change itself. The composition's own step there
+ * (`CompositionStep`) holds its reads and then the repair. Where no collaborator's change came in,
+ * `commit` makes the reads and the one transaction of the repair one step, which one Undo takes
+ * back. Where one came in, the reads and the step that takes them back leave no step of their own
+ * (`CompositionStep.fold`), and the text goes in as a step of its own, so that Undo takes back the
+ * text alone. A cancelled composition's reads and the steps that took them back leave no step
+ * either, so the next Undo takes back the edit before the composition.
  */
 function repair(view: EditorView, recording: Recording, text: string): void {
   const { before, meta } = recording;
+  const shared = recording.composition.step;
   const steps = resolvedSteps(recording.steps);
   const theirMaps: number[] = [];
   steps.forEach(({ doc }, index) => {
@@ -933,18 +955,24 @@ function repair(view: EditorView, recording: Recording, text: string): void {
     if (revert !== null) {
       const back = view.state.tr;
       if (back.maybeStep(revert).failed) return;
-      view.dispatch(back.setMeta("addToHistory", false));
+      view.dispatch(shared ? back : back.setMeta("addToHistory", false));
       // A plugin may refuse the transaction, which leaves the document as it stands, or append one
       // that changes the document, over which the selection is mapped.
       if (view.state.doc === unreverted) return;
     }
-    const settled = view.state.doc;
-    const popped = (undo: Transaction) => view.dispatch(undo.setMeta("addToHistory", false));
-    if (steps.some(({ undoable }) => undoable) && undoNoScroll(view.state, popped)) {
-      const undone = diffStep(view.state.doc, settled);
-      const again = view.state.tr;
-      if (undone !== null && !again.maybeStep(undone).failed)
-        view.dispatch(again.setMeta("addToHistory", false));
+    if (shared === null) {
+      const settled = view.state.doc;
+      const popped = (undo: Transaction) => view.dispatch(undo.setMeta("addToHistory", false));
+      if (steps.some(({ undoable }) => undoable) && undoNoScroll(view.state, popped)) {
+        const undone = diffStep(view.state.doc, settled);
+        const again = view.state.tr;
+        if (undone !== null && !again.maybeStep(undone).failed)
+          view.dispatch(again.setMeta("addToHistory", false));
+      }
+    } else {
+      // An Undo of the reads would give back each character they deleted where it stood, which can
+      // be before the collaborator's words that now stand before the composed text.
+      shared.fold();
     }
     if (place === null) return;
     const moved = diffStep(reverted, view.state.doc)?.getMap();
@@ -957,9 +985,15 @@ function repair(view: EditorView, recording: Recording, text: string): void {
   if (place === null) {
     // A cancelled composition with no collaborator's change: `tr` holds the document from before
     // it, and gets the selection it began with back, in the composition's undo event.
+    const reads = view.state.doc;
     view.dispatch(
       insert.setSelection(before.selection.map(insert.doc, mapping)).setMeta("composition", meta)
     );
+    if (shared !== null) {
+      // A plugin may refuse the transaction, which leaves the composition's reads as they stand.
+      if (view.state.doc !== reads) shared.fold();
+      return;
+    }
     const cancelled = view.state;
     undoNoScroll(cancelled, (undo) => {
       if (!undo.doc.eq(cancelled.doc)) return;
@@ -976,34 +1010,38 @@ function repair(view: EditorView, recording: Recording, text: string): void {
 }
 
 export const wholeTextInputPlugin = $prose(() => {
-  // The composition being recorded: the token its `compositionstart` made, until the recording
-  // ends. A recording of an earlier composition, one that never ended, carries another token.
-  let composition: object | null = null;
+  // The composition being recorded, as its `compositionstart` made it, until the recording ends. A
+  // recording of an earlier composition, one that never ended, belongs to another composition.
+  let composition: Composition | null = null;
   // The composition this plugin ends itself, while the `compositionend` it sends ProseMirror for
   // it is dispatched: this plugin's own handler leaves that event alone.
-  let endedHere: object | null = null;
-  // The token of the composition whose text held a line break at one of its updates, until that
-  // composition ends: its end with no text, as when the person cancels it, is repaired as a
-  // commit of no text. A later composition has a token of its own, so it never ends as this one.
-  let heldLineBreak: object | null = null;
-  /** Ends the recording of the composition `ending` a task later and repairs it with `text`, the
-   *  text it committed, empty for a composition that held a line break and was cancelled.
-   *  ProseMirror reads a commit's last edit after its `compositionend`, in a microtask
-   *  (`editHandlers.compositionend`), with the composition's meta: the recording goes on until
-   *  then, so that read is in it. */
-  const commit = (view: EditorView, ending: object, text: string): void => {
+  let endedHere: Composition | null = null;
+  // The composition whose text held a line break at one of its updates, until that composition
+  // ends: its end with no text, as when the person cancels it, is repaired as a commit of no
+  // text. A later composition is another one, so it never ends as this one.
+  let heldLineBreak: Composition | null = null;
+  /** Ends the recording of the composition `ending` a task later, repairs it with `text`, the
+   *  text it committed, empty for a composition that held a line break and was cancelled, and
+   *  ends its step of the shared history. ProseMirror reads a commit's last edit after its
+   *  `compositionend`, in a microtask (`editHandlers.compositionend`), with the composition's
+   *  meta: the recording goes on until then, so that read is in it. */
+  const commit = (view: EditorView, ending: Composition, text: string): void => {
     setTimeout(() => {
       if (composition === ending) composition = null;
-      if (view.isDestroyed || view.composing) return;
-      const recording = wholeTextInputKey.getState(view.state);
-      if (recording?.composition === ending) repair(view, recording, text);
+      if (!view.isDestroyed && !view.composing) {
+        const recording = wholeTextInputKey.getState(view.state);
+        if (recording?.composition === ending) repair(view, recording, text);
+      }
+      // The composition's reads and its repair's writes are one step, unless the repair has folded
+      // them already.
+      ending.step?.join();
     });
   };
   /** Ends the composition `ending`, which the browser lost and sends no `compositionend` for, as
    *  at its end with `data`: repairs it (`commit`), and sends ProseMirror the `compositionend` the
    *  browser did not, which this plugin's own handler leaves alone, so that ProseMirror composes
    *  no more. */
-  const endLost = (view: EditorView, ending: object, data: string): void => {
+  const endLost = (view: EditorView, ending: Composition, data: string): void => {
     commit(view, ending, data);
     const { ownerDocument } = view.dom;
     const Ended = ownerDocument.defaultView?.CompositionEvent ?? CompositionEvent;
@@ -1080,10 +1118,12 @@ export const wholeTextInputPlugin = $prose(() => {
           // Chromium starts a composition again, with no `compositionend` for the one it lost, once
           // ProseMirror draws again the blocks a growing composition split: ProseMirror still
           // composes, and the new composition goes on with the same words. The recording goes on
-          // too, under the same token, so that the repair takes back every read of those words,
-          // and a line break the lost composition held still makes an end with no text a cancel.
+          // too, as the same composition's, so that the repair takes back every read of those
+          // words, and a line break the lost composition held still makes an end with no text a
+          // cancel. Any other composition opens a step of its own in a shared history, which the
+          // one Chromium starts again goes on in.
           if (composition === null || !view.composing) {
-            composition = {};
+            composition = { step: holdCompositionStep(view) };
             heldLineBreak = null;
           }
           return false;
@@ -1103,6 +1143,9 @@ export const wholeTextInputPlugin = $prose(() => {
           // the composition held a line break earlier: the person cancelled it, and the repair
           // takes back what the browser left of it.
           if (ending === null || !(data ? LINE_BREAK.test(data) : held)) {
+            // A composition that needs no repair ends its step here. A read ProseMirror makes after
+            // its end joins that step as Yjs joins any write that soon after the one before.
+            ending?.step?.join();
             composition = null;
             return false;
           }

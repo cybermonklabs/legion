@@ -372,6 +372,41 @@ const { destroy: destroyUndoListeners } = Object.getPrototypeOf(Y.UndoManager.pr
   destroy(this: Y.UndoManager): void;
 };
 
+/** A composition's own step of an editor's shared history, from its start until its end joins or
+ *  folds it (`holdCompositionStep`). */
+export interface CompositionStep {
+  /** Ends the hold: every step from the composition's first write to the last write so far, those
+   *  of its repair among them, becomes one step, whatever time passed between them or closed a step
+   *  among them. */
+  join(): void;
+  /**
+   * Ends the hold where the repair has taken the composition's writes back, as after a cancel:
+   * they leave no step of their own, and the next write opens a step. ySync writes a change as a
+   * diff of each block's text, so the composition's writes can delete characters of the step
+   * below, such as a word typed at the end of a paragraph the composition split, which the repair
+   * then writes again as new characters that the step's Undo would not find. So the writes join
+   * the step below, whose Undo then takes back its own edit and gives back what they replaced; with
+   * no step below, or with an outline move's, whose entry holds no writes, they come off the
+   * history.
+   */
+  fold(): void;
+}
+
+/** A composition's hold on the shared history: the step on top of the Undo stack as it started,
+ *  on which its own steps are pushed. */
+interface Hold {
+  readonly below: UndoItem | undefined;
+}
+
+/** Makes the first of `steps` hold the writes of all of them, as Yjs's capture joins a write to
+ *  the step on top of the stack: its Undo deletes what any of them put in, and gives back what any
+ *  of them deleted that none put in. Each keeps its deleted content from its own capture. */
+function mergeIntoFirst(steps: readonly UndoItem[]): void {
+  const [first] = steps;
+  first.insertions = Y.mergeDeleteSets(steps.map(({ insertions }) => insertions));
+  first.deletions = Y.mergeDeleteSets(steps.map(({ deletions }) => deletions));
+}
+
 export class EditorUndoManager extends Y.UndoManager {
   constructor(
     private readonly view: EditorView,
@@ -407,6 +442,64 @@ export class EditorUndoManager extends Y.UndoManager {
       { stackItem, type: "undo", origin: ySyncPluginKey, changedParentTypes: new Map() },
       this,
     ]);
+  }
+
+  /** The hold of the composition in progress (`holdStep`), until its end joins or folds it. */
+  private held: Hold | null = null;
+
+  /** Opens a step of its own for a composition starting now (`holdCompositionStep`). A hold a
+   *  composition before it never ended, as one Chromium lost, is let go as it stands. */
+  holdStep(): CompositionStep {
+    this.closeStep();
+    const hold: Hold = { below: this.undoStack.at(-1) };
+    this.held = hold;
+    return { join: () => this.joinHeld(hold), fold: () => this.foldHeld(hold) };
+  }
+
+  /** Ends `hold`, where it is the one in progress, and answers the steps on the Undo stack from its
+   *  composition's first write on: none where the stack no longer holds the step below them, as
+   *  after an Undo, or where one of them is an outline move's, whose entry is replayed by its
+   *  blocks, not by Yjs's writes (`pop`). */
+  private endHold(hold: Hold): UndoItem[] {
+    if (this.held !== hold) return [];
+    this.held = null;
+    const start = hold.below === undefined ? 0 : this.undoStack.lastIndexOf(hold.below) + 1;
+    if (start === 0 && hold.below !== undefined) return [];
+    const steps = this.undoStack.slice(start);
+    return steps.some((step) => step.meta.has(moveHistory)) ? [] : steps;
+  }
+
+  private joinHeld(hold: Hold): void {
+    const steps = this.endHold(hold);
+    if (steps.length < 2) return;
+    mergeIntoFirst(steps);
+    // The first step keeps the caret from before the composition, where its Undo puts the caret
+    // back. A block split read as a list key during the composition saved carets of its own on
+    // its step, which are not the composition's.
+    steps[0].meta.delete(listKeyCarets);
+    this.undoStack.splice(this.undoStack.length - steps.length + 1);
+  }
+
+  private foldHeld(hold: Hold): void {
+    const steps = this.endHold(hold);
+    if (steps.length === 0) return;
+    const at = this.undoStack.length - steps.length;
+    const below = this.undoStack[at - 1];
+    if (below !== undefined && !below.meta.has(moveHistory)) {
+      mergeIntoFirst([below, ...steps]);
+      this.undoStack.splice(at);
+    } else {
+      const kept = this.undoStack.slice(0, at);
+      // `clear` releases the deleted content each of these steps keeps for its Undo.
+      this.undoStack = steps;
+      try {
+        this.clear(true, false);
+      } finally {
+        this.undoStack = kept;
+      }
+    }
+    // Closes the step, so that a write soon after does not join the step below.
+    publishStacks(this.view);
   }
 
   private pop(action: "undo" | "redo"): UndoItem | null {
@@ -555,6 +648,14 @@ export function connectWithLocalUndo(collabService: CollabService, fragment: Y.X
 /** Releases `view`'s manager, where it has one, as the editor is torn down. */
 export function releaseSharedUndo(view: EditorView): void {
   liveUndoManagers.get(view)?.release();
+}
+
+/** Opens, in `view`'s shared history, a step of its own for a composition starting now, apart from
+ *  the edit before it however soon it follows, and holds it until the composition's end joins or
+ *  folds it (`CompositionStep`); null where `view` has no shared Undo (`undo: 'local'`). */
+export function holdCompositionStep(view: EditorView): CompositionStep | null {
+  const manager = sharedManagerOf(view);
+  return manager instanceof EditorUndoManager ? manager.holdStep() : null;
 }
 
 /** Close the Yjs typing group without dispatching an editor transaction. A document's shared

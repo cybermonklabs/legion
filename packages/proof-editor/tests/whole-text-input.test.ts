@@ -21,11 +21,12 @@ import { Fragment, type Mark, type Node, Slice } from "@milkdown/kit/prose/model
 import { AllSelection, TextSelection } from "@milkdown/kit/prose/state";
 import { canSplit, ReplaceStep } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { ySyncPluginKey } from "y-prosemirror";
+import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
 import { endOfTask } from "../src/progressive-build";
+import { EditorUndoManager } from "../src/shared-undo";
 import { type MarksEditor, pressKey, typeText, withMarksEditor } from "./marks-editor";
 import { placeCaret, withDomGlobals } from "./paste";
-import { withTwoEditors } from "./two-editors";
+import { SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 /** The position before the first occurrence of `quote` in the document's text. */
 function before(doc: Node, quote: string): number {
@@ -1411,6 +1412,296 @@ for (const [where, at, joined] of [
       press("Mod-z");
       expect(view.state.doc.toJSON()).toEqual(seed.toJSON());
     });
+  });
+}
+
+/** Stands for a pause longer than Yjs's capture window (500 ms) in `view`, an editor with shared
+ *  Undo: its manager closes its step, as that much time does, so that the next write it captures
+ *  opens a step of its own. */
+function pause(view: EditorView): void {
+  const manager = yUndoPluginKey.getState(view.state)?.undoManager;
+  if (!(manager instanceof EditorUndoManager)) throw new Error("the editor has no shared Undo");
+  manager.closeStep();
+}
+
+/** Types `words` at `at`, one key at a time, as a reader types them. */
+function typeKeys(view: EditorView, at: number, words: string): void {
+  placeCaret(view, at);
+  for (const key of words) typeText(view, key);
+}
+
+/**
+ * A composition at `caret` whose reads put in each text of `texts` in turn, each over the one
+ * before it (`readOver`), which holds no line break, after the update the input method sends with
+ * it; it ends with `data`, no text for a cancel. Where `paused`, a pause past Yjs's capture window
+ * (`pause`) comes before its first read, between each two of its reads, and before its end. Waits
+ * for the repair, which runs in the `setTimeout` its end sets.
+ */
+async function composeInSteps(
+  view: EditorView,
+  caret: number,
+  texts: readonly string[],
+  data: string,
+  paused: boolean
+): Promise<void> {
+  placeCaret(view, caret);
+  compose(view, "compositionstart");
+  let read = 0;
+  for (const text of texts) {
+    if (paused) pause(view);
+    compose(view, "compositionupdate", text);
+    readOver(view, caret, caret + read, text);
+    read = text.length;
+  }
+  if (paused) pause(view);
+  compose(view, "compositionend", data);
+  await endOfTask();
+}
+
+/** Each set of marks over the characters of the first `words` in `doc`, as JSON, in order, the
+ *  same set once. */
+function marksOver(doc: Node, words: string): unknown[] {
+  const at = before(doc, words);
+  const sets: string[] = [];
+  for (let index = 0; index < words.length; index += 1) {
+    const marks = JSON.stringify(doc.nodeAt(at + index)?.marks.map((mark) => mark.toJSON()));
+    if (sets.at(-1) !== marks) sets.push(marks);
+  }
+  return sets.map((marks) => JSON.parse(marks));
+}
+
+/** The paces of a composition in the rows of an editor with shared Undo: with a pause past Yjs's
+ *  capture window before its first read, between its reads and before its end, and with none, so
+ *  that it starts right after the edit before it. */
+const PACES = [
+  ["after pauses", true],
+  ["at once", false],
+] as const;
+
+// Under shared Undo a composition is a step of its own, apart from Kilo typed just before it, and
+// its reads and its repair are one step at any pace. The row fails where one Undo takes back Kilo
+// too (the composition joined Kilo's step), or leaves the browser's reads of the composition, such
+// as `Alpha Zed` and `MoreBravoKilo` (a pause split its reads and its repair into steps).
+for (const [pace, paused] of PACES) {
+  for (const [shape, texts] of [
+    ["set once", ["Zed\nMore"]],
+    ["grown", ["Zed", "Zed\nMore"]],
+  ] as const) {
+    test(`under shared Undo, a composition of Zed\\nMore ${shape} ${pace} after Kilo is typed is one step of its own: one Undo takes back the words and keeps Kilo`, async () => {
+      await withMarksEditor(
+        insideAParagraph.seed,
+        async ({ press, view }) => {
+          typeKeys(view, before(view.state.doc, "Bravo") + "Bravo".length, "Kilo");
+          const typed = blocks(view.state.doc);
+          await composeInSteps(view, before(view.state.doc, "Bravo"), texts, "Zed\nMore", paused);
+          const committed = [["paragraph", "Alpha Zed⏎MoreBravoKilo"]];
+          expect(blocks(view.state.doc)).toEqual(committed);
+          press("Mod-z");
+          expect(blocks(view.state.doc)).toEqual(typed);
+          press("Mod-Shift-z");
+          expect(blocks(view.state.doc), "Redo brings back the words").toEqual(committed);
+        },
+        { undo: "shared" }
+      );
+    });
+  }
+}
+
+// Under shared Undo a cancel leaves none of its composition's text and no step: one Undo takes back
+// Kilo, typed before it, whether apart from it or right before it, and Redo brings back Kilo alone.
+// The row fails where the cancel leaves a step that Undo spends, or a part of one that brings back
+// the browser's reads, such as `Alpha Zed` and `MBravoKilo` (a pause split the composition's reads
+// into steps), or where it takes Kilo's step off the history with its own, or leaves Kilo where
+// Undo no longer finds it, as when the cancel's step is dropped after the composition's writes
+// rewrote the characters of Kilo at the paragraph's end.
+for (const [pace, paused] of PACES) {
+  for (const [where, at] of [
+    ["at the paragraph's end", (doc: Node) => before(doc, "Bravo") + "Bravo".length],
+    ["right before the composition", (doc: Node) => before(doc, "Bravo")],
+  ] as const) {
+    test(`under shared Undo, a multiline composition cancelled ${pace} after Kilo is typed ${where} leaves no step: Kilo stays, and one Undo takes it back`, async () => {
+      await withMarksEditor(
+        insideAParagraph.seed,
+        async ({ press, view }) => {
+          const seed = blocks(view.state.doc);
+          typeKeys(view, at(view.state.doc), "Kilo");
+          const typed = blocks(view.state.doc);
+          await composeInSteps(
+            view,
+            before(view.state.doc, "Bravo"),
+            ["Zed", "Zed\nM"],
+            "",
+            paused
+          );
+          expect(blocks(view.state.doc)).toEqual(typed);
+          press("Mod-z");
+          expect(blocks(view.state.doc)).toEqual(seed);
+          press("Mod-Shift-z");
+          expect(blocks(view.state.doc), "Redo brings back Kilo alone").toEqual(typed);
+        },
+        { undo: "shared" }
+      );
+    });
+  }
+}
+
+// Under shared Undo a composition that holds no line break needs no repair, and is still a step of
+// its own at any pace. The row fails where one Undo takes back Kilo too (the composition joined
+// Kilo's step), or leaves a part of the composition, `Alpha ZBravoKilo` (a pause split its reads
+// into steps).
+for (const [pace, paused] of PACES) {
+  test(`under shared Undo, a composition of Zed ${pace} after Kilo is typed is one step of its own: one Undo takes back Zed and keeps Kilo`, async () => {
+    await withMarksEditor(
+      insideAParagraph.seed,
+      async ({ press, view }) => {
+        typeKeys(view, before(view.state.doc, "Bravo") + "Bravo".length, "Kilo");
+        const typed = blocks(view.state.doc);
+        await composeInSteps(view, before(view.state.doc, "Bravo"), ["Z", "Zed"], "Zed", paused);
+        expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha ZedBravoKilo"]]);
+        press("Mod-z");
+        expect(blocks(view.state.doc)).toEqual(typed);
+      },
+      { undo: "shared" }
+    );
+  });
+}
+
+// Two editors with shared Undo. The composing editor's Undo takes back its own words and keeps the
+// other person's, which the repair put in before them, and Redo brings the words back. The row
+// fails where the Undo brings back the browser's reads of the composition (a pause split its reads
+// and its repair into steps), takes Peer out or doubles it, drops Peer's authorship mark, gives
+// back Bravo before Peer (an Undo of the reads puts each character they deleted back where it
+// stood), or leaves the two editors apart.
+for (const [pace, paused] of PACES) {
+  for (const { block, lineBreak, seed } of COMPOSED_IN) {
+    test(`under shared Undo, a composition of Zed\\nMore in a ${block} committed ${pace} while another person types Peer after its Zed keeps every word once, and one Undo takes back the composed words alone in both editors`, async () => {
+      await withTwoEditors(
+        seed,
+        async ({ alice, bob, sync }) => {
+          const caret = before(alice.state.doc, "Bravo");
+          placeCaret(alice, caret);
+          compose(alice, "compositionstart");
+          if (paused) pause(alice);
+          compose(alice, "compositionupdate", "Zed");
+          readOver(alice, caret, caret, "Zed");
+          if (paused) pause(alice);
+          compose(alice, "compositionupdate", "Zed\nMore");
+          readOver(alice, caret, caret + 3, "Zed\nMore");
+          sync();
+          placeCaret(bob, before(bob.state.doc, "Zed") + "Zed".length);
+          typeText(bob, "Peer");
+          const peerMarks = marksOver(bob.state.doc, "Peer");
+          sync();
+          if (paused) pause(alice);
+          compose(alice, "compositionend", "Zed\nMore");
+          // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+          await endOfTask();
+          sync();
+          const committed = [[block, `Alpha PeerZed${lineBreak}MoreBravo`]];
+          for (const view of [alice, bob]) expect(blocks(view.state.doc)).toEqual(committed);
+          pressKey(alice, "Mod-z");
+          sync();
+          const undone = alice.state.doc;
+          expect(undone.textContent).not.toContain("Zed");
+          expect(undone.textContent).not.toContain("More");
+          expect(undone.textContent.split("Peer"), "Peer stays once").toHaveLength(2);
+          expect(marksOver(undone, "Peer")).toEqual(peerMarks);
+          expect(blocks(undone)).toEqual([[block, "Alpha PeerBravo"]]);
+          expect(undone.toJSON()).toEqual(bob.state.doc.toJSON());
+          pressKey(alice, "Mod-Shift-z");
+          sync();
+          for (const view of [alice, bob]) expect(blocks(view.state.doc)).toEqual(committed);
+        },
+        SHARED_UNDO
+      );
+    });
+  }
+}
+
+// Two editors with shared Undo: the cancel keeps the other person's words where they typed them,
+// and leaves no step of its own. The row fails where an Undo after the cancel brings back the
+// browser's reads of the composition (the cancel left a step, or a part of one after a pause), or
+// takes Peer out, or where the two editors end apart.
+for (const [pace, paused] of PACES) {
+  for (const { block, seed } of COMPOSED_IN) {
+    test(`under shared Undo, a multiline composition in a ${block} cancelled ${pace} while another person types Peer in it keeps Peer in both editors, and an Undo after it brings back none of the composition`, async () => {
+      await withTwoEditors(
+        seed,
+        async ({ alice, bob, sync }) => {
+          const caret = before(alice.state.doc, "Bravo");
+          placeCaret(alice, caret);
+          compose(alice, "compositionstart");
+          if (paused) pause(alice);
+          compose(alice, "compositionupdate", "Zed");
+          readOver(alice, caret, caret, "Zed");
+          if (paused) pause(alice);
+          compose(alice, "compositionupdate", "Zed\nM");
+          readOver(alice, caret, caret + 3, "Zed\nM");
+          sync();
+          placeCaret(bob, before(bob.state.doc, "Zed") + "Zed".length);
+          typeText(bob, "Peer");
+          sync();
+          if (paused) pause(alice);
+          compose(alice, "compositionend");
+          // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+          await endOfTask();
+          sync();
+          const cancelled = [[block, "Alpha PeerBravo"]];
+          for (const view of [alice, bob]) expect(blocks(view.state.doc)).toEqual(cancelled);
+          pressKey(alice, "Mod-z");
+          sync();
+          for (const view of [alice, bob]) expect(blocks(view.state.doc)).toEqual(cancelled);
+          expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+        },
+        SHARED_UNDO
+      );
+    });
+  }
+}
+
+// Two editors with shared Undo: the other person types in another paragraph while the composition
+// grows. The row fails where the composing editor's Undo leaves a part of the composition (a pause
+// split its reads and its repair into steps) or takes the other person's words out.
+for (const [pace, paused] of PACES) {
+  test(`under shared Undo, a composition of Zed\\nMore committed ${pace} while another person types in another paragraph is taken back by one Undo, which keeps their words`, async () => {
+    await withTwoEditors(
+      TWO_PARAGRAPHS,
+      async ({ alice, bob, sync }) => {
+        const caret = before(alice.state.doc, "Bravo");
+        placeCaret(alice, caret);
+        compose(alice, "compositionstart");
+        if (paused) pause(alice);
+        compose(alice, "compositionupdate", "Zed");
+        readOver(alice, caret, caret, "Zed");
+        sync();
+        typeKeys(bob, before(bob.state.doc, "Charlie") + "Charlie".length, "Peer");
+        sync();
+        if (paused) pause(alice);
+        compose(alice, "compositionupdate", "Zed\nMore");
+        readOver(alice, caret, caret + 3, "Zed\nMore");
+        if (paused) pause(alice);
+        compose(alice, "compositionend", "Zed\nMore");
+        // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+        await endOfTask();
+        sync();
+        for (const view of [alice, bob]) {
+          expect(blocks(view.state.doc)).toEqual([
+            ["paragraph", "Alpha Zed⏎MoreBravo"],
+            ["paragraph", "CharliePeer"],
+          ]);
+        }
+        pressKey(alice, "Mod-z");
+        sync();
+        for (const view of [alice, bob]) {
+          expect(blocks(view.state.doc)).toEqual([
+            ["paragraph", "Alpha Bravo"],
+            ["paragraph", "CharliePeer"],
+          ]);
+        }
+        expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+      },
+      SHARED_UNDO
+    );
   });
 }
 
