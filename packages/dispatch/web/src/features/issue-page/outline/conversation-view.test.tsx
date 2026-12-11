@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
 import type { IssueChild } from "../../../api/types";
+import { abortOnReaderAct } from "../../../components/reader-acts";
 import { userPreferenceStorageKey } from "../../shell/userPreference";
 import type { TreeNode } from "../issue-tree";
 import { CONTROL_LABELS, DASHBOARD_WORDS, GAP_WORDS } from "../page-words";
@@ -426,7 +427,11 @@ describe("the children's section", () => {
     try {
       expect(document.activeElement).not.toBe(toggleOf(view));
       // `t h`'s part: the chord reaches the section and leaves the focus on its control.
-      reachPart("children");
+      const expired = abortOnReaderAct();
+      expired.abort();
+      reachPart("children", expired);
+      expect(document.activeElement).not.toBe(toggleOf(view));
+      reachPart("children", abortOnReaderAct());
       await waitFor(() => expect(document.activeElement).toBe(toggleOf(view)));
     } finally {
       view.unmount();

@@ -31,6 +31,7 @@ export function ViewDecisionsSlot(props: ViewSlotProps): ReactNode {
 }
 
 function CanonicalDecisionsSlot({
+  acts,
   issue,
   onAddressDrawn,
   outline,
@@ -44,6 +45,7 @@ function CanonicalDecisionsSlot({
     <NoTooltips>
       {outline.source === undefined ? null : (
         <DecisionsFilterBody
+          addressActs={acts}
           artifacts={artifacts}
           emptyLine={EMPTY_STATE_LINES.decisions}
           holdsEscape
@@ -64,7 +66,7 @@ function CanonicalDecisionsSlot({
   );
 }
 
-function StandaloneDecisionsSlot({ issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
+function StandaloneDecisionsSlot({ acts, issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
   // The Decisions view (part Q's R1): the issue's asks and decisions as one list in parts, drawn
   // from the issue's one tree as the Decisions view leaves it. The stage draws this slot only
   // where the address opens Decisions (`slots/stage.tsx`).
@@ -116,6 +118,7 @@ function StandaloneDecisionsSlot({ issue, onAddressDrawn, route }: ViewSlotProps
   return (
     <NoTooltips>
       <DecisionsFilterBody
+        {...(acts === undefined ? {} : { addressActs: acts })}
         artifacts={artifacts}
         emptyLine={
           address.filter.trim() === "" ? EMPTY_STATE_LINES.decisions : EMPTY_STATE_LINES.no_match

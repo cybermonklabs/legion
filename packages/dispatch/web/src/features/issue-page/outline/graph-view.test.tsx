@@ -38,8 +38,8 @@ import {
 } from "../graph-view/node-settle";
 import { NoTooltips } from "../NoTooltips";
 import { CONTROL_LABELS, GRAPH_WORDS, SETTLE_REFUSAL_SENTENCES, SETTLE_WORDS } from "../page-words";
-import { FAILED_READ_RETRY } from "../slots/failed-read-line";
 import { AppProviders } from "../slots/stage-fixtures";
+import { FAILED_READ_RETRY } from "../tree-focus";
 import { projectConversation } from "./conversation-model";
 import { resolveNodeMarks } from "./node-marks";
 import {

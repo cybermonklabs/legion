@@ -1,6 +1,7 @@
 import {
   type FocusEvent,
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useId,
@@ -12,6 +13,8 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import type { Artifact, IssueDetails } from "../../../api/types";
+import { abortOnReaderAct, focusForFollowing } from "../../../components/reader-acts";
+import { useLeavingWatch } from "../../../hooks/useFocusHandOff";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
@@ -41,8 +44,9 @@ import {
   STATE_LINES,
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
-import { FAILED_READ_RETRY, FailedReadLine } from "../slots/failed-read-line";
+import { FailedReadLine } from "../slots/failed-read-line";
 import { ShowNext } from "../threads/ShowNext";
+import { FAILED_READ_RETRY } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
 import { useTreeKeymap } from "../useTreeKeymap";
@@ -58,7 +62,7 @@ import {
 } from "./decisions-parts";
 import { entryStanding } from "./entry-standing";
 
-/** These five parts share one paging and focus rule; the agents' foot starts unfolded. */
+/** All five parts share one paging and focus rule. */
 const HEADED = [
   "open_questions",
   "review",
@@ -74,6 +78,7 @@ const NOTHING = (): void => {};
  * keeps its exact remaining count, and focuses its first new entry. The canonical source
  * replaces legacy Decisions reads; grouping, marks and review counts come from read fields. */
 export function DecisionsFilterBody({
+  addressActs,
   artifacts,
   emptyLine,
   holdsEscape,
@@ -89,6 +94,8 @@ export function DecisionsFilterBody({
   view,
   source,
 }: {
+  /** The following's reader-act watch for its landing; see `components/focus-place.ts`'s module doc. */
+  addressActs?: RefObject<AbortController | undefined>;
   /** Each artifact of the issue by its slug, which is how a decision names the document a Keep
    *  is written against (`issue-artifacts.ts`). */
   artifacts: ReadonlyMap<string, Artifact>;
@@ -183,7 +190,7 @@ export function DecisionsFilterBody({
   const [pinned, setPinned] = useState<ReadonlySet<string>>(() => new Set());
   const [shown, setShown] = useState<Partial<Record<DecisionsPart, number>>>({});
   // The node a key or the page is taking the reader to, once its row is drawn.
-  const [wanted, setWanted] = useState<string | undefined>(undefined);
+  const [wanted, setWanted] = useState<{ id: string; mayFocus?: () => boolean }>();
   // A key with no destination reports on its row, or on the list's tab stop.
   const [report, setReport] = useState<{ readonly line: string; readonly row?: string }>();
   const reportHere = useCallback((line: string) => {
@@ -208,13 +215,13 @@ export function DecisionsFilterBody({
   }, [drawn, view.id]);
 
   // Only a confirmed review after this row's press advances to its review neighbour.
-  const ownReview = useRef<string | undefined>(undefined);
+  const ownReview = useLeavingWatch<{ readonly nodeId: string }>();
   const takeFocus = useCallback(
     (entry: DecisionsEntry | NamedEntry) => {
       const node = entry.node;
       setFocused(node.id);
       setStop(node.id);
-      if (ownReview.current !== node.id) ownReview.current = undefined;
+      if (ownReview.held()?.nodeId !== node.id) ownReview.take();
       // A move to a row is the reader going on from what a key reported.
       setReport((held) => (held?.row === node.id ? held : undefined));
       // The panel's facts of the focused node are the outline's, but for how the node stands,
@@ -224,7 +231,7 @@ export function DecisionsFilterBody({
       const state = entryStanding(entry, agentText.author)?.words;
       setFocusedNode(state === undefined ? facts : { ...facts, state });
     },
-    [agentText, setFocusedNode]
+    [agentText, ownReview, setFocusedNode]
   );
   // Delay pointer-driven focus until the click lands, so focused acts do not move its target.
   const press = usePressFocus<DecisionsEntry | NamedEntry>(
@@ -240,8 +247,8 @@ export function DecisionsFilterBody({
   const leave = useCallback(() => {
     setFocused(undefined);
     setReport(undefined);
-    ownReview.current = undefined;
-  }, []);
+    ownReview.take();
+  }, [ownReview]);
   const releaseFocus = useReleaseFocus({ editing: false, onLeave: leave });
   // A Retry or paging control is inside the list but off every row.
   const clearRowFocus = useCallback(() => {
@@ -266,7 +273,7 @@ export function DecisionsFilterBody({
   }, [parts]);
   // Addresses and keyboard moves reveal every preceding page in the target's own part.
   const goTo = useCallback(
-    (id: string) => {
+    (id: string, mayFocus?: () => boolean) => {
       const part = partOf.get(id);
       if (part !== undefined) {
         const index = parts[part].findIndex((entry) => entry.node.id === id);
@@ -276,15 +283,17 @@ export function DecisionsFilterBody({
           [part]: Math.max(held[part] ?? DECISIONS_PAGE_SIZE, extent),
         }));
       }
-      setWanted(id);
+      setWanted({ id, mayFocus });
     },
     [partOf, parts]
   );
   useEffect(() => {
     if (wanted === undefined) return;
     setWanted(undefined);
-    rowOf(body.current, wanted)?.focus();
-  }, [wanted]);
+    if (wanted.mayFocus?.() === false) return;
+    const row = rowOf(body.current, wanted.id);
+    if (row !== null) focusForFollowing(addressActs?.current?.signal, row);
+  }, [addressActs, wanted]);
 
   // What the page asked for, each ask acted on once. The page holds what an outline or a view
   // took, so a view drawn again does not act on the last ask twice (`outline-request.tsx`).
@@ -294,37 +303,43 @@ export function DecisionsFilterBody({
     if (request.id !== undefined) goTo(request.id);
   }, [goTo, request, takeRequest]);
 
-  // An address to a restating decision reaches the answered question; later entries reveal
-  // their preceding pages before taking focus.
+  const opening = useRef<AbortController | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (addressActs !== undefined) return;
+    const acts = abortOnReaderAct();
+    opening.current = acts;
+    return () => acts.abort();
+  }, [addressActs]);
+  // Restated decisions land on their answered question. A later page keeps the original
+  // following's permission through the render that reveals it, rather than granting it again.
   const taken = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (reveal === undefined || taken.current === reveal) return;
+    const signal = (addressActs ?? opening).current?.signal;
+    if (signal?.aborted === true) {
+      taken.current = reveal;
+      return;
+    }
     const restated = writeUps?.get(reveal);
     const entry =
       restated === undefined
         ? drawn.find((each) => each.node.id === reveal)
         : drawn.find((each) => restated.has(each.node.id));
     if (entry === undefined) {
-      if (restated === undefined && partOf.has(reveal)) goTo(reveal);
+      if (restated === undefined && partOf.has(reveal)) {
+        goTo(reveal, () => signal?.aborted !== true);
+      }
       return;
     }
     if (entry.node.type === "reading" && writeUps === undefined) return;
     const row = rowOf(body.current, entry.node.id);
     if (row === null) return;
     taken.current = reveal;
-    row.focus();
-  }, [drawn, goTo, partOf, reveal, writeUps]);
-  // Whether the list draws the node the address names, which the page is told
-  // (`onRevealDrawn`), so that where it does not the outline is drawn in the view's place and
-  // lands on it as the outline does. The list draws every node the tree holds that an address
-  // names - an ask or a decision as an entry, a node of another kind as the row before the
-  // parts, a decision the decisions read holds no row for in the foot - but for a write-up of an
-  // answered question, which it draws only as the row of the question it answers, where the
-  // address lands as above. Under words that question does not hold the list draws neither the
-  // write-up nor its question, so the address would land nowhere here; the outline draws the
-  // write-up under the question it answers. It is said before the browser paints, so where the
-  // reads were held as the view was drawn, as on Back to its address, no list is painted in the
-  // outline's place.
+    focusForFollowing(signal, row);
+  }, [addressActs, drawn, goTo, partOf, reveal, writeUps]);
+  // Tell the stage whether this following's address is drawn here. A write-up lands on the
+  // answered question; other nodes use their row before the parts or their entry in a part.
+  // The stage chooses its fallback before the browser paints.
   useLayoutEffect(() => {
     if (onRevealDrawn === undefined) return;
     if (reveal === undefined) {
@@ -339,10 +354,16 @@ export function DecisionsFilterBody({
     onRevealDrawn(true);
   }, [drawn, onRevealDrawn, reveal, writeUps]);
 
-  const passFocus = useCallback((event: FocusEvent<HTMLDivElement>) => {
-    if (event.target === event.currentTarget)
-      body.current?.querySelector<HTMLElement>(STOP_ROW)?.focus();
-  }, []);
+  // Tree focus is an explicit request from the stage or keyboard. All five parts share the
+  // same row tab stop.
+  const passFocus = useCallback(
+    (event: FocusEvent<HTMLDivElement>) => {
+      if (event.target !== event.currentTarget) return;
+      const row = body.current?.querySelector<HTMLElement>(STOP_ROW);
+      if (row != null) focusForFollowing((addressActs ?? opening).current?.signal, row);
+    },
+    [addressActs]
+  );
 
   // Keep focus on an entry that moves after a read. A confirmed review made on this row
   // advances to its next review neighbour, then its previous neighbour, then its new part.
@@ -356,30 +377,29 @@ export function DecisionsFilterBody({
     if (was === undefined || was === now) return;
     const active = document.activeElement;
     if (active !== null && active !== document.body && active.isConnected) return;
-    // The press is spent once the decision has left the review list, whatever it wrote.
-    const pressedHere = was === "review" && ownReview.current === focused;
-    if (pressedHere) ownReview.current = undefined;
+    const pressed = ownReview.held();
+    const pressedHere = was === "review" && pressed?.nodeId === focused;
     const standing: readonly (DecisionsEntry | NamedEntry)[] = now === undefined ? [] : parts[now];
     const entry = standing.find((held) => held.node.id === focused);
     const reviewed =
       pressedHere &&
       entry?.kind === "decision" &&
       (isReader(entry.keptBy, reader) || isReader(entry.change?.by, reader));
-    if (now !== undefined && !reviewed) {
-      goTo(focused);
+    // A live regroup or removal never grants a hand-off. Only this row's confirmed review
+    // can spend its still-live press, including when its next neighbour needs another page.
+    if (!reviewed || pressed === undefined) {
+      ownReview.take();
       return;
     }
-    const next =
-      neighbourOf(focused, was, before, partOf) ?? (now === undefined ? undefined : focused);
-    const row = next === undefined ? null : rowOf(body.current, next);
+    const next = neighbourOf(focused, was, before, partOf) ?? focused;
+    const row = rowOf(body.current, next);
     if (row !== null) {
+      ownReview.take();
       row.focus();
       return;
     }
-    // A removed row returns focus to the surviving tab stop, or to the empty tree.
-    clearRowFocus();
-    tree.current?.focus();
-  }, [focused, clearRowFocus, goTo, partOf, parts, reader]);
+    goTo(next, () => ownReview.held() === pressed && ownReview.take() === pressed);
+  }, [focused, goTo, ownReview, partOf, parts, reader]);
 
   // Question and decision keys walk every part, including unrevealed pages, then other nodes.
   const keyOrder = useMemo<TreeNode>(() => {
@@ -473,7 +493,8 @@ export function DecisionsFilterBody({
         // answer can come before, and the decision would leave the review list from a row the
         // list did not yet hold the reader on.
         onReviewed={() => {
-          ownReview.current = id;
+          const row = rowOf(body.current, id);
+          if (row !== null) ownReview.start({ nodeId: id }, (into) => row.contains(into));
           takeFocus(entry);
         }}
         pinned={pinned.has(id)}

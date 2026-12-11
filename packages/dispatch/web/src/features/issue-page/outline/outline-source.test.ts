@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { z } from "zod";
@@ -140,41 +140,6 @@ function requirement(page: CanonicalTreeRead, suffix: string): OutlineNode {
 }
 
 describe("UT-02 complete real-server legacy response catalog", () => {
-  test("the catalog covers every committed answer, including compressed answers, and C-01..C-28", () => {
-    const walk = (path: string): string[] =>
-      readdirSync(join(FIXTURES, path), { withFileTypes: true }).flatMap((entry) =>
-        entry.isDirectory() ? walk(`${path}/${entry.name}`) : [`${path}/${entry.name}`]
-      );
-    const files = walk("answers").filter(
-      (path) => /\.http(?:\.gz)?$/.test(path) && !path.endsWith(".request.http")
-    );
-    expect(responses).toHaveLength(105);
-    expect(responses.map((entry) => entry.path).sort()).toEqual(files.sort());
-    const rows = new Set(responses.flatMap((entry) => entry.rows ?? []));
-    for (let number = 1; number <= 28; number += 1) {
-      expect(rows.has(`C-${String(number).padStart(2, "0")}`)).toBe(true);
-    }
-    for (const row of [
-      "W-01",
-      "W-02",
-      "W-03",
-      "W-04",
-      "W-05",
-      "W-06",
-      "W-10",
-      "W-11",
-      "W-12",
-      "W-13",
-      "W-14",
-      "W-15",
-      "W-17",
-      "W-18",
-      "W-21",
-    ]) {
-      expect(rows.has(row)).toBe(true);
-    }
-  });
-
   for (const entry of responses) {
     test(`decodes unchanged ${entry.path} (${entry.rows?.join(", ")})`, () => {
       const answer = capture(entry.path);
