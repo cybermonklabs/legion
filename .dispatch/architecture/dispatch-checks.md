@@ -12,6 +12,7 @@ paths:
   - packages/envoy/internal/cistore/verify_watch_stall_test.go
   - packages/envoy/internal/cistore/marks.go
   - packages/envoy/internal/cistore/marks_test.go
+  - packages/envoy/internal/cistore/ci_observations_test.go
   - packages/envoy/dispatchwire/checks
   - packages/envoy/dispatchwire/events/checks.go
 ---
