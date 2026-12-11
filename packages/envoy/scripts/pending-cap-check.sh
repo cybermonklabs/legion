@@ -11,6 +11,9 @@ PREDICATE="$ROOT/scripts/e2e/pending-relay-predicate.sh"
 . "$SCRIPT_DIR/lib/pg-url.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/stack-entries.sh
 . "$SCRIPT_DIR/lib/stack-entries.sh"
+# dev-stack.sh prints its exports through printf %q; rig-banner.sh is their one decoder.
+# shellcheck source-path=SCRIPTDIR source=lib/rig-banner.sh
+. "$SCRIPT_DIR/lib/rig-banner.sh"
 
 usage() {
 	cat <<'EOF'
@@ -230,12 +233,12 @@ boot_failed() { # <exited|readiness-timeout> <SECONDS at start>
 	 (.output[-40:][]|"  "+.)' "$EVIDENCE/stack-startup.json" >&2
 }
 stack_start() {
-	local broker="$1" dispatch="$2" started="$SECONDS" key value line
+	local broker="$1" dispatch="$2" started="$SECONDS" key value
 	make_broker_wrapper "$broker" || return 1
 	make_dispatch_wrapper "$dispatch" || return 1
 	bash "$SCRIPT_DIR/dev-stack.sh" --binaries "$BINARIES" --broker-bin "$WORK/broker-wrapper" --dispatch-bin "$WORK/dispatch-wrapper" >"$WORK/stack.txt" 2>&1 &
 	STACK_PID=$!
-	while ! grep -q '^dev-stack: ready\.$' "$WORK/stack.txt"; do
+	until rig_banner_complete "$WORK/stack.txt" "${DEV_STACK_BANNER[@]}"; do
 		if ! kill -0 "$STACK_PID" 2>/dev/null; then boot_failed exited "$started"; return 1; fi
 		if ((SECONDS-started>=180)); then
 			kill -TERM "$STACK_PID" 2>/dev/null || true
@@ -243,11 +246,11 @@ stack_start() {
 		fi
 		sleep 0.1
 	done
-	while IFS= read -r line; do
-		[[ "$line" == '  export '* ]] || continue
-		line="${line#  export }"; key="${line%%=*}"; value="${line#*=}"
-		case "$key" in AGENT_SECRETS_URL|AGENT_SECRETS_ACCOUNT_TOKEN_FILE|AGENT_SECRETS_APPROVER|DISPATCH_URL|DISPATCH_TOKEN|DEV_STACK_DIR|DEV_STACK_ISSUER_URL) printf -v "$key" '%s' "$value" ;; esac
-	done <"$WORK/stack.txt"
+	# A refused banner (its first line printed twice) reads nothing and fails the boot below.
+	for key in AGENT_SECRETS_URL AGENT_SECRETS_ACCOUNT_TOKEN_FILE AGENT_SECRETS_APPROVER DISPATCH_URL DISPATCH_TOKEN DEV_STACK_DIR DEV_STACK_ISSUER_URL; do
+		value="$(rig_banner_value "$WORK/stack.txt" "${DEV_STACK_BANNER[@]}" "$key")" || return 1
+		printf -v "$key" '%s' "$value"
+	done
 	[[ -n "${DEV_STACK_DIR:-}" && -n "${AGENT_SECRETS_URL:-}" ]] || return 1
 	local db suffix query server
 	suffix="${DEV_STACK_DIR##*.}"; suffix="${suffix,,}"; db="dev_stack_broker_$suffix"

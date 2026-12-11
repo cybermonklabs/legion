@@ -376,6 +376,17 @@
       "jj": true
     },
     {
+      "script": "forward-count-control.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "FORWARD_COUNT_CONTROL_EVIDENCE_DIR",
+      "timeout_minutes": 55,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/forward-count-control.sh; the CI pgvector service is the server it needs, its role creates Dispatch and each daemon database there, it builds and starts Dispatch, three daemons and its own GitHub stand-in, it runs the count program under bun, and it reaches no outside service; a run takes ten to twenty-five minutes",
+      "jj": true
+    },
+    {
       "script": "stage1-skeleton.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": ["tmux"],
@@ -579,6 +590,10 @@
     {
       "script": "repository-cache-burst-probe.sh",
       "needs": "the worker image and the Job repository-cache-burst-job.sh creates: it is that measurement's probe, not a proof of its own, and the harness writes it and the double's sources into the Job's command because a Job holds no checkout to read them from; it runs the image's own cache and provision against that double in three containers of one pod and judges nothing a runner could give it, bar its self-test, which runs on any Linux host with bash 4 or later, GNU coreutils, jq and awk"
+    },
+    {
+      "script": "review-clone-refs-job.sh",
+      "needs": "a pod whose Kubernetes credential may create a Job on the cluster that takes it (kubectl -n <namespace> auth can-i create jobs answers yes, with --kubeconfig where that cluster is not the pod's own), kubectl, curl and jq, a Cloud Storage prefix that pod and the Job's pod may both write and read with their own credentials (--out), the worker image digest (--image, from the Worker Image run's Record digest step), the commit the harness is built at (--harness) and the binaries under test (--build commits or --from-image digests), and the deployment's namespace, compute class, labels and annotations (--namespace, --node-selector, --label, --annotation); it starts one gVisor Job of that image, half an hour or more with two builds, which fetches the commits from GitHub, and nothing of its own"
     },
     {
       "script": "role-holders-real-sessions.sh",

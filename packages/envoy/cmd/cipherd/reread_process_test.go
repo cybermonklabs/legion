@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -615,17 +616,15 @@ func rereadStartStack(t *testing.T, ctx context.Context, root, inputs, stage, en
 	})
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
-	exports := map[string]string{}
+	var exports map[string]string
 	for {
-		text := stack.Output.String()
-		if strings.Contains(text, "dev-broker: ready.\n") && strings.Contains(text, "  stand-in files:") {
-			for line := range strings.Lines(text) {
-				if entry, ok := strings.CutPrefix(strings.TrimSpace(line), "export "); ok {
-					if name, value, ok := strings.Cut(strings.TrimSpace(entry), "="); ok {
-						exports[name] = value
-					}
-				}
-			}
+		var ready bool
+		var err error
+		exports, ready, err = ciphertest.RigBannerExports(ctx, scripts, work, "DEV_BROKER_BANNER", stack.Output.String())
+		if err != nil {
+			t.Fatal("development harness banner could not be read (unjudged): ", err)
+		}
+		if ready {
 			break
 		}
 		select {

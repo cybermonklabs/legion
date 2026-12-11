@@ -108,16 +108,51 @@ func runReuseLookup(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query
 	}
 	defer rows.Close()
 	var out []reuseCandidateRow
+	// Historical statements keep their own three-column aggregate result.
+	// Head carries one row per secret plus the preloaded request facts. Read
+	// its named secret column without projecting or replacing either SQL.
+	fields := rows.FieldDescriptions()
+	aggregate := len(fields) == 3 && (fields[2].Name == "names" || fields[2].Name == "array_agg")
+	secretColumn := -1
+	for i, field := range fields {
+		if field.Name == "secret_name" {
+			secretColumn = i
+		}
+	}
+	if !aggregate && (len(fields) != 19 || secretColumn != 10) {
+		t.Fatalf("unsupported reuse lookup result shape: %v; retain this query's own decoder", fields)
+	}
+	positions := map[string]int{}
 	for rows.Next() {
 		var row reuseCandidateRow
-		if err := rows.Scan(&row.requestID, &row.grantID, &row.names); err != nil {
-			t.Fatalf("scan reuse lookup row: %v", err)
+		if aggregate {
+			if err := rows.Scan(&row.requestID, &row.grantID, &row.names); err != nil {
+				t.Fatalf("scan historical reuse lookup row: %v", err)
+			}
+			out = append(out, row)
+			continue
 		}
-		sort.Strings(row.names)
-		out = append(out, row)
+		var name *string
+		dest := make([]any, len(fields))
+		dest[0], dest[1], dest[secretColumn] = &row.requestID, &row.grantID, &name
+		if err := rows.Scan(dest...); err != nil {
+			t.Fatalf("scan head reuse lookup row: %v", err)
+		}
+		position, seen := positions[row.grantID]
+		if !seen {
+			position = len(out)
+			positions[row.grantID] = position
+			out = append(out, row)
+		}
+		if name != nil {
+			out[position].names = append(out[position].names, *name)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate reuse lookup rows: %v", err)
+	}
+	for _, row := range out {
+		sort.Strings(row.names)
 	}
 	return out
 }
@@ -398,7 +433,7 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 			{"without_expiry_predicate_adds_expired_grants", " and " + grantUnexpiredIndexed("g"), ""},
 			{"without_null_expiry_coalesce_drops_session_grants", grantUnexpiredIndexed("g"), "g.expires_at > now()"},
 			{"ascending_order_reorders_candidates", "order by g.created_at desc", "order by g.created_at asc"},
-			{"without_names_not_null_adds_secretless_request", " and n.names is not null", ""},
+			{"without_names_not_null_adds_secretless_request", " and s.name is not null", ""},
 		}
 		for _, c := range controls {
 			variant := replaceOnce(t, c.name, statement, c.old, c.replacement)

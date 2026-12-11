@@ -223,6 +223,8 @@ The real-process proof must separately execute those procedures and `listed` aga
 The `hotreadsprocess` tag adds `TestCipherdPendingProcess` and `TestCipherdPendingSkewProcess` in `cmd/cipherd`.
 Run each by name on an external disposable PostgreSQL/browser worker, never in the shared issue pod.
 The pending test starts the existing `dev-stack.sh --pending-proof --binaries` stack.
+The Go driver reads readiness and exports through `internal/cipher/ciphertest.RigBannerExports`, which runs the canonical `lib/rig-banner.sh` decoder on a private log snapshot.
+It waits for the complete banner, refuses duplicate opening lines, ignores export-looking lines outside the block and decodes shell-escaped paths without evaluating log text.
 Its browser adapter reuses that exact broker, issuer and Dispatch and starts only the existing fake broker transport beside them.
 The Go `Client.Pending` call and the actual Dispatch relay are both exercised, with exact source and executable identities.
 The skew test also starts the actual explicitly selected baseline executable on the same broker database and public audience.
@@ -447,14 +449,19 @@ The run writes its reusable evidence to `packages/envoy/out/e2e/`:
   status and `time_total`
 - `bus-down-client-error.json` — the `EnvoySendUnconfirmedError` the real client raised for it
 
-The OS chooses the NATS and listener ports, and each URL is built from the port
-its own process reports. `E2E_NATS_PORT` or `E2E_PORT` sets a port explicitly:
-it is used as given, and one already in use fails the run with `address already
-in use`. The session opens no port: it registers with none, which a listener
-now refuses above 0, and takes its messages from its own NATS consumer. The
-NATS server is a process of this checkout's own build, stopped on exit with the
-listener and the two fake clients. CI runs it as the `envoy-e2e-local` job of
-`.github/workflows/ci.yaml` on every change its `envoy_e2e_local` filter matches.
+The OS chooses the NATS and listener ports, and each URL is built from the address
+its own process reports. natsd listens on a loopback address it claims for itself
+(a `127.a.b.c` other than 127.0.0.1 on Linux, 127.0.0.1 elsewhere), so no client of
+another stack on the machine reaches it. `E2E_NATS_PORT` or `E2E_PORT` sets a port
+explicitly: it is used as given. An `E2E_PORT` already in use fails the run with
+`address already in use`. An `E2E_NATS_PORT` another program holds on 127.0.0.1
+does not stop the run on Linux, where natsd serves that port on its own address;
+off Linux it fails the same way. The session opens no port: it registers with
+none, which a listener now refuses above 0, and takes its messages from its own
+NATS consumer. The NATS server is a process of this checkout's own build,
+stopped on exit with the listener and the two fake clients. CI runs it as the
+`envoy-e2e-local` job of `.github/workflows/ci.yaml` on every change that reaches
+a file the run reads (`//.github/ci/jobs:envoy-e2e-local_steps` holds them).
 
 ## e2e-refill.sh
 
@@ -532,12 +539,18 @@ fills the bucket, and continues it once the bucket is full, just after a tick of
 Each scenario prints `verdict <scenario> PASS <what it saw>`, `FAIL <reason>`, or
 `INVALID <reason>` when the run missed the window it was there to observe (no poll inside the read,
 a scan that finished before the interruption, a read that began before the bucket was filled, a
-self-health tick inside the read of `recreate-live`), which is never a pass. `recreate-live` runs an
-`INVALID` shape again, up to three attempts (above). It exits 0 when every verdict passes, 1 on a
-`FAIL`, and 4 on an `INVALID` with no `FAIL`. `--listener-bin` and `--natsd-bin` run other builds,
-such as the merge base's for a negative control. The evidence (each scenario's listener and NATS
-logs and every poll, one JSON line each) goes to `--out` (default `$TMPDIR/envoy-e2e-refill`).
+self-health tick inside the read of `recreate-live`), which is never a pass.
+`recreate-live` runs an `INVALID` shape again, up to three attempts (above).
+It exits 0 when every verdict passes, 1 on a `FAIL`, and 4 on an `INVALID` with no `FAIL`.
+`--listener-bin` and `--natsd-bin` run other builds, such as the merge base's listener for a negative control.
+A natsd given with `--natsd-bin` must honor `-a` and `-p`:
+the run claims its address, passes it with `-a` at each start, and refuses a server that reports another host.
+The evidence (each scenario's listener and NATS logs and every poll, one JSON line each) goes to `--out`
+(default `$TMPDIR/envoy-e2e-refill`).
 `E2E_REFILL_NATS_PORT` (14232) and `E2E_REFILL_PORT` (19030) move the ports.
+NATS listens on a loopback address the run claims for itself
+(`lib/nats-host.sh`: a `127.a.b.c` on Linux, 127.0.0.1 elsewhere) and is restarted on that address,
+so its URLs in the output name that address.
 
 A record's set and variant are in what the listener keeps of it: the session id names the set, a
 session row's title (`refill <set> <index> v<n>`) and an interest row's directory
@@ -556,6 +569,10 @@ See `docs/site/src/content/docs/broker/guides/run-locally.md` for setup.
 Without `DEV_BROKER_POSTGRES_URL`, the script uses the `dispatch-pg` container from `dev-postgres.sh`.
 It waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
 The image's temporary setup server can answer on the Unix socket while Postgres's TCP port, which the broker connects to, remains closed.
+
+`lib/rig-banner.sh` reads this script's banner, and `dev-stack.sh`'s and `dev-airlock.sh`'s, from the banner's own block of the log alone, once its last line is written, and refuses a log that holds the banner's first line twice.
+`approve-check.sh` reads its `dev-stack.sh` banner through that reader but leaves `PATH` unchanged.
+A refused banner stops that check with an `UNKNOWN` step: exit 3, or exit 1 if an earlier step failed.
 
 `dev-broker.test.sh` uses stand-in `docker`, `psql`, `go` and `curl` commands.
 CI runs this harness in `.github/workflows/ci-job-envoy-go-checks.yaml`.
@@ -1302,7 +1319,10 @@ DEV_BROKER_GCP_PREFIX=projects/<number>/secrets/<id prefix> DEV_BROKER_GCP_KMS_K
   packages/envoy/scripts/store-forms-check.sh --store gcp
 ```
 
-It starts `dev-broker.sh` in that store's mode, takes its banner's exports, enrolls a pod session
+It starts `dev-broker.sh` in that store's mode and waits for the banner's last line.
+The check then reads only that block through `lib/rig-banner.sh` and takes its exports, decoding `printf %q` path values without `eval`.
+The reader refuses a repeated opening line with status 3 before setting any value; the check then exits 1 without running a form.
+With those exports, the check enrolls a pod session
 under the stack's registrar (`dev-airlock-stands enroll-pod`, as the banner's own example does)
 whose key directory `AGENT_SECRETS_KEY_DIR` names, and with the `agent-secrets` the stack built
 runs, on a fresh name `STORE_CHECK_<hex>`: `secret create` (the value piped in), `show`, `list
@@ -1372,6 +1392,8 @@ Events are retained without truncation for the stand's lifetime.
 It starts the supplied actual broker through `dev-broker.sh`, with one disposable database per stage on the real PostgreSQL server `DEV_BROKER_POSTGRES_URL` names.
 That server must hold only disposable test data and allow database creation.
 The parent run starts and stops the server; this driver creates and drops only its own databases.
+Its Go startup reader uses `internal/cipher/ciphertest.RigBannerExports` and the actual `lib/rig-banner.sh` decoder, waiting for the complete banner and refusing duplicate opening lines.
+Only that block's supported export words are decoded; outside lines and unsupported values are not used, and no log text is evaluated.
 Every listener this driver or its harness starts binds an OS-selected port.
 No mode changes the broker's five-minute policy interval, its authority rules or an HTTP API.
 The process/ticker/control runs belong in an external builds Job, not an issue pod.
@@ -1564,6 +1586,8 @@ No process, ticker or control result is implied by compiling this driver.
 `cmd/cipherd/held_process*_test.go::TestCipherdHeldReadProcess` is an opt-in `heldreadsprocess` build.
 It drives compiled brokers, not an in-process Machine or an HTTP replacement for a broker.
 Every scenario starts the existing `dev-broker.sh` with supplied binaries and its own whole database.
+The Go driver takes readiness and exports from the complete canonical banner through `internal/cipher/ciphertest.RigBannerExports`, which runs `lib/rig-banner.sh` on a private snapshot.
+The decoder refuses duplicate opening lines, ignores exports outside that block and returns decoded paths containing spaces or apostrophes without evaluating log text.
 Extra brokers reuse `lib/exec-env.sh`'s `broker_env_of` and `with_broker_env`, the launch boundary used by `dev-stack.sh` and `lib/check-stack.sh`.
 The latter's `start_extra_broker` waits for an airlock proxy port, which an AWS read-stand broker does not bind, so this driver waits for the real API bind instead.
 The first broker's listening address is read through `lib/check-stack.sh::log_records`.

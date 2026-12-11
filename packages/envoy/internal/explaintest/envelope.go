@@ -10,8 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // Buffers reports accesses, not distinct pages. Planning never belongs to an
@@ -217,14 +215,15 @@ func counter(o map[string]json.RawMessage, name string) (n float64, found bool, 
 	return n, found, err
 }
 
-// ExplainEnvelopeIn measures the actual prepared SQL and bindings on tx. mode is
-// force_custom_plan, force_generic_plan or auto; PreparedPlanUse reports the
-// backend's choice independently of that setting. serialize is none, text or
-// binary. Five warmups distinguish warmed auto behavior from a fresh preparation;
-// they materialize the full payload on the same prepared name. Each warmup is
-// rolled back to a savepoint before the measured execution, including for DML.
-// The observed counters include all warmups and the measured execution.
-func ExplainEnvelopeIn(t testing.TB, ctx context.Context, tx pgx.Tx, statement Statement, mode, serialize string, warmups int) Envelope {
+// ExplainEnvelopeIn measures the actual prepared SQL and bindings on tx, inside
+// the caller's rollback boundary. mode is force_custom_plan, force_generic_plan
+// or auto; PreparedPlanUse reports the backend's choice independently of that
+// setting. serialize is none, text or binary. Five warmups distinguish warmed
+// auto behavior from a fresh preparation; they materialize the full payload on
+// the same prepared name. Each warmup is rolled back to a savepoint before the
+// measured execution, including for DML. The observed counters include all
+// warmups and the measured execution.
+func ExplainEnvelopeIn(t testing.TB, ctx context.Context, tx EnvelopeConn, statement Statement, mode, serialize string, warmups int) Envelope {
 	t.Helper()
 	if mode != "force_custom_plan" && mode != "force_generic_plan" && mode != "auto" {
 		t.Fatalf("unknown prepared plan mode %q", mode)

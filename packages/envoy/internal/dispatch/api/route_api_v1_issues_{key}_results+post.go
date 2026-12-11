@@ -1,18 +1,120 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"strings"
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodPost,
-	Pattern:     "/api/v1/issues/{key}/results",
-	Auth:        authAny,
-	Description: "Record one result of one check: {check, role?, verdict, commit, surface?, run?, observed?, negative_control?, failed?, skipped?, excluded?, screenshots?}. {key} is the issue the result is recorded on; check names a check block of its Verification document or of one of its ancestors', by block id or, when a block id is not unique in that set, by its canonical reference (409 CHECK_AMBIGUOUS); any other id is 400 UNKNOWN_CHECK. A check CI proves (GET's definition: ci_check set, when before_merge, no run, a negative_control, and no result recorded against it) is 409 CHECK_PROVED_BY_CI for every role, naming the block and the check run, since its result is read from that run. role is optional and never stored: the stored role is the role the recording session holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-session-set), and the empty string for a session that holds none and for a person. While the project of {key} records proven sessions (PUT /api/v1/projects/<project>/proven-sessions), a session's role is taken only from a credential that proves that session, and a credential that proves no session, such as the shared token, records with no role whatever session it names. A role the request names is at most 32 characters of a-z, 0-9 and -, verdict is pass or fail, commit is 40 lowercase hex, and each count is from 0 to 2147483647 (the largest the store holds) and defaults to 0; a field outside these bounds is 400 RESULT_INPUT, and a pass counting any failed, skipped or excluded case is 400 RESULT_CONTRADICTS. The commit must be held by the repository the check's issue resolves to, or by a repository in which the external links of the check's issue name a GitHub pull request (https://github.com/<owner>/<repo>/pull/<n>) that is open or merged, in a repository Dispatch's GitHub App is installed on and can read; a commit no such repository holds is 400 RESULT_COMMIT_UNKNOWN, naming the commit, each owner/repo asked, each linked pull request Dispatch could not read as owner/repo#n (repository_unreadable), at most 10 and a count of the rest, and every linked pull request in whose repository it could not read the commit, named the same way, since each spent one of the record's 10 reads, with how to mend those: grant Dispatch's GitHub App that repository, or link a readable pull request. A link names a pull request only where its owner is a login GitHub serves and its name holds only letters, digits, ., - and _ and is not . or ..; any other link spends no read, and no refusal names it. A linked pull request whose repository's name GitHub's naming rule then refuses, such as one of acme/.git, which is empty once .git is trimmed, counts for nothing and spends one of the 10 reads, and the refusal names that repository as one whose links Dispatch set aside, which no grant of the App mends. One record reads at most 10 linked pull requests, and a refusal says how many it left unread past that bound. A linked repository the App is not installed on or cannot read (GitHub's 403 that is no rate limit) does not count. A read of a linked pull request or of a linked repository that does not answer (a rate limit, a 5xx, a transport failure), where no repository is shown to hold the commit, is 502 GITHUB_UNREADABLE naming that repository, the commit and GitHub's error, and stores nothing: record the result again, after the wait a rate limit names, which Retry-After carries too. No repository at all stores the result as before. A repository the check's issue resolves to that Dispatch cannot read stores the result as before only where every linked read answered and no linked repository holds the commit: a linked read that did not answer is the 502 GITHUB_UNREADABLE above, and stores nothing. A screenshot names an image document of the recording issue or of the check's issue. The result is appended as result.recorded on the check's issue. A closed issue, recording or the check's, takes a result only for a check whose when is after_merge or default_branch; every other result there is 409 ISSUE_CLOSED. A pass of a before_merge check states the negative control that would have caught its failure: one whose negative_control is empty or whitespace alone is 400 NEGATIVE_CONTROL_REQUIRED, naming the field and the check's block id, asked after the closed-issue refusal; a pass of an after_merge or default_branch check and any fail may leave it empty. A check reworded by a document version at each of the two attempts this write makes is 409 CHECK_CONTENDED with Retry-After: 1, the second the version that moved it needs to land, and nothing recorded: read the check and retry. The answer is {result, line, role_notice?, role_not_taken?}: role_notice where the request named a role, saying which role Dispatch recorded instead, and where a session's result is stored with no role, saying why (the project's proven-sessions setting where the credential does not prove the session, else that the session is not among the role holders the Legion daemon last published) and when a second record helps; role_not_taken is the named role where it is not the role stored. Each write that names a role is counted in envoy_dispatch_result_roles_named_total by held (yes where the named role is the role stored, else no) and logged. line is the pull-request body line the result implies, recorded with no role of the issue where the stored role is empty: its reading keeps only plain words, every rune a visible letter, a digit or one of . , ; : ! ? ' \" - + ( ) /, and of those leaves out every one that holds a link (://), a host below or ending in .internal, a Tailscale MagicDNS host (.ts.net), this Dispatch's own host, or an issue key of a project this Dispatch holds, in any case. " + resultLineMarksText + " The line judges the 80-rune cut again, so it carries no link to Dispatch, no private host, no issue key and no markup.",
-	Handler:     (*server).recordCheckResult,
-	Successor:   successorIs(http.MethodPost, "/issues/{key}/results"),
-	WriteClass:  scopeProject,
+	Method:  http.MethodPost,
+	Pattern: "/api/v1/issues/{key}/results",
+	Auth:    authAny,
+	Description: fmt.Sprintf("Record one result of one check: {check, role?, verdict, commit, surface?, run?, observed?, negative_control?, failed?, skipped?, excluded?, screenshots?}. {key} is the issue the result is recorded on; check names a check block of its Verification document or of one of its ancestors', by block id or, when a block id is not unique in that set, by its canonical reference (409 CHECK_AMBIGUOUS); any other id is 400 UNKNOWN_CHECK. A check CI proves (GET's definition: ci_check set, when before_merge, no run, a negative_control, and no result recorded against it) is 409 CHECK_PROVED_BY_CI for every role, naming the block and the check run, since its result is read from that run. role is optional and never stored: the stored role is the role the recording session holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-session-set), and the empty string for a session that holds none and for a person. While the project of {key} records proven sessions (PUT /api/v1/projects/<project>/proven-sessions), a session's role is taken only from a credential that proves that session, and a credential that proves no session, such as the shared token, records with no role whatever session it names. A role the request names is at most 32 characters of a-z, 0-9 and -, verdict is pass or fail, commit is 40 lowercase hex, and each count is from 0 to 2147483647 (the largest the store holds) and defaults to 0; a field outside these bounds is 400 RESULT_INPUT, and a pass counting any failed, skipped or excluded case is 400 RESULT_CONTRADICTS. The commit must be held by the repository the check's issue resolves to, or by a repository in which the external links of the check's issue name a GitHub pull request (https://github.com/<owner>/<repo>/pull/<n>) that is open or merged, in a repository Dispatch's GitHub App is installed on and can read; a commit no such repository holds is 400 RESULT_COMMIT_UNKNOWN, naming the commit, each owner/repo asked, each linked pull request Dispatch could not read as owner/repo#n (repository_unreadable), at most %[1]d and a count of the rest, and every linked pull request in whose repository it could not read the commit, named the same way, since each spent one of the record's %[1]d reads, with how to mend those: grant Dispatch's GitHub App that repository, or link a readable pull request. A link names a pull request only where its owner is a login GitHub serves and its name holds only letters, digits, ., - and _ and is not . or ..; any other link spends no read, and no refusal names it. A linked pull request whose repository's name GitHub's naming rule then refuses, such as one of acme/.git, which is empty once .git is trimmed, counts for nothing and spends one of the %[1]d reads, and the refusal names that repository as one whose links Dispatch set aside, which no grant of the App mends. One record reads at most %[1]d linked pull requests, and a refusal says how many it left unread past that bound. A linked repository the App is not installed on or cannot read (GitHub's 403 that is no rate limit) does not count. A read of a linked pull request or of a linked repository that does not answer (a rate limit, a 5xx, a transport failure), where no repository is shown to hold the commit, is 502 GITHUB_UNREADABLE naming that repository, the commit and GitHub's error, and stores nothing: record the result again, after the wait a rate limit names, which Retry-After carries too. No repository at all stores the result as before. A repository the check's issue resolves to that Dispatch cannot read stores the result as before only where every linked read answered and no linked repository holds the commit: a linked read that did not answer is the 502 GITHUB_UNREADABLE above, and stores nothing. A screenshot names an image document of the recording issue or of the check's issue. The result is appended as result.recorded on the check's issue. A closed issue, recording or the check's, takes a result only for a check whose when is after_merge or default_branch; every other result there is 409 ISSUE_CLOSED. A pass of a before_merge check states the negative control that would have caught its failure: one whose negative_control is empty or whitespace alone is 400 NEGATIVE_CONTROL_REQUIRED, naming the field and the check's block id, asked after the closed-issue refusal; a pass of an after_merge or default_branch check and any fail may leave it empty. A check reworded by a document version at each of the two attempts this write makes is 409 CHECK_CONTENDED with Retry-After: 1, the second the version that moved it needs to land, and nothing recorded: read the check and retry. The answer is {result, line, role_notice?, role_not_taken?}: role_notice where the request named a role, saying which role Dispatch recorded instead, and where a session's result is stored with no role, saying why (the project's proven-sessions setting where the credential does not prove the session, else that the session is not among the role holders the Legion daemon last published) and when a second record helps; role_not_taken is the named role where it is not the role stored. Each write that names a role is counted in envoy_dispatch_result_roles_named_total by held (yes where the named role is the role stored, else no) and logged. line is the pull-request body line the result implies, recorded with no role of the issue where the stored role is empty: its reading keeps only plain words, every rune a visible letter, a digit or one of %[3]s, and of those leaves out every one that holds a link (://), a host below or ending in .internal, a Tailscale MagicDNS host (.ts.net), this Dispatch's own host, or an issue key of a project this Dispatch holds, in any case. "+resultLineMarksText+" The line judges the %[2]d-rune cut again, so it carries no link to Dispatch, no private host, no issue key and no markup.",
+		linkedPullRequestReads, checkResultReadingRunes, resultLinePunctuation) +
+		"\n\n" +
+		"The result request is {check, role?, verdict, commit, surface?, run?, observed?, negative_control?, " +
+		"failed?, skipped?, excluded?, screenshots?, actor?}.\n\n" +
+		"A closed issue answers 409 ISSUE_CLOSED before Dispatch asks for the negative_control of a " +
+		"before_merge pass. A row stored with an empty negative_control reads back as it was stored.\n\n" +
+		"Dispatch checks for a CI-proved check before it asks GitHub about the commit. It checks again inside " +
+		"the write transaction, including whether a result now exists.\n\n" +
+		"The write reads the stored role in the transaction that records the result. A session that records a " +
+		"parent's check uses its role on the child, not the parent's role. A project that records proven " +
+		"sessions accepts the role only from a credential that proves the session. An unproved session, a " +
+		"session with no held role, and a person each record the result with an empty role.\n\n" +
+		"A valid role in the request never selects or changes the stored role. Dispatch counts each write " +
+		"with a named role in envoy_dispatch_result_roles_named_total. held is yes when the named role " +
+		"matches the stored role and no otherwise. The log message dispatch: a result write named its role " +
+		"includes the issue, session and held. The transition to refusing a named role requires no increase " +
+		"in the counter and no such log entry for 72 hours. The logs span restarts that reset the counter. " +
+		"Earlier results retain their stored role.\n\n" +
+		"A stored open or merged head identifies the repository without a GitHub read. Otherwise Dispatch " +
+		"checks the check issue's own repository, then other attributed head repositories in name order, then " +
+		"linked repositories. It stops when one is proved to hold the commit and asks each repository about " +
+		"the commit at most once. A link must point to https://github.com/<owner>/<repo>/pull/<n>. A linked " +
+		"pull request counts only if it is open or merged. A closed unmerged pull request, or a GitHub 404 or " +
+		"410 for that pull request, does not count. No App installation or a GitHub 403 that is not a rate " +
+		"limit excludes that linked repository until the App gets access.\n\n" +
+		"Dispatch checks at most " + countInWords(linkedPullRequestReads, "linked pull request") + " in sequence. It checks a repository's links only " +
+		"until one qualifies. An owner that is not a GitHub login or a repository name outside the link " +
+		"pattern spends no lookup and is not listed in a refusal. Names allow letters, digits, periods, " +
+		"hyphens and underscores, but not . or .. alone. A matched link with an invalid repository name such " +
+		"as acme/.git uses one lookup slot but makes no GitHub request. A grant cannot fix that link. 400 " +
+		"RESULT_COMMIT_UNKNOWN names the commit and repositories proved not to hold it. It lists up to " +
+		countInWords(linkedPullRequestReads, "unreadable pull request link") + " and counts the rest. It lists every qualifying pull request whose " +
+		"repository could not be read for the commit. It marks these links owner/repo#n " +
+		"(repository_unreadable) and suggests granting access or using a readable link. It also names " +
+		"rejected repository names and counts links left unread by the lookup bound. A qualifying linked " +
+		"repository can prove a commit even if the first repository is unreadable.\n\n" +
+		"A failed Dispatch read of the check issue's links gives 500 INTERNAL and stores nothing. Dispatch " +
+		"can use a proved hold in the issue's own repository without that link read.\n\n" +
+		"If no repository proves the commit and every required read answers, GitHub's 422 No commit found for " +
+		"SHA in the check issue's own repository can lead to 400 RESULT_COMMIT_UNKNOWN. A failed read is not " +
+		"proof of absence.\n\n" +
+		"Dispatch treats a GitHub 404 from the commit read as unreadable, not as proof that the commit " +
+		"is absent.\n\n" +
+		"Without an App key or a resolved repository, Dispatch records the result without GitHub " +
+		"verification. An unreadable own repository, rate limit or transport error also allows a result if no " +
+		"linked read fails and none proves the hold. If a linked read fails and no repository proves the " +
+		"hold, Dispatch gives 502 GITHUB_UNREADABLE. A proved hold outside the issue's own repository is " +
+		"stored in commit_repo. With no such hold, commit_repo is absent. After a write, Dispatch learns pull " +
+		"requests from the stored commit repository, or from the check issue's repository if no other " +
+		"repository is stored.\n\n" +
+		"Dispatch appends result.recorded to the check's own issue. The event identifies the recording issue." +
+		"\n\n" +
+		"If the request names a role, role_notice says whether it matches the stored role. It names the role " +
+		"Dispatch took, or says it took no role. It tells callers that a later release will refuse a named " +
+		"role. Dispatch also gives a notice when a session records without a role. The notice explains " +
+		"whether the project requires a credential that proves the session, or the daemon has not listed the " +
+		"session. Use a credential that proves the session when required. If a live claim's publication is " +
+		"pending, retry after one minute. Ended claims and sessions not started by the daemon record with no " +
+		"role.\n\n" +
+		"If the named role matches, role_notice begins: This call named the role <r>. Dispatch records the " +
+		"role that the session holds, and that is <r>.\n\n" +
+		"If the named role does not match, it begins: Dispatch did not take the role <named> that this call " +
+		"named. It recorded the role that the session holds on <key>: <role>. An empty stored role is " +
+		"shown as no role. For a credential that does not prove the session in a project that records " +
+		"proven sessions, the following reason replaces the It recorded sentence.\n\n" +
+		"Project <P> records proven sessions, and the credential of this call does not prove session <s>, " +
+		"so Dispatch took no role of <key> for this call. A credential that proves the session, such as its " +
+		"broker token, records the role that the session holds.\n\n" +
+		"For a session that has no published role, Dispatch instead adds this reason: Session <s> is not " +
+		"among the role holders of <key> that the Legion daemon last published. If the daemon started this " +
+		"session for a claim that is still live, the publication may not have reached Dispatch yet: record " +
+		"the result again in one minute. A session whose claim ended, and a session the daemon did not start, " +
+		"record with no role.\n\n" +
+		"With no named role, role_notice contains only the applicable reason, if any. With a named role, it " +
+		"always ends with: A later release refuses a result that names a role.\n\n" +
+		"The pull request line starts - Check <id> (<when>): <verdict> at <commit>, recorded by <role>. For " +
+		"an empty stored role it says recorded with no role of the issue. The line does not name the session " +
+		"or the issue key.\n\n" +
+		"A pull request can be public. The line keeps a word only if all its characters are visible letters, " +
+		"decimal digits or allowed punctuation. The allowed punctuation is " + resultLinePunctuation + ". Dispatch " +
+		"drops the whole word if it contains other characters, including markup, Unicode punctuation or " +
+		"invisible characters. The stored observation keeps the complete text.\n\n" +
+		"Dispatch drops words with ://, hosts below or ending in .internal, Tailscale MagicDNS hosts, this " +
+		"Dispatch host and issue keys in known projects. Dispatch checks the word as written and after NFKC " +
+		"normalization. A public `www.` link can remain. The line also drops well-known .internal hosts that " +
+		"the repository's public text check permits. An issue key matches in any case at the word's start or " +
+		"after a non-alphanumeric character and ends with its number. A decimal version such as kernel-6.8 is " +
+		"not an issue key. UTF-8, SHA-256 and TEST-1 are not issue keys unless they name a project.\n\n" +
+		fmt.Sprintf("Dispatch examines only enough words to reach the %[1]d-rune budget. What is left, its marks "+
+			"included, it cuts at the last space within the first %[1]d runes, or at the limit itself where those "+
+			"runes hold no space or only the one after a leading ellipsis. ",
+			checkResultReadingRunes) +
+		"The cut leaves an ellipsis unless a mark already ends the text. Dispatch judges the cut text again, keeping " +
+		"the marks already there, marking any run that judging drops and collapsing adjacent marks. If only marks " +
+		"or nothing remain, before the cut or after that second judging, it says The reading holds only words this " +
+		"line leaves out. If there is no observation it says The role recorded no reading. Dispatch does not store the " +
+		"line. It builds it on demand using the projects it holds then.",
+	Handler:    (*server).recordCheckResult,
+	Successor:  successorIs(http.MethodPost, "/issues/{key}/results"),
+	WriteClass: scopeProject,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: checkResultRecorded{}, Request: checkResultInput{},
 	},
 })
+
+// resultLinePunctuation is plainPunctuation as the description lists it, one rune at a time.
+var resultLinePunctuation = strings.Join(strings.Split(plainPunctuation, ""), " ")

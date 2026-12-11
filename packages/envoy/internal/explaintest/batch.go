@@ -39,6 +39,16 @@ type Beginner interface {
 	Begin(context.Context) (pgx.Tx, error)
 }
 
+// EnvelopeConn executes an envelope on an already-owned connection or
+// transaction. Its caller owns the rollback boundary; explaining inside an
+// existing transaction must not begin or roll back that transaction itself.
+type EnvelopeConn interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+	Conn() *pgx.Conn
+}
+
 // batchRecorder is the transaction a writer's batch is sent to by BatchedBy: it keeps every
 // statement of each batch with the arguments the writer bound, in the order the batch holds
 // them, and runs none of them.
@@ -151,7 +161,7 @@ func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement str
 // is non-nil, it reads that statement's cumulative backend counters after the
 // EXPLAIN rows have closed and before deallocation. Older helpers pass nil:
 // they still return only the Plan and do not query prepared-plan counters.
-func explainExecutedEnvelope(t testing.TB, ctx context.Context, tx pgx.Tx, statement string, args []any, mode, options, format string, warmups int, planUse *PreparedPlanUse) ([]byte, error) {
+func explainExecutedEnvelope(t testing.TB, ctx context.Context, tx EnvelopeConn, statement string, args []any, mode, options, format string, warmups int, planUse *PreparedPlanUse) ([]byte, error) {
 	t.Helper()
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = "+mode); err != nil {
 		t.Fatalf("set plan_cache_mode = %s: %v", mode, err)

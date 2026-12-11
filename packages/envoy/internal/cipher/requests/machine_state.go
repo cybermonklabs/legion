@@ -3190,10 +3190,27 @@ func (m *Machine) verifyChain(ctx context.Context, grantID string) (recordID str
 	if err := m.Store.Pool.QueryRow(ctx, `select r.record_id from grants g join requests r on r.id=g.request_id where g.id=$1`, grantID).Scan(&id); err != nil {
 		return "", err
 	}
+	return m.verifyRequestChain(ctx, id, nil)
+}
+
+// verifyRequestChain enters the same whole-chain verifier with an already-read
+// record id. Reuse also has the request's per-key decisions in hand, so a local
+// verifier supplies those to MayJudge without re-reading the same request.
+// The signed body, audience, terminal events and approver admission are still
+// verified by ChainVerifier; no shared verifier callback is changed.
+func (m *Machine) verifyRequestChain(ctx context.Context, id *string, requested []requestedSecret) (string, error) {
 	if id == nil {
 		return "", nil
 	}
-	if _, err := m.Chain.Verify(ctx, *id); err != nil {
+	chain := m.Chain
+	if requested != nil && chain.Decided != nil {
+		preloaded := *chain
+		preloaded.Decided = func(context.Context, string) (func(string) bool, error) {
+			return neededADecision(requested), nil
+		}
+		chain = &preloaded
+	}
+	if _, err := chain.Verify(ctx, *id); err != nil {
 		// A group approval whose group cannot vouch for its decider now (stale, or never read)
 		// has lapsed: the grant is no longer live, and no chain failed. The typed error is kept
 		// beneath, so noteLapsedApprover reads its group and decider.
