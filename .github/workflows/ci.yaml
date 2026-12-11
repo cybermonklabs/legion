@@ -1267,7 +1267,7 @@ jobs:
   # why: .github/ci-notes/ci-caches.md#what-bazel-disk-superseded-deletes
   bazel-disk-superseded:
     needs: [changes, ci-ok]
-    if: ${{ always() && !github.event.pull_request.draft && needs.changes.outputs.pull_request == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.pull_request == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:

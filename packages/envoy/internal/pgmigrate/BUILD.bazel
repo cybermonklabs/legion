@@ -7,6 +7,7 @@ go_library(
         "identity.go",
         "lock.go",
         "nontransactional.go",
+        "operating_limits.go",
         "parse_tree.go",
         "scan.go",
         "scanl.go",
@@ -17,6 +18,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",
+        "//packages/envoy/oplimit",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
@@ -28,13 +30,13 @@ go_test(
     name = "pgmigrate_test",
     srcs = [
         "context_cut_test.go",
-        "counts_in_documents_test.go",
         "edits_test.go",
         "identity_test.go",
         "lock_cut_test.go",
         "lock_lull_test.go",
         "lock_test.go",
         "nontransactional_test.go",
+        "operating_limits_test.go",
         "parse_tree_test.go",
         "redaction_differential_test.go",
         "redaction_test.go",
@@ -46,9 +48,7 @@ go_test(
     ],
     # testdata/trapchild: the program TestTheTypedReaderRefusesEveryTextAfterATrap builds with
     # cmdtest from its main.go and this package.
-    data = glob(["testdata/**"]) + [
-        "//docs/site:src/content/docs/dispatch/running-dispatch.md",  # keep
-    ],  # keep
+    data = glob(["testdata/**"]),  # keep
     embed = [":pgmigrate"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
@@ -59,11 +59,11 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/docnumbers",
         "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/oplimit",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
