@@ -538,13 +538,18 @@ for (const label of [
   });
 }
 
-async function seedAsk() {
+// The question's options default to Ship and Hold. Ask back instead asks for none: only an ask with
+// no options offers that choice for question-shaped words, since one with options asks back while
+// nothing is picked.
+async function seedAsk(
+  options: readonly { label: string }[] = [{ label: "Ship" }, { label: "Hold" }]
+) {
   await setLiveSessions([THREAD_SESSION]);
   const issue = await seedIssue("Lease handover");
   const ask = await createAsk(
     issue.key,
     {
-      options: [{ label: "Ship" }, { label: "Hold" }],
+      options: [...options],
       question: "Ship the lease handover?",
     },
     asSession()
@@ -555,13 +560,13 @@ async function seedAsk() {
 for (const label of ["Ask back instead", "answer box", "Ship option", "Other option"] as const) {
   // SLOW(>=2s): Open the seeded question in the Inbox reading pane.
   test(`Inbox ${label} keeps keyboard focus during its write`, async ({ page }) => {
-    const { ask, issue } = await seedAsk();
+    const askBack = label === "Ask back instead";
+    const { ask, issue } = await seedAsk(askBack ? [] : undefined);
     await page.goto("/");
     const card = await askCard(page, ask.id);
     const field = card.getByLabel("Your answer");
     const ship = card.getByRole("radio", { exact: true, name: "Ship" });
     const other = card.getByRole("radio", { exact: true, name: "Other" });
-    const askBack = label === "Ask back instead";
     let control = button(card, label);
     const options: PressOptions = {};
     if (askBack) {
