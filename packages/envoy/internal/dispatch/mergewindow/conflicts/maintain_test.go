@@ -150,7 +150,7 @@ func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	forward(main)
-	testwait.Returns(t, "every maintenance pass of h, the one MaintainAfter started among them, to end before Stats reads them", func() { conflicts.WaitMaintenance(h) })
+	testwait.Returns(t, "every maintenance pass of h, including the pass forward(main) started at MaintainAfter's threshold, to end before Stats reads them", func() { conflicts.WaitMaintenance(h) })
 	st, ok := conflicts.Stats(h, "o/r")
 	if !ok || len(st.Maintenance) != 1 || st.Maintenance[0].Error != "" {
 		t.Fatalf("maintenance stats = %+v (ok=%v), want 1 pass with no error", st.Maintenance, ok)
