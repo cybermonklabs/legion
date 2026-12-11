@@ -1,0 +1,52 @@
+kind: Fixed
+body: |-
+    The daemon now stops sending a role message that the Envoy listener refuses however often it is
+    sent. That is the 409 `stream_refused`, which only a listener that tells the stream's refusal
+    apart answers, when the message bus stream refuses the message itself (a sealed stream, or a
+    message past the stream's size limits), and
+    every other 4xx but a 408, any 429, a recoverable 401 `BROKER_TOKEN_NOT_ACTIVE`, and the 404 that says no
+    live session holds the role. Every outbox row that publishes to a role (the architect notice,
+    the role message, the conflict notice, the phase-ended notice, the hook and cap prompts, the
+    update ask, the controller notice, and the merge-queue removal and merge-forward messages) ends
+    undelivered at such an answer, with one ERROR line that names the row, its issue, the topic or
+    role, and the answer's status and code, including 409 `stream_refused`, with the stream's reason
+    when the stream refused it. A 5xx, a 504, a 408, any 429, a broker-invalidated 401 and a failed
+    connection are still sent again under the row's own key on its backoff, a 429 no earlier than
+    the `Retry-After` of its answer, and the no-holder 404 keeps each row's own answer to it.
+    A recoverable 401 is one whose broker-token presentation was
+    invalidated or already superseded; the next request uses the current token and trades only when it must.
+    A hook prompt the listener refuses however often it is sent also posts its issue message, as
+    a hook prompt's other undelivered ends do. Before, the daemon sent
+    the stream's refusal, which an older listener answered 503 or 504, again without end, and every
+    one of these rows sent every other 4xx again on its backoff too; the architect notice and the
+    role message ended only a 403 capability or publish denial. The phase-ended notice and the hook
+    and cap prompts, the rows that ask the listener to keep their message for a role with no live
+    holder, are answered `503` by a listener that runs with `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`
+    when that keep failed on the bus, with the maybe-stored code when the keep's publish went
+    unanswered, where an older listener answered `404`; the row is sent again on its backoff either
+    way. Without that setting the listener answers them
+    its no-source-session `404` before it tries a keep, since the daemon names no source session,
+    and the row waits for the role's next holder as before.
+
+    The refusal ERROR text now comes from the existing flow name, without its leading `the `.
+    Architect and controller notices, hook and cap prompts, and update asks use the common
+    stream-refusal suffix `the message bus stream refused the message`; the other final-refusal
+    suffix is `the listener refuses it however often it is sent`.
+    The cap prompt's prefix is now `outbox review round cap's prompt`.
+    Merge-queue removal, merge-forward and conflict prefixes now include their existing flow's
+    issue, and merge-forward also includes its step: `outbox merge-queue removal of <issue>`,
+    `outbox merge-forward <step> of <issue>` and `outbox conflict notice for <issue>`.
+    Ordinary role-message and phase-ended prefixes and suffixes are unchanged.
+    Status and code fields, stream detail under `refusal`, other final errors under `error`,
+    and durable no-reader outcomes are unchanged.
+    A continuation that finishes after its logical notice already ended publishes nothing and
+    now logs INFO `outbox notice finished without publishing: its logical notice already ended`
+    after its finish commits, with `row`, `kind` and `issue` fields.
+
+    A state event the stream refuses now ends its row with an ERROR line naming the dropped
+    sequence, as a denied publish or a message the listener refuses already did. It no longer
+    retries forever and holds the project's later state events behind it. Dispatch reads the
+    dropped event at its next whole read of the project.
+time: 2026-11-18T05:02:50Z
+custom:
+    Issue: pr8768

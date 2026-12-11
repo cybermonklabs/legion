@@ -9640,6 +9640,12 @@ Where the architect's copy ends with no delivery, the `outcome` of its record be
 
 - `the listener could not forward it (<why>), and it was sent again the most times a notice is`
 
+- `the message bus stream refused the notice (<detail>)`
+
+- `the listener refused the notice (refused with status <status> and code <code>)`, or `the listener refused the notice (refused with status <status> and no code)` where the answer names no code
+
+- `the listener refuses the notice however often it is sent`
+
 A listener's report of a failed forward after the publish takes back the record's `delivered`.
 While a copy queued in its place waits, the record holds no end, and that copy writes the end when it ends.
 Where no copy is queued, the record says why the notice was not delivered.
@@ -11727,7 +11733,7 @@ It asks a broker that does not answer again from 15 s, doubling to 5 minutes, an
 Only a call that finds no token good for that long trades for one itself.
 After a `503` with `Retry-After`, which the broker answers while it cannot read the discovery document or the key set of the token's issuer, no trade goes before that wait, read as at most a minute, has passed: the renewal waits the longer of its own step and the wait, and a call with no unexpired token in hand waits the wait out within its own deadline.
 A refusal that no retry cures stops the renewal, logged at Error as `legion daemon's broker credential renewal stopped` with the `session` and the `error`, and each call then trades for itself.
-After a Dispatch answer of `401 BROKER_TOKEN_NOT_ACTIVE` the daemon drops that token, so the next call trades again.
+After a complete Dispatch answer of `401 BROKER_TOKEN_NOT_ACTIVE` the refused presentation is invalidated or already superseded; the next request uses the current token and trades only when it must.
 After the boot, a failed trade is a failed Dispatch call that sent nothing, and the outbox waits it out as it waits out a Dispatch outage.
 The boot refuses, in words that name the cause:
 
@@ -11868,7 +11874,8 @@ The boot then logs `legion daemon's Envoy listener credential` with `credential=
 A daemon that presents the bearer logs no such line.
 
 A listener answers a broker token that the broker no longer holds as live, one a revoke ended, `401` with `code` `BROKER_TOKEN_NOT_ACTIVE`, as Dispatch does (`refuseBrokerToken`, `packages/envoy/cmd/listener/apiauth.go`).
-The daemon's token transport drops that token, and its next call trades again, so a revoked token costs one failed call rather than every call until the renewal comes due.
+After that complete refusal the presentation is invalidated or already superseded; the next request uses the current token and trades only when it must.
+So a revoked token costs one failed call rather than every call until the renewal comes due.
 Every other refused credential gets the plain `401`.
 
 The listener holds a broker token to the session it names, and takes a Legion daemon's own token for what the shared bearer allows it (`daemonCaller`):

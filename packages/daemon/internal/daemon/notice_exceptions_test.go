@@ -389,6 +389,9 @@ func TestANoticeIsQueuedAgainAtMostThreeTimes(t *testing.T) {
 	if got := queuedNotices(t, pool); len(got) != 1 || got[0] != `LEGION-2 {"kind": "pr-blocked", "role": "architect", "resends": 3, "resend_of": 7}` {
 		t.Fatalf("queued %v, want the third copy", got)
 	}
+	// Its failed-forward report can arrive while the third copy's publish answer is still in
+	// flight. Give that executor the lease a real publish holds, so the end preserves its row.
+	leaseOutboxRow(t, pool, noticeRowID(t, pool))
 	third := laneReport{"evt-third", "delivery_failed", topic, "pr-blocked on LEGION-2", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Resends: 3}, "legion-outbox:7", "ses_live"}
 	if err := runner.rehold(context.Background(), third.envelope(t)); err != nil {
 		t.Fatalf("rehold the third copy: %v", err)
@@ -512,6 +515,32 @@ func TestOneNoticePublishIsQueuedAgainOnceFromAnswersAndExceptions(t *testing.T)
 			}
 		})
 	}
+	t.Run("floor-preserved-across-rehold", func(t *testing.T) {
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		noticeTree(t, pool, records, false)
+		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		floor := now.Add(5 * time.Minute)
+		publisher := &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses_stopped")}
+		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }}
+		notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+		row := mustOutboxRow(t, "LEGION-2", notice, now)
+		row.RetryAfterAt = &floor
+		row = leasedOutboxRow(t, pool, records, row)
+		report := laneReport{"evt-floor", "receipt_timeout", architectTopic(t, "LEGION-1"), "pr-blocked on LEGION-2", notice, record.OutboxKey(row.ID), "ses_stopped"}
+		if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
+			t.Fatalf("rehold under live floor: %v", err)
+		}
+		var copyFloor *time.Time
+		if err := pool.QueryRow(context.Background(), `select retry_after_at from outbox where id <> $1 and kind='notice'`, row.ID).Scan(&copyFloor); err != nil {
+			t.Fatalf("read copy floor: %v", err)
+		}
+		if copyFloor == nil || !copyFloor.Equal(floor) {
+			t.Fatalf("reheld copy floor = %v, want %s", copyFloor, floor)
+		}
+	})
 }
 
 // A listener that confirms a role message before it answers says when it could not forward a
@@ -620,6 +649,37 @@ func TestANoticeTheListenerIsDeniedToForwardFinishesUndelivered(t *testing.T) {
 	if rows := outboxRows(t, pool); rows != 0 {
 		t.Fatalf("%d rows left after the listener answered 403 publish_denied, want the row finished undelivered: the denial repeats until an operator changes the grant", rows)
 	}
+}
+
+// A notice the message bus stream refuses is answered 409 stream_refused by a listener that tells
+// the stream's refusal apart, the only listener that answers it: a sealed stream, or a notice past
+// the stream's maxima, which the stream refuses however often it is sent until an operator changes
+// the stream. So the row finishes undelivered at its first answer, queues no copy, and holds no
+// later notice to the architect behind the fence, as a denied forward does; and it is one ERROR
+// line naming the row, the notice, its architect and the stream's refusal, where the outbox would
+// otherwise log a failed row on every attempt.
+func TestANoticeTheStreamRefusesFinishesUndeliveredWithOneError(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
+	logs := &syncBuffer{}
+	publisher := &outboxPublisher{err: fmt.Errorf(`publish notice: listener returned 409 Conflict: {"error":%q}: %w`,
+		streamRefusal, notify.ErrStreamRefused{Message: streamRefusal})}
+	runner := &outbox{log: jsonLogger(logs), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, time.Now()))
+	id := noticeRowID(t, pool)
+
+	if err := runner.RunOnce(context.Background()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if published, rows := publisher.publishes(), outboxRows(t, pool); len(published) != 1 || rows != 0 {
+		t.Fatalf("published %d times with %d rows left, want one publish and the row finished with no copy", len(published), rows)
+	}
+	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(id), "issue": "LEGION-2", "kind": "pr-blocked",
+		"architect": string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect))})
 }
 
 // A finished tree spends no copies on its architect: the close suspended it, or its claim failed
@@ -949,6 +1009,39 @@ func TestAReadyArchitectReleasesOnlyItsOwnNotices(t *testing.T) {
 	if fmt.Sprint(got) != "[LEGION-1 due=true LEGION-1 due=true LEGION-3 due=false LEGION-9 due=true]" {
 		t.Fatalf("notices %v; want the roots' three due now and the sub-architect's kept", got)
 	}
+	// A floor-held notice cannot be expedited earlier than its persisted floor, and an earlier
+	// evaluation time (before that floor) is never postponed by a ready release.
+	floor := now.Add(20 * time.Minute).UTC().Truncate(time.Microsecond)
+	earlierEval := now.Add(5 * time.Minute).UTC().Truncate(time.Microsecond)
+	laterEval := now.Add(30 * time.Minute).UTC().Truncate(time.Microsecond)
+	rowLater := mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect}, laterEval)
+	rowLater.RetryAfterAt = &floor
+	rowEarlier := mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect}, earlierEval)
+	rowEarlier.RetryAfterAt = &floor
+	var idLater, idEarlier int64
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if idLater, err = records.EnqueueID(ctx, tx, rowLater); err != nil {
+			return err
+		}
+		idEarlier, err = records.EnqueueID(ctx, tx, rowEarlier)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.releaseWaiting(context.Background(), architectTopicToken(t, "LEGION-1")); err != nil {
+		t.Fatalf("release floor-held notices: %v", err)
+	}
+	var gotLater, gotEarlier time.Time
+	if err := pool.QueryRow(context.Background(), `select next_at from outbox where id=$1`, idLater).Scan(&gotLater); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(context.Background(), `select next_at from outbox where id=$1`, idEarlier).Scan(&gotEarlier); err != nil {
+		t.Fatal(err)
+	}
+	if !gotLater.Equal(floor) || !gotEarlier.Equal(earlierEval) {
+		t.Fatalf("floor-held ready release: later=%s (want %s), earlier=%s (want %s)", gotLater, floor, gotEarlier, earlierEval)
+	}
 }
 
 // The ready route's hook only records a ready architect, so the agent's ready is answered without
@@ -1273,8 +1366,8 @@ func TestANoticeIsKeptWhileItsArchitectsSessionIsUnresponsive(t *testing.T) {
 	}
 
 	state = "gone"
-	if dropped := runner.noticeAnswered(context.Background(), row, notice, treeSnapshot{}, architect, refused()); dropped != nil {
-		t.Fatalf("answer to a holder that is gone = %v, want the notice finished undelivered", dropped)
+	if dropped := runner.noticeAnswered(context.Background(), row, notice, treeSnapshot{}, architect, refused()); !errors.Is(dropped, record.ErrNoticeEnded) {
+		t.Fatalf("answer to a holder that is gone = %v, want the notice finished undelivered (ErrNoticeEnded)", dropped)
 	}
 }
 
@@ -1321,8 +1414,8 @@ func TestANoticeWaitsForAnArchitectWhoseStartIsQueued(t *testing.T) {
 	if _, err := pool.Exec(context.Background(), `delete from outbox where id = $1`, startID); err != nil {
 		t.Fatalf("finish the architect's start: %v", err)
 	}
-	if finished := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); finished != nil {
-		t.Fatalf("answer for an architect with no claim and no start queued = %v, want the notice finished undelivered", finished)
+	if finished := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); !errors.Is(finished, record.ErrNoticeEnded) {
+		t.Fatalf("answer for an architect with no claim and no start queued = %v, want the notice finished undelivered (ErrNoticeEnded)", finished)
 	}
 }
 
@@ -1372,8 +1465,8 @@ func TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued(t *testing.T) {
 	if _, err := pool.Exec(context.Background(), `delete from outbox where id = $1`, startID); err != nil {
 		t.Fatalf("finish the architect's start: %v", err)
 	}
-	if finished := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); finished != nil {
-		t.Fatalf("answer for a failed architect with no start queued = %v, want the notice finished undelivered", finished)
+	if finished := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); !errors.Is(finished, record.ErrNoticeEnded) {
+		t.Fatalf("answer for a failed architect with no start queued = %v, want the notice finished undelivered (ErrNoticeEnded)", finished)
 	}
 }
 

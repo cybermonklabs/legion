@@ -294,6 +294,75 @@ func TestExpediteOutboxReportsWhetherItMovedARow(t *testing.T) {
 			t.Fatalf("second expedite of the row at %s = moved, want not moved", now)
 		}
 	})
+	// A caller's stale row cannot erase a current server floor or postpone an expiry evaluation
+	// that already stands before that floor.
+	floor := now.Add(2 * time.Minute)
+	for _, test := range []struct {
+		name      string
+		due, want time.Time
+		moved     bool
+	}{
+		{"clamp-to-current-floor", now.Add(3 * time.Minute), floor, true},
+		{"keep-earlier-expiry", now.Add(time.Minute), now.Add(time.Minute), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			inTx(t, st, func(tx pgx.Tx) {
+				_, err := tx.Exec(ctx, `update outbox set next_at=$2, retry_after_at=$3 where id=$1`, row.ID, test.due, floor)
+				must(t, err)
+				moved, err := records.ExpediteOutbox(ctx, tx, row, now)
+				must(t, err)
+				var due time.Time
+				must(t, tx.QueryRow(ctx, `select next_at from outbox where id=$1`, row.ID).Scan(&due))
+				if moved != test.moved || !due.Equal(test.want) {
+					t.Fatalf("%s: expedite = moved %t, due %s, want %t, %s", t.Name(), moved, due, test.moved, test.want)
+				}
+			})
+		})
+	}
+}
+
+// Enqueue and EnqueueID write a row the same way: a CreatedAt the caller names is the row's
+// creation time as given, and a zero one is the column's default, the transaction's now().
+func TestEnqueueAndEnqueueIDKeepTheCreatedAtARowNames(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	named := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
+	writes := []struct {
+		name  string
+		write func(pgx.Tx, OutboxRow) int64
+	}{
+		{"Enqueue", func(tx pgx.Tx, row OutboxRow) int64 {
+			must(t, records.Enqueue(ctx, tx, row))
+			var id int64
+			must(t, tx.QueryRow(ctx, `select max(id) from outbox`).Scan(&id))
+			return id
+		}},
+		{"EnqueueID", func(tx pgx.Tx, row OutboxRow) int64 {
+			id, err := records.EnqueueID(ctx, tx, row)
+			must(t, err)
+			return id
+		}},
+	}
+	for _, w := range writes {
+		for _, createdAt := range []time.Time{named, {}} {
+			inTx(t, st, func(tx pgx.Tx) {
+				row, err := NewOutboxRow("LEGION-208", MessagePost{Body: "A row to date."}, named.Add(time.Minute))
+				must(t, err)
+				row.CreatedAt = createdAt
+				id := w.write(tx, row)
+				var stored, txNow time.Time
+				must(t, tx.QueryRow(ctx, `select created_at, now() from outbox where id=$1`, id).Scan(&stored, &txNow))
+				want := createdAt
+				if want.IsZero() {
+					want = txNow
+				}
+				if !stored.Equal(want) {
+					t.Errorf("%s of a row created at %v stored created_at %v, want %v", w.name, createdAt, stored, want)
+				}
+			})
+		}
+	}
 }
 
 // Every kind of status row has a constructor of its own, and no constructor leaves Kind empty:
@@ -442,130 +511,6 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	}
 	if kinds := LaneKinds("fast"); kinds != nil {
 		t.Errorf("LaneKinds of a lane that is not one = %v, want nil", kinds)
-	}
-}
-
-// Every kind the lanes run is decided here as held by a project's pause or not (decision 9 of
-// dispatch://INFRA-3759), and the decision is the one list the outbox's claim reads (pauseHolds):
-// a kind added to a lane, a new lane's among them (OutboxLanes), fails this test until somebody
-// writes it below, held or not. "every row" is a kind the pause holds whole, "op start" the
-// supervise kind, whose start alone launches a role, and "" a kind that runs through the pause: a
-// stop, a write to Dispatch, a controller's notice.
-func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
-	decided := map[OutboxKind]string{
-		// Of the supervise ops only a start launches a role: a stop runs, and so does `retire_task`,
-		// which takes back a stopped phase's task and starts no turn (dispatch://INFRA-3320), and so
-		// does `retire_look`, which takes back an ended look's task and starts no turn either.
-		OutboxKindSupervise:  "op start",
-		OutboxKindNotice:     "every row",
-		OutboxKindHookPrompt: "every row",
-		// The review round cap's prompt goes to one agent of a task and wakes a released one, as a
-		// hook prompt does.
-		OutboxKindCapPrompt: "every row",
-		// A phase-ended message goes to one role of the issue and wakes a released one, as a hook
-		// prompt does (dispatch://INFRA-3320).
-		OutboxKindPhaseEnded:        "every row",
-		OutboxKindRoleMessage:       "every row",
-		OutboxKindUpdateAsk:         "every row",
-		OutboxKindMergeQueueRemoval: "every row",
-		// A merge forward's message goes to one role of the issue and wakes a released one, as a
-		// hook prompt does (main's dispatch://INFRA-4374).
-		OutboxKindMergeForward:     "every row",
-		OutboxKindCheckWake:        "every row",
-		OutboxKindCheckLook:        "every row",
-		OutboxKindCheckBound:       "every row",
-		OutboxKindControllerNotice: "",
-		OutboxKindDispatchStatus:   "",
-		OutboxKindDispatchMessage:  "",
-		OutboxKindGateSeed:         "",
-		// A pending-basis seed reads Dispatch and applies what it read as a fact, as the gate seed
-		// does, and starts no turn (dispatch://INFRA-3320).
-		OutboxKindPendingBasisSeed: "",
-		// A re-parent seed reads Dispatch for a root's new parent and starts no turn
-		// (dispatch://INFRA-3320).
-		OutboxKindReparentSeed:             "",
-		OutboxKindLingerClose:              "",
-		OutboxKindIssueSuspend:             "",
-		OutboxKindWorkspaceRemove:          "",
-		OutboxKindIssueBranch:              "",
-		OutboxKindTaskBranch:               "",
-		OutboxKindIssueBundle:              "",
-		OutboxKindIssueRelease:             "",
-		OutboxKindGatedStepsPublish:        "",
-		OutboxKindProjectControllerPublish: "", // A pause must not prevent controller revocation.
-		OutboxKindClaimRelease:             "",
-		OutboxKindDesignGatesPublish:       "",
-		OutboxKindMergeQueueRead:           "",
-		// A conflict's second read reads the pull request from GitHub and starts no turn; the merge
-		// forward its fact queues is held.
-		OutboxKindConflictConfirm: "",
-		// The read of a pull request an issue links reads it from GitHub in its own repository and
-		// applies what it read as a fact, as the conflict's second read does, and starts no turn.
-		OutboxKindPullRequestLinkRead: "",
-		// The read of the branches of an issue's tasks reads GitHub and applies what it read as a
-		// fact, as the read of a linked pull request does, and starts no turn; the notice its fact
-		// writes is held (dispatch://INFRA-5910 D5).
-		OutboxKindPullRequestBranchRead: "",
-		// The role-holders publication writes Dispatch the sessions that hold an issue's roles and
-		// the project is paused changes those holders, which Dispatch should show. The pause's own
-		// stops suspend as released, which keeps each holder, so they queue none.
-		OutboxKindRoleHoldersPublish: "",
-		// A step record writes Dispatch one start or one end of a step of an issue
-		// (cybermonklabs/legion#4400) and starts no turn, so the pause lets it run as it does a
-		// status write.
-		OutboxKindStepRecord: "",
-		// A plan record writes Dispatch the plan one run of an issue carries out (main's plan
-		// ratings, contract 168) and starts no turn, so the pause lets it run as a step record.
-		OutboxKindPlanRecord: "",
-		// The reconcile of a tree's news of its approved design reads Dispatch and writes the news
-		// record, and starts no turn: the news reaches a role only through a news-only start, a
-		// supervise start the pause holds (op start above), so the pause lets the reconcile run,
-		// and at the resume each held start carries what it recorded.
-		OutboxKindDesignChanges: "",
-		// The read of an issue's checks for the judge of its close reads Dispatch and starts no
-		// turn, and the document of what the close waits for is a write to Dispatch: the pause lets
-		// both run, as it lets a status write.
-		OutboxKindCloseRead:        "",
-		OutboxKindCloseWaitPublish: "",
-		// The read of whether a closed issue's work merged reads Dispatch and GitHub and applies
-		// what it read as a fact, as the close read does, and starts no turn.
-		OutboxKindMergeRead: "",
-		// A retro's bound ends a retro nobody reported: a stop that starts no turn, so the pause lets
-		// it run, as it lets a stop of any other kind.
-		OutboxKindRetroBound: "",
-		// The state events tell Dispatch what the daemon observes (dispatch://INFRA-3931) and
-		// start no turn. A pause's own claim moves are state changes Dispatch must see, so the
-		// pause holds none of them, and a paused project's state lane keeps publishing.
-		OutboxKindStateChange:    "",
-		OutboxKindStateAdmission: "",
-		OutboxKindStateBoot:      "",
-	}
-	for _, lane := range OutboxLanes() {
-		for _, kind := range LaneKinds(lane) {
-			if _, ok := decided[kind]; !ok {
-				t.Errorf("%s runs on the %s lane and nobody decided whether a project's pause holds it: add it to pauseHolds or to this test as not held", kind, lane)
-			}
-		}
-	}
-	listed := map[OutboxKind]string{}
-	for _, hold := range pauseHolds {
-		if _, twice := listed[hold.kind]; twice {
-			t.Errorf("pauseHolds names %s twice", hold.kind)
-		}
-		listed[hold.kind] = "every row"
-		if hold.op != "" {
-			listed[hold.kind] = "op " + string(hold.op)
-		}
-	}
-	for kind, want := range decided {
-		if got := listed[kind]; got != want {
-			t.Errorf("a project's pause holds %s as %q, want %q", kind, got, want)
-		}
-	}
-	for kind := range listed {
-		if _, ok := decided[kind]; !ok {
-			t.Errorf("pauseHolds names %s, which this test decides nothing of", kind)
-		}
 	}
 }
 

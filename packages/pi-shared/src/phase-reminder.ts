@@ -66,6 +66,8 @@ export type EnvoyPublish = (
 export interface PhaseReminderLog {
   readonly debug: (message: string, context?: Record<string, unknown>) => void;
   readonly warn: (message: string, context?: Record<string, unknown>) => void;
+  /** The architect notice the listener refused for good (`finalRefusal`), once for each run. */
+  readonly error: (message: string, context?: Record<string, unknown>) => void;
 }
 
 export interface PhaseReminderDeps {
@@ -199,20 +201,26 @@ export const OWED_READ_BOUND_MS = 3_000;
 
 /**
  * The listener's "no live session holds that role, and nothing was kept": a 404 whose body names
- * `unclaimed` or `holder_lapsed` (`packages/envoy/cmd/listener/api.go`). Nobody was told, so
- * `reported` stays false and the next delivered reminder publishes the same notice again, under
- * the same idempotency key, until a session holding the role takes it.
+ * `unclaimed` or `holder_lapsed`, a lapsed holder that is only unresponsive (`holder_state`
+ * `unresponsive`) among them (`roleHolderRefusal`, `packages/envoy/cmd/listener/role_holder.go`).
+ * Nobody was told, so `reported` stays false and the next delivered reminder publishes the same
+ * notice again, under the same idempotency key, until a session holding the role takes it.
  *
  * The notice sends no `keep` field, so a listener keeps it for a role no live session holds and
- * answers 202 kept rather than this (`tellArchitect`). This 404 comes when the listener's keep
- * failed, and from a listener of an earlier release for a holder that is not live, which such a
- * listener keeps nothing for.
+ * answers 202 kept rather than this (`tellArchitect`). This 404 comes when the bus refuses the
+ * listener's keep however often it is sent, and from a listener of an earlier release for a holder
+ * that is not live, which such a listener keeps nothing for. A keep that failed on the bus is a 503
+ * with `Retry-After`, a failed publish like any other, and the next delivered reminder publishes
+ * again too.
  *
- * It stays a debug line rather than a warning because an architect that is away is not this
- * worker's doing, and the retry is already in hand.
+ * A 404 whose body could not be read is not a no-holder answer. A complete no-holder answer stays
+ * a debug line rather than a warning because an architect that is away is not this worker's
+ * doing, and the retry is already in hand.
  */
 function roleUnheld(error: unknown): boolean {
-  if (!(error instanceof EnvoyApiError) || error.details.status !== 404) return false;
+  if (!(error instanceof EnvoyApiError) || error.bodyReadFailed || error.details.status !== 404) {
+    return false;
+  }
   let body: unknown;
   try {
     body = JSON.parse(error.details.responseBody);
@@ -223,10 +231,34 @@ function roleUnheld(error: unknown): boolean {
   return body.reason === "unclaimed" || body.reason === "holder_lapsed";
 }
 
+/**
+ * The listener's answer that refuses the notice however often it is sent, with the status and the
+ * code its body names (its `code`, else its `reason`), or undefined for every other failure.
+ * It is every 4xx but a 408 and every 429, which say "later" rather than "no".
+ * The reminder reads the 404 of a role no live session holds (`roleUnheld`) first; the teller
+ * leaves that answer final. A recognized old presentation is invalidated or already superseded;
+ * the next request uses the current token and trades only when it must
+ * (`EnvoyApiError.tokenInvalidated`, local metadata the client sets, never read from the answer).
+ * That failure is "later" too. A 409 `stream_refused` is final: the stream refuses the notice
+ * itself however often it is sent. So is a 400, any other 401, a 403, any other 404 or 409, a 413,
+ * a 421, a 422, and a complete 4xx whose body is not the listener's JSON. A body-read failure
+ * decides no refusal. The status is read from the Envoy client's `EnvoyApiError`, never from an
+ * error's words.
+ */
+export function finalRefusal(
+  error: unknown
+): { readonly status: number; readonly code: string | undefined } | undefined {
+  if (!(error instanceof EnvoyApiError) || error.bodyReadFailed) return undefined;
+  const { status } = error.details;
+  if (status < 400 || status >= 500 || status === 408 || status === 429) return undefined;
+  if (error.tokenInvalidated) return undefined;
+  return { status, code: error.code ?? error.reason };
+}
+
 /** What `claim` owes, asked through `readOwed` with the claim's own credential and bounded by
  * `ms` (`withBound` in `src/daemon-client.ts`, which also bounds the turn-end activity report).
  * The phase reminder's owed check and the stall watch's notice
- * (`pi-legion/src/stall-evidence.ts`) both ask it this way, so the two ask the same question.
+ * (`pi-legion/src/stall-teller.ts`) both ask it this way, so the two ask the same question.
  * Each catches its own failure and logs its own line, because a read that fails means something
  * different to each: the reminder reminds no one, and the notice goes to the tree's architect. */
 export function readOwedWithin(
@@ -289,12 +321,19 @@ export function ompReminderSender(pi: Pick<PiApi, "sendMessage">): (reminder: st
   };
 }
 
+/** One run's architect notice. A settled legacy record may have no key; a deadline belongs only
+ * to the key it was observed for. Persistence keeps the flat PhaseStallEntry fields. */
+interface ReminderReport {
+  readonly settled: boolean;
+  readonly key?: string;
+  readonly notBefore?: number;
+}
+
 export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   const boundMs = deps.owedBoundMs ?? OWED_READ_BOUND_MS;
   const now = deps.now ?? Date.now;
   let stall: PhaseStallState = { state: "active", count: 0 };
-  let reported = false;
-  let reportKey: string | undefined;
+  let report: ReminderReport = { settled: false };
   /** Bumped by everything that makes an armed timer stale. */
   let generation = 0;
   let turnRunning = false;
@@ -336,8 +375,11 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     // restores a record only after a relaunch, which is the round that wait belonged to ending.
     state: recordedPhaseStall(stall.state),
     count: stall.count,
-    reported,
-    ...(reportKey === undefined ? {} : { reportKey }),
+    reported: report.settled,
+    ...(report.key === undefined ? {} : { reportKey: report.key }),
+    ...(report.key !== undefined && report.notBefore !== undefined
+      ? { reportNotBefore: report.notBefore }
+      : {}),
     ...(lastMessage === "" ? {} : { lastMessage }),
   });
 
@@ -356,8 +398,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     // A count back at zero is a worker that has done something: the next run of reminders reports
     // afresh, under a key of its own.
     if (stall.count === 0) {
-      reported = false;
-      reportKey = undefined;
+      report = { settled: false };
     }
     writeEntry();
     return step.remind === true;
@@ -422,8 +463,14 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     return { reminds: true, work: answer.work };
   };
 
-  /** Whether the run has reached the threshold and its architect has not been told yet. */
-  const architectDue = (): boolean => !reported && stall.count >= deps.limits.architectAfter;
+  /** Whether the run has reached the threshold and its notice is not settled yet: its architect
+   * has not been told, and the listener has not refused the notice for good (`finalRefusal`). */
+  const architectDue = (): boolean => !report.settled && stall.count >= deps.limits.architectAfter;
+
+  /** Whether the run's report key is waiting out a 429 `Retry-After`: its saved not-before time
+   * has not come. Worker reminders go on meanwhile; only the architect notice waits. */
+  const reportWaitActive = (): boolean =>
+    report.notBefore !== undefined && now() < report.notBefore;
 
   /**
    * D6: one Envoy message to the architect that owns this worker, when a delivered reminder
@@ -432,18 +479,26 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * every reminder the count holds named work. `reportKey` is minted at the first attempt of a
    * run of reminders and kept until the count resets, so a publish that timed out after the
    * listener accepted it is not delivered twice, and a failure leaves `reported` false for the
-   * next reminder to try again. A kept answer from a listener that names no `keptUntil` clears it
-   * early, so the next attempt mints a new one (below). The key also names the run an acceptance
-   * belongs to: one that lands after the run ended acknowledges nothing.
+   * next reminder to try again. A refusal the listener gives the notice however often it is sent
+   * (`finalRefusal`) settles the run's notice as an acceptance does, with one ERROR line, so no
+   * later reminder of the run publishes it again. A kept answer from a listener that names no
+   * `keptUntil` clears it early, so the next attempt mints a new one (below). The key also names
+   * the run an acceptance or a refusal belongs to: one that lands after the run ended settles
+   * nothing, and sets no wait for the next run's key.
+   *
+   * A 429 gives the key a not-before time (`reportNotBefore`, saved with the record so a relaunched
+   * host honors it): reminders before it still reach the worker and publish nothing, and the
+   * check is made again once the publisher is built. It adds no resend loop of its own.
    */
   const tellArchitect = async (work: string): Promise<void> => {
-    // A run whose claim has ended builds no publisher: its first build can run Envoy's token
-    // command, which would trade a broker token for a notice that is not sent.
-    if (deps.claim() === undefined) return;
-    // The worker's own turn may end the run, or its claim may end, while the publisher is built.
-    // What is read after it is the run as it stands, which may need no notice any more.
+    // A run whose claim has ended or whose report key is waiting out a 429 Retry-After builds no
+    // publisher and sends nothing, without delaying worker reminders.
+    if (deps.claim() === undefined || reportWaitActive()) return;
+    const buildingFor = report.key;
+    // The worker's own turn may end the run, its claim may end, or a deadline may be restored
+    // while the publisher is built. Recheck immediately before publishing.
     const publish = await deps.publisher();
-    if (!architectDue()) return;
+    if (report.key !== buildingFor || !architectDue() || reportWaitActive()) return;
     const claim = deps.claim();
     if (claim === undefined) return;
     if (publish === undefined) {
@@ -453,8 +508,8 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       });
       return;
     }
-    reportKey ??= randomUUID();
-    const key = reportKey;
+    const key = report.key ?? randomUUID();
+    if (report.key === undefined) report = { settled: false, key };
     writeEntry();
     const reminders = stall.count;
     try {
@@ -483,11 +538,11 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // The publish has no deadline of its own, so the worker's own turn may have reset the count
       // while it was in flight, and a later run may have begun. That run has a key of its own, or
       // none yet: this acceptance is not its notice.
-      if (reportKey !== key) return;
+      if (report.key !== key || report.settled) return;
       // Another sender's message already holds the key, so the listener stored nothing and told
       // no architect: the key is cleared, so the next attempt mints a new one.
       if ("keyTaken" in answer) {
-        reportKey = undefined;
+        report = { settled: false };
         writeEntry();
         deps.log.warn(
           "legion: another sender's message holds the architect notice's key; telling it again later",
@@ -510,18 +565,20 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // it may have dropped already: the key is cleared, so the next attempt mints a new one.
       if (answer.kept === true) {
         if (answer.keptUntil === undefined) {
-          reportKey = undefined;
-          writeEntry();
+          report = { settled: false };
         }
+        writeEntry();
         deps.log.debug("legion: the listener kept the architect notice; telling it again later", {
           issue: claim.issue,
           reminders,
         });
         return;
       }
-      reported = true;
+      report = { settled: true, key };
       writeEntry();
     } catch (error) {
+      if (report.key !== key || report.settled) return;
+      const repliedAt = now();
       if (roleUnheld(error)) {
         deps.log.debug("legion: no session holds the architect role; telling it again later", {
           issue: claim.issue,
@@ -529,11 +586,49 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         });
         return;
       }
-      // Any other failure — a 5xx, a 400 or 403, a timeout — leaves `reported` false too, and the
-      // next delivered reminder of this run publishes again under the same key. This departs from
-      // the spec's "logged and dropped" on purpose: the one key makes the retry safe against a
-      // publish the listener did accept, and a listener that is failing is exactly when the
-      // architect most needs telling.
+      // The listener refuses this notice however often it is sent (`finalRefusal`): no later
+      // reminder of the run publishes it again, since a repeat could only meet the same answer.
+      // The run's notice is settled, as one the architect took is:
+      // `reported` records that, for this run's key alone, since a run the worker's own turn ended
+      // while the publish was in flight is not this one. One ERROR line names the answer.
+      const refused = finalRefusal(error);
+      if (refused !== undefined) {
+        deps.log.error(
+          "legion: the listener refused the architect notice; it is not published again",
+          {
+            issue: claim.issue,
+            reminders,
+            status: refused.status,
+            code: refused.code,
+            error: messageFor(error),
+          }
+        );
+        report = { settled: true, key };
+        writeEntry();
+        return;
+      }
+      const waitMs = error instanceof EnvoyApiError ? error.retryAfterMs(repliedAt) : 0;
+      if (waitMs > 0) {
+        // The shared parser reads a valid decimal Retry-After too long for a number as Infinity,
+        // and the record's JSON writes Infinity as null, which the restore drops: a relaunched host
+        // would tell the architect before the wait. The largest finite floor keeps the whole wait.
+        const until = repliedAt + waitMs;
+        report = {
+          settled: false,
+          key,
+          notBefore: Math.max(
+            report.notBefore ?? 0,
+            Number.isFinite(until) ? until : Number.MAX_VALUE
+          ),
+        };
+        writeEntry();
+      }
+      // Any other failure — a 5xx, a 504, a 408, any 429, a broker-invalidated 401, a timeout, a
+      // connection that failed — leaves `reported` false too, and the next delivered reminder of
+      // this run publishes again under the same key (no earlier than reportNotBefore). This
+      // departs from the spec's "logged and dropped" on purpose: the one key makes the retry safe
+      // against a publish the listener did accept, and a listener that is failing is exactly when
+      // the architect most needs telling.
       deps.log.warn("legion: the architect was not told its worker is stalled", {
         issue: claim.issue,
         reminders,
@@ -699,8 +794,15 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // record holds `awaiting-update` (`recordedPhaseStall`): the relaunch this session resumed
       // on is the update round ending, so a restored `waiting` is a WAITING reply's, which the
       // reminder times out as it always did.
-      reported = entry?.reported ?? false;
-      reportKey = entry?.reportKey;
+      report = {
+        settled: entry?.reported ?? false,
+        ...(entry?.reportKey === undefined
+          ? {}
+          : {
+              key: entry.reportKey,
+              ...(entry.reportNotBefore === undefined ? {} : { notBefore: entry.reportNotBefore }),
+            }),
+      };
       lastMessage = entry?.lastMessage ?? "";
       recorded = JSON.stringify(entryOf());
     },

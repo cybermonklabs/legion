@@ -24,8 +24,8 @@ const keptRoleMessageHoldBound = time.Hour
 
 // keptRoleMessage is one row that publishes with keep to the role of its issue and names no source
 // session, as its executor words it. publishKeptToRole runs the one flow every such executor
-// takes; the executors differ only in the claim they publish to, in these words and in what they
-// do with the row's end (keptRoleMessageUndelivered).
+// takes; the executors differ in the claim, the message's words and what they do with its end
+// (keptRoleMessageOutcome).
 type keptRoleMessage struct {
 	// what names the kind in the end's error: "the hook prompt".
 	what string
@@ -44,6 +44,15 @@ type keptRoleMessage struct {
 	// next holder.
 	kept   string
 	fields []any
+}
+
+// keptRoleMessageOutcome separates a refusal already logged at ERROR from an end before a
+// publish. Only hookPrompt converts either outcome to an issue-message failure.
+type keptRoleMessageOutcome struct {
+	what    string
+	why     string
+	cause   error
+	refusal *roleRefusal
 }
 
 // keptRoleMessageUndelivered is a kept role message's row ending undelivered
@@ -93,26 +102,27 @@ func (pastItsHour) Is(target error) bool { return target == errKeptRoleMessagePa
 //
 // So a session that held the role all along is not handed a message past its hour, and a failed
 // or retired role is never published to.
-func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow, wake claimWake, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
+func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow, wake claimWake, m keptRoleMessage) (*keptRoleMessageOutcome, time.Time, error) {
 	start := row.CreatedAt
 	if wake.machine != nil {
 		if supervise.FailedOrRetired(wake.view.State) {
-			return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageRoleNotComing,
-				why: fmt.Sprintf("%s's claim is %s, so no session of it will hold the role again", m.who, wake.view.State)}, nil
+			return &keptRoleMessageOutcome{what: m.what, cause: errKeptRoleMessageRoleNotComing,
+				why: fmt.Sprintf("%s's claim is %s, so no session of it will hold the role again", m.who, wake.view.State)}, time.Time{}, nil
 		}
 		coming, err := r.wakeComing(ctx, row.Issue, wake)
 		if err != nil || coming {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 		if wake.view.LastReady.After(start) {
 			start = wake.view.LastReady
 		}
 	}
-	if r.now().Sub(start) >= keptRoleMessageHoldBound {
-		return &keptRoleMessageUndelivered{what: m.what, cause: pastItsHour{after: m.after},
-			why: fmt.Sprintf("the hour after %s passed and no session of %s took %s", m.after, m.who, m.took)}, nil
+	bound := start.Add(keptRoleMessageHoldBound)
+	if !r.now().Before(bound) {
+		return &keptRoleMessageOutcome{what: m.what, cause: pastItsHour{after: m.after},
+			why: fmt.Sprintf("the hour after %s passed and no session of %s took %s", m.after, m.who, m.took)}, time.Time{}, nil
 	}
-	return nil, nil
+	return nil, bound, nil
 }
 
 // publishKeptToRole is the one flow of a kept role message's row (keptRoleMessage). Each attempt
@@ -120,7 +130,7 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //
 //   - The row's end, read before anything wakes or publishes (keptRoleMessageEnded): a role whose
 //     claim failed or was retired, or an hour that passed with no wake coming. It is answered as
-//     the *keptRoleMessageUndelivered, with no error, and the executor words the end.
+//     a typed outcome, with no error, and the executor words the end.
 //   - A role whose pod was released is not "no live session holds the role": its session is intact
 //     and its pod is one wake away, so the row wakes it and waits on its backoff, and the row's
 //     first attempt after that resume has launched publishes (deliveryWake). A launch the wake
@@ -151,8 +161,13 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //     inside the hour. A refused publish stores nothing, so the one publish a session takes is the
 //     one it is handed, and a retry of a publish whose answer was lost is stored once, under the
 //     row's own key (record.OutboxKey), which every attempt sends;
-//   - every other failure: the error is returned, wrapped with the message's subject, and the row
-//     keeps its retry.
+//   - a final refusal, including a message bus stream refusal: the row ends undelivered with
+//     one ERROR line built from the flow's name and the classified status, code and stream
+//     detail (refusedForGood). A typed outcome lets only the hook prompt turn this end into an
+//     atomic issue-message failure;
+//   - every other failure (a 5xx, a 504, a transport error, a 408, any 429, or a broker
+//     401 whose token was dropped): the error is returned, wrapped with the message's subject,
+//     and the row keeps its retry under its own key.
 //
 // The row is not held for a holder as an architect's notice is held, and it can reach a later
 // session than the one it was written for: for a role nobody claims, the listener hands a kept
@@ -167,42 +182,46 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //
 // Six other executors publish to a role's topic, each with its own rules for what the publisher
 // answers: updateAsk, through publishToRole, ends the row for a topic with no holder and retries
-// every other failure; deliverNotice, an architect's notice, holds the row for
+// every other failure no rule ends; deliverNotice, an architect's notice, holds the row for
 // a topic with no holder while the owning architect can hold its role again (noticeAnswered);
-// roleMessage ends the row for a topic with no holder, waits for a holder the listener calls
-// unresponsive (notify.ErrHolderUnresponsive), and ends the row for a holder that refuses the
-// delivery mode (notify.ErrRefusedByHolder) or a forward the listener's own NATS grant denies
-// (notify.ErrPublishDenied); mergeQueueRemoval, the merger's message of a removal from the merge
-// queue, holds the row for a topic with no holder and for an unresponsive holder while the
-// merger's claim has neither failed nor retired, and retries every other failure
-// (merge_queue_removal.go); mergeForwardMessage, a message of a merge forward, holds its row the
-// same way while the role's claim has neither failed nor retired and the merge forward still
-// stands at the row's head (merge_forward.go), those two publishing through the deliverHeld they
-// share; and controllerNotice, every notice told to the project's controller, publishes only once
-// the registered controller session holds the controller's role live, and holds its row for a
-// topic with no live holder, however long that lasts. Each of those six publishes with keep:
+// roleMessage ends the row for a topic with no holder and waits for a holder the listener calls
+// unresponsive (notify.ErrHolderUnresponsive); mergeQueueRemoval, the merger's message of a removal
+// from the merge queue, holds the row for a topic with no holder and for an unresponsive holder
+// while the merger's claim has neither failed nor retired, and retries every other failure no
+// rule ends (merge_queue_removal.go); mergeForwardMessage, a message of a merge forward, holds its
+// row the same way while the role's claim has neither failed nor retired and the merge forward
+// still stands at the row's head (merge_forward.go), those two publishing through the deliverHeld
+// they share; and controllerNotice, every notice told to the project's controller, publishes only
+// once the registered controller session holds the controller's role live, and holds its row for
+// a topic with no live holder, however long that lasts. Each of those six publishes with keep:
 // false: deliverNotice, the two through deliverHeld and controllerNotice hold their own row, and a
 // kept copy beside it would be a second keeper of one message; roleMessage's message is stale by
 // the time a role nobody holds is claimed; and updateAsk's round ends at its bound whether or not
-// the role answers. So whoever changes the rule for a topic with no holder must read all nine
-// executors, the three of this flow among them, not this function alone.
-func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
+// the role answers. So whoever changes the rule for a topic with no holder must read all ten
+// flows over nine kinds, the three of this flow and roleMessage's conflict-notice flow among them,
+// not this function alone. All ten end the row with one ERROR line on the stream's refusal
+// (notify.ErrStreamRefused) and on every other answer the listener gives the message however often
+// it is sent (notify.FinalRefusal, refusedForGood), a 403 capability or publish denial among them:
+// a retry could only repeat the refusal for ever.
+func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageOutcome, error) {
 	wake, err := r.claimWakeOf(ctx, token)
 	if err != nil {
 		return nil, err
 	}
-	if ended, err := r.keptRoleMessageEnded(ctx, row, wake, m); err != nil || ended != nil {
+	ended, bound, err := r.keptRoleMessageEnded(ctx, row, wake, m)
+	if err != nil || ended != nil {
 		return ended, err
 	}
 	if waits, turn, err := r.deliveryWake(ctx, token, wake, m.subject, row.HeldByPause); err != nil {
-		return nil, err
+		return nil, boundedRoleRetry{err: err, at: bound}
 	} else if !turn.IsZero() {
-		return nil, r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
-			m.subject, m.role, turn.UTC().Format(time.RFC3339)))
+		return nil, boundedRoleRetry{at: bound, err: r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
+			m.subject, m.role, turn.UTC().Format(time.RFC3339)))}
 	} else if waits {
-		return nil, wait.Errorf("%s waits for its %s's released pod to come back", m.subject, m.role)
+		return nil, boundedRoleRetry{at: bound, err: wait.Errorf("%s waits for its %s's released pod to come back", m.subject, m.role)}
 	}
-	keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxKey(row.ID))
+	keeps, err := r.publishKept(ctx, row, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxKey(row.ID))
+	refusal := classifyRoleRefusal(err)
 	switch {
 	case err == nil:
 		if keeps {
@@ -210,7 +229,9 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 		}
 		return nil, nil
 	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
-		return nil, wait.Errorf("%s waits for a session to hold its %s's role: %w", m.subject, m.role, err)
+		return nil, boundedRoleRetry{at: bound, err: wait.Errorf("%s waits for a session to hold its %s's role: %w", m.subject, m.role, err)}
+	case r.refusedForGood(refusal, m.what, m.fields...):
+		return &keptRoleMessageOutcome{what: m.what, cause: err, refusal: refusal}, nil
 	}
-	return nil, fmt.Errorf("publish %s to its %s: %w", m.subject, m.role, err)
+	return nil, boundedRoleRetry{at: bound, err: fmt.Errorf("publish %s to its %s: %w", m.subject, m.role, err)}
 }

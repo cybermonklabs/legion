@@ -1,12 +1,21 @@
 import { expect, test } from "bun:test";
 import { EnvelopeSchema } from "@legion/contracts";
 import type { LegionOwed } from "@legion/contracts/legion-api";
+import { bearerCredential } from "@legion/envoy-client/bearer";
+import { brokerCredential, forgetBrokerClients } from "@legion/envoy-client/broker-credential";
 import {
   createEnvoyClient,
   EnvoyApiError,
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { brokerStandIns } from "../../envoy-client/src/__tests__/broker-stand-ins";
+import {
+  rateLimitedReminderEntry,
+  reminderRateLimit,
+  reminderReplies,
+} from "../test/phase-reminder-replies";
 import { createLegionDaemonClient, type OwedInput } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
 import {
@@ -17,6 +26,8 @@ import {
 } from "./phase-reminder";
 import { type PhaseStallEntry, phaseStallEntryFrom, reminderText } from "./phase-stall";
 import { DEFAULT_STALL_LIMITS } from "./stall-limits";
+
+const brokerFixtures = brokerStandIns("phase-reminder-r7-");
 
 /** A contract the test's client states on every request. */
 const CONTRACT = 60;
@@ -67,7 +78,7 @@ test("the owed check aborts a daemon request that outlives its bound, and remind
     publisher: async () => undefined,
     project: "LEGION",
     limits: DEFAULT_STALL_LIMITS,
-    log: { debug: () => {}, warn: (message) => warned.push(message) },
+    log: { debug: () => {}, warn: (message) => warned.push(message), error: () => {} },
     wakeChanged: () => {},
     owedBoundMs: 20,
   });
@@ -111,7 +122,7 @@ function overDaemon(answer: typeof fetch) {
     publisher: async () => undefined,
     project: "LEGION",
     limits: DEFAULT_STALL_LIMITS,
-    log: { debug: () => {}, warn: (message) => warned.push(message) },
+    log: { debug: () => {}, warn: (message) => warned.push(message), error: () => {} },
     wakeChanged: () => {},
   });
   return { reminder, routes, warned };
@@ -141,7 +152,7 @@ interface ArmedTimer {
   readonly delayMs: number;
 }
 
-/** One line the runner wrote at warn level, with the context it was written with. */
+/** One line the runner wrote at warn or error level, with the context it was written with. */
 interface WarnLine {
   readonly message: string;
   readonly context: Record<string, unknown> | undefined;
@@ -157,6 +168,8 @@ interface Rig {
   readonly published: PublishInput[];
   /** Every warn line the runner wrote, with its context, in order. */
   readonly warnings: WarnLine[];
+  /** Every error line the runner wrote, with its context, in order. */
+  readonly errors: WarnLine[];
   /** How many times the daemon was asked what the claim owes. */
   readonly asked: () => number;
   /** How many times the runner asked the host to send the session's activity report now
@@ -188,6 +201,7 @@ function rig(options: {
   const entries: PhaseStallEntry[] = [];
   const published: PublishInput[] = [];
   const warnings: WarnLine[] = [];
+  const errors: WarnLine[] = [];
   let asked = 0;
   let wakesChanged = 0;
   const reminder = createPhaseReminder({
@@ -218,6 +232,9 @@ function rig(options: {
       warn: (message, context) => {
         warnings.push({ message, context });
       },
+      error: (message, context) => {
+        errors.push({ message, context });
+      },
     },
     wakeChanged: () => {
       wakesChanged += 1;
@@ -233,6 +250,7 @@ function rig(options: {
     entries,
     published,
     warnings,
+    errors,
     asked: () => asked,
     wakesChanged: () => wakesChanged,
   };
@@ -467,42 +485,6 @@ function standInDaemon(owed: LegionOwed): StandInDaemon {
   };
 }
 
-// R1: the daemon answers that a claim owes nothing when the issue's phase is another role's, as
-// for a tester whose issue the daemon moved back to implementing. Neither its settle nor a timer
-// reminds it.
-test("a record of another role phase sends no reminder", async () => {
-  const daemon = standInDaemon(OWES_NOTHING);
-  const { reminder, timers, sent, asked } = rig({ claim: () => tester, owed: daemon.owed });
-
-  expect(await reminder.settle(said("Tested the change."))).toBeUndefined();
-  // A WAITING reply buys a quiet wait, whose timer asks again and sends nothing; so does the
-  // resume timer.
-  expect(await reminder.settle(said("WAITING on CI."))).toBeUndefined();
-  await fireLast(timers);
-  reminder.armResumeReminder();
-  await fireLast(timers);
-
-  expect(sent).toEqual([]);
-  expect(asked()).toBe(3);
-  expect(daemon.stateReads()).toBe(0);
-});
-
-// The control: the daemon answers that the tester owes its own open phase, and the reminder goes,
-// at the settle and at the timer after it, naming that work.
-test("the role own open phase is reminded", async () => {
-  const daemon = standInDaemon({ owes: true, work: TESTING });
-  const { reminder, timers, sent } = rig({ claim: () => tester, owed: daemon.owed });
-
-  const continuation = await reminder.settle(said("Tested the change."));
-  expect(continuation).toBe(reminderText("Tested the change.", TESTING));
-  expect(continuation).toContain(`Your turn ended with ${TESTING} still owed`);
-  expect(await reminder.settle(said("Still testing."))).toBeUndefined();
-  await fireLast(timers);
-
-  expect(sent).toEqual([reminderText("Still testing.", TESTING)]);
-  expect(daemon.stateReads()).toBe(0);
-});
-
 // R7: a read that runs past its bound reminds no one, at the settle or at a timer. The request it
 // started is aborted at the bound, and nothing is armed in the reminder's place.
 test("a read past its bound sends no reminder", async () => {
@@ -639,6 +621,24 @@ test("a role woken by a role-topic message after its accepted completion is remi
   expect(sent).toEqual([]);
   expect(published).toEqual([]);
   expect(reminder.phaseWake()).toEqual({ nextReminderAt: null });
+});
+
+// An inbound update moves the rhythm's count, not the daemon's answer that the phase is closed.
+test("an update message sent to a role whose phase is closed produces no reminder", async () => {
+  const { reminder, timers, sent } = rig({ owed: async () => OWES_NOTHING });
+
+  // The role finished its phase: its last tool call was the completion, and its turn settled.
+  reminder.apply({ kind: "tool-call" });
+  expect(await reminder.settle(said("Handed off."))).toBeUndefined();
+
+  // The daemon's update message, and the turn it starts.
+  reminder.turnStarted();
+  reminder.apply({ kind: "inbound" });
+  expect(await reminder.settle(said("Nothing of mine to push."))).toBeUndefined();
+  expect(await reminder.settle(said("Still nothing."))).toBeUndefined();
+  for (const timer of timers) await timer.callback();
+
+  expect(sent).toEqual([]);
 });
 
 // A daemon that answers the owed read later than the bound has the worker reminded of nothing and
@@ -851,6 +851,24 @@ async function settlePastTheThreshold({ reminder, timers }: Rig): Promise<void> 
   }
 }
 
+// A tester whose issue is in another role's phase owes nothing at its settle or either timer.
+test("a record of another role phase sends no reminder", async () => {
+  const daemon = standInDaemon(OWES_NOTHING);
+  const { reminder, timers, sent, asked } = rig({ claim: () => tester, owed: daemon.owed });
+
+  expect(await reminder.settle(said("Tested the change."))).toBeUndefined();
+  // A WAITING reply buys a quiet wait, whose timer asks again and sends nothing; so does the
+  // resume timer.
+  expect(await reminder.settle(said("WAITING on CI."))).toBeUndefined();
+  await fireLast(timers);
+  reminder.armResumeReminder();
+  await fireLast(timers);
+
+  expect(sent).toEqual([]);
+  expect(asked()).toBe(3);
+  expect(daemon.stateReads()).toBe(0);
+});
+
 // R5: the notice follows the daemon's answer. A role whose claim does not work the issue's current
 // phase is answered that it owes nothing, so it is reminded of nothing, and no run of reminders
 // reaches its architect. The reminder reads that one answer and never the whole state, which the
@@ -952,6 +970,21 @@ test("a reviewer moved out of its phase by its own request_backward_move is remi
   expect(run.published).toEqual([]);
   expect(run.asked()).toBe(5);
   expect(run.timers).toHaveLength(2);
+  expect(daemon.stateReads()).toBe(0);
+});
+
+// The same tester owes its own open phase at the settle and the timer after it.
+test("the role own open phase is reminded", async () => {
+  const daemon = standInDaemon({ owes: true, work: TESTING });
+  const { reminder, timers, sent } = rig({ claim: () => tester, owed: daemon.owed });
+
+  const continuation = await reminder.settle(said("Tested the change."));
+  expect(continuation).toBe(reminderText("Tested the change.", TESTING));
+  expect(continuation).toContain(`Your turn ended with ${TESTING} still owed`);
+  expect(await reminder.settle(said("Still testing."))).toBeUndefined();
+  await fireLast(timers);
+
+  expect(sent).toEqual([reminderText("Still testing.", TESTING)]);
   expect(daemon.stateReads()).toBe(0);
 });
 
@@ -1083,27 +1116,6 @@ test("a reminder machine made afresh reports nothing while the daemon answers th
   }
 });
 
-// The daemon's own update message arrives over Envoy, which the reminder reads as an inbound
-// message. It moves the rhythm's count and nothing else, so a role whose phase has closed is
-// reminded of nothing after it. There is no guard for this: with no model of the phase, nothing
-// an inbound message moves can decide that a reminder goes out.
-test("an update message sent to a role whose phase is closed produces no reminder", async () => {
-  const { reminder, timers, sent } = rig({ owed: async () => OWES_NOTHING });
-
-  // The role finished its phase: its last tool call was the completion, and its turn settled.
-  reminder.apply({ kind: "tool-call" });
-  expect(await reminder.settle(said("Handed off."))).toBeUndefined();
-
-  // The daemon's update message, and the turn it starts.
-  reminder.turnStarted();
-  reminder.apply({ kind: "inbound" });
-  expect(await reminder.settle(said("Nothing of mine to push."))).toBeUndefined();
-  expect(await reminder.settle(said("Still nothing."))).toBeUndefined();
-  for (const timer of timers) await timer.callback();
-
-  expect(sent).toEqual([]);
-});
-
 // The acceptance of one run's notice, landing after the worker's own turn reset the count and a
 // new run began, must not mark the new run as told: that would silence its notice at every
 // threshold until the count reset again.
@@ -1211,44 +1223,459 @@ test("a run whose claim has ended builds no publisher for its notice", async () 
   expect(published).toEqual([]);
 });
 
-// A failure other than "no live session holds the role" is not dropped: the next delivered
-// reminder of the run publishes the same notice again, under the same key, until one is accepted.
-test("a notice the listener failed is published again by the run's next reminder, under the same key", async () => {
-  let attempt = 0;
-  const { reminder, timers, entries, published, warnings } = rig({
-    publish: async () => {
-      attempt += 1;
-      if (attempt > 1) return {};
-      throw new EnvoyApiError({
-        method: "POST",
-        url: "http://listener.test/v1/messages/publish",
-        status: 503,
-        responseBody: JSON.stringify({ error: "the listener is restarting" }),
-      });
-    },
+/** The listener's answer `status` with `body`, thrown as the Envoy client's `publish` throws every
+ * answer that is not a 2xx. */
+function listenerAnswered(status: number, body: Record<string, unknown>): EnvoyApiError {
+  return new EnvoyApiError({
+    method: "POST",
+    url: "http://listener.test/v1/messages/publish",
+    status,
+    responseBody: JSON.stringify(body),
   });
+}
 
-  expect(await reminder.settle(said("Pushed."))).toBeString();
-  expect(await reminder.settle(said("Still here."))).toBeUndefined();
-  await fireLast(timers);
-  expect(published).toHaveLength(1);
-  expect(warnings).toMatchObject([
-    { message: "legion: the architect was not told its worker is stalled" },
-  ]);
-  const failed = entries.at(-1);
-  expect(failed).toMatchObject({ count: 2, reported: false });
-  expect(failed?.reportKey).toBe(published[0]?.idempotencyKey);
+// A failure other than "no live session holds the role" and a final refusal is not dropped: the
+// next delivered reminder of the run publishes the same notice again, under the same key, until
+// one is accepted. Each is a failure the same notice sent again can pass: a 5xx, a 504
+// `delivery_failed`, a 408, a 429 for this session's send rate, and a connection that failed.
+test("a notice the listener failed is published again by the run's next reminder, under the same key", async () => {
+  for (const failure of [
+    listenerAnswered(503, { error: "the listener is restarting" }),
+    listenerAnswered(504, {
+      error: "no forward the stream stored for the holder",
+      reason: "delivery_failed",
+    }),
+    listenerAnswered(408, { error: "request timeout" }),
+    listenerAnswered(429, {
+      error:
+        "Your sending is rate limited. This message was not sent. You can send it again after 2 seconds.",
+      reason: "sender_rate_limited",
+      retry_after_seconds: 2,
+    }),
+    new TypeError("fetch failed"),
+  ]) {
+    let attempt = 0;
+    let clock = 1_793_000_000_000;
+    const { reminder, timers, entries, published, warnings, errors } = rig({
+      now: () => clock,
+      publish: async () => {
+        attempt += 1;
+        if (attempt > 1) return {};
+        throw failure;
+      },
+    });
 
-  expect(await reminder.settle(said("Still here."))).toBeUndefined();
-  await fireLast(timers);
-  expect(published).toHaveLength(2);
-  expect(published[1]?.idempotencyKey).toBe(failed?.reportKey);
-  expect(entries.at(-1)).toMatchObject({ count: 3, reported: true, reportKey: failed?.reportKey });
+    expect(await reminder.settle(said("Pushed."))).toBeString();
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(1);
+    expect(warnings).toMatchObject([
+      { message: "legion: the architect was not told its worker is stalled" },
+    ]);
+    expect(errors).toEqual([]);
+    const failed = entries.at(-1);
+    expect(failed).toMatchObject({ count: 2, reported: false });
+    expect(failed?.reportKey).toBe(published[0]?.idempotencyKey);
 
-  // Accepted once is told once.
-  expect(await reminder.settle(said("Still here."))).toBeUndefined();
-  await fireLast(timers);
-  expect(published).toHaveLength(2);
+    clock += DEFAULT_STALL_LIMITS.reminderMs;
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(2);
+    expect(published[1]?.idempotencyKey).toBe(failed?.reportKey);
+    expect(entries.at(-1)).toMatchObject({
+      count: 3,
+      reported: true,
+      reportKey: failed?.reportKey,
+    });
+
+    // Accepted once is told once.
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(2);
+  }
+
+  // HTTP rate limit preserves the report key and not-before time across reminders, publisher
+  // construction, host restarts, and run resets without delaying worker reminders.
+  {
+    const BASE = 1_793_000_000_000;
+    let clock = BASE;
+    let attempt = 0;
+    const httpDate = new Date(BASE + 15_000).toUTCString();
+    const { reminder, timers, sent, entries, published, warnings, errors } = rig({
+      now: () => clock,
+      publish: async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          throw new EnvoyApiError(
+            {
+              method: "POST",
+              url: "http://listener.test/v1/messages/publish",
+              status: 429,
+              responseBody: JSON.stringify({
+                error: "too many access tokens checked from this address",
+              }),
+            },
+            { retryAfterHeader: "30" }
+          );
+        }
+        if (attempt === 2) {
+          throw new EnvoyApiError(
+            {
+              method: "POST",
+              url: "http://listener.test/v1/messages/publish",
+              status: 429,
+              responseBody: JSON.stringify({ error: "too many requests" }),
+            },
+            { retryAfterHeader: httpDate }
+          );
+        }
+        return {};
+      },
+    });
+
+    // 1. Key K gets a 429 with Retry-After: 30 -> K stays pending, reported: false, reportNotBefore saved.
+    expect(await reminder.settle(said("Pushed."))).toBeString();
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(1);
+    expect(errors).toEqual([]);
+    expect(warnings).toHaveLength(1);
+    const keyK = published[0]?.idempotencyKey;
+    expect(entries.at(-1)).toMatchObject({
+      count: 2,
+      reported: false,
+      reportKey: keyK,
+      reportNotBefore: BASE + 30_000,
+    });
+
+    // 2. Worker reminder strictly before K's deadline -> worker still receives reminder, NO publish starts.
+    clock = BASE + 29_999;
+    const sentBefore = sent.length;
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(sent).toHaveLength(sentBefore + 1);
+    expect(published).toHaveLength(1);
+    expect(entries.at(-1)).toMatchObject({
+      count: 3,
+      reported: false,
+      reportKey: keyK,
+      reportNotBefore: BASE + 30_000,
+    });
+
+    // 3. Restored entry with same K before deadline -> worker reminders continue, no publish before deadline.
+    const savedForRestore = entries.at(-1);
+    if (savedForRestore === undefined) throw new Error("expected saved entry with reportNotBefore");
+    let restoredClock = BASE + 25_000;
+    const restoredRig = rig({
+      now: () => restoredClock,
+      restore: savedForRestore,
+      publish: async () => ({}),
+    });
+    expect(await restoredRig.reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(restoredRig.timers);
+    expect(restoredRig.sent).toHaveLength(1);
+    expect(restoredRig.published).toHaveLength(0);
+    restoredClock = BASE + 30_000;
+    expect(await restoredRig.reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(restoredRig.timers);
+    expect(restoredRig.published).toHaveLength(1);
+    expect(restoredRig.published[0]?.idempotencyKey).toBe(keyK);
+    expect(restoredRig.entries.at(-1)).toMatchObject({ reported: true, reportKey: keyK });
+
+    // 4. Worker reminder at K's deadline -> publishes K; second 429 with past HTTP-date sets no future wait,
+    // next reminder publishes K and settles reported: true.
+    clock = BASE + 30_000;
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(2);
+    expect(published[1]?.idempotencyKey).toBe(keyK);
+    expect(entries.at(-1)?.reportNotBefore).toBe(BASE + 30_000);
+
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(3);
+    expect(published[2]?.idempotencyKey).toBe(keyK);
+    expect(entries.at(-1)).toMatchObject({ reported: true, reportKey: keyK });
+
+    // 5. Old-key completion while run reset and minted K2 cannot set K2's deadline or settle K2.
+    const inFlight = Promise.withResolvers<Pick<PublishResult, "kept">>();
+    const started = Promise.withResolvers<void>();
+    let resetAttempt = 0;
+    const resetClock = BASE;
+    const resetRig = rig({
+      now: () => resetClock,
+      publish: () => {
+        resetAttempt += 1;
+        if (resetAttempt === 1) {
+          started.resolve();
+          return inFlight.promise;
+        }
+        return Promise.resolve({});
+      },
+    });
+    expect(await resetRig.reminder.settle(said("Pushed."))).toBeString();
+    expect(await resetRig.reminder.settle(said("Still here."))).toBeUndefined();
+    const firstFire = fireLast(resetRig.timers);
+    await started.promise;
+    resetRig.reminder.apply({ kind: "tool-call" });
+    inFlight.reject(
+      new EnvoyApiError(
+        {
+          method: "POST",
+          url: "http://listener.test/v1/messages/publish",
+          status: 429,
+          responseBody: JSON.stringify({ error: "too many requests" }),
+        },
+        { retryAfterHeader: "60" }
+      )
+    );
+    await firstFire;
+    expect(resetRig.entries.at(-1)).toMatchObject({ count: 0, reported: false });
+    expect(resetRig.entries.at(-1)?.reportNotBefore).toBeUndefined();
+
+    // New run mints K2 and publishes immediately without inheriting K's 60s wait.
+    expect(await resetRig.reminder.settle(said("Working."))).toBeString();
+    expect(await resetRig.reminder.settle(said("Still working."))).toBeUndefined();
+    await fireLast(resetRig.timers);
+    expect(resetRig.published).toHaveLength(2);
+    expect(resetRig.published[1]?.idempotencyKey).not.toBe(resetRig.published[0]?.idempotencyKey);
+    expect(resetRig.entries.at(-1)).toMatchObject({ reported: true });
+
+    // 6. Publisher construction crossing a deadline set meanwhile is rechecked before HTTP.
+    const buildGate = Promise.withResolvers<void>();
+    const building = Promise.withResolvers<void>();
+    const buildClock = BASE;
+    let builds = 0;
+    const buildRig = rig({
+      now: () => buildClock,
+      buildPublisher: () => {
+        builds += 1;
+        if (builds === 1) {
+          building.resolve();
+          return buildGate.promise;
+        }
+        return Promise.resolve();
+      },
+      publish: async () => ({}),
+    });
+    expect(await buildRig.reminder.settle(said("Pushed."))).toBeString();
+    expect(await buildRig.reminder.settle(said("Still here."))).toBeUndefined();
+    // The run already holds the key the mid-build restore names, so only the floor that restore
+    // adds can stop the publish once the publisher is built.
+    buildRig.reminder.restore({
+      state: "active",
+      count: 1,
+      reported: false,
+      reportKey: "restored-mid-build",
+    });
+    const pendingFire = fireLast(buildRig.timers);
+    await building.promise;
+    buildRig.reminder.restore({
+      state: "active",
+      count: 2,
+      reported: false,
+      reportKey: "restored-mid-build",
+      reportNotBefore: BASE + 60_000,
+    });
+    buildGate.resolve();
+    await pendingFire;
+    expect(buildRig.published).toHaveLength(0);
+  }
+
+  // Competing replies belong to one logical report. Neither a smaller wait nor an older
+  // failure/keep may erase the longest live floor; settled and retired reports ignore late news.
+  for (const row of [
+    { name: "longer-then-shorter", firstWait: 60, secondWait: 5, reverse: false },
+    { name: "shorter-then-longer", firstWait: 5, secondWait: 60, reverse: false },
+    { name: "429-then-late-503", firstWait: 60, secondWait: undefined, reverse: true },
+    { name: "429-then-transport-error", firstWait: 60, secondWait: undefined, reverse: false },
+    { name: "429-then-kept", firstWait: 60, secondWait: "kept", reverse: true },
+  ] as const) {
+    const base = 1_793_000_000_000;
+    const run = await reminderReplies(base);
+    const older = run.fire();
+    await run.entered(0);
+    const newer = run.fire();
+    await run.entered(1);
+    const first = row.reverse ? 1 : 0;
+    const second = 1 - first;
+    run.reply(first).reject(reminderRateLimit(row.firstWait));
+    await (first === 0 ? older : newer);
+    if (row.secondWait === "kept") {
+      run.reply(second).resolve({ kept: true, keptUntil: base + 3_600_000 });
+    } else {
+      run
+        .reply(second)
+        .reject(
+          row.secondWait === undefined
+            ? row.name === "429-then-late-503"
+              ? listenerAnswered(503, { error: "the listener restarted" })
+              : new TypeError("connection lost")
+            : reminderRateLimit(row.secondWait)
+        );
+    }
+    await (second === 0 ? older : newer);
+    const key = run.published[0]?.idempotencyKey;
+    expect(run.published[1]?.idempotencyKey, row.name).toBe(key);
+    expect(run.entries.at(-1), row.name).toMatchObject({
+      reported: false,
+      reportKey: key,
+      reportNotBefore: base + 60_000,
+    });
+    const reminded = run.sent.length;
+    run.setTime(base + 59_999);
+    await run.fire();
+    expect(run.sent.length, row.name).toBe(reminded + 1);
+    expect(run.published.length, row.name).toBe(2);
+    run.setTime(base + 60_000);
+    const eligible = run.fire();
+    await run.entered(2);
+    run.reply(2).resolve({});
+    await eligible;
+    expect(run.entries.at(-1), row.name).toMatchObject({ reported: true, reportKey: key });
+    expect(run.entries.at(-1)?.reportNotBefore, row.name).toBeUndefined();
+  }
+  for (const reset of [false, true]) {
+    for (const late of [
+      reminderRateLimit(60),
+      listenerAnswered(409, { error: "stream refused", code: "stream_refused" }),
+      listenerAnswered(404, { reason: "unclaimed", error: "nobody holds the role" }),
+      new TypeError("late transport error"),
+    ]) {
+      const run = await reminderReplies(1_793_000_000_000);
+      const older = run.fire();
+      await run.entered(0);
+      if (reset) {
+        run.reminder.apply({ kind: "tool-call" });
+        await run.reminder.settle(said("New work."));
+      }
+      const newer = run.fire();
+      await run.entered(1);
+      run.reply(1).resolve({});
+      await newer;
+      const saved = run.entries.at(-1);
+      const lines = [...run.lines];
+      run.reply(0).reject(late);
+      await older;
+      expect(run.entries.at(-1)).toEqual(saved);
+      expect(run.lines).toEqual(lines);
+      await run.fire();
+      expect(run.published).toHaveLength(2);
+    }
+  }
+
+  // The two ends of the shared parser's contract for a delay-seconds Retry-After
+  // (`retryAfterMs`), not a captured listener's answer: no listener sends such a header. 306
+  // digits, 1.79e305 seconds, is the longest wait whose milliseconds stay finite, and its floor is
+  // kept whole; 400 digits is a wait the parser reads as Infinity, and its floor is the largest
+  // finite one. Each record the run's failed publication wrote goes through JSON, as each host
+  // saves it, and back through `phaseStallEntryFrom`: the relaunched run publishes no architect
+  // notice before that floor, still reminds its worker, and keeps its key and floor. The finite
+  // case runs first, so the overflowing one is this test's last.
+  {
+    const BASE = 1_793_000_000_000;
+    const longest = `179${"0".repeat(303)}`;
+    for (const { retryAfter, floor } of [
+      { retryAfter: longest, floor: BASE + Number(longest) * 1_000 },
+      { retryAfter: "9".repeat(400), floor: Number.MAX_VALUE },
+    ]) {
+      const digits = `a Retry-After of ${retryAfter.length} digits`;
+      const saved = await rateLimitedReminderEntry(BASE, retryAfter);
+      const restored = phaseStallEntryFrom(JSON.parse(JSON.stringify(saved)));
+      if (restored === undefined) throw new Error(`the record after ${digits} did not restore`);
+      const relaunched = rig({
+        now: () => BASE + DEFAULT_STALL_LIMITS.reminderMs,
+        restore: restored,
+      });
+      expect(await relaunched.reminder.settle(said("Still here.")), digits).toBeUndefined();
+      await fireLast(relaunched.timers);
+      expect(relaunched.published, digits).toEqual([]);
+      expect(relaunched.sent, digits).toEqual([reminderText("Still here.", WORK)]);
+      expect(saved.reportKey, digits).toBeString();
+      expect(saved, digits).toMatchObject({ count: 2, reported: false, reportNotBefore: floor });
+      expect(Number.isFinite(restored.reportNotBefore), digits).toBe(true);
+      expect(restored.reportNotBefore, digits).toBe(floor);
+      expect(relaunched.entries.at(-1), digits).toMatchObject({
+        count: 3,
+        reported: false,
+        reportKey: saved.reportKey,
+        reportNotBefore: floor,
+      });
+    }
+  }
+});
+
+test("an unread refusal body leaves an architect reminder pending", async () => {
+  for (const status of [404, 429, 409]) {
+    for (const unread of [true, false]) {
+      const requests: { readonly topic: string; readonly idempotency_key: string }[] = [];
+      const client = createEnvoyClient({
+        baseUrl: "http://listener.test",
+        retry: false,
+        fetch: async (_input, init) => {
+          const request = JSON.parse(String(init?.body)) as (typeof requests)[number];
+          requests.push(request);
+          if (requests.length > 1) {
+            return Response.json({
+              event_id: "event-stored",
+              source: "agent",
+              source_event_id: "agent.ses_implementer.event-stored",
+              source_session: "ses_implementer",
+              topic: request.topic,
+              dedupe_key: "agent.architect.event-stored",
+              issued_at: 1,
+              payload_summary: "stalled",
+              trace_id: "trace-stored",
+              holder: "ses_architect",
+            });
+          }
+          if (!unread) {
+            return Response.json(
+              {
+                error: "the notice was refused",
+                ...(status === 409 ? { code: "stream_refused" } : {}),
+              },
+              { status }
+            );
+          }
+          return new Response(
+            new ReadableStream({
+              pull(controller) {
+                controller.error(new TypeError("body lost"));
+              },
+            }),
+            { status }
+          );
+        },
+      });
+      const { reminder, timers, entries, published, errors } = rig({ publish: client.publish });
+      expect(await reminder.settle(said("Pushed."))).toBeString();
+      expect(await reminder.settle(said("Still here."))).toBeUndefined();
+      await fireLast(timers);
+      expect(requests).toHaveLength(1);
+      const first = entries.at(-1);
+      // The first turn decides this: a terminal mutation must fail before another request
+      // could be awaited, not at the test's guard.
+      const shouldRetry = unread || status === 429;
+      expect({ status, errors: errors.length }).toEqual({ status, errors: shouldRetry ? 0 : 1 });
+      expect(first).toMatchObject({ count: 2, reported: !shouldRetry });
+      expect(first?.reportKey).toBe(published[0]?.idempotencyKey);
+
+      expect(await reminder.settle(said("Still here."))).toBeUndefined();
+      await fireLast(timers);
+      expect(requests).toHaveLength(shouldRetry ? 2 : 1);
+      if (shouldRetry) {
+        expect(requests[1]).toMatchObject({
+          topic: requests[0]?.topic,
+          idempotency_key: requests[0]?.idempotency_key,
+        });
+        expect(entries.at(-1)).toMatchObject({ reported: true, reportKey: first?.reportKey });
+      }
+      expect(await reminder.settle(said("Still here."))).toBeUndefined();
+      await fireLast(timers);
+      expect(requests).toHaveLength(shouldRetry ? 2 : 1);
+    }
+  }
 });
 
 // The notice sends no `keep` field, so a listener keeps it for an architect role that no live
@@ -1377,42 +1804,154 @@ test("a notice whose key another sender's message holds is sent again under a ne
   expect(published[1]?.idempotencyKey).not.toBe(published[0]?.idempotencyKey);
 });
 
-// A listener answers 404 with nothing kept when its keep failed, and a listener of an earlier
-// release answers it for an architect role whose holder is not live. That is the answer this
-// sender's retry exists for. Nobody was told, so the next delivered reminder publishes again
-// under the same key, and the worker's transcript gets no warning for something that is not its
-// doing.
+// A listener answers 404 with nothing kept when the bus refuses its keep however often it is
+// sent, and a listener of an earlier release answers it for an architect role whose holder is not
+// live, and for a keep that failed. That is the answer this sender's retry exists for, whatever
+// the reason the 404 names for the role having no live holder: the role unclaimed, its holder
+// lapsed, or its lapsed holder only unresponsive (`roleHolderRefusal`,
+// `packages/envoy/cmd/listener/role_holder.go`). Nobody was told, so the next delivered reminder
+// publishes again under the same key, and the worker's transcript gets no warning and no error for
+// something that is not its doing.
 test("a notice no session held the architect role for is published again by the run's next reminder, under the same key", async () => {
-  let attempt = 0;
-  const { reminder, timers, entries, published, warnings } = rig({
-    publish: async () => {
-      attempt += 1;
-      if (attempt > 1) return {};
-      throw new EnvoyApiError({
-        method: "POST",
-        url: "http://listener.test/v1/messages/publish",
-        status: 404,
-        responseBody: JSON.stringify({
-          error: "no holder for role architect",
-          reason: "unclaimed",
-        }),
-      });
+  for (const body of [
+    { error: "no holder for role architect", reason: "unclaimed" },
+    {
+      error: "role architect holder ses_former lapsed; claim retained",
+      reason: "holder_lapsed",
+      holder: "ses_former",
+      holder_state: "gone",
     },
-  });
+    {
+      error: "role architect holder ses_former lapsed; claim retained",
+      reason: "holder_lapsed",
+      holder: "ses_former",
+      holder_state: "unresponsive",
+    },
+  ]) {
+    let attempt = 0;
+    const { reminder, timers, entries, published, warnings, errors } = rig({
+      publish: async () => {
+        attempt += 1;
+        if (attempt > 1) return {};
+        throw listenerAnswered(404, body);
+      },
+    });
 
-  expect(await reminder.settle(said("Pushed."))).toBeString();
-  expect(await reminder.settle(said("Still here."))).toBeUndefined();
-  await fireLast(timers);
-  expect(published).toHaveLength(1);
-  expect(warnings).toEqual([]);
-  const refused = entries.at(-1);
-  expect(refused).toMatchObject({ count: 2, reported: false });
+    expect(await reminder.settle(said("Pushed."))).toBeString();
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(1);
+    expect({ holder_state: body.holder_state, warnings, errors }).toEqual({
+      holder_state: body.holder_state,
+      warnings: [],
+      errors: [],
+    });
+    const refused = entries.at(-1);
+    expect(refused).toMatchObject({ count: 2, reported: false });
 
-  expect(await reminder.settle(said("Still here."))).toBeUndefined();
-  await fireLast(timers);
-  expect(published).toHaveLength(2);
-  expect(published[1]?.idempotencyKey).toBe(refused?.reportKey);
-  expect(entries.at(-1)).toMatchObject({ count: 3, reported: true });
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(2);
+    expect(published[1]?.idempotencyKey).toBe(refused?.reportKey);
+    expect(entries.at(-1)).toMatchObject({ count: 3, reported: true });
+    expect(errors).toEqual([]);
+  }
+});
+
+// A notice the listener refuses for good leaves one ERROR line, naming the answer's status and the
+// code its body names (its `code`, else its `reason`), and the run's notice is settled: a later
+// reminder of the run neither publishes it nor logs the refusal again. The 409 `stream_refused` is
+// one such answer: the stream refuses the notice itself however often it is sent.
+test("a notice the listener refuses for good leaves one ERROR line that names the status and code", async () => {
+  for (const { status, body, code } of [
+    {
+      status: 409,
+      body: {
+        code: "stream_refused",
+        error:
+          "envoy: the message bus stream refused the message, and refuses it however often it is sent: " +
+          "bus: the stream did not acknowledge storing the forward: nats: invalid operation on sealed stream",
+      },
+      code: "stream_refused",
+    },
+    {
+      status: 403,
+      body: {
+        error: "the role's holder does not advertise the delivery mode",
+        reason: "capability",
+        holder: "ses_architect",
+      },
+      code: "capability",
+    },
+    { status: 404, body: { error: "no holder" }, code: undefined },
+  ]) {
+    const { reminder, timers, entries, published, warnings, errors } = rig({
+      publish: async () => {
+        throw listenerAnswered(status, body);
+      },
+    });
+
+    expect(await reminder.settle(said("Pushed."))).toBeString();
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+
+    expect(published).toHaveLength(1);
+    expect(warnings).toEqual([]);
+    expect(errors).toEqual([
+      {
+        message: "legion: the listener refused the architect notice; it is not published again",
+        context: expect.objectContaining({ status, code, issue: "LEGION-208", reminders: 2 }),
+      },
+    ]);
+    expect(entries.at(-1)).toMatchObject({ reported: true });
+  }
+});
+
+// A 4xx the listener gives the same notice however often it is sent — the message refused for
+// itself (400), or a capability refusal (403) — is final: no later reminder of the run tells the
+// architect anything a repeat could change, so the next delivered reminder publishes nothing. A
+// 404 that says no session holds the role is no such answer: that notice is published again
+// (above).
+test("a notice the listener refuses with a final 4xx is not published again", async () => {
+  for (const refusal of [
+    { status: 400, body: { error: "message is required", expected: ["message"] } },
+    {
+      status: 403,
+      body: {
+        error: "the role's holder does not advertise the delivery mode",
+        reason: "capability",
+        holder: "ses_architect",
+      },
+    },
+  ]) {
+    const { reminder, timers, sent, published } = rig({
+      publish: async () => {
+        throw new EnvoyApiError({
+          method: "POST",
+          url: "http://listener.test/v1/messages/publish",
+          status: refusal.status,
+          responseBody: JSON.stringify(refusal.body),
+        });
+      },
+    });
+
+    expect(await reminder.settle(said("Pushed."))).toBeString();
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(1);
+
+    // The run's next reminder reaches the worker, and tells the architect nothing again.
+    const delivered = sent.length;
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(sent).toHaveLength(delivered + 1);
+    expect({ status: refusal.status, published: published.length }).toEqual({
+      status: refusal.status,
+      published: 1,
+    });
+  }
 });
 
 // No turn starts on a reminder that never reached the worker, so no settle would arm the next
@@ -1578,4 +2117,110 @@ test("the wait an update answer creates arms no reminder, where a WAITING reply 
 
   expect(timers).toHaveLength(1);
   expect(timers[0]?.delayMs).toBe(DEFAULT_STALL_LIMITS.waitingMs);
+});
+
+test("a broker-backed architect notice recovers from an inactive token while fixed credentials stay final", async () => {
+  const broker = brokerFixtures.stubBroker(600);
+  const trades = broker.trades;
+  try {
+    const credential = brokerCredential(
+      brokerFixtures.podEnvironment(broker.url, "http://listener.test"),
+      "ses_implementer"
+    );
+    const seenAuth: string[] = [];
+    const seenKeys: string[] = [];
+    const client = createEnvoyClient({
+      baseUrl: "http://listener.test",
+      credential,
+      fetch: async (_input, init) => {
+        const req = JSON.parse(String(init?.body)) as { topic: string; idempotency_key: string };
+        seenAuth.push(new Headers(init?.headers).get("Authorization") ?? "");
+        seenKeys.push(req.idempotency_key);
+        if (seenAuth.length === 1) {
+          return Response.json(
+            { code: "BROKER_TOKEN_NOT_ACTIVE", error: "unauthorized" },
+            { status: 401 }
+          );
+        }
+        return Response.json({
+          event_id: "event-stored",
+          source: "agent",
+          source_event_id: "agent.ses_implementer.event-stored",
+          source_session: "ses_implementer",
+          topic: req.topic,
+          dedupe_key: "agent.architect.event-stored",
+          issued_at: 1,
+          payload_summary: "stalled",
+          trace_id: "trace-stored",
+          holder: "ses_architect",
+        });
+      },
+    });
+    const brokerRig = rig({ publish: client.publish });
+    expect(await brokerRig.reminder.settle(said("Pushed."))).toBeString();
+    expect(await brokerRig.reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(brokerRig.timers);
+    expect(seenAuth).toHaveLength(1);
+    expect(brokerRig.errors).toEqual([]);
+    expect(brokerRig.entries.at(-1)).toMatchObject({ reported: false });
+
+    expect(await brokerRig.reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(brokerRig.timers);
+    expect(seenAuth).toHaveLength(2);
+    expect(trades).toHaveLength(2);
+    expect(seenAuth[0] === `DPoP ${trades[0]?.token}`).toBe(true);
+    expect(seenAuth[1] === `DPoP ${trades[1]?.token}`).toBe(true);
+    expect(seenKeys[1]).toBe(seenKeys[0]);
+    expect(brokerRig.entries.at(-1)).toMatchObject({ reported: true });
+
+    // Fixed bearer, absent credential, generic 401, and 403 stay final.
+    for (const row of [
+      {
+        name: "fixed bearer coded 401",
+        cred: bearerCredential(fixtureSecret("fixed")),
+        status: 401,
+        body: { code: "BROKER_TOKEN_NOT_ACTIVE", error: "unauthorized" },
+      },
+      {
+        name: "absent credential coded 401",
+        cred: undefined,
+        status: 401,
+        body: { code: "BROKER_TOKEN_NOT_ACTIVE", error: "unauthorized" },
+      },
+      {
+        name: "broker generic 401",
+        cred: credential,
+        status: 401,
+        body: { error: "unauthorized" },
+      },
+      {
+        name: "broker 403",
+        cred: credential,
+        status: 403,
+        body: { error: "forbidden" },
+      },
+    ]) {
+      let attempts = 0;
+      const fixedClient = createEnvoyClient({
+        baseUrl: "http://listener.test",
+        credential: row.cred,
+        fetch: async () => {
+          attempts += 1;
+          return Response.json(row.body, { status: row.status });
+        },
+      });
+      const fixedRig = rig({ publish: fixedClient.publish });
+      expect(await fixedRig.reminder.settle(said("Pushed."))).toBeString();
+      expect(await fixedRig.reminder.settle(said("Still here."))).toBeUndefined();
+      await fireLast(fixedRig.timers);
+      expect(attempts, row.name).toBe(1);
+      expect(fixedRig.errors, row.name).toHaveLength(1);
+      expect(fixedRig.entries.at(-1), row.name).toMatchObject({ reported: true });
+      expect(await fixedRig.reminder.settle(said("Still here."))).toBeUndefined();
+      await fireLast(fixedRig.timers);
+      expect(attempts, row.name).toBe(1);
+    }
+  } finally {
+    forgetBrokerClients();
+  }
 });

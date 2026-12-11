@@ -16,6 +16,7 @@ _LANE_DATA = glob(["**"]) + [
     "//:reads_pi_shared",
     "//packages/claude-envoy:reads_pi_shared",
     "//packages/contracts:daemon_api_fixtures",
+    "//packages/daemon/internal/notify:testdata/publish/409-stream-refused.json",
     "//packages/daemon/internal/prompts:markdown",
     "//packages/daemon/internal/workflow:reads_pi_shared",
     "//packages/daemon/internal/workspace:reads_pi_shared",

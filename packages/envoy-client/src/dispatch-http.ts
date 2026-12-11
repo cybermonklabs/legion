@@ -159,7 +159,12 @@ import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/cont
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
-import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
+import {
+  type ApproveRoute,
+  brokerTokenNotActive,
+  credentialDeadline,
+  type RequestCredential,
+} from "./bearer";
 import { rowStores, WRITE_ROWS } from "./dispatch-write-rows";
 import { LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
@@ -1509,7 +1514,7 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
     return answer.echoed ? "applied" : "foreign-2xx";
   }
   if (status >= 300 && status < 400) return "redirect";
-  if (status === 401 && answer.code === BROKER_TOKEN_NOT_ACTIVE) {
+  if (status === 401 && brokerTokenNotActive(answer)) {
     return canTellDeadToken ? "dead-token" : "unjudged";
   }
   if (
@@ -1594,13 +1599,6 @@ function bodyInterruption(
 }
 
 /**
- * Dispatch's refusal of a broker token the secrets broker does not hold as live: unknown to it,
- * lapsed, or ended by a revoke before it lapsed (`brokerTokenActor`,
- * packages/envoy/internal/dispatch/api/broker_token.go).
- */
-const BROKER_TOKEN_NOT_ACTIVE = "BROKER_TOKEN_NOT_ACTIVE";
-
-/**
  * Whether `response` is Dispatch's `401 BROKER_TOKEN_NOT_ACTIVE`, read by its JSON's code alone,
  * whatever its `error`. Its JSON is read from a clone, so the body stays whole for whoever reads
  * the answer. Exported for `dispatch proxy`, which reads a `401` by the rule this client reads it
@@ -1612,7 +1610,7 @@ export async function tokenNotLive(response: Response): Promise<boolean> {
     .clone()
     .json()
     .catch(() => undefined);
-  return asErrorShape(body).code === BROKER_TOKEN_NOT_ACTIVE;
+  return brokerTokenNotActive(body);
 }
 
 /**
@@ -4271,9 +4269,9 @@ export class DispatchClient {
    * It also sends the request once more where Dispatch answers that the token presented is not
    * live (`tokenNotLive`, its `401 BROKER_TOKEN_NOT_ACTIVE`) and the credential can be told so
    * (`RequestCredential.stale`): the broker ended that token before it lapsed, as a person's
-   * revoke of their sign-in does. The credential is told which presentation was dead, drops that
-   * token alone, and presents the token it holds now, trading at the broker where it holds none;
-   * the request goes again. Dispatch authenticates a request before any handler
+   * revoke of their sign-in does. The credential is told which presentation was dead:
+   * invalidated or already superseded; the next request uses the current token and trades only
+   * when it must. Dispatch authenticates a request before any handler
    * runs (`brokerTokenActor`, packages/envoy/internal/dispatch/api/broker_token.go), so that 401
    * says it did nothing. The credential is told once per `#send`, whichever of its sends drew that
    * answer, and a second such answer is returned as any other refusal is; the wait-out's three
@@ -4317,7 +4315,7 @@ export class DispatchClient {
     for (let attempt = 1; ; attempt++) {
       let sent = await this.#sendOnce(method, url, body, accept, signal, headers, writes);
       if (!toldStale && this.#credential.stale !== undefined && (await tokenNotLive(sent.answer))) {
-        // The presentation the dead token went out in, so the credential drops that token alone.
+        // Name the exact presentation, preserving a token the credential already superseded it with.
         toldStale = true;
         this.#credential.stale(undefined, sent.presented);
         earlierPresentations.push(sent.presented);

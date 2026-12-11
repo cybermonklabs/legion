@@ -4503,9 +4503,9 @@ Your sending is rate limited. This message was not sent. This listener lets one 
 ```
 
 Where a value in the sentence is 1, its noun is singular: `1 message a minute`, `after 1 second`.
-The request's log line has the outcome `sender_rate_limited` and the field `sender`. The clients
-show the sentence and do not send the message again by themselves. The one exception is the
-Legion stall notice, whose sender waits the seconds and sends it again, at most 3 times.
+The request's log line has the outcome `sender_rate_limited` and the field `sender`.
+The clients show the refusal's sentence.
+The [role publisher retry rules](../docs/architecture.md#role-publisher-retries) describe how the general client, Legion's stall teller, phase reminder and daemon outbox handle refusals and retry waits.
 
 A counted message costs one when the listener stores it, may have stored it (any answer after an
 earlier forward of the same role send, or a `503` after the listener sent the message to the

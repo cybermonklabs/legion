@@ -437,21 +437,34 @@ export interface PhaseStallEntry {
   readonly count: number;
   readonly reported: boolean;
   readonly reportKey?: string;
+  /** Earliest epoch-millisecond timestamp at which `reportKey` may be published again after an
+   * HTTP 429 `Retry-After` refusal. Belongs to `reportKey`; absent for other records and legacy
+   * entries. */
+  readonly reportNotBefore?: number;
   /** The head (`LAST_MESSAGE_LIMIT`) of what the worker said as its last turn settled; absent
    * while it has said nothing, and in a record an earlier build wrote. */
   readonly lastMessage?: string;
 }
 
 /** Whether the architect has already been told about the run of reminders one record belongs to,
- * and the idempotency key that notice was sent under. */
+ * the idempotency key that notice was sent under, and any keyed not-before timestamp. */
 function phaseStallReportFrom(data: object): {
   readonly reported: boolean;
   readonly reportKey: string | undefined;
+  readonly reportNotBefore: number | undefined;
 } {
   const reported = "reported" in data && data.reported === true;
   const key =
     "reportKey" in data && typeof data.reportKey === "string" ? data.reportKey : undefined;
-  return { reported, reportKey: key };
+  const rawNotBefore = "reportNotBefore" in data ? data.reportNotBefore : undefined;
+  const reportNotBefore =
+    key !== undefined &&
+    typeof rawNotBefore === "number" &&
+    Number.isFinite(rawNotBefore) &&
+    rawNotBefore > 0
+      ? rawNotBefore
+      : undefined;
+  return { reported, reportKey: key, reportNotBefore };
 }
 
 /** The record one entry's data holds, or undefined when it holds no state this build understands.
@@ -472,6 +485,7 @@ export function phaseStallEntryFrom(data: object | undefined): PhaseStallEntry |
     count: stall.count,
     reported: report.reported,
     ...(report.reportKey === undefined ? {} : { reportKey: report.reportKey }),
+    ...(report.reportNotBefore === undefined ? {} : { reportNotBefore: report.reportNotBefore }),
     ...(lastMessage === "" ? {} : { lastMessage }),
   };
 }

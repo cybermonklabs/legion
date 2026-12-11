@@ -1,6 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, test } from "bun:test";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DEFAULT_STALL_LIMITS, defaultCallBoundMs } from "@legion/pi-shared/stall-limits";
 import {
@@ -14,11 +13,12 @@ import {
   type StallWatchdogLog,
   type StallWatchdogTeller,
 } from "@legion/pi-shared/stall-watchdog";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { LegionSessionKind } from "./classify";
-import { createStallTeller } from "./stall-evidence";
 // The import below is this file's merge-base check: on the merge base there is no `./stall-exits`,
 // so every test here fails to resolve rather than passing vacuously.
 import { createStallExits, type StallExitsRecord, stallExitsFile } from "./stall-exits";
+import { createStallTeller } from "./stall-teller";
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
@@ -31,19 +31,8 @@ const WORKER: LegionSessionKind = {
   issue: "INFRA-1274",
 };
 
-const directories: string[] = [];
-
-afterEach(() => {
-  for (const directory of directories.splice(0))
-    rmSync(directory, { recursive: true, force: true });
-});
-
 /** One pod's `LEGION_STATE_DIR`, removed when the case ends. */
-function stateDir(): string {
-  const directory = mkdtempSync(path.join(tmpdir(), "legion-stall-exits-"));
-  directories.push(directory);
-  return directory;
-}
+const stateDir = temporaryDirectories("legion-stall-exits-");
 
 interface Warnings extends StallWatchdogLog {
   readonly lines: string[];
@@ -365,11 +354,13 @@ test("a run whose evidence and owner's notice were not written does not reach th
     readOwed: async () => {
       throw new Error("the daemon is not asked for the controller's own notice");
     },
-    publisher: async () => undefined,
+    publisher: async (_beforeSend) => undefined,
     appendEntry: () => {
       throw new Error("this session's transcript is closed");
     },
-    log: { debug: () => {}, warn: () => {} },
+    // Nothing is published here, so no re-send ever reads the open calls.
+    openCalls: () => [],
+    log: { debug: () => {}, info: () => {}, warn: () => {} },
   });
   const rig = ladder(exits, {
     tellOverdue: teller.tellOverdue,

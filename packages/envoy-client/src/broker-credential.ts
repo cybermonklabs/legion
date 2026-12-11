@@ -383,9 +383,13 @@ export function brokerTokenFor(
 }
 
 /** Has the client at `key` drop `token`, or the token it holds where `token` is undefined. Looked
- *  up, never made: a session this process never traded for is given no entry. */
-function dropHeld(key: ClientKey, token: string | undefined): void {
-  CLIENTS.get(key.session)?.get(key.variables)?.made?.client?.drop(token);
+ *  up, never made: a session this process never traded for is given no entry. Returns whether a
+ *  client existed at `key`. */
+function dropHeld(key: ClientKey, token: string | undefined): boolean {
+  const client = CLIENTS.get(key.session)?.get(key.variables)?.made?.client;
+  if (client === undefined) return false;
+  client.drop(token);
+  return true;
 }
 
 /**
@@ -479,12 +483,17 @@ export function brokerCredential(
       return headers;
     },
     identity: (headers) => presentedAs.get(headers)?.identity,
-    stale(acting?: string, headers?: Readonly<Record<string, string>>): void {
+    stale(acting?: string, headers?: Readonly<Record<string, string>>): boolean {
       // The presentation's own client, and its token alone, where the caller names it: the host
       // may have moved to another session since, and the client may hold a fresher token.
-      // Otherwise the session `acting` resolves to now.
-      const told = headers === undefined ? undefined : presentedAs.get(headers);
-      dropHeld(told?.key ?? keyOf(env, own(acting), read), told?.token);
+      // An unrecognized headers object is never dropped and reports false.
+      if (headers !== undefined) {
+        const told = presentedAs.get(headers);
+        if (told === undefined) return false;
+        dropHeld(told.key, told.token);
+        return true;
+      }
+      return dropHeld(keyOf(env, own(acting), read), undefined);
     },
     async approveRoute(signal?: AbortSignal): Promise<ApproveRoute | undefined> {
       // The client the session's own calls trade with, so the placeholder is traded by the

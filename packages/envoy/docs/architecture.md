@@ -273,8 +273,8 @@ when the server refuses it, reads the violation the server reported under its ow
 too, and so is `POST /v1/messages/send`, which publishes `notifications.agent.<id>` over
 JetStream. That is a change for a client: such a publish and such a send were the retried `503`
 with `Retry-After: 1` before, and are now a `403` with none, which
-`packages/envoy-client/src/transport.ts` does not retry (it retries every status at or past 500 and
-none below it).
+`packages/envoy-client/src/transport.ts` does not retry (unless retries are disabled, it sends a
+request once more after no answer, a 5xx or a 408, but not a 403 or a 429).
 
 Both routes also hold each agent session to the operator's sender limit
 (`cmd/listener/sender_limit.go`). `ENVOY_SENDER_MESSAGES_PER_MINUTE` is how many messages one
@@ -305,12 +305,7 @@ holds `reason: "sender_rate_limited"`, `retry_after_seconds` (the same seconds),
 `messages_per_minute`, `burst`, and an `error` that is the sentence `Your sending is rate limited.
 This message was not sent. This listener lets one session send <rate> messages a minute and
 <burst> at once. You can send it again after <seconds> seconds.` with the values filled in. Where
-a value in the sentence is 1 its noun is singular: `1 message a minute`, `after 1 second`. No
-client sends such a message again by itself (`packages/envoy-client/src/transport.ts` retries
-nothing below 500). The one exception is the Legion stall notice: its sender waits the seconds
-and sends it again, at most 3 times (`packages/pi-legion/src/stall-evidence.ts`). This is not the
-429 of the broker token check, `too many access tokens checked from this address`, whose log
-line's reason is `rate_limited`.
+a value in the sentence is 1 its noun is singular: `1 message a minute`, `after 1 second`.
 
 A counted message costs its sender one where the route stores it, may have stored it or reports
 a wake for it, whatever it answers (`senderCharge`). So a send to a target with no entry costs
@@ -440,6 +435,20 @@ No other line of the listener carries that field.
 | `wake_reported` | A message on the agent subject of a session with no record, once the stream stored the session's wake report and the listener acknowledged the message. A report the stream never stored is the WARN `listener agent wake not stored`, which no label counts |
 
 `envoy_delivery_duration_seconds` carries the same label for the attempts it times.
+
+## Role publisher retries
+
+The general Envoy client (`packages/envoy-client/src/transport.ts`) sends a request once more after no answer, a 5xx or a 408 unless retries are disabled; it does not automatically retry a 429 or a 401, and its error keeps a 429's `Retry-After` header even when the body did not arrive.
+The Legion stall teller (`packages/pi-legion/src/stall-teller.ts`) uses its own `retry: false` client and sends every 429 again under one key.
+A sender-rate refusal waits the later of its body's `retry_after_seconds` and its `Retry-After` header; other 429s wait their existing backoff or the header's floor, whichever is longer.
+It sends a 401 `BROKER_TOKEN_NOT_ACTIVE` again only when the session's refreshable broker credential reports that the refused presentation was invalidated or already superseded; the next request uses the current token and trades only when it must.
+A fixed bearer, an absent credential, a generic 401 and a 403 stay final.
+It stops once the listener stores or keeps the notice, gives a final refusal, the claim ends or changes, an overdue notice becomes obsolete, or the next attempt would start more than four minutes after the first.
+A wait that would cross four minutes ends the notice; the cap is not extended.
+The phase reminder leaves every 429 and a recovered inactive-token 401 pending: it saves a not-before time for its report key (`reportNotBefore`) in its record, which Oh My Pi's transcript entry and Claude Code's state file both restore, delays no worker reminder, and publishes under the same key at the first reminder at or after that time.
+The daemon's outbox sends a role message again under its row's key after the later of its backoff and the `Retry-After` header on any 429, and after a 401 `BROKER_TOKEN_NOT_ACTIVE` only where its listener credential is the broker token transport and the refused presentation was invalidated or already superseded; the next request uses the current token and trades only when it must.
+It names no sender, so it does not receive this listener's sender-rate refusal.
+The 429 of the broker token check, `too many access tokens checked from this address`, whose log line's reason is `rate_limited`, names its wait only in its `Retry-After` header.
 
 ## Write route answers
 

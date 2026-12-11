@@ -1735,7 +1735,7 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 			t.Fatalf("due rows while leased = %#v, want none", due)
 		}
 		must(t, records.FinishOutbox(ctx, tx, row.ID, "stale-lease"))
-		must(t, records.RetryOutbox(ctx, tx, row.ID, "stale-lease", now.Add(24*time.Hour), "stale", nil))
+		must(t, records.RetryOutbox(ctx, tx, row.ID, "stale-lease", OutboxRetry{NextAt: now.Add(24 * time.Hour), LastError: "stale"}))
 	})
 
 	lapsed := now.Add(2 * time.Minute)
@@ -2145,7 +2145,7 @@ func TestAStatusWriteWaitsBehindItsIssuesOlderCloseWaitPublish(t *testing.T) {
 		for _, row := range claimEachDue(t, records, tx, "LEGION", now) {
 			switch row.Kind {
 			case OutboxKindCloseWaitPublish:
-				must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, now.Add(time.Minute), "Dispatch unavailable", nil))
+				must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, OutboxRetry{NextAt: now.Add(time.Minute), LastError: "Dispatch unavailable"}))
 			default:
 				must(t, records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken))
 			}
@@ -2508,7 +2508,7 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 }
 
 // A lane finishing a catch-up and a transaction that locked the tree's decisions and then drops the
-// root's catch-ups (workflow.Adopt and spentKept, which lock them through UnclaimedKept before they
+// root's catch-ups (workflow.Adopt and spentKeptIn, which lock them through UnclaimedKept before they
 // queue a catch-up) would take the same two locks in opposite orders if the drop locked the rows.
 // The finish deletes its row and then sets the decisions it claimed back to unclaimed (the foreign
 // key's on delete set null), which waits on the decisions the other transaction locked; a drop that
@@ -2589,6 +2589,70 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 		t.Fatalf("after both committed the catch-up %d is in the outbox %d times and %s is claimed by row %d; want the finished row gone "+
 			"and the decision unclaimed", catchUp, left, ref, claimedBy)
 	}
+	// Floor-held source and same-key copy: DropCatchUps skips the leased kept group without
+	// waiting on its finish or losing its persisted send floor.
+	t.Run("floor-held-source-and-copy", func(t *testing.T) {
+		st2 := migratedStore(t)
+		floor := now.Add(time.Hour)
+		var src, cp int64
+		inTx(t, st2, func(tx pgx.Tx) {
+			putRoot(t, ctx, records, tx, "LEGION-1")
+			must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered, Actor: "user:alice", At: at}))
+			row, err := NewOutboxRow("LEGION-1", Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1",
+				CatchUp: &CatchUp{Generation: 1, Launch: 1, Decided: ref, Kept: &kept}}, now)
+			must(t, err)
+			row.RetryAfterAt = &floor
+			src, err = records.EnqueueID(ctx, tx, row)
+			must(t, err)
+			cRow, err := NewOutboxRow("LEGION-1", Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1",
+				ResendOf: src, Resends: 1, CatchUp: &CatchUp{Generation: 1, Launch: 1, Decided: ref, Kept: &kept}}, floor)
+			must(t, err)
+			cRow.RetryAfterAt = &floor
+			cp, err = records.EnqueueID(ctx, tx, cRow)
+			must(t, err)
+			must(t, records.ClaimKeptDecisions(ctx, tx, "LEGION-1", kept, src))
+		})
+		var leasedSrc OutboxRow
+		inTx(t, st2, func(tx pgx.Tx) {
+			var ok bool
+			var err error
+			leasedSrc, ok, err = records.ClaimRow(ctx, tx, src, now, time.Minute)
+			must(t, err)
+			if !ok {
+				t.Fatal("floor-held source not leased")
+			}
+		})
+		txAdopt2, err := st2.Pool().BeginTx(ctx, pgx.TxOptions{})
+		must(t, err)
+		defer func() { _ = txAdopt2.Rollback(ctx) }()
+		if _, _, err := records.UnclaimedKept(ctx, txAdopt2, "LEGION-1"); err != nil {
+			t.Fatal(err)
+		}
+		conn := floorOperationConnection(t, st2)
+		fin := make(chan error, 1)
+		go func() {
+			fin <- store.Transact(ctx, conn, func(ctx context.Context, tx pgx.Tx) error {
+				return records.FinishOutbox(ctx, tx, leasedSrc.ID, leasedSrc.LeaseToken)
+			})
+		}()
+		awaitFloorOperationLock(t, txAdopt2, conn.PgConn().PID(), "transactionid", "floor-held finish to wait on locked decisions", fin)
+		dropped, err := records.DropCatchUps(ctx, txAdopt2, "LEGION-1")
+		if err != nil {
+			t.Fatalf("DropCatchUps with floor-held source/copy: %v", err)
+		}
+		if len(dropped) != 0 {
+			t.Fatalf("DropCatchUps dropped %v of leased kept group, want none", dropped)
+		}
+		must(t, txAdopt2.Commit(ctx))
+		if err := testwait.Receive(t, "floor-held finish after adoption commits", fin); err != nil {
+			t.Fatal(err)
+		}
+		var copyFloor *time.Time
+		must(t, st2.Pool().QueryRow(ctx, `select retry_after_at from outbox where id=$1`, cp).Scan(&copyFloor))
+		if copyFloor == nil || !copyFloor.Equal(floor) {
+			t.Fatalf("floor-held copy floor = %v, want %s", copyFloor, floor)
+		}
+	})
 }
 
 // A re-hold queues a copy of a catch-up and moves the row's claims onto it (reholdNotice,
@@ -2738,7 +2802,7 @@ func (r *catchUpDrop) claim(id int64) OutboxRow {
 func (r *catchUpDrop) retry(row OutboxRow) {
 	r.t.Helper()
 	inTx(r.t, r.st, func(tx pgx.Tx) {
-		must(r.t, r.records.RetryOutbox(context.Background(), tx, row.ID, row.LeaseToken, r.claimedAt, "the listener did not answer", nil))
+		must(r.t, r.records.RetryOutbox(context.Background(), tx, row.ID, row.LeaseToken, OutboxRetry{NextAt: r.claimedAt, LastError: "the listener did not answer"}))
 	})
 }
 
@@ -2982,7 +3046,7 @@ func TestPendingStatusWritesListsEveryUnfinishedStatusEffect(t *testing.T) {
 			switch {
 			case row.Kind != OutboxKindDispatchStatus:
 			case row.Issue == "LEGION-208":
-				must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, backoffUntil, "Dispatch unavailable", nil))
+				must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, OutboxRetry{NextAt: backoffUntil, LastError: "Dispatch unavailable"}))
 			default:
 				must(t, records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken))
 			}

@@ -596,7 +596,7 @@ func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithh
 	// The lane retries the row whose run failed, and the digest of version 9 settles the step
 	// before the retry.
 	w.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, w.now, lost.Error(), nil)
+		return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, record.OutboxRetry{NextAt: w.now, LastError: lost.Error()})
 	})
 	if err := w.digest(ctx); err != nil {
 		t.Fatal(err)

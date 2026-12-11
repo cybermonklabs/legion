@@ -4547,6 +4547,33 @@ func (s projectRecords) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row recor
 	return moved, nil
 }
 
+func (s projectRecords) EndNotice(ctx context.Context, tx pgx.Tx, row record.OutboxRow, now time.Time) error {
+	if !s.ownsKey(row.Kind, row.Issue) {
+		return nil
+	}
+	if err := s.Store.EndNotice(ctx, tx, row, now); err != nil {
+		return err
+	}
+	s.wakeOnCommit(ctx, row)
+	return nil
+}
+
+func (s projectRecords) DropOutboxRows(ctx context.Context, tx pgx.Tx, ids []int64) error {
+	issues, err := record.NoticeIssuesOfRows(ctx, tx, ids)
+	if err != nil {
+		return err
+	}
+	if err := s.Store.DropOutboxRows(ctx, tx, ids); err != nil {
+		return err
+	}
+	for _, issue := range issues {
+		if s.ownsKey(record.OutboxKindNotice, issue) {
+			s.wakeOnCommit(ctx, record.OutboxRow{Issue: issue, Kind: record.OutboxKindNotice})
+		}
+	}
+	return nil
+}
+
 // EnqueueDesignGates wakes the issue's board lane as Enqueue does. The enqueue writes its row
 // with a statement of its own rather than through Enqueue (record.Postgres.EnqueueDesignGates),
 // so this is the one place that can tell the lane a gate change left a publication due.
@@ -4590,6 +4617,9 @@ func (s projectRecords) DropCatchUps(ctx context.Context, tx pgx.Tx, issue strin
 	ids, err := s.Store.DropCatchUps(ctx, tx, issue)
 	if err == nil && len(ids) != 0 && s.catchUps != nil {
 		store.OnCommit(ctx, func() { s.catchUps.drop(ids) })
+	}
+	if err == nil && len(ids) != 0 {
+		s.wakeOnCommit(ctx, record.OutboxRow{Issue: issue, Kind: record.OutboxKindNotice})
 	}
 	return ids, err
 }

@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "httpwait",
+    srcs = ["httpwait.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/httpwait",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "httpwait_test",
+    srcs = ["httpwait_test.go"],
+    embed = [":httpwait"],
+)

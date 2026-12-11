@@ -2,12 +2,19 @@ import { randomUUID } from "node:crypto"
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import type { LegionOwed } from "@legion/contracts/legion-api"
+import type { RequestCredential } from "@legion/envoy-client/bearer"
 import { messageFor } from "@legion/envoy-client/errors"
+import {
+  createEnvoyClient,
+  type EnvoyClient,
+  type EnvoyFetch,
+} from "@legion/envoy-client/transport"
 import type { ActivityInput, OwedInput } from "@legion/pi-shared/daemon-client"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import {
   createPhaseReminder,
   type EnvoyPublish,
+  type PhaseReminderDeps,
   type PhaseReminderLog,
 } from "@legion/pi-shared/phase-reminder"
 import { type PhaseStallEntry, phaseStallEntryFrom } from "@legion/pi-shared/phase-stall"
@@ -209,6 +216,9 @@ export interface PhaseHookDeps {
    * `LEGION_WORKSPACE_RECREATED`. */
   readonly env: Readonly<Record<string, string | undefined>>
   readonly log: PhaseReminderLog
+  /** The shared scheduler's clock and timer seam; the channel server uses the defaults. */
+  readonly now?: PhaseReminderDeps["now"]
+  readonly armTimer?: PhaseReminderDeps["armTimer"]
 }
 
 /** `<CLAUDE_CONFIG_DIR>/legion-phase-stall-<session id>.json`, the path the Go bridge built while
@@ -229,6 +239,7 @@ export function paneReminderLog(write: (line: string) => void): PhaseReminderLog
   return {
     debug: (message, context) => line("debug", message, context),
     warn: (message, context) => line("warn", message, context),
+    error: (message, context) => line("error", message, context),
   }
 }
 
@@ -381,6 +392,25 @@ export function writePhaseStallRecord(
   }
 }
 
+/**
+ * Production factory for the Claude channel server's Envoy client used by its phase hook and tools.
+ * Preserves the server's stop gate and credential so tests and live proofs construct the exact
+ * production client.
+ */
+export function createChannelEnvoyClient(deps: {
+  readonly url: string
+  readonly credential?: RequestCredential | undefined
+  readonly fetch?: EnvoyFetch
+  readonly stopping?: () => boolean
+}): EnvoyClient {
+  return createEnvoyClient({
+    baseUrl: deps.url,
+    fetch: deps.fetch ?? globalThis.fetch,
+    credential: deps.credential,
+    ...(deps.stopping === undefined ? {} : { stopping: deps.stopping }),
+  })
+}
+
 export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint {
   const limits = stallLimits(deps.env, deps.log, configuredValue(deps.env["LEGION_ROLE"]))
   const restored = readPhaseStallRecord(deps.stateFile, deps.log)
@@ -414,6 +444,10 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   }
   const armTimer = (callback: () => void | Promise<void>, delayMs: number): void => {
     dropTimer()
+    if (deps.armTimer !== undefined) {
+      deps.armTimer(callback, delayMs)
+      return
+    }
     timer = setTimeout(() => {
       timer = undefined
       void callback()
@@ -506,6 +540,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     project: configuredValue(deps.env["LEGION_PROJECT"]),
     limits,
     log: deps.log,
+    ...(deps.now === undefined ? {} : { now: deps.now }),
   })
   reminder.restore(restored.entry)
 

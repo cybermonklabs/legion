@@ -1,6 +1,5 @@
 import { expect, jest, test } from "bun:test"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import {
@@ -14,14 +13,19 @@ import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
+import {
+  competingReminderEntry,
+  rateLimitedReminderEntry,
+} from "../../pi-shared/test/phase-reminder-replies"
 import pkg from "../package.json" with { type: "json" }
 import {
   createPhaseHookEndpoint,
   PHASE_HOOK_REFUSAL,
-  PHASE_HOOK_TOOL_NAME,
+  type PhaseHookDeps,
   type PhaseHookEndpoint,
   paneReminderLog,
-  phaseHookToolDefinition,
   phaseStallFile,
 } from "../src/legion-phase-hook"
 import { markUpdateAnswered, updateAnsweredMarked } from "../src/update-answered-marker"
@@ -98,6 +102,11 @@ interface Harness {
   readonly close: () => Promise<void>
 }
 
+/** The directory of one harness, which holds its state file and its session's Dispatch state:
+ * one per harness, removed when the case ends, after the case's own `close()` has stopped the
+ * endpoint. */
+const harnessDirectory = temporaryDirectories("claude-envoy-phase-hook-")
+
 async function harness(
   options: {
     readonly record?: string
@@ -118,9 +127,10 @@ async function harness(
     readonly owed?: (init: RequestInit | undefined) => Response | Promise<Response>
     /** What the daemon answers `claims/activity`: the empty 204, unless given. */
     readonly activity?: (init: RequestInit | undefined) => Response | Promise<Response>
+    readonly scheduler?: Pick<PhaseHookDeps, "now" | "armTimer">
   } = {},
 ): Promise<Harness> {
-  const directory = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
+  const directory = harnessDirectory()
   const file = phaseStallFile(directory, SESSION)
   const stateDirectory = join(directory, "dispatch-state", SESSION)
   if (options.record !== undefined) await writeFile(file, options.record)
@@ -185,6 +195,7 @@ async function harness(
     },
     env: { LEGION_PROJECT: "legion", ...QUICK_LIMITS, ...options.env },
     log: paneReminderLog((line) => lines.push(line)),
+    ...options.scheduler,
   })
   return {
     endpoint,
@@ -206,24 +217,9 @@ async function harness(
     close: async () => {
       // As the server's own `stop` does: no armed timer outlives the case that armed it.
       endpoint.stop()
-      await rm(directory, { recursive: true, force: true })
     },
   }
 }
-
-test("the tool is declared under its own name, describes itself with the refusal a model's call gets, and takes the hook events", () => {
-  const definition = phaseHookToolDefinition()
-  expect(definition.name).toBe(PHASE_HOOK_TOOL_NAME)
-  expect(definition.description).toBe(PHASE_HOOK_REFUSAL)
-  expect(definition.inputSchema).toMatchObject({
-    properties: {
-      event: {
-        enum: ["Stop", "StopFailure", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit"],
-      },
-    },
-    required: ["event"],
-  })
-})
 
 test("a turn settling while the daemon says the claim owes work is blocked once, with the reminder naming that work, and the count is recorded before the answer", async () => {
   const { endpoint, record, recordAtDaemonRead, inbox, asked, daemonPaths, close } = await harness({
@@ -1136,9 +1132,9 @@ test("the architect is told at the threshold, asked again when the listener kept
       // The listener's "nothing was kept for that role". The notice is the shared one
       // (`createPhaseReminder`, packages/pi-shared/src/phase-reminder.ts), which sends no `keep`
       // field, so a listener keeps it for an architect role no live session holds and answers
-      // 202. It answers this 404 when its keep failed, and a listener of an earlier release
-      // answers it for a holder that is not live. Either way the architect was not told, and the
-      // next delivered reminder publishes again under the same key.
+      // 202. It answers this 404 when the bus refuses its keep however often it is sent, and a
+      // listener of an earlier release answers it for a holder that is not live. Either way the
+      // architect was not told, and the next delivered reminder publishes again under the same key.
       throw new EnvoyApiError({
         method: "POST",
         url: "http://listener.test/v1/messages/publish",
@@ -1407,6 +1403,100 @@ test("the architect notice a resumed worker's reminder earns names what the work
     expect(JSON.parse(String(notice?.payload)).lastMessage).toBe("Still pushing the change.")
   } finally {
     await after.close()
+  }
+
+  // Two competing replies wrote this entry; each resumed endpoint reads it through the atomic
+  // JSON path. Only the scheduler clock is injected: no record is rewritten to shorten its floor.
+  const produced = await competingReminderEntry(1_793_000_000_000)
+  const floor = produced.reportNotBefore
+  if (floor === undefined) throw new Error("the competing replies lost their floor")
+  let clock = floor - 1
+  const timers: (() => void | Promise<void>)[] = []
+  const scheduler = {
+    now: () => clock,
+    armTimer: (callback: () => void | Promise<void>) => {
+      timers.push(callback)
+    },
+  }
+  const deferred = await harness({
+    record: JSON.stringify(produced),
+    claim: implementer,
+    env: { LEGION_STALL_ARCHITECT_AFTER: "3" },
+    scheduler,
+  })
+  let persisted: string
+  try {
+    deferred.boot()
+    await until("the restored worker's armed reminder", () => timers.length === 1)
+    await timers[0]?.()
+    expect(deferred.inbox).toEqual([REMINDER])
+    expect(deferred.published).toEqual([])
+    const saved = await deferred.record()
+    expect(saved).toMatchObject({
+      reported: false,
+      reportKey: produced.reportKey,
+      reportNotBefore: floor,
+    })
+    persisted = JSON.stringify(saved)
+  } finally {
+    await deferred.close()
+  }
+  clock = floor
+  timers.length = 0
+  const ready = await harness({
+    record: persisted,
+    claim: implementer,
+    env: { LEGION_STALL_ARCHITECT_AFTER: "3" },
+    scheduler,
+  })
+  try {
+    ready.boot()
+    await until("the eligible worker's armed reminder", () => timers.length === 1)
+    await timers[0]?.()
+    expect(ready.inbox).toEqual([REMINDER])
+    expect(ready.published).toHaveLength(1)
+    expect(ready.published[0]?.idempotencyKey).toBe(produced.reportKey)
+    expect(await ready.record()).toMatchObject({ reported: true, reportKey: produced.reportKey })
+  } finally {
+    await ready.close()
+  }
+})
+
+test("a relaunch from the state file keeps a 429 wait of 400 digits: the worker is still reminded, and its architect is not told before it ends", async () => {
+  // The run's own publication of its notice met a 429 whose Retry-After has 400 decimal digits, a
+  // wait the shared parser reads as Infinity. The state file holds the entry it wrote as JSON, and
+  // the relaunched endpoint reads it back through `readPhaseStallRecord`. Only the timer is
+  // injected, so the resume reminder fires when the case calls it.
+  const produced = await rateLimitedReminderEntry(1_793_000_000_000, "9".repeat(400))
+  const floor = produced.reportNotBefore
+  if (floor === undefined) throw new Error("the rate-limited reply set no floor")
+  const timers: (() => void | Promise<void>)[] = []
+  const relaunched = await harness({
+    record: JSON.stringify(produced),
+    claim: implementer,
+    env: { LEGION_STALL_ARCHITECT_AFTER: "2" },
+    scheduler: {
+      armTimer: (callback) => {
+        timers.push(callback)
+      },
+    },
+  })
+  try {
+    relaunched.boot()
+    await until("the relaunched worker's armed reminder", () => timers.length === 1)
+    await timers[0]?.()
+    expect(relaunched.published).toEqual([])
+    expect(relaunched.inbox).toEqual([REMINDER])
+    // The record this endpoint writes next keeps the key and the floor through the same file.
+    expect(await relaunched.record()).toMatchObject({
+      count: 3,
+      reported: false,
+      reportKey: produced.reportKey,
+      reportNotBefore: floor,
+    })
+    expect(Number.isFinite(floor)).toBe(true)
+  } finally {
+    await relaunched.close()
   }
 })
 

@@ -39,9 +39,8 @@ func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *
 	held, unheld, retired := mustClaimToken(t, "LEGION-941", claim.RoleImplementer), mustClaimToken(t, "LEGION-942", claim.RoleImplementer), mustClaimToken(t, "LEGION-944", claim.RoleTester)
 
 	const noClaim = "a-topic-of-no-claim"
-	for i, role := range []string{string(unheld), string(held), string(retired), noClaim} {
-		row := mustOutboxRow(t, "LEGION-941", record.RoleMessage{Role: role, Body: "CI settled at head"}, time.Now())
-		row.ID = int64(90 + i)
+	for _, role := range []string{string(unheld), string(held), string(retired), noClaim} {
+		row := leasedOutboxRow(t, runner.pool, record.NewStore(), mustOutboxRow(t, "LEGION-941", record.RoleMessage{Role: role, Body: "CI settled at head"}, time.Now()))
 		if err := runner.execute(ctx, row); err != nil {
 			t.Fatalf("execute the role message to %s: %v", role, err)
 		}
@@ -76,9 +75,10 @@ func TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession(t *tes
 
 	hook := record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleTester, From: phase.Testing, To: phase.Implementing,
 		Count: 1, Counts: map[string]int{"testing-implementing": 1}, Prompt: "Read the tester's thread before you write anything."}
-	for i, issue := range []string{"LEGION-942", "LEGION-941"} {
+	for _, issue := range []string{"LEGION-942", "LEGION-941"} {
 		row := mustOutboxRow(t, issue, hook, time.Now())
-		row.ID, row.CreatedAt = int64(80+i), time.Now()
+		row.CreatedAt = time.Now()
+		row = leasedOutboxRow(t, runner.pool, record.NewStore(), row)
 		err := runner.execute(ctx, row)
 		if issue == "LEGION-942" {
 			if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, notify.ErrNoHolder) {
@@ -132,12 +132,17 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 	if !ok {
 		t.Fatalf("no machine for %s", contained)
 	}
-	message := func(id int64) {
+	// Each label is one real queued row under its runner lease, so two rows of the claim take turns.
+	rows := map[int64]record.OutboxRow{}
+	message := func(label int64) {
 		t.Helper()
-		row := mustOutboxRow(t, "LEGION-942", record.RoleMessage{Role: string(contained), Body: "CI settled at head"}, time.Now())
-		row.ID = id
+		row, made := rows[label]
+		if !made {
+			row = leasedOutboxRow(t, runner.pool, record.NewStore(), mustOutboxRow(t, "LEGION-942", record.RoleMessage{Role: string(contained), Body: "CI settled at head"}, time.Now()))
+			rows[label] = row
+		}
 		if err := runner.execute(ctx, row); err != nil {
-			t.Fatalf("execute role message %d: %v", id, err)
+			t.Fatalf("execute role message %d (row %d): %v", label, row.ID, err)
 		}
 	}
 
@@ -188,17 +193,15 @@ func TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController(t *testing.T)
 	t.Parallel()
 	ctx := context.Background()
 	controller := claim.ControllerToken("legion")
-	notice := func(t *testing.T) record.OutboxRow {
-		row := mustOutboxRow(t, "LEGION-941", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now())
-		row.ID = 99
-		return row
+	notice := func(t *testing.T, runner *outbox) record.OutboxRow {
+		return leasedOutboxRow(t, runner.pool, record.NewStore(), mustOutboxRow(t, "LEGION-941", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
 	}
 	t.Run("controller: operator, a retired launched claim not holding its session", func(t *testing.T) {
 		t.Parallel()
 		_, publisher, runner := heldTopicsRig(t, heldTopicsOptions{controllerSession: "ses_operator"}, []supervise.Claim{
 			{Token: controller, Role: claim.RoleController, Session: "ses_controller", State: supervise.StateRetired},
 		}, "ses_controller")
-		if err := runner.execute(ctx, notice(t)); err != nil {
+		if err := runner.execute(ctx, notice(t, runner)); err != nil {
 			t.Fatalf("the controller notice under controller: operator = %v, want it published to the operator's controller", err)
 		}
 		if got, want := publisher.topics(), []string{controllerRoleTopic}; !slices.Equal(got, want) {
@@ -210,7 +213,7 @@ func TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController(t *testing.T)
 		_, publisher, runner := heldTopicsRig(t, heldTopicsOptions{launched: true, controllerSession: "ses_controller"}, []supervise.Claim{
 			{Token: controller, Role: claim.RoleController, Session: "ses_controller", State: supervise.StateReady},
 		}, "ses_controller")
-		err := runner.execute(ctx, notice(t))
+		err := runner.execute(ctx, notice(t, runner))
 		if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, notify.ErrNoHolder) {
 			t.Fatalf("the controller notice = %v, want a wait on the gate's refusal", err)
 		}
@@ -223,7 +226,7 @@ func TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController(t *testing.T)
 		_, publisher, runner := heldTopicsRig(t, heldTopicsOptions{launched: true, controllerSession: "ses_controller"}, []supervise.Claim{
 			{Token: controller, Role: claim.RoleController, Session: "ses_controller", State: supervise.StateReady},
 		})
-		if err := runner.execute(ctx, notice(t)); err != nil {
+		if err := runner.execute(ctx, notice(t, runner)); err != nil {
 			t.Fatalf("the controller notice while the daemon's controller claim holds its session = %v, want it published", err)
 		}
 		if got, want := publisher.topics(), []string{controllerRoleTopic}; !slices.Equal(got, want) {

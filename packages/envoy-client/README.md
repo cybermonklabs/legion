@@ -521,24 +521,37 @@ host shows for it. The listener gives that answer only to a request that names i
 `Envoy-Reads: key-taken`, which the client sends on a send or a publish that names its source
 session; a call that names none gets the envelope the listener built for it, with `duplicate`,
 since the listener cannot tell that caller's own earlier attempt from another sessionless
-sender's. A publish returns the envelope and an optional role holder. A role publish has three
-answers, told apart by status. 200 is a live holder that took the message, named by `holder`.
-202 is a message the listener kept for one hour because no live session holds the role, with `kept`,
+sender's. A publish returns the envelope and an optional role holder. A role publish's answers are
+told apart by status. 200 is a live holder that took the message, named by `holder`. 202 is a
+message the listener kept for one hour because no live session holds the role, with `kept`,
 `keptReason` (`unclaimed`, or `holder_lapsed` with the `holder`, its `holderState` and its
 `lastSeen` when the claim's holder is not live) and `keptUntil`, the end of that hour in epoch
 milliseconds. The next session to hold the role live before `keptUntil` is handed the message. If
 none does, the listener drops it and sends the publishing session a dead letter, when the publish
 named that session as its source and the listener did not drop it more than an hour late. A
-listener of an earlier release sends no `keptUntil`. 404 is nothing kept, thrown as an
-`EnvoyApiError`, and the sender's own fallback must run. A sender that
-keeps a queue of its own passes `keep: false` to get the 404. Network failures, timeouts (5 s an
-attempt, the answer's body included), a 408 and 5xx responses retry once after 250 ms, under the
-same idempotency key; a 4xx whose body does not arrive is still a refusal. A send any attempt of
-which got no answer, an unreadable 2xx, a 5xx or a 408 throws `EnvoySendUnconfirmedError`, even
-when a later attempt was refused: the message may or may not have arrived. The listener writes no
-408, so one is a hop's timeout, and a hop can send one after it forwarded the whole request (an
-Envoy proxy's `stream_idle_timeout`, Google's load balancer's `client_timed_out`). The error names
-its `idempotencyKey` and says in `resendSafe` whether the listener's dedupe key for it
+listener of an earlier release sends no `keptUntil`, and answers 404 for a holder that is not live
+and for a keep that failed. 404 is nothing kept under a rule (`keep: false`, a role token no claim
+can name, or a keep the bus refuses however often it is sent), thrown as an `EnvoyApiError`, and
+the sender's own fallback must run. A sender that keeps a queue of its own passes `keep: false` to
+get the 404. A keep that failed on NATS is a 503 with `Retry-After: 1`, and the sender sends again.
+Only a listener that tells the stream's refusal apart answers a send, publish or store write the
+stream refuses for the message itself (past the stream's maxima, or a sealed stream) with a 409
+`stream_refused` and no `Retry-After`; the client throws that 409 at once as an `EnvoyApiError`:
+it fails again however often it is sent. Network failures, timeouts (5 s an attempt, the answer's
+body included), a 408 and 5xx responses retry once after 250 ms, under the same idempotency key.
+A 4xx whose body does not arrive stays an `EnvoyApiError` with its original status and safe error text; except for a 408, the client still sends only one request.
+Its local `bodyReadFailed` flag is true only when reading the 4xx body failed, and defaults to false for complete bodies, including non-JSON ones.
+The stall teller and phase reminder treat a marked error as undecided and retry under their existing rules, not as a final refusal or a no-holder answer.
+A 429 keeps the response's raw `Retry-After` header on its error as `retryAfterHeader`, also where the body did not arrive; `retryAfterMs` of `@legion/contracts/http-status` reads it as seconds or as an HTTP date. The listener's 429 for too many access tokens checked from one address names its wait only there.
+After a complete 401 `BROKER_TOKEN_NOT_ACTIVE` the client tells the credential once which presentation was dead (`stale(session, presented)`, the exact headers the attempt sent) and records the answer on the thrown error as the local flag `tokenInvalidated`.
+The flag is true only where a refreshable broker credential reports that the presentation was invalidated or already superseded; the next request uses the current token and trades only when it must.
+The flag never comes from the answer, and an incomplete 401 body, a generic 401, a bearer, an absent credential and a token-file credential never carry it.
+The client still sends only that request: the caller that owns it sends the next one.
+A send any attempt of which got no answer, an unreadable 2xx, a 5xx or a 408 throws `EnvoySendUnconfirmedError`, even when a later attempt was
+refused: the message may or may not have arrived. The listener writes no 408, so one is a hop's
+timeout, and a hop can send one after it forwarded the whole request (an Envoy proxy's
+`stream_idle_timeout`, Google's load balancer's `client_timed_out`). The error names its
+`idempotencyKey` and says in `resendSafe` whether the listener's dedupe key for it
 (`agent.<target>.<key>`) is one a repeat is recognised by (`MINTED_DEDUPE_KEY_PATTERN`); when it
 is, a resend under that key inside the 72-hour duplicate window is dropped as a repeat if the
 first copy arrived (`DELIVERY_DUPLICATE_WINDOW_MS` names the rare cases a recipient that restarted

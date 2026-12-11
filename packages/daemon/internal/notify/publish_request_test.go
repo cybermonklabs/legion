@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
 )
 
-// publishCaptured publishes, through Publish, the topic, message, payload and dedupe key of the
+// publishCaptured publishes, through Publish or PublishKept according to keep, the topic, message, payload and dedupe key of the
 // request fixture saved (sent, its bytes as publishfixture.Read gives them), to a stand-in
 // listener that answers with the answer fixture captured: its status, its headers but
 // Content-Length, and its body. It answers what Publish answered and the body of the one request
@@ -29,6 +29,7 @@ func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) 
 		Message   string `json:"message"`
 		Payload   string `json:"payload"`
 		DedupeKey string `json:"dedupe_key"`
+		Keep      bool   `json:"keep"`
 	}
 	if err := json.Unmarshal(sent, &request); err != nil {
 		t.Fatalf("decode the request %s saved: %v", fixture.Answer, err)
@@ -54,8 +55,17 @@ func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) 
 	}))
 	defer server.Close()
 
-	holder, err := New(server.URL, "capture-token").Publish(context.Background(), request.Topic, request.Message,
-		json.RawMessage(request.Payload), request.DedupeKey)
+	publisher := NewWithTransport(server.URL, server.Client().Transport)
+	publisher.token = "capture-token"
+	var holder string
+	var err error
+	if request.Keep {
+		_, err = publisher.PublishKept(context.Background(), request.Topic, request.Message,
+			json.RawMessage(request.Payload), request.DedupeKey)
+	} else {
+		holder, err = publisher.Publish(context.Background(), request.Topic, request.Message,
+			json.RawMessage(request.Payload), request.DedupeKey)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(bodies) != 1 {
@@ -129,14 +139,24 @@ const (
 	// readNotDelivered is ErrNotDelivered with the reason and the holder its body names: held
 	// again under the same key for receipt_timeout, retried under it for delivery_failed.
 	readNotDelivered
-	// readMessageRefused is ErrMessageRefused with the answer's status: retried.
+	// readMessageRefused is ErrMessageRefused with the answer's status, which FinalRefusal reads
+	// as final: finished undelivered.
 	readMessageRefused
-	// readRetried is a plain error: retried on the row's backoff under the same dedupe key.
+	// readStreamRefused is ErrStreamRefused, the 409 stream_refused, which FinalRefusal reads as
+	// final: finished undelivered.
+	readStreamRefused
+	// readFinal is a plain refusal, which FinalRefusal reads as final by its status: finished
+	// undelivered.
+	readFinal
+	// readRetried is a plain error that no rule ends: retried on the row's backoff under the same
+	// dedupe key.
 	readRetried
 )
 
 // endsParksOrHolds is the name of each error by which a role-notice outbox row is finished, waits
-// or is held for the architect rather than published again under its key, and "" for none.
+// or is held for the architect rather than published again under its key, and "" for none: the
+// two no-holder answers, the two 403s noticeAnswered names, and every other answer FinalRefusal
+// reads as final (the daemon's refusedForGood).
 func endsParksOrHolds(err error) string {
 	var refused ErrRefusedByHolder
 	var denied ErrPublishDenied
@@ -150,20 +170,28 @@ func endsParksOrHolds(err error) string {
 	case errors.As(err, &denied):
 		return "ErrPublishDenied"
 	}
+	if _, final := FinalRefusal(err); final {
+		return "FinalRefusal"
+	}
 	return ""
 }
 
 // Publish reads every captured answer of the publish route as its rule's reading says: the
 // holder each 200 names, read from its body's holder; ErrNoHolder, ErrHolderUnresponsive,
 // ErrRefusedByHolder naming the holder for 403-capability apart from ErrPublishDenied for
-// 403-publish-denied, ErrNotDelivered with its reason and holder, and ErrMessageRefused with the
-// answer's status; and for every answer the row publishes again under its key, the 503s that say
-// the message may be stored among them, an error that is none of the four that finish, park or
-// hold the row. Each fixture is replayed by a stand-in listener as it was captured.
+// 403-publish-denied, and ErrNotDelivered with its reason and holder; ErrMessageRefused with the
+// answer's status for each 413, ErrStreamRefused for 409-stream-refused, and a plain refusal for
+// 401-unauthorized and 421-host, each a refusal FinalRefusal reads as final, of the answer's
+// status, which finishes the row; and for every answer the row publishes again under its key, the
+// 503s that say the message may be stored among them, an error that is none of those that finish,
+// park or hold the row (endsParksOrHolds). Each fixture is replayed by a stand-in listener as it
+// was captured.
 //
 // The controls: the parser that reads the holder from another key fails on 200-holder; one that
 // reads every 403 as the holder's capability refusal fails on 403-publish-denied; one that reads
-// every refusal naming no holder as ErrNoHolder fails on each 503.
+// every refusal naming no holder as ErrNoHolder fails on each 503; a FinalRefusal that reads a
+// 5xx as final fails on each 503 and on 500-claim-unreadable, and one that reads a 401 as no
+// final refusal fails on 401-unauthorized.
 func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 	t.Parallel()
 	for _, id := range slices.Sorted(maps.Keys(capturedAnswerRules)) {
@@ -194,6 +222,7 @@ func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 			var refused ErrRefusedByHolder
 			var notDelivered ErrNotDelivered
 			var messageRefused ErrMessageRefused
+			var streamRefused ErrStreamRefused
 			switch reading {
 			case readNoHolder:
 				if !errors.Is(err, ErrNoHolder) || errors.Is(err, ErrHolderUnresponsive) {
@@ -223,6 +252,26 @@ func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 				if !errors.As(err, &messageRefused) || messageRefused.Status != fixture.Response.Status {
 					t.Fatalf("Publish answered %v, want ErrMessageRefused of %d", err, fixture.Response.Status)
 				}
+				if refusal, final := FinalRefusal(err); !final || refusal.Status != fixture.Response.Status {
+					t.Fatalf("FinalRefusal(%v) = %+v, %t, want a final refusal of %d", err, refusal, final, fixture.Response.Status)
+				}
+				return
+			case readStreamRefused:
+				if !errors.As(err, &streamRefused) {
+					t.Fatalf("Publish answered %v, want ErrStreamRefused", err)
+				}
+				if refusal, final := FinalRefusal(err); !final || refusal.Status != 409 || refusal.Code != "stream_refused" {
+					t.Fatalf("FinalRefusal(%v) = %+v, %t, want 409 stream_refused", err, refusal, final)
+				}
+				return
+			case readFinal:
+				if errors.As(err, &notDelivered) || errors.As(err, &messageRefused) || errors.As(err, &streamRefused) {
+					t.Fatalf("Publish answered %v, want a plain refusal", err)
+				}
+				if refusal, final := FinalRefusal(err); !final || refusal.Status != fixture.Response.Status || endsParksOrHolds(err) != "FinalRefusal" {
+					t.Fatalf("FinalRefusal(%v) = %+v, %t, want a final refusal of %d, which finishes the row", err, refusal, final, fixture.Response.Status)
+				}
+				return
 			case readRetried:
 				if errors.As(err, &notDelivered) || errors.As(err, &messageRefused) {
 					t.Fatalf("Publish answered %v, want a plain refusal", err)

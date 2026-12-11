@@ -97,6 +97,60 @@ func TestAHookPromptAListenerKeepsEndsTheRow(t *testing.T) {
 	}
 }
 
+// A prompt the message bus stream refuses (409 stream_refused, which only a listener that tells
+// the stream's refusal apart answers: a sealed stream, a prompt past its maxima) is refused however
+// often it is sent, until an operator changes the stream: the row ends with one ERROR line naming
+// it, its issue, its hook, its role and the stream's refusal. A holder that did not confirm the
+// prompt in time is another failure, and is retried.
+func TestAHookPromptTheStreamRefusesEndsTheRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool0 := isolatedOutboxPool(t)
+	records0 := record.NewStore()
+	row := mustOutboxRow(t, "LEGION-208", firedHook, time.Now())
+	// The row was made now, inside the hour the kept role message waits (keptRoleMessageEnded).
+	row.CreatedAt = time.Now()
+	row = leasedOutboxRow(t, pool0, records0, row)
+	streamErr := fmt.Errorf("publish notice to the implementer's topic: listener returned 409 Conflict: %w",
+		notify.ErrStreamRefused{Message: streamRefusal})
+	publisher := &outboxPublisher{err: streamErr}
+	logs := &syncBuffer{}
+	runner := &outbox{project: "legion", pool: pool0, records: records0, notices: publisher, log: jsonLogger(logs), now: time.Now}
+	err := runner.execute(ctx, row)
+	if !permanentRefusal(row, err) {
+		t.Fatalf("the hook prompt the stream refused = %v (permanent=%t), want *keptRoleMessageUndelivered so finishRefused posts the issue message", err, permanentRefusal(row, err))
+	}
+	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(row.ID), "issue": row.Issue, "hook": firedHook.Hook,
+		"role": string(claim.RoleImplementer), "count": float64(firedHook.Count)})
+
+	// End-to-end through the outbox: one ERROR line and the issue message naming status and code.
+	dbLogs := &syncBuffer{}
+	dbRunner, _, pool := hookRunner(t, &outboxPublisher{err: streamErr})
+	dbRunner.log = jsonLogger(dbLogs)
+	hookRowMadeAt(t, dbRunner, pool, firedHook, time.Now().Add(-time.Minute))
+	if err := dbRunner.RunOnce(ctx); err != nil {
+		t.Fatalf("drain the stream-refused hook prompt: %v", err)
+	}
+	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
+		t.Fatalf("hook-prompt rows left = %d, want 0", left)
+	}
+	streamRefusedLine(t, dbLogs.String(), map[string]any{"issue": "LEGION-208", "hook": firedHook.Hook,
+		"role": string(claim.RoleImplementer), "count": float64(firedHook.Count)})
+	messages := issueMessages(t, pool)
+	if len(messages) != 1 {
+		t.Fatalf("issue messages = %d (%q), want 1 naming the stream refusal", len(messages), messages)
+	}
+	if !strings.Contains(messages[0], "409") || !strings.Contains(messages[0], listenerwire.CodeStreamRefused) || !strings.Contains(messages[0], firedHook.Prompt) {
+		t.Fatalf("issue message = %q, want status 409, code %s and the hook prompt words", messages[0], listenerwire.CodeStreamRefused)
+	}
+
+	cause := notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_i"}
+	publisher.err = fmt.Errorf("publish notice to the implementer's topic: %w", cause)
+	if err := runner.execute(ctx, row); !errors.Is(err, cause) || permanentRefusal(row, err) {
+		t.Fatalf("the hook prompt its holder did not confirm = %v, want the answer as a failure, retried", err)
+	}
+}
+
 // A role whose pod was released holds its session still, and its pod is one wake away: the row
 // wakes the pod and waits on its backoff. The wake is the daemon's own, so the pod comes back
 // whatever the listener does with a publish; the row's first attempt after the resume has
@@ -165,32 +219,45 @@ func TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound(t *tes
 	keptAfterAnOperatorsResume(t, firedHook, claim.RoleImplementer, firedHook.Message("LEGION-208"))
 }
 
-// The three answers of the confirmed publish route are other failures, and keep the ordinary retry:
-// a holder that did not confirm the prompt in time can take it on the next attempt, a holder that
-// does not advertise the delivery mode can be replaced by another session on the role, and a
-// forward the listener's own NATS grant denies goes through once an operator changes that grant.
-// A role with no live holder is a wait while the hour after the row was made runs. Past that hour
-// the row ends before it publishes, a failure no retry repairs, which finishes the row with a
-// message on the issue (keptRoleMessageEnded, permanentRefusal, finishRefused).
-func TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
+// A holder that did not confirm the prompt in time is a failure the ordinary retry can pass: it
+// can take the prompt on the next attempt. A holder that does not advertise the delivery mode and a
+// forward the listener's own NATS grant denies are answers the listener gives the prompt however
+// often it is sent (notify.FinalRefusal, carried on the 403 as notify.ErrRefused): the row ends
+// with no retry. A role with no live holder is a wait while the hour after the row was made runs.
+// Past that hour the row ends before it publishes, a failure no retry repairs, which finishes
+// the row with a message on the issue
+// (keptRoleMessageEnded, permanentRefusal, finishRefused).
+func TestAHookPromptRetriesAnUnconfirmedDeliveryEndsFinalRefusalsAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
 	row := mustOutboxRow(t, "LEGION-208", firedHook, time.Now())
-	row.ID, row.CreatedAt = 61, time.Now()
+	row.CreatedAt = time.Now()
+	row = leasedOutboxRow(t, pool, records, row)
 	publisher := &outboxPublisher{}
-	runner := &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, log: quietLogger(), now: time.Now}
+	runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now}
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_t"`
 	for _, tc := range []struct {
-		name string
-		err  error
+		name  string
+		err   error
+		final bool
 	}{
 		{name: "a holder that did not confirm it", err: notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_t"}},
-		{name: "a holder that does not advertise the delivery mode", err: notify.ErrRefusedByHolder{Holder: "ses_t"}},
-		{name: "a forward the listener's grant denies", err: notify.ErrPublishDenied{Message: denial}},
+		{name: "a holder that does not advertise the delivery mode", final: true,
+			err: fmt.Errorf("%w (%w)", notify.ErrRefusedByHolder{Holder: "ses_t"}, notify.ErrRefused{Status: http.StatusForbidden, Code: "capability"})},
+		{name: "a forward the listener's grant denies", final: true,
+			err: fmt.Errorf("%w (%w)", notify.ErrPublishDenied{Message: denial}, notify.ErrRefused{Status: http.StatusForbidden})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			publisher.err = fmt.Errorf("publish to the implementer's topic: %w", tc.err)
 			err := runner.execute(ctx, row)
+			if tc.final {
+				if !permanentRefusal(row, err) {
+					t.Fatalf("the hook prompt answered %v = %v, want *keptRoleMessageUndelivered (permanentRefusal) so finishRefused posts the issue message", tc.err, err)
+				}
+				return
+			}
 			if err == nil || !errors.Is(err, tc.err) || errors.Is(err, wait.ErrWaiting) || permanentRefusal(row, err) {
 				t.Fatalf("the hook prompt answered %v = %v, want the answer as a failure, retried", tc.err, err)
 			}
@@ -581,11 +648,17 @@ func parkTheWake(t *testing.T, payload record.OutboxPayload, role claim.Role) *p
 func drainAt(t *testing.T, runner *outbox, ahead time.Duration, what string) time.Time {
 	t.Helper()
 	at := time.Now().Add(ahead).UTC()
+	drainAtTime(t, runner, at, what)
+	return at
+}
+
+// drainAtTime is the exact-clock drain shared by the clock-bound publisher tests.
+func drainAtTime(t *testing.T, runner *outbox, at time.Time, what string) {
+	t.Helper()
 	runner.now = func() time.Time { return at }
 	if err := runner.RunOnce(testwait.Context(t)); err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
-	return at
 }
 
 // waiting is the row as its last attempt left it: how often it has run, what it last waited on,

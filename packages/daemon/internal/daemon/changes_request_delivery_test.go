@@ -217,7 +217,7 @@ func soleNoticeRow(t *testing.T, pool *store.Pool, kind record.NoticeKind) queue
 }
 
 // A person's changes request relayed to the controller, because nobody in its tree hears it
-// (parkDecision), is told only while it is still the person's word (dispatch://INFRA-3136/spec
+// (parkDecisionIn), is told only while it is still the person's word (dispatch://INFRA-3136/spec
 // R2). The relay asks when it writes the controller's row, and the publish asks again
 // (controllerNotice), of the decision the row carries: the version, Dispatch's mark of the review
 // and the document reviewed, which the relay copied from the request's own notice. The row's

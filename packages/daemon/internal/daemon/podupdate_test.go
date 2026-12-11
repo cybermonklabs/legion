@@ -653,6 +653,9 @@ func (r *podUpdateRig) runLane() {
 func (r *podUpdateRig) runAsk(row record.OutboxRow) {
 	r.t.Helper()
 	r.asks()
+	if row.LeaseToken == "" {
+		row = claimStoredOutboxRow(r.t, r.lane, row)
+	}
 	testwait.Eventually(r.t, fmt.Sprintf("update ask %d to finish", row.ID), func() bool {
 		r.settleAll()
 		err := r.lane.execute(r.ctx, row)

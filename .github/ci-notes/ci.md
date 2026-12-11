@@ -2006,9 +2006,9 @@ wait) posts failure when the file is missing, as it is when the 15-minute bound 
 Before reading the change, the report writes "The report did not finish." into both summary files, so an early failure or unfinished report still supplies the check summary.
 A fork's read-only token cannot post a check run, so the post step skips a fork's pull request; its job summary still holds the report.
 
-The quality report reads the guide checker and its tests through
-`scripts/tsconfig.guide-layout.json`.
-The guide layout step in `tooling-checks` still runs the tests with Bun.
+The quality report typechecks the guide layout checker and the surviving Kubernetes rollback-anchor test through
+`scripts/tsconfig.guide-layout.json`, whose inputs are `semantic-line-breaks.ts` and `semantic-line-breaks.*.ts`.
+The `tooling-checks` job runs that rollback-anchor test with Bun; it runs no checker self-tests or guide-layout tests.
 
 The tools module's unit tests run in the text-checks job and block like any test; the ones that
 need a real linter skip there (no step sets QUALITY_REQUIRE_TOOLS), since the report's own run on
@@ -2435,9 +2435,9 @@ its `job` input, names its artifacts, its read of its own jobs and its report
 
 The steps a pull request runs: the Claude Code plugin's build, check and pack as the release
 runs them, the check that the plugin's build-input list covers what the build reads, the render
-check of every changelog fragment with the changie it installs, the guides' layout test
-(`//scripts:bun_test_semantic_line_breaks_guides`), the typecheck of the guide checker and its tests
-(`//scripts:typecheck_guide_layout`, using `scripts/tsconfig.guide-layout.json`), and the lints
+check of every changelog fragment with the changie it installs, the Kubernetes guide's historical
+rollback-anchor test (`//scripts:bun_test_semantic_line_breaks_guides`), the typecheck of the guide
+layout checker and that test (`//scripts:typecheck_guide_layout`, using `scripts/tsconfig.guide-layout.json`), and the lints
 and typechecks of `scripts/dispatch`, `scripts/github-apps`, `scripts/sessions` and
 `scripts/approval-eval`, with the typecheck of `scripts/e2e/lib`'s scripts, fixtures and tests and
 of the TypeScript drivers in `scripts/e2e` beside it.

@@ -606,9 +606,10 @@ A `duplicate` that answers the listener's own second send, made after its connec
 closed under the first, costs one, since the first may have stored the message. A role send's
 echo, repeat or `403` costs nothing only while the send has made no forward, since an earlier
 forward may have stored the message. A repeat that finds the count at 0 is refused as a new
-message is. The clients show the sentence and do not send the message again by themselves, except
-the Legion stall notice, whose sender waits the seconds and sends it again at most 3 times
-([The listener's sender limit](../README.md#the-listeners-sender-limit)).
+message is.
+The clients show the refusal's sentence.
+The [role publisher retry rules](../../docs/architecture.md#role-publisher-retries) describe how the general client, Legion's stall teller, phase reminder and daemon outbox handle refusals and retry waits.
+The [listener's sender limit](../README.md#the-listeners-sender-limit) describes the deployment settings.
 
 ## What the hub's VM runs
 

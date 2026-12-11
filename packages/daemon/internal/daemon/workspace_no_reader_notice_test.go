@@ -88,8 +88,8 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			architectRow.ID, architectRow.LeaseToken = ids.Architect.OutboxID, leaseOutboxRow(t, pool, ids.Architect.OutboxID)
 			controllerRow.ID, controllerRow.LeaseToken = ids.Controller.OutboxID, leaseOutboxRow(t, pool, ids.Controller.OutboxID)
 
-			if err := runner.notice(ctx, architectRow, architect); err != nil {
-				t.Fatalf("run the architect's row: %v", err)
+			if err := runner.notice(ctx, architectRow, architect); endsLocally(err) != !tc.delivered || tc.delivered && err != nil {
+				t.Fatalf("run the architect's row = %v, want it ended locally %t", err, !tc.delivered)
 			}
 			got := observed()
 			if !strings.HasPrefix(got.Architect.Outcome, tc.architect) || got.Architect.DeliveredAt.IsZero() == tc.delivered ||

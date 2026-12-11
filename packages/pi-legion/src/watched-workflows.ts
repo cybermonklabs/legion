@@ -38,8 +38,8 @@ interface WatchedClaim {
    * (`claimRefusedForStop`): that stop is the claim's too. */
   readonly stopHeard: () => void;
   /** The watched topics whose landed notice the process owes its session: each one a session was
-   * told waits after a 503 and not yet told landed, with the session told that it waits, or
-   * undefined once a failure other than a 503 followed that wait. The process keeps one map for
+   * told waits after a retryable answer and not yet told landed, with the session told that it
+   * waits, or undefined once another failure followed that wait. The process keeps one map for
    * every claim, so the claim that sees such a topic land tells it landed, whichever claim told
    * it waits, and a claim tells its own session of a wait the map does not name that session for
    * (`subscribeWatchedTopic`). */
@@ -131,25 +131,26 @@ function tellWatched(pi: PiApi, content: string): void {
 /**
  * Subscribes `topic` for as long as the claim's session holds the claim's role, and answers
  * whether the next watched topic is to be subscribed. Envoy's 503 (an edge listener that cannot
- * read the project's repositories answers `repositories_unknown`) is waited out as a role claim's
- * is (`claimRoleAgainOnBusy`: 1 s, doubling to 30 s, a log line per wait). The claim's session is
- * told once that the topic waits, naming Envoy's answer, and the session is told once that it
- * landed. What was told is the process's, not the claim's (`toldWaiting`): a later claim says
+ * read the project's repositories answers `repositories_unknown`) and coded 409 `stream_refused`
+ * are waited out as a role claim's are (`claimRoleAgainOnBusy`: 1 s, doubling to 30 s, a log line
+ * per wait). The claim's session is told once that the topic waits, naming Envoy's answer, and
+ * the session is told once that it landed. What was told is the process's, not the claim's
+ * (`toldWaiting`): a later claim says
  * nothing of a wait its own session was told of already, a claim of another session (after a
  * `/new` or `/resume`) tells that session the topic waits, and the subscription that lands tells
  * the landed notice an earlier claim's wait promised. A refusal because the session's stop has
  * begun (`claimRefusedForStop`) is that stop (`stopHeard`), and says nothing; one because the
  * session holds the role no more (`refusedForRoleNotHeld`) ends the watched subscriptions with
  * one log line. Any other failure is logged and told, and gives this topic up alone: a landed
- * notice it owed stays owed, and the next claim's 503 tells the wait again. Once `signal` aborts -
- * the stop, a session change or a later registration - nothing more is asked or said: an attempt
- * in flight at the abort says nothing whatever it is answered, a 503 included, since
+ * notice it owed stays owed, and the next claim's retryable answer tells the wait again. Once
+ * `signal` aborts - the stop, a session change or a later registration - nothing more is asked or
+ * said: an attempt in flight at the abort says nothing whatever it is answered, since
  * `claimRoleAgainOnBusy` calls no `log` once the signal has aborted.
  *
  * At a `/new` or `/resume` the host moves the claim's context to another session first, and the
  * session change's re-claim aborts `signal` only later, if it gets that far. So the task reads the
- * context's session (`liveSession`) before each attempt, at each 503 and at each answer, at that
- * moment: once it is not `sessionID`, the task speaks for a session the pane has left. It makes no
+ * context's session (`liveSession`) before each attempt and at each answer: once it is not
+ * `sessionID`, the task speaks for a session the pane has left. It makes no
  * attempt (the attempt throws `SessionMovedError` before it reaches Envoy), tells nothing, leaves
  * `toldWaiting` as it was, so a landed notice it owed stays owed to the claim of the session the
  * pane is on now, and ends, with one debug line where an attempt failed.
@@ -169,14 +170,14 @@ async function subscribeWatchedTopic(
       },
       { what: `subscription of ${watched}`, again: "subscribing it again" },
       {
-        log: (line, error) => {
+        log: (line) => {
           logger.warn(`[legion] ${line}`);
           if (sessionMoved()) return;
           if (toldWaiting.get(topic) === sessionID) return;
           toldWaiting.set(topic, sessionID);
           tellWatched(
             pi,
-            `legion: Envoy answered the subscription of ${watched} 503, so this session does not hear those runs yet; the controller subscribes it again after a growing wait, and says so once Envoy takes it. Envoy's answer: ${messageFor(error)}`
+            `legion: ${line}. This session does not hear those runs yet; the controller keeps trying after a growing wait, and says so once Envoy takes it.`
           );
         },
         signal,
@@ -203,7 +204,7 @@ async function subscribeWatchedTopic(
     logger.error(
       `[legion] the subscription of ${watched} failed, and it is not made again: ${messageFor(error)}`
     );
-    // The landed notice stays owed, and the wait is told again at the next 503.
+    // The landed notice stays owed, and the wait is told again at the next retryable answer.
     if (toldWaiting.has(topic)) toldWaiting.set(topic, undefined);
     tellWatched(
       pi,
@@ -215,7 +216,7 @@ async function subscribeWatchedTopic(
   if (toldWaiting.delete(topic)) {
     tellWatched(
       pi,
-      `legion: Envoy answered the subscription of ${watched} without a 503 at last; this session hears those runs now, unless Envoy's own "Envoy topics refused" notice names that topic. A run that ended while the topic waited is not delivered, so read ${entry}'s newest completed run of the ${event} event on its repository's default branch now, and take it as a delivered run.`
+      `legion: Envoy accepted the subscription of ${watched}; this session hears those runs now, unless Envoy's own "Envoy topics refused" notice names that topic. A run that ended while the topic waited is not delivered, so read ${entry}'s newest completed run of the ${event} event on its repository's default branch now, and take it as a delivered run.`
     );
   }
   return true;

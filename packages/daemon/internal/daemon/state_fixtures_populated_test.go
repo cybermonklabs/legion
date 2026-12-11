@@ -695,7 +695,7 @@ func populatedOutbox(s *seeding) populatedRows {
 	// what the row keeps as the start of its wait (record.Store.RetryOutbox's awaitsPodAt).
 	waited := at(22, 9, 17, 41)
 	s.in("the wait of LEGION-220's checker for its pod", func(ctx context.Context, tx pgx.Tx) error {
-		return s.records.RetryOutbox(ctx, tx, tried.ID, tried.LeaseToken, at(22, 9, 18, 41), waits.Error(), &waited)
+		return s.records.RetryOutbox(ctx, tx, tried.ID, tried.LeaseToken, record.OutboxRetry{NextAt: at(22, 9, 18, 41), LastError: waits.Error(), AwaitsPodAt: &waited})
 	})
 	return populatedRows{started211: started, running208: running, runningLease: lease.LeaseToken}
 }

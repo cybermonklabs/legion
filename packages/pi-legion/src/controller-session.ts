@@ -55,7 +55,7 @@ interface ClaimProgress {
 }
 
 /** Who started a claim: the controller's own claim at `session_start` or after a session change
- * (`daemon`), or a command a person typed (`typed`). It decides how long a `503` is waited out. */
+ * (`daemon`), or a command a person typed (`typed`). It decides how long a retryable role claim waits. */
 type ClaimStarter = "daemon" | "typed";
 
 export interface ControllerSession {
@@ -66,9 +66,9 @@ export interface ControllerSession {
   readonly startCommand: (context: CommandContext) => Promise<void>;
   readonly isClaimedSession: (sessionID: string) => boolean;
   readonly mintGrant: (sessionID: string) => Promise<LegionGrant>;
-  /** The session's stop has begun (`legion.ts` calls it at `session_shutdown`), R24 of
-   * dispatch://INFRA-3589: the claim's signal aborts, so a role claim the listener answered 503
-   * is not made again, and a claim that fails from then on says nothing: the daemon-launched
+  /** The session's stop has begun (`legion.ts` calls it at `session_shutdown`): the claim's signal
+   * aborts, so a role claim waiting out a 503 or coded 409 `stream_refused` is not made again,
+   * and a claim that fails from then on says nothing: the daemon-launched
    * controller's exits nothing, and the operator-launched controller's start command and re-claim
    * log and show nothing. A role claim or a notice subscription Envoy refuses because the
    * session's stop has begun (`claimRefusedForStop`) is that same stop: in RPC mode, which the
@@ -79,8 +79,8 @@ export interface ControllerSession {
 /** The host widget a session change's re-claim shows its outcome in (`reclaimAfterSessionChange`). */
 const CLAIM_WIDGET = "legion-controller-claim";
 
-/** How many tries a person's controller claim makes while the listener answers it 503: four
- * waits of 1, 2, 4 and 8 seconds, then the command fails with the listener's answer. */
+/** How many tries a person's controller claim makes while the listener answers 503 or coded
+ * 409 `stream_refused`: four waits of 1, 2, 4 and 8 seconds, then it fails with that answer. */
 export const CONTROLLER_CLAIM_BUSY_ATTEMPTS = 5;
 
 /**
@@ -140,9 +140,9 @@ export function createControllerSession(
   // The wait notices of the claim running now (`claimWith`): a session change's re-claim holds its
   // notices until it settles, and drops these once its claim landed, so no wait is shown after it.
   const waitNotices = new Set<string>();
-  // The errors a bounded role claim gave up with on the listener's 503 (`claimWith`): the one
-  // failure of a typed claim the daemon-launched controller stays up for (`claimOnce`). Any other
-  // 503, such as one to the controller-topic subscription after the role landed, is not in it.
+  // The errors a bounded role claim gave up with on a 503 or coded 409 `stream_refused`
+  // (`claimWith`): the one failure of a typed claim the daemon-launched controller stays up for
+  // (`claimOnce`). A failure of a later topic subscription is not in it.
   const roleClaimGaveUp = new WeakSet<object>();
   // Aborts as the session's stop begins (`stop`): the role claim's signal, and what tells a claim
   // the stop overtook to end quietly (`claimOnce`).
@@ -152,8 +152,8 @@ export function createControllerSession(
   // undefined until that registration.
   let watchedWorkflows: readonly WatchedTopic[] | undefined;
   // The watched topics whose landed notice this process owes: each one it told a session waits
-  // after a 503 and has not yet told landed (`subscribeWatchedTopic`), with the session it told the
-  // wait, or undefined once a failure other than a 503 followed it, so the next 503 tells it again.
+  // after a retryable subscription refusal and has not yet told landed (`subscribeWatchedTopic`),
+  // with the session it told, or undefined after another failure, so a later wait tells it again.
   // A later registration or a session change ends the watched task of the claim that told it, and
   // a task whose claim's context moved to another session leaves the map as it is, so the map is
   // the process's: whichever claim's subscription of such a topic lands tells the session it
@@ -334,11 +334,11 @@ export function createControllerSession(
   };
 
   // A claim of the daemon-launched controller that fails exits Oh My Pi, so the daemon launches it
-  // again, except a command a person typed there whose role claim gave up on the listener's 503
-  // after its counted tries (`claimWith`, `roleClaimGaveUp`): that command fails where the person
-  // reads it, and the process, which still holds what it held, stays. Any other failure of a typed
-  // claim, a 503 to its controller-topic subscription after the role landed included, exits as
-  // the daemon's own claim does, so a controller never stays up without its topics. A claim the
+  // again, except a command a person typed there whose role claim gave up on a 503 or coded
+  // 409 `stream_refused` after its counted tries (`claimWith`, `roleClaimGaveUp`): that command
+  // fails where the person reads it, and the process, which still holds what it held, stays.
+  // Any other failure of a typed claim, including a later controller-topic subscription's, exits
+  // as the daemon's own claim does, so a controller never stays up without its topics. A claim the
   // session's stop overtook (`stopped`) says nothing and exits nothing: the stop ends the process
   // itself. A claim that fails while the host's stop runs, such as a ready the daemon refuses once
   // its registration deadline retired this process, exits once that stop has ended, and at most at
@@ -510,14 +510,15 @@ export function createControllerSession(
     }
     // A claim the listener answered 503 wrote nothing - every try met a conflict, or the takeover
     // record a claim writes first did not store - or landed and stands, with only the handover of
-    // the session it replaces not recorded (`claimStandsWithoutHandover`). Either is made again
-    // after a growing wait (claimRoleAgainOnBusy), each wait logged with its attempt and the
-    // listener's answer, and the claim widget shows which of the two it waits on - that the
-    // controller holds no Envoy role yet, or that it holds the role and claims again for the
-    // handover - until the claim lands (taken down below). The bound follows who started the
-    // claim. The daemon-launched controller's own
-    // claim at `session_start` claims again, as the claim boot does, rather than exiting for a
-    // relaunch that would meet the same 503; it is bounded by the daemon's registration deadline
+    // the session it replaces not recorded (`claimStandsWithoutHandover`); and a claim it answered
+    // 409 because the message bus stream refused the claim's write, until an operator changes it,
+    // wrote nothing too. Each is made again after a growing wait (claimRoleAgainOnBusy), each wait
+    // logged with its attempt and the listener's answer, and the claim widget shows which it waits
+    // on - that the controller holds no Envoy role yet, or that it holds the role and claims again
+    // for the handover - until the claim lands (taken down below). The bound follows who started
+    // the claim. The daemon-launched controller's own claim at `session_start` claims again, as the
+    // claim boot does, rather than exiting for a relaunch that would meet the same answer; it is
+    // bounded by the daemon's registration deadline
     // (120 s x 3 by default), after which the daemon retires and relaunches a controller that never
     // reported ready, logging the claim, the reason and the launch it counts (supervise's
     // registrationDeadline). A session change there never reaches this claim: the daemon refuses a
@@ -593,11 +594,11 @@ export function createControllerSession(
         claimWidget.clear();
         claimWidget = undefined;
       }
-      // The listener's 503 thrown here is the bounded role claim giving up after its counted tries,
-      // the one failure a typed claim of the daemon-launched controller is answered on screen for
-      // (`claimOnce`). One to a claim that stands is not a claim that holds nothing: what it says
-      // is that the controller holds the role, and only the handover of the session it replaces is
-      // missing.
+      // The listener's 503 or stream-refused 409 thrown here is the bounded role claim giving up
+      // after its counted tries, the one failure a typed claim of the daemon-launched controller is
+      // answered on screen for (`claimOnce`). A 503 to a claim that stands is not a claim that
+      // holds nothing: what it says is that the controller holds the role, and only the handover of
+      // the session it replaces is missing.
       if (error instanceof Error && listenerAskedToClaimAgain(error)) {
         const gaveUp = claimStandsWithoutHandover(error)
           ? new Error(

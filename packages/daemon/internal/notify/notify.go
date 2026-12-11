@@ -16,9 +16,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 
+	"github.com/sjawhar/legion/daemon/internal/httpwait"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -118,7 +121,8 @@ func (e ErrRefusedByHolder) Error() string {
 // Message is that error, which names the subject the grant does not cover; it is bounded by
 // refusalBodyLimit as the refusal is. Sending it again changes nothing until an operator changes the
 // listener's grant. Any other 403 (one whose error does not open with the prefix, or whose body is
-// not JSON, as a proxy in front of the listener could write) stays a plain refusal, retried.
+// not JSON, as a proxy in front of the listener could write) stays a plain refusal, which
+// FinalRefusal reads by its status.
 type ErrPublishDenied struct {
 	Message string
 }
@@ -139,7 +143,7 @@ func (e ErrPublishDenied) Error() string {
 // or a message larger than NATS takes whole (413), and it answers the same message the same way
 // however often it is sent. Status is the answer's status and Message its error, bounded by
 // refusalBodyLimit as the refusal is. A 400 or 413 whose body is not such an error, as a proxy in
-// front of the listener could write, stays a plain refusal, retried.
+// front of the listener could write, stays a plain refusal, which FinalRefusal reads by its status.
 type ErrMessageRefused struct {
 	Status  int
 	Message string
@@ -147,6 +151,129 @@ type ErrMessageRefused struct {
 
 func (e ErrMessageRefused) Error() string {
 	return fmt.Sprintf("the listener refused the message itself (%d: %s)", e.Status, e.Message)
+}
+
+// ErrStreamRefused is a publish a listener that tells the stream's refusal apart answered 409
+// because the message bus stream refused the message itself, its publish to the topic or its
+// forward to the role's holder: a message or headers past the stream's maxima, a message too large
+// for the store, or a sealed stream. Its body carries the code listenerwire.CodeStreamRefused,
+// which is what this reads it by, and the answer carries no Retry-After. Message is the body's
+// error, which names the stream's own reason; it is bounded by refusalBodyLimit as the refusal is.
+// The stream refuses the same message however often it is sent, so sending it again changes
+// nothing until an operator changes the stream (replaces a sealed one, or raises the maximum it
+// refused the message under) or the message itself changes. Any other 409 (one with no such code,
+// or whose body is not JSON) stays a plain refusal, which FinalRefusal reads by its status. A
+// listener that tells this refusal apart writes the code; a listener before that answered the same
+// refusal 503 with Retry-After or 504, which this daemon reads as a failure the same message sent
+// again can cure.
+type ErrStreamRefused struct {
+	Message string
+}
+
+func (e ErrStreamRefused) Error() string {
+	return fmt.Sprintf("the message bus stream refused the message (%s)", e.Message)
+}
+
+// ErrRefused is an answer of the listener's publish route that is not its acceptance, as every
+// refusal Publish and PublishKept return carries it beside whichever of the errors above its body
+// names: Status is the answer's HTTP status and Code the code its JSON body names, its `code`
+// (listenerwire.APIError) or else its `reason` (listenerwire.RoleRefusal,
+// listenerwire.SenderRateLimited, listenerwire.CapabilityRefusal, listenerwire.RoleSendFailure),
+// "" for a body that names neither or is not JSON. A publish the listener never answered, and an
+// answer whose body could not be read to its end, carry none. FinalRefusal reads it.
+type ErrRefused struct {
+	Status int
+	Code   string
+	// TokenInvalidated reports that the broker token presentation was
+	// invalidated or already superseded; the next request uses the current token and trades only when it must.
+	TokenInvalidated bool
+}
+
+func (e ErrRefused) Error() string {
+	if e.Code == "" {
+		return fmt.Sprintf("refused with status %d and no code", e.Status)
+	}
+	return fmt.Sprintf("refused with status %d and code %s", e.Status, e.Code)
+}
+
+// ErrRetryAfter carries the listener's Retry-After floor for an HTTP 429 answer (its raw HTTP
+// Retry-After header and any sender_rate_limited body retry_after_seconds), preserved even when
+// the response body could not be read.
+type ErrRetryAfter struct {
+	Header      string
+	BodySeconds int
+}
+
+func (e ErrRetryAfter) Error() string {
+	if e.Header != "" {
+		return "retry after " + e.Header
+	}
+	return fmt.Sprintf("retry after %ds", e.BodySeconds)
+}
+
+// RetryAfter returns the wait named by a listener 429 refusal at now, parsing HTTP Retry-After
+// through internal/httpwait and keeping compatibility with body-only sender_rate_limited waits.
+func RetryAfter(err error, now time.Time) time.Duration {
+	var ra ErrRetryAfter
+	if !errors.As(err, &ra) {
+		return 0
+	}
+	wait := httpwait.ParseRetryAfter(ra.Header, now)
+	if ra.BodySeconds > 0 {
+		if bodyWait := httpwait.Seconds(uint64(ra.BodySeconds)); bodyWait > wait {
+			wait = bodyWait
+		}
+	}
+	return wait
+}
+
+// ReasonSenderRateLimited is the reason of the listener's 429 to a publish whose sending session
+// has spent its count (listenerwire.SenderRateLimited): it names the seconds after which the same
+// message is taken, so it is no final refusal.
+const ReasonSenderRateLimited = "sender_rate_limited"
+
+// FinalRefusal is the one rule of the daemon for which answers of the listener end a role message
+// for good, and returns the refusal it read, whose status and code the ERROR line that ends the
+// row names. It is final where err carries the listener's answer (ErrRefused) with a 4xx status,
+// a 409 stream_refused (ErrStreamRefused) among them, except:
+//   - an HTTP outage status (httpoutage.Is: any 5xx, 408, and every 429);
+//   - the 404 that says no live session holds the role and nothing was kept (ErrNoHolder,
+//     ErrHolderUnresponsive);
+//   - a complete 401 BROKER_TOKEN_NOT_ACTIVE whose exact presented broker token
+//     cipherclient.NewTokenTransport then had the client drop (TokenInvalidated): dropped, or
+//     already superseded, since Client.Drop keeps a newer token the client holds. Either way the
+//     refused token is not presented again by a request that reads the client's token after this
+//     refusal.
+//
+// Fixed-token, plain-transport, and absent-credential 401s, generic 401s, 403s, and all other
+// 4xx refusals remain final. A transport error or an answer whose body could not be read carries
+// no ErrRefused and is not final.
+func FinalRefusal(err error) (ErrRefused, bool) {
+	var refused ErrRefused
+	if !errors.As(err, &refused) || errors.Is(err, ErrNoHolder) || errors.Is(err, ErrHolderUnresponsive) {
+		return ErrRefused{}, false
+	}
+	if refused.Status < http.StatusBadRequest || httpoutage.Is(refused.Status) {
+		return ErrRefused{}, false
+	}
+	if refused.TokenInvalidated {
+		return ErrRefused{}, false
+	}
+	return refused, true
+}
+
+// answerCode is the code a refusal's body names (ErrRefused.Code): its `code`, else its `reason`,
+// and "" for a body that names neither or is not a JSON object. The body is read through the wire
+// package's own types, as every answer of the listener is: the code through listenerwire.APIError,
+// and the reason through listenerwire.CapabilityRefusal, whose other members are strings, so it
+// reads the `reason` member that each refusal naming a reason carries under the same name.
+func answerCode(body []byte) string {
+	var coded listenerwire.APIError
+	var reasoned listenerwire.CapabilityRefusal
+	if json.Unmarshal(body, &coded) != nil || json.Unmarshal(body, &reasoned) != nil {
+		return ""
+	}
+	return cmp.Or(coded.Code, reasoned.Reason)
 }
 
 // RoleTopicPrefix is the Envoy subject a role token is reached on (ROLE_TOPIC_PREFIX,
@@ -302,13 +429,33 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	if keep && response.StatusCode == http.StatusAccepted {
 		return published{kept: true}, nil
 	}
+	rawRetryAfter := strings.TrimSpace(response.Header.Get("Retry-After"))
 	answered, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
 	if readErr != nil {
 		// Part of a refusal is no refusal: which one it was, a role nobody holds among them,
-		// is unknown, so it is the failure a request that never got its answer is.
-		return published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
+		// is unknown, so it is the failure a request that never got its answer is. Preserve any
+		// 429 Retry-After header floor even when the body could not be read.
+		unread := unreadAnswer("publish notice to "+topic, response.Status, readErr)
+		if response.StatusCode == http.StatusTooManyRequests && rawRetryAfter != "" {
+			return published{}, fmt.Errorf("%w (%w)", unread, ErrRetryAfter{Header: rawRetryAfter})
+		}
+		return published{}, unread
 	}
-	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut))
+	code := answerCode(answered)
+	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s (%w)", topic, response.Status, excerpt(answered, cut),
+		ErrRefused{Status: response.StatusCode, Code: code, TokenInvalidated: cipherclient.TokenInvalidated(response)})
+	if response.StatusCode == http.StatusTooManyRequests {
+		var bodySeconds int
+		if code == ReasonSenderRateLimited {
+			var limited listenerwire.SenderRateLimited
+			if json.Unmarshal(answered, &limited) == nil && limited.RetryAfterSeconds > 0 {
+				bodySeconds = limited.RetryAfterSeconds
+			}
+		}
+		if rawRetryAfter != "" || bodySeconds > 0 {
+			refusal = fmt.Errorf("%w (%w)", refusal, ErrRetryAfter{Header: rawRetryAfter, BodySeconds: bodySeconds})
+		}
+	}
 	return published{}, publishRefusal(response.StatusCode, answered, refusal)
 }
 
@@ -330,17 +477,21 @@ func storedFor(body io.Reader) string {
 	return answer.Holder
 }
 
-// publishRefusal is the error a refused publish reads as: refusal, wrapping the error its body
-// names where the body is the listener's own refusal for its status (listenerwire). A 404 is
+// publishRefusal is the error a refused publish reads as: refusal, which carries the answer's
+// status and code (ErrRefused), wrapping the error its body names where the body is the
+// listener's own refusal for its status (listenerwire). A 404 is
 // listenerwire.RoleRefusal (writeRoleHolderError, packages/envoy/cmd/listener): ErrNoHolder, or
 // ErrHolderUnresponsive for a lapsed holder that is only unresponsive. A 504 is
 // listenerwire.RoleSendFailure: ErrNotDelivered for either of its reasons. A 403 is
 // listenerwire.CapabilityRefusal, ErrRefusedByHolder for reason capability, or else the
 // listenerwire.APIError of a forward the listener's own NATS grant denied, ErrPublishDenied. A 400
 // or a 413 is the listenerwire.APIError of a message the listener refused for itself,
-// ErrMessageRefused, which no retry of the same message cures. A listener of an earlier release
-// leaves some members out, which decodes as their zero values; a body that is not that JSON, as a
-// proxy in front of the listener could write, and every other status, is the plain refusal.
+// ErrMessageRefused, which no retry of the same message cures. A 409 that carries the code
+// listenerwire.CodeStreamRefused is the listenerwire.APIError of a message the stream refuses
+// however often it is sent, which only a listener that tells the stream's refusal apart answers:
+// ErrStreamRefused. A listener of an earlier release leaves some members out, which decodes as
+// their zero values; a body that is not that JSON, as a proxy in front of the listener could
+// write, and every other status, is the plain refusal.
 func publishRefusal(status int, body []byte, refusal error) error {
 	switch status {
 	case http.StatusNotFound:
@@ -372,6 +523,11 @@ func publishRefusal(status int, body []byte, refusal error) error {
 		var refused listenerwire.APIError
 		if json.Unmarshal(body, &refused) == nil && refused.Error != "" {
 			return fmt.Errorf("%w: %w", refusal, ErrMessageRefused{Status: status, Message: refused.Error})
+		}
+	case http.StatusConflict:
+		var refused listenerwire.APIError
+		if json.Unmarshal(body, &refused) == nil && refused.Code == listenerwire.CodeStreamRefused {
+			return fmt.Errorf("%w: %w", refusal, ErrStreamRefused{Message: refused.Error})
 		}
 	}
 	return refusal
