@@ -501,17 +501,13 @@ WORKDIR /repo
 # gen-go.ts writes the committed Go outputs there again, byte for byte. The stage takes the
 # toolchain stage's Go (GOTOOLCHAIN=local forbids a downloaded replacement), then the workspace's
 # module inputs in a reusable layer before copying the sources.
-COPY --from=go-toolchain /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org|direct
-RUN go version && printf 'package main\n' | gofmt
 COPY go.work go.work.sum ./
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
 COPY packages/envoy/infra/go.mod packages/envoy/infra/go.sum packages/envoy/infra/
 COPY tools/go.mod tools/go.sum tools/
 # The go-modules stage below also builds legion-carry, so it keeps tools in its workspace.
-RUN go work edit -dropuse=./packages/envoy/infra -dropuse=./tools \
-    && cd packages/envoy && go mod download
 COPY bunfig.toml bunfig.toml
 COPY contracts contracts
 COPY scripts/contracts.ts scripts/contracts.ts
