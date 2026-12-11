@@ -243,9 +243,12 @@ type planCorpusReads struct {
 	buffers int
 }
 
-// readPlanCorpusStatement runs statement under EXPLAIN (ANALYZE, BUFFERS) on connection, in its
-// generic plan or its custom one (mode), on the settings every meaning statement runs on
-// (searchMeaningScan), with no planner method turned off, and answers what it read.
+// readPlanCorpusStatement runs statement under EXPLAIN (ANALYZE, BUFFERS) on connection, on the
+// settings every meaning statement runs on (searchMeaningScan) with JIT off, and answers what it
+// read. A search statement runs prepared, in its generic plan or its custom one (mode), with no
+// planner method turned off. A BM25 read runs unprepared with its arguments, under the read's own
+// plan settings (searchBM25ReadPlanSettings), which turn sequential scans, bitmap scans and sorts
+// off; mode changes nothing there.
 func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string, statement planCorpusStatement, sql, mode string) planCorpusReads {
 	t.Helper()
 	ctx := context.Background()
@@ -384,24 +387,6 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			for _, mode := range modes {
 				with := readPlanCorpusStatement(t, connection, statement.name, statement, statement.sql, mode)
 				bare := readPlanCorpusStatement(t, connection, statement.name+" without its access tests", statement, without, mode)
-				if statement.name == "bm25Read" {
-					filter := searchBM25OwnerFilter(searchOneProject, searchParam(searchBM25ReadParams(searchSince).viewer))
-					if !strings.Contains(statement.sql, filter) {
-						t.Fatal("BM25 read has no owner filter for the plan control")
-					}
-					// Add an unindexed lookup inside the same owner filter both
-					// comparison statements use; the indexed-owner check must reject it.
-					brokenFilter := strings.Replace(filter, "i.key = s.id and ", `i.key = s.id and exists (select from issues plan_guard_control where plan_guard_control.title = s.text offset 0) and `, 1)
-					if brokenFilter == filter {
-						t.Fatal("owner filter has no issue-key lookup for the plan control")
-					}
-					mutated := strings.ReplaceAll(statement.sql, filter, brokenFilter)
-					control := readPlanCorpusStatement(t, connection, "BM25 read with an unindexed owner", statement, mutated, mode)
-					explaintest.RequireControlFails(t, "BM25 read with an unindexed owner", "the control",
-						"the indexed owner lookup check", nil, func(tb testing.TB) {
-							requireBM25OwnerIndexes(tb, statement.name, control)
-						})
-				}
 				restrictedReads := readPlanCorpusStatement(t, connection, statement.name+" for bob", bob, bob.sql, mode)
 				readableReads := readPlanCorpusStatement(t, connection, statement.name+" narrowed to bob's projects", readable, readable.sql, mode)
 				requirePlanCorpusAccessBound(t, statement.name, mode, with, bare)
@@ -417,12 +402,33 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			}
 		})
 	}
+	// The control: the one-project read with an unindexed lookup added to its owner filter, which
+	// the indexed-owner check must reject.
+	t.Run("bm25Read with an unindexed owner lookup", func(t *testing.T) {
+		parameters := searchParameters{text: projectAccessWord, project: "OPEN", limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: viewer}
+		engine, err := readSearchEngine(ctx, f.database.Pool, parameters.text)
+		if err != nil {
+			t.Fatalf("read the BM25 query: %v", err)
+		}
+		mutated := bm25ReadReplacingOwnerFilter(t, parameters.kinds.statements().bm25Read, func(filter string) string {
+			return strings.Replace(filter, "i.key = s.id and ",
+				"i.key = s.id and exists (select from issues plan_guard_control where plan_guard_control.title = s.text offset 0) and ", 1)
+		})
+		statement := planCorpusStatement{name: "bm25Read with an unindexed owner lookup", sql: mutated,
+			arguments: searchBM25ReadArguments(parameters, engine), bm25Read: true}
+		control := readPlanCorpusStatement(t, connection, statement.name, statement, statement.sql, "custom")
+		explaintest.RequireControlFails(t, statement.name, "the control", "the indexed owner lookup check", nil, func(tb testing.TB) {
+			requireBM25OwnerIndexes(tb, statement.name, control)
+		})
+	})
 }
 
-// Each live owner probe must use its key rather than scan a growing table per candidate.
+// requireBM25OwnerIndexes fails tb where the BM25 read reads a growing table whole or through an
+// index with no condition: each live owner probe must use its key rather than scan the table for
+// every candidate.
 func requireBM25OwnerIndexes(tb testing.TB, name string, reads planCorpusReads) {
 	tb.Helper()
-	for _, table := range []string{"issues", "artifacts", "document_search", "comments", "asks", "messages"} {
+	for _, table := range planCorpusGrowingTables {
 		if reads.whole[table] != 0 {
 			tb.Errorf("%s reads %s with %d whole-table scans", name, table, reads.whole[table])
 		}

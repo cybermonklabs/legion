@@ -34,8 +34,17 @@ EOF
 cat >"$tmp/bin/psql" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_PSQL_LOG"
+# The server fails its first FAKE_STARTING tries of `select 1` and answers nothing else before it
+# has answered one, as a server still starting does.
 case "$*" in
-  *'show pg_textsearch.compress_segments'*) [ "$FAKE_COMPRESSION" != error ] || exit 99; printf '%s\n' "$FAKE_COMPRESSION" ;;
+  *' -c select 1')
+    tries=$(($(cat "$FAKE_PSQL_LOG.tries" 2>/dev/null || echo 0) + 1))
+    printf '%s\n' "$tries" >"$FAKE_PSQL_LOG.tries"
+    [ "$tries" -gt "$FAKE_STARTING" ] || exit 2
+    : >"$FAKE_PSQL_LOG.ready" ;;
+  *'show pg_textsearch.compress_segments'*)
+    [ "$FAKE_STARTING" -eq 0 ] || [ -e "$FAKE_PSQL_LOG.ready" ] || exit 2
+    [ "$FAKE_COMPRESSION" != error ] || exit 99; printf '%s\n' "$FAKE_COMPRESSION" ;;
   *'select 1 from pg_database'*) printf '%s\n' "$FAKE_DATABASE_EXISTS" ;;
   *) exit 99 ;;
 esac
@@ -44,7 +53,7 @@ printf '#!/usr/bin/env bash\nexit 99\n' >"$tmp/bin/pg_restore"
 chmod +x "$tmp/bin/"*
 
 run_case() {
-  local name=$1 command=$2 missing=$3 running=${4:-false} compression=${5:-off} database_exists=${6:-1}
+  local name=$1 command=$2 missing=$3 running=${4:-false} compression=${5:-off} database_exists=${6:-1} starting=${7:-0}
   mkdir -p "$tmp/$name"
   : >"$tmp/$name/aws.log"
   : >"$tmp/$name/docker.log"
@@ -53,7 +62,7 @@ run_case() {
   env PATH="$tmp/bin:$PATH" DISPATCH_BACKUP_BUCKET=fixture DISPATCH_CORPUS_DIR="$tmp/$name" \
     FAKE_AWS_LOG="$tmp/$name/aws.log" FAKE_DOCKER_LOG="$tmp/$name/docker.log" FAKE_PSQL_LOG="$tmp/$name/psql.log" \
     FAKE_DOCKER_CMD="$command" FAKE_DOCKER_MISSING="$missing" FAKE_RUNNING="$running" \
-    FAKE_COMPRESSION="$compression" FAKE_DATABASE_EXISTS="$database_exists" \
+    FAKE_COMPRESSION="$compression" FAKE_DATABASE_EXISTS="$database_exists" FAKE_STARTING="$starting" \
     bash "$script" >"$tmp/$name/out" 2>"$tmp/$name/err" || status=$?
 }
 
@@ -97,11 +106,12 @@ done
 printf 'PASS: running servers with compression on are refused before reuse or download\n'
 
 run_case running-unreadable '[]' false true error
-if [ "$status" -eq 0 ] || [ -s "$tmp/running-unreadable/aws.log" ] || [ -s "$tmp/running-unreadable/out" ]; then
-  printf 'FAIL: a running server whose compression cannot be read must not be reused or downloaded into\n' >&2
+if [ "$status" -ne 1 ] || [ -s "$tmp/running-unreadable/aws.log" ] || [ -s "$tmp/running-unreadable/out" ] ||
+   ! grep -qxF 'dispatch-corpus-pg on port 55433 did not answer show pg_textsearch.compress_segments; start it again or create another corpus container with DISPATCH_CORPUS_CONTAINER and DISPATCH_CORPUS_PORT' "$tmp/running-unreadable/err"; then
+  printf 'FAIL: a running server whose compression cannot be read must be refused, naming it, before reuse or download\n' >&2
   exit 1
 fi
-printf 'PASS: a running server whose compression cannot be read is refused\n'
+printf 'PASS: a running server whose compression cannot be read is refused with its own line\n'
 
 run_case running-off '[]' false true off
 # The printed URL is the corpus database on the default port; its fixed dev password is the
@@ -116,41 +126,58 @@ if [ "$status" -ne 0 ] || [ -s "$tmp/running-off/aws.log" ] ||
 fi
 printf 'PASS: running server with compression off and the corpus is reused\n'
 
-# Run this harness against disposable copies with each guard removed. The named failure must
-# appear: a nonzero exit from an unrelated error is not evidence that the assertion caught it.
-if [ "${CORPUS_COPY_CONTROL:-0}" != 1 ] && [ -z "${CORPUS_COPY_SCRIPT:-}" ]; then
+# A running server that is still starting fails its first `select 1`: the script waits for it, and
+# then reads its setting and reuses the corpus.
+run_case running-starting '[]' false true off 1 1
+if [ "$status" -ne 0 ] || [ -s "$tmp/running-starting/aws.log" ] || [ "$(<"$tmp/running-starting/psql.log.tries")" -lt 2 ] ||
+   [[ "$(<"$tmp/running-starting/out")" != 'DATABASE_URL='* ]]; then
+  printf 'FAIL: a running server that is still starting must be waited for, then reused\n' >&2
+  exit 1
+fi
+printf 'PASS: a running server that is still starting is waited for, then reused\n'
+
+# control_must_fail runs this harness against the disposable copy in $tmp/control with one guard
+# removed, and fails unless the run fails with expected, the failure of the guard's own case: a
+# nonzero exit from an unrelated error is not evidence that the assertion caught it.
+control_must_fail() {
+  local what=$1 expected=$2
+  if env CORPUS_COPY_SCRIPT="$tmp/control/corpus-copy.sh" bash "$0" >"$tmp/control/out" 2>"$tmp/control/err"; then
+    printf 'FAIL: %s guard removal escaped the test\n' "$what" >&2
+    exit 1
+  fi
+  if ! grep -qF "$expected" "$tmp/control/err"; then
+    printf 'FAIL: %s control failed for an unexpected reason\n' "$what" >&2
+    cat "$tmp/control/err" >&2
+    exit 1
+  fi
+}
+
+# Run this harness against disposable copies with each guard removed; the control runs set
+# CORPUS_COPY_SCRIPT, so they run no controls of their own.
+if [ -z "${CORPUS_COPY_SCRIPT:-}" ]; then
   mkdir -p "$tmp/control/lib"
   cp "$script" "$tmp/control/corpus-copy.sh"
-  cp "$here/lib/pg-url.sh" "$here/lib/pg-compression.sh" "$tmp/control/lib/"
+  cp "$here/lib/pg-url.sh" "$tmp/control/lib/"
   printf 'pg_container_compression_off() { return 0; }\n' >"$tmp/control/lib/pg-compression.sh"
-  if env CORPUS_COPY_CONTROL=1 CORPUS_COPY_SCRIPT="$tmp/control/corpus-copy.sh" bash "$0" >"$tmp/control/out" 2>"$tmp/control/err"; then
-    printf 'FAIL: stopped-container guard removal escaped the test\n' >&2
-    exit 1
-  fi
-  if ! grep -qF 'FAIL: unflagged stopped container must be refused before download or start' "$tmp/control/err"; then
-    printf 'FAIL: stopped-container control failed for an unexpected reason\n' >&2
-    cat "$tmp/control/err" >&2
-    exit 1
-  fi
+  control_must_fail stopped-container 'FAIL: unflagged stopped container must be refused before download or start'
 
   cp "$here/lib/pg-compression.sh" "$tmp/control/lib/pg-compression.sh"
-  original="$(<"$script")"
-  needle='if [ "$compression" != off ]; then'
-  replacement='if false; then'
-  mutant="${original/"$needle"/"$replacement"}"
-  if [ "$mutant" = "$original" ]; then
-    printf 'FAIL: could not remove the running-server guard for the control\n' >&2
-    exit 1
-  fi
-  printf '%s\n' "$mutant" >"$tmp/control/corpus-copy.sh"
-  if env CORPUS_COPY_CONTROL=1 CORPUS_COPY_SCRIPT="$tmp/control/corpus-copy.sh" bash "$0" >"$tmp/control/out" 2>"$tmp/control/err"; then
-    printf 'FAIL: running-server guard removal escaped the test\n' >&2
-    exit 1
-  fi
-  if ! grep -qF 'FAIL: a running server with compression on must be refused before reuse or download' "$tmp/control/err"; then
-    printf 'FAIL: running-server control failed for an unexpected reason\n' >&2
-    cat "$tmp/control/err" >&2
-    exit 1
-  fi
-  printf 'PASS: removing either guard makes its behavioral assertion fail\n'
+  # mutant_must_fail writes the script with needle replaced by replacement as the control's copy,
+  # and runs it through control_must_fail.
+  mutant_must_fail() {
+    local what=$1 needle=$2 replacement=$3 expected=$4 original mutant
+    original="$(<"$script")"
+    mutant="${original/"$needle"/"$replacement"}"
+    if [ "$mutant" = "$original" ]; then
+      printf 'FAIL: could not remove the %s guard for the control\n' "$what" >&2
+      exit 1
+    fi
+    printf '%s\n' "$mutant" >"$tmp/control/corpus-copy.sh"
+    control_must_fail "$what" "$expected"
+  }
+  mutant_must_fail running-server 'if [ "$compression" != off ]; then' 'if false; then' \
+    'FAIL: a running server with compression on must be refused before reuse or download'
+  mutant_must_fail starting-server 'wait_for_server || true' ':' \
+    'FAIL: a running server that is still starting must be waited for, then reused'
+  printf 'PASS: removing any of the three guards makes its behavioral assertion fail\n'
 fi

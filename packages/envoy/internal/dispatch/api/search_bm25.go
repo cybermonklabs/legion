@@ -128,12 +128,11 @@ func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchB
 // Each correlated probe ends in OFFSET 0 to hold it to the item-key lookup instead
 // of letting the planner turn it into a whole-table hashed scan.
 //
-// On 2026-12-11, EXPLAIN (ANALYZE, BUFFERS) measured 72f062dd5b4321994405ed8f590f9643c977e7df
-// with the then-uncommitted review fixes on a 701,617-row production-shaped copy, of which 301,928
-// rows matched "spec". PostgreSQL 18.6 had compression off and JIT off as the pool sets it.
-// It compared this filter with an indexed project-label filter (which cannot replace the
-// live-owner check). The warm execution-time ranges below are five runs, fastest first, in
-// milliseconds, owner filter / label filter:
+// EXPLAIN (ANALYZE, BUFFERS) of the read and of the count, on a 701,617-row production-shaped copy
+// of which 301,928 rows match "spec", on PostgreSQL 18.6 with compression off and JIT off as the
+// pool sets it, compared this filter with an indexed project-label filter as the baseline (the
+// label cannot replace the live-owner check). The ranges below are five warm runs, fastest first,
+// in milliseconds, owner filter / label filter:
 //
 //	                      one project                 two projects
 //	read "spec"           637.975–694.929 / 613.782–690.653   567.712–716.308 / 571.803–1057.018
@@ -183,7 +182,7 @@ func searchBM25KindFilter(kinds searchKinds) string {
 
 // searchBM25NameQuery is the parameter of the bm25 read that binds the query as a name reads it
 // (searchBM25ReadArguments, store.SearchNameWords): the one after the viewer.
-func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(p.seen+2) }
+func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(p.viewer+1) }
 
 // searchBM25ReadSQL is the bm25 read: the best matches of the words, after every narrowing the
 // search names and the reader's visibility, in two lists, the body list and the title list, each

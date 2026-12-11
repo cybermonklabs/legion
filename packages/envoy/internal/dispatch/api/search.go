@@ -679,8 +679,9 @@ const searchViewer = `(select q.viewer from q)`
 // read that project now (access.ProjectClause over searchViewer), and no row of no project: it is
 // the test of an arm whose rows each belong to a project - an issue, a document of a project, a
 // message on an issue. Candidate arms bind it, searchOwnedReadable or searchLabelReadable before
-// their limit, so unreadable rows take no place in a limit, count or rank. Each is written in the
-// form searchPlanNeutral gives it.
+// their limit, and the BM25 read binds its own viewer's form of the first two in every scan and
+// in the count (searchBM25OwnerFilter), so unreadable rows take no place in a limit, count or
+// rank. Each is written in the form searchPlanNeutral gives it.
 func searchReadable(project string) string {
 	return searchPlanNeutral(access.ProjectClause(project, searchViewer))
 }

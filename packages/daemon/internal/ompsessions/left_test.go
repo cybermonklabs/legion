@@ -947,8 +947,10 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 
 // heldAppend runs the client's Append to the session at path while the admin holds its row FOR
 // UPDATE. It waits up to leftBound to see the backend wait and then holds the row for leftRowHold,
-// giving left timeouts time to act. It answers the application_name the watcher read while the
-// backend waited, "" where it never saw it wait, or why the admin could not hold the row.
+// giving left timeouts time to act; an Append that returns first, before it waits for the row or
+// once a timeout ended it, ends the wait and the hold at once. It answers the application_name the
+// watcher read while the backend waited, "" where it never saw it wait, or why the admin could not
+// hold the row.
 func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string, backend uint32, o *leftOutcome) (string, error) {
 	lock, err := r.admin.Begin(ctx)
 	if err != nil {
@@ -964,9 +966,15 @@ func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string
 	}
 	done := make(chan error, 1)
 	go func() { done <- client.appendTo(ctx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt) }()
-	shown := ""
+	shown, returned := "", false
 	deadline := time.Now().Add(leftBound)
-	for shown == "" && time.Now().Before(deadline) {
+	for shown == "" && !returned && time.Now().Before(deadline) {
+		select {
+		case err = <-done:
+			returned = true
+			continue
+		default:
+		}
 		var name string
 		var waiting bool
 		if err := r.watcher.QueryRow(ctx, "SELECT application_name, "+lockwaittest.Waiting+" FROM pg_catalog.pg_stat_activity WHERE pid = $1",
@@ -976,15 +984,19 @@ func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	time.Sleep(leftRowHold)
+	if !returned {
+		time.Sleep(leftRowHold)
+	}
 	if err := lock.Commit(ctx); err != nil {
 		_ = lock.Rollback(ctx)
 		return shown, fmt.Errorf("release the session's row: %w", err)
 	}
-	select {
-	case err = <-done:
-	case <-time.After(leftBound):
-		err = fmt.Errorf("Append did not return within %s of the row's release", leftBound)
+	if !returned {
+		select {
+		case err = <-done:
+		case <-time.After(leftBound):
+			err = fmt.Errorf("Append did not return within %s of the row's release", leftBound)
+		}
 	}
 	if o.ran("Append", err) != nil {
 		o.fail(condOperations, "Append while the admin held the row for at least %s = %v", leftRowHold, err)

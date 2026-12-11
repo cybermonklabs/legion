@@ -34,10 +34,28 @@ done
 readonly admin_url="postgres://postgres:dispatch@127.0.0.1:${port}/postgres?sslmode=disable"
 readonly database_url="postgres://postgres:dispatch@127.0.0.1:${port}/${database}?sslmode=disable"
 
+# wait_for_server waits up to 120 seconds for the server on the port to answer, and says whether
+# it did.
+wait_for_server() {
+  local _
+  for _ in $(seq 1 120); do
+    if pg_url_run "$admin_url" psql --quiet -c 'select 1' >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
 if docker container inspect "$container" >/dev/null 2>&1; then
   running="$(docker container inspect --format '{{.State.Running}}' "$container")"
   if [ "$running" = true ]; then
-    compression="$(pg_url_run "$admin_url" psql --quiet --tuples-only --no-align -c 'show pg_textsearch.compress_segments')"
+    # A running container's server may still be starting; its setting is read once it answers.
+    wait_for_server || true
+    if ! compression="$(pg_url_run "$admin_url" psql --quiet --tuples-only --no-align -c 'show pg_textsearch.compress_segments' 2>/dev/null)"; then
+      printf '%s on port %s did not answer show pg_textsearch.compress_segments; start it again or create another corpus container with DISPATCH_CORPUS_CONTAINER and DISPATCH_CORPUS_PORT\n' "$container" "$port" >&2
+      exit 1
+    fi
     if [ "$compression" != off ]; then
       printf '%s runs with pg_textsearch.compress_segments %s, not off; retain its data and create another corpus container with DISPATCH_CORPUS_CONTAINER and DISPATCH_CORPUS_PORT\n' "$container" "$compression" >&2
       exit 1
@@ -74,13 +92,10 @@ else
   # Existing containers passed the stopped-command or running-server check above.
   docker start "$container" >/dev/null
 fi
-for _ in $(seq 1 120); do
-  if pg_url_run "$admin_url" psql --quiet -c 'select 1' >/dev/null 2>&1; then
-    break
-  fi
-  sleep 1
-done
-pg_url_run "$admin_url" psql --quiet -c 'select 1' >/dev/null
+if ! wait_for_server; then
+  printf '%s on port %s did not answer within 120 seconds\n' "$container" "$port" >&2
+  exit 1
+fi
 
 DISPATCH_ADMIN_URL="$admin_url" bash "$(dirname "$0")/restore-dispatch-dump.sh" "$dump" "$database" >/dev/null
 printf 'restored %s into %s; the downloaded dump is deleted\n' "$newest" "$container" >&2

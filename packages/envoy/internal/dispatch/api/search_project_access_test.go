@@ -999,13 +999,7 @@ func TestBM25ReadRejectsPrivateCandidates(t *testing.T) {
 			if tc.rankedTitle {
 				statement = rankedTitleScansAlone(t, statement, parameters)
 			}
-			filter := searchBM25OwnerFilter(searchOneProject, searchParam(searchBM25ReadParams(searchSince).viewer))
-			if !strings.Contains(statement, filter) {
-				t.Fatal("read has no owner filter for the control to remove")
-			}
-			// Keep the project and viewer arguments in the simple-protocol control even
-			// though it deliberately removes the predicates that consume them.
-			without := strings.ReplaceAll(statement, filter, "($2::text is not null and "+searchParam(searchBM25ReadParams(searchSince).viewer)+"::text is not null)")
+			without := bm25ReadWithoutOwnerFilter(t, statement)
 			control := bm25ReadAnswerOf(t, ctx, f.database, without, parameters)
 			got := bm25ReadAnswerOf(t, ctx, f.database, statement, parameters)
 			for _, kind := range tc.kinds {
@@ -1065,11 +1059,7 @@ func TestBM25PrivateCrowdTakesNoCandidatePlace(t *testing.T) {
 		t.Run(query, func(t *testing.T) {
 			parameters := searchParameters{text: query, kinds: kinds, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
 			statement := parameters.kinds.statements().bm25Read
-			filter := searchBM25OwnerFilter(searchOneProject, searchParam(searchBM25ReadParams(searchSince).viewer))
-			if !strings.Contains(statement, filter) {
-				t.Fatal("read has no owner filter for the control to remove")
-			}
-			without := strings.ReplaceAll(statement, filter, "($2::text is not null and "+searchParam(searchBM25ReadParams(searchSince).viewer)+"::text is not null)")
+			without := bm25ReadWithoutOwnerFilter(t, statement)
 			control := bm25ReadAnswerOf(t, ctx, f.database, without, parameters)
 			got := bm25ReadAnswerOf(t, ctx, f.database, statement, parameters)
 			contains := func(read searchBM25Read) bool {
