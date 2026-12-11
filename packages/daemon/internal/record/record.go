@@ -2706,7 +2706,7 @@ const (
 // no pull request is there (workflow's pullRequestMissing), the implementer's completion of
 // implementing (api's implementationPullRequest), and the store's list of the issues whose
 // completion waits for a pull request record (HandedOffWithoutOpenOrMergedPullRequest), which
-// reads each issue's task pull requests and asks it of each, so no query keeps a list of its own.
+// reads the pull request each selected run names, so no query keeps a state list of its own.
 var implementationMoveStates = []PullRequestState{PullRequestOpen, PullRequestMerged}
 
 // LetsImplementationMove reports whether pr lets an issue's implementation move on

@@ -1051,8 +1051,12 @@ func (s *Store) idleRecordsOf() IdleRecords {
 
 // idleIssueSQL is readIdleView's read of the issue and its tree root. The root's generation it
 // reads is the tree's run, root.tree_generation, which fences the release and the close it decides:
-// a root's next change raises the root's own generation and ends no member's pod.
-var idleIssueSQL = builtSQL(`select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
+// a root's next change raises the root's own generation and ends no member's pod. The materialized
+// claims relation scopes RunningColumn's recorded agent-role lookups to this issue and project
+// once, through claims_issue, instead of probing the token index for every plan step.
+var idleIssueSQL = builtSQL(`with claims as materialized (
+		select token, role from claims where issue = $1 and project = $2)
+	select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
 		root.phase, root.status, root.tree_generation, root.linger_until,
 		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`)
@@ -1099,11 +1103,18 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		return pods.IdleView{}, fmt.Errorf("read %s for its idle view: %w", issue, err)
 	}
 	view.Generation, view.Root.Generation = uint64(issueGeneration), uint64(rootGeneration)
+	// Read each claim's idle facts and the inputs to ServingAt together. The record reader fills
+	// the claim's stored-run work below, then ReadServing applies the supervisor's one rule to
+	// this same claim snapshot; two agents on one role never share serving entries.
+	var served []supervise.Claim
 
 	claims, err := tx.Query(ctx, `select c.token, c.role, c.state, c.plugin_contract,
 		c.last_start_row, c.activity_at, c.activity_background, c.activity_kinds, c.activity_next_reminder_at,
 		c.update_round, c.updated_at, c.locator is not null, c.suspended_by,
-		greatest(d.delivered_at, d.confirmed_at), c.last_turn_start
+		greatest(d.delivered_at, d.confirmed_at), c.last_turn_start,
+		c.serving_generation, c.served_entry, c.role_entries, c.update_signalled_at,
+		d.delivery_id is not null, coalesce(d.delivery_id, ''), coalesce(d.phase, ''), coalesce(d.generation, 0), coalesce(d.entry, 0),
+		d.delivered_at, d.confirmed_at, coalesce(d.prompted, false), coalesce(d.role, '')
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token
 		where c.project = $1 and c.issue = $2 order by c.token`, project, issue)
 	if err != nil {
@@ -1112,11 +1123,21 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	defer claims.Close()
 	for claims.Next() {
 		var c pods.IdleClaim
+		var of supervise.Claim
+		var pending supervise.Delivery
+		var servingGeneration, pendingGeneration int64
+		var roleEntries []byte
+		var pendingPhase, pendingRole string
+		var hasPending bool
+		var delivered, confirmed *time.Time
 		var token, role, state, kinds, suspendedBy string
 		var activityAt, reminder, lastTurn, lastTurnStart *time.Time
 		if err := claims.Scan(&token, &role, &state, &c.PluginContract, &c.LastStartRow,
 			&activityAt, &c.ActivityBackground, &kinds, &reminder, &c.UpdateRound, &c.UpdatedAt,
-			&c.HasProcess, &suspendedBy, &lastTurn, &lastTurnStart); err != nil {
+			&c.HasProcess, &suspendedBy, &lastTurn, &lastTurnStart,
+			&servingGeneration, &of.ServedEntry, &roleEntries, &of.UpdateSignalledAt,
+			&hasPending, &pending.ID, &pendingPhase, &pendingGeneration, &pending.Entry,
+			&delivered, &confirmed, &pending.Prompted, &pendingRole); err != nil {
 			return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
 		}
 		c.Token, c.Role, c.State = claim.Token(token), claim.Role(role), supervise.ClaimState(state)
@@ -1127,22 +1148,18 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 			c.ActivityKinds = strings.Split(kinds, ",")
 		}
 		view.Claims = append(view.Claims, c)
+		of.Token, of.Role, of.ServingGeneration, of.UpdateRound = c.Token, c.Role, uint64(servingGeneration), c.UpdateRound
+		if of.RoleEntries, err = supervise.DecodeRoleEntries(roleEntries); err != nil {
+			return pods.IdleView{}, fmt.Errorf("read the entries of claim %s for its idle view: %w", token, err)
+		}
+		if hasPending {
+			pending.Phase, pending.Role, pending.Generation = phase.Phase(pendingPhase), claim.Role(pendingRole), uint64(pendingGeneration)
+			pending.DeliveredAt, pending.ConfirmedAt = orZero(delivered), orZero(confirmed)
+			of.Pending = &pending
+		}
+		served = append(served, of)
 	}
 	if err := claims.Err(); err != nil {
-		return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
-	}
-	// The run and the entry each claim serves are supervise.Claim.ServingAt's answer at the
-	// issue's run and phase, the one reading every reader of what a claim owes takes
-	// (pods.IdleClaim.ReadServing), so the claims are read again as the supervisor reads them
-	// (claimSelect) and that rule is applied rather than written a second time: it reads the
-	// pending delivery, the run and the entry the claim last served and its update round
-	// together. So the reminder hold reads a fresh claim whose first task of the run is not yet
-	// delivered as serving that task's run and entry, as the owed answer does. The two reads are
-	// joined by token, the one name of a claim: two claims of one issue can hold one role (the
-	// claim of an agent working a step of another role, beside that role's own claim), so each
-	// claim serves what its own row says.
-	served, err := readClaims(ctx, tx, " where c.project = $1 and c.issue = $2", project, issue)
-	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
 	}
 	if records != nil {
@@ -1155,12 +1172,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		if view.Claims[i].WorkTask != "" {
 			at = view.Claims[i].WorkPhase
 		}
-		for _, c := range served {
-			if c.Token == view.Claims[i].Token {
-				view.Claims[i].ReadServing(c, view.Generation, at)
-				break
-			}
-		}
+		view.Claims[i].ReadServing(served[i], view.Generation, at)
 	}
 
 	// The rows of a close are read with the rows that wait for a role, in the one statement:

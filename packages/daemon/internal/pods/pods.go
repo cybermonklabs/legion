@@ -434,18 +434,27 @@ func AgentWaitersColumn(key, generation string) string {
 
 // stepsColumn is the read RunningColumn, StoppedColumn, ActsColumn and AgentWaitersColumn make, of
 // the tasks the SQL condition which names, over their alias t, in the SQL order order names.
+// Pick the steps before resolving their distinct named agents, so sharing an agent across tasks
+// reads its claim once. Join those materialized roles as a set, not a per-step subquery.
+// The parenthesized groups keep each concatenation chain short, so the claims walk reads every
+// statement that embeds this text within its depth (internal/textcheck/claimwalk's maxDepth, 64).
 func stepsColumn(key, generation, which, order string) string {
-	return `case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
-		`coalesce((select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind, ` +
-		`'position', t.position, 'role', coalesce(a.role, ''), 'key', coalesce(a.agent_key, ''), 'agent', coalesce(a.agent, ''), ` +
-		`'at', coalesce(a.position, 0), 'of_another_role', coalesce(a.of_another_role, false)) order by ` + order + `) ` +
-		`from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position, ` +
-		OfAnotherRoleSQL("s") + ` as of_another_role from plan_steps s ` +
-		`where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
-		`and (t.running_kind = 'step' and s.position = t.position or t.running_kind in ('retro', 'merge') and s.type = 'implementation') ` +
-		`order by s.position desc limit 1) a on true ` +
-		`where t.issue = ` + key + ` and t.generation = ` + generation + ` and ` + which + ` ` +
-		`and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)), '[]') end`
+	return (`case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
+		`coalesce((with task_steps as materialized (`) +
+		(`select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, t.step_wait_since,
+			a.role, a.agent_key, a.agent, a.position as at
+			from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s
+			where s.issue = t.issue and s.generation = t.generation and s.task = t.task
+			and (t.running_kind = 'step' and s.position = t.position or t.running_kind in ('retro', 'merge') and s.type = 'implementation')
+			order by s.position desc limit 1) a on true
+			where t.issue = ` + key + ` and t.generation = ` + generation + ` and ` + which +
+			` and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)),
+			` + AgentRolesCTE("task_steps") + ` `) +
+		(`select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind,
+			'position', t.position, 'role', coalesce(t.role, ''), 'key', coalesce(t.agent_key, ''), 'agent', coalesce(t.agent, ''),
+			'at', coalesce(t.at, 0), 'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +
+			`, false)) order by ` + order + `)
+			from task_steps t ` + AgentRoleJoinSQL("t") + `), '[]') end`)
 }
 
 // ClaimRolesOf lists canonical role-claim identities from the deployment, including Legion's
@@ -493,28 +502,52 @@ func ClaimNameReserved(ctx context.Context, name claim.Agent, role claim.Role) b
 	return slices.Contains(roles, claim.Role(name))
 }
 
-// AgentRoleSQL is the own role of the named agent on a plan_steps row. Its claim's recorded role
-// decides after that claim exists. Before then, its first step in the current plan supplies the
-// role, by task id byte for byte (collate "C") and then place: the one order record.NameAgents
-// names new agents in, so the role an agent is named for is the role that owns it. Starts, busy
-// checks and pod-slot Apps read this expression; a stored run's worker remains its own recorded
-// claim, independent of later plan changes.
+// AgentRoleSQL is the own role of a named agent identified by issue, generation and agent.
+// Its claim's recorded role decides after that claim exists. Before then, its first step in the
+// current plan supplies the role, by task id byte for byte (collate "C") and then place: the one
+// order record.NameAgents names new agents in. AgentRolesSQL applies this expression only after
+// deduplicating the agents a read needs. A stored run's worker remains its own recorded claim,
+// independent of later plan changes.
+// The parenthesized groups here and in AgentRolesSQL, AgentRoleJoinSQL and OfAnotherRoleSQL keep
+// each concatenation chain short, so the claims walk reads every statement that embeds them within
+// its depth (internal/textcheck/claimwalk's maxDepth, 64).
 func AgentRoleSQL(step string) string {
-	token := `'legion-' || (select regexp_replace(lower(agent_issue.project), '[^a-z0-9]', '', 'g') from issues agent_issue ` +
-		`where agent_issue.key = ` + step + `.issue) || '-' || lower(` + step + `.issue) || '-' || ` + step + `.agent`
-	return `coalesce(` +
-		`(select nullif(agent_claim.role, '') from claims agent_claim where agent_claim.token = ` + token + `), ` +
-		`(select agent_step.role from plan_steps agent_step where agent_step.issue = ` + step + `.issue ` +
-		`and agent_step.generation = ` + step + `.generation and agent_step.agent = ` + step + `.agent ` +
-		`and agent_step.agent_key <> 'owner' order by agent_step.task collate "C", agent_step.position limit 1))`
+	token := (`'legion-' || (select regexp_replace(lower(agent_issue.project), '[^a-z0-9]', '', 'g') from issues agent_issue ` +
+		`where agent_issue.key = ` + step + `.issue) || '-' || lower(` + step + `.issue) || '-' || `) + step + `.agent`
+	return (`coalesce((select nullif(agent_claim.role, '') from claims agent_claim where agent_claim.token = ` + token + `), `) +
+		(`(select agent_step.role from plan_steps agent_step where agent_step.issue = ` + step + `.issue ` +
+			`and agent_step.generation = ` + step + `.generation and agent_step.agent = ` + step + `.agent ` +
+			`and agent_step.agent_key <> 'owner' order by agent_step.task collate "C", agent_step.position limit 1))`)
 }
 
-// OfAnotherRoleSQL compares a named plan step's role with its agent's own role (AgentRoleSQL).
-// Owner and unnamed migrated steps have no named issue agent. Every plan-step projection uses
-// this comparison; after a run starts, readers take the worker from that run's stored claim.
+// AgentRolesSQL reads one own role for each distinct named agent of the bounded steps relation.
+// AgentRolesCTE materializes it before a join to the steps, so a claim's token is probed once even
+// when several steps share the name. Owner and unnamed migrated steps name no agent.
+func AgentRolesSQL(steps string) string {
+	return (`select agent.issue, agent.generation, agent.agent, ` + AgentRoleSQL("agent") + ` as role `) +
+		(`from (select distinct issue, generation, agent from ` + steps + ` where agent <> '' and agent_key <> 'owner') agent`)
+}
+
+// AgentRolesCTE declares agent_roles, the materialized AgentRolesSQL of the bounded steps
+// relation, for a statement that joins it to each of those steps by AgentRoleJoinSQL.
+func AgentRolesCTE(steps string) string {
+	return `agent_roles as materialized (` + AgentRolesSQL(steps) + `)`
+}
+
+// AgentRoleJoinSQL joins the plan step alias step to its agent's row of agent_roles
+// (AgentRolesCTE) as agent_role, by issue, generation and agent. That relation holds one row for
+// each distinct named agent, so the join repeats no step; OfAnotherRoleSQL reads its role.
+func AgentRoleJoinSQL(step string) string {
+	return (`left join agent_roles agent_role on agent_role.issue = ` + step + `.issue`) +
+		(` and agent_role.generation = ` + step + `.generation and agent_role.agent = ` + step + `.agent`)
+}
+
+// OfAnotherRoleSQL compares the plan step alias step with its agent's own role, agent_role.role,
+// which AgentRoleJoinSQL joins. Owner and unnamed migrated steps have no named issue agent. After
+// a run starts, readers take the worker from that run's stored claim.
 func OfAnotherRoleSQL(step string) string {
-	return `(` + step + `.agent <> '' and ` + step + `.agent_key <> 'owner' and ` +
-		step + `.role <> ` + AgentRoleSQL(step) + `)`
+	return (`(` + step + `.agent <> '' and ` + step + `.agent_key <> 'owner' and `) +
+		(step + `.role <> agent_role.role)`)
 }
 
 // DecodeRunning reads what RunningColumn, StoppedColumn and ActsColumn answer: planned is false
