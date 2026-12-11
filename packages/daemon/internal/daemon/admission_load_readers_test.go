@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 )
 
@@ -73,6 +74,10 @@ const (
 	// earlier boot ran it (internal/daemon's repairCutoverMergers).
 	loadCutoverRepairMsg = "cutover merger repair: owed a start to "
 	loadCutoverDuplicate = "; the repair ran at an earlier boot"
+	// loadNotStoredMsg is intake's line for a delivered Dispatch fact it dropped because its
+	// read-back found no event Dispatch stores of its event_id, or because its event_id names none
+	// (intake's dropNotStored): load the rig published that the daemon never applied.
+	loadNotStoredMsg = intake.DispatchEventNotStoredLine
 )
 
 // loadLine is one line of the daemon's JSON log: its time, level and message, and each attribute
@@ -680,6 +685,34 @@ func (l loadLine) cutoverRepair() (loadCutoverRepair, error) {
 	return c, err
 }
 
+// loadNotStored is one line of a Dispatch fact the daemon dropped as not stored (loadNotStoredMsg):
+// the envelope's event_id, the issue and project its subject names, and the sequence its payload
+// claims.
+type loadNotStored struct {
+	At      time.Time
+	EventID string
+	Issue   string
+	Project string
+	Seq     int64
+}
+
+func (l loadLine) notStored() (loadNotStored, error) {
+	n := loadNotStored{At: l.Time}
+	err := l.fields(map[string]any{"event_id": &n.EventID, "issue": &n.Issue, "project": &n.Project, "seq": &n.Seq})
+	return n, err
+}
+
+// notStoredResult is the outcome and reason of a check's result at an arm whose daemon's log held
+// notStored lines of loadNotStoredMsg: not-run, naming the count ahead of the reason the check's
+// own rule gave, since each line is a Dispatch event the run published that the daemon dropped
+// unapplied, so the arm ran less load than its check states. An arm with none keeps its result.
+func notStoredResult(outcome, reason string, notStored int) (string, string) {
+	if notStored == 0 {
+		return outcome, reason
+	}
+	return "not-run", fmt.Sprintf("the daemon's log holds %d %q line(s), each a Dispatch event dropped unapplied; %s", notStored, loadNotStoredMsg, reason)
+}
+
 // loadLog is what the rig reads of a daemon's log: each line of a kind it reads, in the log's order,
 // and whether the daemon wrote the rank fallback.
 type loadLog struct {
@@ -696,6 +729,7 @@ type loadLog struct {
 	Waits         []loadWaits
 	OpenedRuns    []loadOpenedRuns
 	Repairs       []loadCutoverRepair
+	NotStored     []loadNotStored
 	RankFallbacks int
 	// Other counts the lines of every other message, which the rig reads nothing of.
 	Other int
@@ -765,6 +799,11 @@ func (g *loadLog) add(line loadLine) error {
 		var o loadOpenedRuns
 		if o, err = line.openedRuns(); err == nil {
 			g.OpenedRuns = append(g.OpenedRuns, o)
+		}
+	case loadNotStoredMsg:
+		var n loadNotStored
+		if n, err = line.notStored(); err == nil {
+			g.NotStored = append(g.NotStored, n)
 		}
 	default:
 		switch {
@@ -954,7 +993,8 @@ func readEveryLine(t *testing.T, name string) loadLog {
 		}
 	}
 	read := len(log.Passes) + len(log.OwedFailures) + len(log.Completions) + len(log.Behind) + len(log.ListenerOld) +
-		len(log.Stages) + len(log.Refreshes) + len(log.TurnHolds) + len(log.RankReads) + len(log.ConfirmFails) + len(log.Waits) + len(log.OpenedRuns) + len(log.Repairs)
+		len(log.Stages) + len(log.Refreshes) + len(log.TurnHolds) + len(log.RankReads) + len(log.ConfirmFails) + len(log.Waits) + len(log.OpenedRuns) + len(log.Repairs) +
+		len(log.NotStored)
 	if log.Other != 0 || log.RankFallbacks != 0 || read != lines {
 		t.Fatalf("%s: read %d of its %d lines (%d of another kind, %d rank fallbacks)", name, read, lines, log.Other, log.RankFallbacks)
 	}
@@ -1261,9 +1301,31 @@ func TestTheLoadRigCountsAFailedConfirmationAsSettled(t *testing.T) {
 	}
 }
 
+// The rig reads a real line of a Dispatch event the daemon dropped as not stored, from the base arm
+// of a measured c-keeps-up run (not-stored-lines.jsonl), and an arm whose log holds any such line
+// is not run, its result naming how many lines it held ahead of the reason its rule gave; an arm
+// whose log holds none keeps its result.
+func TestTheLoadRigReadsDispatchEventsDroppedAsNotStored(t *testing.T) {
+	t.Parallel()
+	log := readEveryLine(t, "not-stored-lines.jsonl")
+	if len(log.NotStored) != 1 {
+		t.Fatalf("not-stored lines = %+v, want the fixture's one", log.NotStored)
+	}
+	if n := log.NotStored[0]; n.EventID != "dispatch-ACME-15-2" || n.Issue != "ACME-15" || n.Project != "" || n.Seq != 2 || n.At.IsZero() {
+		t.Errorf("not-stored line = %+v, want event dispatch-ACME-15-2 of ACME-15, no project, at sequence 2, at its time", n)
+	}
+	outcome, reason := notStoredResult("pass", "the rule held", len(log.NotStored))
+	if want := `the daemon's log holds 1 "intake: a Dispatch event that Dispatch does not store was dropped" line(s), each a Dispatch event dropped unapplied; the rule held`; outcome != "not-run" || reason != want {
+		t.Errorf("notStoredResult = %s %q, want not-run %q", outcome, reason, want)
+	}
+	if outcome, reason := notStoredResult("fail", "a rule broke", 0); outcome != "fail" || reason != "a rule broke" {
+		t.Errorf("notStoredResult with no line = %s %q, want the result unchanged", outcome, reason)
+	}
+}
+
 // The judge matches a listed fact's pass by where it stands against the fact's own transaction,
 // never by its type alone: the measured c-coalesce head's listed DispatchConsumerPosition
-// (dispatch-ACME-4006-1, driven at 12:06:20.767986051Z, its transaction from 12:08:31.914798Z)
+// (driven at 12:06:20.767986051Z, its transaction from 12:08:31.914798Z)
 // recorded only another position fact's pass, which began at 12:07:25.131295396Z, and its own
 // pass began at 12:08:32.120533Z for 2.052 s, by that daemon's log.
 func TestTheLoadRigJudgesAListedFactByItsOwnPass(t *testing.T) {
@@ -1279,7 +1341,7 @@ func TestTheLoadRigJudgesAListedFactByItsOwnPass(t *testing.T) {
 	another := loadPass{Fact: fact, Began: at("12:07:25.131295396"), Duration: 2363017232}
 	own := loadPass{Fact: fact, Began: at("12:08:32.120533"), Duration: 2052000000}
 	position := func(passes ...loadPass) loadListed {
-		return loadListed{Fact: fact, Driven: at("12:06:20.767986051"), EventID: "dispatch-ACME-4006-1", Processed: at("12:08:31.914798"), Passes: passes}
+		return loadListed{Fact: fact, Driven: at("12:06:20.767986051"), EventID: "dispatch-1000001", Processed: at("12:08:31.914798"), Passes: passes}
 	}
 	owed := loadPass{Fact: "intake.OwedPass", Owed: true, Began: at("12:08:33"), Duration: time.Second}
 	booted := loadListed{Fact: "intake.DaemonBooted", Driven: at("12:06:20.767986051"),

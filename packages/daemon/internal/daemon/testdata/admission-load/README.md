@@ -7,6 +7,8 @@ Their key rule: each distinct issue key of the captured text, in the order of it
 Every field name, every value's shape and every value that names no issue or project is as captured.
 The mapping from a placeholder to its real key is kept nowhere.
 The rig itself runs as project `ACME`; its smoke captures retain the generated `ACME-<n>` seed keys without renumbering.
+The rig's board stand-in stores each Dispatch event its driver publishes under the next global id, and the event's envelope names it `dispatch-<id>`, the id the daemon reads the event back by before it applies it.
+The board answers that read-back inside the driver's process, so no run of the rig measures Dispatch's API time for it; the daemon takes that read before the fact's transaction, outside the fact lock.
 
 ## production-lines.jsonl
 
@@ -96,6 +98,7 @@ grep -m1 -F '"msg":"cutover merger repair: owed a start to 0 mergers; the repair
 Five `intake: a fact held the fact turn (temporary)` lines, which the rig's temporary turn patch (`scripts/e2e/admission-pass-load-turn-holder.patch`, sha256 `d6b72ac657f0ab86c7d775aabe86249e62f92e8ca153877a3133fcbfad0eeb8f`) writes, from the two-arm smoke of the Job `admission-pass-load-k4z8h` (run `infra-8673/rig-e51c5f0b/smoke-base-head`, head `e51c5f0bad45bf2f81995feb5ba6075182755b36`, base `b989e76d937d51eca866286031f578c1ac000505`), whose turn threshold was the smoke's 50 ms.
 The first three are from the head arm's `smoke/head/daemon.log` (object `smoke-head.tgz`): its first boot, the restart's first controller tick, and a Dispatch issue fact that waited on the fact lock.
 The last two are from the base arm's `smoke/base/daemon.log` (object `smoke-base.tgz`): its first boot and the repair of the owners' acceptances that follows it.
+The head's Dispatch issue fact keeps the `event_id` that smoke's driver published, `dispatch-ACME-223-1`; the reader takes an event id of any form.
 No line was synthesized.
 
 ```sh
@@ -147,6 +150,17 @@ grep -F '"msg":"intake: fact stage timing"' "$CAPTURE/c-keeps-up/base/daemon.log
   | grep -F '"fact":"intake.DispatchIssue"' \
   | grep -F '"outcome":"applied"' \
   | sed -n '1p;34p;68p'
+```
+
+## not-stored-lines.jsonl
+
+One `intake: a Dispatch event that Dispatch does not store was dropped` line, from the measured Job `admission-pass-load-tjbms` (run `infra-8673/measure-76e2038a-on-db3dc1a4/x-1.5s-y-0.158s`, head `76e2038a5732a4fbf96886353839d486b4bea35a`, base `db3dc1a40c24cf7cae401d611683e515de2ca8ad`, X = 1.5 s, Y = 0.158 s): the first such line of the base arm's `c-keeps-up/base/daemon.log` (object `c-keeps-up-base.tgz`), at 2026-12-10T21:41:23.668323772Z.
+That run's driver named each Dispatch event's envelope `dispatch-<KEY>-<seq>`, which names no event Dispatch stores, so its daemon dropped every Dispatch event unread with this line.
+The line's issue, `ACME-15`, is the rig's own seed key, as captured.
+No line was synthesized.
+
+```sh
+grep -m1 -F '"msg":"intake: a Dispatch event that Dispatch does not store was dropped"' "$CAPTURE/c-keeps-up/base/daemon.log"
 ```
 
 ## pg-stat-statements.csv and pg-stat-statements-base.csv

@@ -107,6 +107,11 @@ type loadRun struct {
 	LongestTurnHolds []loadTurnHold `json:"longestTurnHolds"`
 	// RankReads is every line of the rank patch: each ask the rank reader took, in the log's order.
 	RankReads []loadRankRead `json:"rankReads"`
+	// NotStored is the lines of the daemon's log naming a Dispatch event it dropped because its
+	// read-back found no event Dispatch stores of that id (loadNotStoredMsg): load the run
+	// published that the daemon never applied, so the judge records the arm as not run
+	// (notStoredResult).
+	NotStored int `json:"notStored"`
 }
 
 // loadTick is one controller tick the daemon applied: its processed event
@@ -269,7 +274,10 @@ func (r *loadRig) finish(run *loadRun) {
 	r.stop()
 	log := r.readLog()
 	run.Ended, run.Boots, run.Launched, run.RankFallbacks = time.Now(), r.boots, r.launched(), log.RankFallbacks
-	run.RefreshLines = len(log.Refreshes)
+	run.RefreshLines, run.NotStored = len(log.Refreshes), len(log.NotStored)
+	if run.NotStored > 0 {
+		r.note("the daemon dropped %d Dispatch event(s) its read-back found not stored (%q lines)", run.NotStored, loadNotStoredMsg)
+	}
 	if run.StageFacts == 0 {
 		handlers := dispatchStageHandlers(log.Stages, loadConsumers[0], loadDispatchFact, time.Time{}, time.Time{})
 		run.StageFacts, run.MedianHandler = len(handlers), medianDuration(handlers)
@@ -1150,8 +1158,13 @@ type loadResult struct {
 	check, arm, outcome, reason string
 }
 
+// loadReadBackNote ends every RESULT line: the board answers the daemon's read-back of each
+// Dispatch event in the driver's process (startBoard), so no run measures Dispatch's API time for
+// that read, which the daemon takes before the fact's transaction, outside the fact lock.
+const loadReadBackNote = "read-back: in-process stand-in, Dispatch API time not measured"
+
 func (l loadResult) String() string {
-	return fmt.Sprintf("RESULT %s %s %s %s", l.check, l.arm, l.outcome, l.reason)
+	return fmt.Sprintf("RESULT %s %s %s %s; %s", l.check, l.arm, l.outcome, l.reason, loadReadBackNote)
 }
 
 // readReport reads the arm's report of mode under dir, and whether there is one.
@@ -1173,7 +1186,8 @@ func readReport[T any](t *testing.T, dir, arm, mode string) (T, bool) {
 // TestAdmissionPassLoadJudge reads the reports under ADMISSION_LOAD_REPORTS (base/ and head/) and
 // prints one RESULT line per check and arm, then the VERDICT: pass where every check run passed at
 // the head and every base control failed as its negative control says; not-run where a check
-// could not be judged (a rate under 95%, a rank fallback, a base that kept up); fail otherwise.
+// could not be judged (a rate under 95%, a rank fallback, a Dispatch event the daemon dropped as
+// not stored, a base that kept up); fail otherwise.
 func TestAdmissionPassLoadJudge(t *testing.T) {
 	// Not parallel: it prints the run's RESULT lines and VERDICT in one order, after both arms ran.
 	dir := os.Getenv(loadReportsEnv)
@@ -1218,19 +1232,26 @@ func TestAdmissionPassLoadJudge(t *testing.T) {
 				}
 			}
 		}
-		// Each result names the model it was read under, as the plan asks.
+		// Each result names the model it was read under, as the plan asks, and an arm whose
+		// daemon dropped Dispatch events as not stored is not run, whatever its rule read.
 		var baseRun *loadRun
 		if haveBase {
 			baseRun = &base
 		}
 		for n := range results {
+			var run *loadRun
 			switch {
 			case results[n].check != check:
+				continue
 			case results[n].arm == "base" && haveBase:
-				results[n].reason += "; " + modelOf(base, baseRun, keepsUpRef)
+				run = baseRun
 			case results[n].arm == "head" && haveHead:
-				results[n].reason += "; " + modelOf(head, baseRun, keepsUpRef)
+				run = &head
+			default:
+				continue
 			}
+			results[n].outcome, results[n].reason = notStoredResult(results[n].outcome, results[n].reason, run.NotStored)
+			results[n].reason += "; " + modelOf(*run, baseRun, keepsUpRef)
 		}
 	}
 	if len(results) == 0 {

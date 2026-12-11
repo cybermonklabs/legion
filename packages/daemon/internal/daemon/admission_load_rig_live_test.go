@@ -725,7 +725,9 @@ func (r *loadRig) openStream() {
 }
 
 // startBoard starts the board (dispatch_board_test.go's liveDispatch) with every seeded issue on it,
-// in front of the listing filters a whole daemon reads it with, and Envoy's listener.
+// in front of the listing filters a whole daemon reads it with, and Envoy's listener. The board also
+// stores each Dispatch event the publishers send and answers the daemon's read-back of it
+// (publishIssue), in this process, so a run measures no Dispatch API time for that read.
 func (r *loadRig) startBoard() {
 	t := r.t
 	r.board = &liveDispatch{t: t, project: loadProject, lists: true, issues: map[string]liveDispatchIssue{}, handoffs: map[string]map[string]any{},
@@ -1274,8 +1276,11 @@ func (r *loadRig) publish(kind, subject, source, eventID, summary, payload strin
 
 // publishIssue publishes Dispatch's issue.updated event of i, with the issue's next sequence, in
 // the event log's shape (intake/testdata/dispatch-events), after moving the board with it as
-// Dispatch's board moves, and answers its event id. The event is newer than the issue's record, so
-// it writes records wherever the daemon records the issue.
+// Dispatch's board moves, and answers its event id. As Dispatch does before it publishes, the board
+// stores the event under the next global id (liveDispatch.storeNext), and the envelope's event_id
+// is the dispatch-<id> it returns: the daemon reads each Dispatch event back by that id before it
+// applies it, and drops one the board does not store. The event is newer than the issue's record,
+// so it writes records wherever the daemon records the issue.
 func (r *loadRig) publishIssue(i *loadIssue) string {
 	r.t.Helper()
 	r.mu.Lock()
@@ -1294,9 +1299,8 @@ func (r *loadRig) publishIssue(i *loadIssue) string {
 	labels := liveDispatchLabels(i.handed)
 	// Every event keeps the issue's links as seeded: no step unblocks a background root.
 	blockedBy := append([]string{}, i.blockers...)
-	id := int64(number)*100000 + seq
-	event, err := json.Marshal(map[string]any{
-		"id": id, "issue_key": i.key, "artifact_id": nil, "project": loadProject, "seq": seq, "type": "issue.updated",
+	stored, eventID := r.board.storeNext(map[string]any{
+		"issue_key": i.key, "artifact_id": nil, "project": loadProject, "seq": seq, "type": "issue.updated",
 		"actor": map[string]any{"kind": "user", "id": "operator"}, "notify": true, "created_at": now,
 		"payload": map[string]any{
 			"key": i.key, "rank": i.rank, "claim": nil, "labels": labels, "number": number, "parent": parent, "status": i.status,
@@ -1305,24 +1309,20 @@ func (r *loadRig) publishIssue(i *loadIssue) string {
 			"updated_at": now, "resolved_repo": liveRepo, "title": i.key,
 		},
 	})
-	if err != nil {
-		r.t.Fatal(err)
-	}
 	return r.publish("dispatch", "notifications.dispatch.issue."+i.key+".issue.updated", "dispatch",
-		fmt.Sprintf("dispatch-%s-%d", i.key, seq), i.key+" issue updated", string(event))
+		eventID, i.key+" issue updated", string(stored))
 }
 
-// publishProjectUpdated publishes Dispatch's project.updated event of the project, and answers the
-// id its processed_events row takes: a project event's id is scoped by the daemon's own project
-// (intake's rankEventID), since every daemon whose rank read the project's setting hears it.
+// publishProjectUpdated publishes Dispatch's project.updated event of the project, stored on the
+// board under the next global id first as publishIssue's are (the daemon reads a project event back
+// from Dispatch's global log, which the board serves), and answers the id its processed_events row
+// takes: a project event's id is scoped by the daemon's own project (intake's rankEventID), since
+// every daemon whose rank read the project's setting hears it.
 func (r *loadRig) publishProjectUpdated(seq int64) string {
-	event, err := json.Marshal(map[string]any{"type": "project.updated", "project": loadProject, "seq": seq,
+	stored, eventID := r.board.storeNext(map[string]any{"type": "project.updated", "project": loadProject, "seq": seq,
 		"payload": map[string]any{"key": loadProject}, "created_at": time.Now().UTC().Format(time.RFC3339Nano)})
-	if err != nil {
-		r.t.Fatal(err)
-	}
 	id := r.publish("project", "notifications.dispatch.project."+loadProject+".project.updated", "dispatch",
-		fmt.Sprintf("dispatch-project-%d", seq), loadProject+" project updated", string(event))
+		eventID, loadProject+" project updated", string(stored))
 	return "rank:" + loadProject + ":" + id
 }
 
