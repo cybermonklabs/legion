@@ -2,7 +2,9 @@
 # local-stack.sh — the loopback Envoy stack the smokes beside it each bring up: natsd
 # (packages/envoy/internal/testnats/cmd/natsd) and the listener (packages/envoy/cmd/listener),
 # built from a checkout with `go build`, each on loopback ports the kernel chooses when the service
-# binds them, read back from what the service logs.
+# binds them, read back from what the service logs. natsd listens on a loopback address it claims
+# for itself (127.0.0.1 off Linux), and names it with each port in its log, which the caller reads
+# (natsd_address).
 # smoke-role-takeover.sh and smoke-registration-stall.sh (--local-stack) source it, so what those
 # two know about the stack is written once; packages/envoy-client/test/envoy-stack.ts is the same
 # stack for the TypeScript suite.
@@ -16,7 +18,7 @@
 # No port is picked here and handed to a service: a port found free and bound later is any other
 # process's to take in between, and the service then exits with "address already in use". Each
 # service binds port 0 and names the port it got, and a caller reads it from the service's log
-# once the service is up (natsd_port, listener_addr).
+# once the service is up (natsd_address, listener_addr).
 
 # poll_until SECONDS INTERVAL COMMAND...: polls COMMAND every INTERVAL seconds, quietly; its last
 # run's own status once SECONDS have passed.
@@ -43,10 +45,12 @@ build_listener() {
 }
 
 # set_natsd_argv BIN STORE_DIR [monitor]: sets the array `natsd_argv` to natsd serving a client
-# port of 127.0.0.1 the kernel chooses, with JetStream stored under STORE_DIR, and with `monitor`
-# a monitoring port the kernel chooses too. -1 is nats-server's RANDOM_PORT: a -p of 0 would be
-# its default 4222, and an -m of 0 no monitoring at all. The caller runs it under its own
-# environment isolation and redirection, and reads the ports with natsd_port once it serves.
+# port the kernel chooses, with JetStream stored under STORE_DIR, and with `monitor` a monitoring
+# port the kernel chooses too. -1 is nats-server's RANDOM_PORT: a -p of 0 would be its default
+# 4222, and an -m of 0 no monitoring at all. Given no -a, natsd listens on a loopback address it
+# claims for itself, so no client of another stack on the machine reaches it. The caller runs it
+# under its own environment isolation and redirection, and reads the address with natsd_address
+# once it serves.
 set_natsd_argv() {
   natsd_argv=("$1" -p -1)
   [[ "${3:-}" != monitor ]] || natsd_argv+=(-m -1)
@@ -66,18 +70,21 @@ natsd_serving() {
   grep -q 'Server is ready' "$1"
 }
 
-# natsd_port LOG client|monitor VAR: assigns VAR the client or monitoring port natsd reports in LOG
-# that it bound ("Listening for client connections on 127.0.0.1:<port>", "Starting http monitor
-# on 127.0.0.1:<port>"). Non-zero while LOG holds no such line.
-natsd_port() {
-  local pattern match
+# natsd_address LOG client|monitor VAR: sets VAR to the `<address>:<port>` natsd's log LOG names for
+# its client listener (`Listening for client connections on ...`) or its monitor (`Starting http
+# monitor on ...`), and is non-zero when LOG names none. natsd logs both before `Server is ready`,
+# so it is read once natsd_serving holds.
+natsd_address() {
+  local line found
   case "$2" in
-    client) pattern='Listening for client connections on [^ ]*:[0-9]+' ;;
-    monitor) pattern='Starting http monitor on [^ ]*:[0-9]+' ;;
+    client) line='Listening for client connections on' ;;
+    monitor) line='Starting http monitor on' ;;
     *) return 2 ;;
   esac
-  match=$(grep -m1 -oE -- "$pattern" "$1" 2>/dev/null) || return 1
-  printf -v "$3" '%s' "${match##*:}"
+  found=$(sed -n "s/.*${line} \([^ ]*:[0-9][0-9]*\).*/\1/p" "$1")
+  found=${found%%$'\n'*}
+  [[ -n "$found" ]] || return 1
+  printf -v "$3" '%s' "$found"
 }
 
 # listener_addr LOG: prints the address the listener reports in LOG that it serves on, the `addr`

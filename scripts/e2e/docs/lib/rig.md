@@ -71,10 +71,16 @@ Each item below names a function, then what it does.
 
   starts CMD as `start_held` does, with the same settings, on a copy of the socket the keeper KEEPER holds (`exec --from`)
 
-- `report_port LOG PATTERN`
+- `report_port LOG PATTERN` (in [`lib/report-port.sh`](./report-port.md#libreport-portsh), which this rig sources)
 
   prints the port a process that bound port 0 itself reported:
   the digits right after the first match of the extended regex PATTERN in LOG (`'Listening for client connections on [^ ]*:'` for `nats-server -p -1`).
+  It fails while no line matches, so it is also the poll that waits for one
+
+- `report_address LOG PATTERN`
+
+  prints the address a process that bound port 0 itself reported, as `HOST:PORT`:
+  the word right after the first match of the extended regex PATTERN in LOG, which ends at the space before it (`'Listening for client connections on '` for natsd, whose host is a loopback address it claimed, never 127.0.0.1 on Linux).
   It fails while no line matches, so it is also the poll that waits for one
 
 - `port_answers PORT`
