@@ -530,7 +530,9 @@ Native voice stop closes only its socket; another native realtime session can co
 
 ```sh
 bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --send-order             # expect exit 0
-bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --send-order --baseline --send-order-case 1  # expect exit 1
+# In a scratch checkout of the head with the case-1 patch applied, its web built:
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --send-order --baseline --send-order-case 1 \
+  --plugins-from "$HEAD" --web-dist "$PATCHED_WEB"  # expect exit 1
 # In a scratch checkout of the head with the case-3 patch applied, its web built:
 bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --send-order --baseline --send-order-case 3 \
   --plugins-from "$HEAD" --web-dist "$PATCHED_WEB"  # expect exit 1
@@ -541,7 +543,8 @@ Case 2 kills and resumes each session under the same id, through the stack's SIG
 Claude Code's pane takes the Send and the Aside in the order they came, so its case 1 reports `runtime cannot produce` with the journal lines that show it.
 Oh My Pi runs case 1 on `anthropic/claude-sonnet-4-6`, on the head and its control alike.
 Each control runs only the case its build must fail (`--send-order-case`).
-Case 1's control builds the plugins and the web app from `b34dd355`, which keeps press order until a reload: it must draw the earlier Send above the Aside while live (`ordering defect witnessed`).
+Case 1's control is the head with [`testdata/send-order-case1-press-place.patch`](../testdata/send-order-case1-press-place.patch) applied to `sendRow`, so that each accepted Send the tab pressed keeps its press place until a reload, and nothing else changes.
+While live, that control must draw the earlier Send above the later Aside (`ordering defect witnessed`).
 Case 3's control is the head with [`testdata/send-order-case3-stored-time.patch`](../testdata/send-order-case3-stored-time.patch) applied to `mergeTranscript`, so that a Send whose take the tab kept stands at its stored `created_at`, ignoring that cached take and every paged take, and nothing else changes.
 Once "Load earlier turns" brings back the session's row written between the press and the take, that control must draw the Send above it (`ordering defect witnessed`).
 Each run writes `<head|baseline>-send-order-report.json` and `<head|baseline>-send-order-trace.zip`.

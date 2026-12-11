@@ -1333,8 +1333,9 @@ async function neverTaken(view: ConversationPage, rig: Rig, runner: Runner): Pro
 /**
  * c-send-order: four cases of a person's Send for the Oh My Pi session, then for the Claude Code
  * pane, each on the live view the case opens. The case that kills and resumes the session runs
- * last for each. A baseline (`control`) runs the one case its build must fail: case 1 on
- * b34dd355's build, case 3 on the head whose restored Send stands at its stored time.
+ * last for each. A baseline (`control`) runs the one case its build must fail: case 1 on the head
+ * whose accepted Send keeps its press place until a reload, case 3 on the head whose restored Send
+ * stands at its stored time.
  */
 export async function sendOrderScenario(
   view: ConversationPage,

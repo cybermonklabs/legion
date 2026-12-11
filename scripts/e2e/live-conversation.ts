@@ -30,8 +30,8 @@ const historyMainRevision = "5f38fc74b966fd82f7a4f125c4661574a24e112e";
 // The merge base on `main` of this change's branch: the Codex host whose frames carry no order
 // (c-codex-old-plugin) and that answers no history page (c-codex-history's control).
 const codexBaseRevision = "6b508202a09d55743b6aedc3fef4daad7d1e94a2";
-// The head before the sender and Send order changes, which reads a row's sender from its words and
-// keeps a Send in press order until a reload: the control of c-sender-origin and c-send-order.
+// The head before the sender changes, which reads a row's sender from its words: the control of
+// c-sender-origin.
 const orderBaseRevision = "b34dd355564e06eb7cf59bc4b79bf778af1ff645";
 
 async function drive(): Promise<number> {
@@ -74,9 +74,9 @@ The Claude Code steps' --baseline defaults to ${claudeMainRevision}, --history-p
 ${historyMainRevision}; a baseline of --history-page with either names --plugins-from.
 --sender-origin (c-sender-origin), --send-order (c-send-order) and --codex-history
 (c-codex-history) run on a stack with a Codex session, alone or together, without the other
-steps. --sender-origin's and --send-order's --baseline defaults to ${orderBaseRevision},
---codex-history's to ${codexBaseRevision}; a baseline of --codex-history with either names
---plugins-from.
+steps. --sender-origin's --baseline defaults to ${orderBaseRevision}, --codex-history's to
+${codexBaseRevision}; a baseline of --codex-history with --sender-origin names --plugins-from.
+--send-order's --baseline names --plugins-from and --web-dist, the head and its patched web.
 --sender-origin uses unmodified native Codex 0.154.0, the installed plugin and a local scripted
 Responses/realtime backend. --native-codex PATH (or SESSION_DELIVERY_NATIVE_CODEX,
 LEGION_TEST_CODEX, then codex on PATH) selects that binary, not the other steps' stand-in.
@@ -97,8 +97,9 @@ that run drew it: once, in its style and words, and none lost or added, but for 
 person's that this web draws as an event row, and a Send at its journal place.
 The exposure guard still judges a legacy person's row of an event frame as that event.
 --send-order-case 1|3: with --send-order --baseline, the one case that baseline must fail. Case 1's
-control is ${orderBaseRevision}'s own build; case 3's is the head with the restored Send placed at its
-stored time, which the guide's patch makes, on its own web.
+control is the head with each accepted Send kept at its press place until a reload; case 3's is the
+head with the restored Send placed at its stored time. The guide's patch makes each, on its own
+web.
 Exit 0: head passed, a reference recorded, or the drawing matched the reference. Exit 1: baseline
 omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     return 0;
@@ -160,7 +161,15 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     (values.baseline === true && values["send-order"] === true)
   ) {
     throw new Error(
-      "--send-order --baseline names its one control case with --send-order-case 1 (the b34dd355 build) or 3 (the head's stored-time patch), and only that baseline takes it"
+      "--send-order --baseline names its one control case with --send-order-case 1 (the head's press-place patch) or 3 (the head's stored-time patch), and only that baseline takes it"
+    );
+  }
+  if (
+    sendOrderCase !== undefined &&
+    (values["plugins-from"] === undefined || values["web-dist"] === undefined)
+  ) {
+    throw new Error(
+      "--send-order --baseline runs the head's plugins on the web of the head with the case's patch: name --plugins-from and --web-dist"
     );
   }
   if (
@@ -182,7 +191,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     values["plugins-from"] === undefined
   ) {
     throw new Error(
-      `Run --history-page's baseline (${historyMainRevision}) apart from the Claude Code steps' (${claudeMainRevision}), and --codex-history's (${codexBaseRevision}) apart from --sender-origin's and --send-order's (${orderBaseRevision}), or name --plugins-from`
+      `Run --history-page's baseline (${historyMainRevision}) apart from the Claude Code steps' (${claudeMainRevision}), and --codex-history's (${codexBaseRevision}) apart from --sender-origin's (${orderBaseRevision}), or name --plugins-from`
     );
   }
   const omp = process.env.SESSION_DELIVERY_OMP ?? "";
