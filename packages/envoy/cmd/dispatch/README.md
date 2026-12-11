@@ -1486,7 +1486,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Of the runs read, `ci_results_runs_recorded` counts those whose read recorded the run's results, `ci_results_runs_refused` those whose read refused the run, and `ci_results_runs_pending` those whose attempt GitHub had not completed; a run another reader recorded in between is none of the three.
   `ci_results_runs_failed` counts the runs whose read failed and those whose record of a read the pass could not ask Postgres for, and `ci_results_runs_capped` the runs no read was recorded of that the pass left unread once it had read 100; each waits for a later pass.
   `read_requests_read` and `read_request_requests` are the read requests this process's verify loop answered with a whole read since the line before, and the GitHub requests those reads sent.
-  A process that answers read requests and runs no pass writes no pass line, so each answer's requests are also on its own line, `ci verify read a held head from GitHub`, and the hourly App check's requests are counted only in the rate reading, under `ci_reconcile`.
+  A process that answers read requests and runs no pass writes no pass line, so each answer's requests are also on its own line, `ci verify read a held head from GitHub`, and the hourly App check's requests are counted in the rate reading, under `ci_reconcile`.
   `DISPATCH_TEST_CI_RECONCILE_INTERVAL` replaces the 5 minutes for an end-to-end test, and a deployment never sets it.
   It is the pass's bound as well as the loop's period unless `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE` replaces the bound.
   That setting accepts an RFC 3339 moment or `none` for no end, and requires `DISPATCH_TEST_HOOKS=1`.
