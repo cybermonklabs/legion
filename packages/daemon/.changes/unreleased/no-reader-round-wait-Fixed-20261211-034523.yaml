@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The controller's pod-wait-held notice for a role that waits on a pod no path can read now points to the steps of that pod's workspace-no-reader notice and to “A pod no reader can read” in docs/kubernetes.md, where no earlier read of the pod found work.
+  Before, it said that a read found work that no branch or tag on origin holds, and asked a role to push that work.
+  Where an earlier read of the pod found work, the notice still asks a role to push it.
+time: 2026-12-11T03:45:23Z
+custom:
+  Issue: no-reader-round-wait

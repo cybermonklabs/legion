@@ -190,6 +190,13 @@ func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group
 // ASD-STE100.
 func podWaitDeclinedRoundWords(issue, pod string, roles []claim.Role, made string, hold workflow.IdleHold) string {
 	who := runtime.JoinRoles(roles)
+	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
+		return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. "+
+			"No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
+			"The daemon keeps the pod and opens no update round for %s while that read stands. "+
+			"The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice. %s",
+			who, issue, pod, issue, made, who, noReaderRules)
+	}
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
 	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
 	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
@@ -206,8 +213,12 @@ func podWaitDeclinedRoundWords(issue, pod string, roles []claim.Role, made strin
 // declinedHold is the hold podWaitDeclinedWords and podWaitDeclinedRoundWords word a wait by, for declined, the decline of the
 // pod on record that holds the wait's round back: a read that failed
 // (pods.DeclineWorkspaceUnread) is workflow.IdleHoldUnownedWorkspaceUnread, and a read that found
-// work that origin does not hold is workflow.IdleHoldUnownedUnpushedWork.
+// work that origin does not hold is workflow.IdleHoldUnownedUnpushedWork. A pod no path can read
+// with no known work uses workflow.IdleHoldUnownedWorkspaceNoReader and its recovery procedure.
 func declinedHold(declined pods.IdleDecline) workflow.IdleHold {
+	if declined.Reason == pods.DeclineWorkspaceNoReader && !declined.Work {
+		return workflow.IdleHoldUnownedWorkspaceNoReader
+	}
 	if declined.Reason == pods.DeclineWorkspaceUnread {
 		return workflow.IdleHoldUnownedWorkspaceUnread
 	}
