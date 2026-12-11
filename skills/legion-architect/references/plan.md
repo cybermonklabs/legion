@@ -84,7 +84,7 @@ The reasons a version gets for where its task stands are in `skill://legion-arch
   A project's experiment draws the child when the daemon records it.
   If the child's group runs the project's default steps, its first step passes your plan over (`plan-not-taken`).
   A child the daemon has not recorded is refused once its Dispatch status is none of `triage`, `backlog`, `icebox` and `todo` (`ISSUE_ALREADY_RELEASED`).
-  The child's first step can start in the same admission pass as its release, so a plan given after it comes too late.
+  The child's first step can start in the next admission pass after its release, within seconds of it, so a plan given after the release comes too late.
 
 After a stop of the task `default`, a `plan.md` that a planner of the default steps wrote holds that planner's task blocks.
 The version you give replaces them with your own one block: delete theirs, and put what the next steps still need from the planner's plan into your task's text.
