@@ -111,11 +111,8 @@ func (p emphasisParser) Parse(_ ast.Node, block text.Reader, pc parser.Context) 
 	if length < len(line) {
 		after = util.ToRune(line, length)
 	}
-	beforeIsSpace, beforeIsPunct := util.IsSpaceRune(before), util.IsPunctRune(before)
-	afterIsSpace, afterIsPunct := util.IsSpaceRune(after), util.IsPunctRune(after)
-	beforeIsNeutral, afterIsNeutral := beforeIsSpace || beforeIsPunct, afterIsSpace || afterIsPunct
-	canOpen := !afterIsSpace && (!afterIsPunct || beforeIsNeutral)
-	canClose := !beforeIsSpace && (!beforeIsPunct || afterIsNeutral)
+	beforeIsNeutral, afterIsNeutral := flankingNeutral(before), flankingNeutral(after)
+	canOpen, canClose := flanks(before, after)
 	if p.rules != flankingRules {
 		flankingOpen, flankingClose := underscoreRule(char, canOpen, canClose, beforeIsNeutral, afterIsNeutral)
 		canOpen = canOpen || after == '*' || after == '_'
@@ -144,6 +141,17 @@ func (p emphasisParser) Parse(_ ast.Node, block text.Reader, pc parser.Context) 
 	block.Advance(node.OriginalLength)
 	delimiters.push(node, p.rules)
 	return node
+}
+
+// flanks is whether a delimiter run between before and after can open and close by CommonMark's
+// flanking rules alone: it opens where it is left-flanking, with no whitespace after it and either
+// no punctuation after it or whitespace or punctuation before it, and closes where it is
+// right-flanking, the same rule the other way round. The start and end of the input read as
+// whitespace, which a caller passes as a space.
+func flanks(before, after rune) (canOpen, canClose bool) {
+	canOpen = !util.IsSpaceRune(after) && (!util.IsPunctRune(after) || flankingNeutral(before))
+	canClose = !util.IsSpaceRune(before) && (!util.IsPunctRune(before) || flankingNeutral(after))
+	return canOpen, canClose
 }
 
 // underscoreRule is whether a run of char that its flanking leaves able to open and close as

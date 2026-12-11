@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -29,7 +30,7 @@ type treeEvidence struct {
 	specContext   map[refs.Target]bool
 	decisions     map[refs.Target]bool
 	owners        map[refs.Target]string
-	coverage      map[string]model.IssueCoverage
+	coverage      map[string]displaymodel.IssueCoverage
 	checkServes   map[refs.Target][]refs.Target
 	names         map[refs.Target][]refs.Target
 	counts        map[[2]string]int
@@ -51,7 +52,7 @@ func (b *issueTreeBuilder) readTreeEvidence() error {
 	b.evidence.served = map[refs.Target]bool{}
 	b.evidence.specContext = map[refs.Target]bool{}
 	b.evidence.owners = map[refs.Target]string{}
-	b.evidence.coverage = map[string]model.IssueCoverage{}
+	b.evidence.coverage = map[string]displaymodel.IssueCoverage{}
 	b.evidence.checkServes = map[refs.Target][]refs.Target{}
 	b.evidence.names = map[refs.Target][]refs.Target{}
 	b.evidence.counts = map[[2]string]int{}
@@ -185,7 +186,7 @@ func (b *issueTreeBuilder) readTreeDescendants(requirements []string) error {
 	return nil
 }
 
-func (b *issueTreeBuilder) treeCoverage(key string) (model.IssueCoverage, error) {
+func (b *issueTreeBuilder) treeCoverage(key string) (displaymodel.IssueCoverage, error) {
 	if held, ok := b.evidence.coverage[key]; ok {
 		return held, nil
 	}
@@ -241,7 +242,7 @@ func (b *issueTreeBuilder) addTreeCheckAnswers(key string, answer issueCheckResu
 		if candidate == nil || selected != nil && !selected[target] {
 			continue
 		}
-		candidate.node.Check = &model.IssueTreeCheck{
+		candidate.node.Check = &displaymodel.IssueTreeCheck{
 			TextSHA256: check.SHA256, ChangedVersion: check.Version,
 			ComparedWith: check.ComparedWith, ComparedNothing: check.ComparedNothing,
 			PassStands: check.PassStands, CI: check.CI,
@@ -278,7 +279,7 @@ func (b *issueTreeBuilder) addTreeCheckAnswers(key string, answer issueCheckResu
 				authors = append(authors, result.Actor)
 			}
 			b.nodes[identity] = &issueTreeCandidate{
-				node: model.IssueTreeNode{Kind: treeResultKind, ID: result.ID, Supertag: treeResultKind,
+				node: displaymodel.IssueTreeNode{Kind: treeResultKind, ID: result.ID, Supertag: treeResultKind,
 					Author: authors, State: graphstore.StateLive, Visibility: candidate.node.Visibility,
 					MadeAt: &result.CreatedAt, Attributes: map[string]string{}, Text: result.Observed,
 					Result: &result, Issue: owner, ReadOnly: owner != ""},
@@ -430,7 +431,7 @@ func (b *issueTreeBuilder) readTreeChildren(descendants []string) error {
 	targets := make([]refs.Target, len(children))
 	for index, one := range children {
 		target := refs.Target{Kind: graphstore.KindIssue, ID: one.key}
-		b.nodes[target] = &issueTreeCandidate{node: model.IssueTreeNode{Kind: target.Kind, ID: one.key, Supertag: target.Kind,
+		b.nodes[target] = &issueTreeCandidate{node: displaymodel.IssueTreeNode{Kind: target.Kind, ID: one.key, Supertag: target.Kind,
 			Text: one.title, Issue: one.key, ReadOnly: true, Attributes: map[string]string{}}, parent: refs.Target{Kind: graphstore.KindIssue, ID: one.parent},
 			sibling: treeSibling{class: treeClassBlock, band: treeNoBand}}
 		targets[index] = target

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -47,7 +48,7 @@ func TreeWriteID(t testing.TB, answer TreeAnswer) string {
 	return wrote.ID
 }
 
-func TreeRecordResult(t testing.TB, send TreeSend, issue, check, verdict, commit string) model.CheckResult {
+func TreeRecordResult(t testing.TB, send TreeSend, issue, check, verdict, commit string) displaymodel.CheckResult {
 	t.Helper()
 	project, _, _ := strings.Cut(issue, "-")
 	TreeRequire(t, send, http.MethodPut, "/api/v1/issues/"+issue+"/role-holders",
@@ -76,7 +77,7 @@ func TreeRecordResult(t testing.TB, send TreeSend, issue, check, verdict, commit
 	}
 	answer := TreeRequire(t, send, http.MethodPost, "/api/v1/issues/"+issue+"/results", body, "tree-recorder", http.StatusCreated)
 	var wrote struct {
-		Result model.CheckResult `json:"result"`
+		Result displaymodel.CheckResult `json:"result"`
 	}
 	if err := json.Unmarshal(answer.Body, &wrote); err != nil || wrote.Result.ID == "" {
 		t.Fatalf("fixture result receipt: %v: %s", err, answer.Body)
@@ -169,7 +170,7 @@ func SeedTreeViewFixture(t testing.TB, database Database, send TreeSend, project
 
 // TreeSelection checks exact selected preorder and the complete independent context set
 // (CheckTreeContexts). It also rejects duplicate identities and a node of any other role.
-func TreeSelection(t testing.TB, read model.IssueTreeRead, role string, members, contexts []string) {
+func TreeSelection(t testing.TB, read displaymodel.IssueTreeRead, role string, members, contexts []string) {
 	t.Helper()
 	var selected []string
 	seen := map[string]bool{}
@@ -195,8 +196,8 @@ func TreeSelection(t testing.TB, read model.IssueTreeRead, role string, members,
 
 // TreeCheckOf is the tree's check payload the results reader's check answers: its words' digest
 // and version, its comparison, its standing pass and its CI.
-func TreeCheckOf(check model.CheckBlock) *model.IssueTreeCheck {
-	return &model.IssueTreeCheck{
+func TreeCheckOf(check displaymodel.CheckBlock) *displaymodel.IssueTreeCheck {
+	return &displaymodel.IssueTreeCheck{
 		TextSHA256: check.SHA256, ChangedVersion: check.Version,
 		ComparedWith: check.ComparedWith, ComparedNothing: check.ComparedNothing,
 		PassStands: check.PassStands, CI: check.CI,
@@ -205,7 +206,7 @@ func TreeCheckOf(check model.CheckBlock) *model.IssueTreeCheck {
 
 // TreeUnservedRequirementError is shared by the real API/native rows and their independent
 // omission control. Its expected identity and zero come from the fixture, not the response.
-func TreeUnservedRequirementError(read model.IssueTreeRead, id string) error {
+func TreeUnservedRequirementError(read displaymodel.IssueTreeRead, id string) error {
 	for _, node := range read.Nodes {
 		if node.Kind == "block" && node.ID == id {
 			if node.Role != "context" || node.Checks == nil || *node.Checks != 0 {
@@ -217,16 +218,16 @@ func TreeUnservedRequirementError(read model.IssueTreeRead, id string) error {
 	return fmt.Errorf("T03 compulsory unserved requirement: %s is missing", id)
 }
 
-func TreeCheckViewPayloads(t testing.TB, f TreeViewFixture, send TreeSend, read model.IssueTreeRead) {
+func TreeCheckViewPayloads(t testing.TB, f TreeViewFixture, send TreeSend, read displaymodel.IssueTreeRead) {
 	t.Helper()
-	byID := map[string]model.IssueTreeNode{}
+	byID := map[string]displaymodel.IssueTreeNode{}
 	for _, node := range read.Nodes {
 		byID[node.ID] = node
 	}
 	for _, owner := range []string{f.Issue, f.Child} {
 		answer := TreeRequire(t, send, http.MethodGet, "/api/v1/issues/"+owner+"/results", nil, "", 200)
 		var legacy struct {
-			Checks []model.CheckBlock `json:"checks"`
+			Checks []displaymodel.CheckBlock `json:"checks"`
 		}
 		if err := json.Unmarshal(answer.Body, &legacy); err != nil {
 			t.Fatal(err)
@@ -270,13 +271,13 @@ func TreeCheckViewPayloads(t testing.TB, f TreeViewFixture, send TreeSend, read 
 
 // TreeViewPages uses the route's existing two bounds and exact continuation counts for a supplied
 // view/filter. The fixture supplies total membership independently; the page is never its oracle.
-func TreeViewPages(t testing.TB, send TreeSend, issue string, selection url.Values, cap int) []model.IssueTreeRead {
+func TreeViewPages(t testing.TB, send TreeSend, issue string, selection url.Values, cap int) []displaymodel.IssueTreeRead {
 	t.Helper()
 	query := url.Values{}
 	for key, values := range selection {
 		query[key] = slices.Clone(values)
 	}
-	var pages []model.IssueTreeRead
+	var pages []displaymodel.IssueTreeRead
 	seen, cursors := map[string]bool{}, map[string]bool{}
 	for {
 		answer := send(http.MethodGet, "/api/v1/issues/"+issue+"/tree?"+query.Encode(), nil, "")

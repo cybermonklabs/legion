@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -143,7 +144,7 @@ func TestTreeViewsKeepEveryRequiredContext(t *testing.T) {
 		}
 		target := "/api/v1/issues/" + issue + "/tree?view=spec"
 		drawn := treesRequest(t, handler, target, true)
-		for name, read := range map[string]model.IssueTreeRead{
+		for name, read := range map[string]displaymodel.IssueTreeRead{
 			"plain":      apitest.TreeJSON(t, send(http.MethodGet, target, nil, "")),
 			"with trees": apitest.TreeJSON(t, apitest.TreeAnswer{Status: drawn.Code, Body: drawn.Body.Bytes()}),
 		} {

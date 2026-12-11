@@ -17,24 +17,24 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type legacyCoverageFixture struct {
 	State, Issue, Spec, SpecKey, Verification, VerificationKey string
-	Result                                                     model.CheckResult
+	Result                                                     displaymodel.CheckResult
 	Checks                                                     int
 	Pass                                                       string
 }
 
 type legacyCoverageResults struct {
-	Checks []model.CheckBlock `json:"checks"`
+	Checks []displaymodel.CheckBlock `json:"checks"`
 }
 
 // legacyCoverageState checks a fixture's state independently of the tree and the other build.
 // In particular an older passing verdict is not evidence that a pass currently stands.
-func legacyCoverageState(f legacyCoverageFixture, checks []model.CheckBlock) error {
+func legacyCoverageState(f legacyCoverageFixture, checks []displaymodel.CheckBlock) error {
 	if f.State == "no-check" {
 		if len(checks) != 0 {
 			return fmt.Errorf("C01 no-check: got %d checks", len(checks))
@@ -94,7 +94,7 @@ func legacyCoverageState(f legacyCoverageFixture, checks []model.CheckBlock) err
 	return nil
 }
 
-func legacyCoverageCount(f legacyCoverageFixture, read model.IssueTreeRead) error {
+func legacyCoverageCount(f legacyCoverageFixture, read displaymodel.IssueTreeRead) error {
 	for _, node := range read.Nodes {
 		if node.Kind == "block" && node.ID == f.SpecKey+"#r1" {
 			if node.Role != "context" || node.Checks == nil || *node.Checks != f.Checks {
@@ -177,7 +177,7 @@ func TestNodeReadCoverage(t *testing.T) {
 						t.Fatal(err)
 					}
 				} else {
-					var coverage model.IssueCoverage
+					var coverage displaymodel.IssueCoverage
 					if err := json.Unmarshal(now.Body, &coverage); err != nil {
 						t.Fatal(err)
 					}

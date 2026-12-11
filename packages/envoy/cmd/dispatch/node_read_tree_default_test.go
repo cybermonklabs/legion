@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -69,8 +69,8 @@ func TestNodeReadTreeDefaultMatchesRU1(t *testing.T) {
 	keepTreeFixture(t, builds, "default-ru1-selection-candidates-fixture", struct {
 		Fixture           apitest.TreeFixture
 		Child, ChildCheck string
-		OwnResult         model.CheckResult
-		ChildResult       model.CheckResult
+		OwnResult         displaymodel.CheckResult
+		ChildResult       displaymodel.CheckResult
 		Constraint        string
 		Nested, Plain     string
 	}{f, child, childCheck, ownResult, childResult, constraint, nested, plain})

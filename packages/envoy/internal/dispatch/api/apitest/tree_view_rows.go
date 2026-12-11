@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 func CheckTreeViews(t testing.TB, f TreeViewFixture, send TreeSend) {
 	t.Helper()
-	read := func(issue, view string) model.IssueTreeRead {
+	read := func(issue, view string) displaymodel.IssueTreeRead {
 		page := TreeJSON(t, send(http.MethodGet, "/api/v1/issues/"+issue+"/tree?view="+view, nil, ""))
 		if page.View != view || page.Converted {
 			t.Errorf("T03 selected unswitched view: got view=%q converted=%v", page.View, page.Converted)
@@ -63,7 +63,7 @@ func CheckTreeViews(t testing.TB, f TreeViewFixture, send TreeSend) {
 				t.Errorf("T04 declined is not an answered question: %+v", node)
 			}
 		case f.Titled:
-			if node.Decision == nil || node.Decision.DecidedBy == nil || *node.Decision.DecidedBy != (model.DecisionDecider{Kind: "session", ID: "tree-titled", Title: "The stamped tree title"}) {
+			if node.Decision == nil || node.Decision.DecidedBy == nil || *node.Decision.DecidedBy != (displaymodel.DecisionDecider{Kind: "session", ID: "tree-titled", Title: "The stamped tree title"}) {
 				t.Errorf("T04 actual stamped decider title: %+v", node.Decision)
 			}
 		case f.Untitled:
@@ -178,7 +178,7 @@ func treeRefusalNames(message, parameter string) bool {
 // CheckTreeResultsUnderChecks fails unless every result node of read is its complete result
 // standing under the check block parents names for it, by result id. A result parents does not
 // name fails too.
-func CheckTreeResultsUnderChecks(t testing.TB, read model.IssueTreeRead, parents map[string]string) {
+func CheckTreeResultsUnderChecks(t testing.TB, read displaymodel.IssueTreeRead, parents map[string]string) {
 	t.Helper()
 	for _, node := range read.Nodes {
 		if node.Kind != "result" {
@@ -270,7 +270,7 @@ func CheckTreeEquivalentKindCursors(t testing.TB, f TreeViewFixture, send TreeSe
 // TreeVerificationPages reads f's Verification view through send in pages of at most capNodes
 // nodes, which must take more than one page, and checks the compulsory unserved requirement and
 // the check and result payloads of the pages joined. It answers the pages and their join.
-func TreeVerificationPages(t testing.TB, f TreeViewFixture, send TreeSend, capNodes int) ([]model.IssueTreeRead, model.IssueTreeRead) {
+func TreeVerificationPages(t testing.TB, f TreeViewFixture, send TreeSend, capNodes int) ([]displaymodel.IssueTreeRead, displaymodel.IssueTreeRead) {
 	t.Helper()
 	pages := TreeViewPages(t, send, f.Issue, url.Values{"view": {"verification"}}, capNodes)
 	read := TreeJoinPages(pages)
@@ -286,18 +286,18 @@ func TreeVerificationPages(t testing.TB, f TreeViewFixture, send TreeSend, capNo
 
 // CheckTreeUnservedControl is the omission control of TreeUnservedRequirementError: read without
 // f's unserved requirement must fail that assertion by its name.
-func CheckTreeUnservedControl(t testing.TB, f TreeViewFixture, read model.IssueTreeRead) {
+func CheckTreeUnservedControl(t testing.TB, f TreeViewFixture, read displaymodel.IssueTreeRead) {
 	t.Helper()
 	fault := read
-	fault.Nodes = slices.DeleteFunc(slices.Clone(read.Nodes), func(node model.IssueTreeNode) bool { return node.ID == f.SpecKey+"#unserved" })
+	fault.Nodes = slices.DeleteFunc(slices.Clone(read.Nodes), func(node displaymodel.IssueTreeNode) bool { return node.ID == f.SpecKey+"#unserved" })
 	err := TreeUnservedRequirementError(fault, f.SpecKey+"#unserved")
 	if err == nil || !strings.Contains(err.Error(), "T03 compulsory unserved requirement") {
 		t.Fatalf("the drop-unserved-requirement control must fail its named assertion, got %v", err)
 	}
 }
 
-func TreeJoinPages(pages []model.IssueTreeRead) model.IssueTreeRead {
-	var read model.IssueTreeRead
+func TreeJoinPages(pages []displaymodel.IssueTreeRead) displaymodel.IssueTreeRead {
+	var read displaymodel.IssueTreeRead
 	for _, page := range pages {
 		read.Nodes = append(read.Nodes, page.Nodes...)
 		read.Tuples = append(read.Tuples, page.Tuples...)
