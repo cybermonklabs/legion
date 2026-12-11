@@ -52,16 +52,18 @@ For Envoy this is leg 5 of `envoy-go`; a new package therefore still runs before
 Add, remove, rename or move its assignment in the same change as the package so its chosen leg and timing remain explicit.
 The document-service test groups have their own [native validation rules](ci-job-envoy-go-race-docs.md#how-the-native-test-groups-are-validated).
 
-## Why leg 2 fetches a baseline and builds cipherd
+## Why leg 2 fetches a query baseline
 
 `.github/go-legs.yaml` puts `internal/cipher/requests` in leg 2.
-Its unit step runs `TestTheNewQueriesAnswerWhatTodaysAnswer`,
-`TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase`,
-`TestReuseReadsWithinTheWholeCallAllowance` and `TestThePendingListReadsFewerThanFiftyBlocks`.
-The first two read the selected baseline's query definitions through `baselineReadQueries` and
-`testbaseline.Commit`; the last two run the head broker's actual `migrate` command through
-`applyHotReadIndex`.
-Both inputs are required, and the query and block-count assertions are unconditional.
+`TestTheNewQueriesAnswerWhatTodaysAnswer` and `TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase` compare the head's reads with the selected baseline's.
+Both read the baseline's query definitions through `baselineReadQueries`, which resolves `BASELINE_SHA` with `testbaseline.Commit` and reads the commit's files with `git show`.
+`testbaseline.Commit` fails the test when `BASELINE_SHA` is unset or names a commit the checkout does not hold, so neither test passes without the baseline.
+
+The package's large-corpus bounds, `TestReuseReadsWithinTheWholeCallAllowance` and `TestPendingPageAccountingStaysWithinApprovedBounds`, read no baseline.
+Both build `hotReadFixture` in the test process on the `BROKER_TEST_DATABASE_URL` server, the job's shared `postgres` service.
+`storetest.Open` copies the fixture's database from a template migrated by `Store.MigrateAll`, the method the broker's `migrate` command runs.
+`storetest.BulkFixture` loads the fixture's history of a million grants, then runs `Store.MigrateAll` again and fails unless it reports the pending membership ready.
+`newAccountingFixture` also fails on a server whose PostgreSQL major is not 18.
 
 After the `go-envoy-test` restore, leg 2 alone selects and fetches its baseline with
 `.github/scripts/edited-migrations-base.sh`, as envoy-go-build's migration-base step does.
@@ -70,18 +72,7 @@ The selector fetches the commit and its files into the shallow checkout, so the 
 The selector's event rules are in [The commit a change is measured against](ci.md#the-commit-a-change-is-measured-against)
 and [The commit main pointed at before the push the bypass check read](ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read).
 
-The next step builds `./cmd/cipherd` once from the checked-out head into
-`$RUNNER_TEMP/hot-reads-cipherd`.
-Both steps stay synchronous and pass their values through `GITHUB_OUTPUT` to the unit step's
-`BASELINE_SHA` and `HOT_READS_BROKER_BIN`, rather than changing later steps through `GITHUB_ENV`.
-The broker path is absolute; the tests reuse that executable on their own databases.
-The other legs run neither preparation step.
-
-The build uses the restored `go-envoy-test` cache and the default native target with
-`-buildvcs=false`: the tests only run `migrate`, so the executable needs no serving release stamp.
-The `envoy-test` fill in `.github/workflows/ci-caches.yaml` compiles the broker's dependencies
-through its untagged test builds; the command's non-test main and executable can still need
-compilation and linking.
+“Select the query baseline” passes the commit to the unit step's `BASELINE_SHA` through `GITHUB_OUTPUT`, rather than to every later step through `GITHUB_ENV`.
 
 ## Why leg 2 starts a second Postgres service
 
