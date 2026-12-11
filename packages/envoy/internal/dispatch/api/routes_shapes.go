@@ -468,12 +468,14 @@ type myRepliesQuery struct {
 	Artifact string `query:"artifact"`
 }
 
-// searchRouteQuery is GET /api/v1/search's published query. The name carries `route` because
-// search.go already has a searchQuery of its own, the parsed query a search runs on. Only these
-// four parameters are advertised because every old build serves them. The handler still accepts
-// the extended parameters, including the kind list and as_of; its internal AcceptedParams names
-// searchResultsRouteQuery so query validation preserves that compatibility without advertising
-// the extension here. A client sends those parameters to GET /api/v1/search/results.
+// searchRouteQuery is GET /api/v1/search's query. The name carries `route` because
+// search_request.go already has a searchReading of its own (readSearchQuery), the parsed query a
+// search runs on. It names the four
+// members every build of the server has served. The handler still reads the other five on this
+// route, for a page served by a release before this one, and those five are declared on
+// GET /api/v1/search/results (searchResultsRouteQuery), the path a caller asks them of. It does
+// not name as_of, for the same reason: the handler reads a cut on this route too (asOfGate), and
+// a caller sends a search at a cut to GET /api/v1/search/results.
 type searchRouteQuery struct {
 	// Q is the text searched for, at least 2 characters and at most contracts.SearchQueryMax.
 	Q string `query:"q"`
