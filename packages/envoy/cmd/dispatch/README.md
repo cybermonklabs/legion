@@ -2510,8 +2510,20 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
   settlement writes no version of it and leaves an approval to carry over to a build that reads it; and the excerpt reconciliation leaves its mentions owed.
+
+- **Stored documents: renderings.**
   A renderer change (the markdown a tree renders as) and a reference-grammar change (what a body's references parse as) are reader-first too:
   a build whose renderer writes an unchanged document differently writes no new version of it, and a rewrite of a body keeps the reference edges to node kinds this build does not know.
+  The writer preserves a carriage return as `&#13;` in a text node outside code, in a link or image title and in an image alt.
+  It doubles a literal backslash right before a character it writes as a reference, in text, in a link or image destination and in a footnote label.
+  Paragraph and heading bodies in `dispatch-exchange-v1` use the same spelling.
+  A current-text read serves a stored rendering only when its renderer version is this build's (`pmdoc.RendererVersion`); otherwise it answers this build's rendering of the room.
+  The room may already cache that rendering.
+  Numbered historical versions retain their stored bytes.
+
+  `ParseForWrite` and `ParseInline` normalize CR LF and lone carriage returns with `pmdoc.LineFeeds` before decoding character references.
+  A carriage return decoded from a reference stays in the text.
+  An exchange's code and front matter bodies keep their bytes, carriage returns included.
 
 - **Stored documents: the document socket, and ygo's encoding.**
   A page's document socket is writable by the whole fleet's numbers (`internal/dispatch/docs/socket_admission.go`, `authorize`):
