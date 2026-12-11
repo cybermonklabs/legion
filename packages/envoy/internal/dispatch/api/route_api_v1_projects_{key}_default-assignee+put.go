@@ -12,8 +12,9 @@ var _ = declareRoute(routeDecl{
 		" The project default is the last step of the create chain. A question's recipient is its explicitly " +
 		"named person; without one, it follows its issue's assignee or project default. A login that has never " +
 		"signed in returns 400 ASSIGNEE_NOT_ALLOWED. An unknown project returns 404 NOT_FOUND. " +
-		"A token with the person scope acts as its person. To provide the first default assignee during " +
-		"project creation, an agent can use POST /api/v1/projects.",
+		"A credential that holds the person scope is recorded as its person; any other credential that " +
+		"proves no session names its session in the session query parameter. To provide the first default " +
+		"assignee during project creation, an agent can use POST /api/v1/projects.",
 	Handler:     (*server).putProjectDefaultAssignee,
 	Successor:   successorIs(http.MethodPatch, "/projects/{key}"),
 	WriteClass:  scopeProject,

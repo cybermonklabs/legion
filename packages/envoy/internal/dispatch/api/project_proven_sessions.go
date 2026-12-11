@@ -21,15 +21,12 @@ import (
 // which is then the session's role only on a credential that proves the session, and no role on
 // any other.
 //
-// The two writes are not alike, on purpose. Turning the setting on makes a check stronger, so any
-// credential that may write the project's issues may turn it on: PUT
-// /api/v1/projects/{key}/proven-sessions, and PATCH /api/v2/projects/{key} with proven_sessions
-// true, are scopeProject and declare no OAuth scope, so the project's daemon can turn it on with
-// its own project-scoped token. Turning it off makes a check weaker, so it needs the person scope,
-// as the project's default assignee does: DELETE /api/v1/projects/{key}/proven-sessions declares
-// it (its declaration's OAuthScopes), and PATCH /api/v2/projects/{key} with proven_sessions false
-// needs it by the row's authority rule. Both record the person (actingPerson). No credential the
-// deployment configured holds that scope, so no machine turns the setting off.
+// Both writes are writes of a setting, so each needs the settings scope, as every such write does:
+// PUT and DELETE /api/v1/projects/{key}/proven-sessions declare it (their declarations'
+// OAuthScopes), and PATCH /api/v2/projects/{key} needs it for proven_sessions by the row's
+// authority rule, whatever its value. No credential the deployment configured holds that scope,
+// so no machine turns the setting on or off. Turning it off records the person a person's own
+// credential acts for, and any other writer as requireActor records it (settingsWriter).
 //
 // Turning it on before the project's daemon writes with a credential that proves its session
 // stops every architect write and every role-holder publication on the shared token, and stores
@@ -51,10 +48,10 @@ func (s *server) putProjectProvenSessions(w http.ResponseWriter, r *http.Request
 }
 
 // deleteProjectProvenSessions answers DELETE /api/v1/projects/{key}/proven-sessions: it turns the
-// project's setting off. The table gives the route the person scope, so the actor is the person
-// the credential acts for.
+// project's setting off, recording its writer as settingsWriter does. A credential that proves no
+// session and holds no person scope names its session in the session query parameter.
 func (s *server) deleteProjectProvenSessions(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.settingsWriter(w, r, nil)
 	if !ok {
 		return
 	}

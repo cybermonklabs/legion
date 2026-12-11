@@ -2361,6 +2361,26 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	return model.Actor{Kind: "user", ID: model.CanonicalLogin(person), Act: act, Proven: true}, true
 }
 
+// settingsWriter is the actor a write of a setting records, on a route the table has held to the
+// settings scope (or, for a field, to its authority), so it checks no scope of its own. A
+// credential that holds the person scope is recorded as the person it acts for, with the agent
+// beside them (actingPerson), as the writes of a default assignee, of the proven-sessions setting
+// turned off and of a spec source's removal always recorded a person's own credential. Any other
+// credential is recorded as requireActor records a writer: the session the credential proved,
+// else the session supplied names, else the one the session query parameter names, the
+// convention actingPerson reads for the agent beside a person.
+func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
+	if s.callerHoldsScope(r, model.ScopePerson) {
+		return s.actingPerson(w, r)
+	}
+	if !actorNamesWriter(supplied) {
+		if session := strings.TrimSpace(requestSessionSent(r)); session != "" {
+			supplied = &model.Actor{Kind: "session", ID: session}
+		}
+	}
+	return s.requireActor(w, r, supplied)
+}
+
 // actSessionFromBody records on actor's act the session the request body names, for the
 // person-scope handlers that decode a body actor: an ask's answer and decline (recordAnswer,
 // recordDecline), its reword (rewordAsk), document reviews (recordArtifactReview,

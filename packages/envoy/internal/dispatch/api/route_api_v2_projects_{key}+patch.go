@@ -10,9 +10,10 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/projects/{key}", Auth: authAny, Versions: onlyV2,
 		Description: "Change a project, a " +
-			"bearer naming its session in actor; a patch naming default_assignee or proven_sessions false is written " +
-			"as the person the credential acts for instead, with the session that credential proved or the session " +
-			"query parameter names, and its actor is ignored. default_assignee, default_repository and proven_sessions " +
+			"bearer naming its session in actor; a patch naming default_assignee or proven_sessions false from a " +
+			"credential that holds the person scope is written as the person the credential acts for instead, with " +
+			"the session that credential proved or the session query parameter names, and its actor is ignored. " +
+			"default_assignee, default_repository and proven_sessions " +
 			"are settings, so a body naming any of them at all, null included, needs the settings scope (403 " +
 			"OAUTH_SCOPE_REQUIRED otherwise). default_assignee moves " + projectDefaultAssigneeText + " to another " +
 			"person, the email of a person who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), and appends " +
@@ -30,7 +31,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"publication only on one that proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon " +
 			"on a broker token that names P. A token scoped to one project gets 403 PROJECT_SCOPE for a project that " +
 			"does not exist and for a private project that it does not name. The event of proven_sessions false names " +
-			"the person. A list, a default repository or a setting the project already holds changes " +
+			"its writer. A list, a default repository or a setting the project already holds changes " +
 			"nothing and appends no event; another appends project.updated. A body that names none of the " +
 			"fields with a value (a null default_assignee, gated_steps or proven_sessions names nothing; a null " +
 			"default_repository clears it), a blank default_assignee, a step that is none of the three or is named " +

@@ -181,9 +181,9 @@ func (s *server) createProjectV2(w http.ResponseWriter, r *http.Request) {
 // PUTs and the DELETE of /api/v1 wrote (the route map's J16, and the proven-sessions setting #4725
 // added), each absent to leave it as it stands.
 type patchProjectV2Input struct {
-	// DefaultAssignee is the email of the person the project's unowned work lands on, which
-	// needs the person scope; null leaves it as it stands, and blank is refused, since the default
-	// cannot be cleared.
+	// DefaultAssignee is the email of the person the project's unowned work lands on, a setting
+	// that needs the settings scope (the row's authority rule); null leaves it as it stands, and
+	// blank is refused, since the default cannot be cleared.
 	DefaultAssignee *string `json:"default_assignee"`
 	// GatedSteps is the design-gate steps the deployment that serves the project gates, in the
 	// order it gates them, [] for none.
@@ -194,8 +194,8 @@ type patchProjectV2Input struct {
 	// its bytes because absent, null and a value are its states (parseIssueRepo).
 	DefaultRepository json.RawMessage `json:"default_repository"`
 	// ProvenSessions turns the project's proven-sessions setting on (true), as PUT
-	// /api/v1/projects/{key}/proven-sessions does, or off (false), as its DELETE does, which needs
-	// the person scope (the row's authority rule).
+	// /api/v1/projects/{key}/proven-sessions does, or off (false), as its DELETE does; either needs
+	// the settings scope (the row's authority rule).
 	ProvenSessions *bool        `json:"proven_sessions"`
 	Actor          *model.Actor `json:"actor"`
 }
@@ -206,10 +206,11 @@ type patchProjectV2Input struct {
 // /api/v1/projects/{key}/proven-sessions make (writeProjectDefaultAssignee,
 // writeProjectProvenSessions, writeProjectGatedSteps, writeProjectDefaultRepository), each held to
 // its own rule, in one transaction, answered as the project GET /api/v2/projects lists. The
-// default assignee is the person's own call, and turning the proven-sessions setting off weakens a
-// check, so a patch naming either writes its events as the person the credential acts for
-// (actingPerson), whose person scope the authority gate has already held it to; every other patch
-// names the caller (requireActor). The default repository belongs to the
+// authority gate has held each setting the patch names to the settings scope, so the handler
+// checks no scope of its own. A patch naming the default assignee, or turning the proven-sessions
+// setting off, records its writer as the writes of /api/v1 do (settingsWriter): the person a
+// person's own credential acts for, else the caller requireActor names; every other patch names
+// the caller (requireActor). The default repository belongs to the
 // deployment, so a credential scoped to one project is refused it here, the project this path
 // names included, as the PUT's write class refuses it (scopeDeployment); the row's own class,
 // scopeProject, is the other fields'.
@@ -242,7 +243,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	var actor model.Actor
 	var ok bool
 	if body.DefaultAssignee != nil || (body.ProvenSessions != nil && !*body.ProvenSessions) {
-		actor, ok = s.actingPerson(w, r)
+		actor, ok = s.settingsWriter(w, r, body.Actor)
 	} else {
 		actor, ok = s.requireActor(w, r, body.Actor)
 	}
