@@ -383,9 +383,10 @@ const (
 //   - This listener's own renewal of role's claim for the holder failed inside liveWindow
 //     (store.Registry.RenewalFailedWithin, which says what clears that record and how long it
 //     stands): a claim read or write that did not answer or failed, or a registration that
-//     failed before its renewal could run, at its store work or at a consumer call that met a
-//     NATS reconnect (store.Registry.RecordRenewalFailures, from subscribeHandler). The record
-//     is this listener's own and is lost at a restart, and a claim may reach another listener,
+//     failed before its renewal could run, at its store work or at a consumer call classified
+//     as deliveryRefusal.unanswered: a reconnect or a request lost with its connection
+//     (store.Registry.RecordRenewalFailures, from subscribeHandler). The record is this
+//     listener's own and is lost at a restart, and a claim may reach another listener,
 //     so the repair's bound and not this record is what bounds the harm.
 func roleOwnSessionVerdict(registry *store.Registry, role string, claim store.RoleClaim, claimantInstanceID string, liveWindow time.Duration) (roleSupersession, error) {
 	if claim.HeldByProcess(claimantInstanceID) {
@@ -545,7 +546,7 @@ func roleHolderReadBound() time.Duration {
 // claimReadTimeoutBuild is a test build's bound of a read of a role's claim, as time.ParseDuration
 // reads it: the reads from the role bucket stream's leader that readRoleClaimHolder makes, the
 // session relay's and a kept-lane handover's among them, and the direct gets of the role bucket
-// through roleLaneClaims.RoleClaim, the role lane's and the task relay's. The SIGTERM test
+// through roleLaneClaims.RoleClaim, the role lane's. The SIGTERM test
 // (TestListenerSIGTERMIsAnOrderedShutdown) sets it with -ldflags
 // "-X main.claimReadTimeoutBuild=1000h" (heldWindowsListenerBinary), so the session relay's claim
 // read that test holds across the signal ends when the shutdown stops the relay and not 2 s into a

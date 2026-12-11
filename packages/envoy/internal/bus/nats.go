@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -55,6 +56,8 @@ type connectOpts struct {
 	environment                 func(string) (string, bool)
 	streamSubjectsRefresh       time.Duration
 	reconnectWaitTick           func()
+	beforeStoredSend            func(resend bool)
+	beforeRequestSend           func()
 	beforeRequestFlush          func()
 	beforeRequestWait           func(loss <-chan struct{})
 	beforeCoreSendFlush         func()
@@ -67,6 +70,7 @@ type connectOpts struct {
 	silentCutDetection          bool
 	silentCutPingInterval       time.Duration
 	promptReconnect             bool
+	consumerNames               consumernames.Mode
 	redialWait                  func(pass int, wait time.Duration) time.Duration
 	writeDeadline               time.Duration
 	inboxPrefix                 string
@@ -285,6 +289,15 @@ func WithName(name string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.name = name })
 }
 
+// WithConsumerNames sets how the client's session consumers are named, the process's setting
+// read once at its start (consumernames.ModeFromEnv): consumernames.ModeFixed, the default, runs
+// SessionConsumers as it ran before the setting, with each session's fixed name s-<session id>;
+// consumernames.ModeFresh runs them on a selection record (session_fresh.go). A reconnect never
+// changes it.
+func WithConsumerNames(mode consumernames.Mode) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.consumerNames = mode })
+}
+
 // WithLogger names the logger the client writes its lines to: its connections' lifecycle
 // (`envoy nats connected`, `envoy nats disconnected`, the throttled reconnect failure), its
 // recovery and reconnect hooks, its keeper's passes, its stream's ensure, the bucket calls made on
@@ -465,7 +478,8 @@ func WithStartClock(c clock.Clock) ConnectOption {
 // of each step of the keeper's passes (hangGuard), whose reads keep their limits on the wall clock;
 // the RequestTimeout deadlines of the bucket calls made on the client's connection (a handle's
 // open, ReadStreamState, GetFromLeader, and the read of a bucket's largest value behind an
-// ErrTooLarge); the bound of a publish that names no deadline (PublishReportingDuplicate, Publish)
+// ErrTooLarge); the request wait (WithRequestWait) of each KV watcher's create on that connection
+// (watchWithin); the bound of a publish that names no deadline (PublishReportingDuplicate, Publish)
 // and of a core publish (PublishCoreContext), each through clock.WithShownTimeout, so nats.go's
 // flush still sees a deadline; the back-off between two attempts of a recovery
 // (recoverUntilHealthy); the re-read of a connection a send waits for (reconnectRecheck); Drain's
@@ -524,7 +538,10 @@ func WithReconnectWait(d time.Duration) DialOption {
 // firstStreamSubjectsRead; startRereadLocked, rereadForTransport), a requestConfirmed whose ctx has
 // no deadline (confirmedWait, storedMessageWait otherwise), and each stream read SessionConsumers
 // shares, which the bus bounds whatever its callers' ctx (sendStreamRead; streamReadWait,
-// sessionStreamReadWait otherwise). RequestCore keeps storedMessageWait. 0, the default, keeps the
+// sessionStreamReadWait otherwise). RequestCore keeps storedMessageWait. It also bounds the create
+// of each watcher of a KV handle on the client's connection (KeyValue.WatchKeys and
+// WatchFilteredKeys), in place of nats.go's own five seconds, on the client's clock (WithClock),
+// and ends nothing once the create has returned (watchWithin). 0, the default, keeps the
 // bus's waits. A deadline the bus arms itself from RequestTimeout is no such wait: it runs on the
 // client's clock (WithClock). A request the test expects to go unanswered may take the short value,
 // and the test waits for its give-up through testwait. A request the test needs answered may share
@@ -654,16 +671,31 @@ type Client struct {
 	// (WithReconnectWaitTick, export_test.go) to know a publish is inside that wait, or to act at
 	// the moment the wait ends.
 	reconnectWaitTick func()
+	// beforeStoredSend runs after sendStored reads its first JetStream context (resend false),
+	// and before its closed-connection retry waits for a connection (resend true).
+	// Nothing outside a test sets it.
+	beforeStoredSend func(resend bool)
 	// afterInstall, when not nil, runs once an install has set the connected flag and let go of
 	// mu (afterInstallForTest). It is nil outside tests: a test sets it to deliver a connection
 	// event in that moment.
 	afterInstall func(*nats.Conn)
+	// beforeRequestSend, when not nil, runs on a request's goroutine (requestConfirmed,
+	// RequestCore, RequestOnConnection, RequestOnConnectionWithoutWait). It runs after any
+	// default-policy connection wait (ensureConnWithContext) and after the connection watch is
+	// taken, before the send begins. RequestOnConnectionWithoutWait skips admission but retains
+	// the watch. It is nil outside tests: a test sets it to drop the connection in that window
+	// and check that, under the default policy, a refused send waits for the connection and goes
+	// out once.
+	beforeRequestSend func()
 	// beforeRequestFlush, when not nil, runs on the goroutine that flushes a Request's publish,
 	// right before that flush begins, while the wait for the request's answer runs beside it
 	// (window.request). It is nil outside tests: a test sets it (WithBeforeRequestFlush,
 	// export_test.go) to hold the flush until the connection it would flush is gone, the
 	// interleaving a flush begun after the connection turned reconnecting has.
 	beforeRequestFlush func()
+	// consumerNames is how the client's session consumers are named (WithConsumerNames): the
+	// empty mode is consumernames.ModeFixed.
+	consumerNames consumernames.Mode
 	// beforeRequestWait, when not nil, runs on a Request's wait for its answer each time the wait
 	// is about to sleep, with the channel whose close is the loss the wait answers: the end of the
 	// life its window pinned (window.request). It is nil outside tests: a test sets it
@@ -882,6 +914,10 @@ type Client struct {
 	// slowConsumers counts the slow-consumer errors the client's connections reported
 	// (SlowConsumers).
 	slowConsumers atomic.Uint64
+	// marker is the fixed mode's gate on the selection bucket's cutover marker (GateOnMarker), nil
+	// on a client that has none: every client of the fresh mode, and one a test or a host's
+	// listener connects.
+	marker atomic.Pointer[markerGate]
 	// coreQueues, set by ConnectRoleLane, are the queue groups the core subscription may be sent in,
 	// in the order ResendRefusedCore tries them: the shared group first, then the machine's, as the
 	// lane's start does. It is nil on any other client, whose core subscription keeps the queue group
@@ -920,8 +956,9 @@ type Client struct {
 	// (flushWithinRequestWait, in place of flushWait), each later read of the deployed stream's
 	// subjects (followRead, in place of streamSubjectsRead), each read of them a judgement makes again
 	// (subjectsRereadWait, in place of firstStreamSubjectsRead), its requestConfirmed whose ctx has no
-	// deadline (confirmedWait) and the stream read SessionConsumers shares (streamReadWait), zero
-	// for the bus's own waits. It is set before the client connects and never changed.
+	// deadline (confirmedWait), the stream read SessionConsumers shares (streamReadWait) and the
+	// create of each KV watcher on its connection (watchWithin), zero for the bus's own waits. It is
+	// set before the client connects and never changed.
 	requestWait time.Duration
 	// connectedVersion is withConnectedVersion's read of the connected server's version, which the
 	// stream's ensure and the keeper's passes decide by, nil for natsversion.ConnectedVersion
@@ -1164,7 +1201,10 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
 		reconnectWaitTick:           opts.reconnectWaitTick,
+		beforeStoredSend:            opts.beforeStoredSend,
+		beforeRequestSend:           opts.beforeRequestSend,
 		beforeRequestFlush:          opts.beforeRequestFlush,
+		consumerNames:               opts.consumerNames,
 		beforeRequestWait:           opts.beforeRequestWait,
 		beforeCoreSendFlush:         opts.beforeCoreSendFlush,
 		afterCoreSendFlush:          opts.afterCoreSendFlush,
@@ -3830,10 +3870,14 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.
 		err error
 	}
 	publishCtx := requestContext(options)
+	resent := false
 	// send makes one send and returns the moment it began with the first of its own answer and the
 	// server's refusal of it (deniedPublish), which is an ErrPublishDenied.
 	send := func() (time.Time, *nats.PubAck, error) {
 		js, signal := c.JS(), c.refusalSignal()
+		if !resent && c.beforeStoredSend != nil {
+			c.beforeStoredSend(false)
+		}
 		// Each send gets a message of its own, as js.Publish makes one: nats.go writes the options'
 		// headers into the message it is given, msg.Header is the caller's, and a send that a refusal
 		// answered first, or that the bound gave up on, runs on after sendStored returns.
@@ -3864,8 +3908,10 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.
 		return StoredAck{}, err
 	}
 	mayHold := live && sendUnanswered(err)
-	resent := false
 	if err != nil && (errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected)) {
+		if errors.Is(err, nats.ErrConnectionClosed) && c.beforeStoredSend != nil {
+			c.beforeStoredSend(true)
+		}
 		if err := c.ensureConnWithContext(ctx); err != nil {
 			return StoredAck{}, unacknowledged(err, mayHold)
 		}

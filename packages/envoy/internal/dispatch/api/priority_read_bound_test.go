@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -63,10 +63,9 @@ const (
 // events_issue_key_seq_key in the read's plans (prioritiesStatementPlan.eventProbes). fields and
 // pair say where the form's statement takes its member issues' fields and their newest-event pair
 // from, priority_members or issues, as a write of them onto priority_members alone shows
-// (prioritiesReadSources). The seed ran both fills of priority_members, so this is the steady
-// state: the test fails where a form sends other than 2 statements in 2 round trips, where it
-// probes an event, and where it takes a member issue's fields or its pair from anything but
-// priority_members.
+// (prioritiesReadSources). This is the steady state: the test fails where a form sends other than
+// 2 statements in 2 round trips, where it probes an event, and where it takes a member issue's
+// fields or its pair from anything but priority_members.
 //
 // Last, it holds each form's own statement to the two plans reading alike, the rule this read is
 // held under wherever its plans are read (planBuffersRatio), which this test holds for the
@@ -137,7 +136,7 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 	target := form.target(nil)
 	described := form.called + " under " + served.plan.called
 	answer, statements, roundTrips := served.warm(t, target)
-	if faults := readCorpusAnswerFaults(decodeBody[model.Priorities](t, answer), form.summary); len(faults) > 0 {
+	if faults := readCorpusAnswerFaults(decodeBody[displaymodel.Priorities](t, answer), form.summary); len(faults) > 0 {
 		t.Fatalf("%s answers what the corpus was not built to answer, so its time would show nothing: %v", described, faults)
 	}
 

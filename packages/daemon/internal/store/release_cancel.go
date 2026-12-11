@@ -222,7 +222,8 @@ func (s *Store) CancelIssueRelease(ctx context.Context, project, issue string, w
 // cancel found the release's mark: a check of a release that is over records nothing and tells
 // nobody, so a check its lane runs again after the decline committed writes no second row and no
 // second message. ReleaseCancelled.Declined says whether it was written, and Told whether its
-// message was queued.
+// message was queued, or, for a pod no path can read, whether the observation's two notices were
+// (IdleReleaseDecline.NoReader, recordNoReader).
 func (s *Store) DeclineIssueRelease(ctx context.Context, project, issue string, decline IdleReleaseDecline, woken ReleaseWokenRow,
 	outOfWorkflow func(status string) bool, paused ReleaseCancelPause) (ReleaseCancelled, error) {
 	if err := decline.check(issue); err != nil {
@@ -649,7 +650,7 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 	var issuePhase, status, rootPhase, rootStatus, retroAgent string
 	var lingering, rootLingering, retroHolds bool
 	err := tx.QueryRow(ctx, `select i.tree, i.generation, i.tree_generation, i.phase, i.status, i.linger_until is not null,
-		root.phase, root.status, root.linger_until is not null, `+retroHoldsPod+`,
+		root.phase, root.status, root.linger_until is not null, `+string(retroHoldsPod)+`,
 		coalesce(open_retro.generation, 0), coalesce(open_retro.agent, '')
 		from issues i join issues root on root.key = i.tree
 		left join lateral (select generation, agent from run_retros

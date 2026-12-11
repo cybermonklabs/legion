@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // A Keep of a heading of an issue's decisions document takes the
@@ -52,7 +53,7 @@ func TestAHeadingKeepThatWaitsBehindTheStepsRetirementIsNotFound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the step's transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 	if _, err := docs.RetireDocument(ctx, holder, decisions, docs.DecisionStepActor,
 		"The decisions step converted every section of the issue's decisions document."); err != nil {
 		t.Fatalf("retire the decisions document: %v", err)
@@ -191,7 +192,7 @@ func TestAHeadingKeepThatWaitsBehindTheStepsConversionOfItsSectionIsNotFound(t *
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the step: %v", err)
 	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(1150005)`); err != nil {
 		t.Fatalf("take the key the step's version waits on: %v", err)
 	}

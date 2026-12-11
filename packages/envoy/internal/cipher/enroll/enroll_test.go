@@ -43,18 +43,12 @@ func serviceOn(st *store.Store) *Service {
 	return &Service{Store: st, Lease: time.Hour, Sessions: oauthstore.New(st.Pool), Subjects: registry, Policy: registry.Policy()}
 }
 
-// withPodVerifier wires svc to the kubernetes identity provider's pod verifier, backed by a fresh
-// local OIDC issuer, and returns the issuer and its published signing key so a test can mint pod
-// tokens.
 func withPodVerifier(t *testing.T, svc *Service) (*oidctest.Issuer, *oidctest.Key) {
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "signing-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
-	if err != nil {
-		t.Fatalf("oidc.NewKeys: %v", err)
-	}
-	pods, err := kubernetes.New(kubernetes.Config{Issuer: issuer.URL(), Keys: keys})
+	svc.Issuers = []oidc.NamedIssuer{{URL: issuer.URL()}}
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: svc.Issuers})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
@@ -460,6 +454,56 @@ func TestReplayReportsFreshOnceThenSeen(t *testing.T) {
 	fresh, err = svc.Replay(ctx, jti, expires)
 	if err != nil || fresh {
 		t.Fatalf("Replay(second, same jti) = fresh=%v err=%v, want fresh=false", fresh, err)
+	}
+}
+
+// TestReplayPrunesTheExpiredJTIsOnceAnInterval pins that a process prunes proof_jtis at its first
+// Replay on the pool and then at most once a jtiPruneEvery: every DPoP proof the broker verifies
+// records its jti, so a prune at each one would read the table's expired entries several times a
+// second. A jti that expired after the prune stays until the next one, and once the interval has
+// passed the next Replay prunes it.
+func TestReplayPrunesTheExpiredJTIsOnceAnInterval(t *testing.T) {
+	svc := newService(t)
+	ctx := context.Background()
+	expired := func(jti string) {
+		t.Helper()
+		if _, err := svc.Store.Pool.Exec(ctx, `insert into proof_jtis (jti, expires_at) values ($1, now() - interval '1 minute')`, jti); err != nil {
+			t.Fatalf("record the expired jti %s: %v", jti, err)
+		}
+	}
+	kept := func(jti string) bool {
+		t.Helper()
+		var present bool
+		if err := svc.Store.Pool.QueryRow(ctx, `select exists (select 1 from proof_jtis where jti = $1)`, jti).Scan(&present); err != nil {
+			t.Fatalf("read the jti %s: %v", jti, err)
+		}
+		return present
+	}
+	replay := func() {
+		t.Helper()
+		if fresh, err := svc.Replay(ctx, uuid.New().String(), time.Now().Add(time.Hour)); err != nil || !fresh {
+			t.Fatalf("Replay(a new jti) = fresh=%v err=%v, want fresh=true", fresh, err)
+		}
+	}
+
+	expired("expired-before-the-first")
+	replay()
+	if kept("expired-before-the-first") {
+		t.Fatal("the first Replay of the process left an expired jti; want it pruned")
+	}
+	expired("expired-within-the-interval")
+	for range 5 {
+		replay()
+	}
+	if !kept("expired-within-the-interval") {
+		t.Fatal("a Replay within jtiPruneEvery of the last prune pruned again; want one prune an interval")
+	}
+	svc.jtiPruneMu.Lock()
+	svc.jtiPruneAfter = time.Now().Add(-time.Second)
+	svc.jtiPruneMu.Unlock()
+	replay()
+	if kept("expired-within-the-interval") {
+		t.Fatal("the first Replay after the interval left the expired jti; want it pruned")
 	}
 }
 
@@ -937,7 +981,7 @@ func TestASlotIsRefusedOffAPodAndWhenMalformed(t *testing.T) {
 func TestADaemonLoginEnrolsItsWorkerPods(t *testing.T) {
 	const cachePodAccount = "system:serviceaccount:legion:legion-cache"
 	r := newPodRig(t)
-	r.svc.ServiceLogins = map[string]string{launcherAccount: "legion-daemon"}
+	r.svc.ServiceLogins = map[string]ServiceLogin{launcherAccount: {Service: "legion-daemon"}}
 	r.svc.ServicesByAccount = map[string]string{workerPodAccount: "legion-worker", cachePodAccount: "legion-cache"}
 	daemon := r.login(t, launcherAccount, "pod-uid-daemon")
 
@@ -981,7 +1025,7 @@ func TestADaemonLoginEnrolsItsWorkerPods(t *testing.T) {
 func TestADaemonLoginEndsTheWorkerPodsItEnrolled(t *testing.T) {
 	r := newPerPodRig(t)
 	ctx := context.Background()
-	r.svc.ServiceLogins = map[string]string{launcherAccount: "legion-daemon", otherLauncherAccount: "other-launcher"}
+	r.svc.ServiceLogins = map[string]ServiceLogin{launcherAccount: {Service: "legion-daemon"}, otherLauncherAccount: {Service: "other-launcher"}}
 	r.svc.ServicesByAccount = map[string]string{workerPodAccount: "legion-worker"}
 	r.svc.ServiceEnrollers = map[string][]string{"legion-daemon": {"legion-worker"}}
 
