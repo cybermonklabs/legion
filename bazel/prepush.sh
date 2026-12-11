@@ -272,7 +272,7 @@ aggregated = set()
 # What the selection, the bazel-test action and this script read as their inputs. A caller's value
 # of one of them, as of any GITHUB_*, ACTIONS_*, RUNNER_* or CI, would choose this run's event,
 # base, invocation or paths, so none reaches a child: this script sets those it needs.
-INPUTS = ("CI", "CI_COMPARISON_KIND", "CI_TOOLS_MANIFEST", "BASE", "HEAD", "NO_BASE_REASON",
+INPUTS = ("CI", "CI_COMPARISON_KIND", "CI_TOOLS_MANIFEST", "BASE", "DAEMON_API_CONTRACT_BASE", "HEAD", "NO_BASE_REASON",
           "EVENT_FIELDS", "EVERY_JOB", "TWO_BUILDS_ALONE", "FORMAL_MODELS_ALONE", "OUTCOMES",
           "BAZEL", "BAZEL_DIFF", "BAZEL_SELECT_DIR", "BAZEL_REACHED_DIR", "BAZEL_AFFECTED_DIR",
           "COMMAND", "STARTUP_FLAGS", "FLAGS", "GO_CPU_EXEC", "LEGION_TEST_RUNTIME_ID",
