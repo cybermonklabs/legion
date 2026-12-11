@@ -897,6 +897,8 @@ export async function documentTransport(
       const kept: typeof heldClientFrames = [];
       for (const held of heldClientFrames.splice(0)) {
         const { frame, socket } = held;
+        // `select` is the caller's predicate over a frame this transport already holds: it reads
+        // no page, so its one answer is the whole answer.
         if (select(frame)) (send(socket, frame) ? sent : dropped).push(frame);
         else kept.push(held);
       }
