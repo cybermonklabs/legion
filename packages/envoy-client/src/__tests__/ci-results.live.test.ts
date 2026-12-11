@@ -9,7 +9,9 @@ import {
   SPEC_CHECK_OBSERVED_MAX,
   SPEC_CHECK_OBSERVED_START,
 } from "@legion/contracts";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
 import {
   type CIResultsStack,
   DISPATCH_HOST,
@@ -146,11 +148,11 @@ function resultArgv(
   ];
 }
 
-/** `read`'s value once `done` holds of it, or its last value when `withinMs` has passed: a log
- *  line is written as its call ends, which can be after the command that made the call exits.
- *  The brokers and Dispatch are real processes writing their own logs, so there is no event of
- *  theirs to await and no clock of theirs to drive: the poll reads the log every 100 ms. */
-async function eventually<T>(
+/** Bounded negative observations only: A2 and A7 each watch a 2,000 ms window for a forbidden
+ *  log line. Reads immediately, then every 100 ms, returning a match or the final read when the
+ *  window ends. The brokers and Dispatch write their own logs as calls end, which can be after
+ *  the command exits, so there is no event to await or clock to drive. */
+async function observeQuietWindow<T>(
   read: () => T | Promise<T>,
   done: (value: T) => boolean,
   withinMs = 10_000
@@ -602,6 +604,7 @@ console.log(JSON.stringify(answers));
     // minted for its run is bound to one of their own keys, and one broker's proxy logged the
     // write.
     test("A1: a CI job's pass is stored through the airlock while the job holds the placeholder alone", async () => {
+      useRowGuard(180_000);
       const at = "a1".repeat(20);
       const checkRunId = 201;
       const env = running().jobEnv(runAt(at, checkRunId));
@@ -626,10 +629,10 @@ console.log(JSON.stringify(answers));
 
       const mark = running().logMark();
       const ran = await exec(running().jobCommand(resultArgv(running().project, at)), env);
-      const calls = await eventually(
-        () => callLines(running().linesSince(mark), checkRunId),
-        (lines) => lines.flat().length > 0
-      );
+      const calls = await until("broker proxy log to record the result write", () => {
+        const lines = callLines(running().linesSince(mark), checkRunId);
+        return lines.flat().length > 0 ? lines : undefined;
+      });
       const bindings = await running().resultTokenBindings(checkRunId);
       const rows = await running().results(at);
       expect({
@@ -684,7 +687,7 @@ console.log(JSON.stringify(answers));
         env
       );
       const said = `${around.stdout}${around.stderr}`;
-      const calls = await eventually(
+      const calls = await observeQuietWindow(
         () => callLines(running().linesSince(mark), checkRunId),
         (lines) => lines.flat().length > 0,
         2_000
@@ -794,6 +797,7 @@ console.log(JSON.stringify(answers));
     // A6. One grant's writes reach both brokers, as a deployment's pods take a job's connections
     // in turn, and each pod serves the grant from the database.
     test("A6: two brokers serve one grant", async () => {
+      useRowGuard(180_000);
       const at = "a6".repeat(20);
       const checkRunId = 206;
       const env = running().jobEnv(runAt(at, checkRunId));
@@ -809,10 +813,10 @@ console.log(JSON.stringify(answers));
         ]),
         env
       );
-      const calls = await eventually(
-        () => callLines(running().linesSince(mark), checkRunId),
-        (lines) => lines.flat().length >= 4
-      );
+      const calls = await until("broker proxy logs to record four result writes", () => {
+        const lines = callLines(running().linesSince(mark), checkRunId);
+        return lines.flat().length >= 4 ? lines : undefined;
+      });
       const rows = await running().results(at);
       expect({
         said: ran.code === 0 ? "" : `${ran.stdout}${ran.stderr}`,
@@ -830,6 +834,7 @@ console.log(JSON.stringify(answers));
     // A7. The proxy drops the command's forwarding headers, so Dispatch's access log names the
     // broker's address; and a request to Dispatch's host without the placeholder never leaves.
     test("A7: Dispatch sees the broker's address and not the command's", async () => {
+      useRowGuard(120_000);
       const at = "a7".repeat(20);
       const project = running().project;
       const env = running().jobEnv(runAt(at, 207));
@@ -860,16 +865,28 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
           env
         );
         if (ran.code !== 0) throw new Error(`the job's fetch failed: ${JSON.stringify(ran)}`);
-        const access = await eventually(
-          () =>
-            running()
+        let access: string[];
+        if (withPlaceholder) {
+          access = await until("Dispatch access log to record placeholder request", () => {
+            const lines = running()
               .linesSince(mark)
               .access.filter(
                 (line) => line.includes(" method=POST ") && line.includes(` path=${resultsPath} `)
-              ),
-          (lines) => lines.length > 0,
-          withPlaceholder ? 10_000 : 2_000
-        );
+              );
+            return lines.length > 0 ? lines : undefined;
+          });
+        } else {
+          access = await observeQuietWindow(
+            () =>
+              running()
+                .linesSince(mark)
+                .access.filter(
+                  (line) => line.includes(" method=POST ") && line.includes(` path=${resultsPath} `)
+                ),
+            (lines) => lines.length > 0,
+            2_000
+          );
+        }
         return { answer: JSON.parse(ran.stdout), access };
       };
 
@@ -909,6 +926,7 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
   }, 60_000);
 
   test("A4: an ended grant ends the proxy's use", async () => {
+    useRowGuard(180_000);
     if (stack === undefined) throw new Error("the CI results stack did not start");
     const live = stack;
     const at = "a4".repeat(20);
@@ -917,6 +935,7 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
     const gate = join(gates, "a4");
     mkdirSync(gate);
     const firstExit = join(gate, "first.exit");
+    const go = join(gate, "go");
 
     const step = exec(
       live.jobCommand([
@@ -929,71 +948,83 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
       ]),
       env
     );
-    const first = await eventually(
-      () => (existsSync(firstExit) ? readFileSync(firstExit, "utf8").trim() : ""),
-      (status) => status !== "",
-      60_000
-    );
-    const storedFirst = (await live.results(at)).length;
-    // The grant's three seconds run from the exchange, before the first write: four seconds after
-    // that write ended, the grant has ended on the brokers' clock. Real time is the thing under
-    // test here, so the wait is real.
-    await Bun.sleep(4_000);
-    const mark = live.logMark();
-    writeFileSync(join(gate, "go"), "");
-    const ran = await step;
-    const said = `${ran.stdout}${ran.stderr}`;
-    const refusals = await eventually(
-      () =>
-        live
+    let failed = true;
+    try {
+      const first = await until("gated child to write first.exit", () =>
+        existsSync(firstExit) ? readFileSync(firstExit, "utf8").trim() : ""
+      );
+      const storedFirst = (await live.results(at)).length;
+      // The grant's three seconds run from the exchange, before the first write: four seconds after
+      // that write ended, the grant has ended on the brokers' clock. Real time is the thing under
+      // test here, so the wait is real.
+      await Bun.sleep(4_000);
+      const mark = live.logMark();
+      writeFileSync(go, "");
+      const ran = await step;
+      const said = `${ran.stdout}${ran.stderr}`;
+      const refusals = await until("broker refusal log after ended grant", () => {
+        const lines = live
           .linesSince(mark)
           .brokers.flat()
-          .filter((record) => record.message === REFUSAL_LINE),
-      (lines) => lines.length > 0,
-      2_000
-    );
-    // Read before the row's own read of the results below, which is a request Dispatch logs.
-    const access = live.linesSince(mark).access;
-    expect({
-      first,
-      storedFirst,
-      code: ran.code,
-      tunnelRefused: said.includes("AIRLOCK_TUNNEL_REFUSED"),
-      status: said.includes("407 Proxy Authentication Required"),
-      nothingSent: said.includes("nothing was sent to Dispatch"),
-      // The command prints the status and the airlock's own code of the refusal at the CONNECT,
-      // which a program reads in place of the words.
-      printedCode: said.includes('{"airlock_refused":{"status":407,"code":"GRANT_NOT_LIVE",'),
-      stored: (await live.results(at)).length,
-      refusals: refusals.map((record) => ({
-        status: record.status,
-        code: record.code,
-        method: record.method,
-        caller_class: record.caller_class,
-        host: record.host,
-        caller: record.caller,
-      })),
-      access,
-    }).toEqual({
-      first: "0",
-      storedFirst: 1,
-      code: 1,
-      tunnelRefused: true,
-      status: true,
-      nothingSent: true,
-      printedCode: true,
-      stored: 1,
-      refusals: [
-        {
-          status: 407,
-          code: "GRANT_NOT_LIVE",
-          method: "CONNECT",
-          caller_class: "airlock",
-          host: DISPATCH_HOST,
-          caller: "",
-        },
-      ],
-      access: [],
-    });
+          .filter((record) => record.message === REFUSAL_LINE);
+        return lines.length > 0 ? lines : undefined;
+      });
+      // Read before the row's own read of the results below, which is a request Dispatch logs.
+      const access = live.linesSince(mark).access;
+      expect({
+        first,
+        storedFirst,
+        code: ran.code,
+        tunnelRefused: said.includes("AIRLOCK_TUNNEL_REFUSED"),
+        status: said.includes("407 Proxy Authentication Required"),
+        nothingSent: said.includes("nothing was sent to Dispatch"),
+        // The command prints the status and the airlock's own code of the refusal at the CONNECT,
+        // which a program reads in place of the words.
+        printedCode: said.includes('{"airlock_refused":{"status":407,"code":"GRANT_NOT_LIVE",'),
+        stored: (await live.results(at)).length,
+        refusals: refusals.map((record) => ({
+          status: record.status,
+          code: record.code,
+          method: record.method,
+          caller_class: record.caller_class,
+          host: record.host,
+          caller: record.caller,
+        })),
+        access,
+      }).toEqual({
+        first: "0",
+        storedFirst: 1,
+        code: 1,
+        tunnelRefused: true,
+        status: true,
+        nothingSent: true,
+        printedCode: true,
+        stored: 1,
+        refusals: [
+          {
+            status: 407,
+            code: "GRANT_NOT_LIVE",
+            method: "CONNECT",
+            caller_class: "airlock",
+            host: DISPATCH_HOST,
+            caller: "",
+          },
+        ],
+        access: [],
+      });
+      failed = false;
+    } finally {
+      try {
+        if (!existsSync(go)) writeFileSync(go, "");
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          throw error;
+        }
+      } finally {
+        if (failed) await step.catch(() => undefined);
+        else await step;
+      }
+    }
   }, 180_000);
 });

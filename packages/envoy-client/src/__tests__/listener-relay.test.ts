@@ -18,7 +18,9 @@
 
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { settled } from "@legion/test-fixtures/wait";
 import {
   frame,
   opens,
@@ -61,7 +63,6 @@ describe("a relay socket", () => {
     if (reply === undefined) throw new Error("the stand-in holds no relay subscription of ses_a");
     await until(
       () => server.receipts.some((receipt) => receipt.reply === reply && receipt.body === "done"),
-      5_000,
       () =>
         `frame 7 of stream-1 on notifications.agent.ses_a was never answered done on its reply; the stand-in read ${JSON.stringify(server.receipts)} and refused ${JSON.stringify(server.refusedPublishes)}`
     );
@@ -82,7 +83,6 @@ describe("a relay socket", () => {
     server.close(4401, "credential_expired");
     await until(
       () => opens(server).length === 2,
-      10_000,
       () => `no reopen after a 4401 close; upgrades ${JSON.stringify(server.upgrades)}`
     );
     expect(logs.filter((line) => line.includes(" closed ("))).toEqual([
@@ -93,7 +93,6 @@ describe("a relay socket", () => {
     expect(server.minted.map((one) => one.session)).toEqual(["ses_a", "ses_a"]);
     await until(
       () => server.subs.length === 2,
-      10_000,
       () => `the reopened socket took no subject again; it took ${JSON.stringify(server.subs)}`
     );
   });
@@ -106,13 +105,11 @@ describe("a relay socket", () => {
     server.close(4403, "credential_refused");
     await until(
       () => opens(server).length === 2,
-      10_000,
       () => `no reopen after the 4403 close; upgrades ${JSON.stringify(server.upgrades)}`
     );
     server.close(4403, "credential_refused");
     await until(
       () => logs.filter((line) => line.includes("4403")).length === 2,
-      5_000,
       () => `the second 4403 close was not logged; the log holds ${JSON.stringify(logs)}`
     );
     // The waits are the logged ones (`relayReopenDelay`), and the first was waited out.
@@ -126,6 +123,7 @@ describe("a relay socket", () => {
   });
 
   test("closed 1013 reopens after 5 s, then 10 s, on the token it holds", async () => {
+    useRowGuard(30_000);
     const server = standIn();
     const logs: string[] = [];
     await opened(server, "ses_a", { logs });
@@ -133,13 +131,11 @@ describe("a relay socket", () => {
     server.close(1013, "broker_unavailable");
     await until(
       () => opens(server).length === 2,
-      15_000,
       () => `no reopen after the 1013 close; upgrades ${JSON.stringify(server.upgrades)}`
     );
     server.close(1013, "broker_unavailable");
     await until(
       () => logs.filter((line) => line.includes("1013")).length === 2,
-      5_000,
       () => `the second 1013 close was not logged; the log holds ${JSON.stringify(logs)}`
     );
     expect(logs.filter((line) => line.includes("1013"))).toEqual([
@@ -166,7 +162,6 @@ describe("a relay socket", () => {
       server.close(code, reason);
       await until(
         () => opens(server).length === index + 2,
-        10_000,
         () =>
           `no reopen after close ${index + 1} (${code}); upgrades ${JSON.stringify(server.upgrades)}`
       );
@@ -198,13 +193,11 @@ describe("a relay socket", () => {
     server.close(4401, "credential_expired");
     await until(
       () => opens(server).length === 2,
-      10_000,
       () => `no reopen after the 4401 close; upgrades ${JSON.stringify(server.upgrades)}`
     );
     server.close(1012, "listener_stopping");
     await until(
       () => opens(server).length === 3,
-      10_000,
       () => `no reopen after the 1012 close; upgrades ${JSON.stringify(server.upgrades)}`
     );
     await relay.flush();
@@ -219,6 +212,7 @@ describe("a relay socket", () => {
   // bound. A relay subject the listener refuses is the listener's answer, so the socket tells it
   // at once, inside that same hold.
   test("a first open that fails within its bound is held, and a refused relay subject is told at once", async () => {
+    useRowGuard(15_000);
     let clock = 0;
     const told: string[] = [];
     const held: (string | undefined)[] = [];
@@ -258,11 +252,7 @@ describe("a relay socket", () => {
     server.refuseOwnSubject = true;
     const relay = await opened(server, "ses_a", { outage });
     relay.subscribe(standInDeliverSubject("ses_a"));
-    await until(
-      () => told.length > 0,
-      5_000,
-      () => "the refused relay subject was never told"
-    );
+    await until(() => told.length > 0, () => "the refused relay subject was never told");
     expect(told).toEqual([
       `the listener's relay socket refused the subject ${standInDeliverSubject("ses_a")} (subject_not_granted)`,
     ]);
@@ -275,13 +265,11 @@ describe("a relay socket", () => {
     server.close(4403, "credential_refused");
     await until(
       () => opens(server).length === 2,
-      10_000,
       () => `no reopen after the 4403 close; upgrades ${JSON.stringify(server.upgrades)}`
     );
     server.close(1013, "broker_unavailable");
     await until(
       () => logs.some((line) => line.includes("1013")),
-      5_000,
       () => `the 1013 close was not logged; the log holds ${JSON.stringify(logs)}`
     );
     expect(logs.filter((line) => line.includes("1013"))).toEqual([
@@ -298,13 +286,11 @@ describe("a relay socket", () => {
     server.close(1001, "going_away");
     await until(
       () => opens(server).length === 2,
-      5_000,
       () => `no reopen after the first 1001 close; upgrades ${JSON.stringify(server.upgrades)}`
     );
     server.close(1001, "going_away");
     await until(
       () => logs.filter((line) => line.includes("1001")).length === 2,
-      5_000,
       () => `the second 1001 close was not logged; the log holds ${JSON.stringify(logs)}`
     );
     expect(logs.filter((line) => line.includes("1001"))).toEqual([
@@ -323,13 +309,11 @@ describe("a relay socket", () => {
     server.refuseFrame("ses_a");
     await until(
       () => opens(server).length === 2,
-      10_000,
       () => `no reopen after the 1008 close; upgrades ${JSON.stringify(server.upgrades)}`
     );
     server.refuseFrame("ses_a");
     await until(
       () => logs.filter((line) => line.includes("1008")).length === 2,
-      5_000,
       () => `the second 1008 close was not logged; the log holds ${JSON.stringify(logs)}`
     );
     expect(logs.filter((line) => line.includes("1008"))).toEqual([
@@ -358,7 +342,6 @@ describe("a relay socket", () => {
     server.refuseFrame("ses_a");
     await until(
       () => logs.some((line) => line.includes("1008 bad_frame")),
-      5_000,
       () => `no 1008 close was logged; the log holds ${JSON.stringify(logs)}`
     );
     expect(logs.filter((line) => line.includes("1008 bad_frame"))).toEqual([
@@ -377,14 +360,14 @@ describe("a relay socket", () => {
     await relay.flush();
     const iterator = subscription[Symbol.asyncIterator]();
     server.deliver("ses_a", { headers: frame("ses_a", 1).headers, data: "x".repeat(1 << 20) });
-    const first = await iterator.next();
+    const first = await settled("first 1 MiB relay frame", iterator.next());
     expect(first.value?.data.byteLength).toBe(1 << 20);
 
     for (const seq of [2, 3]) {
       server.deliver("ses_a", { headers: frame("ses_a", seq).headers, data: "y".repeat(2 << 20) });
     }
     server.deliver("ses_a", frame("ses_a", 4));
-    const next = await iterator.next();
+    const next = await settled("relay frame 4 after oversized frames", iterator.next());
     expect(next.value?.headers.get("Envoy-Stream-Seq")).toBe("4");
     expect(logs.filter((line) => line.includes("past"))).toEqual([
       "the listener's relay socket for ses_a sent a frame past 2 MiB, which no relay frame is; it is dropped, and its message comes again after the consumer's ack wait",
@@ -392,6 +375,7 @@ describe("a relay socket", () => {
   });
 
   test("after a 1013, upgrades refused 503 wait 5 s doubling on the token it holds, the status logged", async () => {
+    useRowGuard(30_000);
     // While the listener cannot ask the broker it refuses every upgrade 503. Bun names the status
     // in its error event (`Expected 101 status code: 503`), so the wait goes on doubling from the
     // 1013's 5 s and the token in hand is presented again: the broker's absence is no fault of it.
@@ -405,7 +389,6 @@ describe("a relay socket", () => {
     const refused = () => server.upgrades.filter((upgrade) => upgrade.status === 503);
     await until(
       () => refused().length >= 1 && logs.some((line) => line.includes("HTTP 503")),
-      15_000,
       () =>
         `the stand-in refused ${refused().length} upgrades 503; upgrades ${JSON.stringify(server.upgrades)}`
     );
@@ -419,6 +402,7 @@ describe("a relay socket", () => {
   }, 30_000);
 
   test("an upgrade refused 401 trades a fresh token; one refused 429 opens again on the token it holds", async () => {
+    useRowGuard(40_000);
     // 401 and 403 say the token was the cause, so the next open trades for a fresh one and the
     // waits run as after 4403; any other status says nothing against the token.
     const server = standIn();
@@ -430,21 +414,18 @@ describe("a relay socket", () => {
     server.close(1012, "listener_stopping");
     await until(
       () => refusedWith(429).length >= 2,
-      10_000,
       () =>
         `the stand-in refused ${refusedWith(429).length} upgrades 429; upgrades ${JSON.stringify(server.upgrades)}`
     );
     server.refuseUpgrades = 401;
     await until(
       () => refusedWith(401).length >= 2,
-      10_000,
       () =>
         `the stand-in refused ${refusedWith(401).length} upgrades 401; upgrades ${JSON.stringify(server.upgrades)}`
     );
     server.refuseUpgrades = undefined;
     await until(
       () => opens(server).length === 2,
-      10_000,
       () =>
         `no socket opened once the stand-in took upgrades again; upgrades ${JSON.stringify(server.upgrades)}`
     );
@@ -462,6 +443,7 @@ describe("a relay socket", () => {
   }, 40_000);
 
   test("an upgrade refused 403 trades a fresh token, and waits 1 s, then 2 s, as after 4403", async () => {
+    useRowGuard(30_000);
     const server = standIn();
     await opened(server, "ses_a");
     const trades = server.tradesAsked;
@@ -470,14 +452,12 @@ describe("a relay socket", () => {
     server.close(1012, "listener_stopping");
     await until(
       () => refused().length >= 2,
-      10_000,
       () =>
         `the stand-in refused ${refused().length} upgrades 403; upgrades ${JSON.stringify(server.upgrades)}`
     );
     server.refuseUpgrades = undefined;
     await until(
       () => opens(server).length === 2,
-      10_000,
       () =>
         `no socket opened once the stand-in took upgrades again; upgrades ${JSON.stringify(server.upgrades)}`
     );
@@ -503,13 +483,11 @@ describe("a relay socket", () => {
     server.close(1012, "listener_stopping");
     await until(
       () => opens(server).length === 2,
-      5_000,
       () => `no reopen after the 1012 close; upgrades ${JSON.stringify(server.upgrades)}`
     );
     server.close(4401, "credential_expired");
     await until(
       () => opens(server).length === 3,
-      5_000,
       () => `no reopen after the 4401 close; upgrades ${JSON.stringify(server.upgrades)}`
     );
     const [first, second, third] = opens(server);
@@ -520,6 +498,7 @@ describe("a relay socket", () => {
   });
 
   test("an upgrade the listener never answers is dropped after 20 s, logged, and tried again", async () => {
+    useRowGuard(45_000);
     // A path that takes the connection and never answers the upgrade holds the socket connecting
     // with no close: unbounded, the session would receive nothing and say nothing until restarted.
     const connections: number[] = [];
@@ -551,7 +530,6 @@ describe("a relay socket", () => {
     started.push(() => relay.close());
     await until(
       () => connections.length >= 2,
-      30_000,
       () =>
         `the relay made ${connections.length} connection(s) in 30 s to a listener that never answers its upgrade, and logged ${JSON.stringify(logs)}`
     );
@@ -597,7 +575,7 @@ describe("a relay socket", () => {
     // The relay subscription goes on.
     server.deliver("ses_a", frame("ses_a", 1));
     const iterator = relayed[Symbol.asyncIterator]();
-    const next = await iterator.next();
+    const next = await settled("first relayed frame", iterator.next());
     expect(next.done).toBe(false);
     expect(next.value?.headers?.get("Envoy-Stream-Seq")).toBe("1");
   });
@@ -632,7 +610,7 @@ describe("a relay socket", () => {
     ]);
     // The first still receives.
     expect(server.deliver("ses_a", frame("ses_a", 1))).toBeDefined();
-    const next = await first[Symbol.asyncIterator]().next();
+    const next = await settled("first subscription frame 1", first[Symbol.asyncIterator]().next());
     expect(next.value?.headers.get("Envoy-Stream-Seq")).toBe("1");
   });
 
@@ -665,7 +643,10 @@ describe("a relay socket", () => {
       "ses_a",
       frame("ses_a", 3, { "X-Envoy-Trace": ["one", "two"], "x-envoy-trace": ["lower"] })
     );
-    const next = await subscription[Symbol.asyncIterator]().next();
+    const next = await settled(
+      "relay frame with repeated trace header",
+      subscription[Symbol.asyncIterator]().next()
+    );
     if (next.done === true) throw new Error("the relay subscription ended with no frame");
     expect(next.value.headers.values("X-Envoy-Trace")).toEqual(["one", "two"]);
     expect(next.value.headers.get("X-Envoy-Trace")).toBe("one");
@@ -675,6 +656,7 @@ describe("a relay socket", () => {
   });
 
   test("a refused trade is told once, and the socket opens once the broker trades", async () => {
+    useRowGuard(60_000);
     const server = standIn();
     server.trades = "refuse";
     const told: string[] = [];
@@ -689,17 +671,9 @@ describe("a relay socket", () => {
     // later (`RETRY_FIRST_WAIT_MS`, @legion/cipher-client/token-client), and the relay asks it at
     // 1 s, 3 s, 7 s, 15 s and 31 s: the open comes on one of the last two.
     const opening = opened(server, "ses_a", { asks, outage, boundMs: 50_000 });
-    await until(
-      () => told.length > 0,
-      5_000,
-      () => "a refused trade was never told"
-    );
+    await until(() => told.length > 0, () => "a refused trade was never told");
     // Asked again after 1 s, then 2 s: still refused, and told no second time.
-    await until(
-      () => asks.count >= 3,
-      5_000,
-      () => `the relay asked its credential ${asks.count} times`
-    );
+    await until(() => asks.count >= 3, () => `the relay asked its credential ${asks.count} times`);
     expect(told).toHaveLength(1);
     expect(told[0]).toContain(
       "the secrets broker refused the projected service-account token AGENT_SECRETS_MACHINE_TOKEN_FILE names: HTTP 400 invalid_grant"
@@ -803,11 +777,10 @@ describe("a relay socket", () => {
     const relay = await opened(server, "ses_a");
     const statuses = relay.status()[Symbol.asyncIterator]();
     server.close(1012, "listener_stopping");
-    const next = () =>
-      Promise.race([
-        statuses.next().then((read) => (read.done === true ? "ended" : read.value.type)),
-        Bun.sleep(5_000).then(() => "nothing within 5 s"),
-      ]);
+    const next = async () => {
+      const read = await settled("relay status event", statuses.next());
+      return read.done === true ? "ended" : read.value.type;
+    };
     const seen = [await next(), await next()];
     expect(seen).toEqual(["disconnect", "reconnect"]);
   });
@@ -821,7 +794,6 @@ describe("a relay socket", () => {
     server.drop("ses_a");
     await until(
       () => opens(server).length === 2 && server.subs.length === 2,
-      5_000,
       () =>
         `no reopen and no subject taken again after the drop; upgrades ${JSON.stringify(server.upgrades)}, subs ${JSON.stringify(server.subs)}`
     );
@@ -831,6 +803,7 @@ describe("a relay socket", () => {
   });
 
   test("a socket that answers no ping for 20 s is ended, logged, and opened again", async () => {
+    useRowGuard(60_000);
     // A path that froze keeps the socket open with nothing on it. The client pings every 10 s,
     // and a socket that answered neither of two is ended (1006) and opened again at once. The
     // listener here completes the upgrade and then reads nothing, so it answers no ping.
@@ -871,7 +844,6 @@ describe("a relay socket", () => {
     started.push(() => relay.close());
     await until(
       () => upgrades.length >= 2,
-      45_000,
       () =>
         `the deaf socket was not opened again within 45 s; upgrades at ${JSON.stringify(upgrades)}, log ${JSON.stringify(logs)}`
     );
@@ -903,7 +875,10 @@ describe("a relay socket", () => {
     });
     for (const text of ["no json", "no json", malformed, malformed]) server.sendRaw("ses_a", text);
     server.deliver("ses_a", frame("ses_a", 9));
-    const next = await subscription[Symbol.asyncIterator]().next();
+    const next = await settled(
+      "relay frame 9 after non-JSON frame",
+      subscription[Symbol.asyncIterator]().next()
+    );
     expect(next.value?.headers.get("Envoy-Stream-Seq")).toBe("9");
     expect(logs).toEqual([
       "the listener's relay socket for ses_a sent a frame that is no JSON",
@@ -925,7 +900,6 @@ describe("a relay socket", () => {
     server.sendRaw("ses_a", JSON.stringify({ op: "err", code: "bad_frame" }));
     await until(
       () => logs.some((line) => line.includes("answered bad_frame")),
-      5_000,
       () => `the last err was never logged; the log holds ${JSON.stringify(logs)}`
     );
     expect(logs).toEqual([
@@ -945,8 +919,17 @@ describe("a relay socket", () => {
     await relay.drain();
     expect(relay.isClosed()).toBe(true);
     expect(server.handled.filter((one) => one.frame.startsWith("unsub "))).toHaveLength(1);
-    expect((await subscription[Symbol.asyncIterator]().next()).done).toBe(true);
-    expect((await statuses.next()).done).toBe(true);
+    expect(
+      (
+        await settled(
+          "relay subscription to end on close",
+          subscription[Symbol.asyncIterator]().next()
+        )
+      ).done
+    ).toBe(true);
+    expect(
+      (await settled("relay status iterator to end on close", statuses.next())).done
+    ).toBe(true);
   });
 });
 

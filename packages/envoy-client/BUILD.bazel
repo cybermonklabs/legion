@@ -157,7 +157,11 @@ bun_test(
 bun_test(
     name = "bun_test_ci_results",
     srcs = ["src/__tests__/ci-results.live.test.ts"],
-    bun_args = ["src/__tests__/ci-results.live.test.ts"],
+    bun_args = [
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "src/__tests__/ci-results.live.test.ts",
+    ],
     data = _TEST_DATA + [
         "//:go_work",
         "//packages/envoy:ci_results_stack_go_srcs",

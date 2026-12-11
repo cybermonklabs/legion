@@ -393,7 +393,6 @@ describe("one registration", () => {
     });
     await until(
       () => receipts.includes("done"),
-      5_000,
       () => `the frame was never answered done; receipts ${JSON.stringify(receipts)}`
     );
     expect(handed).toEqual(["notifications.dispatch.issue.DSP-3.comment"]);
@@ -622,7 +621,6 @@ describe("a relay socket", () => {
     server.close(4401, "credential_expired");
     await until(
       () => opens(server).length === 2,
-      10_000,
       () => `no reopen after the 4401 close; upgrades ${JSON.stringify(server.upgrades)}`
     );
     expect(tradeFails.count).toBe(0);
@@ -643,14 +641,12 @@ describe("a relay socket", () => {
     server.close(4401, "credential_expired");
     await until(
       () => told.length > 0,
-      10_000,
       () => `the failed trade was never told; upgrades ${JSON.stringify(server.upgrades)}`
     );
     expect(told).toEqual([expect.stringContaining("the secrets broker refused the trade")]);
     await registerOnce(outage, () => true);
     await until(
       () => opens(server).length === 2,
-      10_000,
       () => `no reopen after the failed trade; upgrades ${JSON.stringify(server.upgrades)}`
     );
     await relay.flush();
@@ -780,7 +776,6 @@ describe("a relay socket", () => {
     if (reply === undefined) throw new Error("the stand-in holds no relay subscription of ses_a");
     await until(
       () => server.receipts.some((receipt) => receipt.reply === reply && receipt.body === "done"),
-      5_000,
       () =>
         `the frame on the kept topic was never answered done; the host was handed ${JSON.stringify(handed)}`
     );
