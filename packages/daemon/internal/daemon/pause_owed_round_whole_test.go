@@ -80,10 +80,19 @@ func owedRoundKeepsPod(t *testing.T, earlierHold bool) {
 	if replaced := r.replacedPods(issue); replaced != 0 {
 		t.Fatalf("the pod was replaced %d times while the reviewer was still owed its launch", replaced)
 	}
-	pauseProofRecord(t, r, issue)
+	record := pauseProofRecord(t, r, issue, claim.RoleReviewer)
+	if state := record.Workers[claim.RoleReviewer].Claim.State; state != string(supervise.StateSuspended) {
+		t.Fatalf("record route reviewer state = %q before the owed launch, want suspended", state)
+	}
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(second.Token)+"/resume", nil, true)
 	if status != http.StatusAccepted {
 		t.Fatalf("resume of owed reviewer = %d %s, want 202", status, body)
 	}
 	r.awaitLaunch(second.Token, 1)
+	record = pauseProofRecord(t, r, issue, claim.RoleReviewer)
+	switch state := record.Workers[claim.RoleReviewer].Claim.State; state {
+	case string(supervise.StateLaunching), string(supervise.StateShimConnected), string(supervise.StateReady), string(supervise.StateIdle), string(supervise.StateWorking):
+	default:
+		t.Fatalf("record route reviewer state = %q after the owed launch", state)
+	}
 }

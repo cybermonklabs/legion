@@ -616,6 +616,7 @@ go_test(
         "pause_idle_rate_test.go",
         "pause_keyed_test.go",
         "pause_lines_test.go",
+        "pause_owed_round_whole_test.go",
         "pause_pods_test.go",
         "pause_proof_test.go",
         "pause_release_delivery_test.go",
