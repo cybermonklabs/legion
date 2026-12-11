@@ -227,8 +227,10 @@ if [ -n "$kubeconfig" ]; then
 fi
 [[ $out =~ ^gs://([a-z0-9][-a-z0-9_.]*[a-z0-9])/([A-Za-z0-9._/-]+)$ ]] ||
   refuse "--out [$out] is no gs://<bucket>/<prefix>, the prefix of letters, digits, ., _, - and /"
-out_bucket=${BASH_REMATCH[1]}
-out_prefix=${BASH_REMATCH[2]%/}
+out_bucket=${out#gs://}
+out_bucket=${out_bucket%%/*}
+out_prefix=${out#gs://"$out_bucket"/}
+out_prefix=${out_prefix%/}
 case "/$out_prefix/" in
   *//* | */../* | */./*) refuse "--out's prefix $out_prefix holds an empty, . or .. segment" ;;
 esac
@@ -321,16 +323,16 @@ for pair in "${labels[@]}"; do
   if ! [[ ${pair#*=} =~ $label_value ]] || [ "${#pair}" -gt $((${#key} + 64)) ]; then
     refuse "the label value of $key is no label value: at most 63 letters, digits, -, _ and ."
   fi
-  [ -z "${seen[label:$key]:-}" ] || refuse "the label $key is given twice"
-  seen[label:$key]=1
+  [ -z "${seen["label:$key"]:-}" ] || refuse "the label $key is given twice"
+  seen["label:$key"]=1
 done
 for pair in "${annotations[@]}"; do
   [[ $pair == *=* ]] || refuse "the annotation $pair is no key=value pair"
   key=${pair%%=*}
   [[ $key =~ $qualified ]] || refuse "the annotation key $key is no annotation key"
   yaml_quote "${pair#*=}" > /dev/null || refuse "the annotation value of $key holds a control character"
-  [ -z "${seen[annotation:$key]:-}" ] || refuse "the annotation $key is given twice"
-  seen[annotation:$key]=1
+  [ -z "${seen["annotation:$key"]:-}" ] || refuse "the annotation $key is given twice"
+  seen["annotation:$key"]=1
 done
 
 # ---------------------------------------------------------------------------------------------
@@ -736,7 +738,7 @@ fi
 
 # The checks, each one line, read from the result's fields; scripts/e2e/docs/review-clone-refs-job.md
 # maps each to the expected result it holds.
-read -r -d '' verdict << 'JQ' || true
+read -r -d '' verdict_program << 'JQ' || true
 # check(ok; name; detail): one line, PASS where ok is true and FAIL otherwise, a missing field
 # among the otherwise; the detail's own line breaks are spaces.
 def check(ok; name; detail):
@@ -844,7 +846,7 @@ expect=$(for i in "${!binary_names[@]}"; do
 done | jq -cs .)
 echo
 echo "======== the verdict"
-if ! lines=$(jq -r --arg run "$run" --argjson expect "$expect" "$verdict" "$result"); then
+if ! lines=$(jq -r --arg run "$run" --argjson expect "$expect" "$verdict_program" "$result"); then
   echo "the result could not be judged"
   exit 2
 fi
