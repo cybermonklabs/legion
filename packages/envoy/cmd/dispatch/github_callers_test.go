@@ -88,11 +88,14 @@ import (
 //     and prclose/close.go and records.go, the close of stale pull requests that a pass runs on
 //     its own context after its head refresh (delivery.Reconcile.ClosePullRequests), which the
 //     row leaves off.
-//   - ci_reconcile: cireconcile/pass.go, apps.go and heads.go, from the leased pass; and
-//     delivery/ci_results.go, github_runs.go (ReadArtifactFile among them) and the spec files'
-//     reader (specresults), from the pass's reads of the CI-results runs an event missed
-//     (readCIResultsRuns), whose row reads a scheduled run as far as its report's download
-//     (ReadArtifactFile's RepositoryToken and ArtifactZip).
+//   - ci_reconcile: cireconcile/pass.go, start.go, apps.go and heads.go, from the leased pass,
+//     start.go's from the start read of a process's first pass (readStart), whose query of the
+//     CI rollups of the heads it takes up (askRollups's RepositoryToken, queryRollups's GraphQL)
+//     the row makes it send with a second head that has no record; and delivery/ci_results.go,
+//     github_runs.go (ReadArtifactFile among them) and the spec files' reader (specresults),
+//     from the pass's reads of the CI-results runs an event missed (readCIResultsRuns), whose row
+//     reads a scheduled run as far as its report's download (ReadArtifactFile's RepositoryToken
+//     and ArtifactZip).
 //   - ci_verify: cireconcile/verify.go and heads.go, from the verify loop's answers to a verify
 //     request and to a read request.
 //   - webhook_redelivery: redeliver/sweep.go.
@@ -148,7 +151,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		defer fake.mu.Unlock()
 		return fake.coreReset
 	})
-	var answered atomic.Int64
+	// rollupQueries counts the GraphQL queries the fake was sent, so the CI reconcile row shows
+	// that its pass's start read asked for the CI rollups (cireconcile.readRollups).
+	var answered, rollupQueries atomic.Int64
 	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if !ciResults.serve(w, r) {
 			fake.serve(w, r)
@@ -157,6 +162,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		// GET /rate_limit costs nothing, and the Counter records no call to it.
 		if r.URL.Path != "/rate_limit" {
 			answered.Add(1)
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/graphql" {
+			rollupQueries.Add(1)
 		}
 	}})
 	kinds := &gitHubCallKinds{row: map[string]int{}}
@@ -413,8 +421,23 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 					Run(ctx, reconcileLeases)
 			})
 		}},
-		{"ci_reconcile", "the CI reconcile's leased pass (cireconcile.Reconciler.Pass): its heads, and its read of the CI-results run an event missed (delivery.CIResults.Read)", "ci_reconcile", func(t *testing.T) {
+		{"ci_reconcile", "the CI reconcile's leased pass (cireconcile.Reconciler.Pass): its start read's query of the CI rollups (readStart), its heads, and its read of the CI-results run an event missed (delivery.CIResults.Read)", "ci_reconcile", func(t *testing.T) {
+			// A second head with no record beside seedCIReconcileHead's: the start read asks for no
+			// rollup of a lone head with no record, which the pass reads whatever its rollup says,
+			// and asks for the rollups of two (cireconcile.readRollups).
+			eventAt, read := time.Now().Add(-time.Hour), time.Now()
+			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+				Repo: ciReconcileRepository, Number: 8, HeadSHA: fmt.Sprintf("%040d", 8), HeadRef: "second", BaseRef: "main",
+				State: "open", AttributionSource: "none", AttributionComplete: true, Title: "the second work",
+				URL: "https://github.com/" + ciReconcileRepository + "/pull/8", EventAt: &eventAt, CheckedAt: &read,
+			}); err != nil {
+				t.Fatalf("store the head row of %s#8: %v", ciReconcileRepository, err)
+			}
+			queries := rollupQueries.Load()
 			ciReconcilerFor(t).Pass(t.Context())
+			if rollupQueries.Load() == queries {
+				t.Fatal("the pass's start read sent no query of the CI rollups (cireconcile.readRollups), so the row reaches neither call of cireconcile/start.go")
+			}
 			download := fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", ciResultsRepo, ciResultsArtifact)
 			if !ciResults.saw(download) {
 				t.Fatalf("the pass's read of CI-results run %d asked for no download of its report (%s)", ciResultsScheduledRun, download)
