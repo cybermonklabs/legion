@@ -152,9 +152,6 @@ Both steps also pass `--test_output=all`: `.bazelrc` sets `test --test_output=er
 ci.yaml's call runs the legs of its job's shard unit, and of its alone unit, where the first job listed it; a caller that passes no ci-ok-changes (the nightly) lists no unit and runs every leg.
 The alone job's unit is its four projects' targets, which hold the same data, so ci.yaml's first job lists all four legs or none; each project runs the leg its target is at in the unit's sorted labels.
 
-Both browser job-step targets include `.github/scripts/dispatch-browser-start-store.sh`, which their shard job runs.
-The full-lane target also includes `.github/scripts/dispatch-browser-retention-pair.sh` and its existing `retention-pair.ts` input; the pull-request lane runs no multiprocess job.
-
 ## The third lane, references
 
 The reference rows are a second selection of the pull-request lane's shard legs: the `chromium`
@@ -764,8 +761,6 @@ container nor reach one, so that image's `weed` binary is baked into this job's 
 (.github/docker/browser.Dockerfile) and started here, in the background, on the same
 127.0.0.1:18333. Its data directory and its log go under $RUNNER_TEMP, which the run
 keeps and the checkout never sees.
-The startup body is `.github/scripts/dispatch-browser-start-store.sh`; the readiness wait and storage check remain separate workflow steps.
-
 
 The three flags after `-dir` are the image's, not weed's own defaults, and they come
 with the binary because its entrypoint does not: that image's /entrypoint.sh adds
@@ -1556,9 +1551,6 @@ with the pair's verdict as their reason. A walk the tool cannot finish - a candi
 failed, or none down to legion-envoy-v30.11.0 that qualifies - exits 1, which fails the step,
 and the tool's stderr names each candidate it tried. It stands after the dashboard's placement,
 which it reads, and after the go-envoy-test restore, since a build it starts runs go.
-The workflow runs `.github/scripts/dispatch-browser-retention-pair.sh` from `packages/dispatch`.
-The script preserves the tool's exit status through `tee`, keeps the report under `$RUNNER_TEMP`, and writes its final line to the `build` output only after success.
-
 
 The budget: the previous release paired with this tree measured witnesses both ways, so the tool
 built nothing and ended in under a second (legion-envoy-v35.108.1's dist against this tree's, in

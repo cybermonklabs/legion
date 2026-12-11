@@ -636,7 +636,7 @@ Their activation is scoped to the Playwright command and preserves caller Node o
 The visual launcher forwards the five execution identity fields and a separate CI-provenance flag without changing Playwright's metadata or color handling through `GITHUB_ACTIONS`.
 Actual parsed list mode never starts an invocation; `--list` as an option value or after `--` remains a row run.
 A config-only import or an unrelated preloaded Node/Bun process creates no timing directory, handoff, exit handler or output.
-The config import is a late fallback for a Playwright command without the preload, such as the nightly re-record invocation `DISPATCH_E2E_STUB_RECORD=1 bunx playwright test --config e2e/playwright.config.ts --project=stub --project=stub-phone` in `.github/workflows/dispatch-browser-nightly.yaml`.
+The config import is a late fallback for a Playwright command without the preload.
 Late records explicitly report the unobserved earlier config graph and complete `loadTestFile` call counts; the reader refuses them.
 
 The source boundaries are Playwright 1.64.1's `configLoader.loadConfigFromFile` (driver) or `deserializeConfig` (worker), and every `testLoader.loadTestFile` call, from entry through awaited settlement.

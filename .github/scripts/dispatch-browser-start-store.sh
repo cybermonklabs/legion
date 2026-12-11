@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Start the browser shard's S3-compatible store in the background.
-# Its readiness and storage checks remain separate workflow steps.
 # why: .github/ci-notes/dispatch-browser.md#file-store
 set -euo pipefail
 
