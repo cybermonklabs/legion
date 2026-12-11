@@ -461,7 +461,7 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 	}
 	m, _, ok := s.authenticated(caller.ClaimToken, caller.Secret)
 	if !ok {
-		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+		s.refuseReportClaim(w, r, caller.ClaimToken)
 		return "", nil, false
 	}
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
@@ -506,23 +506,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	}
 	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
-		var retired bool
-		if machine, found := s.supervisor.Machine(req.ClaimToken); found {
-			retired = machine.Claim().State == supervise.StateRetired
-		} else {
-			c, found, err := s.supervisor.ClaimOfProject(r.Context(), req.ClaimToken)
-			if err != nil {
-				s.logRequestFailure(r, err, "api: could not read the claim of an activity report", "claim", req.ClaimToken)
-				s.refuse(w, r, http.StatusInternalServerError, "could not read the claim of the activity report")
-				return
-			}
-			retired = found && c.State == supervise.StateRetired
-		}
-		if retired {
-			s.writeFailure(w, r, http.StatusConflict, "CLAIM_RETIRED", "the claim is retired; the activity report was not recorded")
-			return
-		}
-		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+		s.refuseReportClaim(w, r, req.ClaimToken)
 		return
 	}
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
@@ -544,6 +528,31 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+const claimRetired = "CLAIM_RETIRED"
+
+// refuseReportClaim names a retired claim after a report's authentication fails. A live
+// machine's state takes precedence over the row; a machine absent from memory is read from the
+// store. Neither report records anything on this path.
+func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token) {
+	var retired bool
+	if machine, found := s.supervisor.Machine(token); found {
+		retired = machine.Claim().State == supervise.StateRetired
+	} else {
+		c, found, err := s.supervisor.ClaimOfProject(r.Context(), token)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: could not read the claim of a report", "claim", token)
+			s.refuse(w, r, http.StatusInternalServerError, "could not read the claim of the report")
+			return
+		}
+		retired = found && c.State == supervise.StateRetired
+	}
+	if retired {
+		s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim is retired; the report was not recorded")
+		return
+	}
+	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 }
 
 // ReleaseRecord is one release of an issue pod as a reader of the records sees it: the run it
@@ -705,8 +714,8 @@ func recordedAt(at time.Time) string {
 
 // authenticated is the claim's machine, with the claim as it stood when secret was checked
 // against it, when secret is the one its registration was issued. A claim the daemon does not
-// supervise, one no agent has registered on, and a wrong secret all answer the same: nothing
-// about the claim is told to a caller that cannot prove it holds it.
+// supervise, one no agent has registered on, and a wrong secret return false. Each route decides
+// what to answer: activity and turn outcome name a retired claim even without its secret.
 func (s *server) authenticated(token claim.Token, secret string) (*supervise.Machine, supervise.Claim, bool) {
 	m, ok := s.supervisor.Machine(token)
 	if !ok {

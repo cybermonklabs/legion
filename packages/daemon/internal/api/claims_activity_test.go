@@ -111,7 +111,10 @@ func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	}
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/activity", report, nil)
 	refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED")
-	// The daemon's boot restores only live claims; the stored retired claim answers identically.
+	wrong := report
+	wrong.Secret = "wrong secret"
+	refused(t, h.request(http.MethodPost, "/legion/v1/claims/activity", wrong, nil), http.StatusConflict, "CLAIM_RETIRED")
+	// A stored retired claim answers identically when the daemon no longer holds its machine.
 	h.supervisor.mu.Lock()
 	delete(h.supervisor.machines, token)
 	h.supervisor.mu.Unlock()

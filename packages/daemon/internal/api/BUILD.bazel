@@ -317,6 +317,7 @@ go_test(
         "storable_text_test.go",
         "tree_runs_test.go",
         "tree_test.go",
+        "turn_outcome_retired_test.go",
         "turn_outcome_test.go",
         "update_test.go",
         "updatestate_test.go",

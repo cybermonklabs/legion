@@ -307,6 +307,43 @@ test("activity accepts only the daemon's retired-claim refusal as an ended claim
   }
 });
 
+test("turn outcome accepts only the retired-claim refusal without inventing an outcome", async () => {
+  const report = {
+    claimToken: "legion-legion-legion-208-implementer",
+    sessionId: "ses_implementer_208",
+    secret: CLAIM_SECRET,
+    generation: 1,
+    sequence: 1,
+    outcome: "clean" as const,
+  };
+  const answer = (status: number, body: string) =>
+    createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: daemon(() => new Response(body, { status })).fetch,
+    });
+  await expect(
+    answer(409, '{"code":"CLAIM_RETIRED","error":"the claim is retired"}').turnOutcome(report)
+  ).resolves.toBeUndefined();
+  for (const [status, body] of [
+    [403, '{"code":"CLAIM_RETIRED","error":"the claim is retired"}'],
+    [403, '{"error":"Invalid session secret"}'],
+    [409, '{"code":"OTHER","error":"the claim is retired"}'],
+    [409, '{"code":"CLAIM_RETIRED"}'],
+    [409, '{"code":"CLAIM_RETIRED","error":""}'],
+    [409, "{"],
+  ] as const) {
+    await expect(answer(status, body).turnOutcome(report)).rejects.toBeInstanceOf(
+      LegionDaemonApiError
+    );
+  }
+  await expect(answer(200, '{"refusedRun":2,"failed":false}').turnOutcome(report)).resolves.toEqual(
+    {
+      refusedRun: 2,
+      failed: false,
+    }
+  );
+});
+
 test("owed posts the claim's question and reads the daemon's answer through its contract", async () => {
   const owed = daemonFixture("owed.json");
   const { fetch, requests } = daemon(() => Response.json(owed));

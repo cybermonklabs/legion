@@ -281,12 +281,13 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
         // daemon stores one outcome per `(generation, sequence)`, so a repeat of this report
         // writes the same cell and changes no count, and a turn that goes unreported is a turn
         // the daemon counts neither way — a refusal silently dropped is a run of refusals that
-        // comes up short. A refusal the daemon itself gives (any answer in its refusal shape: a
-        // 4xx, or a 5xx such as a turn outcome it could not record) is not retried: it is warned
-        // about once and the turn goes uncounted, since nothing this pane can do fixes it.
+        // comes up short. A refusal the daemon itself gives is not retried: it is warned about
+        // once and the turn goes uncounted. A retired-claim refusal is the exception: the client
+        // answers undefined because the claim ended before this report arrived.
         const outcome = await retryWhileDaemonRestarts("claims/turn-outcome", () =>
           deps.daemon().turnOutcome(request)
         );
+        if (outcome === undefined) return;
         deps.log.debug("legion: reported a turn's outcome", {
           issue: claim.issue,
           role: claim.role,
