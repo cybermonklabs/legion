@@ -4,13 +4,15 @@ import { spawnSync } from "node:child_process";
 //
 //   bun forward-count.ts collect --dispatch-url <url> --token-file <file> [--github-api-url <url>] \
 //     [--github-token-file <file>] --projects <K1,K2,…> --from <YYYY-MM-DD> --to <YYYY-MM-DD> \
-//     [--transcripts tq|dir:<path>|none] [--reasons all|none] --out <dir>
+//     [--transcripts tq|dir:<path>|none] [--reasons all|none] [--now <RFC 3339 time>] --out <dir>
 //   bun forward-count.ts resolve --out <dir> [--readings <readings.jsonl>]
 //
 // With `--github-token-file`, the reads are HTTP requests to `--github-api-url` carrying that
 // bearer, which is what the hosted control gives its own stand-in. Without it, the
 // reads run `gh api`: a session of this fleet may not read a person's own `gh auth token`, and
 // `gh` routes each call to the role App of the repository its path names.
+// Each GitHub read, transcript-store query and Dispatch attempt has a 60-second deadline.
+// Dispatch retries outages and lost connections with backoff. A timed-out read counts as unanswered.
 //
 // A return is a failed `retro` or `merge` step record, or a `request_backward_move` call from
 // one of those roles that no failed step record holds (`addStoreOnly`).
@@ -44,6 +46,13 @@ import type {
   MessageRead,
   StepRecord,
 } from "@legion/contracts";
+import { bearerCredential } from "@legion/envoy-client/bearer";
+import {
+  mapLimit,
+  ProductionDispatch,
+  REQUEST_TIMEOUT_MS,
+  type Sleep,
+} from "../skill-scenarios/production-dispatch";
 
 const DAY_MS = 86_400_000;
 const STORE_RESULT_BYTES = 40_000;
@@ -987,6 +996,8 @@ export function summaryOf(input: {
   returns: SummaryReturn[];
   lastStepsPassed: number;
   unknown: Unknown[];
+  /** The time `--now` gave collect, printed so that no verdict hides the clock it was read on. */
+  clock?: string;
 }): string {
   const count = (name: ResolvedClass) => input.returns.filter((ret) => ret.class === name).length;
   const lines = [
@@ -1007,6 +1018,7 @@ export function summaryOf(input: {
             )
             .join(", ")
     }`,
+    ...(input.clock === undefined ? [] : [`clock: ${input.clock} (given with --now)`]),
   ];
   const failed = count("against-R23") > 0;
   // An unexplained return holds the verdict at unknown. It rests on a cause no record establishes,
@@ -1033,32 +1045,6 @@ interface DispatchReader {
   get<T>(route: string): Promise<T>;
 }
 
-/** Dispatch, read with the reader's own bearer. Nothing here calls a route that writes. */
-class Dispatch {
-  constructor(
-    private readonly url: string,
-    private readonly token: string
-  ) {}
-
-  async get<T>(route: string): Promise<T> {
-    let last = "";
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const answer = await fetch(`${this.url}${route}`, {
-          headers: { Authorization: `Bearer ${this.token}` },
-        });
-        if (answer.ok) return (await answer.json()) as T;
-        last = `${answer.status} ${(await answer.text()).slice(0, 200)}`;
-        if (answer.status < 500 && answer.status !== 429) break;
-      } catch (error) {
-        last = messageOf(error);
-      }
-      await Bun.sleep(500 * (attempt + 1));
-    }
-    throw new ReadFailed(`GET ${route}: ${last}`);
-  }
-}
-
 /**
  * GitHub, read one of two ways. With a token (the hosted control, whose GitHub is a stand-in of
  * the run's own) the reads are HTTP requests to `--github-api-url` carrying that bearer. With no
@@ -1076,7 +1062,8 @@ class GitHub {
 
   constructor(
     private readonly api: string,
-    private readonly token: string
+    private readonly token: string,
+    private readonly timeoutMs: number
   ) {}
 
   /** Whether the reads run `gh api`: the run named no token. */
@@ -1097,7 +1084,7 @@ class GitHub {
    */
   budget(calls: number): void {
     if (!this.viaGh() || calls <= 500) return;
-    const limit = ghApi(["api", "rate_limit"]) as {
+    const limit = ghApi(["api", "rate_limit"], this.timeoutMs) as {
       resources?: { core?: { remaining?: number; limit?: number } };
     };
     const remaining = limit.resources?.core?.remaining ?? 0;
@@ -1126,29 +1113,23 @@ class GitHub {
     const key = `graphql ${query} ${JSON.stringify(variables)}`;
     const already = this.answers.get(key);
     if (already !== undefined) return already;
+    this.calls++;
     let data: unknown;
     if (this.viaGh()) {
       const args = ["api", "graphql", "-f", `query=${query}`];
       for (const [name, value] of Object.entries(variables)) {
         args.push(typeof value === "number" ? "-F" : "-f", `${name}=${String(value)}`);
       }
-      this.calls++;
-      const body = ghApi(args) as { data?: unknown; errors?: unknown };
+      const body = ghApi(args, this.timeoutMs) as { data?: unknown; errors?: unknown };
       if (body.errors !== undefined)
         throw new ReadFailed(`gh api graphql: ${JSON.stringify(body.errors).slice(0, 200)}`);
       data = body.data;
     } else {
-      this.calls++;
-      const answer = await fetch(`${this.api.replace(/\/+$/, "")}/graphql`, {
+      const body = await this.http<{ data?: unknown; errors?: unknown }>("/graphql", {
         method: "POST",
         headers: { Authorization: `Bearer ${this.token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ query, variables }),
       });
-      if (!answer.ok)
-        throw new ReadFailed(
-          `POST /graphql: ${answer.status} ${(await answer.text()).slice(0, 200)}`
-        );
-      const body = (await answer.json()) as { data?: unknown; errors?: unknown };
       if (body.errors !== undefined)
         throw new ReadFailed(`POST /graphql: ${JSON.stringify(body.errors).slice(0, 200)}`);
       data = body.data;
@@ -1161,37 +1142,71 @@ class GitHub {
     const key = `rest ${route}`;
     const already = this.answers.get(key);
     if (already !== undefined) return already as T;
-    let answer: unknown;
-    if (this.viaGh()) {
-      this.calls++;
-      answer = ghApi(["api", route.replace(/^\/+/, "")]);
-    } else {
-      this.calls++;
-      const read = await fetch(`${this.api.replace(/\/+$/, "")}${route}`, {
-        headers: { Authorization: `Bearer ${this.token}`, Accept: "application/vnd.github+json" },
-      });
-      if (!read.ok)
-        throw new ReadFailed(`GET ${route}: ${read.status} ${(await read.text()).slice(0, 200)}`);
-      answer = await read.json();
-    }
+    this.calls++;
+    const answer = this.viaGh()
+      ? ghApi(["api", route.replace(/^\/+/, "")], this.timeoutMs)
+      : await this.http<T>(route, {
+          headers: { Authorization: `Bearer ${this.token}`, Accept: "application/vnd.github+json" },
+        });
     this.answers.set(key, answer);
     return answer as T;
   }
+
+  private async http<T>(route: string, request: RequestInit): Promise<T> {
+    const operation = `${request.method ?? "GET"} ${route}`;
+    const signal = AbortSignal.timeout(this.timeoutMs);
+    try {
+      const response = await fetch(`${this.api.replace(/\/+$/, "")}${route}`, {
+        ...request,
+        signal,
+      });
+      if (!response.ok)
+        throw new ReadFailed(
+          `${operation}: ${response.status} ${(await response.text()).slice(0, 200)}`
+        );
+      return (await response.json()) as T;
+    } catch (error) {
+      if (signal.aborted)
+        throw new ReadFailed(`${operation}: timed out after ${this.timeoutMs} ms`);
+      if (error instanceof ReadFailed) throw error;
+      throw new ReadFailed(`${operation}: ${messageOf(error)}`);
+    }
+  }
+}
+
+function commandOutput(
+  operation: string,
+  command: string,
+  args: string[],
+  maxBuffer: number,
+  timeout: number
+): string {
+  // Keep the default SIGTERM so the Legion wrapper can forward it to the real gh.
+  const run = spawnSync(command, args, {
+    encoding: "utf8",
+    maxBuffer,
+    timeout,
+  });
+  if (run.error != null) {
+    if ("code" in run.error && run.error.code === "ETIMEDOUT")
+      throw new ReadFailed(`${operation}: timed out after ${timeout} ms`);
+    throw new ReadFailed(`${operation}: ${run.error.message}`);
+  }
+  if (run.status !== 0)
+    throw new ReadFailed(
+      `${operation} exited ${run.status}: ${(run.stderr ?? "").trim().slice(0, 300)}`
+    );
+  return run.stdout ?? "";
 }
 
 /** One `gh api` call, answered as JSON. A refusal is a read that did not answer. */
-function ghApi(args: string[]): unknown {
-  const run = spawnSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  if (run.error !== undefined && run.error !== null)
-    throw new ReadFailed(`gh ${args[0]}: ${run.error.message}`);
-  if (run.status !== 0)
-    throw new ReadFailed(
-      `gh ${args.slice(0, 2).join(" ")} exited ${run.status}: ${(run.stderr ?? "").trim().slice(0, 300)}`
-    );
+function ghApi(args: string[], timeout: number): unknown {
+  const operation = `gh ${args.slice(0, 2).join(" ")}`;
+  const output = commandOutput(operation, "gh", args, 64 * 1024 * 1024, timeout);
   try {
-    return JSON.parse(run.stdout ?? "");
+    return JSON.parse(output);
   } catch (error) {
-    throw new ReadFailed(`gh ${args.slice(0, 2).join(" ")} answered no JSON: ${messageOf(error)}`);
+    throw new ReadFailed(`${operation} answered no JSON: ${messageOf(error)}`);
   }
 }
 
@@ -1212,16 +1227,15 @@ const TIMELINE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$before:
 }`;
 
 /** `tq sql` over the transcript store, as JSON lines. */
-function tqSql(sql: string): Record<string, unknown>[] {
-  const run = spawnSync("tq", ["sql", "--format", "JSONEachRow", sql], {
-    encoding: "utf8",
-    maxBuffer: 512 * 1024 * 1024,
-  });
-  if (run.error !== undefined && run.error !== null)
-    throw new ReadFailed(`tq sql: ${run.error.message}`);
-  if (run.status !== 0)
-    throw new ReadFailed(`tq sql exited ${run.status}: ${(run.stderr ?? "").trim().slice(0, 300)}`);
-  return parseJsonLines<Record<string, unknown>>(run.stdout ?? "");
+function tqSql(sql: string, timeout: number): Record<string, unknown>[] {
+  const output = commandOutput(
+    "tq sql",
+    "tq",
+    ["sql", "--format", "JSONEachRow", sql],
+    512 * 1024 * 1024,
+    timeout
+  );
+  return parseJsonLines<Record<string, unknown>>(output);
 }
 
 function parseJsonLines<T>(body: string): T[] {
@@ -1268,7 +1282,11 @@ function dayAfter(day: string): string {
 }
 
 /** The entries of each session the store holds, built from its calls and their results. */
-function storeSessions(sessions: string[], from: string): Map<string, TranscriptEntry[]> {
+function storeSessions(
+  sessions: string[],
+  from: string,
+  timeout: number
+): Map<string, TranscriptEntry[]> {
   const held = new Map<string, TranscriptEntry[]>();
   if (sessions.length === 0) return held;
   const list = sessions.map(sqlSession).join(",");
@@ -1286,7 +1304,8 @@ function storeSessions(sessions: string[], from: string): Map<string, Transcript
                 GROUP BY session_id, host, tool_call_id) m
        ON m.session_id = c.session_id AND m.host = c.host AND m.tool_call_id = c.call_id
      WHERE c.session_id IN (${list}) AND c.started_at >= '${start}'
-     ORDER BY c.session_id, c.started_at`
+     ORDER BY c.session_id, c.started_at`,
+    timeout
   );
   for (const row of rows) {
     const session = text(row, "session_id");
@@ -1331,7 +1350,7 @@ interface StoreBackwardMove {
  * no return — the phase did not move — so a result marked an error is left out here, where the
  * count can still tell the two apart.
  */
-function storeBackwardMoves(from: string, to: string): StoreBackwardMove[] {
+function storeBackwardMoves(from: string, to: string, timeout: number): StoreBackwardMove[] {
   const rows = tqSql(
     `SELECT c.session_id AS session_id, toString(c.started_at) AS started_at, c.command AS command,
             c.is_error AS is_error
@@ -1339,7 +1358,8 @@ function storeBackwardMoves(from: string, to: string): StoreBackwardMove[] {
      WHERE c.tool = 'legion' AND c.command ILIKE '%request_backward_move%'
        AND c.started_at >= '${sqlDay(from, "the window's first day")}'
        AND c.started_at < '${dayAfter(to)}'
-     ORDER BY c.started_at`
+     ORDER BY c.started_at`,
+    timeout
   );
   return rows
     .filter((row) => !(row.is_error === true || row.is_error === 1 || row.is_error === "1"))
@@ -1393,27 +1413,10 @@ interface Batch {
   transcripts: string;
   reasons: string;
   collectedAt: string;
+  /** The time `--now` gave, which the days were read against; absent when collect read its own clock. */
+  clock?: string;
   lastStepsPassed: { project: string; count: number }[];
   unknown: Unknown[];
-}
-
-/** Runs `run` over `items`, at most `limit` at a time, keeping the answers in order. */
-async function mapLimit<T, R>(
-  items: T[],
-  limit: number,
-  run: (item: T) => Promise<R>
-): Promise<R[]> {
-  const answers: R[] = new Array(items.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    for (;;) {
-      const place = next++;
-      if (place >= items.length) return;
-      answers[place] = await run(items[place] as T);
-    }
-  });
-  await Promise.all(workers);
-  return answers;
 }
 
 /** Each day of the window, as the unknown list names them. */
@@ -1440,11 +1443,26 @@ interface CollectArgs {
   transcripts: { kind: "tq" } | { kind: "dir"; path: string } | { kind: "none" };
   reasons: "all" | "none";
   out: string;
+  /**
+   * The time collect reads the window's days against, in place of its own clock: a day that has
+   * not ended by then is unknown. A control whose records are made the same day it counts them
+   * gives the end of its window here; every summary then prints the time it was given.
+   */
+  now?: Date;
+  timeoutMs?: number;
+  sleep?: Sleep;
 }
 
 export async function collect(args: CollectArgs): Promise<void> {
   const started = new Date();
-  const dispatch = new Dispatch(args.dispatchUrl, args.token);
+  const clock = args.now ?? started;
+  const timeout = args.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const dispatch = new ProductionDispatch(
+    { url: args.dispatchUrl, credential: bearerCredential(args.token) },
+    fetch,
+    args.sleep ?? Bun.sleep,
+    timeout
+  );
   const heldReads = new Map<string, Promise<unknown>>();
   const returnDispatch: DispatchReader = {
     get<T>(route: string): Promise<T> {
@@ -1459,7 +1477,7 @@ export async function collect(args: CollectArgs): Promise<void> {
       return read as Promise<T>;
     },
   };
-  const github = new GitHub(args.githubApiUrl, args.githubToken);
+  const github = new GitHub(args.githubApiUrl, args.githubToken, timeout);
   mkdirSync(args.out, { recursive: true });
   const unknown: Unknown[] = [];
   const lastStepsPassed: { project: string; count: number }[] = [];
@@ -1468,7 +1486,7 @@ export async function collect(args: CollectArgs): Promise<void> {
   const windowTo = Date.parse(`${args.to}T00:00:00Z`) + DAY_MS;
   const days = daysOf(args.from, args.to);
   const unfinished = days.filter(
-    (day) => Date.parse(`${day}T00:00:00Z`) + DAY_MS > started.getTime()
+    (day) => Date.parse(`${day}T00:00:00Z`) + DAY_MS > clock.getTime()
   );
   let directoryTranscripts: Map<string, TranscriptEntry[]> | undefined;
   let storeMoves: { rows: StoreBackwardMove[] } | { error: unknown } | undefined;
@@ -1540,7 +1558,7 @@ export async function collect(args: CollectArgs): Promise<void> {
     let transcripts = new Map<string, TranscriptEntry[]>();
     if (args.transcripts.kind === "tq") {
       try {
-        transcripts = storeSessions(sessions, args.from);
+        transcripts = storeSessions(sessions, args.from, timeout);
       } catch (error) {
         process.stderr.write(
           `${project}: the transcript store did not answer: ${messageOf(error)}\n`
@@ -1559,7 +1577,7 @@ export async function collect(args: CollectArgs): Promise<void> {
       try {
         if (storeMoves === undefined) {
           try {
-            storeMoves = { rows: storeBackwardMoves(args.from, args.to) };
+            storeMoves = { rows: storeBackwardMoves(args.from, args.to, timeout) };
           } catch (error) {
             storeMoves = { error };
           }
@@ -1591,6 +1609,7 @@ export async function collect(args: CollectArgs): Promise<void> {
       args.transcripts.kind === "dir" ? `dir:${args.transcripts.path}` : args.transcripts.kind,
     reasons: args.reasons,
     collectedAt: started.toISOString(),
+    ...(args.now === undefined ? {} : { clock: args.now.toISOString() }),
     lastStepsPassed,
     unknown,
   };
@@ -1609,7 +1628,7 @@ function messageOf(error: unknown): string {
 
 /** Every issue of a project that changed since the window's first day. */
 async function listIssues(
-  dispatch: Dispatch,
+  dispatch: DispatchReader,
   project: string,
   from: string
 ): Promise<{ key: string }[]> {
@@ -2230,6 +2249,7 @@ function resolve(out: string, readingsFile: string): void {
       returns: resolved.filter((ret) => ret.project === project),
       lastStepsPassed: batch.lastStepsPassed.find((entry) => entry.project === project)?.count ?? 0,
       unknown: batch.unknown.filter((entry) => entry.project === project),
+      clock: batch.clock,
     });
     writeFileSync(path.join(out, `summary-${project}.txt`), text, { mode: 0o644 });
   }
@@ -2237,6 +2257,7 @@ function resolve(out: string, readingsFile: string): void {
     returns: resolved,
     lastStepsPassed: batch.lastStepsPassed.reduce((sum, entry) => sum + entry.count, 0),
     unknown: batch.unknown,
+    clock: batch.clock,
   });
   writeFileSync(path.join(out, "summary.txt"), whole, { mode: 0o644 });
   process.stdout.write(whole);
@@ -2249,7 +2270,7 @@ function resolve(out: string, readingsFile: string): void {
 const USAGE = `usage:
   bun forward-count.ts collect --dispatch-url <url> --token-file <file> [--github-api-url <url>] \\
     [--github-token-file <file>] --projects <K1,K2,…> --from <YYYY-MM-DD> --to <YYYY-MM-DD> \\
-    [--transcripts tq|dir:<path>|none] [--reasons all|none] --out <dir>
+    [--transcripts tq|dir:<path>|none] [--reasons all|none] [--now <RFC 3339 time>] --out <dir>
   bun forward-count.ts resolve --out <dir> [--readings <readings.jsonl>]`;
 
 function flags(argv: string[]): Map<string, string> {
@@ -2300,6 +2321,12 @@ async function main(argv: string[]): Promise<void> {
     process.stderr.write(`collect needs ${missing.join(", ")}\n${USAGE}\n`);
     process.exit(2);
   }
+  const nowText = given.get("now");
+  const now = nowText === undefined ? undefined : new Date(nowText);
+  if (now !== undefined && Number.isNaN(now.getTime())) {
+    process.stderr.write(`--now takes an RFC 3339 time, not ${nowText}\n${USAGE}\n`);
+    process.exit(2);
+  }
   await collect({
     dispatchUrl: (given.get("dispatch-url") ?? "").replace(/\/+$/, ""),
     token: fileText(given.get("token-file") ?? "", "--token-file"),
@@ -2321,6 +2348,7 @@ async function main(argv: string[]): Promise<void> {
         : { kind: "none" },
     reasons: given.get("reasons") === "none" ? "none" : "all",
     out: given.get("out") ?? "",
+    ...(now === undefined ? {} : { now }),
   });
 }
 
