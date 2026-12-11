@@ -1528,7 +1528,7 @@ Every send of that shape requests `connected_only`, whatever the request or stor
 This includes Retry, Use Aside instead, resume and a switch an earlier release stored without the flag.
 A stopped session refuses the switch, recording `the session is stopped`, rather than applying it at an unknown later time.
 Issue messages, mentions, broadcast copies, BTW, session-authored messages and messages an agent wrote for a person are cards and change no model.
-Those messages are queued for a stopped session like other messages.
+Other messages, including BTW and messages an agent wrote for a person, use the stored flag to decide whether a stopped session may queue them.
 Tabs opened before the rollout need no reload: the server enforces this rule even when the tab omits `connected_only`.
 
 ### Personal tokens and members
