@@ -75,12 +75,15 @@
 #    of its job whose `if:` reads `steps.<id>.` of a step already in the chain, which publishes
 #    the artifacts the chain's steps take by name. That first `if:` also tests
 #    `needs.<names job>.result == 'success'` for each names job of that build, unless both the
-#    names job's artifacts and the chain's are known and they share none. Else a finding of the
-#    names job publishes anyway. Artifacts are unknown when the steps take none by name, or when
-#    one is not plain text: a name holding `${{`, or a download that names none (by `pattern`, or
-#    every artifact of the run). So release.yaml's codex_envoy_names and claude_envoy_names both
-#    need claude_envoy_build, and each gates only the chain that downloads what it scans: the
-#    Codex tarball, and the Claude tarball and its changelog entries.
+#    names job's artifacts and the chain's are known and they share none, and some names job of
+#    that build whose artifacts are known shares one with the chain: that names job checks the
+#    chain, and the other is another package's check. Else a finding of the names job publishes
+#    anyway. A chain whose artifacts are unknown, or that no names job of its build scans, waits
+#    for every names job of that build. Artifacts are unknown when the steps take none by name,
+#    or when one is not plain text: a name holding `${{`, or a download that names none (by
+#    `pattern`, or every artifact of the run). So release.yaml's codex_envoy_names and
+#    claude_envoy_names both need claude_envoy_build, and each gates only the chain that downloads
+#    what it scans: the Codex tarball, and the Claude tarball and its changelog entries.
 #    An `if:` that joins packages with `||`, such as the setup-node step that serves every npm
 #    publish, is no step of one package and is not read. A names job also brings in, through its
 #    steps and the local composite actions they use at any depth (read as the paragraph below
@@ -914,13 +917,20 @@ def check_names_gates(path: Path, jobs: Mapping) -> None:
                 continue
             published = artifacts_of(chain_of(steps, index))
             for build, names in gated:
+                # A names job of this build that scans some of what this chain publishes, both sets
+                # known, checks the chain.
+                covered = bool(published) and any(
+                    scanned[names_job] and not scanned[names_job].isdisjoint(published)
+                    for names_job in names
+                )
                 for names_job in names:
                     if names_job.lower() in tested:
                         continue
-                    # A names job that scans none of what this chain publishes, both sets known,
-                    # is another package's check, which this one does not wait for.
+                    # While a names job of this build checks the chain, one that scans none of what
+                    # the chain publishes, both sets known, is another package's check, which this
+                    # chain does not wait for. With no such check, every names job gates it.
                     checks = scanned[names_job]
-                    if checks and published and checks.isdisjoint(published):
+                    if covered and checks and checks.isdisjoint(published):
                         continue
                     problem(
                         path, step.lines.get("if", line_of(step, jobs.lines.get(name, 1))),
