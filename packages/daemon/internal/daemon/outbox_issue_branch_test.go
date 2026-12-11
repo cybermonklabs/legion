@@ -396,9 +396,10 @@ func TestARowWithNoFromCreatesAsToday(t *testing.T) {
 // A branch row of a generation that is no next change, run while the record holds the issue's own
 // merge (record.IssueMerged), calls GitHub for nothing and makes no branch: the merged pull
 // request's branch is no branch any role pushes to. A pull request merged into another issue's
-// branch is no merge of the issue, an open one is work still on its way, and a next change is new
-// work on the branch after the merge, so each of their rows creates the branch at the default
-// branch as before.
+// branch is no merge of the issue, an open one is work still on its way, a next change is new work
+// on the branch after the merge, and a pull request merged on another repository than the issue's,
+// as a correction of the issue's repository leaves one, is no merge on the repository the row
+// writes the branch in, so each of their rows creates the branch at the default branch as before.
 func TestARowOfARunWhoseOwnMergeIsRecordedMakesNoBranch(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
@@ -412,6 +413,8 @@ func TestARowOfARunWhoseOwnMergeIsRecordedMakesNoBranch(t *testing.T) {
 	}
 	intoIssueBranch := pullRequest(record.PullRequestMerged, "legion/LEGION-300")
 	intoIssueBranch.MergedIntoIssueBase = true
+	inAnotherRepository := pullRequest(record.PullRequestMerged, "main")
+	inAnotherRepository.Repo = "acme/gadgets"
 	for _, tc := range []struct {
 		name string
 		// nextChange is a row of the next change of newNextBranchRig, else of a generation that
@@ -424,6 +427,7 @@ func TestARowOfARunWhoseOwnMergeIsRecordedMakesNoBranch(t *testing.T) {
 		{name: "control: merged into another issue's branch", pr: intoIssueBranch, creates: true},
 		{name: "control: open", pr: pullRequest(record.PullRequestOpen, "main"), creates: true},
 		{name: "control: a next change", nextChange: true, pr: pullRequest(record.PullRequestMerged, "main"), creates: true},
+		{name: "control: merged on another repository than the issue's", pr: inAnotherRepository, creates: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
