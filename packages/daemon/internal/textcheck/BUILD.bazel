@@ -44,6 +44,7 @@ go_test(
         "credential_argument_test.go",
         "guide_and_skill_texts_test.go",
         "kubernetes_doc_extracts_test.go",
+        "main_test.go",
         "news_ledger_test.go",
         "operator_guides_code_test.go",
         "pull_request_readers_test.go",
