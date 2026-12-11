@@ -349,6 +349,109 @@ test("Send change keeps the focus while its change is out, held rather than disa
   }
 });
 
+// The same for the Send on a kept Change's own line, which a reload draws where Dispatch has not
+// confirmed the Change: while the read of the document its press starts is out, it is held, never
+// disabled, so it keeps the focus, and a second press reads nothing and sends nothing. The write
+// that follows the read stands in for the kept one and takes the line away, and the press's
+// hand-off keeps the focus in the page's main rather than dropping it to the body.
+test("unknown outcome: a kept Change's Send keeps the focus while its read is out, held rather than disabled, and keeps it in the page once its write takes the line away", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    const { key, kept } = await keptChangeOf();
+
+    // Page 2, after the reload: the line's Send pressed with Enter while the spec's text read is
+    // held.
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    // The issue page draws the controls inside its main, the region a hand-off walks back over.
+    const second = render(<main>{changePage(client)}</main>);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const reread = Promise.withResolvers<ArtifactText>();
+    try {
+      const user = userEvent.setup();
+      const line = (await screen.findByText(ANSWER_LINES.change_not_confirmed))
+        .parentElement as HTMLElement;
+      const send = within(line).getByRole("button", { name: CONTROL_LABELS.send_change });
+      documentText.mockImplementation(() => reread.promise);
+      const reads = documentText.mock.calls.length;
+      act(() => send.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(documentText.mock.calls.length).toBe(reads + 1));
+      await waitFor(() => expect(send).toHaveAttribute("aria-disabled", "true"));
+      expect(send).toBeEnabled();
+      expect(send, "the kept Change's Send dropped the focus while its read was out").toHaveFocus();
+      await user.keyboard("{Enter}");
+      await user.click(send);
+      expect(documentText.mock.calls.length, "a second press read the document again").toBe(
+        reads + 1
+      );
+      expect(posted, "a second press sent the Change").toHaveBeenCalledTimes(1);
+
+      await act(async () => reread.resolve(artifactTextOf(DOCUMENT_TEXT)));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(send).not.toBeInTheDocument());
+      await waitFor(() =>
+        expect(
+          screen.getByRole("main").contains(document.activeElement),
+          "the focus dropped to the page's body"
+        ).toBe(true)
+      );
+    } finally {
+      reread.resolve(artifactTextOf(DOCUMENT_TEXT));
+      stopFocusFixup();
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+  }
+});
+
+// The Retry on the line of a kept Change that never went out sends it again, and that write takes
+// the line away at once: the press's hand-off keeps the focus in the page's main rather than
+// dropping it to the body, and the press sends the Change once.
+test("nothing went out: a kept Change's Retry keeps the focus in the page once its write takes the line away", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    const { key, kept } = await keptChangeOf({ held: true });
+
+    // Page 2, after the reload: the line's Retry pressed with Enter, and Dispatch never answers it.
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(<main>{changePage(client)}</main>);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      const user = userEvent.setup();
+      const line = (await screen.findByText(ANSWER_LINES.change_interrupted))
+        .parentElement as HTMLElement;
+      const retry = within(line).getByRole("button", { name: CONTROL_LABELS.retry });
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(retry).not.toBeInTheDocument());
+      await waitFor(() =>
+        expect(
+          screen.getByRole("main").contains(document.activeElement),
+          "the focus dropped to the page's body"
+        ).toBe(true)
+      );
+      expect(posted, "the Retry sent the Change more than once").toHaveBeenCalledTimes(1);
+    } finally {
+      stopFocusFixup();
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+  }
+});
+
 /** The decision's node body as a view draws it, under the view's `ChangeDraftsProvider`:
  *  `close` takes the body away, as the focus leaving the rows does, and `open` draws it again. */
 function renderBody(): { close: () => void; open: () => void; unmount: () => void } {
@@ -1312,7 +1415,7 @@ test("unknown outcome: the form's Send reading its anchor holds a kept Change's 
       documentText.mockImplementation(() => reread.promise);
       const form = screen.getByRole("form");
       await user.click(within(form).getByRole("button", { name: CONTROL_LABELS.send_change }));
-      await waitFor(() => expect(keptSend).toBeDisabled());
+      await waitFor(() => expect(keptSend).toHaveAttribute("aria-disabled", "true"));
       expect(
         posted.mock.calls[1]?.[1],
         "the form's Send posted before it read the document"

@@ -378,8 +378,7 @@ function DecisionControls({
           {kept.refusal instanceof SendInterruptedError ? (
             <button
               className={lineButton}
-              disabled={pending}
-              onClick={kept.retry}
+              {...heldPress(pending, kept.retry)}
               type="button"
               {...pageChrome}
             >
@@ -388,8 +387,7 @@ function DecisionControls({
           ) : keptWords === undefined || sendChange === undefined ? null : (
             <button
               className={lineButton}
-              disabled={pending}
-              onClick={() => {
+              {...heldPress(pending, () => {
                 const takeBack = changing ? writeKeptWords(field, keptWords) : undefined;
                 if (takeBack !== undefined) drafts?.delete(decision.ref);
                 sendChange(
@@ -404,7 +402,7 @@ function DecisionControls({
                     replacing: kept,
                   }
                 );
-              }}
+              })}
               type="button"
               {...pageChrome}
             >

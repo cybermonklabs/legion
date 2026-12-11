@@ -622,8 +622,7 @@ function DecisionActs({
               {change.kept.body === undefined ? null : (
                 <button
                   className={tones.filled}
-                  disabled={change.pending}
-                  onClick={() => {
+                  {...heldPress(change.pending, () => {
                     const kept = change.kept;
                     if (kept?.body === undefined) return;
                     const opened = !changing;
@@ -642,11 +641,13 @@ function DecisionActs({
                         replacing: kept,
                       }
                     );
-                  }}
+                  })}
                   type="button"
                   {...marks?.pageChrome}
                 >
-                  {DECISION_ACT_WORDS.send_change}
+                  {change.pending
+                    ? DECISION_ACT_WORDS.sending_change
+                    : DECISION_ACT_WORDS.send_change}
                 </button>
               )}
             </>

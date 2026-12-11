@@ -1256,6 +1256,87 @@ async function keptCardChange(
   }
 }
 
+// A kept Change's own Send, on the line the reload drew for it, keeps the focus while the read of
+// the decision's document it starts is out, and a second press then reads and sends nothing: held,
+// not disabled, since a browser takes the focus off a button that disables itself under the
+// reader's press. The write that follows the read stands in for the kept one and takes the line
+// away, and the focus goes back to the card's Change rather than to the page, where it stays once
+// the write lands.
+test("a kept Change's Send on the card keeps the focus while its read is out, and hands it to Change once its write takes the line away", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const documentText = spyOn(api, "getArtifactText").mockImplementation(async () =>
+    documentAnswer()
+  );
+  const card = item({});
+  try {
+    const { key, kept } = await keptCardChange(card);
+
+    // Page 2, after the reload: the kept Change's Send pressed with Enter, its read held, then its
+    // write held.
+    const { client, writes } = reloadWith(key, kept);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    // The margin's cards are drawn inside its aside, the region a hand-off walks back over.
+    const second = renderPlain(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <aside>
+            <DecisionCard
+              isClosed={false}
+              issueKey="CORE-1"
+              item={card}
+              onSelect={() => {}}
+              selected={false}
+              statementExcerpt={NO_EXCERPT}
+            />
+          </aside>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const reread = Promise.withResolvers<ArtifactText>();
+    const landed = Promise.withResolvers<Comment>();
+    try {
+      const user = userEvent.setup();
+      const send = await screen.findByRole("button", { name: "Send change" });
+      documentText.mockImplementation(() => reread.promise);
+      posted.mockImplementation(() => landed.promise);
+      const reads = documentText.mock.calls.length;
+      const sends = posted.mock.calls.length;
+      act(() => send.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(documentText.mock.calls.length).toBe(reads + 1));
+      await afterFrameAndTasks();
+      expect(document.activeElement, "the kept Send keeps the focus while its read is out").toBe(
+        send
+      );
+      expect(send).toHaveAttribute("aria-disabled", "true");
+      await user.keyboard("{Enter}");
+      expect(documentText.mock.calls.length, "a second press reads nothing").toBe(reads + 1);
+      expect(posted.mock.calls.length).toBe(sends);
+
+      await act(async () => reread.resolve(documentAnswer()));
+      await waitFor(() => expect(posted.mock.calls.length).toBe(sends + 1));
+      await afterFrameAndTasks();
+      expect(send, "the write stands in for the kept Change").not.toBeInTheDocument();
+      const change = screen.getByRole("button", { name: "Change" });
+      expect(document.activeElement, "the focus goes back to Change while the write is out").toBe(
+        change
+      );
+
+      await act(async () => landed.resolve({} as Comment));
+      await afterFrameAndTasks();
+      expect(document.activeElement, "the focus stays on Change once the write lands").toBe(change);
+    } finally {
+      reread.resolve(documentAnswer());
+      landed.resolve({} as Comment);
+      stopFocusFixup();
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    documentText.mockRestore();
+  }
+});
+
 // A kept Change's Send on the card that Dispatch refuses leaves the reader's words where the card
 // sends them again: the Send opens the form with the kept words in its field, and the refusal
 // leaves them there, with the refusal said under them.
