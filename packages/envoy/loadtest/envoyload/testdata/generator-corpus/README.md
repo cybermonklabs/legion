@@ -1,27 +1,38 @@
 # A reduced corpus of the generator's form
 
 This directory is a corpus in the form that `packages/envoy/loadtest/cmd/webhook-corpus` writes (`loadtest/envoyload/README.md`, "The generator's corpus").
-`TestTheReplayReadsTheGeneratorsCorpus` replays it against the real webhook handlers, and `TestAGeneratorCorpusFileThatDiffersFromItsManifestIsRefused` changes copies of it.
+`TestTheReplayReadsTheGeneratorsCorpus` replays it against the real webhook handlers and reads the route, event and action each handler counts every delivery under, and the other tests of `corpus_generator_test.go` change copies of it.
 
-The generator writes only its full mix: 10,000 deliveries and two large bodies, 10,011 files and about 218 MB.
-So the test data is a reduction of that corpus by `envoy-corpus reduce`: of each route, event and action, the one delivery with the smallest body of at most 16,384 bytes, its body, its line of `deliveries.jsonl` and its derived payload copied byte for byte.
+Its source is the corpus the generator writes at seed 1 from the mix of its committed session capture, not from the provisional mix.
+That mix holds a Slack mention, so this sample covers one; it changes neither the harness's provisional profile nor any production rate.
+
+The generator writes its full corpus only: 10,000 deliveries at the mix and 291 supplemental lines of the CI-lane phase, which are the two minute templates and 289 volume bodies (`ci_lane_phase` gives the phase 604,604,194 body bytes).
+So the test data is a reduction of that corpus by `envoy-corpus reduce`.
+Of each route, event and action at the mix, it keeps the one delivery with the smallest body of at most 16,384 bytes: 9 deliveries, among them GitHub `push` `none`, Slack `message` `none` and Slack `mention` `none`.
+It leaves out every supplemental line and body, however small, so `large_bodies` is empty.
+It copies each kept body, line of `deliveries.jsonl` and derived payload byte for byte.
+The derived payloads are the generator's: the Slack `mention`, made from the recorded Slack `event_callback` payload and naming the empty schema, and the GitHub `merge_group` `destroyed`, made from `merge_group` `checks_requested`.
 
 ## How it was made
 
-The input is the corpus that the generator at commit `3401a4ae12d5dd04966d6f82288e3bf50eb94392` writes from its committed provisional mix at seed 1.
-In a checkout of that commit:
+The generator is the one at commit `8527e3bc1a7aa371e5f66c7b58b0d24a68399123`.
+In a checkout of that commit, from `packages/envoy`, the first command writes the mix of the committed session capture, and the second the corpus of that mix at seed 1:
 
 ```sh
-cd packages/envoy && go run ./loadtest/cmd/webhook-corpus -mix loadtest/cmd/webhook-corpus/mix/provisional-2026-12-07.json -seed 1 -out <dir>
+go run ./loadtest/cmd/webhook-corpus mix -read loadtest/cmd/webhook-corpus/testdata/prometheus/session-capture.json -reading 'committed session capture at producer 8527e3bc1a7aa371e5f66c7b58b0d24a68399123; test reading only' -out /work/tmp/corpus-generation/captured-mix.json
+go run ./loadtest/cmd/webhook-corpus -mix /work/tmp/corpus-generation/captured-mix.json -seed 1 -out /work/tmp/corpus-generation/captured
 ```
 
-That corpus's `manifest.json` has the SHA-256 `edf45d593ec22dc828cbb27ecf2d50610af2f81b64fc2484e9857e206eabc0e6`, which the reduced `manifest.json` names in `reduced.from_manifest_sha256`.
+That corpus's `manifest.json` has the SHA-256 `94ba448a178cc301ab829083b82ca6c8223c72c6263eadf20b73d91ccbfd3eda`, which the reduced `manifest.json` names in `reduced.from_manifest_sha256`.
 
-Then, from this tree:
+The reduction was made by `envoy-corpus reduce` at commit `89012fa1ee0b424bbf9c3eb1fcc2b940551eed6b`, from `packages/envoy`:
 
 ```sh
-cd packages/envoy && go run ./loadtest envoy-corpus reduce -in <dir> -out loadtest/envoyload/testdata/generator-corpus -max-body-bytes 16384
+go run ./loadtest envoy-corpus reduce -in /work/tmp/corpus-generation/captured -out /work/corpus-proof/captured-mix -max-body-bytes 16384
 ```
 
-`reduce` writes into a directory that holds nothing but this `README.md`, which it keeps, and prints the new `manifest.json`'s SHA-256 on its last line.
-To make the reduction again, delete every file here but this `README.md` first.
+The files it wrote are the files here beside this `README.md`, byte for byte.
+Its `manifest.json` has the SHA-256 `4c5ecd489fe001d7783463bc88f6a9a086761d2dacfebeefadd5472348ff7cb7`, which `reduce` prints on its last line.
+
+`reduce` writes into a new directory, or one that holds nothing but this `README.md`, which it keeps.
+To write the reduction here again, delete every file here but this `README.md` and give `-out loadtest/envoyload/testdata/generator-corpus`.

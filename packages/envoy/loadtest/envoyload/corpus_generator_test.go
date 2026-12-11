@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
@@ -211,7 +213,11 @@ func supplementGeneratorTestCorpus(t *testing.T, dir string, rows ...generatorTe
 // The replay reads the generator's corpus as the generator writes it: each line of
 // deliveries.jsonl is sent on its listener route with its headers and its body byte for byte,
 // signed again with the run's secrets and never with the manifest's test secret, and the real
-// handlers answer each one 2xx.
+// handlers answer each one 2xx. The handlers also count each delivery in their own series under
+// the route, event and action its line names, a GitHub action and a Slack kind as each handler
+// reads it from the body and not from the line, so a route that answers 2xx and reads nothing
+// counts nothing. The push, the Slack message and the Slack mention of the captured mix are each
+// in the corpus, and the handlers publish each one.
 func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 	t.Parallel()
 	lines := readGeneratorTestLines(t, generatorTestCorpus)
@@ -236,9 +242,11 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 	githubSecret, slackSecret := "run-github-secret", "run-slack-secret"
 	sink := &replayTestSink{}
 	budget := webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)
+	registry := metrics.New()
+	series := webhook.WithSeries(webhook.NewSeries(registry))
 	mux := http.NewServeMux()
-	mux.HandleFunc("/webhook/github", webhook.GitHubHandler(githubSecret, "@legion", "", sink, sink, budget))
-	mux.HandleFunc("/webhook/slack", webhook.SlackHandler(slackSecret, sink, budget))
+	mux.HandleFunc("/webhook/github", webhook.GitHubHandler(githubSecret, "@legion", "", sink, sink, budget, series))
+	mux.HandleFunc("/webhook/slack", webhook.SlackHandler(slackSecret, sink, budget, series))
 	type received struct {
 		path    string
 		headers http.Header
@@ -347,6 +355,64 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 			if !atSend {
 				t.Errorf("delivery %d: Slack timestamp %q and signature %q are not the run's secret's at a send time", line.Delivery, timestamp, signature)
 			}
+		}
+	}
+
+	// envoy_webhook_deliveries_total as the handlers serve it: each series they counted in, by the
+	// labels they read and the result they came to. A GitHub delivery's hook is its
+	// X-GitHub-Hook-ID, which the replay sends as its line gives it; a Slack delivery's is none.
+	exp, err := parseExposition(registry.Text("envoy_webhook_deliveries_total"))
+	if err != nil {
+		t.Fatalf("the handlers' metrics: %v", err)
+	}
+	type handled struct{ route, event, action, hook, result string }
+	counts := map[handled]int{}
+	for _, s := range exp.samples {
+		if s.value > 0 {
+			counts[handled{s.labels["route"], s.labels["event"], s.labels["action"], s.labels["hook"], s.labels["result"]}] += int(s.value)
+		}
+	}
+	want := map[handled]int{}
+	for _, line := range lines {
+		hook := "none"
+		if line.Route == "github" {
+			hook = line.Headers["X-GitHub-Hook-ID"]
+		}
+		want[handled{route: line.Route, event: line.Event, action: line.Action, hook: hook}]++
+	}
+	labelled, byResult := map[handled]int{}, map[string]int{}
+	for key, n := range counts {
+		byResult[key.result] += n
+		key.result = ""
+		labelled[key] += n
+	}
+	if !maps.Equal(labelled, want) {
+		t.Errorf("the handlers counted deliveries by route, event, action and hook as %v, and the lines give %v", labelled, want)
+	}
+	if published, checks := sink.published.Load(), sink.checks.Load(); published < int64(byResult["published"]) || checks < int64(byResult["ci_recorded"]) {
+		t.Errorf("the handlers counted %d deliveries published and %d recorded as CI, and the publisher took %d envelopes and the CI record %d observations",
+			byResult["published"], byResult["ci_recorded"], published, checks)
+	}
+	// The captured mix brings a push, which carries no action, a Slack message and a Slack
+	// mention: the reduction keeps a line of each, and the real handlers publish each one.
+	for _, pair := range []handled{
+		{route: "github", event: "push", action: "none"},
+		{route: "slack", event: "message", action: "none"},
+		{route: "slack", event: "mention", action: "none"},
+	} {
+		lined, published := 0, 0
+		for key, n := range want {
+			if key.route == pair.route && key.event == pair.event && key.action == pair.action {
+				lined += n
+			}
+		}
+		for key, n := range counts {
+			if key.route == pair.route && key.event == pair.event && key.action == pair.action && key.result == "published" {
+				published += n
+			}
+		}
+		if lined == 0 || published != lined {
+			t.Errorf("%s/%s/%s: %d lines, of which the real handler published %d; want at least one line, each published", pair.route, pair.event, pair.action, lined, published)
 		}
 	}
 }
@@ -826,41 +892,28 @@ func TestTheGeneratorCorpusKeepsPhaseAndTemplate(t *testing.T) {
 
 // The reader checks each derived payload's metadata by its route: a GitHub derivation names the
 // octokit schema of its event and action, and a Slack derivation, which no octokit schema
-// describes, names the empty schema; each names its source and the files entry of its bytes.
-// reduce keeps both as written, and their bytes unchanged.
+// describes, names the empty schema; each names its source and the files entry of its bytes. The
+// cases change the committed corpus's own derivations: its GitHub one, and the Slack mention the
+// generator derived from the recorded Slack payload of the captured mix. reduce keeps both as
+// written, and their bytes unchanged.
 func TestTheGeneratorCorpusChecksDerivedPayloadsByRoute(t *testing.T) {
 	t.Parallel()
-	const mentionFile = "payloads/derived/slack-mention.json"
-	// This synthetic AppMention-shaped body tests route metadata and byte preservation. It is not
-	// a generator capture or a transformation of the recorded Slack callback.
-	mentionBody := []byte(`{"type":"event_callback","event":{"type":"app_mention","channel":"C123ABC456","text":"A generated test mention","ts":"1465244570.336841","event_ts":"1465244570.336841"}}`)
-	// derive adds the synthetic mention to the temporary corpus with an empty schema and source
-	// metadata pointing to its recorded Slack payload; it does not transform that payload. It
-	// returns the indices of the first derived GitHub payload and the synthetic Slack payload.
-	derive := func(t *testing.T, dir string, m *generatorManifest) (github, slack int) {
+	// derived returns the indices in m of the committed corpus's derived GitHub payload and of its
+	// derived Slack payload, which is the mention with the empty schema whose source is the
+	// corpus's recorded Slack payload.
+	derived := func(t *testing.T, m *generatorManifest) (github, slack int) {
 		t.Helper()
 		github = slices.IndexFunc(m.Payloads, func(p generatorPayload) bool { return p.Route == "github" && p.Derived != nil })
+		slack = slices.IndexFunc(m.Payloads, func(p generatorPayload) bool { return p.Route == "slack" && p.Derived != nil })
 		source := slices.IndexFunc(m.Payloads, func(p generatorPayload) bool { return p.Route == "slack" && p.Derived == nil })
-		if github < 0 || source < 0 {
-			t.Fatal("the committed corpus has no derived GitHub payload or no recorded Slack payload")
+		if github < 0 || slack < 0 || source < 0 {
+			t.Fatal("the committed corpus has no derived GitHub payload, no derived Slack payload or no recorded Slack payload")
 		}
-		from, fromSHA256 := m.Payloads[source].File, m.Payloads[source].SHA256
-		appendGeneratorTestLine(t, dir, m, generatorTestLine{
-			Delivery: 20_001, Route: "slack", Event: "mention", Action: "none", Body: "bodies/20001.json",
-			Headers: map[string]string{"Content-Type": "application/json"},
-		}, mentionBody)
-		setGeneratorTestFile(t, dir, m, mentionFile, mentionBody)
-		m.Deliveries++
-		m.Payloads = append(m.Payloads, generatorPayload{
-			Route: "slack", Event: "mention", Action: "none", Deliveries: 1, File: mentionFile, SHA256: sha256Hex(mentionBody),
-			Derived: &generatorDerived{
-				From: from, FromSHA256: fromSHA256, Schema: "",
-				FieldsAdded:   []string{"event.channel", "event.text", "event.ts"},
-				FieldsChanged: []string{"event.type"},
-				FieldsRemoved: []string{"event.item", "event.item_user", "event.reaction"},
-			},
-		})
-		return github, len(m.Payloads) - 1
+		if s, r := m.Payloads[slack], m.Payloads[source]; s.Event != "mention" || s.Action != "none" || s.Derived.Schema != "" || s.Derived.From != r.File || s.Derived.FromSHA256 != r.SHA256 {
+			t.Fatalf("the committed Slack derivation is %s/%s from %s (%s) with the schema %q; want the mention/none, with the empty schema, from the recorded Slack payload %s (%s)",
+				s.Event, s.Action, s.Derived.From, s.Derived.FromSHA256, s.Derived.Schema, r.File, r.SHA256)
+		}
+		return github, slack
 	}
 	// sourceSchema is the octokit schema of the recorded pair a GitHub derivation was made from,
 	// <event>-<action>.json, which is not the derivation's own.
@@ -873,7 +926,7 @@ func TestTheGeneratorCorpusChecksDerivedPayloadsByRoute(t *testing.T) {
 		change  func(github, slack *generatorPayload)
 		refused string // the route whose payload the refusal names; empty where the reader accepts
 	}{
-		{"valid GitHub and synthetic Slack derived metadata", func(_, _ *generatorPayload) {}, ""},
+		{"the committed GitHub and Slack derived metadata", func(_, _ *generatorPayload) {}, ""},
 		{"a Slack derivation that names an octokit schema", func(_, s *generatorPayload) { s.Derived.Schema = "app_mention/event.schema.json" }, "slack"},
 		{"a GitHub derivation with the empty schema", func(g, _ *generatorPayload) { g.Derived.Schema = "" }, "github"},
 		{"a GitHub derivation that names its source's schema", func(g, _ *generatorPayload) { g.Derived.Schema = sourceSchema(g) }, "github"},
@@ -887,7 +940,7 @@ func TestTheGeneratorCorpusChecksDerivedPayloadsByRoute(t *testing.T) {
 			dir := copyGeneratorTestCorpus(t)
 			var payloads map[string]generatorPayload
 			rewriteGeneratorTestManifest(t, dir, func(m *generatorManifest) {
-				g, s := derive(t, dir, m)
+				g, s := derived(t, m)
 				tc.change(&m.Payloads[g], &m.Payloads[s])
 				payloads = map[string]generatorPayload{"github": m.Payloads[g], "slack": m.Payloads[s]}
 			})
