@@ -1738,7 +1738,8 @@ type DocumentRetiredEventPayload struct {
 
 // SupersededApproval is an approval a write ended rather than carried: its review, the
 // version holding it, the version it carries (null for any approval that is no carry,
-// including a plan review), who gave it and of which kind (docs' ReviewKindPerson, ReviewKindPlanReview).
+// including a plan review), who gave it and its kind (docs' ReviewKindPerson or
+// ReviewKindPlanReview).
 type SupersededApproval struct {
 	ReviewID        string `json:"review_id"`
 	ApprovedVersion int    `json:"approved_version"`

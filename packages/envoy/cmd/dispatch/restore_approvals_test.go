@@ -1,26 +1,13 @@
 //go:build basebuild
 
-// The basebuild tag, and how a test of it is run: store_census_test.go. This test's legacy fixture
-// is written by the legacy producer RESTORE_PRODUCER_SHA, from that commit's own source and stamped with it, at
-// $TMPDIR/restore-producer-dispatch. It is not BASELINE_SHA or $TMPDIR/base-dispatch, which remain
-// the fixed comparison baseline. named_builds_test.go records all build identities and checks the
-// legacy producer's required original commit. From packages/envoy, build the legacy producer before the run:
-//
-//	export RESTORE_PRODUCER_SHA=e0bf5265e3e2287d5370c810804873390272ed94
-//	source=$(mktemp -d) && git -C ../.. archive "$RESTORE_PRODUCER_SHA" | tar -x -C "$source"
-//	(cd "$source/packages/envoy" && go build -ldflags "-X main.buildCommit=$RESTORE_PRODUCER_SHA" -o "$TMPDIR/restore-producer-dispatch" ./cmd/dispatch)
-//
-// With HEAD_SHA, BASELINE_SHA, $TMPDIR/base-dispatch and DISPATCH_TEST_DATABASE_URL set as the
-// named-build harness describes, the legacy producer first creates every legacy case through real
-// routes on the test's empty database. It stops before any head migration or restore runs. The
-// exact native test is
-//
-//	go test -tags basebuild -timeout 30m ./cmd/dispatch -run '^TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments$' -count=1 -v
+// The basebuild tag, and how a test of it is run: store_census_test.go.
+// README.md, "Restoring legacy approvals", holds the complete build and run recipe.
+// It requires the fixed comparison baseline, a separately pinned legacy fixture producer,
+// and the tested checkout's source and binary provenance, including on failure.
 
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -140,7 +127,7 @@ func requireApprovedNow(t *testing.T, p *dispatchProcess, document, what string)
 func restoreLine(t *testing.T, out, issue string) string {
 	t.Helper()
 	for _, line := range strings.Split(out, "\n") {
-		if strings.Contains(line, " issue="+issue+" ") {
+		if strings.HasPrefix(line, "restore-answered-asks: issue="+issue+" ") {
 			return line
 		}
 	}
@@ -148,11 +135,10 @@ func restoreLine(t *testing.T, out, issue string) string {
 	return ""
 }
 
-// runRestore runs `envoy-dispatch restore-answered-asks --project RST`, and --dry-run where dry,
-// in this process, over databaseURL, fails unless it exits 0, and answers what it printed.
-func runRestore(t *testing.T, ctx context.Context, databaseURL string, dry bool) string {
+// runRestore runs the recorded head binary's restore over databaseURL, and requires exit 0.
+func (run *namedBuildRun) runRestore(t *testing.T, databaseURL string, dry bool) string {
 	t.Helper()
-	code, out := runRestoreExit(t, ctx, databaseURL, dry)
+	code, out := run.runRestoreExit(t, databaseURL, dry)
 	if code != 0 {
 		t.Fatalf("restore-answered-asks (dry run %t) exited %d:\n%s", dry, code, out)
 	}
@@ -161,22 +147,48 @@ func runRestore(t *testing.T, ctx context.Context, databaseURL string, dry bool)
 
 // runRestoreExit is runRestore's run, answering its exit code and what it printed on either
 // stream, whatever the code.
-func runRestoreExit(t *testing.T, ctx context.Context, databaseURL string, dry bool) (int, string) {
+func (run *namedBuildRun) runRestoreExit(t *testing.T, databaseURL string, dry bool) (int, string) {
 	t.Helper()
 	args := []string{"--project", "RST"}
 	if dry {
 		args = append(args, "--dry-run")
 	}
-	var out, errOut bytes.Buffer
-	env := readSettings(func(name string) (string, bool) {
-		if name == "DATABASE_URL" {
-			return databaseURL, true
+	head := run.build(t, headBuild)
+	head.requireRecordedBinary(t)
+	code, out := runDispatchCommand(t, head.Binary, databaseURL, append([]string{"restore-answered-asks"}, args...)...)
+	t.Logf("restore-answered-asks %v exited %d and printed:\n%s", args, code, out)
+	return code, out
+}
+
+// restoreProducerAnnouncement retains the raw row it reads, including a wrong identity.
+// announcedBaseCommit cannot retain it and fails before returning an empty or head identity.
+func (run *namedBuildRun) restoreProducerAnnouncement(t *testing.T, ctx context.Context, database *pgx.Conn) string {
+	t.Helper()
+	producer := run.build(t, restoreProducerBuild)
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := database.QueryRow(ctx, `select coalesce((select row_to_json(a)::text from server_build_announcements a order by seq desc limit 1), '')`).Scan(&producer.AnnouncementRead); err != nil {
+			couldNotRun(t, fmt.Sprintf("read the legacy producer's announcement: %v", err))
 		}
-		return "", false
-	})
-	code := runSubcommand(ctx, append([]string{"restore-answered-asks"}, args...), env, &out, &errOut)
-	t.Logf("restore-answered-asks %v exited %d and printed:\n%s%s", args, code, out.String(), errOut.String())
-	return code, out.String() + errOut.String()
+		if producer.AnnouncementRead != "" {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if producer.AnnouncementRead == "" {
+		couldNotRun(t, "the legacy producer announced no build within 60s")
+	}
+	var announced struct {
+		Commit string `json:"commit"`
+	}
+	if err := json.Unmarshal([]byte(producer.AnnouncementRead), &announced); err != nil {
+		couldNotRun(t, fmt.Sprintf("decode the legacy producer's announcement: %v: %s", err, producer.AnnouncementRead))
+	}
+	producer.AnnouncementCommit = &announced.Commit
+	if announced.Commit != producer.Commit {
+		couldNotRun(t, fmt.Sprintf("%s's legacy producer announced %q, want %s", restoreProducerBuild.variable, announced.Commit, producer.Commit))
+	}
+	return announced.Commit
 }
 
 // databaseWrites is what the test reads to tell a dry run that wrote from one that wrote nothing,
@@ -352,7 +364,7 @@ func requireEveryAskBlockKept(t *testing.T, ctx context.Context, database *pgx.C
 // tuples as they were.
 func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	ctx := context.Background()
-	builds := prepareNamedBuilds(t, restoreProducerBuild)
+	builds := prepareRestoreBuilds(t)
 	databaseURL := storetest.Empty(t)
 	database, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
@@ -361,10 +373,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	defer database.Close(ctx)
 
 	previous := builds.start(t, restoreProducerBuild, databaseURL, dispatchOptions{SettleDelay: oneAnswerSettleDelay})
-	producerCommit := announcedBuildCommit(t, ctx, database, "legacy producer")
-	if producer := builds.build(t, restoreProducerBuild); producerCommit != producer.Commit {
-		couldNotRun(t, fmt.Sprintf("%s's legacy producer announced %s, want %s", restoreProducerBuild.variable, producerCommit, producer.Commit))
-	}
+	producerCommit := builds.restoreProducerAnnouncement(t, ctx, database)
 	previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"RST","name":"The restore"}`, http.StatusCreated)
 	pointer := func(issue string) map[string]string {
 		return map[string]string{"op": "insert", "after": "end",
@@ -531,7 +540,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	asksOfA := []string{mainAsk, movedAsk, keptAsk}
 	beforeWrites := readDatabaseWrites(t, ctx, database)
 	beforeSpec := readDocumentState(t, ctx, database, specA, asksOfA...)
-	if code, printed := runRestoreExit(t, ctx, databaseURL, true); code != 1 || !strings.Contains(printed, "--dry-run writes nothing") || !strings.Contains(printed, "still to apply") {
+	if code, printed := builds.runRestoreExit(t, databaseURL, true); code != 1 || !strings.Contains(printed, "--dry-run writes nothing") || !strings.Contains(printed, "still to apply") {
 		t.Fatalf("the dry run over a database with migrations to apply exited %d and printed:\n%s\nwant exit 1 refusing it", code, printed)
 	}
 	if after := readDatabaseWrites(t, ctx, database); after != beforeWrites {
@@ -554,7 +563,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	if beforeWrites.unmarkedAsks == 0 {
 		t.Fatal("no ask row the legacy producer wrote waits for the step's first phase")
 	}
-	if code, printed := runRestoreExit(t, ctx, databaseURL, true); code != 1 || !strings.Contains(printed, docs.ErrDryRunOwesBackfill.Error()) {
+	if code, printed := builds.runRestoreExit(t, databaseURL, true); code != 1 || !strings.Contains(printed, docs.ErrDryRunOwesBackfill.Error()) {
 		t.Fatalf("the dry run over a database whose first phase is owed exited %d and printed:\n%s\nwant exit 1 refusing it", code, printed)
 	}
 	if after := readDatabaseWrites(t, ctx, database); after != beforeWrites {
@@ -567,7 +576,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	beforeWrites = readDatabaseWrites(t, ctx, database)
 	beforeSpec = readDocumentState(t, ctx, database, specA, asksOfA...)
 	beforeDecisions := readDocumentState(t, ctx, database, decisionsA)
-	dry := runRestore(t, ctx, databaseURL, true)
+	dry := builds.runRestore(t, databaseURL, true)
 	if line := restoreLine(t, dry, issueA); !strings.Contains(line, "restored=2") || !strings.Contains(line, "dry_run=true") {
 		t.Fatalf("the dry run printed %q for %s, want both asks restored, rolled back", line, issueA)
 	}
@@ -596,7 +605,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	}
 	specBVersions := readDocumentState(t, ctx, database, specB).versions
 	decisionsBVersions := readDocumentState(t, ctx, database, decisionsB).versions
-	out := runRestore(t, ctx, databaseURL, false)
+	out := builds.runRestore(t, databaseURL, false)
 	for _, document := range restored {
 		afterRestore[document.id] = readDocumentState(t, ctx, database, document.id).latest
 	}

@@ -74,15 +74,9 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 `../../../cmd/dispatch/README.md` has the rule for each surface ("Two builds at once") and for migrations with their examples ("Database migrations"), the naming and the identifiers a set is refused for, and the migration lint and timeouts.
 
 **Copied approvals retain the review's carried version.**
-Migration `20261210180602_asks_fill_approved_carries_version` backfills a missing `approval.approved.carries_version` and fills it before each insert or update of `asks.approval` by an older build.
-It fills only when exactly one approved review matches the document, version, exact timestamp and actor id, copying that review's integer or JSON null.
-An explicit member, null included, is left unchanged; events are not rewritten.
-An unmatched or ambiguous approval keeps the member absent in storage, and an ask read answers null.
-Malformed review identities are left unchanged too; `asks_approved_review_identity_readable` reads an identity for both the trigger and the migration's refusal.
-Inside its own transaction, after the trigger takes its lock and before the backfill, the migration refuses an `asks` above 1 GiB by `pg_total_relation_size` (heap, indexes and TOAST; exactly 1 GiB is admitted), and then any stored request that lacks the member and names an unreadable identity.
-Either refusal rolls the whole migration back, its version record included; well-formed unmatched or ambiguous identities, and explicit members, do not refuse it.
-Creating the trigger takes `SHARE ROW EXCLUSIVE` on `asks` and the update takes `ROW EXCLUSIVE` until commit, under the runner's five-second lock timeout; `artifact_reviews` is read only.
-Older readers ignore the added member, and an image rollback leaves the trigger in place.
+Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
+It backfills existing requests and fills older builds' later writes, without overwriting an explicit member or rewriting events.
+The Database migrations section of `../../../cmd/dispatch/README.md` describes the match, refusals, locks and rollback.
 
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.

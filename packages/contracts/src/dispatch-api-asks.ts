@@ -16,7 +16,10 @@ import {
   InboundBySchema,
   InboundWriterSchema,
 } from "./dispatch-api-core";
-import { AskApprovalDocumentSchema } from "./dispatch-api-documents";
+import {
+  AskApprovalDocumentSchema,
+  artifactReviewEventPayloadFields,
+} from "./dispatch-api-documents";
 import { type IssueRouteReach, issueFields } from "./dispatch-api-issues";
 import { referenceChangesFields, threadLoginsFields } from "./dispatch-api-refs";
 import { ASK_URGENCIES } from "./dispatch-tools";
@@ -157,7 +160,7 @@ export type InboxDocument = z.output<typeof InboxDocumentSchema>;
 export const AskApprovalApprovedSchema = z
   .strictObject({
     version: z.number().int(),
-    carries_version: z.number().int().nullable().optional(),
+    carries_version: artifactReviewEventPayloadFields.carries_version,
     at: z.string(),
     by: ActorSchema,
   })

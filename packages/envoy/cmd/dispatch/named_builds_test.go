@@ -1,8 +1,8 @@
 //go:build basebuild
 
-// The basebuild tag, and how a test of it is run: store_census_test.go. This file holds no test: it
-// is the named-build run a test of the tag compares builds through, each the build of an immutable
-// commit the run names, each proved to serve that commit before a test reads an answer from it.
+// The basebuild tag, and how a test of it is run: store_census_test.go. This file holds the
+// preparation and evidence helpers for named builds. Ordinary comparisons require distinct
+// commits and clean source. prepareRestoreBuilds instead records the checkout and its exact changes.
 //
 // A run names each commit by its full id in an environment variable: HEAD_SHA for the head,
 // BASELINE_SHA for the baseline (testbaseline.Variable), ROLLBACK_SHA for a rollback, and
@@ -11,17 +11,24 @@
 // The baseline, a rollback and the legacy producer are binaries the run builds before the test,
 // each from its commit's own source and stamped with it, at $TMPDIR/base-dispatch,
 // $TMPDIR/rollback-dispatch and $TMPDIR/restore-producer-dispatch (releaseBinary). The legacy producer
-// makes legacy state and is never substituted for the comparison baseline. A test of this run is
-// a build Job's run once the head is a commit, from a clean checkout of that commit: the Job
-// builds the baseline from the baseline's own source and names both commits. From packages/envoy,
-// with the test's name for <Test>:
+// makes legacy state and is never substituted for the comparison baseline. An ordinary comparison
+// runs from a clean checkout of the named head. Restore also accepts a recorded patch, including
+// a baseline-red copy with HEAD_SHA=BASELINE_SHA. Use Bash from packages/envoy, with TMPDIR
+// outside the checkout and the test's name for <Test>:
 //
-//	export BASELINE_SHA=<the baseline's full commit id> HEAD_SHA=$(git rev-parse HEAD)
-//	source=$(mktemp -d) && git -C ../.. archive "$BASELINE_SHA" | tar -x -C "$source"
-//	(cd "$source/packages/envoy" && go build -ldflags "-X main.buildCommit=$BASELINE_SHA" -o "$TMPDIR/base-dispatch" ./cmd/dispatch)
-//	log="$TMPDIR/<Test>.log"
 //	(
+//		set -e
 //		set -o pipefail
+//		export BASELINE_SHA="<the baseline's full commit id>"
+//		HEAD_SHA=$(git rev-parse HEAD)
+//		export HEAD_SHA
+//		source=$(mktemp -d "${TMPDIR:?}/named-build-source.XXXXXX")
+//		trap 'rm -rf -- "$source"' EXIT
+//		mkdir "$source/tree"
+//		git -C ../.. archive --format=tar "$BASELINE_SHA" > "$source/source.tar"
+//		tar -xf "$source/source.tar" -C "$source/tree"
+//		(cd "$source/tree/packages/envoy" && GOWORK="$source/tree/go.work" GOTOOLCHAIN=auto go build -ldflags "-X main.buildCommit=$BASELINE_SHA" -o "$TMPDIR/base-dispatch" ./cmd/dispatch)
+//		log="$TMPDIR/<Test>.log"
 //		DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" EVIDENCE_DIR="$TMPDIR/evidence" go test -tags basebuild -timeout 30m ./cmd/dispatch -run '^<Test>$' -count=1 -v 2>&1 | tee "$log" &&
 //			grep -q '^--- PASS: <Test> ' "$log" &&
 //			! grep -q -- '--- SKIP' "$log"
@@ -29,7 +36,7 @@
 //
 // The run passes only where all three hold: go test exits 0, which pipefail keeps through the tee,
 // so a test that passes before a TestMain teardown that fails still fails the run; the log holds
-// the test's own --- PASS: line; and it holds no --- SKIP. The option is the subshell's alone.
+// the test's own --- PASS: line; and it holds no --- SKIP. The shell options affect only the subshell.
 // HEAD_SHA is the commit the checkout's files are: in a jj checkout whose working-copy commit is
 // empty, git rev-parse HEAD names that commit's parent, the commit the files are.
 //
@@ -40,6 +47,13 @@
 // so `jj new HEAD_SHA` and `jj edit HEAD_SHA` both leave HEAD_SHA's files where git's HEAD names two
 // commits. A file that differs from the tree, or one beside it that git does not ignore, fails the
 // run: a changed tree is never called HEAD_SHA.
+//
+// Restore requires git rev-parse HEAD to equal HEAD_SHA. It records the full-index binary patch
+// against that commit, even when empty, and every untracked source path and content digest.
+// It checks that snapshot after building and after running, including on failure.
+// Its head keeps headBuildStamp, separate from its source commit. The baseline and producer keep
+// their pinned full-commit stamps. Each stamp is read from the actual binary's build information.
+// The restore command and head server both run that recorded head binary.
 //
 // An input that is missing or unusable fails the test with lines that each open `could not run:`
 // and name the input, before anything is built: the run never skips, and no other binary or
@@ -58,6 +72,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"debug/buildinfo"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -103,9 +118,8 @@ var (
 	baselineBuild = buildRole{name: "baseline", variable: testbaseline.Variable, release: "base-dispatch", what: "base release"}
 	rollbackBuild = buildRole{name: "rollback", variable: rollbackVariable, release: "rollback-dispatch", what: "rollback release"}
 
-	// The original restore fixture uses the first parent of the merge of the release that took
-	// answers out of markdown: c1e91541bd92bfc7f58a6dc5270645fdfc030035. That parent's
-	// setAskServerAttributes still writes selected and answer, and its routes create decisions.md.
+	// The pinned legacy producer's setAskServerAttributes writes selected and answer, and its
+	// routes accept decisions.md.
 	restoreProducerBuild = buildRole{
 		name:         "restore-producer",
 		variable:     "RESTORE_PRODUCER_SHA",
@@ -126,8 +140,12 @@ type namedBuild struct {
 	Commit                    string  `json:"commit"`
 	Binary                    string  `json:"binary"`
 	BinarySHA256              string  `json:"binary_sha256"`
-	PublicSourceArchiveSHA256 string  `json:"public_source_archive_sha256"`
+	PublicSourceArchiveSHA256 string  `json:"public_source_archive_sha256,omitempty"`
 	HealthCommit              *string `json:"health_commit"`
+	BuildStamp                string  `json:"build_stamp,omitempty"`
+	AnnouncementCommit        *string `json:"announcement_commit,omitempty"`
+	HealthRead                string  `json:"health_read,omitempty"`
+	AnnouncementRead          string  `json:"announcement_read,omitempty"`
 
 	role    buildRole
 	process *dispatchProcess
@@ -148,27 +166,85 @@ type namedAnswer struct {
 	File        string `json:"file,omitempty"`
 }
 
+// restoreSource identifies the checkout's bytes, not just its committed tree.
+type restoreSource struct {
+	Commit            string                `json:"commit"`
+	SourcePatchFile   string                `json:"source_patch_file"`
+	SourcePatchSHA256 string                `json:"source_patch_sha256"`
+	UntrackedSource   []untrackedSourceFile `json:"untracked_source"`
+}
+
+type untrackedSourceFile struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+	Mode   string `json:"mode"`
+}
+
+// restoreSourceRead keeps each observed snapshot, including a changed or unreadable source.
+type restoreSourceRead struct {
+	Phase string `json:"phase"`
+	restoreSource
+	Error string `json:"error,omitempty"`
+}
+
+type testedHead struct {
+	restoreSource
+	Binary       string              `json:"binary"`
+	BinarySHA256 string              `json:"binary_sha256"`
+	BuildStamp   string              `json:"build_stamp"`
+	SourceReads  []restoreSourceRead `json:"source_reads"`
+}
+
 // namedBuildRun is one test's builds, the answers it read through them, and the directory it keeps
 // them in, empty where EVIDENCE_DIR is unset.
 type namedBuildRun struct {
-	builds   []*namedBuild
-	answers  []namedAnswer
-	evidence string
+	builds     []*namedBuild
+	answers    []namedAnswer
+	evidence   string
+	testedHead *testedHead
 }
 
-// prepareNamedBuilds readies the head and the baseline for t, and each build of also
-// (rollbackBuild or restoreProducerBuild): it reads every input first and fails the run naming
-// each one that is missing or differs from a role's pinned commit, then holds each commit to the
-// checkout, builds the head between two reads of the checkout's files against HEAD_SHA's tree,
-// and records each binary's digest and each commit's archive's. It starts no process: the test
-// chooses the database and the order (namedBuildRun.start).
+// prepareNamedBuilds keeps ordinary comparisons on distinct commits and strict clean source.
+// Restore has its own source contract in prepareRestoreBuilds.
 func prepareNamedBuilds(t *testing.T, also ...buildRole) *namedBuildRun {
 	t.Helper()
 	roles := append([]buildRole{headBuild, baselineBuild}, also...)
+	commits, binaries, missing := readNamedBuildInputs(roles)
+	for index, role := range roles {
+		commit := commits[role.name]
+		for _, other := range roles[:index] {
+			if commit != "" && commits[other.name] == commit {
+				missing = append(missing, fmt.Sprintf("%s and %s both name %s: each build of the run is of a commit of its own, and a build compared with itself compares nothing",
+					other.variable, role.variable, commit))
+			}
+		}
+	}
+	couldNotRun(t, missing...)
+
+	checkout := openCheckout(t)
+	couldNotRun(t, append(checkout.namedBuildProblems(roles, commits), checkout.directoryPlacementProblems()...)...)
+	run := &namedBuildRun{evidence: evidenceDirectory(t)}
+	t.Cleanup(func() { run.keep(t) })
+
+	checkout.requireTree(t, commits[headBuild.name], "before the head's build")
+	binaries[headBuild.name] = cmdtest.BuildStamped(t, "envoy-dispatch", commits[headBuild.name])
+	checkout.requireTree(t, commits[headBuild.name], "after the head's build")
+	for _, role := range roles {
+		run.recordBuild(t, checkout, role, commits[role.name], binaries[role.name])
+	}
+	if rollback := os.Getenv(rollbackVariable); rollback != "" && !slices.Contains(roles, rollbackBuild) {
+		t.Logf("%s=%s names a rollback build this test compares with nothing: it reads the head and the baseline alone", rollbackVariable, rollback)
+	}
+	return run
+}
+
+// readNamedBuildInputs reads required identities and binaries without imposing a comparison's
+// distinct-commit rule on a restore source copy.
+func readNamedBuildInputs(roles []buildRole) (map[string]string, map[string]string, []string) {
 	var missing []string
 	commits := make(map[string]string, len(roles))
 	binaries := make(map[string]string, len(roles))
-	for index, role := range roles {
+	for _, role := range roles {
 		commit := strings.TrimSpace(os.Getenv(role.variable))
 		switch {
 		case commit == "":
@@ -179,12 +255,6 @@ func prepareNamedBuilds(t *testing.T, also ...buildRole) *namedBuildRun {
 		case role.pinnedCommit != "" && commit != role.pinnedCommit:
 			missing = append(missing, fmt.Sprintf("%s=%s is not the %s build's required original producer %s",
 				role.variable, commit, role.name, role.pinnedCommit))
-		}
-		for _, other := range roles[:index] {
-			if commit != "" && commits[other.name] == commit {
-				missing = append(missing, fmt.Sprintf("%s and %s both name %s: each build of the run is of a commit of its own, and a build compared with itself compares nothing",
-					other.variable, role.variable, commit))
-			}
 		}
 		commits[role.name] = commit
 		if role.release != "" {
@@ -199,53 +269,254 @@ func prepareNamedBuilds(t *testing.T, also ...buildRole) *namedBuildRun {
 		missing = append(missing, fmt.Sprintf("%s is unset: name the Postgres server the builds' database is made on, as %s=\"$LEGION_TEST_PG_DSN\"",
 			storetest.DatabaseURLEnv, storetest.DatabaseURLEnv))
 	}
-	// cmdtest.BuildCommand passes it to go build -overlay, which builds sources HEAD_SHA's tree
-	// does not hold.
+	// An overlay builds sources that neither source contract records.
 	if os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" {
 		missing = append(missing, "ENVOY_TEST_GO_OVERLAY is set, so the head would be built from sources other than HEAD_SHA's: unset it")
 	}
-	couldNotRun(t, missing...)
+	return commits, binaries, missing
+}
 
-	checkout := openCheckout(t)
+// namedBuildProblems checks that the checkout holds each named commit without requiring clean source.
+func (c sourceCheckout) namedBuildProblems(roles []buildRole, commits map[string]string) []string {
+	var problems []string
 	for _, role := range roles {
-		if err := checkout.holds(commits[role.name]); err != nil {
-			missing = append(missing, fmt.Sprintf("%s=%s: %v", role.variable, commits[role.name], err))
+		if err := c.holds(commits[role.name]); err != nil {
+			problems = append(problems, fmt.Sprintf("%s=%s: %v", role.variable, commits[role.name], err))
 		}
 	}
-	// The test's own directories and the builds sit under TMPDIR, and a file under the checkout
-	// that git does not ignore keeps its files from being HEAD_SHA's tree.
+	return problems
+}
+
+// directoryPlacementProblems refuses run-owned directories inside the source checkout.
+func (c sourceCheckout) directoryPlacementProblems() []string {
+	var problems []string
 	for _, variable := range []string{"TMPDIR", evidenceVariable} {
-		if dir := os.Getenv(variable); dir != "" && checkout.contains(dir) {
-			missing = append(missing, fmt.Sprintf("%s=%s is inside the checkout %s, whose files the run holds to HEAD_SHA's tree: name a directory outside it",
-				variable, dir, checkout.root))
+		if dir := os.Getenv(variable); dir != "" && c.contains(dir) {
+			problems = append(problems, fmt.Sprintf("%s=%s is inside the checkout %s: name a directory outside it", variable, dir, c.root))
 		}
 	}
-	couldNotRun(t, missing...)
-	run := &namedBuildRun{evidence: evidenceDirectory(t)}
-	t.Cleanup(func() { run.keep(t) })
+	return problems
+}
 
-	checkout.requireTree(t, commits[headBuild.name], "before the head's build")
-	binaries[headBuild.name] = cmdtest.BuildStamped(t, "envoy-dispatch", commits[headBuild.name])
-	checkout.requireTree(t, commits[headBuild.name], "after the head's build")
-	for _, role := range roles {
-		build := &namedBuild{Role: role.name, Commit: commits[role.name], Binary: binaries[role.name], role: role}
-		// A binary or a source archive that cannot be read is an input the run lacks, as a missing
-		// one is: nothing of the builds under test has run yet.
+// recordBuild records an immutable build's binary and committed source archive.
+// It is not a description of the restore head's patched source.
+func (run *namedBuildRun) recordBuild(t *testing.T, checkout sourceCheckout, role buildRole, commit, binary string) *namedBuild {
+	t.Helper()
+	build := &namedBuild{Role: role.name, Commit: commit, Binary: binary, role: role}
+	var err error
+	if build.BinarySHA256, err = fileSHA256(build.Binary); err != nil {
+		couldNotRun(t, fmt.Sprintf("the %s build's binary %s cannot be read: %v", role.name, build.Binary, err))
+	}
+	if build.PublicSourceArchiveSHA256, err = checkout.archiveSHA256(build.Commit); err != nil {
+		couldNotRun(t, fmt.Sprintf("the public source archive of %s=%s cannot be read from the checkout %s: %v", role.variable, build.Commit, checkout.root, err))
+	}
+	t.Logf("the %s build is %s, of %s=%s: binary sha256 %s, public source archive sha256 %s",
+		role.name, build.Binary, role.variable, build.Commit, build.BinarySHA256, build.PublicSourceArchiveSHA256)
+	run.builds = append(run.builds, build)
+	return build
+}
+
+// prepareRestoreBuilds accepts exactly the source snapshot it records. The fixture producer is
+// distinct from both source identities, but HEAD_SHA may equal the fixed comparison baseline.
+func prepareRestoreBuilds(t *testing.T) *namedBuildRun {
+	t.Helper()
+	roles := []buildRole{headBuild, baselineBuild, restoreProducerBuild}
+	commits, binaries, missing := readNamedBuildInputs(roles)
+	checkout := openCheckout(t)
+	if problems := checkout.directoryPlacementProblems(); len(problems) != 0 {
+		couldNotRun(t, append(missing, problems...)...)
+	}
+	run := &namedBuildRun{evidence: evidenceDirectory(t), testedHead: &testedHead{}}
+	t.Cleanup(func() { run.keep(t) })
+	if err := run.recordRestoreSource(t, checkout, commits[headBuild.name], "before-build"); err != nil {
+		missing = append(missing, err.Error())
+	} else {
+		t.Cleanup(func() {
+			if err := run.recordRestoreSource(t, checkout, commits[headBuild.name], "after-run"); err != nil {
+				couldNotRun(t, err.Error())
+			}
+		})
+	}
+	if actual := run.testedHead.Commit; actual != commits[headBuild.name] {
+		missing = append(missing, fmt.Sprintf("%s=%s is not the checkout's actual HEAD %s", headVariable, commits[headBuild.name], actual))
+	}
+	const restoreBaseline = "db3dc1a40c24cf7cae401d611683e515de2ca8ad"
+	if commits[baselineBuild.name] != restoreBaseline {
+		missing = append(missing, fmt.Sprintf("%s=%s is not the restore comparison baseline %s",
+			baselineBuild.variable, commits[baselineBuild.name], restoreBaseline))
+	}
+	if commits[headBuild.name] == commits[restoreProducerBuild.name] {
+		missing = append(missing, fmt.Sprintf("%s and %s must name distinct commits", headVariable, restoreProducerBuild.variable))
+	}
+	missing = append(missing, checkout.namedBuildProblems(roles, commits)...)
+	couldNotRun(t, missing...)
+	for _, role := range roles[1:] {
+		build := run.recordBuild(t, checkout, role, commits[role.name], binaries[role.name])
+		build.requireBuildStamp(t, build.Commit)
+	}
+	head := &namedBuild{Role: headBuild.name, Commit: run.testedHead.Commit, role: headBuild}
+	run.builds = append(run.builds, head)
+	func() {
+		defer func() {
+			if err := run.recordRestoreSource(t, checkout, commits[headBuild.name], "after-build"); err != nil {
+				couldNotRun(t, err.Error())
+			}
+		}()
+		defer func() { run.testedHead.BuildStamp = head.BuildStamp }()
+		head.Binary = cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
+		run.testedHead.Binary = head.Binary
 		var err error
-		if build.BinarySHA256, err = fileSHA256(build.Binary); err != nil {
-			couldNotRun(t, fmt.Sprintf("the %s build's binary %s cannot be read: %v", role.name, build.Binary, err))
+		if head.BinarySHA256, err = fileSHA256(head.Binary); err != nil {
+			couldNotRun(t, fmt.Sprintf("read the tested head binary %s: %v", head.Binary, err))
 		}
-		if build.PublicSourceArchiveSHA256, err = checkout.archiveSHA256(build.Commit); err != nil {
-			couldNotRun(t, fmt.Sprintf("the public source archive of %s=%s cannot be read from the checkout %s: %v", role.variable, build.Commit, checkout.root, err))
-		}
-		t.Logf("the %s build is %s, of %s=%s: binary sha256 %s, public source archive sha256 %s",
-			role.name, build.Binary, role.variable, build.Commit, build.BinarySHA256, build.PublicSourceArchiveSHA256)
-		run.builds = append(run.builds, build)
-	}
-	if rollback := os.Getenv(rollbackVariable); rollback != "" && !slices.Contains(roles, rollbackBuild) {
-		t.Logf("%s=%s names a rollback build this test compares with nothing: it reads the head and the baseline alone", rollbackVariable, rollback)
-	}
+		run.testedHead.BinarySHA256 = head.BinarySHA256
+		head.requireBuildStamp(t, headBuildStamp)
+	}()
 	return run
+}
+
+// requireBuildStamp reads the linker stamp recorded in the binary's own Go build information.
+// Runtime identity is checked separately, since a source commit is not necessarily a build stamp.
+func (build *namedBuild) requireBuildStamp(t *testing.T, expected string) {
+	t.Helper()
+	info, err := buildinfo.ReadFile(build.Binary)
+	if err != nil {
+		couldNotRun(t, fmt.Sprintf("read the build information of %s: %v", build.Binary, err))
+	}
+	var stamps []string
+	for _, setting := range info.Settings {
+		if setting.Key != "-ldflags" {
+			continue
+		}
+		flags := strings.Fields(setting.Value)
+		for index := 0; index < len(flags); index++ {
+			value := strings.Trim(flags[index], "'\"")
+			if value == "-X" && index+1 < len(flags) {
+				index++
+				value = strings.Trim(flags[index], "'\"")
+			} else if !strings.HasPrefix(value, "-X=") {
+				continue
+			} else {
+				value = strings.TrimPrefix(value, "-X=")
+			}
+			if stamp, found := strings.CutPrefix(value, "main.buildCommit="); found {
+				stamps = append(stamps, stamp)
+			}
+		}
+	}
+	if len(stamps) == 1 {
+		build.BuildStamp = stamps[0]
+	}
+	if len(stamps) != 1 || !fullCommitID.MatchString(stamps[0]) || stamps[0] != expected {
+		couldNotRun(t, fmt.Sprintf("the binary %s records build stamps %q, want exactly %s in its Go build information", build.Binary, stamps, expected))
+	}
+}
+
+// requireRecordedBinary refuses a replaced or missing binary before a recorded build runs.
+func (build *namedBuild) requireRecordedBinary(t *testing.T) {
+	t.Helper()
+	digest, err := fileSHA256(build.Binary)
+	if err != nil {
+		couldNotRun(t, fmt.Sprintf("read the recorded %s binary %s: %v", build.Role, build.Binary, err))
+	}
+	if digest != build.BinarySHA256 {
+		couldNotRun(t, fmt.Sprintf("the %s binary %s has SHA-256 %s, not its recorded %s", build.Role, build.Binary, digest, build.BinarySHA256))
+	}
+}
+
+// recordRestoreSource keeps the exact patch and untracked digests before comparing snapshots.
+// It returns errors after retaining the partial receipt, so input failures can be reported together.
+// Cleanup records another snapshot after a successful first read, even when a build or run fails.
+func (run *namedBuildRun) recordRestoreSource(t *testing.T, checkout sourceCheckout, commit, phase string) error {
+	t.Helper()
+	read := restoreSourceRead{Phase: phase}
+	var patch []byte
+	var err error
+	read.Commit, err = checkout.output(nil, "rev-parse", "--verify", "HEAD")
+	if err == nil && !fullCommitID.MatchString(commit) {
+		err = fmt.Errorf("%s=%q is no full commit id", headVariable, commit)
+	}
+	if err == nil {
+		patch, err = checkout.read(nil, "-c", "core.quotePath=true", "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", commit, "--")
+	}
+	if err == nil {
+		digest := sha256.Sum256(patch)
+		read.SourcePatchSHA256 = hex.EncodeToString(digest[:])
+		previousPatch := ""
+		for index := len(run.testedHead.SourceReads) - 1; index >= 0; index-- {
+			if previous := run.testedHead.SourceReads[index].SourcePatchSHA256; previous != "" {
+				previousPatch = previous
+				break
+			}
+		}
+		if read.SourcePatchSHA256 != previousPatch {
+			t.Logf("the restore source %s tracked patch (%d bytes):\n%s", phase, len(patch), patch)
+		}
+		if run.evidence != "" {
+			file := "source-" + phase + ".patch"
+			if err = os.WriteFile(filepath.Join(run.evidence, file), patch, 0o644); err == nil {
+				read.SourcePatchFile = file
+			}
+		}
+	}
+	if err == nil {
+		read.UntrackedSource, err = checkout.untrackedSource()
+	}
+	if phase == "before-build" {
+		run.testedHead.restoreSource = read.restoreSource
+	} else if err == nil {
+		before := run.testedHead.restoreSource
+		if read.Commit != before.Commit || read.SourcePatchSHA256 != before.SourcePatchSHA256 ||
+			!slices.Equal(read.UntrackedSource, before.UntrackedSource) {
+			err = fmt.Errorf("an unrecorded source change differs from the before-build snapshot")
+		}
+	}
+	if err != nil {
+		read.Error = err.Error()
+	}
+	run.testedHead.SourceReads = append(run.testedHead.SourceReads, read)
+	if err != nil {
+		return fmt.Errorf("record the restore source %s: %w", phase, err)
+	}
+	return nil
+}
+
+// untrackedSource uses Git's source-path selection, without reading or changing its index.
+func (c sourceCheckout) untrackedSource() ([]untrackedSourceFile, error) {
+	paths, err := c.read(nil, "ls-files", "--others", "--exclude-standard", "-z", "--")
+	if err != nil {
+		return nil, err
+	}
+	files := []untrackedSourceFile{}
+	for path := range strings.SplitSeq(strings.TrimSuffix(string(paths), "\x00"), "\x00") {
+		if path == "" {
+			continue
+		}
+		absolute := filepath.Join(c.root, path)
+		info, err := os.Lstat(absolute)
+		if err != nil {
+			return files, err
+		}
+		if !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+			return files, fmt.Errorf("untracked source %s has no file content to digest: %s", path, info.Mode())
+		}
+		var digest string
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(absolute)
+			if err != nil {
+				return files, err
+			}
+			sum := sha256.Sum256([]byte(target))
+			digest = hex.EncodeToString(sum[:])
+		} else {
+			digest, err = fileSHA256(absolute)
+			if err != nil {
+				return files, err
+			}
+		}
+		files = append(files, untrackedSourceFile{Path: path, SHA256: digest, Mode: info.Mode().String()})
+	}
+	return files, nil
 }
 
 // couldNotRun fails the test where problems names any input it lacks, one line for each, each
@@ -285,7 +556,7 @@ func evidenceDirectory(t *testing.T) string {
 	return dir
 }
 
-// build is the run's build of role, which prepareNamedBuilds readied.
+// build is the run's build of role, readied by prepareNamedBuilds or prepareRestoreBuilds.
 func (run *namedBuildRun) build(t *testing.T, role buildRole) *namedBuild {
 	t.Helper()
 	for _, build := range run.builds {
@@ -301,11 +572,14 @@ func (run *namedBuildRun) build(t *testing.T, role buildRole) *namedBuild {
 // its own, and waits for it to serve. Every build carries one DISPATCH_SIGNING_KEY,
 // previousBuildSigningKey, unless options names another: a process whose key a live peer does not
 // share refuses to start (processes.Register). It then reads the process's /healthz through get,
-// records the commit it serves, and fails the run as one that could not run unless that is the
-// build's commit: a binary that serves another commit, or none, is not the build the run names.
+// records the runtime stamp it serves, and refuses a stamp that differs from the recorded build's.
+// A restore head's stamp is distinct from its source commit, which the source snapshots record.
 func (run *namedBuildRun) start(t *testing.T, role buildRole, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
 	build := run.build(t, role)
+	if run.testedHead != nil {
+		build.requireRecordedBinary(t)
+	}
 	if options.Binary != "" {
 		t.Fatalf("the run starts the %s build's own binary, %s, and options name %s", role.name, build.Binary, options.Binary)
 	}
@@ -316,25 +590,32 @@ func (run *namedBuildRun) start(t *testing.T, role buildRole, databaseURL string
 	build.process = startDispatchProcessWith(t, databaseURL, options)
 	build.process.waitHealthy(t)
 	health := run.get(t, role, "/healthz")
+	if run.testedHead != nil {
+		build.HealthRead = string(rawAnswer(health))
+	}
 	var served struct {
 		Commit *string `json:"commit"`
 	}
 	if health.status != http.StatusOK {
-		t.Fatalf("the %s build's /healthz answers %s", role.name, health)
+		couldNotRun(t, fmt.Sprintf("the %s build's /healthz answers %s", role.name, health))
 	}
 	if err := json.Unmarshal(health.body, &served); err != nil {
-		t.Fatalf("decode the %s build's /healthz: %v: %s", role.name, err, health)
+		couldNotRun(t, fmt.Sprintf("decode the %s build's /healthz: %v: %s", role.name, err, health))
 	}
 	commit := ""
 	if served.Commit != nil {
 		commit = *served.Commit
 	}
 	build.HealthCommit = &commit
-	if commit != build.Commit {
-		couldNotRun(t, fmt.Sprintf("the %s build %s serves the commit %q on /healthz, not %s=%s: build it from that commit, stamped with it",
-			role.name, build.Binary, commit, role.variable, build.Commit))
+	expected := build.Commit
+	if build.BuildStamp != "" {
+		expected = build.BuildStamp
 	}
-	t.Logf("the %s build serves %s=%s, its /healthz commit, on port %d", role.name, role.variable, commit, build.process.port)
+	if commit != expected {
+		couldNotRun(t, fmt.Sprintf("the %s build %s serves %q on /healthz, want build stamp %s (source %s=%s)",
+			role.name, build.Binary, commit, expected, role.variable, build.Commit))
+	}
+	t.Logf("the %s build serves stamp %s on port %d (source %s=%s)", role.name, commit, build.process.port, role.variable, build.Commit)
 	return build.process
 }
 
@@ -384,14 +665,23 @@ func (run *namedBuildRun) keep(t *testing.T) {
 		return
 	}
 	t.Logf("the named builds' manifest:\n%s", builds)
+	if run.testedHead != nil {
+		head, err := json.MarshalIndent(run.testedHead, "", "  ")
+		if err != nil {
+			t.Errorf("encode the tested head's provenance: %v", err)
+		} else {
+			t.Logf("the tested head's provenance:\n%s", head)
+		}
+	}
 	if run.evidence == "" {
 		return
 	}
 	manifest, err := json.MarshalIndent(struct {
-		Test    string        `json:"test"`
-		Builds  []*namedBuild `json:"builds"`
-		Answers []namedAnswer `json:"answers"`
-	}{Test: t.Name(), Builds: run.builds, Answers: run.answers}, "", "  ")
+		Test       string        `json:"test"`
+		Builds     []*namedBuild `json:"builds"`
+		Answers    []namedAnswer `json:"answers"`
+		TestedHead *testedHead   `json:"tested_head,omitempty"`
+	}{Test: t.Name(), Builds: run.builds, Answers: run.answers, TestedHead: run.testedHead}, "", "  ")
 	if err == nil {
 		err = os.WriteFile(filepath.Join(run.evidence, "manifest.json"), append(manifest, '\n'), 0o644)
 	}
