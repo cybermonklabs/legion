@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Failed document-room loads now log their stage at `LoadDoc` (`load_doc`) and
+  `onLoadDocument` (`on_load_document`), including failures that do not fail the room.
+  These warnings and `failRoomLocked`'s room-failure warning identify the cause only by a
+  bounded class chosen from fixed values, with `unclassified` for an unknown error.
+  They never log an error's message, document text, updates, credentials or panic values.
+  The errors returned to callers keep their original messages and chains.
+time: 2026-12-11T16:20:00Z
+custom:
+  Issue: pr8985

@@ -16,6 +16,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // Parallel splice trials add counts under the lock. The parent reads them after the subtests finish.
@@ -1042,7 +1043,7 @@ func checkReaderStates(t *testing.T, name, markdown string, layout *Layout) {
 		t.Errorf("%s: the blocks declare %+v; the whole read %+v, want the ask block q1 alone", name, got, want)
 	}
 	origins := text.NewOrigins("https://dispatch.example.com")
-	want, wantErr := text.Mentions(markdown, origins, editCostResolver{})
+	want, wantErr := mentions.Mentions(markdown, origins, editCostResolver{})
 	got, err := layout.Mentions(markdown, origins, editCostResolver{})
 	if !sameError(err, wantErr) || !reflect.DeepEqual(got, want) {
 		t.Errorf("%s: the blocks' mentions %+v (%v); the whole scan %+v (%v)", name, got, err, want, wantErr)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // The allocation measures: a per-block primitive allocates
@@ -231,7 +232,7 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 
 	// The index's scan of one block of the 1 MiB document reads that block's bytes and no other
 	// (the plan's section 8), so it allocates in proportion to the block, not to the document.
-	mentionsIn := headPrimitive[func(markdown string, layout *Layout, first, last int, origins text.Origins, resolver text.Resolver) ([]text.Located, int, error)](t, probe, "BlockMentionsIn")
+	mentionsIn := headPrimitive[func(markdown string, layout *Layout, first, last int, origins text.Origins, resolver mentions.Resolver) ([]text.Located, int, error)](t, probe, "BlockMentionsIn")
 	questionsIn := headPrimitive[func(markdown string, layout *Layout, first, last int) ([]QuestionBlock, int)](t, probe, "BlockQuestionBlocksIn")
 	origins := text.NewOrigins("https://dispatch.example.com")
 	resolver := questionResolver(markdown)

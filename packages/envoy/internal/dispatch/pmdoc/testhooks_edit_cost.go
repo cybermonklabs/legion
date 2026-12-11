@@ -11,6 +11,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // BlockPrimitivesForTest answers the edit-cost probe: the value whose exported methods
@@ -309,8 +310,8 @@ func (editCostPrimitives) LayoutSince(doc *Node, layout *Layout) int {
 }
 
 // BlockMentions is the union of each top-level block's mention candidates, located and resolved
-// by a scan of that block alone: text.Mentions of the whole markdown.
-func (editCostPrimitives) BlockMentions(markdown string, layout *Layout, origins text.Origins, resolver text.Resolver) ([]text.Located, error) {
+// by a scan of that block alone: mentions.Mentions of the whole markdown.
+func (editCostPrimitives) BlockMentions(markdown string, layout *Layout, origins text.Origins, resolver mentions.Resolver) ([]text.Located, error) {
 	return layout.Mentions(markdown, origins, resolver)
 }
 
@@ -322,7 +323,7 @@ func (editCostPrimitives) BlockQuestionBlocks(_ string, layout *Layout) []Questi
 
 // BlockMentionsIn is the index's scan of the top-level blocks first to last, and of each block
 // after them the scan no longer stands at the recorded state of, with the last block it read.
-func (editCostPrimitives) BlockMentionsIn(markdown string, layout *Layout, first, last int, origins text.Origins, resolver text.Resolver) ([]text.Located, int, error) {
+func (editCostPrimitives) BlockMentionsIn(markdown string, layout *Layout, first, last int, origins text.Origins, resolver mentions.Resolver) ([]text.Located, int, error) {
 	return layout.MentionsIn(markdown, first, last, origins, resolver)
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/yuin/goldmark/ast"
 )
 
@@ -133,9 +134,9 @@ import (
 //   - P9, the touched-block read-back verdict. MisreadVerdict(before *Node, layout *Layout, after *Node, runs []BlockRun) error:
 //     RefuseMisreadWrite(before, after) from the touched blocks, the same refusal and text, or nil.
 //   - P10, offsets. No method: the offsets are the ones AgentSplice and Layout.Splice answer.
-//   - The layout's per-block reads of section 9. BlockMentions(markdown string, layout *Layout, origins text.Origins, resolver text.Resolver) ([]text.Located, error):
+//   - The layout's per-block reads of section 9. BlockMentions(markdown string, layout *Layout, origins text.Origins, resolver mentions.Resolver) ([]text.Located, error):
 //     the union of each block's mention candidates, offsets mapped to the document, resolved by
-//     resolver: text.Mentions(markdown, origins, resolver). BlockQuestionBlocks(markdown string, layout *Layout) []QuestionBlock:
+//     resolver: mentions.Mentions(markdown, origins, resolver). BlockQuestionBlocks(markdown string, layout *Layout) []QuestionBlock:
 //     QuestionBlocks(markdown). LayoutSince(doc *Node, layout *Layout) int: the larger of the root
 //     node's since and the largest block since layout keeps, DocumentSince(doc).
 //   - Head only, where no base seam stands in (their tests fail at the base naming the method).
@@ -146,7 +147,7 @@ import (
 //     where frontMatter says. WholeWork(run func()) (int, int): runs run and answers how many times
 //     it entered RefuseMisreadWrite's whole check and how many renders of a whole document it made
 //     (renderDocument of a document, not ReadBackBlock's or renderSpanless' one-block wrappers).
-//     BlockMentionsIn(markdown string, layout *Layout, first, last int, origins text.Origins, resolver text.Resolver) ([]text.Located, int, error)
+//     BlockMentionsIn(markdown string, layout *Layout, first, last int, origins text.Origins, resolver mentions.Resolver) ([]text.Located, int, error)
 //     and BlockQuestionBlocksIn(markdown string, layout *Layout, first, last int) ([]QuestionBlock, int):
 //     the version's index reading the blocks a write derived (the plan's section 8) - the
 //     mentions and the question blocks of the top-level blocks first to last, and of each block
@@ -710,8 +711,8 @@ func wholeMisreadVerdict(before *Node, _ *Layout, after *Node, _ []BlockRun) err
 	return RefuseMisreadWrite(before, after)
 }
 
-func wholeBlockMentions(markdown string, _ *Layout, origins text.Origins, resolver text.Resolver) ([]text.Located, error) {
-	return text.Mentions(markdown, origins, resolver)
+func wholeBlockMentions(markdown string, _ *Layout, origins text.Origins, resolver mentions.Resolver) ([]text.Located, error) {
+	return mentions.Mentions(markdown, origins, resolver)
 }
 
 func wholeBlockQuestionBlocks(markdown string, _ *Layout) []QuestionBlock {

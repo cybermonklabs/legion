@@ -17,6 +17,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/yuin/goldmark/ast"
 )
 
@@ -2803,7 +2804,7 @@ func (r editCostResolver) Issues(keys []string) (map[string]bool, error) {
 
 func (r editCostResolver) Questions() (map[string]text.Ref, error) { return r.questions, nil }
 
-func (r editCostResolver) Items([]text.Prefix) (map[int]string, error) { return nil, nil }
+func (r editCostResolver) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
 
 // questionResolver is the resolver of the document markdown is: each question block it declares
 // answers a `#id` of its own.
@@ -2875,7 +2876,7 @@ func mentionCarryRows(t testing.TB) []mentionCarryRow {
 }
 
 // TestTheBlocksMentionsEqualTheWholeScan holds the layout's per-block reads: the union of each
-// block's mention candidates, their offsets mapped to the document, equals text.Mentions over the
+// block's mention candidates, their offsets mapped to the document, equals mentions.Mentions over the
 // whole markdown, and the blocks' question blocks equal QuestionBlocks' answer; over the corpus and
 // over rows whose reference sits in inline code, in a fenced code block, across a hard break and
 // beside a paragraph break on either side, a question block after front matter, and the writes
@@ -2883,14 +2884,14 @@ func mentionCarryRows(t testing.TB) []mentionCarryRow {
 func TestTheBlocksMentionsEqualTheWholeScan(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
-	mentions := primitive(t, probe, "BlockMentions", wholeBlockMentions)
+	blockMentions := primitive(t, probe, "BlockMentions", wholeBlockMentions)
 	questionBlocks := primitive(t, probe, "BlockQuestionBlocks", wholeBlockQuestionBlocks)
 	origins := text.NewOrigins("https://dispatch.example.com")
 	check := func(t *testing.T, name string, r editCostRendering) []text.Located {
 		t.Helper()
 		resolver := questionResolver(r.markdown)
-		want, wantErr := text.Mentions(r.markdown, origins, resolver)
-		got, err := mentions(r.markdown, r.layout, origins, resolver)
+		want, wantErr := mentions.Mentions(r.markdown, origins, resolver)
+		got, err := blockMentions(r.markdown, r.layout, origins, resolver)
 		switch {
 		case !sameError(err, wantErr):
 			t.Errorf("%s: the blocks' mentions: %v; the whole scan: %v", name, err, wantErr)
@@ -2959,7 +2960,7 @@ func TestTheBlocksMentionsEqualTheWholeScan(t *testing.T) {
 
 // TestTheScannedBlocksEqualTheWholeScan holds the scan a version's index makes of the blocks a
 // write derived: for a range of top-level blocks, MentionsIn and
-// QuestionBlocksIn answer exactly what text.Mentions and QuestionBlocks of the whole markdown
+// QuestionBlocksIn answer exactly what mentions.Mentions and QuestionBlocks of the whole markdown
 // answer in the bytes of the blocks they read, at their offsets there; the blocks of a document
 // read one at a time, and in two halves, give the whole scan's answer again; the scan of a
 // layout recorded with its own markdown stops at the block it was asked for; and it goes on past
@@ -2969,13 +2970,13 @@ func TestTheBlocksMentionsEqualTheWholeScan(t *testing.T) {
 func TestTheScannedBlocksEqualTheWholeScan(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
-	mentionsIn := headPrimitive[func(markdown string, layout *Layout, first, last int, origins text.Origins, resolver text.Resolver) ([]text.Located, int, error)](t, probe, "BlockMentionsIn")
+	mentionsIn := headPrimitive[func(markdown string, layout *Layout, first, last int, origins text.Origins, resolver mentions.Resolver) ([]text.Located, int, error)](t, probe, "BlockMentionsIn")
 	questionsIn := headPrimitive[func(markdown string, layout *Layout, first, last int) ([]QuestionBlock, int)](t, probe, "BlockQuestionBlocksIn")
 	origins := text.NewOrigins("https://dispatch.example.com")
 	check := func(t *testing.T, name string, r editCostRendering) {
 		t.Helper()
 		resolver := questionResolver(r.markdown)
-		whole, err := text.Mentions(r.markdown, origins, resolver)
+		whole, err := mentions.Mentions(r.markdown, origins, resolver)
 		if err != nil {
 			t.Fatalf("%s: the whole scan: %v", name, err)
 		}
@@ -3010,15 +3011,15 @@ func TestTheScannedBlocksEqualTheWholeScan(t *testing.T) {
 		// The ranges of a partition of the document together hold what the whole scan holds:
 		// every block by itself, and the document in two halves.
 		for _, partition := range [][][2]int{singleBlockRanges(blocks), halfBlockRanges(blocks)} {
-			var mentions []text.Located
+			var located []text.Located
 			var questions []QuestionBlock
 			for _, part := range partition {
 				found, declared := one(part[0], part[1])
-				mentions = append(mentions, found...)
+				located = append(located, found...)
 				questions = append(questions, declared...)
 			}
-			if !slices.Equal(mentions, whole) {
-				t.Errorf("%s: the ranges %v hold the mentions\n%+v\nthe whole scan\n%+v", name, partition, mentions, whole)
+			if !slices.Equal(located, whole) {
+				t.Errorf("%s: the ranges %v hold the mentions\n%+v\nthe whole scan\n%+v", name, partition, located, whole)
 			}
 			if first := firstOfEachQuestion(questions); !slices.Equal(first, wholeQuestions) {
 				t.Errorf("%s: the ranges %v declare the question blocks %+v; the whole scan %+v", name, partition, first, wholeQuestions)
@@ -3057,7 +3058,7 @@ func TestTheScannedBlocksEqualTheWholeScan(t *testing.T) {
 			t.Fatalf("the two renderings do not end their blocks alike: %q and %q", stale.markdown, live.markdown)
 		}
 		resolver := questionResolver(live.markdown)
-		whole, err := text.Mentions(live.markdown, origins, resolver)
+		whole, err := mentions.Mentions(live.markdown, origins, resolver)
 		if err != nil || len(whole) != 1 || !whole[0].InCode {
 			t.Fatalf("the whole scan of %q reads %+v (%v); want one reference, in code", live.markdown, whole, err)
 		}

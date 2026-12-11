@@ -19,9 +19,13 @@ body: |-
   attributes, the open anchors are refreshed from one streamed pass, and a version compared
   against the latest or the approved version renders that version at most once per room.
 
-  An edit of a document holding markdown the renderer writes as it stands - front matter, inline
-  HTML, an attribute written as it stands, or a code span across lines - still renders the whole
-  document, because such text can change how the blocks after it read. Each committed agent edit
-  logs one `dispatch: agent edit` line with the whole reads and renders it made and the cause of
-  each, so an operator can see which edits still pay for the whole document.
+  Markdown the renderer writes as it stands - front matter, inline HTML, a verbatim attribute,
+  or a code span across lines - renders the whole document only when it cannot be proved
+  contained at its place. The check reads the block at its position together with its next
+  nonempty follower: both must read back as written, without the verbatim text changing how
+  the follower reads. Each committed agent edit logs one `dispatch: agent edit` line with the
+  whole reads and renders it made and the cause of each, so an operator can see which edits
+  still read or render the whole document.
 time: 2026-12-04T07:15:24Z
+custom:
+  Issue: pr8985

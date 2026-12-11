@@ -76,11 +76,11 @@ type codeCarrySink struct {
 	next int
 }
 
-func (s *codeCarrySink) codeBlock(block codeRange, opened CodeAt) {
-	for s.next < len(s.offsets) && s.offsets[s.next] <= block.start {
+func (s *codeCarrySink) codeBlock(block CodeRange, opened CodeAt) {
+	for s.next < len(s.offsets) && s.offsets[s.next] <= block.Start {
 		s.next++
 	}
-	for s.next < len(s.offsets) && s.offsets[s.next] < block.end {
+	for s.next < len(s.offsets) && s.offsets[s.next] < block.End {
 		s.at[s.next] = opened
 		s.next++
 	}
