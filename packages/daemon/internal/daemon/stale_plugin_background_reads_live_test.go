@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -565,6 +566,34 @@ func (r *staleBackgroundLive) writeInterruptionWitness(from, to uint64, seen sta
 func reportsRunning(row staleRow, since time.Time) bool {
 	return row.ActivityBackground && row.ActivityAt != nil && !row.ActivityAt.Before(since.Truncate(time.Microsecond)) &&
 		slices.Contains(strings.Split(row.ActivityKinds, ","), "async-job")
+}
+
+func TestStalePluginRunningReportAcceptsClientMillisecondPrecision(t *testing.T) {
+	t.Parallel()
+	sent := time.Date(2030, time.January, 1, 0, 0, 0, 123456789, time.UTC)
+	// The client samples after the command but Date.toISOString retains only milliseconds.
+	reported := sent.Add(time.Nanosecond).Truncate(time.Millisecond)
+	previous := reported.Add(-time.Millisecond)
+	next := reported.Add(time.Millisecond)
+	for _, tc := range []struct {
+		name string
+		row  staleRow
+		want bool
+	}{
+		{"reported-after-command-within-millisecond", staleRow{ActivityAt: &reported, ActivityBackground: true, ActivityKinds: "async-job"}, true},
+		{"reported-next-millisecond", staleRow{ActivityAt: &next, ActivityBackground: true, ActivityKinds: "async-job"}, true},
+		{"previous-millisecond-remains-stale", staleRow{ActivityAt: &previous, ActivityBackground: true, ActivityKinds: "async-job"}, false},
+		{"missing-report", staleRow{ActivityBackground: true, ActivityKinds: "async-job"}, false},
+		{"settled-report", staleRow{ActivityAt: &next, ActivityKinds: "async-job"}, false},
+		{"other-kind", staleRow{ActivityAt: &next, ActivityBackground: true, ActivityKinds: "subagent"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := reportsRunning(tc.row, sent); got != tc.want {
+				t.Fatalf("reportsRunning(%s, %s) = %t, want %t",
+					tc.row.describe(), sent.Format(time.RFC3339Nano), got, tc.want)
+			}
+		})
+	}
 }
 
 // wakeOf is the first wake the daemon's state lists for token, of kind where kind is not "", and
