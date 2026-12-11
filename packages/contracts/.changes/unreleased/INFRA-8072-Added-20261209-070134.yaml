@@ -2,7 +2,8 @@ kind: Added
 body: |-
   Describe the issue tree's Spec, Verification and Decisions views and repeated kind filters.
   Tree nodes may carry query roles, requirement check counts, complete results, check comparison
-  answers, foreign issue identities, decision deciders and question resolution metadata.
+  answers, foreign issue identities, decision deciders and question resolution metadata. The tree
+  answer names its view in `view` and its applied kinds in `kinds`.
   Historical version selection remains explicitly unavailable rather than returning current data.
 time: 2026-12-09T07:01:34Z
 custom:

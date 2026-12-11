@@ -37,6 +37,12 @@
     "issue": {
       "type": "string"
     },
+    "kinds": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "nodes": {
       "items": {
         "$ref": "#/components/schemas/IssueTreeNode"

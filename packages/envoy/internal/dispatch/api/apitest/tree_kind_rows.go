@@ -2,9 +2,16 @@ package apitest
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 )
 
 // TreeKindThreadFixture names the source identities for the block-ask and human-thread rows.
@@ -20,12 +27,34 @@ func CheckTreeKindIdentitiesAndThreads(t testing.TB, database Database, send Tre
 	f.SpecKey = TreeRefKey(t, database, f.Spec)
 	f.QuestionDocument = TreeUploadedDocument(t, send, f.Issue, "questions.md", ":::ask{#q1}\nWhich exact source?\n\n- Keep\n- Change\n:::\n")
 	f.QuestionKey = TreeRefKey(t, database, f.QuestionDocument)
-	// Settlement reconciles document ask blocks asynchronously (and runs with an hour delay here).
-	// Open a real question ask through the route and bind it to the uploaded document's block.
-	f.Ask = TreeWriteID(t, TreeRequire(t, send, http.MethodPost, "/api/v1/issues/"+f.Issue+"/asks", map[string]any{
-		"question": "Which exact source?", "options": []map[string]string{{"label": "Keep"}, {"label": "Change"}}}, "", 201))
-	if _, err := database.Exec(context.Background(), `update asks set block_artifact_id = $1::uuid, block_id = 'q1' where id = $2::uuid`, f.QuestionDocument, f.Ask); err != nil {
-		t.Fatal(err)
+	// The document's settlement makes its question block an ask (docs' reconcileAskBlocks), and
+	// here it would settle an hour after the upload. A close settles every document of its issue
+	// first and withdraws the asks that makes; the reopen restores them, so the ask stands in its
+	// block as the product made it.
+	TreeRequire(t, send, http.MethodPatch, "/api/v1/issues/"+f.Issue, map[string]any{"status": "done"}, "", http.StatusOK)
+	TreeRequire(t, send, http.MethodPatch, "/api/v1/issues/"+f.Issue, map[string]any{"status": "todo"}, "", http.StatusOK)
+	listed := TreeRequire(t, send, http.MethodGet, "/api/v1/issues/"+f.Issue+"/asks", nil, "", http.StatusOK)
+	var asks []struct {
+		ID            string  `json:"id"`
+		BlockID       *string `json:"block_id"`
+		BlockArtifact *struct {
+			ID string `json:"id"`
+		} `json:"block_artifact"`
+	}
+	if err := json.Unmarshal(listed.Body, &asks); err != nil {
+		t.Fatalf("the issue's asks: %v: %s", err, listed.Body)
+	}
+	for _, ask := range asks {
+		if ask.BlockID == nil || *ask.BlockID != "q1" || ask.BlockArtifact == nil || ask.BlockArtifact.ID != f.QuestionDocument {
+			continue
+		}
+		if f.Ask != "" {
+			t.Fatalf("block q1 of %s holds two asks: %s", f.QuestionDocument, listed.Body)
+		}
+		f.Ask = ask.ID
+	}
+	if f.Ask == "" {
+		t.Fatalf("the settlement the close ran made no ask of block q1 of %s: %s", f.QuestionDocument, listed.Body)
 	}
 	askRead := TreeJSON(t, send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?kind=ask", nil, ""))
 	TreeSelection(t, askRead, "tree", []string{"ask:" + f.Ask}, []string{"issue:" + f.Issue})
@@ -69,16 +98,25 @@ type TreeDescendantFixture struct {
 	Issue, SpecKey, Child, Grandchild, Check string
 }
 
+// TreeStore is a Database that opens a transaction, which graphseedtest seeds the store in: a
+// *pgx.Conn and the test store's *store.Pool each are one.
+type TreeStore interface {
+	Database
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
 // CheckTreeDescendantScope proves a grandchild's serving state, actual owner identity and the
 // visibility-safe subtree boundary using the legacy scope readers, not placement-derived coverage.
-func CheckTreeDescendantScope(t testing.TB, database Database, send TreeSend, project string) TreeDescendantFixture {
+func CheckTreeDescendantScope(t testing.TB, database TreeStore, send TreeSend, project string) TreeDescendantFixture {
 	t.Helper()
 	var f TreeDescendantFixture
 	root := TreeRequire(t, send, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": "Ancestor requirements", "spec": ":::requirement{#r1}\nA descendant can serve this requirement.\n:::\n", "force": true}, "", 201)
 	var document string
 	f.Issue, document = TreeCreatedIssue(t, root)
 	f.SpecKey = TreeRefKey(t, database, document)
-	child := TreeRequire(t, send, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": "Intermediate child", "parent": f.Issue, "spec": ":::callout{#own}\nThe child's own spec.\n:::\n", "force": true}, "", 201)
+	// A session makes the intermediate child, so it is no node of alice, the reader, once it is
+	// reserved for its author below.
+	child := TreeRequire(t, send, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": "Intermediate child", "parent": f.Issue, "spec": ":::callout{#own}\nThe child's own spec.\n:::\n", "force": true}, "tree-child-author", 201)
 	f.Child, _ = TreeCreatedIssue(t, child)
 	grandchild := TreeRequire(t, send, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": "Evidence owner", "parent": f.Child, "spec": ":::callout{#own}\nThe grandchild's own spec.\n:::\n", "force": true}, "", 201)
 	f.Grandchild, _ = TreeCreatedIssue(t, grandchild)
@@ -112,9 +150,21 @@ func CheckTreeDescendantScope(t testing.TB, database Database, send TreeSend, pr
 			t.Errorf("C01 the same descendant check becomes serving evidence when live: %+v", node)
 		}
 	}
-	// No legacy route sets author-only issue visibility, so the fixture writes that stored fact.
-	if _, err := database.Exec(context.Background(), `update graph_nodes set visibility = 'author', made_by = '{"kind":"user","id":"bob"}' where kind = 'issue' and id = $1`, f.Child); err != nil {
-		t.Fatal(err)
+	// No route reserves an issue for its author, and graphstore's writers refuse an issue at that
+	// visibility (graphstore.CheckVisibilityAdmitted), so graphseedtest, which seeds the rows those
+	// writers refuse, reserves the child for the session that made it.
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, database, func(tx pgx.Tx) error {
+		node, found, err := graphstore.ReadAnyNode(ctx, tx, graphstore.KindIssue, f.Child)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("the store holds no node of the issue %s", f.Child)
+		}
+		return graphseedtest.SeedAuthorOnly(ctx, tx, node)
+	}); err != nil {
+		t.Fatalf("reserve the child %s for its author: %v", f.Child, err)
 	}
 	hidden := TreeJSON(t, send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?view=verification", nil, ""))
 	TreeSelection(t, hidden, "query", nil, []string{"issue:" + f.Issue, "issue:" + f.Grandchild, "block:" + f.SpecKey + "#r1", "block:" + f.Check})

@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -213,26 +214,66 @@ func TestTreeKindFilterUsesOneWalk(t *testing.T) {
 	send := treeTestSender(t, handler)
 	f := apitest.SeedTreeViewFixture(t, database.Pool, send, "KINDS")
 	apitest.CheckTreeKinds(t, f, send)
+	// countZero is the round trips one warm read of f's zero-check issue under query sends.
+	countZero := func(t *testing.T, query string) int {
+		t.Helper()
+		countedGet(t, handler, "/api/v1/issues/"+f.Zero+"/tree?"+query) // Warm document/display sources outside the count.
+		counter.take()
+		answer := countedGet(t, handler, "/api/v1/issues/"+f.Zero+"/tree?"+query)
+		if answer.Code != 200 {
+			t.Fatalf("measured read of %q: %d %s", query, answer.Code, answer.Body.String())
+		}
+		return len(counter.take())
+	}
 	t.Run("ask-uuid-and-human-selected-text-thread", func(t *testing.T) {
 		apitest.CheckTreeKindIdentitiesAndThreads(t, database.Pool, send, f.Project)
+	})
+	t.Run("kind-answer-names-its-filter", func(t *testing.T) {
+		// A server that reads no kind answers the whole walk with no view, so a kind read names
+		// the kinds it applied, sorted and each once as its cursor binds them, and a read with no
+		// kind names none.
+		for _, row := range []struct {
+			query string
+			kinds []string
+		}{
+			{"kind=result&kind=check&kind=result", []string{"check", "result"}},
+			{"kind=constraint", []string{"constraint"}},
+			{"", nil},
+			{"view=verification", nil},
+		} {
+			answer := send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?"+row.query, nil, "")
+			var named struct {
+				Kinds *[]string `json:"kinds"`
+			}
+			if err := json.Unmarshal(answer.Body, &named); err != nil || answer.Status != http.StatusOK {
+				t.Fatalf("read of %q: %d %s (%v)", row.query, answer.Status, answer.Body, err)
+			}
+			var got []string
+			if named.Kinds != nil {
+				got = *named.Kinds
+			}
+			if (named.Kinds != nil) != (row.kinds != nil) || !slices.Equal(got, row.kinds) {
+				t.Errorf("T07 a read of %q names the kinds %q (member present: %t), want %q", row.query, got, named.Kinds != nil, row.kinds)
+			}
+		}
 	})
 	t.Run("equivalent-cursors-and-pages", func(t *testing.T) {
 		setTreePageNodes(t, served, 5)
 		apitest.CheckTreeEquivalentKindCursors(t, f, send, 5)
 	})
-	t.Run("no-per-kind-or-per-node-database-walk", func(t *testing.T) {
-		measure := func(query string) int {
-			t.Helper()
-			countedGet(t, handler, "/api/v1/issues/"+f.Zero+"/tree?"+query) // Warm document/display sources outside the count.
-			counter.take()
-			answer := countedGet(t, handler, "/api/v1/issues/"+f.Zero+"/tree?"+query)
-			if answer.Code != 200 {
-				t.Fatalf("measured read: %d %s", answer.Code, answer.Body.String())
-			}
-			return len(counter.take())
+	t.Run("one-evidence-pass", func(t *testing.T) {
+		// kind=check&kind=result asks for the Verification view's members, and this issue holds
+		// no check and no result, so it selects none. The view reads the same walk with the same
+		// one evidence pass, and keeps the issue's requirements and their shaping context besides,
+		// so the kind read sends no more round trips than the view. A second pass sends more.
+		kinds, view := countZero(t, "kind=check&kind=result"), countZero(t, "view=verification")
+		if kinds > view {
+			t.Errorf("T03 a kind read makes one evidence pass: %d round trips for kind=check&kind=result, which selects nothing here, versus %d for view=verification of the same issue", kinds, view)
 		}
-		small := measure("kind=requirement")
-		if duplicate := measure("kind=requirement&kind=requirement"); duplicate != small {
+	})
+	t.Run("no-per-kind-or-per-node-database-walk", func(t *testing.T) {
+		small := countZero(t, "kind=requirement")
+		if duplicate := countZero(t, "kind=requirement&kind=requirement"); duplicate != small {
 			t.Errorf("T03 repeated equivalent kind starts no extra source walk: %d versus %d", duplicate, small)
 		}
 		var more strings.Builder
@@ -240,7 +281,7 @@ func TestTreeKindFilterUsesOneWalk(t *testing.T) {
 			fmt.Fprintf(&more, "\n:::requirement{#more%02d}\nAdditional requirement %02d.\n:::\n", index, index)
 		}
 		apitest.TreeRequire(t, send, http.MethodPost, "/api/v1/artifacts/"+f.ZeroSpec+"/edits", map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": more.String()}}}, "", 200)
-		if large := measure("kind=requirement"); large > small {
+		if large := countZero(t, "kind=requirement"); large > small {
 			t.Errorf("T03 selection must batch database work, not query each node: %d for 66 requirements versus %d for two", large, small)
 		}
 	})
@@ -303,7 +344,7 @@ func TestTreeQueryKeysAreValidated(t *testing.T) {
 	for _, row := range apitest.TreeQueryErrors() {
 		t.Run(row.Name, func(t *testing.T) { apitest.CheckTreeQueryError(t, send, "/api/v1", f.Issue, row) })
 	}
-	served.deps.TreePageNodes = 5
+	setTreePageNodes(t, served, 5)
 	cursor := apitest.TreeKindCursor(t, f, send)
 	for _, row := range apitest.TreeCursorQueryErrors(f, cursor) {
 		t.Run(row.Name, func(t *testing.T) { apitest.CheckTreeQueryError(t, send, "/api/v1", f.Issue, row) })

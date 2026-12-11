@@ -8,6 +8,9 @@ body: |-
   Descendant checks do not serve ancestor requirements while proposed, and unselected
   comments on returned text remain context even in human-voiced threads.
   Reads without view or kind preserve the original skeleton and do not load extra selection sources.
+  A kind read names the kinds it applied in `kinds`. A cursor an earlier build answered for a tree
+  that holds a question ask or a decision is refused with `400 INVALID_QUERY`; the reader reads
+  the first page again.
 time: 2026-12-09T07:01:34Z
 custom:
   Issue: INFRA-8072
