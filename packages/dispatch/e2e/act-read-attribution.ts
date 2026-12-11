@@ -230,10 +230,9 @@ export function attributeActGets(
       group.producer === "history-catch-up" &&
       group.timerIds.some((id) => timers.get(id)?.scheduledBeforeAct === false)
   );
-  const openedGroup =
-    options.allowActOpenedCatchUpGroup === true && !initialGets.includes(stepsPath)
-      ? postActGroups[0]
-      : undefined;
+  const requiresActOpenedCatchUpGroup =
+    options.allowActOpenedCatchUpGroup === true && !initialGets.includes(stepsPath);
+  const openedGroup = requiresActOpenedCatchUpGroup ? postActGroups[0] : undefined;
   const usedTimers = new Set<number>();
   const actCaused: TrackedFetch[] = [];
   const independentlyScheduled: (TrackedFetch & {
@@ -313,7 +312,7 @@ export function attributeActGets(
   // A restart also fails when an in-flight fetch or the scheduler coalesced its immediate read.
   const actCausedRestarts = postActGroups.filter((group) => group.id !== openedGroup?.id);
   if (
-    options.allowActOpenedCatchUpGroup === true &&
+    requiresActOpenedCatchUpGroup &&
     openedGroup === undefined &&
     !unknown.some(({ path }) => path === stepsPath)
   )

@@ -85,6 +85,22 @@ test("a complete pre-act catch-up callback group proves an independent steps rea
   ]);
 });
 
+test("Details permits an established pre-act catch-up group when steps were already read", () => {
+  const page = isolatedPage([STEPS]);
+  const handles = page.schedule();
+  page.endTurn();
+  page.begin();
+  expect(page.snapshot().establishedGroupIds).toEqual([1]);
+  page.fire(handles[0]);
+  const result = page.result({ allowActOpenedCatchUpGroup: true });
+  expect(result.actCaused).toEqual([]);
+  expect(result.independentlyScheduled).toMatchObject([
+    { path: STEPS, producer: "history-catch-up", groupId: 1 },
+  ]);
+  expect(result.actCausedRestarts).toEqual([]);
+  expect(result.unknown).toEqual([]);
+});
+
 test("an unrelated old timer on the same previously read URL remains unknown", () => {
   const page = isolatedPage();
   const handle = page.scope.setTimeout(page.read, 2_000);
