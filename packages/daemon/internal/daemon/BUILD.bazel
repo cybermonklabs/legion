@@ -286,6 +286,7 @@ go_test(
         "broker_boot_recovery_network_live_test.go",
         "broker_boot_recovery_observe_live_test.go",
         "broker_boot_recovery_origin_test.go",
+        "broker_boot_recovery_proxy_test.go",
         "broker_dispatch_setup_live_test.go",
         "burstable_kind_test.go",
         "burstable_live_test.go",

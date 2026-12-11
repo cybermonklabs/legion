@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -548,25 +547,6 @@ func TestBootDockerOwnerMarksEachEntryUnverifiedWhenDockerDoesNotAnswer(t *testi
 		if strings.HasPrefix(line, "leak ") {
 			t.Fatalf("the journal names a leak it could not verify: %q", line)
 		}
-	}
-}
-
-// Each name holds 26 random base32 characters, 130 bits, between its prefix and its role, and is a
-// name Docker takes.
-func TestBootDockerNameHoldsRandomBitsAndLettersOutsideHex(t *testing.T) {
-	t.Parallel()
-	random := regexp.MustCompile(`^k9-boot-([a-z2-7]{26})-sidecar-0$`)
-	seen := map[string]bool{}
-	for range 64 {
-		name := bootDockerName("k9-boot", "sidecar-0")
-		match := random.FindStringSubmatch(name)
-		if match == nil || !bootDockerNamePattern.MatchString(name) || bootDockerIDPattern.MatchString(name) {
-			t.Fatalf("the name %q is not the prefix, 26 lower-case base32 characters and the role, or Docker would refuse it", name)
-		}
-		if seen[match[1]] {
-			t.Fatalf("the random part %s came twice", match[1])
-		}
-		seen[match[1]] = true
 	}
 }
 

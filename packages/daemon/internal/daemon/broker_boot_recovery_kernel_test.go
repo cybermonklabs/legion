@@ -266,6 +266,7 @@ Tcp: 1
 `
 
 func TestBootReadNetRetainsRawOutputAndFailureCause(t *testing.T) {
+	// Not parallel: t.Setenv changes PATH and the sampler's output and status for the whole process.
 	bin := t.TempDir()
 	const docker = `#!/bin/sh
 if [ "$#" -ne 5 ] || [ "$1" != exec ] || [ "$2" != fixture-sampler ] || [ "$3" != sh ] || [ "$4" != -c ] || [ -z "$5" ]; then
@@ -316,6 +317,7 @@ exit "$LEGION_TEST_BOOT_NET_STATUS"
 }
 
 func TestBootNetStatParsesCountersAndIPv4ListenQueue(t *testing.T) {
+	t.Parallel()
 	figures, err := bootNetStat(bootNetStatFixture)
 	if err != nil {
 		t.Fatal(err)
@@ -330,6 +332,7 @@ func TestBootNetStatParsesCountersAndIPv4ListenQueue(t *testing.T) {
 }
 
 func TestBootNetStatKeepsMalformedAndMissingFiguresUnknown(t *testing.T) {
+	t.Parallel()
 	const listenRow = "   0: 00000000:20FB 00000000:0000 0A 00000000:0000002A 00:00000000 00000000 0 0 1"
 	for _, change := range []struct{ name, old, replacement string }{
 		{"missing counters", "TcpExt:", "Other:"},
@@ -358,6 +361,7 @@ func TestBootNetStatKeepsMalformedAndMissingFiguresUnknown(t *testing.T) {
 }
 
 func TestBootSidecarListenDataPreservesGrowthAndMissingSamples(t *testing.T) {
+	t.Parallel()
 	start := time.Unix(100, 0)
 	read := func(second int, overflows, drops, queue, somaxconn uint64) bootNetRead {
 		return bootNetRead{at: start.Add(time.Duration(second) * time.Second),
@@ -396,6 +400,7 @@ func TestBootSidecarListenDataPreservesGrowthAndMissingSamples(t *testing.T) {
 }
 
 func TestBootSidecarListenDataVoidsCounterResetsAndBoundsErrors(t *testing.T) {
+	t.Parallel()
 	start := time.Unix(100, 0)
 	reads := []bootNetRead{
 		{at: start, stat: &bootListenFigures{overflows: 10, drops: 2}},

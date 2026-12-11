@@ -279,6 +279,67 @@ func TestBootSidecarDialerRefusalConsumesOneTurn(t *testing.T) {
 	}
 }
 
+func TestBootSidecarDialerAttributesTCPPeerTLSAlert(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("a client without a certificate reached the HTTP handler")
+	}))
+	server.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert, MinVersion: tls.VersionTLS13}
+	server.StartTLS()
+	defer server.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	d := newBootDiagnostics(io.Discard, "candidate", "all")
+	guard := bootTestOriginGuard(t, d)
+	origin := guard.front.Addr().String()
+	dialer := &bootSidecarDialer{origin: origin, sidecars: []string{server.Listener.Addr().String()}, diagnostics: d}
+	ctx := testwait.Context(t)
+	connection, err := dialer.DialContext(ctx, "tcp", origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := tls.Client(connection, &tls.Config{RootCAs: roots, ServerName: "127.0.0.1", MinVersion: tls.VersionTLS13})
+	defer client.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := client.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := client.HandshakeContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// TLS 1.3 completes the client's handshake before the server checks its absent
+	// certificate. The first read receives the server's actual TCP TLS alert.
+	var body [1]byte
+	_, err = client.Read(body[:])
+	var operation *net.OpError
+	if !errors.As(err, &operation) || operation.Op != "remote error" {
+		t.Fatalf("first TLS read = %v, want a received peer alert", err)
+	}
+	facts := bootDescribeError(err)
+	if side := bootDiagnosticErrorSide(ctx, err, "caller"); side != "sidecar" || facts.Class != "tls" {
+		t.Fatalf("peer alert: side %s, facts %+v, want sidecar and unchanged tls class", side, facts)
+	}
+	t.Logf("real TCP peer alert: side=sidecar class=%s", facts.Class)
+	for _, nonPeer := range []error{
+		&net.OpError{Op: "local error", Err: operation.Err},
+		&net.OpError{Op: "remote error", Err: errors.New("tls: a peer alert in text only")},
+	} {
+		if side := bootDiagnosticErrorSide(ctx, nonPeer, "caller"); side != "unknown" {
+			t.Errorf("a local alert or non-TLS remote error was charged to %s", side)
+		}
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !d.waitConnections(testwait.Context(t)) || !guard.closeAndWait(testwait.Context(t)) {
+		t.Fatal("the TLS connection or origin guard did not drain")
+	}
+	if account := d.finish(true); !account.complete() || dialer.next.Load() != 1 {
+		t.Fatalf("peer-alert accounting = %+v, dials %d", account, dialer.next.Load())
+	}
+}
+
 func TestBootSidecarDialerRejectsOtherOrigins(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer

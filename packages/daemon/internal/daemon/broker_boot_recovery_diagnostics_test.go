@@ -473,9 +473,8 @@ func bootDiagnosticErrorSide(ctx context.Context, err error, caller string) stri
 	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 		return caller
 	}
-	var alert tls.AlertError
 	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
-		errors.As(err, &alert) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		bootPeerTLSAlert(err) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return "sidecar"
 	}
 	for _, operation := range bootDescribeError(err).NetOps {
@@ -485,6 +484,28 @@ func bootDiagnosticErrorSide(ctx context.Context, err error, caller string) stri
 		}
 	}
 	return "unknown"
+}
+
+// TCP TLS alerts retain an unexported crypto/tls.alert inside a net.OpError. Only a
+// received alert identifies the peer; a locally sent alert and arbitrary remote errors do not.
+func bootPeerTLSAlert(err error) bool {
+	if operation, ok := err.(*net.OpError); ok && operation.Op == "remote error" && operation.Err != nil {
+		kind := reflect.TypeOf(operation.Err)
+		if kind.PkgPath() == "crypto/tls" && kind.Name() == "alert" {
+			return true
+		}
+	}
+	switch current := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, child := range current.Unwrap() {
+			if bootPeerTLSAlert(child) {
+				return true
+			}
+		}
+	case interface{ Unwrap() error }:
+		return bootPeerTLSAlert(current.Unwrap())
+	}
+	return false
 }
 
 func bootDiagnosticProcessState(state *os.ProcessState) *bootErrorFacts {
@@ -734,7 +755,6 @@ func TestBootDiagnosticsPreservesWrappedErrno(t *testing.T) {
 		{name: "unexpected eof", err: io.ErrUnexpectedEOF, class: "unexpected-eof", side: "sidecar"},
 		{name: "this process's own TCP close", err: &net.OpError{Op: "read", Net: "tcp4", Err: net.ErrClosed}, class: "closed", side: "sidecar"},
 		{name: "tls record header", err: tls.RecordHeaderError{Msg: "private TLS payload"}, class: "tls", side: "unknown"},
-		{name: "a wrapped peer TLS alert", err: fmt.Errorf("private: %w", tls.AlertError(40)), class: "tls", side: "sidecar"},
 		{name: "an unknown error stays unknown", err: errors.New("overload: Authorization: Bearer private"), class: "unknown", side: "unknown"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

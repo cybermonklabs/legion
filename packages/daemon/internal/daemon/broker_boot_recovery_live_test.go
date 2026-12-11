@@ -194,9 +194,7 @@ type bootRun struct {
 	events  []bootOutcome
 	late    []string
 
-	proxyErrorsMu            sync.Mutex
-	passThrough502           map[string]int
-	dispatchTransportErrors  map[string]int
+	proxyObserver            bootProxyObserver
 	keepRuns, roleRuns, load sync.WaitGroup
 	roleContext              context.Context
 	endRoles, stopLoadNow    context.CancelFunc
@@ -309,29 +307,15 @@ func (r *bootRun) startDispatch() {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.proxyObserver.diagnostics = r.diagnostics
 	front := httptest.NewServer(&httputil.ReverseProxy{
 		Rewrite: func(p *httputil.ProxyRequest) {
 			p.SetURL(target)
 			p.Out = p.Out.WithContext(context.WithValue(p.Out.Context(), bootDiagnosticRequestIDKey{}, &atomic.Int64{}))
 		},
-		Transport: r.transport(bootTransport{caller: "dispatch", source: bootDispatchSource, limit: bootDispatchDeadline}),
-		ErrorHandler: func(w http.ResponseWriter, request *http.Request, err error) {
-			w.WriteHeader(http.StatusBadGateway)
-			class := bootDescribeError(err).Class
-			r.proxyErrorsMu.Lock()
-			if r.passThrough502 == nil {
-				r.passThrough502 = map[string]int{}
-			}
-			r.passThrough502[class]++
-			r.proxyErrorsMu.Unlock()
-			var id int64
-			if requestID, ok := request.Context().Value(bootDiagnosticRequestIDKey{}).(*atomic.Int64); ok {
-				id = requestID.Load()
-			}
-			side := bootDiagnosticErrorSide(request.Context(), err, "dispatch")
-			r.diagnostics.record(bootDiagnostic{Component: "dispatch-proxy", Operation: "upstream", Side: side,
-				Direction: "dispatch-to-broker", RequestID: id, Context: bootDiagnosticContext(request.Context())}, err)
-		},
+		Transport:      r.transport(bootTransport{caller: "dispatch", source: bootDispatchSource, limit: bootDispatchDeadline}),
+		ModifyResponse: r.proxyObserver.modifyResponse,
+		ErrorHandler:   r.proxyObserver.errorHandler,
 	})
 	t.Cleanup(front.Close)
 	var command *exec.Cmd
@@ -402,7 +386,7 @@ func (r *bootRun) transport(out bootTransport) http.RoundTripper {
 	})
 	out.base = r.baseTransport
 	if out.caller == "dispatch" {
-		out.failed = r.recordDispatchTransportError
+		out.failed = r.proxyObserver.recordTransportError
 	}
 	out.traffic = r.traffic
 	out.diagnostics = r.diagnostics

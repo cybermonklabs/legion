@@ -933,30 +933,9 @@ func (r *bootRun) cancelControl() {
 	r.saveFixture("final-fixture.json")
 }
 
-func (r *bootRun) recordDispatchTransportError(err error) {
-	class := bootDescribeError(err).Class
-	r.proxyErrorsMu.Lock()
-	if r.dispatchTransportErrors == nil {
-		r.dispatchTransportErrors = map[string]int{}
-	}
-	r.dispatchTransportErrors[class]++
-	r.proxyErrorsMu.Unlock()
-}
-
 // Reports copy counts under their memory-only lock and write after releasing it.
 func (r *bootRun) reportPassThrough502() {
-	r.proxyErrorsMu.Lock()
-	byClass, transportByClass := map[string]int{}, map[string]int{}
-	total, transportTotal := 0, 0
-	for class, count := range r.passThrough502 {
-		byClass[class], total = count, total+count
-	}
-	for class, count := range r.dispatchTransportErrors {
-		transportByClass[class], transportTotal = count, transportTotal+count
-	}
-	r.proxyErrorsMu.Unlock()
-	data, err := json.Marshal(map[string]any{"total": total, "by_class": byClass,
-		"dispatch_transport_round_trip_failures": map[string]any{"total": transportTotal, "by_class": transportByClass}})
+	data, err := json.Marshal(r.proxyObserver.snapshot())
 	if err != nil {
 		r.t.Errorf("encode pass-through 502 data: %v", err)
 		return

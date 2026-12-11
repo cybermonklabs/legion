@@ -111,6 +111,7 @@ driver_files=(
   broker_boot_recovery_diagnostics_test.go
   broker_boot_recovery_capture_test.go
   broker_boot_recovery_origin_test.go
+  broker_boot_recovery_proxy_test.go
   broker_boot_recovery_kernel_test.go
   broker_boot_recovery_docker_test.go
   broker_boot_recovery_lifecycle_live_test.go
