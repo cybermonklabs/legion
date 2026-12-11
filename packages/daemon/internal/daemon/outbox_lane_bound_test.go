@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -21,7 +22,7 @@ type boundedPostingDispatch struct {
 	once                    sync.Once
 }
 
-func (d *boundedPostingDispatch) PostMessage(ctx context.Context, issue, body string) error {
+func (d *boundedPostingDispatch) hold(record.OutboxRow) bool {
 	d.mu.Lock()
 	d.running++
 	if d.running > d.maximum {
@@ -32,22 +33,35 @@ func (d *boundedPostingDispatch) PostMessage(ctx context.Context, issue, body st
 	}
 	d.mu.Unlock()
 	<-d.release
-	defer func() { d.mu.Lock(); d.running--; d.mu.Unlock() }()
-	return d.postingDispatch.PostMessage(ctx, issue, body)
+	d.mu.Lock()
+	d.running--
+	d.mu.Unlock()
+	return false
 }
 
 func TestRunningLanesStayWithinTheirBound(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	clock := microClock()
+	_, err := pool.Exec(context.Background(), `insert into issues
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		select 'LEGION-' || i, 'LEGION-' || i, 'LEGION', 'fixture', 'implementing', 1, 'in_progress', 'a', 0
+		from generate_series(1, 1000) i`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	supervisor, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	bound := max(1, int(pool.Config().MaxConns)/2)
 	client := &boundedPostingDispatch{postingDispatch: &postingDispatch{}, release: make(chan struct{}), exceeded: make(chan struct{}), bound: bound}
 	var once sync.Once
 	open := func() { once.Do(func() { close(client.release) }) }
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", project: "legion", records: record.NewStore(), dispatch: client, supervisor: supervisor, hold: client.hold, log: quietLogger()}
 	runLanes(t, runner, clock, open)
-	rows := make([]record.OutboxRow, 1000)
-	for i := range rows {
-		rows[i] = mustOutboxRow(t, fmt.Sprintf("LEGION-%d", i+1), record.MessagePost{Body: "a message"}, clock.Now())
+	rows := make([]record.OutboxRow, 0, 2000)
+	for i := 1; i <= 1000; i++ {
+		issue := fmt.Sprintf("LEGION-%d", i)
+		rows = append(rows, mustOutboxRow(t, issue, record.MessagePost{Body: "a message"}, clock.Now()))
+		rows = append(rows, mustOutboxRow(t, issue, record.SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleArchitect, Generation: 2}, clock.Now()))
 	}
 	commitRows(t, pool, wakingRecords(runner), "bound", rows...)
 	testwait.Eventually(t, "lanes reached the bound", func() bool {
@@ -69,6 +83,7 @@ func TestRunningLanesStayWithinTheirBound(t *testing.T) {
 }
 
 func TestEachLaneKeepsItsOrderUnderTheBound(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	clock := microClock()
 	client := &postingDispatch{}
@@ -117,6 +132,7 @@ func (d *retryPostingDispatch) PostMessage(ctx context.Context, issue, body stri
 }
 
 func TestALaneThatWaitsHoldsNoPermit(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	clock := microClock()
 	client := &retryPostingDispatch{postingDispatch: &postingDispatch{}}
@@ -166,12 +182,13 @@ func TestALaneThatWaitsHoldsNoPermit(t *testing.T) {
 }
 
 func TestRunReturnsWhileLanesWaitForAPermit(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	clock := microClock()
 	client := &boundedPostingDispatch{postingDispatch: &postingDispatch{}, release: make(chan struct{}), exceeded: make(chan struct{}), bound: 1}
 	var once sync.Once
 	open := func() { once.Do(func() { close(client.release) }) }
-	runner := &outbox{pool: pool, permits: newLanePermits(1), dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger()}
+	runner := &outbox{pool: pool, permits: newLanePermits(1), dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, hold: client.hold, log: quietLogger()}
 	stop := runLanes(t, runner, clock, open)
 	rows := make([]record.OutboxRow, 21)
 	for i := range rows {
@@ -192,5 +209,64 @@ func TestRunReturnsWhileLanesWaitForAPermit(t *testing.T) {
 	}
 	if got := runner.permits.running(); got != 0 {
 		t.Fatalf("permits after stop = %d, want 0", got)
+	}
+}
+
+func TestLanePermitCancellationHandsOffTheGrant(t *testing.T) {
+	t.Parallel()
+	permits := newLanePermits(1)
+	first := permits.ask()
+	cancelled := permits.ask()
+	next := permits.ask()
+	permits.cancel(cancelled)
+	permits.cancel(first)
+	select {
+	case <-next:
+	default:
+		t.Fatal("cancelling the granted permit did not hand it to the next request")
+	}
+	select {
+	case <-cancelled:
+		t.Fatal("a cancelled queued request received a grant")
+	default:
+	}
+	permits.cancel(next)
+	if got := permits.running(); got != 0 {
+		t.Fatalf("held permits = %d, want zero", got)
+	}
+}
+
+func TestParkedLanesQueueInWakeOrder(t *testing.T) {
+	t.Parallel()
+	permits := newLanePermits(1)
+	first := permits.ask()
+	runner := &outbox{running: true, permits: permits, lanes: make(map[record.LaneKey]*outboxLane)}
+	lanes := make([]*outboxLane, 50)
+	for i := range lanes {
+		key := record.LaneKey{Issue: fmt.Sprintf("LEGION-%d", i+1), Lane: record.LaneBoard}
+		lanes[i] = &outboxLane{key: key, wake: make(chan struct{}, 1), waiting: true}
+		runner.lanes[key] = lanes[i]
+	}
+	for _, lane := range lanes {
+		runner.wakeLane(lane.key)
+	}
+	permits.cancel(first)
+	for i, lane := range lanes {
+		select {
+		case <-lane.permit:
+		default:
+			t.Fatalf("parked lane %d was not granted in wake order", i)
+		}
+		if i+1 < len(lanes) {
+			select {
+			case <-lanes[i+1].permit:
+				t.Fatalf("parked lane %d was granted early", i+1)
+			default:
+			}
+		}
+		permits.release()
+	}
+	if got := permits.running(); got != 0 {
+		t.Fatalf("held permits = %d, want zero", got)
 	}
 }

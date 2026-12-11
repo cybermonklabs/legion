@@ -10,6 +10,7 @@ import (
 )
 
 func TestTheOutboxProjectWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
 	if _, err := st.Migrate(ctx); err != nil {

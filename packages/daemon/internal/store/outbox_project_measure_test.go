@@ -1,0 +1,128 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
+)
+
+// TestMeasureProjectOutboxPauseWrites measures the actual resume and expedite writes on copies
+// of one seeded database. EXPLAIN ANALYZE writes are isolated by pgplan's WritesOn copies.
+func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := 50000
+	if value := os.Getenv("LEGION_OUTBOX_PLAN_ROWS"); value != "" {
+		var err error
+		n, err = strconv.Atoi(value)
+		if err != nil || n < 50000 {
+			t.Fatalf("LEGION_OUTBOX_PLAN_ROWS must be an integer >= 50000: %q", value)
+		}
+	}
+	template := migratedStoreTemplate.Clone(t, "outbox_pause_measure")
+	seed, err := pgxpool.New(ctx, template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		select 'dispatch_message', case when i % 100 = 0 then 'LEGION' else 'OTHER' || (i % 100)::text end || '-' || i,
+		'{}'::jsonb, 0, now() - interval '1 hour', '' from generate_series(1, $1::int) i`, n)
+	if err != nil {
+		seed.Close()
+		t.Fatal(err)
+	}
+	var pauseID int64
+	if err := seed.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
+		values ('LEGION', now() - interval '1 hour', 'operator', 'fixture') returning id`).Scan(&pauseID); err != nil {
+		seed.Close()
+		t.Fatal(err)
+	}
+	_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('supervise', 'LEGION-100', jsonb_build_object('op','pause_stop','pause',$1::bigint,'role','implementer'), 0, now() + interval '1 hour', '')`, pauseID)
+	if err != nil {
+		seed.Close()
+		t.Fatal(err)
+	}
+	if _, err := seed.Exec(ctx, `analyze outbox; analyze project_pauses; analyze project_pause_stops; analyze pod_resumes`); err != nil {
+		seed.Close()
+		t.Fatal(err)
+	}
+	var version string
+	if err := seed.QueryRow(ctx, `select version()`).Scan(&version); err != nil {
+		seed.Close()
+		t.Fatal(err)
+	}
+	t.Logf("PostgreSQL: %s; fixture source: generate_series plus one open pause and one stop; LEGION_OUTBOX_PLAN_ROWS=%d", version, n)
+	for _, relation := range []string{"outbox", "project_pauses", "project_pause_stops", "pod_resumes"} {
+		var count int64
+		if err := seed.QueryRow(ctx, "select count(*) from "+pgx.Identifier{relation}.Sanitize()).Scan(&count); err != nil {
+			seed.Close()
+			t.Fatal(err)
+		}
+		t.Logf("relation=%s count=%d source=fixture", relation, count)
+	}
+	seed.Close()
+	now := time.Now().UTC()
+	cases := []struct {
+		name string
+		call func(*Store) error
+	}{
+		{"Resume", func(st *Store) error {
+			resumed, err := st.Resume(ctx, ResumeRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator}, At: now})
+			if err == nil && resumed.DeletedStopRows != 1 {
+				return fmt.Errorf("Resume deleted %d fixture stops, want one", resumed.DeletedStopRows)
+			}
+			return err
+		}},
+		{"ExpeditePauseStopRowsTx", func(st *Store) error {
+			return Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+				keys, err := ExpeditePauseStopRowsTx(ctx, tx, "LEGION", "LEGION-100", claim.RoleImplementer, now)
+				if err == nil && (len(keys) != 1 || keys[0] != "LEGION-100") {
+					return fmt.Errorf("ExpeditePauseStopRowsTx moved %v, want LEGION-100", keys)
+				}
+				return err
+			})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			meter := pgplan.New(t, "outbox", writesOnCopiesOf(template))
+			st := meteredStore(t, pgplan.Copy(t, template), meter)
+			if err := tc.call(st); err != nil {
+				t.Fatal(err)
+			}
+			statements := meter.Statements()
+			if len(statements) != 1 {
+				t.Fatalf("captured %d outbox statements, want one", len(statements))
+			}
+			for i, statement := range statements {
+				t.Logf("call=%s statement=%d writes=%t SQL:\n%s\nparameters=%#v", tc.name, i+1, statement.Writes, statement.SQL, statement.Args)
+				if !statement.Writes {
+					t.Errorf("%s did not capture a write", tc.name)
+				}
+				forms := map[pgplan.Form]bool{}
+				for _, measured := range statement.Measured {
+					forms[measured.Form] = true
+					t.Logf("call=%s statement=%d form=%s plan=%s", tc.name, i+1, measured.Form, measured.Plan)
+					if scans := pgplan.SeqScans(t, measured.Plan, "outbox"); len(scans) != 0 {
+						t.Errorf("%s: outbox sequential scans: %v", measured.Form, scans)
+					}
+					if len(pgplan.IndexScans(t, measured.Plan, "outbox")) == 0 {
+						t.Errorf("%s: no outbox index scan", measured.Form)
+					}
+				}
+				if len(statement.Measured) != 2 || !forms[pgplan.Generic] || !forms[pgplan.Custom] {
+					t.Errorf("%s: missing generic or custom plan: %v", tc.name, forms)
+				}
+			}
+		})
+	}
+}

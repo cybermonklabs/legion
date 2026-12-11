@@ -10,11 +10,14 @@ import (
 )
 
 func TestOutboxProjectReadsUseTheProjectIndex(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	_, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		select 'dispatch_message', (array['LEGION','OTHR','THIRD','FOURTH','FIFTH'])[1 + i % 5] || '-' || i,
-		'{}'::jsonb, 0, now() - interval '1 hour', '' from generate_series(1, 50000) i;
+		select case when (i / 5) % 10 = 0 then 'notice' else 'dispatch_message' end,
+		(array['LEGION','OTHR','THIRD','FOURTH','FIFTH'])[1 + i % 5] || '-' || i,
+		'{}'::jsonb, 0, case when (i / 5) % 10 = 0 then now() + interval '1 hour' else now() - interval '1 hour' end,
+		'' from generate_series(1, 50000) i;
 		analyze outbox`)
 	if err != nil {
 		t.Fatal(err)
@@ -54,21 +57,32 @@ func TestOutboxProjectReadsUseTheProjectIndex(t *testing.T) {
 			if len(statements) != 1 {
 				t.Fatalf("got %d statements, want one", len(statements))
 			}
+			if len(statements[0].Measured) != 2 {
+				t.Fatalf("got %d plan forms, want generic and custom", len(statements[0].Measured))
+			}
 			for _, plan := range statements[0].Measured {
-				if len(pgplan.IndexScans(t, plan.Plan, "outbox")) == 0 {
-					t.Errorf("%s: no outbox index scan", plan.Form)
+				var scoped bool
+				for _, scan := range pgplan.IndexScans(t, plan.Plan, "outbox") {
+					if scan.Index == "outbox_project_kind" || ((tc.name == "due-issue" || tc.name == "controller-notices") && scan.Index == "outbox_issue") {
+						scoped = true
+					}
+				}
+				if !scoped {
+					t.Errorf("%s: no project or issue index scan\n%s", plan.Form, pgplan.Outline(t, plan.Plan))
 				}
 			}
 			pgplan.Require(t, tc.name, statements[0], "outbox", pgplan.Bound{Scans: []pgplan.Scan{
 				{Index: "outbox_project_kind", Key: []string{"project"}, Rows: 1000000},
 				{Index: "outbox_issue", Key: []string{"issue"}, Rows: 1000000},
 				{Index: "outbox_state_seq_unique", Key: []string{"issue"}, Rows: 1000000},
+				{Index: "outbox_due", Rows: 1000000},
 			}})
 		})
 	}
 }
 
 func TestABareProjectRowStaysInItsProjectsScope(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	s := NewStore()
@@ -97,9 +111,13 @@ func TestABareProjectRowStaysInItsProjectsScope(t *testing.T) {
 }
 
 func TestHolderClaimsReadsTheStartsOfItsOwnProjectByTheIndex(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
-	_, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values
+	_, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+		('LEGION-1', 'LEGION-1', 'LEGION', 'one', 'implementing', 1, 'in_progress', 'a', 0),
+		('OTHR-1', 'OTHR-1', 'OTHR', 'one', 'implementing', 1, 'in_progress', 'a', 0);
+		insert into slots (issue, index, admitted_at) values
 		('LEGION-1', 1, now()), ('OTHR-1', 2, now());
 		insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		select 'supervise', (array['LEGION','OTHR','THIRD','FOURTH','FIFTH'])[1 + i % 5] || '-' || i,

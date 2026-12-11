@@ -2277,7 +2277,7 @@ type ConflictDelivery struct {
 // in the order the deployment gates it, empty for a deployment that gates nothing.
 //
 // The row belongs to no issue: its issue column holds Project itself, the bare key, which the
-// same split_part every reader scopes a row by answers. The daemon publishes at every boot and
+// generated project column used by the readers also holds. The daemon publishes at every boot and
 // keeps no record of what it last published, so the route is what decides whether anything
 // changed; a boot whose list matches the stored one writes no row there and appends no event.
 type GatedStepsPublish struct {

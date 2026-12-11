@@ -38,9 +38,10 @@ import (
 // outboxLane is one issue's lane as the registry runs it: the goroutine that drains its due rows
 // (runLane) and the one-slot wake that tells it a row of its kinds was written or came due.
 type outboxLane struct {
-	key    record.LaneKey
-	wake   chan struct{}
-	permit <-chan struct{}
+	key     record.LaneKey
+	wake    chan struct{}
+	permit  <-chan struct{}
+	waiting bool
 }
 
 // outboxHoldRecheck is how soon a row the test's hold put back (outbox.hold) is due again, and
@@ -77,6 +78,7 @@ type lanePermits struct {
 	mu          sync.Mutex
 	bound, held int
 	queue       []chan struct{}
+	observe     func(int)
 }
 
 func newLanePermits(bound int) *lanePermits {
@@ -89,6 +91,9 @@ func (p *lanePermits) ask() <-chan struct{} {
 	ch := make(chan struct{})
 	if p.held < p.bound {
 		p.held++
+		if p.observe != nil {
+			p.observe(p.held)
+		}
 		close(ch)
 	} else {
 		p.queue = append(p.queue, ch)
@@ -119,11 +124,17 @@ func (p *lanePermits) release() {
 func (p *lanePermits) releaseLocked() {
 	if len(p.queue) == 0 {
 		p.held--
+		if p.observe != nil {
+			p.observe(p.held)
+		}
 		return
 	}
 	next := p.queue[0]
 	p.queue[0] = nil
 	p.queue = p.queue[1:]
+	if p.observe != nil {
+		p.observe(p.held)
+	}
 	close(next)
 }
 
@@ -149,6 +160,7 @@ func (r *outbox) Run(ctx context.Context) {
 	r.mu.Lock()
 	if r.permits == nil {
 		r.permits = newLanePermits(laneBound(r.pool))
+		r.permits.observe = r.laneCount
 	}
 	r.running, r.laneCtx = true, ctx
 	if r.lanes == nil {
@@ -241,7 +253,7 @@ func (r *outbox) wakeLane(key record.LaneKey) {
 		return
 	}
 	if lane, ok := r.lanes[key]; ok {
-		nudge(lane.wake)
+		r.nudgeLaneLocked(lane)
 		return
 	}
 	lane := &outboxLane{key: key, wake: make(chan struct{}, 1), permit: r.permits.ask()}
@@ -249,6 +261,24 @@ func (r *outbox) wakeLane(key record.LaneKey) {
 	nudge(lane.wake)
 	r.wg.Add(1)
 	go r.runLane(r.laneCtx, lane)
+}
+
+// nudgeLaneLocked reserves a place when an idle lane wakes, before another
+// wake can pass it. A running lane already has a permit; its wake is coalesced.
+func (r *outbox) nudgeLaneLocked(lane *outboxLane) {
+	if lane.waiting {
+		lane.permit = r.permits.ask()
+		lane.waiting = false
+	}
+	nudge(lane.wake)
+}
+
+func (r *outbox) wakeLaneTimer(lane *outboxLane) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.running && r.lanes[lane.key] == lane {
+		r.nudgeLaneLocked(lane)
+	}
 }
 
 // runLane is one lane's life: drain the rows due now, arm one timer for the row due next, and
@@ -316,28 +346,34 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 				drained = false
 			case ok:
 				later = true
-				next = clock.AfterFunc(at.Sub(now), func() { nudge(lane.wake) })
+				next = clock.AfterFunc(at.Sub(now), func() { r.wakeLaneTimer(lane) })
 			}
 		}
 		r.permits.release()
+		r.mu.Lock()
+		select {
+		case <-lane.wake:
+			lane.permit = r.permits.ask()
+			r.mu.Unlock()
+			continue
+		default:
+		}
 		if drained && !later {
-			r.mu.Lock()
-			select {
-			case <-lane.wake:
-				lane.permit = r.permits.ask()
-				r.mu.Unlock()
-				continue
-			default:
-			}
 			delete(r.lanes, lane.key)
 			r.mu.Unlock()
 			return
 		}
+		lane.waiting = true
+		r.mu.Unlock()
 		select {
 		case <-ctx.Done():
+			r.mu.Lock()
+			if !lane.waiting {
+				r.permits.cancel(lane.permit)
+			}
+			r.mu.Unlock()
 			return
 		case <-lane.wake:
-			lane.permit = r.permits.ask()
 		}
 	}
 }
