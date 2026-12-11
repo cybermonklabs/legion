@@ -225,10 +225,11 @@ func reduceWindowCopy(held *windowChecks, in windowChecks) windowChecks {
 // each failed status (windowChecks.failedChecks). passed holds each name whose every check run and
 // commit status passed: a run whose conclusion is a pass or no result by the one table of
 // conclusion classes (cievidence.Conclusion.Class), success, neutral or skipped, and a status in
-// state success. running holds each name with a run that has no conclusion yet or a status still
-// pending. A name in failed is in neither of the others, whatever another run or status of it
-// says. A concluded run that neither passed nor failed does not put its name in passed or running,
-// and neither of those holds a name s holds no run or status of. Each list is sorted.
+// state success. running holds each name with a run whose conclusion has not completed (none,
+// pending or waiting) or a status still pending. A name in failed is in neither of the others,
+// whatever another run or status of it says. A concluded run that neither passed nor failed does
+// not put its name in passed or running, and neither of those holds a name s holds no run or
+// status of. Each list is sorted.
 func windowCheckResults(s windowChecks) (failed, passed, running []string) {
 	type result struct {
 		notPassed, running bool

@@ -92,10 +92,11 @@ type ciRevisionHandled struct {
 	outcome   ciRevisionOutcome
 }
 
-// CIRevisions is the reader of intake's CI evidence revisions (Run). Every process of the server
-// runs one, with no lease: two revisions of one head apply one after the other under the lock of
-// the head's row (ApplyCIHeadRevision). It makes, changes and deletes no consumer and no stream:
-// provisioning makes its durable as the topology table declares it.
+// CIRevisions reads intake's CI evidence revisions from ENVOY_CI_REVISIONS into ci_heads,
+// ci_head_checks, ci_head_statuses and ci_head_suites (Run). Every server process with NATS runs
+// one, with no lease: two revisions of one head apply one after the other under the lock of the
+// head's row (ApplyCIHeadRevision). It binds dispatch-ci-revisions (cievidence.DispatchDurable), making,
+// changing and deleting no consumer and no stream; provisioning makes the durable.
 type CIRevisions struct {
 	// conn is the connection the reader binds and pulls on, whose inbox prefix is under
 	// natsgrant.ReplyRoot (natsgrant.DispatchCIRevisionsInbox): its caller's, which closes it once
@@ -131,10 +132,23 @@ type CIRevisions struct {
 	handled func(ciRevisionHandled)
 }
 
-// NewCIRevisions makes the reader of the revisions on conn, a connection whose inbox prefix is
-// natsgrant.DispatchCIRevisionsInbox, writing the copy on pool under renames' canonical repository
-// names. It counts each message that is no revision on registry, where it is not nil. A nil c is
-// clock.Real(), and a nil logger the default logger.
+// NewCIRevisions makes the reader on conn, its own connection as Dispatch's NATS user, whose inbox
+// prefix is _INBOX_envoy._dispatch_ci_revisions (natsgrant.DispatchCIRevisionsInbox, under
+// natsgrant.ReplyRoot); the publisher and intakes use nats.go's _INBOX. prefix. Dispatch's grant
+// permits the durable's info, pull and acknowledgements and subscribes the reader's prefix.
+// It permits no consumer create, update or delete on ENVOY_CI_REVISIONS, no stream call and no
+// stored-message or direct get of that stream (natsgrant.Dispatch).
+//
+// The server also gives conn to CIHeadReads, Dispatch's one sender of intake's read request.
+// It puts the contract's request at the head's key (cievidence.AskKey, kvask.Ask) in envoy_ci_state.
+// The first ask opens the bucket's handle, never creates the bucket; an already-waiting request
+// is no failure. natsgrant.ReadRequestCalls names the permitted calls: the bucket's stream info,
+// a put of a ci.ask. key, and a direct get of that key when the put finds it written, to tell a
+// waiting request from one intake answered and deleted.
+//
+// The reader writes the copy on pool under renames' canonical repository names. It counts each
+// message that is no revision on registry, where it is not nil. A nil c is clock.Real(), and a
+// nil logger the default logger.
 func NewCIRevisions(conn *natsgo.Conn, pool *store.Pool, renames refs.Renames, registry *metrics.Registry, c clock.Clock, logger *slog.Logger) *CIRevisions {
 	if c == nil {
 		c = clock.Real()
@@ -183,16 +197,19 @@ func (r *CIRevisions) WithMergeWindow(repos []string, check mergewindow.Approval
 	return r
 }
 
-// Run reads the revisions until ctx ends, one message at a time, and logs the hour's line
-// ciRevisionsHourLine on the reader's clock (CIHourCounts.Run). It binds the durable the name
-// function gives with natsgo.Bind, which reads the durable and makes none: a bind that fails, an
-// absent durable or one the connection's grant does not let it read, is logged at ERROR with the
-// durable's name and made again after the rebind wait (ciRevisionsRebindAfter, or RebindAfter's).
-// A pull that fails once bound, a durable deleted among the causes, ends that binding, and Run
-// binds again at once under the name the function then gives. It returns once ctx has ended and
-// the message in hand is done with. The hour's loop runs on ctx, and Run logs the part of the hour
-// since its last line (CIHourCounts.LogTheRest) only once its reads have returned, so that line
-// counts the message that was still in hand when ctx ended.
+// Run reads the revisions until ctx ends, one message at a time, and logs ci_revisions_hour at
+// INFO at the end of each hour on the reader's clock (CIHourCounts.Run). Its counts are applied,
+// not_newer, not_revisions and failed (ciRevisionOutcomeNames).
+// It binds the durable the name function gives with natsgo.Bind, which reads the durable and
+// makes none: a bind that fails, an absent durable or one the connection's grant refuses, is
+// logged at ERROR with the durable's name and tried again after a minute (ciRevisionsRebindAfter,
+// or RebindAfter's test wait). The server keeps serving. A pull that fails once bound, a durable
+// deleted among the causes, ends that binding, and Run binds again at once under the name the
+// function then gives, without a restart.
+// The server ends ctx with the intakes at the signal and joins Run before closing the database
+// pool. Run returns once the message in hand is done with. It joins the hour loop and logs the
+// remainder since the last hour line only after its reads return, including the message in hand
+// at shutdown; a remainder with no outcome stays silent (CIHourCounts.LogTheRest).
 func (r *CIRevisions) Run(ctx context.Context) {
 	hourDone := make(chan struct{})
 	go func() {
@@ -256,14 +273,17 @@ func (r *CIRevisions) pull(ctx context.Context, sub *natsgo.Subscription) error 
 // refuses (cievidence.DecodeRevision, whose rules refuse a head GitHub cannot name too), writes
 // nothing: it is acknowledged, counted (ciNotARevisionMetric, and the hour's line) and logged at
 // ERROR with its subject and stream sequence, so it holds back no revision after it, and the next
-// revision of its head carries that head's whole record. A revision is written in one transaction
-// (write), keyed under its repository's canonical name, at its stream time, and acknowledged only
-// once it has committed, so a crash before the acknowledgement has NATS deliver it again, and that
-// delivery, not newer than the stored revision, writes nothing. A write that failed gives the
-// revision back for ciRevisionGiveBackAfter (NakWithDelay), logged with its head and its age at
-// WARN, and at ERROR once it is older than ciRevisionLateAfter. A write a shutdown cut short is no
-// failure: the revision goes back to the stream at once, for another process. The first revision
-// of a head the backfill asked intake for logs ciHeadBackfilledLine.
+// revision of its head carries that head's whole record. A revision at or below the head's stored
+// revision writes nothing. A newer revision is written in one transaction (write), keyed under
+// its repository's canonical name, at its stream time. Each check run and status is ordered
+// against the stored one by cievidence.CompareRun and cievidence.CompareStatus. The revision is
+// acknowledged only after commit. A revision committed before a crash writes nothing on redelivery.
+// While a write waits, keepInHand sends InProgress each minute (ciRevisionInProgressEvery).
+// A failed write gives the revision back for a minute (ciRevisionGiveBackAfter, NakWithDelay),
+// logged with its head and age at WARN, or ERROR once older than an hour (ciRevisionLateAfter).
+// A write a shutdown cut short is no failure: the revision goes back to the stream at once.
+// The first revision of a head the backfill asked intake for logs ci_head_backfilled at INFO with
+// repo, head, revision, complete and since_ask, the elapsed time since the pre-recorded ask.
 func (r *CIRevisions) handle(ctx context.Context, msg *natsgo.Msg) {
 	var streamSeq uint64
 	var streamAt time.Time

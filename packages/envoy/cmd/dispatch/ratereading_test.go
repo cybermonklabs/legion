@@ -339,10 +339,10 @@ func hostRateReading(client *githubapp.Client, written *logtest.Buffer, clk *clo
 	return newHostRateReading(client, slog.New(slog.NewJSONHandler(written, nil)), clk, githubrate.BeforeReset)
 }
 
-// readingLines is the reading lines (githubrate.Msg) of written, the JSON lines a reading wrote.
-func readingLines(t *testing.T, written string) []map[string]any {
+// readingLines is the rate reading's own lines (githubrate.Msg) among the JSON lines of written.
+func readingLines(t *testing.T, written *logtest.Buffer) []map[string]any {
 	t.Helper()
-	lines := logtest.JSONLines(t, written)
+	lines := logtest.JSONLines(t, written.String())
 	readings := lines[:0]
 	for _, line := range lines {
 		if line["msg"] == githubrate.Msg {
@@ -411,7 +411,7 @@ func runPasses(t *testing.T, reading *rateReading, written *logtest.Buffer, c *s
 	}
 	cancel()
 	testwait.Receive(t, "the rate reading to return after cancellation", done)
-	return readingLines(t, written.String())
+	return readingLines(t, written)
 }
 
 // installationsOf is the installation ids lines name, in order.
@@ -639,7 +639,7 @@ func TestTheRateReadingSleepsOnItsClockUntilTheNextPass(t *testing.T) {
 	if armed := fake.AwaitArmedAt(t, "the reading's wait for its pass before installation 101's core reset", beforeReset); len(armed) != 1 {
 		t.Fatalf("the reading's clock holds %v, want its one wait, for %s", armed, beforeReset)
 	}
-	if got := installationsOf(readingLines(t, written.String())); !slices.Equal(got, []string{"101", "102", "103"}) {
+	if got := installationsOf(readingLines(t, &written)); !slices.Equal(got, []string{"101", "102", "103"}) {
 		t.Fatalf("with its clock not moved the reading read installations %v, want its first pass at once, of 101, 102 and 103, and nothing more while its wait is armed", got)
 	}
 
@@ -651,7 +651,7 @@ func TestTheRateReadingSleepsOnItsClockUntilTheNextPass(t *testing.T) {
 	if armed := fake.AwaitArmedAt(t, "the reading's wait for its pass the interval after its third", next); len(armed) != 1 {
 		t.Fatalf("the reading's clock holds %v, want its one wait, for %s", armed, next)
 	}
-	if got, want := installationsOf(readingLines(t, written.String())), []string{"101", "102", "103", "101", "102", "103", "102", "101", "103"}; !slices.Equal(got, want) {
+	if got, want := installationsOf(readingLines(t, &written)), []string{"101", "102", "103", "101", "102", "103", "102", "101", "103"}; !slices.Equal(got, want) {
 		t.Fatalf("the reading read installations %v, want %v: the second pass once its clock reached the wait's end, and the third at once, 102 in its last minute first", got, want)
 	}
 	if now := fake.Now(); !now.Equal(slowReadEnd) {
@@ -1003,7 +1003,7 @@ func TestAListThatChangesAndARepositoryThatWentAreReadAgain(t *testing.T) {
 		if pass != 1 {
 			return
 		}
-		firstPass := readingLines(t, written.String())
+		firstPass := readingLines(t, &written)
 		if len(firstPass) != 2 {
 			t.Fatalf("the first pass logged %d reading lines, want 2:\n%s", len(firstPass), written.String())
 		}

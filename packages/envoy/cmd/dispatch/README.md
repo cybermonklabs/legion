@@ -154,7 +154,7 @@ Every other read and `GET /ws/live` answer it `403 AS_OF_TOKEN_NOT_SERVED` (`con
 No `/api/v2` route answers `as_of`.
 Both refusals come before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler, so a refused request claims no key and writes nothing but the record of the token's use: a broker token's spent DPoP proof, which the token's verification records before the refusal, or a personal token's last use.
 `GET /api/v1/issues/{key}/results` is a read: a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
-It stores none of the answers its request learns about those heads: it reads the writer's claims and settles of a commit's pull requests, the unseen holds and the default-branch cache without writing any of them, and each of its reads of the stored heads runs the writer's own statement over the stored rows with that request's own answers laid on.
+It keeps no answer after its request: it reads the writer's claims and settles of a commit's pull requests, the unseen holds and the default-branch cache without writing any of them, and each of its reads of the stored heads runs the writer's own statement over the stored rows with that request's own answers laid on.
 What it changes in the process is what a writer's read changes there the same way: the GitHub client's installation and token caches fill (`githubapp.Client.RepositoryToken`), a lapsed unseen hold is deleted when it is read (`delivery.Branches.unseenHeld`), and a rate limit GitHub answers is recorded in `github_rate_limits` for every process (`githubapp.Client.request`).
 
 Both results routes, `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks`, derive each check CI proves from Dispatch's copy of intake's CI record alone (`deriveCIResults`, `internal/dispatch/api/results_ci.go`) and send GitHub no request for it.
@@ -166,6 +166,7 @@ The CI head backfill asks intake to read it through Dispatch's one sender of the
 The read sends no read request of its own, since each ask costs a whole intake read from the installation's budget.
 A head the copy already has a row of is not enrolled again.
 The enrollment runs detached on the server's background work, which shutdown waits for, bounded at 5 seconds (`githubapp.LimitRecordTimeout`).
+Shutdown joins detached work again after HTTP has fully drained and before the database pool closes, so an enrollment started after the initial background wait still finishes.
 The request does not wait for it, and a failure logs a warning naming how many heads it held and changes no answer.
 A read-only results read does not enroll heads or start background enrollment work.
 A merged head of any age is answered from the copy.
@@ -4257,13 +4258,21 @@ A failure stops the boot (`slog.Error`, then exit 1): this release reads titles 
 The operator follow-up is the wait for the migrations and the fill on the first boot of this release:
 `packages/envoy/scripts/session-titles-scale.sh` times the four migrations and the fill together on 1.5 million titled session events, more than 1.25 times production's newest event id on 2026-11-24, and they end inside the 60 s that leaves the compose deployer's 90 s room for the rest of the boot.
 
-Migration `20261126203311_delivery_run_jobs_failed` builds `delivery_run_jobs_failed` on `delivery_run_jobs (repo, run_id) where conclusion = 'failure'`, the failed jobs alone.
-The Delivery reads of a deploy run's jobs name the jobs they read (`delivery.ListRunJobsForRuns`, `name = any($3)`, a descent of the primary key for each run and name), where the read with no name read every job of each run, 660 ms a call at ten times the stated run rate.
-The timeline lists each deploy run with its failed jobs and the job that failed first, which can be any job the run holds, so it reads each run's production jobs by name and its failed jobs through this index (`delivery.listRunJobsFailedForRuns`), whose read grows with the runs' failures and not with every job they ran.
-The predicate is the read's own `conclusion = 'failure'`, written into its statement rather than bound, so the planner proves the index under a generic plan too.
-The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), because the intake and the reconcile write `delivery_run_jobs` on every job listing: a concurrent build takes `SHARE UPDATE EXCLUSIVE`, which no read or write of a job waits for.
-A failed build leaves an INVALID index of that name, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot.
-An ordinary index refuses and rewrites no row.
+Migration `20261211100639_delivery_run_jobs_failing` builds `delivery_run_jobs_failing` on `delivery_run_jobs (repo, run_id) where conclusion in ('failure', 'timed_out')`.
+It holds the stored job conclusions in `cievidence.ClassFail`, including timed-out jobs in the timeline's failed-job list and root-cause selection.
+`delivery.runJobsFailedForRunsQuery` derives the literal set once from `DeliveryJobConclusions` through `cievidence.Conclusion.Class`, so a generic PostgreSQL plan can prove the partial index's predicate without knowing the request's bound values.
+The named-job read still uses `delivery_run_jobs_named`; the separate failed-job read grows with the runs' failures, not with every job they ran.
+`TestTheFailedJobsIndexAndReadHaveTheContractsMembershipOnAGenericPlan` checks the migration predicate's membership against the class table and the SQL read for every stored conclusion, and requires the new index in a forced generic plan.
+
+Migration `20261211125128_drop_delivery_run_jobs_failed` drops the superseded `delivery_run_jobs_failed` index in the same release, after the replacement builds.
+The earlier release's literal `conclusion = 'failure'` implies the replacement predicate, so its unchanged read can use `delivery_run_jobs_failing` and still answer failures alone.
+`TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale` checks that earlier statement's exact answers and indexed custom and generic plans over 20,000 runs and 100,000 jobs.
+The drop runs `concurrently`, outside a transaction, taking `SHARE UPDATE EXCLUSIVE` on `delivery_run_jobs` and `ACCESS EXCLUSIVE` on the index alone, so ordinary reads and writes can continue while it waits for older transactions.
+`IF EXISTS` makes a retry after a failed version record drop nothing; if an interrupted drop leaves the old index INVALID, the next attempt finishes dropping it.
+The new index builds `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), under `SHARE UPDATE EXCLUSIVE`, so ordinary reads and writes can continue.
+The build reads the table twice and waits for older transactions; the runner bounds its lock waits (`pgmigrate.IndexBuildLockTimeout`).
+If a failed build leaves an INVALID index of the new name, the runner drops it with `DROP INDEX CONCURRENTLY` before building it again on the next attempt or boot.
+This non-unique index refuses and rewrites no row.
 
 Migration `20261117100023_delivery_run_jobs_named` builds `delivery_run_jobs_named` on `delivery_run_jobs (repo, name, run_id)` with `include (started_at, completed_at, conclusion, apply_step, apply_step_conclusion)`.
 `delivery.ListRunJobsForRuns` reads deploy jobs by name through this index in an index-only scan, which skips heap pages that the visibility map marks all-visible.

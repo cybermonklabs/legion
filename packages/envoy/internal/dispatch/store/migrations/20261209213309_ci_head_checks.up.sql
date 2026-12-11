@@ -15,22 +15,32 @@
 --                         the row. asked_at is the backfill's last ask of intake for the head.
 --   ci_head_checks        each check run of a head, keyed by its App and its check-run id, as the
 --                         newest observation the contract's order admitted; revision is the
---                         number of the revision that wrote the row. A field GitHub can leave
---                         empty is '', a check suite or a time GitHub has not given is null. seq,
---                         read_boundary and read_at are the facts the contract's order reads of
+--                         number of the revision that wrote the row. It stores the name, App
+--                         slug, check-suite id, workflow event, status and conclusion, start
+--                         and completion times, URL, output title and summary, and unresolved
+--                         flag. A field GitHub can leave empty is '', a check suite or a time
+--                         GitHub has not given is null. seq, read_boundary and read_at are the
+--                         facts the contract's order reads of
 --                         the observation (cievidence.CheckRun's Seq and Read): the sequence of
 --                         intake's record that took it, 0 for one it has not taken, and the read
 --                         point of the read answer it came from, both null for an observation no
 --                         read answer gave.
---   ci_head_statuses      each commit status of a head, one for each context: the newest by the
+--   ci_head_statuses      each commit status of a head, keyed by repository, head SHA and
+--                         context: state, target URL, description, GitHub creation time and
+--                         status id, creator login and id, and revision. The newest wins by the
 --                         contract's order (GitHub's created_at, then the status id). A creator
 --                         GitHub names no id of is null.
 --   ci_parity_mismatches  one row for each key of a difference (issue, check block, head, field),
 --                         whatever the number of reads that found it: the two values the last
 --                         read found, when the key was first and last seen, how many reads
 --                         recorded it, and count_at_change, the count at which the row took its
---                         present values (1 for its insert), which tells the record of a key whose
---                         values are new or changed from one that only counts it again.
+--                         present values (1 for its insert), which tells a new or changed
+--                         difference from an unchanged repeat. Missing-head and incomplete
+--                         comparisons use their outcome as field. RecordCIParity returns each
+--                         row whose count equals count_at_change for a ci_parity_mismatch log.
+--                         Concurrent writes of the same values produce only one log if the
+--                         difference is new or changed, and none if it was already unchanged:
+--                         the second writer compares against the row the first committed.
 --
 -- The indexes serve the backfill's listing of the enrolled heads that hold no revision
 -- (ci_heads_unheld, partial on those heads, in the listing's order: the time each became due, then
@@ -41,10 +51,18 @@
 -- (ci_head_checks_name). A head's checks and statuses go with its row (on delete cascade), so one
 -- delete of ci_heads removes a head's rows of all three tables.
 --
+-- Retention uses the same issue_heads relation as delivery.HeadsAttributedTo over every issue:
+-- every open or merged pull request head attributed to or linked from one. It protects each
+-- physical (canonical repository, head SHA) at any age, including repository-scoped and older
+-- named-commit heads. Other heads with a revision become eligible more than 7 days after their
+-- newest revision; an enrolled head with no revision remains pending. The backfill runs this
+-- deletion on each pass (delivery.DeleteCIHeadsTheResultsReadCannotRead).
+--
 -- Four new tables: nothing existing is read, written or locked (no foreign key reaches a table
 -- outside them, and ci_parity_mismatches' issue_key has none, as event_write_ids' has none), and
 -- the release before this one neither reads nor writes them, so it rolls beside this one
--- (cmd/dispatch/README.md, "Database migrations"). The census answers 0.
+-- (cmd/dispatch/README.md, "Database migrations").
+-- Rolling back the application leaves these tables and their schema_migrations version in place.
 create table ci_heads (
     repo text not null,
     head_sha text not null,

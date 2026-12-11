@@ -1203,6 +1203,14 @@ func Start(t testing.TB) (*Server, string) {
 	return server, server.URL()
 }
 
+// Start is Start with the standalone server taking l as its JetStream file store limit.
+func (l FileStoreLimit) Start(t testing.TB) (*Server, string) {
+	t.Helper()
+	l.require(t)
+	server := start(t, l.jetStreamConfig(), nil)
+	return server, server.URL()
+}
+
 // StartNkeyAuthorized runs a NATS server with JetStream that accepts only clients authenticating
 // as the nkey user whose public key is user, shut down when the test ends, and returns its client
 // URL once the server refuses a client with no credential (awaitAuth).
@@ -1216,7 +1224,7 @@ func StartNkeyAuthorized(t testing.TB, user string) string {
 // client URL, for a test that must stop and start it under a connected client.
 func StartNkeyAuthorizedServer(t testing.TB, user string) (*Server, string) {
 	t.Helper()
-	return startNkeyConfig(t, nkeyConfig(fmt.Sprintf("{ nkey: %q }", user)))
+	return startNkeyConfig(t, nkeyConfig(fmt.Sprintf("{ nkey: %q }", user), noFileStoreLimit))
 }
 
 // NkeyGrant is a NATS test server, started by StartNkeyGranted, whose one nkey user may publish
@@ -1281,11 +1289,11 @@ func SubscribeGrantConfig(user string, allow ...string) string {
 // grantConfig is the configuration of a server with JetStream whose one nkey user may use direction
 // (publish or subscribe) only on the subjects allow names.
 func grantConfig(user, direction string, allow []string) string {
-	return nkeyConfig(fmt.Sprintf("{ nkey: %q, permissions: { %s: { allow: %s } } }", user, direction, quotedList(allow)))
+	return nkeyConfig(fmt.Sprintf("{ nkey: %q, permissions: { %s: { allow: %s } } }", user, direction, quotedList(allow)), noFileStoreLimit)
 }
 
-func nkeyConfig(entry string) string {
-	return fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ %s ]\n}\n", entry)
+func nkeyConfig(entry string, limit FileStoreLimit) string {
+	return fmt.Sprintf("%s\nauthorization {\n  users = [ %s ]\n}\n", limit.jetStreamConfig(), entry)
 }
 
 // startNkeyConfig runs a NATS server with JetStream and the debug and protocol trace in its log,

@@ -456,7 +456,7 @@ func startPreSuiteRevisionsRig(t *testing.T, binary string) *revisionsRig {
 	if err != nil {
 		t.Fatalf("open the pre-suite NATS admin's JetStream: %v", err)
 	}
-	stream, _ := testnats.CIRevisionsInterim()
+	stream, _ := testnats.CIRevisions(t)
 	if _, err := admin.AddStream(&stream); err != nil {
 		t.Fatalf("make the pre-suite revisions stream: %v", err)
 	}

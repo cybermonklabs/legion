@@ -27,8 +27,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// ciRevisionsRig is one test's revisions stream, on the test's own NATS account, its database, and
-// the test's own JetStream context, which makes the stream and durables, publishes and reads them.
+// ciRevisionsRig is one test's standalone revisions server, its database, and its own JetStream
+// context, which makes the stream and durables, publishes and reads them.
 type ciRevisionsRig struct {
 	pool *store.Pool
 	ctx  context.Context
@@ -37,18 +37,20 @@ type ciRevisionsRig struct {
 	js   natsgo.JetStreamContext
 }
 
-// newCIRevisionsStream makes the declared stream (testnats.CIRevisionsInterim) and no durable.
+// newCIRevisionsStream makes the declared stream (testnats.CIRevisions) and no durable.
+// The standalone server's file store limit covers the declared stream's reservation without
+// changing that stream's byte limit.
 func newCIRevisionsStream(t *testing.T) *ciRevisionsRig {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
-	url := testnats.URL(t)
+	_, url := testnats.LargeFileStoreLimit.Start(t)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	stream, _ := testnats.CIRevisionsInterim()
+	stream, _ := testnats.CIRevisions(t)
 	if _, err := js.AddStream(&stream); err != nil {
 		t.Fatalf("make the revisions stream: %v", err)
 	}
@@ -56,7 +58,7 @@ func newCIRevisionsStream(t *testing.T) *ciRevisionsRig {
 }
 
 // newCIRevisionsRig makes the declared stream and Dispatch's durable on it
-// (testnats.CIRevisionsInterim).
+// (testnats.CIRevisions), with one replica for the fixture's single server.
 func newCIRevisionsRig(t *testing.T) *ciRevisionsRig {
 	t.Helper()
 	rig := newCIRevisionsStream(t)
@@ -67,7 +69,7 @@ func newCIRevisionsRig(t *testing.T) *ciRevisionsRig {
 // addDurable makes a durable named name in the declared shape, as provisioning makes Dispatch's.
 func (rig *ciRevisionsRig) addDurable(t *testing.T, name string) {
 	t.Helper()
-	_, durable := testnats.CIRevisionsInterim()
+	_, durable := testnats.CIRevisions(t)
 	durable.Durable = name
 	if _, err := rig.js.AddConsumer(cievidence.RevisionsStream, &durable); err != nil {
 		t.Fatalf("make the durable %s: %v", name, err)
@@ -364,8 +366,8 @@ func (rig *ciRevisionsRig) copied(t *testing.T, head cievidence.Head) CopiedHead
 	return copies[ciKeyOf(head)]
 }
 
-// copiedRun is the one check of the copy's head, failing the test where the copy holds another
-// number of them.
+// copiedRun returns the head's one copied check run named go-checks, failing the test if the
+// name-filtered read (copied) returns any other number.
 func (rig *ciRevisionsRig) copiedRun(t *testing.T, head cievidence.Head) CopiedCheck {
 	t.Helper()
 	copied := rig.copied(t, head)

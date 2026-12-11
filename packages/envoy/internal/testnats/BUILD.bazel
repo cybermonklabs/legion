@@ -6,7 +6,7 @@ go_library(
         "buckets.go",
         "callout.go",
         "callout_image.go",
-        "ci_revisions_interim.go",
+        "ci_revisions.go",
         "cluster.go",
         "cluster_reload.go",
         "connections.go",
@@ -48,8 +48,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/testnats",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/cievidence",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/topology",
         "@com_github_docker_docker//api/types/container",
         "@com_github_docker_go_connections//nat",
         "@com_github_nats_io_nats_go//:nats_go",

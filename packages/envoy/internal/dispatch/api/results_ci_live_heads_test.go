@@ -2,14 +2,15 @@
 // keeps exactly the heads the results read can read. One set of issues and pull requests is read
 // by ciHeadsOf at each input a results read supports, the scope of a check that names no
 // repository and of each repository's, at no named commit and at each commit a reader can name
-// (`?at=`), and the union of the heads those reads select is compared with the heads the copy's
-// retention protects (delivery.Attributor.CIHeadsTheResultsReadCanRead), which one SQL relation
-// gives both. Each head of the world then holds a revision 30 days old with check runs and commit
-// statuses, and the retention keeps the rows of each protected head and deletes the rest.
+// (`?at=`). Each head of the world holds a revision 30 days old with check runs and commit
+// statuses. The protected set is the rows surviving the real retention statement: the heads the
+// reads select, and the merges they cannot yet order. Read-only requests carry their own answers
+// without changing the stored rows that decide retention.
 package api
 
 import (
 	"cmp"
+	"context"
 	"maps"
 	"net/http"
 	"slices"
@@ -17,8 +18,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -42,15 +46,21 @@ const (
 	liveHeadsUnorderedTimed = "bfbfbfbfbfbfbfbfbfbfbfbfbfbfbfbfbfbfbfbf"
 	liveHeadsUnorderedBare  = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
 	liveHeadsUnrelated      = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
+	liveHeadsRenamed        = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+	liveHeadsDeleted        = "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
+	liveHeadsSurvivingLink  = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
+	liveHeadsReadOnlyStored = "c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6"
+	liveHeadsTransient      = "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7"
 )
 
 // The repositories of the test: the one every issue of it resolves to, another its pull requests
 // are in, and a third that holds a head of the copy at a commit the other two's pull requests
 // head, which no pull request of it heads.
 const (
-	liveHeadsWidgets = "acme/widgets"
-	liveHeadsInfra   = "acme/infra"
-	liveHeadsTools   = "acme/tools"
+	liveHeadsWidgets    = "acme/widgets"
+	liveHeadsOldWidgets = "acme/old-widgets"
+	liveHeadsInfra      = "acme/infra"
+	liveHeadsTools      = "acme/tools"
 )
 
 // liveHeadsInput is one input of the results read: the repository scope of a check
@@ -77,7 +87,9 @@ type liveHeadsWorld struct {
 // issue selects, with an input whose read selects it, and the reads of the issue select no other
 // head. unread is each head the retention protects though no read of the issue selects it now, and
 // unordered each scope whose reads answer that they cannot order the issue's merges. outside is
-// each head of the copy that no read of any issue selects and the retention does not protect.
+// each head of the copy that no read of the stored rows selects and retention does not protect.
+// answers are the heads a read-only request learned from GitHub and carries for that request
+// alone. transient is each head selected only with those answers, never from the stored rows.
 type liveHeadsCase struct {
 	name, project string
 	seed          func(t *testing.T, world liveHeadsWorld, issue string)
@@ -85,6 +97,8 @@ type liveHeadsCase struct {
 	unread        []delivery.CIHead
 	unordered     []string
 	outside       []delivery.CIHead
+	answers       func(issue string) delivery.CommitPulls
+	transient     []liveHeadsSelected
 }
 
 // heads is every head the case names, each once: the ones the retention keeps, then the others.
@@ -221,6 +235,76 @@ func liveHeadsCases() []liveHeadsCase {
 			unread:    []delivery.CIHead{head(liveHeadsWidgets, liveHeadsUnorderedTimed), head(liveHeadsWidgets, liveHeadsUnorderedBare)},
 			unordered: []string{"", liveHeadsWidgets},
 		},
+		{
+			name: "a stored head under a renamed repository", project: "LIVEK",
+			seed: func(t *testing.T, world liveHeadsWorld, issue string) {
+				writeHead(t, world.database, liveHeadsOldWidgets, 110, liveHeadsRenamed, "open", issue)
+			},
+			selected: []liveHeadsSelected{{liveHeadsInput{"", none}, head(liveHeadsWidgets, liveHeadsRenamed)}},
+		},
+		{
+			name: "a deleted issue's orphan and independently linked head", project: "LIVEL",
+			seed: func(t *testing.T, world liveHeadsWorld, issue string) {
+				const deleted = "LIVEL-2"
+				if _, err := world.database.Pool.Exec(t.Context(), `
+					insert into issues (key, project_key, number, title, created_by, rank)
+					values ($1, 'LIVEL', 2, 'An issue to delete', '{"kind":"user","id":"alice"}', 'V')`, deleted); err != nil {
+					t.Fatalf("create the issue to delete: %v", err)
+				}
+				writeHead(t, world.database, liveHeadsWidgets, 120, liveHeadsDeleted, "open", deleted)
+				writeHead(t, world.database, liveHeadsInfra, 121, liveHeadsSurvivingLink, "open", deleted)
+				if _, err := world.database.Pool.Exec(t.Context(), `
+					insert into issue_external_links (issue_key, url, kind)
+					values ($1, 'https://github.com/acme/widgets/pull/120', 'pr')`, deleted); err != nil {
+					t.Fatalf("link the orphaned pull request from the issue to delete: %v", err)
+				}
+				linkPullRequests(t, world.handler, issue, "https://github.com/acme/infra/pull/121")
+				// Keep the production foreign keys: deleting the issue nulls both attributions
+				// and cascades its own link, but leaves the other issue's independent link.
+				for _, statement := range []string{
+					`delete from messages where issue_key = $1`,
+					`delete from asks where issue_key = $1`,
+					`delete from comments where issue_key = $1`,
+					`delete from issues where key = $1`,
+				} {
+					if _, err := world.database.Pool.Exec(t.Context(), statement, deleted); err != nil {
+						t.Fatalf("delete the issue and its items: %v", err)
+					}
+				}
+				var issues, links, unattributed, independent int
+				if err := world.database.Pool.QueryRow(t.Context(), `
+					select (select count(*) from issues where key = $1),
+						(select count(*) from issue_external_links where issue_key = $1),
+						(select count(*) from pull_request_heads where issue_key is null
+							and ((repo = $2 and number = 120) or (repo = $3 and number = 121))),
+						(select count(*) from issue_external_links where issue_key = $4
+							and url = 'https://github.com/acme/infra/pull/121')`,
+					deleted, liveHeadsWidgets, liveHeadsInfra, issue).Scan(&issues, &links, &unattributed, &independent); err != nil {
+					t.Fatalf("read the deletion's foreign-key effects: %v", err)
+				}
+				if issues != 0 || links != 0 || unattributed != 2 || independent != 1 {
+					t.Fatalf("after deletion: issues=%d links=%d unattributed heads=%d independent links=%d; want 0, 0, 2, 1",
+						issues, links, unattributed, independent)
+				}
+			},
+			selected: []liveHeadsSelected{{liveHeadsInput{"", none}, head(liveHeadsInfra, liveHeadsSurvivingLink)}},
+			outside:  []delivery.CIHead{head(liveHeadsWidgets, liveHeadsDeleted)},
+		},
+		{
+			name: "read-only answers beside an independently stored head", project: "LIVEM",
+			seed: func(t *testing.T, world liveHeadsWorld, issue string) {
+				writeHead(t, world.database, liveHeadsWidgets, 130, liveHeadsReadOnlyStored, "open", issue)
+			},
+			answers: func(issue string) delivery.CommitPulls {
+				return delivery.CommitPulls{AtHead: true, Heads: []delivery.PullRequestHead{{
+					Repo: liveHeadsWidgets, Number: 131, HeadSHA: liveHeadsTransient, BaseRef: "main",
+					State: "open", IssueKey: &issue, AttributionComplete: true,
+				}}}
+			},
+			selected:  []liveHeadsSelected{{liveHeadsInput{"", none}, head(liveHeadsWidgets, liveHeadsReadOnlyStored)}},
+			transient: []liveHeadsSelected{{liveHeadsInput{"", none}, head(liveHeadsWidgets, liveHeadsTransient)}},
+			outside:   []delivery.CIHead{head(liveHeadsWidgets, liveHeadsTransient)},
+		},
 	}
 }
 
@@ -232,7 +316,8 @@ func liveHeadsInputs() []liveHeadsInput {
 		liveHeadsOpen, liveHeadsNewest, liveHeadsScopedOpen, liveHeadsScopedMerge, liveHeadsGlobalWidgets,
 		liveHeadsGlobalInfra, liveHeadsBesideOpen, liveHeadsBesideOlder, liveHeadsBesideNewer, liveHeadsAloneOlder,
 		liveHeadsAloneNewer, liveHeadsLinked, liveHeadsShared, liveHeadsClosed, liveHeadsUnorderedTimed,
-		liveHeadsUnorderedBare, liveHeadsUnrelated}
+		liveHeadsUnorderedBare, liveHeadsUnrelated, liveHeadsRenamed, liveHeadsDeleted,
+		liveHeadsSurvivingLink, liveHeadsReadOnlyStored, liveHeadsTransient}
 	var inputs []liveHeadsInput
 	for _, scope := range []string{"", liveHeadsWidgets, liveHeadsInfra, liveHeadsTools} {
 		for _, at := range commits {
@@ -249,11 +334,12 @@ type liveHeadsRead struct {
 	ordered bool
 }
 
-// readLiveHeads is ciHeadsOf's answer for issue at input, in a writer's read of its own.
-func readLiveHeads(t *testing.T, served *server, issue string, input liveHeadsInput) liveHeadsRead {
+// readLiveHeads is ciHeadsOf's answer for issue at input, using the request's own reader and
+// canonicalizing its selections as the copy keys them.
+func readLiveHeads(t *testing.T, ctx context.Context, reader *comparisonReader, issue string, input liveHeadsInput) liveHeadsRead {
 	t.Helper()
-	ctx := t.Context()
-	heads, ordered, err := served.ciHeadsOf(ctx, issue, input.scope, newComparisonReader(ctx, served, input.at))
+	served := reader.server
+	heads, ordered, err := served.ciHeadsOf(ctx, issue, input.scope, reader)
 	if err != nil {
 		t.Fatalf("read the CI heads of %s in scope %q at %q: %v", issue, input.scope, input.at, err)
 	}
@@ -298,14 +384,21 @@ func liveHeadRows(t *testing.T, database *store.Store, head delivery.CIHead) [3]
 // rows of each protected head and deletes the rows of every other.
 func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 	t.Parallel()
-	handler, database, served := resultsGitHubServed(t,
-		map[string]bool{liveHeadsWidgets: true, liveHeadsInfra: true, liveHeadsTools: true}, nil, "main",
+	database, renames := renamedRepositoryStore(t, "LIVERENAME", liveHeadsOldWidgets, liveHeadsWidgets)
+	options := resultsGitHubOptions(t,
+		map[string]bool{liveHeadsWidgets: true, liveHeadsOldWidgets: true, liveHeadsInfra: true, liveHeadsTools: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
+	options.store, options.renames = database, renames
+	handler, _, _, served := newRegisteredTestServer(t, options)
 	world := liveHeadsWorld{handler: handler, database: database}
 	cases := liveHeadsCases()
 	issues := make([]string, len(cases))
+	now := time.Now().UTC()
 	for index, each := range cases {
 		issues[index] = issueInRepository(t, handler, each.project, liveHeadsWidgets, each.name).Key
+		for _, head := range each.heads() {
+			writeLiveHeadRevision(t, database, head, now.Add(-30*24*time.Hour))
+		}
 		each.seed(t, world, issues[index])
 	}
 
@@ -315,31 +408,64 @@ func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 	for index := range cases {
 		reads[index] = map[liveHeadsInput]liveHeadsRead{}
 		for _, input := range inputs {
-			read := readLiveHeads(t, served, issues[index], input)
+			read := readLiveHeads(t, t.Context(), newComparisonReader(t.Context(), served, input.at), issues[index], input)
 			reads[index][input] = read
 			for _, head := range read.heads {
 				union[head] = true
 			}
 		}
 	}
-	protectedList, err := served.deps.Attributor.CIHeadsTheResultsReadCanRead(t.Context(), database.Pool)
-	if err != nil {
-		t.Fatalf("read the heads the retention protects: %v", err)
-	}
-	protected := map[delivery.CIHead]bool{}
-	for _, head := range protectedList {
-		protected[head] = true
-	}
 
-	now := time.Now().UTC()
-	for _, each := range cases {
+	// Read each case with a read-only credential, carrying any GitHub answers only in the
+	// request's existing HeadAnswers. No read adds physical protection for a transient head.
+	readOnlyContext := context.WithValue(t.Context(), resolvedCallerKey{}, resolvedCaller{
+		actor: model.Actor{Credential: &model.Credential{ReadOnly: true}},
+	})
+	readOnly := make([]map[liveHeadsInput]liveHeadsRead, len(cases))
+	for index, each := range cases {
+		readOnly[index] = map[liveHeadsInput]liveHeadsRead{}
+		for _, input := range inputs {
+			reader := newComparisonReader(readOnlyContext, served, input.at)
+			if each.answers != nil {
+				reader.answers.Add(each.answers(issues[index]))
+			}
+			readOnly[index][input] = readLiveHeads(t, readOnlyContext, reader, issues[index], input)
+			if each.answers == nil {
+				before, after := reads[index][input], readOnly[index][input]
+				if before.ordered != after.ordered || !slices.Equal(before.heads, after.heads) {
+					t.Errorf("read-only ciHeadsOf(%s) in scope %q at %q = %+v, want the stored selection %+v",
+						issues[index], input.scope, input.at, after, before)
+				}
+			}
+			after := readLiveHeads(t, t.Context(), newComparisonReader(t.Context(), served, input.at), issues[index], input)
+			before := reads[index][input]
+			if before.ordered != after.ordered || !slices.Equal(before.heads, after.heads) {
+				t.Errorf("after the read-only read, stored ciHeadsOf(%s) in scope %q at %q = %+v, want unchanged %+v",
+					issues[index], input.scope, input.at, after, before)
+			}
+		}
 		for _, head := range each.heads() {
-			writeLiveHeadRevision(t, database, head, now.Add(-30*24*time.Hour))
+			if rows := liveHeadRows(t, database, head); rows != [3]int{1, 1, 1} {
+				t.Errorf("the copy holds %v rows of %s@%s before retention, want its aged head, check and status unchanged",
+					rows, head.Repo, head.HeadSHA)
+			}
 		}
 	}
 	deleted, err := served.deps.Attributor.DeleteCIHeadsTheResultsReadCannotRead(t.Context(), database.Pool, now)
 	if err != nil {
 		t.Fatalf("run the retention: %v", err)
+	}
+	rows, err := database.Pool.Query(t.Context(), `select repo, head_sha from ci_heads order by repo, head_sha`)
+	if err != nil {
+		t.Fatalf("read the heads surviving retention: %v", err)
+	}
+	protectedList, err := pgx.CollectRows(rows, pgx.RowToStructByPos[delivery.CIHead])
+	if err != nil {
+		t.Fatalf("collect the heads surviving retention: %v", err)
+	}
+	protected := map[delivery.CIHead]bool{}
+	for _, head := range protectedList {
+		protected[head] = true
 	}
 
 	kept, gone := [3]int{1, 1, 1}, [3]int{}
@@ -359,6 +485,25 @@ func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 				}
 				if rows := liveHeadRows(t, database, head); rows != kept {
 					t.Errorf("the copy holds %v rows (head, checks, statuses) of %s@%s after the retention, want %v: a read selects it", rows, head.Repo, head.HeadSHA, kept)
+				}
+			}
+			for _, selected := range append(slices.Clone(each.selected), each.transient...) {
+				head, input := selected.head, selected.input
+				if read := readOnly[index][input]; !slices.Contains(read.heads, head) {
+					t.Errorf("read-only ciHeadsOf(%s) in scope %q at %q selects %v, want %s@%s among them",
+						issues[index], input.scope, input.at, read.heads, head.Repo, head.HeadSHA)
+				}
+			}
+			readOnlySelected := maps.Clone(selectedBy)
+			for _, selected := range each.transient {
+				readOnlySelected[selected.head] = true
+			}
+			for _, input := range inputs {
+				for _, head := range readOnly[index][input].heads {
+					if !readOnlySelected[head] {
+						t.Errorf("read-only ciHeadsOf(%s) in scope %q at %q selects unexpected %s@%s",
+							issues[index], input.scope, input.at, head.Repo, head.HeadSHA)
+					}
 				}
 			}
 			for _, input := range inputs {

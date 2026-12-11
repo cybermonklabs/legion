@@ -4252,6 +4252,91 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			}
 		}
 	})
+
+	for index, route := range []string{"/api/v1/issues/%s/results", "/api/v2/issues/%s/checks"} {
+		t.Run("CI copy on "+fmt.Sprintf(route, "{key}"), func(t *testing.T) {
+			t.Parallel()
+			pair := newParityPair(t, fixtureAppPEM(t))
+			issue := pair.issue(t, ciRecordProject, ciCheckBlock("c1", ciCheckKept))
+			differing, absent := fmt.Sprintf("%040x", 0xaea000+index*2), fmt.Sprintf("%040x", 0xaea001+index*2)
+			pair.each(func(stack *parityStack) {
+				storeParityHead(t, stack.rig.database, 81, differing, issue, pair.clock.now())
+				storeParityHead(t, stack.rig.database, 82, absent, issue, pair.clock.now())
+				writeCIRecord(t, stack.rig.database, ciRecordRepo, differing, completedRun(211, ciCheckRun, "failure"))
+				settleAndQuiesce(t, stack.rig, stack.documentClock)
+			})
+			stack := pair.readOnly
+			callers := append([]readOnlyWalkToken{{name: "the broker token narrowed to read", token: parityReadOnlyToken}},
+				readOnlyPersonalTokens(t, stack.rig)...)
+			target := fmt.Sprintf(route, issue)
+			copyRows := func() [5]string {
+				var tables [5]string
+				if err := stack.rig.database.Pool.QueryRow(context.Background(), `
+					select
+						(select coalesce(jsonb_agg(to_jsonb(h) order by repo, head_sha), '[]'::jsonb)::text from ci_heads h),
+						(select coalesce(jsonb_agg(to_jsonb(c) order by repo, head_sha, app_id, check_run_id), '[]'::jsonb)::text from ci_head_checks c),
+						(select coalesce(jsonb_agg(to_jsonb(s) order by repo, head_sha, context), '[]'::jsonb)::text from ci_head_statuses s),
+						(select coalesce(jsonb_agg(to_jsonb(s) order by repo, head_sha, check_suite_id), '[]'::jsonb)::text from ci_head_suites s),
+						(select coalesce(jsonb_agg(to_jsonb(m) order by issue_key, check_block_id, repo, head_sha, field), '[]'::jsonb)::text from ci_parity_mismatches m)
+				`).Scan(&tables[0], &tables[1], &tables[2], &tables[3], &tables[4]); err != nil {
+					t.Fatalf("snapshot the CI-copy tables and retained comparison record: %v", err)
+				}
+				return tables
+			}
+			before, stored := copyRows(), countStoredRows(t, stack.rig.database)
+			var answers []string
+			for _, caller := range callers {
+				calls := stack.calls.snapshot()
+				readOnly := stack.rig.serve(caller.presenting(t, pair.caller, http.MethodGet, target, nil))
+				awaitBackgroundWrites(t, stack.rig.served)
+				if readOnly.Code != http.StatusOK {
+					t.Fatalf("%s answered %d %s, want 200", caller.name, readOnly.Code, readOnly.Body.String())
+				}
+				answers = append(answers, readOnly.Body.String())
+				if asked := stack.calls.since(calls); len(asked) != 0 {
+					t.Errorf("%s sent GitHub the requests %v, want none", caller.name, asked)
+				}
+				if after := copyRows(); after != before {
+					t.Errorf("%s changed CI-copy tables:\nbefore %v\nafter %v", caller.name, before, after)
+				}
+				if after := countStoredRows(t, stack.rig.database); after != stored {
+					t.Errorf("%s changed pull request heads, branch facts or events from %+v to %+v", caller.name, stored, after)
+				}
+				var enrolled int
+				if err := stack.rig.database.Pool.QueryRow(t.Context(),
+					`select count(*) from ci_heads where repo = $1 and head_sha = $2`, ciRecordRepo, absent).Scan(&enrolled); err != nil {
+					t.Fatalf("read the absent head after %s: %v", caller.name, err)
+				}
+				if enrolled != 0 {
+					t.Errorf("%s enrolled the absent head %d times after detached work ended, want none", caller.name, enrolled)
+				}
+			}
+
+			calls := stack.calls.snapshot()
+			writer := stack.rig.serve(pair.caller.presenting(t, http.MethodGet, target, parityWriterToken, nil))
+			awaitBackgroundWrites(t, stack.rig.served)
+			if writer.Code != http.StatusOK {
+				t.Fatalf("the writer answered %d %s, want 200", writer.Code, writer.Body.String())
+			}
+			for index, answer := range answers {
+				if answer != writer.Body.String() {
+					t.Errorf("%s answered %s, want the writer's %s", callers[index].name, answer, writer.Body.String())
+				}
+			}
+			if asked := stack.calls.since(calls); len(asked) != 0 {
+				t.Errorf("the writer sent GitHub the requests %v, want none", asked)
+			}
+			var enrolled, revised bool
+			if err := stack.rig.database.Pool.QueryRow(context.Background(),
+				`select enrolled_at is not null, revision is not null from ci_heads where repo = $1 and head_sha = $2`,
+				ciRecordRepo, absent).Scan(&enrolled, &revised); err != nil {
+				t.Fatalf("read the writer's absent-head enrollment: %v", err)
+			}
+			if !enrolled || revised {
+				t.Errorf("the writer left the absent head enrolled %t with a revision %t, want enrolled with no revision", enrolled, revised)
+			}
+		})
+	}
 }
 
 // readOnlyResultsGitHub is the GitHub TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter

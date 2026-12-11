@@ -241,9 +241,9 @@ func (w *inboxWatch) seen(t *testing.T) []string {
 	return slices.Clone(w.revisions)
 }
 
-// wantRevision fails the test for each fact of rev, a revision with one check run and one status,
-// that the copy does not hold as rev's: the head's number and flags, each field of the check run
-// and each field of the status, each row written by rev.
+// wantRevision checks that the copy holds the head at rev.Seq with Held true and rev's settled
+// and complete flags, one check run, and one status under rev's context. It compares the check-run
+// and status fields named in the tables below, including each row's revision.
 func wantRevision(t *testing.T, copied delivery.CopiedHead, statuses map[string]delivery.CopiedStatus, rev cievidence.Revision) {
 	t.Helper()
 	revision := int64(rev.Seq)

@@ -571,7 +571,8 @@ func TestReadWindowKeepsAnApprovalReplacedBetweenItsReads(t *testing.T) {
 // the push that names its head; later revisions can omit earlier runs or contain older
 // observations. The copy retains those runs and applies the contract's order, so a failed check
 // is neither lost nor restored by a late observation. Passing and running follow the conclusion
-// classes and the contexts' states. All three lists come from the reduced view, never the row's
+// classes, including pending and waiting as not completed, and the contexts' states.
+// All three lists come from the reduced view, never the row's
 // failed_checks column. A prior-release row whose listener-supplied groups omit action_required
 // still decodes without inventing a passing or running outcome.
 func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
@@ -622,6 +623,10 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 100, ""}, {"docs", 101, "neutral"}, {"lint", 102, "skipped"}},
 				windowStatus{Context: "deploy", State: "pending", CreatedAt: "2026-01-01T00:01:00Z"}))
 		}, "checks=h1 failed=[] passed=[docs lint] running=[ci-ok deploy] unread=false"},
+		{"pending and waiting conclusions still run", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+			seedApprovedSeven(t, ctx, pool, "h1")
+			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"build", 100, "pending"}, {"ci-ok", 101, "waiting"}}))
+		}, "checks=h1 failed=[] passed=[] running=[build ci-ok] unread=false"},
 		{"a running check that completes", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
 			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 100, ""}}))

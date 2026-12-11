@@ -1685,9 +1685,9 @@ func requireRefused(t *testing.T, errs <-chan error, subject string, request fun
 // with Bind, then Fetch and Ack), on a connection whose inbox prefix is the reader's
 // (natsgrant.DispatchCIRevisionsInbox), which sits under the reply root so that the root's export
 // reaches its replies, and makes, changes and deletes no consumer of the stream and reads none of
-// its stored messages. On a server of its own whose admin makes the stream and the durable as the
-// topology table declares them (testnats.CIRevisionsInterim), a client holding the grant binds the
-// durable, fetches a revision the admin published and acknowledges it, after which the durable
+// its stored messages. On a server of its own whose admin makes the stream and the durable from
+// topology.Declared(), with one replica for the fixture's single server, a client holding the
+// grant binds the durable, fetches a revision the admin published and acknowledges it, after which the durable
 // holds nothing pending and nothing awaiting acknowledgement; the server's refusal of any of those
 // calls fails the row at once, naming it. The same client is then refused, each as the server's
 // permissions violation naming the call's subject, a create of another durable on the stream, an
@@ -1701,12 +1701,12 @@ func TestDispatchsGrantBindsTheCIRevisionsDurable(t *testing.T) {
 	require.True(t, natsserver.SubjectMatchesFilter(natsgrant.DispatchCIRevisionsInbox+".Fq3kZ.7", natsgrant.ReplyRoot+".>"),
 		"the reply root's export %s.> does not reach a reply under the reader's prefix %s", natsgrant.ReplyRoot, natsgrant.DispatchCIRevisionsInbox)
 	seed, public := testnats.User(t)
-	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grantOf(natsgrant.Dispatch("example-dispatch"))})
+	server := testnats.LargeFileStoreLimit.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grantOf(natsgrant.Dispatch("example-dispatch"))})
 	admin := testnats.Connect(t, server.AdminURL)
 	t.Cleanup(admin.Close)
 	adminJS, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	stream, durable := testnats.CIRevisionsInterim()
+	stream, durable := testnats.CIRevisions(t)
 	_, err = adminJS.AddStream(&stream)
 	require.NoError(t, err, "make the revisions stream")
 	_, err = adminJS.AddConsumer(cievidence.RevisionsStream, &durable)
