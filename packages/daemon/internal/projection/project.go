@@ -200,7 +200,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	}
 	// Read the phase rows and design gates for every issue in the state, and the pull requests
 	// for every projected issue, before the loop below. The loop makes no statement of its own.
-	// Each bulk read answers an issue what its read by key answers of what this state reads
+	// Each bulk read answers an issue what its read by key answers it of what this state reads
 	// (record.Store.AllPhases beside Phases, PullRequestSetsAndMergesOf beside PullRequestSetsOf and
 	// MergePullRequest, Gates beside GatesOf), and leaves the rest out: the phase rows are read for
 	// the issues of project alone, as the assignments above are, with only the columns this state
@@ -213,9 +213,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	// Read each projected issue's pull requests once. The set includes each pull request on
-	// the branch of its plan's task and each pull request it links, in any repository
-	// (dispatch://INFRA-5910 D2), which the issue serves under `pullRequests`. The merge is the own
+	// Read each projected issue's pull requests once. The set is each pull request on
+	// the branch of its plan's task and each pull request it links, in any repository,
+	// which the issue serves under `pullRequests`. The merge is the own
 	// pull request of the task that merges, or of the issue where it has no plan rows: what the
 	// issue serves as its own pull request, open or merged, the pull request whose round's wait it
 	// serves where none of its set is open (issuePullRequest), and the one pull request of the set
@@ -575,12 +575,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	}
 	for i, entry := range line {
 		key := entry.Issue.Key
-		if !showIssue(key) {
+		view, shown := projected.Issues[key]
+		if !shown {
 			continue
 		}
 		holds := entry.Holds
 		standsIn := bandPart{entry.Band, entry.Part}
-		view := projected.Issues[key]
 		view.WaitingLine = &api.WaitingLineView{
 			Place: i + 1, Length: len(line),
 			Part: entry.Part.String(), Kind: entry.Kind.String(),
@@ -643,10 +643,10 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		ownByKey[issue.Key] = issue
 	}
 	for _, issue := range own {
-		if !showIssue(issue.Key) {
+		view, shown := projected.Issues[issue.Key]
+		if !shown {
 			continue
 		}
-		view := projected.Issues[issue.Key]
 		view.Rank = issue.Rank
 		if root, recorded := ownByKey[issue.Tree]; recorded {
 			view.RootRank = root.Rank
@@ -680,14 +680,14 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// resume (dispatch://INFRA-3320, R4). Another project's root carries none, since this pass
 	// reads the lifecycles of this daemon's project alone.
 	for _, issue := range own {
-		if !showIssue(issue.Key) {
+		view, shown := projected.Issues[issue.Key]
+		if !shown {
 			continue
 		}
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 			continue
 		}
 		_, runs := running[issue.Key]
-		view := projected.Issues[issue.Key]
 		view.TreeRuns = &runs
 		projected.Issues[issue.Key] = view
 	}
@@ -707,7 +707,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// status says (record.QuietTrees), so the lookup below cannot miss.
 	quiet := quietTrees(own, claims, in.Now)
 	for _, issue := range own {
-		if !showIssue(issue.Key) {
+		view, shown := projected.Issues[issue.Key]
+		if !shown {
 			continue
 		}
 		if _, live := trees[issue.Tree]; !live {
@@ -715,7 +716,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 		measure := quiet[issue.Tree]
 		movedAt, hours := measure.MovedAt, measure.Quiet.Hours()
-		view := projected.Issues[issue.Key]
 		view.TreeMovedAt, view.QuietHours = &movedAt, &hours
 		projected.Issues[issue.Key] = view
 	}
