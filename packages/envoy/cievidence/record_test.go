@@ -1,6 +1,7 @@
 package cievidence_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"go/ast"
 	"maps"
@@ -243,5 +244,79 @@ func TestAReadAnswerCarriesItsBoundaryAndReadTime(t *testing.T) {
 	differing.Seq = answer.Read.Boundary + 1
 	if got := cievidence.CompareRun(differing, runs[1]); got != cievidence.Unresolved {
 		t.Errorf("the answer against a differing completion taken after its boundary is %s, want unresolved", got)
+	}
+}
+
+// TestARecordWithNoSuiteEncodesAsBefore holds a record of no check suite, its suites nil or empty,
+// to the JSON the contract wrote before it had suites, byte for byte: neither the record's JSON
+// nor its revision's text names check_suites. A revision's text as a writer from before suites
+// wrote it decodes to the record with no suite.
+func TestARecordWithNoSuiteEncodesAsBefore(t *testing.T) {
+	// preSuiteRecord and preSuiteText are a record and a revision's text in the shape the contract
+	// wrote them before it had check suites.
+	type preSuiteRecord struct {
+		Head      cievidence.Head       `json:"head"`
+		CheckRuns []cievidence.CheckRun `json:"check_runs"`
+		Statuses  []cievidence.Status   `json:"statuses"`
+	}
+	type preSuiteText struct {
+		Kind        string         `json:"kind"`
+		Seq         uint64         `json:"seq"`
+		LowestSeq   uint64         `json:"lowest_seq"`
+		Settled     bool           `json:"settled"`
+		Complete    bool           `json:"complete"`
+		AnswersRead bool           `json:"answers_read"`
+		Record      preSuiteRecord `json:"record"`
+	}
+	withRuns := revisionOf(everyFieldRun(9901), everyFieldRun(9902))
+	withRuns.Record.Statuses = []cievidence.Status{everyFieldStatus("ci/preview", 7501, cievidence.StateSuccess)}
+	bare := cievidence.Revision{Seq: 7, LowestSeq: 7, Complete: true, Record: cievidence.Record{Head: testHead}}
+	for _, base := range []struct {
+		name     string
+		revision cievidence.Revision
+	}{{"a record of runs and statuses", withRuns}, {"a record of no run and no status", bare}} {
+		for _, none := range []struct {
+			name   string
+			suites []cievidence.CheckSuite
+		}{{"nil", nil}, {"empty", []cievidence.CheckSuite{}}} {
+			t.Run(base.name+", its suites "+none.name, func(t *testing.T) {
+				revision := base.revision
+				revision.Record.CheckSuites = none.suites
+				before := preSuiteRecord{Head: revision.Record.Head, CheckRuns: revision.Record.CheckRuns, Statuses: revision.Record.Statuses}
+				record, err := json.Marshal(revision.Record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(record), `"check_suites"`) {
+					t.Fatalf("the record's JSON names check_suites: %s", record)
+				}
+				wantRecord, err := json.Marshal(before)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(record, wantRecord) {
+					t.Fatalf("the record's JSON is\n%s\nwant, as before suites,\n%s", record, wantRecord)
+				}
+				text, err := cievidence.EncodeRevision(revision)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantText, err := json.Marshal(preSuiteText{
+					Kind: "ci-revision", Seq: revision.Seq, LowestSeq: revision.LowestSeq, Settled: revision.Settled,
+					Complete: revision.Complete, AnswersRead: revision.AnswersRead, Record: before,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if plain := inflate(t, text); !bytes.Equal(plain, wantText) {
+					t.Fatalf("the revision's text is\n%s\nwant, as before suites,\n%s", plain, wantText)
+				}
+				want := revision
+				want.Record.CheckSuites = nil
+				if decoded := decode(t, revision, deflate(t, wantText)); !reflect.DeepEqual(decoded, want) {
+					t.Fatalf("the revision's text as written before suites reads back as\n%+v\nwant\n%+v", decoded, want)
+				}
+			})
+		}
 	}
 }

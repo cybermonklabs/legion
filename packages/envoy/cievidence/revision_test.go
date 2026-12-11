@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +69,36 @@ func inflate(t *testing.T, text []byte) []byte {
 		t.Fatalf("decompress a revision's text: %v", err)
 	}
 	return plain
+}
+
+// unchecked is revision's text as EncodeRevision writes it, its JSON compressed, written with none
+// of EncodeRevision's rules: the text a writer that bypasses EncodeRevision publishes.
+func unchecked(t *testing.T, revision cievidence.Revision) []byte {
+	t.Helper()
+	plain, err := json.Marshal(struct {
+		Kind string `json:"kind"`
+		cievidence.Revision
+	}{Kind: "ci-revision", Revision: revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return deflate(t, plain)
+}
+
+// fullSuite is check suite id with every member: a workflow path, a workflow run and that run's
+// attempts numbered 1 to attempts, each started an hour after the last.
+func fullSuite(id int64, attempts int) cievidence.CheckSuite {
+	suite := cievidence.CheckSuite{ID: id, WorkflowPath: ".github/workflows/ci.yaml", WorkflowRunID: 12000000000 + id}
+	for number := 1; number <= attempts; number++ {
+		suite.Attempts = append(suite.Attempts, cievidence.WorkflowAttempt{Number: number, StartedAt: observedAt.Add(time.Duration(number) * time.Hour)})
+	}
+	return suite
+}
+
+// workflowPath is a workflow path of size bytes, each an ASCII character.
+func workflowPath(size int) string {
+	const dir, ext = ".github/workflows/", ".yaml"
+	return dir + strings.Repeat("a", size-len(dir)-len(ext)) + ext
 }
 
 // TestARevisionDecodesToTheRecordItCarries holds a revision to the record it carries, whole,
@@ -310,6 +342,191 @@ func TestRevisionNewerOrdersBySequence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := cievidence.RevisionNewer(held, tc.incoming); got != tc.want {
 				t.Fatalf("RevisionNewer(%d of %s, %d of %s) = %t, want %t", held.Seq, held.Head(), tc.incoming.Seq, tc.incoming.Head(), got, tc.want)
+			}
+		})
+	}
+}
+
+// TestARevisionWithCheckSuitesDecodes holds a revision to the check suites of the record it
+// carries, whole, through its text on its head's subject: suites with every member, a workflow
+// path, a workflow run id and attempts; suites known only by their ids, or by some of their
+// members; and suites of a record with no check run and no status. Each suite's text names each
+// member the suite holds and leaves out each it does not.
+func TestARevisionWithCheckSuitesDecodes(t *testing.T) {
+	withRuns := revisionOf(everyFieldRun(9701), everyFieldRun(9702))
+	withRuns.Record.Statuses = []cievidence.Status{everyFieldStatus("ci/preview", 7401, cievidence.StateSuccess)}
+	withRuns.Record.CheckSuites = []cievidence.CheckSuite{fullSuite(41200330001, 3), fullSuite(41200330002, 1)}
+	idsOnly := revisionOf(everyFieldRun(9703))
+	idsOnly.Record.CheckSuites = []cievidence.CheckSuite{{ID: 41200330003}, {ID: 41200330004}}
+	someMembers := revisionOf(everyFieldRun(9704))
+	someMembers.Record.CheckSuites = []cievidence.CheckSuite{
+		{ID: 41200330005, WorkflowPath: "dynamic/github-code-scanning/codeql"},
+		{ID: 41200330006, WorkflowRunID: 12041200330006},
+		{ID: 41200330007, Attempts: fullSuite(41200330007, 2).Attempts},
+	}
+	noRuns := cievidence.Revision{
+		Seq: 9, LowestSeq: 8, Complete: true,
+		Record: cievidence.Record{Head: testHead, CheckSuites: []cievidence.CheckSuite{fullSuite(41200330008, 2), {ID: 41200330009}}},
+	}
+	for _, tc := range []struct {
+		name     string
+		revision cievidence.Revision
+	}{
+		{"a record of runs, statuses and suites with every member", withRuns},
+		{"a record of suites known only by their ids", idsOnly},
+		{"a record of suites known by some of their members", someMembers},
+		{"a record of suites and no run and no status", noRuns},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text, err := cievidence.EncodeRevision(tc.revision)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if decoded := decode(t, tc.revision, text); !reflect.DeepEqual(decoded, tc.revision) {
+				t.Fatalf("the revision read back is\n%+v\nwant\n%+v", decoded, tc.revision)
+			}
+			var members struct {
+				Record struct {
+					CheckSuites []map[string]json.RawMessage `json:"check_suites"`
+				} `json:"record"`
+			}
+			plain := inflate(t, text)
+			if err := json.Unmarshal(plain, &members); err != nil {
+				t.Fatal(err)
+			}
+			if len(members.Record.CheckSuites) != len(tc.revision.Record.CheckSuites) {
+				t.Fatalf("the revision's text holds %d check suites, want %d: %s", len(members.Record.CheckSuites), len(tc.revision.Record.CheckSuites), plain)
+			}
+			for i, suite := range tc.revision.Record.CheckSuites {
+				want := []string{"id"}
+				if suite.WorkflowPath != "" {
+					want = append(want, "workflow_path")
+				}
+				if suite.WorkflowRunID != 0 {
+					want = append(want, "workflow_run_id")
+				}
+				if len(suite.Attempts) > 0 {
+					want = append(want, "attempts")
+				}
+				slices.Sort(want)
+				if got := slices.Sorted(maps.Keys(members.Record.CheckSuites[i])); !slices.Equal(got, want) {
+					t.Errorf("check suite %d's text names the members %q, want %q", suite.ID, got, want)
+				}
+				var attempts []map[string]json.RawMessage
+				if raw, ok := members.Record.CheckSuites[i]["attempts"]; ok {
+					if err := json.Unmarshal(raw, &attempts); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, attempt := range attempts {
+					if got := slices.Sorted(maps.Keys(attempt)); !slices.Equal(got, []string{"run_attempt", "run_started_at"}) {
+						t.Errorf("an attempt of check suite %d's text names the members %q, want run_attempt and run_started_at", suite.ID, got)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestACheckSuiteProblemRefusesEachBreach holds a revision's check suites to the contract's rules,
+// each at its bound: EncodeRevision writes no revision that breaks one, and DecodeRevision refuses,
+// with a *cievidence.NotARevisionError, the text of one that a writer bypassing EncodeRevision
+// publishes. A suite's id is positive and its workflow run id not negative; its workflow path is
+// UTF-8 with no U+0000, of at most 1,000 bytes; it holds at most 100 attempts, each numbered from
+// 1 and with a start time; and attempt numbers and suite ids are each once and ascending. A
+// workflow path that is no UTF-8 is held to EncodeRevision alone: no JSON text carries one, since
+// JSON's decoder reads each byte of it that is no UTF-8 as U+FFFD.
+func TestACheckSuiteProblemRefusesEachBreach(t *testing.T) {
+	attempt := func(number int) cievidence.WorkflowAttempt {
+		return cievidence.WorkflowAttempt{Number: number, StartedAt: observedAt.Add(time.Duration(number) * time.Hour)}
+	}
+	withSuites := func(suites ...cievidence.CheckSuite) cievidence.Revision {
+		revision := revisionOf(everyFieldRun(9801))
+		revision.Record.CheckSuites = suites
+		return revision
+	}
+	// The text written without EncodeRevision's rules is EncodeRevision's own where the revision
+	// keeps them, so DecodeRevision refuses each breach below for the breach alone.
+	valid := withSuites(fullSuite(41200330001, 2), cievidence.CheckSuite{ID: 41200330002})
+	text, err := cievidence.EncodeRevision(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain, own := inflate(t, unchecked(t, valid)), inflate(t, text); !bytes.Equal(plain, own) {
+		t.Fatalf("the text written without EncodeRevision's rules is\n%s\nwant EncodeRevision's\n%s", plain, own)
+	}
+	if decoded := decode(t, valid, text); !reflect.DeepEqual(decoded, valid) {
+		t.Fatalf("the revision read back is\n%+v\nwant\n%+v", decoded, valid)
+	}
+	for _, tc := range []struct {
+		name  string
+		suite cievidence.CheckSuite
+	}{
+		{"a suite of its id alone", cievidence.CheckSuite{ID: 1}},
+		{"a workflow path of 1,000 bytes", cievidence.CheckSuite{ID: 1, WorkflowPath: workflowPath(1000)}},
+		{"a workflow path of 500 two-byte characters, 1,000 bytes", cievidence.CheckSuite{ID: 1, WorkflowPath: strings.Repeat("é", 500)}},
+		{"a workflow run id of 0", cievidence.CheckSuite{ID: 1, WorkflowPath: workflowPath(40), Attempts: []cievidence.WorkflowAttempt{attempt(1)}}},
+		{"100 attempts", fullSuite(1, 100)},
+		{"attempts numbered 1 and 3", cievidence.CheckSuite{ID: 1, Attempts: []cievidence.WorkflowAttempt{attempt(1), attempt(3)}}},
+	} {
+		t.Run("at the bound, "+tc.name, func(t *testing.T) {
+			revision := withSuites(tc.suite)
+			if decoded := roundTrip(t, revision); !reflect.DeepEqual(decoded, revision) {
+				t.Fatalf("the revision read back is\n%+v\nwant\n%+v", decoded, revision)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		suites []cievidence.CheckSuite
+		why    string
+		// encodeOnly says no JSON text carries the breach, so EncodeRevision alone is held to it.
+		encodeOnly bool
+	}{
+		{name: "a suite id of 0", suites: []cievidence.CheckSuite{{ID: 0}}, why: "a check suite has the id 0"},
+		{name: "a negative suite id", suites: []cievidence.CheckSuite{{ID: -1}}, why: "a check suite has the id -1"},
+		{name: "a workflow path that is no UTF-8", suites: []cievidence.CheckSuite{{ID: 1, WorkflowPath: ".github/workflows/ci\xff.yaml"}},
+			why: "check suite 1's workflow path is not UTF-8", encodeOnly: true},
+		{name: "a workflow path holding U+0000", suites: []cievidence.CheckSuite{{ID: 1, WorkflowPath: ".github/workflows/ci\x00.yaml"}},
+			why: "check suite 1's workflow path holds U+0000"},
+		{name: "a workflow path of 1,001 bytes", suites: []cievidence.CheckSuite{{ID: 1, WorkflowPath: workflowPath(1001)}},
+			why: "check suite 1's workflow path is 1001 bytes, above 1000"},
+		{name: "a workflow path of 501 characters, 1,001 bytes", suites: []cievidence.CheckSuite{{ID: 1, WorkflowPath: "a" + strings.Repeat("é", 500)}},
+			why: "check suite 1's workflow path is 1001 bytes, above 1000"},
+		{name: "a negative workflow run id", suites: []cievidence.CheckSuite{{ID: 1, WorkflowRunID: -1}}, why: "check suite 1 has the workflow run id -1"},
+		{name: "101 attempts", suites: []cievidence.CheckSuite{fullSuite(1, 101)}, why: "check suite 1 holds 101 attempts, above 100"},
+		{name: "an attempt numbered 0", suites: []cievidence.CheckSuite{{ID: 1, Attempts: []cievidence.WorkflowAttempt{attempt(0)}}},
+			why: "check suite 1 has an attempt numbered 0"},
+		{name: "an attempt numbered -1", suites: []cievidence.CheckSuite{{ID: 1, Attempts: []cievidence.WorkflowAttempt{attempt(1), attempt(-1)}}},
+			why: "check suite 1 has an attempt numbered -1"},
+		{name: "an attempt number twice", suites: []cievidence.CheckSuite{{ID: 1, Attempts: []cievidence.WorkflowAttempt{attempt(1), attempt(1)}}},
+			why: "attempt 1 of check suite 1 is in it twice"},
+		{name: "attempt numbers out of order", suites: []cievidence.CheckSuite{{ID: 1, Attempts: []cievidence.WorkflowAttempt{attempt(2), attempt(1)}}},
+			why: "attempt 1 of check suite 1 follows its attempt 2"},
+		{name: "an attempt with no start time", suites: []cievidence.CheckSuite{{ID: 1, Attempts: []cievidence.WorkflowAttempt{{Number: 1}}}},
+			why: "attempt 1 of check suite 1 has no start time"},
+		{name: "a suite id twice", suites: []cievidence.CheckSuite{fullSuite(7, 1), {ID: 7}}, why: "check suite 7 is in the record twice"},
+		{name: "suite ids out of order", suites: []cievidence.CheckSuite{{ID: 8}, {ID: 7}}, why: "check suite 7 follows check suite 8"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			revision := withSuites(tc.suites...)
+			if _, err := cievidence.EncodeRevision(revision); err == nil || !strings.Contains(err.Error(), tc.why) {
+				t.Errorf("EncodeRevision answers %v, want a refusal naming %q", err, tc.why)
+			}
+			if tc.encodeOnly {
+				return
+			}
+			subject := cievidence.HeadSubject(revision.Head())
+			decoded, err := cievidence.DecodeRevision(subject, unchecked(t, revision))
+			var refusal *cievidence.NotARevisionError
+			if !errors.As(err, &refusal) {
+				t.Fatalf("DecodeRevision answers the revision %d of %s, %v; want a *NotARevisionError", decoded.Seq, decoded.Head(), err)
+			}
+			if refusal.Subject != subject || !strings.Contains(refusal.Reason, tc.why) {
+				t.Fatalf("the refusal is %q on %q, want one naming %q on %q", refusal.Reason, refusal.Subject, tc.why, subject)
+			}
+			if !reflect.DeepEqual(decoded, cievidence.Revision{}) {
+				t.Fatalf("a refused message decodes to the revision %d of %s, want nothing", decoded.Seq, decoded.Head())
 			}
 		})
 	}
