@@ -101,10 +101,7 @@ func refusalTree(t *testing.T, document, tableID string) *pmdoc.Node {
 		t.Fatal(err)
 	}
 	if tableID != "" {
-		if tree.Children[0].Attrs == nil {
-			tree.Children[0].Attrs = pmdoc.Attrs{}
-		}
-		tree.Children[0].Attrs[pmdoc.BlockIDAttr] = tableID
+		tree.Children[0].Attrs.BlockID = pmdoc.Some(tableID)
 	}
 	return tree
 }

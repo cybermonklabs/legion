@@ -87,6 +87,9 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization",
 		"envoy-infra:gcp:TailnetIdentity",
 		"envoy-infra:gcp:DispatchCluster",
+		"envoy-infra:aws:DispatchPeer", "envoy-infra:aws:DispatchDatabaseServer", "envoy-infra:aws:DispatchListener",
+		"envoy-infra:aws:DispatchTailnet", "envoy-infra:aws:DispatchPrivateDns", "envoy-infra:aws:DispatchSignIn",
+		"envoy-infra:aws:DispatchBroker",
 	}, slices.Collect(maps.Keys(s.Types)))
 	// One callout type for every NATS component, the AWS one's authorization and the hubs', so a
 	// consumer running both writes it alike; core refuses a callout without its issuer, its xkey or
@@ -352,9 +355,10 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
-	// The served and former addresses and the trusted proxy ranges are optional lists of strings,
-	// none a secret: origins and CIDRs, rendered as plain settings.
-	for _, input := range []string{"servedOrigins", "formerOrigins", "trustedProxyRanges"} {
+	// The served and former addresses, the sites that may frame the conversation page and the
+	// trusted proxy ranges are optional lists of strings, none a secret: origins and CIDRs,
+	// rendered as plain settings.
+	for _, input := range []string{"servedOrigins", "formerOrigins", "conversationFrameOrigins", "trustedProxyRanges"} {
 		require.Equal(t, "array", dispatch.InputProperties[input].Type, input)
 		require.Equal(t, "string", dispatch.InputProperties[input].Items.Type, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)
@@ -403,11 +407,13 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.False(t, dispatch.InputProperties["regionalNetwork"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "regionalNetwork")
 	// callerOwnsNetworkAdmissionAndSeedIam, which leaves out the Router, the RouterNat, the
-	// Connection and the NATS seed's four grants, and natsSeedGrantsByUid, false to leave out its two
-	// grants by uid, are optional plain booleans, not secret: each decides which resources register,
-	// so neither is another resource's output, and a stack that sets neither sends no property,
-	// keeping what it registered before they existed.
-	for _, input := range []string{"callerOwnsNetworkAdmissionAndSeedIam", "natsSeedGrantsByUid"} {
+	// Connection and the NATS seed's four grants, natsSeedGrantsByUid, false to leave out its two
+	// grants by uid, and sharedAgentToken, false to generate no shared agent token and render
+	// DISPATCH_AGENT_TOKEN nowhere, are optional plain booleans, not secret: each decides which
+	// resources register, so none is another resource's output, and a stack that sets none sends no
+	// property, keeping what it registered before they existed. The shared token itself stays the
+	// agentToken output's, a secret (below).
+	for _, input := range []string{"callerOwnsNetworkAdmissionAndSeedIam", "natsSeedGrantsByUid", "sharedAgentToken"} {
 		require.Equal(t, "boolean", dispatch.InputProperties[input].Type, input)
 		require.True(t, dispatch.InputProperties[input].Plain, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)
@@ -441,11 +447,16 @@ func TestSchemaServesTheNatsServiceComponentWithNoSecretInput(t *testing.T) {
 	// The callout is the shared nats:AuthCallout, as the hubs' authCallout is.
 	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", s.Types["envoy-infra:aws:Authorization"].Properties["callout"].Ref)
 	require.Equal(t, "boolean", s.Types["envoy-infra:aws:Authorization"].Properties["privateProjects"].Type)
-	// Every input is required but the authorization and what belongs to it, and the optional
-	// settings.
+	// Only the images and the tailnet credentials are required: every other input names an
+	// existing piece or sets a value, and the component makes the piece or derives the value.
 	require.ElementsMatch(t, []string{
-		"authorization", "configHeader", "configPath", "tailnetEphemeral", "waitForSteadyState", "adopt",
-	}, optionalInputs(nats.InputProperties, nats.RequiredInputs))
+		"natsImage", "tailscaleImage", "tailnetHostname", "tailnetTags", "tailnetClientSecretArn",
+	}, nats.RequiredInputs)
+	// What it runs on, named or made, is an output, so a second component takes the first's.
+	for _, output := range []string{"vpcId", "securityGroupId", "clusterArn", "cloudMapNamespaceId", "cloudMapNamespaceName", "executionRoleArn", "taskRoleArn"} {
+		require.Equal(t, "string", nats.Properties[output].Type, output)
+	}
+	require.Equal(t, "array", nats.Properties["subnetIds"].Type)
 }
 
 func TestSchemaServesTheWebhookListenerComponentWithNoSecretInput(t *testing.T) {
@@ -456,23 +467,35 @@ func TestSchemaServesTheWebhookListenerComponentWithNoSecretInput(t *testing.T) 
 	for name, input := range listener.InputProperties {
 		require.False(t, input.Secret, "%s is not a secret input", name)
 	}
-	// Every input is required but the seed, each webhook's inputs, the verdict App's id, adopt and
-	// the sender limit.
-	require.ElementsMatch(t, []string{
-		"seedSecretArn", "githubWebhookSecretArn", "slackSigningSecretArn", "reviewerAppId", "verdictAppId", "mentionTrigger", "adopt",
-		"senderMessagesPerMinute", "senderMessageBurst",
-	}, optionalInputs(listener.InputProperties, listener.RequiredInputs))
+	// Only what has no safe value is required: the image, the machine id, the NATS URLs and the
+	// webhooks the listener serves, whose own inputs the resolver requires while one is listed.
+	require.ElementsMatch(t, []string{"machineId", "natsUrls", "image", "webhooks"}, listener.RequiredInputs)
+	for _, output := range []string{"vpcId", "securityGroupId", "clusterArn", "cloudMapNamespaceId", "cloudMapNamespaceName", "executionRoleArn", "taskRoleArn", "apiTokenSecretArn"} {
+		require.Equal(t, "string", listener.Properties[output].Type, output)
+	}
+	require.Equal(t, "array", listener.Properties["subnetIds"].Type)
 }
 
-// optionalInputs are the names in properties that required does not list.
-func optionalInputs[V any](properties map[string]V, required []string) []string {
-	var optional []string
-	for name := range properties {
-		if !slices.Contains(required, name) {
-			optional = append(optional, name)
-		}
+// aws:Dispatch requires only the image, the Envoy it talks to and nothing else; every value a
+// consumer feeds from another resource is an Input, and its object inputs carry their own tokens.
+func TestSchemaServesTheAWSDispatchComponent(t *testing.T) {
+	schema := servedSchema(t)
+	dispatch, ok := schema.Resources["envoy-infra:aws:Dispatch"]
+	require.True(t, ok, "the schema lists envoy-infra:aws:Dispatch")
+	require.True(t, dispatch.IsComponent)
+	require.ElementsMatch(t, []string{"image", "natsUrl", "envoyUrl", "envoyApiTokenSecretArn"}, dispatch.RequiredInputs)
+	for name, input := range dispatch.InputProperties {
+		require.False(t, input.Secret, "%s is not a secret input", name)
 	}
-	return optional
+	for _, in := range []string{"listener", "tailnet", "existingDatabaseServer", "signIn", "broker", "privateDns"} {
+		require.NotEmpty(t, dispatch.InputProperties[in].Ref, in)
+	}
+	require.Equal(t, "#/types/envoy-infra:aws:DispatchListener", dispatch.InputProperties["listener"].Ref)
+	require.Equal(t, "string", dispatch.InputProperties["image"].Type)
+	require.Equal(t, "boolean", dispatch.InputProperties["deletionProtection"].Type)
+	for _, output := range []string{"url", "executionRoleArn", "taskSecurityGroupId", "databaseCredentialsSecretArn", "backupBucket"} {
+		require.Equal(t, "string", dispatch.Properties[output].Type, output)
+	}
 }
 
 // Every integer input of every component the plugin serves refuses a fraction through Construct,

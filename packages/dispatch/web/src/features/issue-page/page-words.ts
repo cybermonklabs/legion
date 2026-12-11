@@ -67,10 +67,12 @@ import type { CheckWhen, DeliveryAttemptState, ResultCommitStands } from "@legio
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor } from "../../api/types";
+import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
+import { notSentText } from "../writes/write-words";
 import {
   freeze,
   HELP_LINES,
@@ -719,6 +721,16 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   /** What a decision's Change form says when Dispatch refused its send, whatever the server
    *  answered: the reader's words stay in the field, to send again (`DecisionActions.tsx`). */
   change_not_sent: "Could not send the change.",
+  /** What a decision's Change says once it ended without Dispatch's verdict after its request
+   *  went out - the reader stopped it, or a reload ended it - in the page's one sentence: it may
+   *  have been posted, and Send makes a new comment of it, since a Change's Retry is a new
+   *  comment (`DecisionActions.tsx`). */
+  change_not_confirmed:
+    "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment.",
+  /** What a decision's Change a reload ended before any request of it went out says: it was not
+   *  sent, the sentence every write surface says of one (`notSentText`), and no sentence of what
+   *  Retry does after it, as the box at the foot of the outline says its own. */
+  change_interrupted: notSentText(DECISION_ACT_WORDS.stopped.change),
   /** What Left on a row of the Decisions list says, and so does the key that zooms out, since
    *  the list has no level above its rows: the outline's own report for those keys speaks of
    *  the whole issue, which the list is not (`decisions-filter/DecisionsFilterBody.tsx`). */
@@ -1340,12 +1352,19 @@ export function blockAttributeLabel(name: string): string {
  * A label is lowercase, like the attribute labels it sits beside, and the row draws the colon.
  */
 export const NODE_FACT_LABELS = joinWords("NODE_FACT_LABELS", {
-  /** Why a check CI proves has no result: the server's own sentence for what its run showed at
-   *  the head it read (`CheckBlock.ci.detail`), drawn where an ordinary check draws none. */
+  /** Why the CI run of a check CI proves derived no result at the head the check's `ci` read:
+   *  the server's own sentence for what that run showed there (`CheckBlock.ci.detail`), drawn
+   *  where that read names no result of the check (`derivedResult`), whatever other result the
+   *  check holds, as `dispatch results --issue` prints "no result: " before it. An ordinary
+   *  check draws no such fact. */
   ci_unproved: "why no result",
   commit: "commit",
   excluded: "excluded",
   failed: "failed",
+  /** Why a result counts for nothing: the server's own reason (`CheckResult.not_counted`), drawn
+   *  where it gives one, as the Verification tab ends the result's entry with "It counts for
+   *  nothing: " and the reason. */
+  not_counted: "counts for nothing",
   role: "role",
   screenshot: "screenshot",
   skipped: "skipped",

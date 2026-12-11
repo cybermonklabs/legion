@@ -154,7 +154,7 @@ func TestSettlementWithholdsOnlyTheAnswerWordsItsRepairsWrite(t *testing.T) {
 	read, _ := askNodes(tree)
 	standing, _ := askNodes(live)
 	for _, flagged := range []*pmdoc.Node{read["late"], standing["late"]} {
-		flagged.Attrs["invalid"] = `ask block "late" has an empty question`
+		flagged.Attrs.Block["invalid"] = `ask block "late" has an empty question`
 	}
 
 	var reconciliation settlementReconciliation
@@ -166,15 +166,15 @@ func TestSettlementWithholdsOnlyTheAnswerWordsItsRepairsWrite(t *testing.T) {
 	}
 	for name, document := range map[string]*pmdoc.Node{"the tree settlement versions": tree, "the live document": live} {
 		shown, _ := askNodes(document)
-		if words, _ := shown["late"].Attrs["answer"].(string); words != *late.Answer.Text {
+		if words, _ := shown["late"].Attrs.Block["answer"].(string); words != *late.Answer.Text {
 			t.Errorf("%s: late's block holds the words %.40q (%d characters), want the %d it held before settlement", name, words, len(words), len(*late.Answer.Text))
 		}
-		if reason, flagged := shown["late"].Attrs["invalid"]; flagged {
+		if reason, flagged := shown["late"].Attrs.Block["invalid"]; flagged {
 			t.Errorf("%s: late's block is still flagged %v, want the flag its repair clears", name, reason)
 		}
-		if words, held := shown["early"].Attrs["answer"].(string); held || shown["early"].Attrs["answered_by"] != "bob" {
+		if words, held := shown["early"].Attrs.Block["answer"].(string); held || shown["early"].Attrs.Block["answered_by"] != "bob" {
 			t.Errorf("%s: early's block holds the answerer %v and %d characters of words, want who answered and when, without the words the document has no room for",
-				name, shown["early"].Attrs["answered_by"], len(words))
+				name, shown["early"].Attrs.Block["answered_by"], len(words))
 		}
 		rendered, err := renderTree(document)
 		if err != nil {
@@ -266,9 +266,9 @@ func TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoT
 				t.Fatalf("the latest version does not hold the change of prose:\n%s", markdown)
 			}
 			ship, _ := askNodes(tree)
-			want := pmdoc.Attrs{"state": asks.StateAnswered, "answered_by": "bob", "answered_at": asks.AnsweredAtValue(answer.At)}
-			for _, name := range storedAskAttributes() {
-				if got, held := ship["ship"].Attrs[name]; got != want[name] || held != (want[name] != nil) {
+			want := pmdoc.BlockValues{"state": asks.StateAnswered, "answered_by": "bob", "answered_at": asks.AnsweredAtValue(answer.At)}
+			for _, name := range pmdoc.ServerAttributesInMarkdown(ship["ship"].Type) {
+				if got, held := ship["ship"].Attrs.Block[name]; got != want[name] || held != (want[name] != nil) {
 					t.Errorf("the latest version's opener of ship holds %s=%v (held %t), want %v, the row's:\n%s", name, got, held, want[name], markdown)
 				}
 			}

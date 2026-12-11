@@ -1,0 +1,242 @@
+name: Backfill the Dispatch grant
+
+# Someone runs it on main, naming the oldest release to fill: each published legion-envoy-v*
+# release from that one to the newest that lacks dispatch-grant.json gets it, rendered at its own
+# commit.
+# why: .github/ci-notes/dispatch-grant-backfill.md#what-this-workflow-fills-and-why-a-person-runs-it
+on:
+  workflow_dispatch:
+    inputs:
+      first:
+        description: "The oldest release to fill, a legion-envoy-vX.Y.Z tag such as legion-envoy-v35.126.0"
+        type: string
+        required: true
+
+# why: .github/ci-notes/dispatch-grant-backfill.md#why-one-run-at-a-time
+concurrency:
+  group: dispatch-grant-backfill
+  cancel-in-progress: false
+
+# Every job declares its own permissions: render holds no write scope and ends in the tripwire, and
+# upload, which holds contents: write, runs no dependency code.
+# why: .github/ci-notes/dispatch-grant-backfill.md#why-the-workflow-level-permissions-are-empty-and-the-two-kinds-of-job
+permissions: {}
+
+env:
+  # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  # why: .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main
+  ref:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      main: ${{ steps.ref.outputs.main }}
+    steps:
+      - id: ref
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
+          echo "main=$main" >> "$GITHUB_OUTPUT"
+
+  # Renders the document of each release that lacks it, at the release's own commit, and hands the
+  # documents over.
+  # why: .github/ci-notes/dispatch-grant-backfill.md#what-render-renders-and-why-each-release-at-its-own-commit
+  render:
+    needs: ref
+    if: needs.ref.outputs.main == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      count: ${{ steps.list.outputs.count }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # First, before setup-go: no dependency code has run when the releases are read.
+      # why: .github/ci-notes/dispatch-grant-backfill.md#which-releases-render-lists-and-its-bound
+      - name: List the releases that lack the document
+        id: list
+        env:
+          FIRST: ${{ inputs.first }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pattern='^legion-envoy-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [[ ! $FIRST =~ $pattern ]] || ! git rev-parse --verify --quiet "refs/tags/$FIRST^{commit}" >/dev/null; then
+            printf -v shown '%q' "$FIRST"
+            echo "::error::first must be a legion-envoy-vX.Y.Z tag of this repository, and $shown is not"
+            exit 1
+          fi
+          git tag --list 'legion-envoy-v*' | grep -E "$pattern" | sort -V |
+            awk -v first="$FIRST" '$0 == first { on = 1 } on' > "$RUNNER_TEMP/tags"
+          : > "$RUNNER_TEMP/releases"
+          count=0
+          while IFS= read -r tag; do
+            # GitHub's route for a tag answers a published release alone, and 404 for a draft or none.
+            if ! has=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" \
+              --jq 'any(.assets[]; .name == "dispatch-grant.json")' 2> "$RUNNER_TEMP/gh-error"); then
+              if grep -qF '(HTTP 404)' "$RUNNER_TEMP/gh-error"; then
+                echo "$tag has no published release"
+                continue
+              fi
+              cat "$RUNNER_TEMP/gh-error" >&2
+              exit 1
+            fi
+            if [ "$has" = true ]; then
+              echo "$tag carries dispatch-grant.json already"
+              continue
+            fi
+            count=$((count + 1))
+            # The bound, at the 51st: no later tag is asked about.
+            if [ "$count" -gt 50 ]; then
+              echo "::error::$tag is the 51st release from $FIRST on that lacks dispatch-grant.json, more than the 50 one run renders; run this workflow naming a later first release, then this one again"
+              exit 1
+            fi
+            echo "$tag" >> "$RUNNER_TEMP/releases"
+          done < "$RUNNER_TEMP/tags"
+          echo "$count release(s) to render"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: steps.list.outputs.count != '0'
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          # No module cache: each release's go.sum would save an entry of its own that nothing
+          # restores again.
+          cache: false
+      - name: Render each release's document at its own commit
+        if: steps.list.outputs.count != '0'
+        run: |
+          renderer=packages/envoy/cmd/dispatch-grant
+          tree="$RUNNER_TEMP/release"
+          while IFS= read -r tag; do
+            commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
+            echo "::group::$tag, commit $commit"
+            git worktree add --quiet --detach "$tree" "$commit"
+            # A release older than the renderer gets main's copy of it, beside the release's own natsgrant.
+            if [ ! -f "$tree/$renderer/main.go" ]; then
+              mkdir -p "$tree/$renderer"
+              cp "$renderer/main.go" "$tree/$renderer/main.go"
+              echo "$tag holds no renderer: rendering with main's"
+            fi
+            mkdir -p "$RUNNER_TEMP/grants/$tag"
+            (cd "$tree/packages/envoy" && go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/grants/$tag/dispatch-grant.json")
+            sha256sum "$RUNNER_TEMP/grants/$tag/dispatch-grant.json"
+            git worktree remove --force "$tree"
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/releases"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.list.outputs.count != '0'
+        with:
+          name: dispatch-grants
+          path: ${{ runner.temp }}/grants/
+          if-no-files-found: error
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
+  # Checks what render handed over, then puts each document on its release, never over another; it
+  # leaves each release's SHA256SUMS as it is.
+  # why: .github/ci-notes/dispatch-grant-backfill.md#what-upload-checks-and-writes
+  upload:
+    needs: [ref, render]
+    if: >-
+      always() && needs.ref.result == 'success' && needs.ref.outputs.main == 'true' &&
+      needs.render.result == 'success' && needs.render.outputs.count != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # contents: write uploads each document to its release (`release-push.sh add-asset`).
+    permissions:
+      contents: write
+    # No cache is restored in a job that holds a credential.
+    cache-mode: none
+    env:
+      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
+    steps:
+      # For release-push.sh and the private-name rules its leak guard reads.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: dispatch-grants
+          path: ${{ runner.temp }}/grants
+      - name: Put each document on its release
+        env:
+          FIRST: ${{ inputs.first }}
+          GH_TOKEN: ${{ github.token }}
+          # The document's shape: publish and subscribe, each with allow and deny lists of strings.
+          SHAPE: >-
+            type == "object" and keys == ["publish", "subscribe"] and
+            all(.[]; type == "object" and keys == ["allow", "deny"] and
+            all(.[]; type == "array" and all(.[]; type == "string")))
+        run: |
+          shopt -s nullglob dotglob
+          dirs=("$RUNNER_TEMP"/grants/*)
+          if [ "${#dirs[@]}" -eq 0 ]; then
+            echo "::error::render handed over no document"
+            exit 1
+          fi
+          # render ran the module's code: every entry it handed over is checked before any is put on
+          # a release.
+          for dir in "${dirs[@]}"; do
+            tag=${dir##*/}
+            file=$dir/dispatch-grant.json
+            printf -v shown '%q' "$tag"
+            if ! handed=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed legion-envoy-v "${tag#legion-envoy-v}" "$dir" dispatch-grant.json); then
+              echo "::error::render handed over $shown, which release-push.sh handed refused above; nothing was put on any release"
+              exit 1
+            fi
+            if [ "$handed" != "$tag" ]; then
+              echo "::error::render handed over $shown, which is not named legion-envoy-vX.Y.Z; nothing was put on any release"
+              exit 1
+            fi
+            if [ "$(printf '%s\n' "$FIRST" "$tag" | sort -V | head -n 1)" != "$FIRST" ]; then
+              echo "::error::render handed over $shown, a release before $FIRST; nothing was put on any release"
+              exit 1
+            fi
+            # 65536 bytes, about ten times the document of 2026-12-06, before jq or the leak guard reads it.
+            if [ "$(stat -c %s "$file")" -gt 65536 ] ||
+              ! jq -s -e "length == 1 and (.[0] | $SHAPE)" "$file" > /dev/null 2>&1; then
+              echo "::error::render handed over a dispatch-grant.json for $shown that is not one JSON document of at most 65536 bytes in the document's shape; nothing was put on any release"
+              exit 1
+            fi
+          done
+          status=0
+          for dir in "${dirs[@]}"; do
+            tag=${dir##*/}
+            file=$dir/dispatch-grant.json
+            if ! names=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[].name' 2> "$RUNNER_TEMP/gh-error"); then
+              cat "$RUNNER_TEMP/gh-error" >&2
+              if grep -qF '(HTTP 404)' "$RUNNER_TEMP/gh-error"; then
+                echo "::error::$tag is no published release now, so nothing was put on it"
+              else
+                echo "::error::GitHub's release lookup for $tag failed, as gh says above, so nothing was put on it"
+              fi
+              status=1
+              continue
+            fi
+            if ! grep -qxF dispatch-grant.json <<< "$names"; then
+              added=0
+              "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" add-asset "$tag" "$file" || added=$?
+              case $added in
+                0) continue ;;
+                3) ;; # a dispatch-grant.json reached the release since the lookup: compared below
+                *) exit "$added" ;;
+              esac
+            fi
+            rm -rf "$RUNNER_TEMP/carried"
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern dispatch-grant.json --dir "$RUNNER_TEMP/carried"
+            if cmp -s "$file" "$RUNNER_TEMP/carried/dispatch-grant.json"; then
+              echo "$tag carries these bytes already"
+            else
+              echo "::error::$tag carries a dispatch-grant.json whose bytes differ from the one rendered at its commit, and it is left as it is"
+              status=1
+            fi
+          done
+          exit "$status"

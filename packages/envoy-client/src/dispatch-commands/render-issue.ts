@@ -392,8 +392,19 @@ export function olderServerWarnings(issue: {
  *  of `linked_from`: a child's `child_of` and the `blocked_by` of an issue that waits on it. The
  *  graph read's other edges into the issue node are mentions, each of which `linked_from` holds
  *  too, and the `attached_to` of the issue's own documents, which are part of the issue and not
- *  nodes related to it. */
-const STRUCTURAL_EDGES_IN: readonly GraphEdgeKind[] = ["child_of", "blocked_by"];
+ *  nodes related to it. So the issue read asks the graph read for these kinds alone, unless
+ *  `Referenced by:` prints every edge in (`referencedByReadsEveryEdgeIn`). */
+export const STRUCTURAL_EDGES_IN: readonly GraphEdgeKind[] = ["child_of", "blocked_by"];
+
+/** Whether an issue read's `Referenced by:` prints every edge of the graph read into the issue
+ *  node rather than `linked_from` with the structural edges in (`referenceSections`): for a
+ *  references read the server refused, could not serve or left out at a cut, and for an answer
+ *  without `links`, from a build before the one-hop read. */
+export function referencedByReadsEveryEdgeIn(
+  references: IssueReferencesAnswer | string
+): references is string | (IssueReferencesAnswer & { links?: undefined }) {
+  return typeof references === "string" || references.links === undefined;
+}
 
 /** One row of the references read: the kinds of its links, the node at the far end, and the
  *  issue's node at the near end, which a row of `links` links from (`via`) and a row of
@@ -451,8 +462,11 @@ function referenceSections(
   // A references read the server refused or could not serve, or one left out at a cut, names why
   // in one line, and `Referenced by:` prints every edge of the graph read into the issue node, as
   // it does for an answer without `links`.
-  if (typeof references === "string") return { references: [`- ${references}`] };
-  if (references.links === undefined) return { references: memberLines(references) };
+  if (referencedByReadsEveryEdgeIn(references)) {
+    return {
+      references: typeof references === "string" ? [`- ${references}`] : memberLines(references),
+    };
+  }
   const sections = issueReferenceSections(references);
   const structural =
     typeof incoming === "string"
@@ -555,7 +569,7 @@ export function issueSummary(
     // Every document, picture and file the issue holds, oldest first, which a document
     // reference's not-found hint points to once the issue holds more than the hint lists.
     "Documents:",
-    ...documentListLines(issue.artifacts ?? []),
+    ...documentListLines(issue.artifacts ?? [], asOf),
     "Open asks:",
     ...(asks.length === 0
       ? ["- none"]

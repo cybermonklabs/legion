@@ -94,7 +94,7 @@ func uncoveredIn(node *Node, named map[string]struct{}) []string {
 
 // carriesNamedID reports a node carrying a block id among named.
 func carriesNamedID(node *Node, named map[string]struct{}) bool {
-	id, _ := node.Attrs[BlockIDAttr].(string)
+	id := node.ID()
 	if id == "" {
 		return false
 	}
@@ -121,7 +121,7 @@ func holdsNamedBlock(node *Node, named map[string]struct{}) bool {
 // item holds. No listed token covers the item's own attributes: a task item's checked mark lies on
 // the list_item, outside its paragraph's token.
 func listedBlocks(node *Node) []string {
-	if id, _ := node.Attrs[BlockIDAttr].(string); id != "" && node.Type != "list_item" {
+	if id := node.ID(); id != "" && node.Type != "list_item" {
 		return []string{id}
 	}
 	var ids []string

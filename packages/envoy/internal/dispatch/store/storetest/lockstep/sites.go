@@ -45,14 +45,14 @@ var storeWriteCallSites = map[string]string{
 	// The block index's cause: each site that appends what a version's index pass stated under
 	// the event that recorded the version, through QueueCaused (refs'
 	// TestCausedTakesTheStoreLockOrder proves the step on its own): an upload, a version write's
-	// event, an issue's spec, the block-index tick and the seed's documents. A settlement's
-	// version states it right after its event (appendEvents, above).
+	// event, an issue's spec, the block-index tick, the decisions step's restore and the seed's
+	// documents. A settlement's version states it right after its event (appendEvents, above).
 	"api/artifacts.go#commitArtifactVersionEvent":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/artifacts.go#storeArtifact":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/new_document.go#QueueNewArtifact":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/issue_create.go#createIssueFrom":           "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "cmd/dispatch-seed#TestTheSeedsDocumentWriteTakesTheStoreLockOrder",
-	"docs/block_index.go#indexOwedDocument":         "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
+	"docs/block_index.go#indexStoredVersion":        "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The comment path, which the comment route and the comment an issue write leaves share: the
 	// comment's node before the comments row that names it (queueCommentRow, through
 	// graphstore.QueueNodes), then its tuples and its cause under the event appended after both,
@@ -103,7 +103,7 @@ var storeWriteCallSites = map[string]string{
 	// carries a run alone, its node as PlanChangedForRun plans it (QueueNodes), its own event, and
 	// what the node states with its changed_by_run under that event (QueueCaused). api's
 	// TestEveryApiStoreWriterTakesTheStoreLockOrder holds each to those steps.
-	"api/asks.go#rewordAsk":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/asks.go#writeAskEdit":             "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/comment_actions.go#editCommentAs": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// An edit or a delete of an issue message and a delete of a comment made for a run
 	// (api/message_corrections.go, api/comment_delete.go), which names the message or the comment

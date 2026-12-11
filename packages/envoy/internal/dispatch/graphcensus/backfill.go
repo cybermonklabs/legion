@@ -11,10 +11,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -40,14 +42,18 @@ type KindBackfill struct {
 	// for the block kind alone: those whose rows it named the nodes of, and those another
 	// release indexed after the store last stated them (markStaleDocuments).
 	Owed int64
-	// Complete is whether every row of the kind the store can hold now names its node, which
-	// is when the arm of graph_edges over that kind's table answers nothing: each of the four
-	// old arms answers a row only while that row names no node (migration 20261109215947).
+	// Complete is whether every row of the kind the store can hold now names its node, a
+	// retired document's rows aside, which is when the arm of graph_edges over that kind's table
+	// answers nothing but those: each of the four old arms answers a row only while that row
+	// names no node (migration 20261109215947). A retired document takes no new version (docs'
+	// retiredWriteRefusal), and the run names no node on its document_blocks and block_refs rows
+	// (backfillBlocks, backfillBlockRefs), so a row of it that names no node is left to that arm,
+	// and is no work the run leaves undone.
 	Complete bool
-	// Remaining is how many rows of the kind still name no node, which the pass counts after its
-	// last batch. A pass an error stopped before that count leaves Remaining at zero and Complete
-	// false: that zero is no count of the rows left, so a zero Remaining says the kind is done
-	// only where Complete is true.
+	// Remaining is how many rows of the kind still name no node, a retired document's rows
+	// aside, which the pass counts after its last batch. A pass an error stopped before that
+	// count leaves Remaining at zero and Complete false: that zero is no count of the rows left,
+	// so a zero Remaining says the kind is done only where Complete is true.
 	Remaining int64
 }
 
@@ -161,8 +167,8 @@ func backfillAt(ctx context.Context, database *store.Store, out io.Writer, rule 
 }
 
 // BackfillBeforeAskNodes runs the passes of backfill-graph-store that precede the ask node
-// migration. The migration census uses it to reproduce a store already filled by the earlier
-// release, before it judges the migrations still pending on that store.
+// migration. The type-migration tests use it to reproduce a store already filled by the earlier
+// release, before they apply the migrations still pending on that store.
 func BackfillBeforeAskNodes(ctx context.Context, database *store.Store, out io.Writer) (BackfillReport, error) {
 	return backfillBeforeAskNodesAt(ctx, database, out, refs.BlockIndexMarkingRule)
 }
@@ -257,11 +263,20 @@ func writeKindBackfill(out io.Writer, done KindBackfill) {
 }
 
 // The waits between two readings of the event log's writers (recordBackfillHorizon): 10 ms,
-// doubling to 250 ms, the steps events.Horizon.Await re-observes at.
+// doubling to 250 ms (backfillHorizonBackoff), the steps events.Horizon.Await re-observes at.
+// backfillHorizonWaitMin, the base, is how soon the run reads again when the writer it waits for
+// ends at once, so such a writer costs the run about 10 ms. backfillHorizonWaitMax, the cap,
+// bounds what a long writer costs the database, one short reading every 250 ms while it stays
+// open, and how late past its end the run begins.
 const (
 	backfillHorizonWaitMin = 10 * time.Millisecond
 	backfillHorizonWaitMax = 250 * time.Millisecond
 )
+
+// backfillHorizonBackoff is recordBackfillHorizon's schedule of waits between two readings of the
+// event log's writers, read by the wait it last used (Next): backfillHorizonWaitMin doubling to
+// backfillHorizonWaitMax.
+var backfillHorizonBackoff = retry.Backoff{Base: backfillHorizonWaitMin, Cap: backfillHorizonWaitMax}
 
 // recordBackfillHorizon records in graph_backfill_horizon (migrations 20261118115645 and
 // 20261120122600), before the run reads any row, an id of the event log at or below which every
@@ -290,7 +305,7 @@ func recordBackfillHorizon(ctx context.Context, database *store.Store, rule int)
 	if err != nil {
 		return 0, err
 	}
-	for wait := backfillHorizonWaitMin; ; wait = min(2*wait, backfillHorizonWaitMax) {
+	for wait := backfillHorizonBackoff.Next(0); ; wait = backfillHorizonBackoff.Next(wait) {
 		floor, final, err := horizon.WriterFloor(ctx, mark)
 		if err != nil {
 			return 0, err
@@ -304,10 +319,8 @@ func recordBackfillHorizon(ctx context.Context, database *store.Store, rule int)
 			}
 			return floor, nil
 		}
-		select {
-		case <-ctx.Done():
-			return 0, fmt.Errorf("wait for the event log's writers open when the backfill began: %w", ctx.Err())
-		case <-time.After(wait):
+		if err := clock.Real().Sleep(ctx, wait); err != nil {
+			return 0, fmt.Errorf("wait for the event log's writers open when the backfill began: %w", err)
 		}
 	}
 }
@@ -563,7 +576,7 @@ func writeGoneRun(ctx context.Context, database *store.Store, id string) (bool, 
 	if _, err := graphstore.LockInteraction(ctx, tx, id); err != nil {
 		return false, err
 	}
-	node, held, err := graphstore.ReadNode(ctx, tx, graphstore.KindInteraction, id)
+	node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, tx, graphstore.KindInteraction, id)
 	if err != nil || !held {
 		return false, err
 	}

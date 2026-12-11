@@ -3,7 +3,7 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
-import type { MutationKey } from "@tanstack/react-query";
+import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
   type KeyboardEvent,
@@ -63,6 +63,8 @@ import {
   DraftUploadStatus,
   uploadErrorMessage,
 } from "../artifacts/ArtifactUpload";
+import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
+import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import { type MentionOption, mentionOptions } from "../refs/party-options";
@@ -71,13 +73,20 @@ import { postDeletion } from "../refs/post-marks";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { textSourceOf } from "../refs/text-references";
 import {
+  useFieldTextarea,
+  useQuoteIntake,
+  useQuotePlacement,
+  withQuote,
+} from "../threads/quote-reply";
+import {
   retriesUnderItsKey,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
+  stoppedWriteNote,
 } from "../writes/keyed-write";
 import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
-import { KEY_HOURS } from "../writes/write-words";
+import { KEY_HOURS, SEND_KIND_WORDS } from "../writes/write-words";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
 import { ComposerAskSettings } from "./ComposerAskSettings";
@@ -128,16 +137,17 @@ import {
   isRefusedKind,
   type TONES,
 } from "./composer-look";
-import type {
-  AnchorRefusal,
-  ComposerAnchor,
-  ComposerKind,
-  ComposerOwner,
-  DraftIntake,
-  ListedReplies,
-  ReplyListing,
-  ReplyParent,
-  ReplyTarget,
+import {
+  type AnchorRefusal,
+  type ComposerAnchor,
+  type ComposerKind,
+  type ComposerOwner,
+  commentListKey,
+  type DraftIntake,
+  type ListedReplies,
+  type ReplyListing,
+  type ReplyParent,
+  type ReplyTarget,
 } from "./composer-model";
 import { composeRequest, sentRequestOf } from "./composer-request";
 import {
@@ -149,7 +159,13 @@ import {
   resolveSubmitReason,
   sendRetry,
 } from "./composer-send-reason";
-import { COMPOSER_WORDS, type ComposerWords } from "./composer-words";
+import {
+  COMPOSER_WORDS,
+  CONFLICT_READ_FAILED,
+  type ComposerWords,
+  EDIT_READ_FAILED,
+  KEPT_EDIT_WORDS,
+} from "./composer-words";
 import { draftSource, useDraftPills } from "./draft-pills";
 import { sendOnEnter } from "./held-composer";
 import type { GoneReplyWords, KeptReplyWords } from "./KeptReply";
@@ -161,12 +177,18 @@ import {
   type Address,
   addressWords,
   heldSeeds,
+  KeptEditNotHeldError,
+  KeptEditUncheckedError,
+  offeredBesideComment,
   type SaveCommentEdit,
   SendMovedError,
   type SentDraft,
   type SentRequest,
   type StatementAnchor,
+  sendKind,
+  sendMethod,
   unedited,
+  waitsBesideComment,
 } from "./send-request";
 import { useUnsentDrafts } from "./unsent-drafts";
 import { useAgents } from "./useAgents";
@@ -248,14 +270,29 @@ function ComposerSendHint({
   );
 }
 
-/** What the composer shows for `refusal`: the host's own words, where it has some about the mark
- *  this send names - the margin's, when the server refused the send for a mark it cannot see and
- *  the margin could not write that mark again - else the words of a refusal written for the
- *  reader (the server's missing anchor, a send they stopped, a text past a bound Dispatch holds
- *  it to, a text holding a decision block), else the page's wording around what went wrong
+/** What the line under an edit an older build kept says where this page could not check whether
+ *  that edit was saved: what failed its read of the comment, or that the reader stopped it. */
+function keptCheckLine(refusal: Error): string {
+  return refusal instanceof KeptEditUncheckedError
+    ? `${KEPT_EDIT_WORDS.readFailed} ${apiErrorMessage(refusal.cause, COMPOSER_WORDS.refused.unanswered)}`
+    : KEPT_EDIT_WORDS.stopped;
+}
+
+/** What the composer shows for `refusal`, which ended the send `request`: the host's own words,
+ *  where it has some about the mark this send names - the margin's, when the server refused the
+ *  send for a mark it cannot see and the margin could not write that mark again - else, for a send
+ *  that ended without Dispatch's verdict, what became of it in the words of what it is
+ *  (`sendKind`), since the refusal's own words are a message's, and what its Retry does by the
+ *  send's method (`sendMethod`), as every surface says it (`stoppedWriteNote`): a reload
+ *  interrupted it before any request of it went out, so it was not sent; its key is spent, so a
+ *  Retry is a new write; or it stopped after its request went out, so Dispatch has not confirmed
+ *  it; else the words of a refusal written for the reader (the server's missing anchor, a stopped
+ *  send the reader carried to another address, a text past a bound Dispatch holds it to, a text
+ *  holding a decision block), else the page's wording around what went wrong
  *  (`COMPOSER_WORDS.refused`). */
 function refusalMessage(
   refusal: Error,
+  request: SentRequest,
   anchor: ComposerAnchor | undefined,
   anchorRefusal: AnchorRefusal | undefined
 ): string {
@@ -263,8 +300,15 @@ function refusalMessage(
   if (anchorMissing && anchorRefusal !== undefined && anchorRefusal.markId === anchor?.mark_id) {
     return anchorRefusal.text;
   }
+  if (refusal instanceof SendStoppedError && !(refusal instanceof SendMovedError)) {
+    const words = SEND_KIND_WORDS[sendKind(request)];
+    return stoppedWriteNote(words.what, words.made, {
+      method: sendMethod(request),
+      stopped: refusal,
+    });
+  }
   return anchorMissing ||
-    refusal instanceof SendStoppedError ||
+    refusal instanceof SendMovedError ||
     isCapExceeded(refusal) ||
     isDecisionBlockInBody(refusal)
     ? refusal.message
@@ -314,8 +358,9 @@ type OneOrMany = { readonly many: string; readonly one: string };
  * - `refused`: a send Dispatch refused, by its code, and `other` for any other code, a failure to
  *   reach Dispatch and a send it did not answer in time, each saying the words are kept;
  * - `stopped`: a send that ended without Dispatch's verdict - the reader stopped it
- *   (`unconfirmed`), a reload ended it (`interrupted`), each around how many hours Dispatch keeps
- *   a write's key (`KEY_HOURS`), its key is spent (`expired`), or the reader carried it to another
+ *   (`unconfirmed`, around how many hours Dispatch keeps a write's key, `KEY_HOURS`), a reload
+ *   ended it before any request of it went out (`interrupted`, by whether it is a comment or a
+ *   message, `sendKind`), its key is spent (`expired`), or the reader carried it to another
  *   address (`moved`, around where it went, in `addressWords`);
  * - `upload`: a file uploading into the draft that the reader stopped, as `stopped` says a send,
  *   its `unconfirmed` around those hours too, one Dispatch refused by its code, and `other` for
@@ -351,8 +396,10 @@ export interface OutlineAnswers {
   readonly refused: Readonly<Record<OutlineRefusalCode | "other", string>>;
   readonly stopped: {
     readonly expired: string;
-    readonly interrupted: { readonly after: string; readonly before: string };
-    readonly moved: { readonly after: string; readonly before: string };
+    readonly interrupted: Readonly<Record<keyof typeof SEND_KIND_WORDS, string>>;
+    readonly moved: Readonly<
+      Record<keyof typeof SEND_KIND_WORDS, { readonly after: string; readonly before: string }>
+    >;
     readonly unconfirmed: { readonly after: string; readonly before: string };
   };
   readonly upload: {
@@ -380,21 +427,24 @@ function isOutlineRefusalCode(code: string | undefined): code is OutlineRefusalC
   return OUTLINE_REFUSAL_CODES.some((known) => known === code);
 }
 
-/** What the issue page's box says of `refusal` in its host's words (`OutlineAnswers`): a send
- *  that ended without Dispatch's verdict by how it ended, a refusal by its code, and one sentence
- *  for every other end - never Dispatch's own words. A sentence that names how many hours
- *  Dispatch keeps a write's key is joined around them (`KEY_HOURS`), as `moved` is around where
- *  the send went. */
-function outlineRefusalMessage(refusal: Error, answers: OutlineAnswers): string {
+/** What the issue page's box says of `refusal`, which ended the send `request`, in its host's
+ *  words (`OutlineAnswers`): a send that ended without Dispatch's verdict by how it ended - one a
+ *  reload interrupted before any request of it went out, and a stopped one the reader carried to
+ *  another address, by what it is (`sendKind`) - a refusal by its code, and one sentence for every
+ *  other end - never Dispatch's own words. A sentence that names how many hours Dispatch keeps a
+ *  write's key is joined around them (`KEY_HOURS`), as `moved` is around where the send went. */
+function outlineRefusalMessage(
+  refusal: Error,
+  request: SentRequest,
+  answers: OutlineAnswers
+): string {
   if (refusal instanceof SendMovedError) {
-    const { after, before } = answers.stopped.moved;
+    const { after, before } = answers.stopped.moved[sendKind(refusal.stopped)];
     return `${before}${addressWords(refusal.stopped, "to")}${after}`;
   }
   if (refusal instanceof SendExpiredError) return answers.stopped.expired;
-  if (refusal instanceof SendInterruptedError) {
-    const { after, before } = answers.stopped.interrupted;
-    return `${before}${KEY_HOURS}${after}`;
-  }
+  if (refusal instanceof SendInterruptedError)
+    return answers.stopped.interrupted[sendKind(request)];
   if (refusal instanceof SendStoppedError) {
     const { after, before } = answers.stopped.unconfirmed;
     return `${before}${KEY_HOURS}${after}`;
@@ -658,7 +708,8 @@ interface MentionComposerProps {
   readonly anchorRefusal?: AnchorRefusal;
   /** Focuses the field once, on the first render this is true. A host that keeps the composer
    *  mounted out of sight - the margin's, under its collapsed sheet, its rail or the Pinned tab -
-   *  passes it once the composer is on screen, since a field out of sight takes no focus. */
+   *  passes it once the composer is on screen, since a field out of sight takes no focus. Where
+   *  the host passes `takeAutoFocus` too, the field takes the focus only once that answers true. */
   readonly autoFocus?: boolean;
   /** Which box of the writing list this mount is: the composer draws the shared field, which
    *  reads that box's row for the write the composer is making (`DISPATCH_WRITING_BOXES`). The
@@ -741,6 +792,12 @@ interface MentionComposerProps {
    *  composer's muted lines draw in (`TONES`): `main`'s, unless the host hands the new issue
    *  page's, as Dashboard's thread items there do (dispatch://INFRA-3940 R13). */
   readonly palette?: keyof typeof TONES;
+  /** The host drew `replyTo` again as it mounted, from the send the tab holds for it, with no set
+   *  of its own since - the reader's Reply, their end of it (`useHeldReplyTo`): the composer shows
+   *  that reply with its draft and its refusal and takes no focus for it, since the Reply that
+   *  asked for the focus has ended; the module doc of `components/focus-place.ts` states the
+   *  rule. */
+  readonly replyKept?: boolean;
   readonly replyTo?: ReplyTarget | null;
   /** The post `replyTo` quotes, as the host's read of it stands now (`ReplyParent`), whose
    *  deletion and edit the quote marks. `replyTo` is a copy taken when Reply was pressed, which a
@@ -767,6 +824,11 @@ interface MentionComposerProps {
    *  (`OfferedDraft`): the composer offers it beside its own draft, saying it may have been
    *  delivered, and Use my draft carries it here, still that send. */
   readonly stoppedAside?: OfferedDraft;
+  /** The one focus landing that put this composer on screen (`useFocusGrant`'s `take`): a compose
+   *  request, a live arrival, or the reader's explicit opening. Asked as `autoFocus` comes true,
+   *  and again each time the host hands a new function, until it answers true. Later openings
+   *  keep autofocus-once; see the module doc of `components/focus-place.ts`. */
+  readonly takeAutoFocus?: () => boolean;
   /** Shows the Comment / Suggest / Ask switch and hands each pick to the host, which answers
    *  through `kind` - a selected document mark is the only surface where the kind can change, and
    *  its mark has to change with it (the margin retypes it) - or returns, in the reader's words,
@@ -785,7 +847,7 @@ export function MentionComposer({
   docked = false,
   finishing = false,
   frame,
-  edit,
+  edit: hostEdit,
   heldSend = false,
   hostDraft,
   seedMentions = [],
@@ -803,28 +865,60 @@ export function MentionComposer({
   owner,
   ownMoves = 0,
   palette = "main",
+  replyKept = false,
   replyParent,
   replyTo = null,
   saveEdit,
   standing = false,
   stoppedAside,
+  takeAutoFocus,
 }: MentionComposerProps): ReactNode {
   /** The statement the issue page's box comments on: part of the address the composer shows, as
    *  its reply is. */
   const statement = outline?.anchor;
   const hosted = hostDraft !== undefined;
+  // The edited comment as this editor last read it itself (`useEditBlocks`), where that read found
+  // another body than the host gave - as the edit opened, or once Dispatch refused a save of it
+  // because another save changed it (`changedSave`): its body stands for the host's while the host
+  // still holds the body it was read against, since a host need not read the comment again - an
+  // ask's thread holds its comments in the ask's own read - and the field shows the newer body
+  // either way. A host that reads the comment since gives its own body again.
+  const [readComment, setReadComment] = useState<{
+    readonly against: string;
+    readonly body: string;
+    readonly id: string;
+  }>();
+  const edit = useMemo(
+    () =>
+      hostEdit === undefined ||
+      readComment?.id !== hostEdit.id ||
+      readComment.against !== hostEdit.body
+        ? hostEdit
+        : { ...hostEdit, body: readComment.body },
+    [hostEdit, readComment]
+  );
   const composeAddress = useMemo<Address | undefined>(
-    () => (hosted ? { anchor, edit, owner, replyTo, statement } : undefined),
-    [anchor, edit, hosted, owner, replyTo, statement]
+    () => (hosted ? { anchor, edit, kind, owner, replyTo, statement } : undefined),
+    [anchor, edit, hosted, kind, owner, replyTo, statement]
   );
   // This composer's send, held by its target rather than by this mount (`useComposerSend`): a
   // composer that mounts where a send is out, or was refused, shows that send and its draft.
-  // `landed` and `replaceDraft` are declared below, and run only once a send settles.
+  // `landed`, `offerRefused` and `replaceDraft` are declared below, and run only once a send
+  // settles. An edit's save Dispatch refused because another save, or an index of its blocks,
+  // changed the comment after this editor read it waits beside the comment instead
+  // (`offerRefused`), and so does an edit an older build kept that the comment does not hold, or
+  // whose read failed or was stopped.
   const outgoing = useComposerSend(mutationKey, {
     composeAddress,
     landed: (sent, answer) => landed(sent, answer),
-    refused: (held) => replaceDraft(held.draft.draft),
+    refused: (held) =>
+      edit !== undefined &&
+      held.status === "refused" &&
+      offeredBesideComment(held.request, held.refusal)
+        ? offerRefused(held.draft.draft)
+        : replaceDraft(held.draft.draft),
   });
+  const inInbox = outgoing.inboxThreadId !== undefined;
   const registerComposer = useComposerRegistry();
   const { composerName, keptName } = composerNamesOf(mutationKey, hosted);
   const unsent = useUnsentDrafts();
@@ -839,6 +933,7 @@ export function MentionComposer({
       edit,
       held: outgoing.held,
       inline,
+      kind,
       owner,
       replyTo,
       seedMentions,
@@ -860,7 +955,7 @@ export function MentionComposer({
    *  handle it hands back: the text as the reader left it, and the focus. */
   const field = useRef<MentionFieldHandle | null>(null);
   const replacementField = useRef<MentionFieldHandle | null>(null);
-  const formRef = useRef<HTMLFormElement>(null);
+  const [formRef, trackForm] = useSendFormRef();
   const frameRef = useRef<HTMLDivElement>(null);
   const lastFocusedField = useRef<HTMLElement | null>(null);
   const optionLabelFields = useRef<Array<MentionFieldHandle | null>>([]);
@@ -890,8 +985,8 @@ export function MentionComposer({
   reportBody.current = hostDraft?.onChange;
   useEffect(() => reportBody.current?.(withoutOpeningSeeds(body, hostSeeds.current)), [body]);
   const [replacement, setReplacement] = useState(initial.replacement);
-  /** The edited comment's blocks as the field's edits moved them, while the blocks route has
-   *  answered them; Save carries their ids (`carriedBlocks`). */
+  /** The edited comment's blocks as the field's edits moved them, from the read of its body a
+   *  save is held to (`useEditBlocks`); Save carries their ids (`editBlocks`). */
   const followedBlocks = useRef<FollowedBlocks | undefined>(undefined);
   /** Puts a whole draft in the field at once - its text and a suggestion's replacement, in step
    *  with the request that supplied them - where the reader did not type it, so their next edit
@@ -902,6 +997,25 @@ export function MentionComposer({
     followedBlocks.current = followEdit(followedBlocks.current, draft.body, undefined, undefined);
     setReplacement(draft.replacement ?? "");
   }, []);
+  /** A Quote reply's words (`threads/quote-reply.ts`), at the end of the draft, with the cursor on
+   *  the empty line under them once the field holds them (`useQuotePlacement`). */
+  const placeQuote = useQuotePlacement(useFieldTextarea(field), body);
+  const insertQuote = useCallback(
+    (blocks: readonly string[]) => {
+      const quoted = withQuote(previousBody.current, blocks);
+      if (quoted === null) return;
+      previousBody.current = quoted.text;
+      followedBlocks.current = followEdit(
+        followedBlocks.current,
+        quoted.text,
+        undefined,
+        undefined
+      );
+      setBody(quoted.text);
+      placeQuote(quoted);
+    },
+    [placeQuote]
+  );
   const [askOptions, setAskOptions] = useState<AskOptionDraft[]>(() => askOptionRows(initial.ask));
   const [multiple, setMultiple] = useState(initial.ask?.multiple === true);
   const [urgency, setUrgency] = useState<AskUrgency>(initial.ask?.urgency ?? "med");
@@ -978,7 +1092,8 @@ export function MentionComposer({
     [owner.kind, seedMentions]
   );
   const seededFor = useRef(seedKey);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `seedKey` is the trigger; the draft, the seed and the owner are read as they stand at the change
+  // `seedKey` is the trigger; the draft, the seed and the owner are read as they stand at the
+  // change.
   useLayoutEffect(() => {
     if (seededFor.current === seedKey) return;
     seededFor.current = seedKey;
@@ -990,11 +1105,90 @@ export function MentionComposer({
       replaceDraft({ body: seed.body });
     }
   }, [seedKey]);
-  useEditBlocks(edit?.id, edit?.body, followedBlocks, previousBody);
-  useComposerFocus(autoFocus, field, askOptions.length, optionLabelFields, focusAddedOption);
+  // An edit's save Dispatch refused because another save, or an index of its blocks, changed the
+  // comment after this editor read it (409 `PRECONDITION_FAILED`) is no refusal to show or to try
+  // again: the same save is refused the same way. Nor is an edit an older build kept that the
+  // comment does not hold (`KeptEditNotHeldError`), which this page never saves again. The editor
+  // reads the comment again itself (`useEditBlocks`), its body, its blocks and their ETag in one
+  // read, so the field shows the newer body on every host (`readComment`) and the next save is
+  // held to that read, and has the host's list of comments read again too (`commentListKey`). It
+  // reads as the refusal comes, and as an editor mounts over one, whose host may hold the older
+  // body still.
+  const queryClient = useQueryClient();
+  const changedSave =
+    edit !== undefined &&
+    outgoing.held?.status === "refused" &&
+    waitsBesideComment(outgoing.held.refusal)
+      ? outgoing.held.id
+      : undefined;
+  // The refused save is the trigger; the owner is read as it stands.
+  useEffect(() => {
+    if (changedSave === undefined || owner.kind === "session") return;
+    void queryClient.invalidateQueries({ queryKey: commentListKey(owner) });
+  }, [changedSave]);
+  // The read of the edited comment's body a save is held to: as the edit opens, after a refused
+  // save, and on Retry. A read of another body than the field shows is the newer, which stands
+  // for the host's body while the host still holds the one it was read against.
+  const editRead = useEditBlocks({
+    changedSave,
+    editBody: edit?.body,
+    editId: edit?.id,
+    followedBlocks,
+    newer: (id, body) => {
+      if (hostEdit?.id === id) setReadComment({ against: hostEdit.body, body, id });
+    },
+    previousBody,
+  });
+  /** Whether the edit waiting beside the comment may go back in the field: always, but after a
+   *  refused save until the comment as it reads now has been read. */
+  const newerRead = editRead.newerRead;
+  // The read a save of this edit is held to: the editor's own, else the one a held save of the
+  // same comment was pressed over, whose unedited Retry sends that very request again.
+  const heldEdit = outgoing.held?.request.edit;
+  const saveSnapshot =
+    editRead.snapshot ??
+    (edit === undefined || heldEdit?.ifMatch === undefined || heldEdit.id !== edit.id
+      ? undefined
+      : { body: heldEdit.base ?? edit.body, etag: heldEdit.ifMatch, id: heldEdit.id });
+  /** An edit no read holds yet, which Save waits on: nothing is saved over a body this editor did
+   *  not read, and no save goes out without the ETag of the one it did. */
+  const unread = edit !== undefined && saveSnapshot === undefined;
+  // An edit an older build kept that this page's own read refused, not Dispatch: one the comment
+  // does not hold (`notHeld`) waits beside the comment in words that say so, never that the
+  // comment changed; one whose read failed or the reader stopped (`unchecked`) waits there too,
+  // with no Use my edit until a read says whether it was saved, and Check again, which reads.
+  const legacyEdit =
+    edit !== undefined && outgoing.held?.request.edit?.olderBuild === true
+      ? outgoing.held
+      : undefined;
+  const keptEdit =
+    legacyEdit === undefined
+      ? undefined
+      : legacyEdit.status === "refused" && legacyEdit.refusal instanceof KeptEditNotHeldError
+        ? "notHeld"
+        : "unchecked";
+  // The read the editor waits on failed: after a refused save, the field may still hold the older
+  // body, and the edit waits beside it with no Use my edit; with no read in at all, Save waits and
+  // the reader's text stays in the field. Either way Retry reads again, and saves nothing.
+  const readFailure =
+    editRead.failed === undefined
+      ? undefined
+      : {
+          error: editRead.failed.error,
+          words: changedSave === undefined ? EDIT_READ_FAILED : CONFLICT_READ_FAILED,
+        };
+  useComposerFocus(
+    autoFocus,
+    takeAutoFocus,
+    field,
+    askOptions.length,
+    optionLabelFields,
+    focusAddedOption
+  );
   /** Whether a send of this composer's holds its draft: out, or refused. */
   const holdsSend = outgoing.held !== undefined;
   useReplyPrefill({
+    composerName,
     field,
     holdsSend,
     mountedHeldRef: mountedHeld,
@@ -1003,14 +1197,33 @@ export function MentionComposer({
     previousBody,
     previousReplyRef: previousReply,
     replaceDraft,
+    replyKept,
     replySeedsRef: replySeeds,
     replyTo,
     standing,
   });
+  // After the reply prefill above, which a Quote reply that names a new reply runs in the same
+  // commit: the quote goes at the end of what the prefill wrote.
+  useQuoteIntake(composerName, insertQuote);
 
-  const { refusal, sending } = outgoing;
-  // Release the focus hand-off when the send becomes late, without releasing the draft.
-  useHeldThroughAnswer(heldThroughAnswer(heldSend, sending, outgoing.held));
+  const { refusal } = outgoing;
+  const inboxReadHeld = inInbox && outgoing.readHeld;
+  const sending = outgoing.sending || inboxReadHeld;
+  // An Inbox reply's press, which the Inbox keeps from its answer until its list draws the read
+  // that answer brought (`useInboxComposerHold`); undefined anywhere else.
+  const inboxListHold = useInboxComposerHold(outgoing.inboxThreadId);
+  // Inbox replies keep the captured press through their read, and on until the Inbox's list draws
+  // it. Compose's focus hold ends when its send becomes late, without releasing its draft or
+  // adding an Inbox read.
+  useHeldThroughAnswer(
+    (inInbox && (sending || inboxListHold !== undefined)) ||
+      heldThroughAnswer(heldSend, outgoing.sending, outgoing.held),
+    inInbox
+      ? outgoing.held === undefined
+        ? (inboxListHold ?? null)
+        : (outgoing.held.focus ?? null)
+      : undefined
+  );
   const refusedKind = isRefusedKind(closed, kind);
   const { cancels, cancelReply, endTarget, closeOrAsk } = useComposerMoves({
     askOptions,
@@ -1038,7 +1251,8 @@ export function MentionComposer({
   const closeOrAskNow = useRef(closeOrAsk);
   closeOrAskNow.current = closeOrAsk;
   const appendToField = useAppendToField(setBody, previousBody);
-  const homes = useDraftHomes(owner, edit !== undefined, appendToField);
+  // Whether this composer edits is the host's (`hostEdit`), whatever body the editor read since.
+  const homes = useDraftHomes(owner, hostEdit !== undefined, appendToField);
   const { upload } = homes;
   /** The composer's own Discard as the latest render defines it (`discard`, below), which the
    *  host's handle on the field runs (`DraftIntake.drop`). */
@@ -1060,6 +1274,7 @@ export function MentionComposer({
     keepNothing,
     keptAway,
     offered,
+    offerRefused,
     takeAway,
     takeChanged,
     takeOffered,
@@ -1119,7 +1334,9 @@ export function MentionComposer({
   // typed (`keepDraft` in `useKeptDrafts`), so the margin asks for it first: this is what answers.
   // A composer with no name of its own holds no send another surface can send again, so it
   // registers nothing.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the name's hash is its identity; the key array itself is rebuilt by some hosts on every render
+  // The name's hash (`composerName`) is its identity: some hosts rebuild the key array itself on
+  // every render, so with `mutationKey` among its dependencies the composer would register again
+  // on every render of such a host.
   useEffect(() => {
     if (mutationKey === undefined) return;
     return registerComposer({ keepDraft, mutationKey });
@@ -1161,7 +1378,8 @@ export function MentionComposer({
       },
       { body: sentBody, replacement: sentReplacement },
       followedBlocks.current,
-      replySeeds.current
+      replySeeds.current,
+      saveSnapshot
     );
   // The mode a send this composer holds - out, or refused - went in, where pressing Send or Retry
   // now would send that very request again: the live view picks a mode outright, and the message
@@ -1194,10 +1412,17 @@ export function MentionComposer({
     refusalWords,
   });
   const footId = useId();
-  const canSubmit = canSubmitComposer(submitReason, sending, upload.pending);
+  // Save waits while the editor's read is out. Once that read has failed, Save can be pressed
+  // again, and a press reads the comment again rather than saving (`send`): nothing goes out over
+  // a body this editor did not read.
+  const canSubmit = canSubmitComposer(
+    submitReason,
+    sending || (unread && editRead.reading),
+    upload.pending
+  );
   const outlineReason = resolveOutlineReason(outlined, deletedReply, elsewhereReason);
   const { pressedReason, pressedReasonId, refusedPress } = usePressedReason(
-    { anchor, edit: edit ?? outline?.editing, owner, replyTo, statement },
+    { anchor, edit: edit ?? outline?.editing, kind, owner, replyTo, statement },
     outlined,
     submitReason,
     outlineReason
@@ -1209,6 +1434,7 @@ export function MentionComposer({
     onSent,
     outgoing,
     outlined,
+    sending,
   });
   const commentAction = isIssueComment(owner, kind, edit ?? outline?.editing, replyTo)
     ? ISSUE_COMMENT_ACTION
@@ -1219,8 +1445,15 @@ export function MentionComposer({
    *  every control that could change or discard the draft; the held send covers that hold in this
    *  task before React draws the fieldset held. From here on the held send keeps the draft, so the
    *  unsent copy under the send name goes. A comment its host prepares goes as prepared, and not
-   *  at all while the host refuses it; the field's own text is what a refusal gives back. */
+   *  at all while the host refuses it; the field's own text is what a refusal gives back. An edit
+   *  no read holds yet - the editor's read failed - sends nothing: the press reads the comment
+   *  again (`useEditBlocks`' Retry), the reader's text staying in the field, and a press once that
+   *  read is in saves held to it. */
   const send = (press: Event | undefined) => {
+    if (unread) {
+      editRead.retry();
+      return;
+    }
     const visible = readBody();
     const prepared = visible === body ? preparedComment : prepareComment(visible);
     if (prepared !== undefined && prepared.refusal !== null) return;
@@ -1291,12 +1524,13 @@ export function MentionComposer({
       changed={changed}
       gone={goneAway}
       goneTakes={awayTakes}
+      keptEdit={keptEdit}
       kind={kind}
       offered={offered}
       onDiscardChanged={discard}
       onDropGone={dropAway}
       onDropOffered={dropOffered}
-      onTakeChanged={takeChanged}
+      onTakeChanged={newerRead && keptEdit !== "unchecked" ? takeChanged : undefined}
       onTakeGone={takeAway}
       refusedKind={refusedKind}
       takeOffered={takeOffered}
@@ -1320,24 +1554,45 @@ export function MentionComposer({
       words={deliveryWords}
     />
   );
+  // An Inbox reply holds Send through the read after its send lands: the line says the message is
+  // sent, and a read that does not settle says the Inbox was not refreshed.
+  const inboxReadBack = inInbox ? (
+    <>
+      {inboxReadHeld && !outgoing.sending ? (
+        <p className={`text-sm ${quietTone}`} role="status">
+          Your message is sent.
+        </p>
+      ) : null}
+      {outgoing.unsettled === undefined ? null : (
+        <QueryError message={`${INBOX_NOT_REFRESHED} ${outgoing.unsettled}.`} />
+      )}
+    </>
+  ) : null;
   const sendState = (
     <ComposerSendStateSection
       anchor={anchor}
       anchorRefusal={anchorRefusal}
       canSubmit={canSubmit}
+      changedSave={changedSave}
+      readFailure={readFailure}
       deletedReply={deletedReply}
       discard={discard}
       elsewhere={elsewhere}
       footId={footId}
+      held={held}
       homes={homes}
       inline={inline}
+      keptEdit={keptEdit}
       keptWithLine={keptWithLine}
       notice={notice}
+      onCheckAgain={outgoing.retry}
       outline={outline}
       outlineReason={outlineReason}
       quietTone={quietTone}
+      readBack={inboxReadBack}
       refusal={refusal}
       refusedKind={refusedKind}
+      rereadComment={editRead.retry}
       send={() => send(undefined)}
       sending={sending}
     />
@@ -1354,7 +1609,13 @@ export function MentionComposer({
       setKindRefusal={setKindRefusal}
     />
   );
-  const sendBusy = composerSendBusy(sending, upload.pending, outline);
+  // Send's busy word is for the send alone: an Inbox reply's read after it holds Send without it.
+  const sendBusy = composerSendBusy(
+    outgoing.sending,
+    upload.pending,
+    outline,
+    unread && editRead.reading
+  );
   const controls: SharedControls = {
     body,
     bodyLabel,
@@ -1414,10 +1675,12 @@ export function MentionComposer({
   return (
     <ComposerForm
       {...formPresentation}
-      formRef={formRef}
+      formRef={trackForm}
       frame={frame}
       frameRef={frameRef}
-      heldSend={heldSend}
+      // An Inbox reply keeps the captured press through the Inbox's read after its send, so it
+      // arms the form's hand-off on a press as a held send does.
+      heldSend={heldSend || inInbox}
       outlined={outlined}
       pressCapture={submitPress}
       submit={submit}
@@ -1527,50 +1790,122 @@ function ComposerSendStateSection({
   anchor,
   anchorRefusal,
   canSubmit,
+  changedSave,
+  readFailure,
   deletedReply,
   discard,
   elsewhere,
   footId,
+  held,
   homes,
   inline,
+  keptEdit,
   keptWithLine,
   notice,
+  onCheckAgain,
   outline,
   outlineReason,
   quietTone,
+  readBack,
   refusal,
   refusedKind,
+  rereadComment,
   send,
   sending,
 }: Pick<
   ComponentProps<typeof ComposerSendState>,
-  "footId" | "keptWithLine" | "notice" | "outlineReason" | "quietTone"
+  "footId" | "keptWithLine" | "notice" | "outlineReason" | "quietTone" | "readBack"
 > & {
   readonly anchor: ComposerAnchor | undefined;
   readonly anchorRefusal: AnchorRefusal | undefined;
   readonly canSubmit: boolean;
+  /** The held send of an edit that waits beside the comment (`waitsBesideComment`): a save
+   *  Dispatch refused because another save, or an index of its blocks, changed the comment after
+   *  the editor read it, or an edit an older build kept that the comment does not hold. */
+  readonly changedSave: number | undefined;
+  /** The read of the edited comment's body the editor waits on failed, with what failed it and
+   *  the words before it: the first read, while none holds the edit, or the read after a save that
+   *  waits beside the comment (`rereadComment` reads it again). */
+  readonly readFailure: { readonly error: unknown; readonly words: string } | undefined;
   readonly deletedReply: string | undefined;
   readonly discard: () => void;
   readonly elsewhere: string | undefined;
+  /** The request of the send this composer holds, out or refused, whose refusal is said. */
+  readonly held: SentRequest | undefined;
   readonly homes: DraftHomes;
   readonly inline: boolean;
+  /** Where the held send is an edit an older build kept: one the comment does not hold
+   *  (`notHeld`), or one whose read failed or the reader stopped (`unchecked`). */
+  readonly keptEdit: "notHeld" | "unchecked" | undefined;
+  /** Check again of an edit an older build kept, which reads the comment (`HeldSends.retry`). */
+  readonly onCheckAgain: () => void;
   readonly outline: OutlineLook | undefined;
   readonly refusal: Error | undefined;
   readonly refusedKind: boolean;
+  readonly rereadComment: () => void;
   readonly sending: boolean;
   readonly send: () => void;
 }): ReactNode {
   const answers = outline?.answers;
   const { statementTwice, retry } = sendRetry(refusal, outline?.statementTwice, canSubmit, send);
+  // A save Dispatch refused because the comment changed since the editor read it, and an edit
+  // an older build kept that the comment does not hold (`changedSave`), say nothing of their
+  // own: the edit waits beside the newer body, or is back in the field, and the next Save
+  // is held to the body read again. An edit an older build kept whose read failed, or which
+  // the reader stopped, says so in place of the refusal (`keptCheckRefusal`).
   const refusalText =
-    refusal === undefined
+    refusal === undefined ||
+    held === undefined ||
+    changedSave !== undefined ||
+    keptEdit === "unchecked"
       ? undefined
       : (statementTwice ??
         (answers === undefined
-          ? refusalMessage(refusal, anchor, anchorRefusal)
-          : outlineRefusalMessage(refusal, answers)));
+          ? refusalMessage(refusal, held, anchor, anchorRefusal)
+          : outlineRefusalMessage(refusal, held, answers)));
+  // The read of the comment the editor waits on failed: after a refused save the field may still
+  // hold the older body, so the edit waits with no Use my edit; with no read in, Save waits and
+  // the text stays in the field. Retry reads the comment again and saves nothing.
+  const readFailureText =
+    readFailure === undefined
+      ? undefined
+      : `${readFailure.words} ${apiErrorMessage(readFailure.error, COMPOSER_WORDS.refused.unanswered)}`;
+  const conflictReadRefusal =
+    readFailureText === undefined ? null : outline === undefined ? (
+      <QueryError message={readFailureText} onRetry={rereadComment} retrying={false} />
+    ) : (
+      <OutlineRefusal
+        message={readFailureText}
+        onRetry={rereadComment}
+        retryLabel={outline.retry}
+        retrying={false}
+      />
+    );
+  // An edit an older build kept whose read failed, or which the reader stopped: nothing was
+  // sent, so the line says the check failed, and its control reads the comment again
+  // (Check again, `HeldSends.retry`) rather than offering a Retry that would say it sends
+  // the edit. The edit waits beside the comment meanwhile, with Discard my edit.
+  const keptCheckRefusal =
+    keptEdit === "unchecked" && refusal !== undefined ? (
+      outline === undefined ? (
+        <QueryError
+          message={keptCheckLine(refusal)}
+          onRetry={onCheckAgain}
+          retryLabel={KEPT_EDIT_WORDS.checkAgain}
+          retrying={sending}
+        />
+      ) : (
+        <OutlineRefusal
+          message={keptCheckLine(refusal)}
+          onRetry={onCheckAgain}
+          retryLabel={KEPT_EDIT_WORDS.checkAgain}
+          retrying={sending}
+        />
+      )
+    ) : null;
   return (
     <ComposerSendState
+      conflictReadRefusal={conflictReadRefusal}
       discardLabel={composerDiscardLabel(
         refusedKind,
         elsewhere,
@@ -1581,6 +1916,7 @@ function ComposerSendStateSection({
       )}
       footId={footId}
       keepFocusOnPress={keepFocusOnPress}
+      keptCheckRefusal={keptCheckRefusal}
       keptReplyWords={answers?.keptReply}
       keptWithLine={keptWithLine}
       landedElsewhere={homes.landedElsewhere}
@@ -1600,6 +1936,7 @@ function ComposerSendStateSection({
         )
       }
       quietTone={quietTone}
+      readBack={readBack}
       sendRefusal={
         refusalText === undefined ? null : outline === undefined ? (
           <QueryError message={refusalText} onRetry={retry} retrying={sending} />
@@ -2076,6 +2413,7 @@ function ComposerControls({
         compact={compact}
         footId={controls.footId}
         footTone={tones.foot}
+        held={controls.sending}
         hint={
           <ComposerSendHint
             footId={controls.footId}

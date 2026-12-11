@@ -499,8 +499,8 @@ func mkdirShared(target string) error {
 // 1; a copy whose python file did not land beside the launcher prints `LEAK CHECK ERROR: … is
 // missing, so the check could not start` and exits 2, as does one whose /usr/bin/python3 will not
 // start. For each tag a deployment pins (leak-check-v15, leak-check-v21, leak-check-v33,
-// leak-check-v39), `--help` prints its usage, both shapes in one line, on standard output and
-// nothing on standard error; leak-check-v39's names
+// leak-check-v39, leak-check-v40), `--help` prints its usage, both shapes in one line, on standard
+// output and nothing on standard error; leak-check-v39's and leak-check-v40's name
 // `--build-bytecode` as well. So an install that cannot name its own shapes on standard output is
 // a failed install, and a check that answers nothing at all is the same failure: this pod would
 // otherwise run with a PUBLIC_LEAK_CHECK that refuses every write it is asked about. A failure

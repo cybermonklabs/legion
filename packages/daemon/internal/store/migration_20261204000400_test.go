@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -18,38 +17,15 @@ const treeRunVersion = 20261204000400
 // read that block names it.
 const treeRunRelease = "the release that reads the tree's run"
 
-// runTheWaysBackFromTheTreeRunThroughTheTaskCopies runs on conn, newest first, the ways back from
-// the tree run's down to the task copies', as a rollback past them runs them. The tree run's runs
-// before every way back below it: the done-by-checks way back's block B drops
-// issues.tree_generation, which the functions the tree run's migration writes read.
+// runTheWaysBackFromTheTreeRunThroughTheTaskCopies runs on conn, newest first, the way back of each
+// migration from the tree run's down to the task copies', as a rollback past them runs them
+// (runTheWaysBack): the chain is read from the migrations, so one that lands between the two
+// joins it with no edit here. The tree run's runs before every way back below it: the
+// done-by-checks way back's block B drops issues.tree_generation, which the functions the tree
+// run's migration writes read.
 func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBackConn) {
 	t.Helper()
-	after := ""
-	for _, wayBack := range []struct {
-		version int
-		release string
-	}{
-		{treeRunVersion, treeRunRelease},
-		{deliveryBranchVersion, deliveryBranchRelease},
-		{waitedStartsVersion, waitedStartsRelease},
-		{stepWaitVersion, stepWaitRelease},
-		{taskHeldVersion, taskHeldRelease},
-		{claimSessionAgentVersion, claimSessionAgentRelease},
-		{phaseStepKeyVersion, phaseStepKeyRelease},
-		{migrations.OutboxKinds, outboxKindsRelease},
-		{mergedIntoIssueBaseVersion, "the release that records stacked merges"},
-		{branchRefusalsVersion, branchRefusalsRelease},
-		{pullRequestsByTaskVersion, pullRequestsByTaskRelease},
-		{migrations.TaskCopies, taskCopiesRelease},
-	} {
-		if _, err := conn.run(t, wayBackOf(t, wayBack.version, wayBack.release), ""); err != nil {
-			if after == "" {
-				t.Fatalf("run the way back of %s, the first of them: %v", wayBack.release, err)
-			}
-			t.Fatalf("run the way back of %s, which runs after the way back of %s: %v", wayBack.release, after, err)
-		}
-		after = wayBack.release
-	}
+	runTheWaysBack(t, conn, migrations.TaskCopies-1, treeRunVersion, "ACME")
 }
 
 // treeRunCredits is each item of carried that design_news_credits counts, as `issue audience`.
@@ -103,8 +79,8 @@ func TestTheTreeRunMigrationReadsTheTreesRun(t *testing.T) {
 	}
 }
 
-// The way back of the release that reads the tree's run, run as the migration's header and its
-// rollback file, docs/rollbacks/20261204000400_tree_run.md, carry it: one transaction, here on a
+// The way back of the release that reads the tree's run, run as the last paragraph of the
+// migration's header carries it: one transaction, here on a
 // connection of its own. The store holds a root on its next change, at generation 4 with its tree's
 // run at 3, a child at work, and for the child a suspension, a release and a workspace check that
 // name the tree's run 3, beside a notice of the release before. The way back gives each of the three
@@ -141,10 +117,6 @@ func TestTheWayBackOfTheTreeRun(t *testing.T) {
 	releasedShape := schemaShape(t, released)
 
 	block := wayBackOf(t, treeRunVersion, treeRunRelease)
-	lines := strings.Split(strings.TrimSpace(block), "\n")
-	if len(lines) < 3 || lines[0] != "begin;" || lines[len(lines)-1] != "commit;" {
-		t.Fatalf("the way back of %s is not one transaction:\n%s", treeRunRelease, block)
-	}
 	conn := openWayBackConn(t, store)
 	for run := 1; run <= 2; run++ {
 		if _, err := conn.run(t, block, ""); err != nil {

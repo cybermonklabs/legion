@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "blocks": {
+      "items": {
+        "$ref": "#/components/schemas/EditBlockPrecondition"
+      },
+      "type": "array"
+    },
+    "document": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

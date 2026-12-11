@@ -12,7 +12,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Read: declaredRead("GET /api/v1/artifacts/{id}/versions/{number}"),
 		Description: "One version of a document, a file or an image, of any owner. A document version answers as JSON" +
 			"; a file or an image version answers " +
-			"its bytes under its own content type, with Content-Disposition: attachment naming the artifact's name, " +
+			"its bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, " +
+			"so no upload runs as a script (a browser may still reuse unasked, for up to a year, a copy it stored " +
+			"under a JavaScript type from an earlier release, but not a download=true copy, which it asks for " +
+			"again), with Content-Disposition: attachment naming the artifact's name, " +
 			"-v<number> before the extension for an older version (report-v2.pdf), and Cache-Control: private, " +
 			"max-age=31536000, immutable. download=true answers with Content-Disposition: attachment under that " +
 			"name and Cache-Control: private, no-cache, and a document as its Markdown, text/markdown, its name ending in " +
@@ -26,7 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Query: artifactVersionV2Query{},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: artifactVersionText{},
-			Opaque: "a file version answers that file's bytes under its own content type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
+			Opaque: "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
 			// A file's own content type is any type: `*/*`, the media range OpenAPI keys such
 			// an answer by.
 			OpaqueContentTypes: []string{"*/*", "text/markdown"},

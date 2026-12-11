@@ -55,11 +55,12 @@ that took it would publish test notifications where real sessions receive them.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
-loopback database: `e2e/seed.ts` empties it before every row and never selects a shared
+loopback database: `e2e/seed.ts` empties it before every row by default (the paragraph of the
+reset, below, names the one file that empties it once for its rows) and never selects a shared
 default, and the dev sign-in flag refuses a non-loopback host. psql runs without
 `PGHOSTADDR` (`e2e/psql.ts`), which would otherwise send it somewhere the server
 never checked. The harness ports `DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`,
-`FAKE_GITHUB_PORT`, `PLAIN_HTTP_PORT` and `FAKE_BROKER_PORT` are its other
+`FAKE_GITHUB_PORT`, `FAKE_MODEL_PORT`, `PLAIN_HTTP_PORT` and `FAKE_BROKER_PORT` are its other
 inputs, resolved for the whole suite by `e2e/harness-ports.ts`. Unset, each
 server serves on a port the OS chooses and holds until it serves: the Dispatch
 server on a socket `scripts/e2e/lib/held-port.py` hands it, each Bun listener by
@@ -83,8 +84,20 @@ credential-request feature is on, and tests seed its pending requests with
 `setPendingCredentialRequests` from `e2e/fake-broker-helpers.ts`; an empty
 `DISPATCH_E2E_AGENT_SECRETS_URL` runs the suite with no broker instead, as a
 deployment that configures none (`e2e/run-server.sh` and `e2e/harness-broker.ts` have the
-switch). It also starts
-`e2e/plain-http-proxy.ts` for the plain-HTTP project.
+switch).
+It starts `e2e/fake-model.ts`, the stand-in model, which the server's model groups call through `DISPATCH_TEST_MODEL_URL`, and tests script its answers and read the requests it got with `setModelRules` and `modelRequests` from `e2e/fake-model-helpers.ts`.
+The server sets one group, Rewrite and Define's (deployment `stand-in-rewrite-define`), so a person's Rewrite and Define answer; a caller that sets its own `DISPATCH_REWRITE_DEFINE_MODEL_KIND` gives the server its own `DISPATCH_REWRITE_DEFINE_MODEL_*` group in place of the stand-in's, which works for an `anthropic` group: an `azure` group also needs the keyless Azure sign-in, which `e2e/run-server.sh` removes, so the server refuses it.
+It also starts `e2e/plain-http-proxy.ts` for the plain-HTTP project.
+Beside the fake broker, a one-process run that can reach `e2e/broker-approval.e2e.ts` also
+starts the real secrets broker and its dev OIDC issuer (`e2e/run-broker.sh`), which builds
+them unless `DISPATCH_E2E_BROKER_BIN_DIR` names the directory of their prebuilt binaries. A
+Playwright run whose file filters all miss that spec, or whose every `--project` is a wall-clock,
+bus or stub project, starts neither, so a run of `e2e/rich-list-tab.e2e.ts` alone builds no
+broker. The runner decides once, from its own command line, and hands the answer to its workers
+and listeners as `DISPATCH_E2E_REAL_BROKER` (`e2e/harness-real-broker.ts`). A start with no
+`playwright test` command line, such as `e2e/harness-up.ts` or `bun run dispatch:local`, starts
+both unless `DISPATCH_E2E_REAL_BROKER` is `0`. `e2e/visual-run.sh` starts its harness with it at
+`0`, since the `visual` and `visual-phone` projects it runs select `e2e/visual.e2e.ts` alone.
 
 `DISPATCH_E2E_EMBEDDER=fake` starts one listener more, `e2e/fake-embedder.ts`, and points the
 server's meaning search at it: the server calls it as it calls Bedrock, and it counts the calls
@@ -107,6 +120,12 @@ scenario's rows from; the rows it writes back; and the tables it keeps, each wit
 beside its name (`kept`). A migration that adds a table puts it in one of them: the row of
 `e2e/reset.e2e.ts` reads the schema the server migrated and fails naming each table in none, an
 empty table included.
+
+The reset runs before every row by default, as the automatic fixture `freshDatabase`
+(`e2e/test.ts`). One file runs it once instead: `e2e/conversation-large.e2e.ts`, whose three
+rows read one issue whose seed takes about a minute. Its rows are one serial group that
+overrides `freshDatabase` with no reset, and the group's `beforeAll` resets the database once
+and then seeds, before the first row; each row opens a browser context of its own.
 
 Run the local harness with its isolated database available:
 
@@ -167,12 +186,64 @@ recipe written as a script, for the container it runs Playwright in. A session
 of the stubbed layer alone needs no stack at all, since it addresses none:
 `--project=stub --ui` opens as it is.
 
+`bun run e2e:ask-card` builds the contracts and the web app, then runs the Rewrite, Define,
+menu and Quote reply specs in Chromium and the iPhone project against the real stack.
+`e2e/ask-card-badge.e2e.ts` checks each surface of `SURFACES` and `ISSUE_PAGE_SURFACES` (`e2e/ask-card.ts`) at 1440 px and on the iPhone project's own screen.
+It also runs the reading-pane sequence at exactly 32rem of ask body and the Dashboard sequence at that width with a long stamped asker name inside `NoTooltips`.
+On the iPhone project, three more rows run the reading-pane sequence at a 700 px viewport, one each with a 12 px, a 16 px and a 20 px default font.
+Each sizes the ask body to exactly 32rem and asks through a session that acts for alice, with a token of its own.
+Each checks native touch queries, the 44 px control floors, the long timestamp, and the attribution.
+The rewrite badge follows who asked and when, on the timestamp's line, with the same header height and stable card content in every state.
+Below 32rem of ask body, kind/state/copy occupy the first line and provenance starts below them, even without a badge.
+From 32rem, provenance starts below that first group too wherever one line cannot hold the kind, who asked and when at its least width, the widest state of the badge with its margin, and the label/copy group, each at the size the page draws it.
+The touch floor's 44 px boxes do not grow with the font, so they take more of a 32rem body at a small default font than at a large one.
+The header chooses its lines before Rewrite, from sizes that no badge state changes, so the choice holds in every state and with the badge's wrapper hidden.
+The timestamp's long and short forms still switch at 32rem.
+Where who asked at its least width, the time and the widest state of the badge do not fit on one line, the time and the badge take the next line together in every state, before Rewrite too.
+Outside `NoTooltips`, the time and badge do not wrap or shrink.
+There the name and a session's attribution truncate when the line has insufficient room.
+Then only the name's width and the time's horizontal position change.
+When the line has enough room, the name and time stay fixed.
+Inside `NoTooltips`, the name, its attribution and the time wrap whole, and their line breaks hold the widest badge state's room, so none of them moves.
+The header sweeps check these ordered groups geometrically at every sampled width (`readHeader`, `e2e/ask-header-reader.ts`).
+All requested widths are sampled in one browser call, which sizes the header to each width, reads it there and then restores its original style.
+A range sweep reads the host width separately to set its upper bound.
+Only card headers wait two native browser rendering frames, in the page, after each width and after the restoration, so their resize observers can choose the lines.
+With `page.clock` installed, the reader uses Playwright's bound native `requestAnimationFrame`, not the clock's callbacks.
+Decision-block and record headers use CSS layout and need no frame wait.
+Outside `NoTooltips`, the asker/session group stays on one line and only time may add the next provenance line; an extra line cannot hide a reordered group.
+The spec measures room before Rewrite and does not use displacement.
+It includes the state/copy group and its reserved float.
+When the failed badge is hidden, every box returns to its position before Rewrite.
+When the badge is shown again, every box returns to its failed-state position.
+`e2e/ask-card-badge-narrow-phone.e2e.ts` holds every part of the top row inside the card on 320 px, 360 px and 390 px phones, and `e2e/ask-card-badge-notooltips.e2e.ts` holds the `NoTooltips` rows.
+Run them with `bun run e2e -- --project=chromium --project=iphone e2e/ask-card-badge.e2e.ts e2e/ask-card-badge-narrow-phone.e2e.ts e2e/ask-card-badge-notooltips.e2e.ts`.
+`e2e:ask-card:run` does not name them, so they run on the full lane.
+
+The ask card's 25 pictures (check e9277b51) are one row of
+`e2e/ask-card-pictures.e2e.ts`, which runs only where the command names its
+project: `bun run e2e -- --project=ask-card-pictures`. It seeds the demo's
+fixture text (`e2e/ask-card-fixtures.ts`) through the stack's server, with the
+stand-in model, and writes each picture under the row's output directory. With
+`DISPATCH_E2E_ASK_CARD_DEMO` naming a directory of the demo's pictures it lays
+each beside the demo's with its share of changed pixels
+(`bunx pixelmatch@5.3.0`), and
+`bun e2e/tools/ask-card-pictures-diff.ts <built> <demo> <out>` does the same for
+pictures taken elsewhere. The pictures are drawn in Inter, as the demo's were,
+and the app asks for the family `Inter`. On a machine that lacks it, point
+Chromium's fontconfig (`FONTCONFIG_FILE`) at a file that adds Inter 4.1's
+`InterVariable.ttf` (from `Inter-4.1.zip`, the release
+`web/src/fonts/inter/subset.sh` pins) and maps the family `Inter` onto
+`Inter Variable`, the name that file gives itself; without that mapping
+Chromium draws every screen in a fallback, and each picture differs from the
+demo's in every line of text.
+
 Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack
 per worker before the first row. A stack is a whole harness of its own — a
 Dispatch server, the three fakes, the plain-HTTP proxy, a file-store bucket and
 ports the OS chose — and a Postgres of its own, because `e2e/seed.ts` empties
-its stack's database before every row. A worker finds its stack by
+its stack's database before every row by default. A worker finds its stack by
 `TEST_PARALLEL_INDEX`, which Playwright gives it and a restarted worker keeps;
 `e2e/harness-ports.ts` resolves it against the `DISPATCH_E2E_STACKS` manifest
 the hook wrote, for the ports and for psql's database alike.
@@ -180,10 +251,10 @@ the hook wrote, for the ports and for psql's database alike.
 A stack's Postgres comes from one of two variables, and a run of more than one
 stack that sets neither is refused. On a machine with Docker and no Postgres
 binaries, `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest you
-name; CI's visual, multiprocess and embedder jobs and the two-build job's
-browser half use it too, since they run on the runner. On a machine with a
-Postgres installation and no Docker, such as an issue pod or CI's shard and
-alone jobs, which run in a container carrying PostgreSQL 18 with `vector`,
+name. CI's visual, multiprocess, embedder and ask-card jobs and the two-build
+job's browser half also use it because they run on the runner. On a machine
+with a Postgres installation and no Docker, such as an issue pod or CI's shard
+and alone jobs, which run in a container carrying PostgreSQL 18 with `vector`,
 `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
 temporary directory and goes with the run. Either way the server runs with
@@ -290,7 +361,7 @@ CI's multiprocess job runs it on the harness's own Postgres instead, with the di
 
 ```bash
 cd packages/dispatch
-DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 \
+DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 \
   DISPATCH_E2E_PG_STALL_DIR="$(mktemp -d)" bun run e2e:multiprocess
 ```
 
@@ -319,6 +390,14 @@ It reads `origin/main` and the release tags, which a clone may have to fetch fir
 git fetch origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
 ```
+
+`e2e/live-socket.e2e.ts` also exercises a real historical web bundle that predates build attribution.
+The pinned commit, `03f954138111f057bddf7dec881eeadbc4a57966`, opens `/ws/live` without `web_build`.
+Set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web` (with sibling `COMMIT` holding that commit SHA) to reuse a prebuilt web dist built with `packages/envoy/scripts/build-dispatch-build.sh --web-only --commit 03f954138111f057bddf7dec881eeadbc4a57966 --out <dir>`.
+For a manual prebuild on a shallow checkout, first fetch that SHA into a scratch bare repository with `git -C <git-dir> fetch --depth=1 --no-tags https://github.com/cybermonklabs/legion.git 03f954138111f057bddf7dec881eeadbc4a57966`, then add `--repo <git-dir>` to the build command.
+`--repo` requires `--web-only` and bypasses the ancestor-of-`HEAD` check.
+`COMMIT` marks a complete build in the requested mode; a full build can supply web-only output, but a full request refuses a web-only directory.
+When unset, `e2e/legacy-web-dist.ts` reuses or builds it under `$TMPDIR` with `--web-only` (fetching that commit from the public repository into a private scratch repository under `$TMPDIR` on a shallow checkout).
 
 To run one build's page against another build's server, give B the whole build, as CI's `dispatch-two-builds` job does:
 
@@ -368,19 +447,58 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
 reaches through it; any value other than `oidc` or unset is refused.
 
-`e2e/tools/forced-bounded-diagnostic.sh` forces the two timeout diagnostics that INFRA-3904's checks record.
-Run it from the repository root: `bash packages/dispatch/e2e/tools/forced-bounded-diagnostic.sh`.
-At the head, it runs the checked-in tests of the two diagnostics, in `e2e/__tests__/bounded-subprocess.test.ts` and `e2e/__tests__/outside-agent-public.test.ts`, with `bun run test:harness`.
-At the merge base, set `BASE_DIR` to the directory you run it from, and set `FORCED_HEAD_DIR` to the root of a checkout of the head.
-The script then copies the head's two test files into the base before it runs them, so that each test reaches the old bounded-subprocess implementation.
-It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
+The rows `k-one-row`, `k-bar` and `k-no-growth` of `e2e/table-controls.stub.e2e.ts` each attach `table-controls coverage`: a JSON record of every check the row completed, each by its page, its size, the state or act it read, and the check (`e2e/table-controls-coverage.ts`).
+`k-one-row` and `k-no-growth` open each page once at each size for the checks they make on it, `k-one-row` reading the header line of the Inbox and of its drawer on that visit, but where a state needs a page of its own: both open the priorities page's two fault tabs, and `k-no-growth` reads the priority page under two narrowings, a word in its search box and its Unclaimed flag, each with its own acts on a page opened afresh.
+`e2e/__tests__/fixtures/table-controls-base-inventory.tsv` lists the checks those rows ran in `stub` and `stub-phone` at the commit its header names, read from that commit's code, with a fork wherever the page decides which checks follow: the bar's layout, narrow under 640 px, and whether its chips line draws a `+N more`.
+Where that code read a page in two passes, the row reads it once and makes the checks of both: on a page read once, a base check of the second pass that reads what a check of the first just read is kept with its message and its tuple, and it passes whenever that check passes.
+`bun e2e/tools/check-table-controls-coverage.ts <report.json>`, run from this package, compares the records of a Playwright JSON report of those rows in both projects with the inventory, prints each problem, each tuple a record lacks among them, and exits 1, and exits 0 once each record holds one way of each fork it reaches and every base check of the ways it took.
+A check added to one of those rows records itself through the row's `CoverageSpot`, and its name joins `CHECKS` in `e2e/table-controls-coverage.ts`: the tool refuses a record that names a check `CHECKS` does not hold, and it requires no check that the inventory, frozen at its commit, does not list.
+
+`e2e/settled.ts` keeps Playwright's normal actionability wait with a trial click before it bounds the real click.
+While the trial click waits, the helper asks the page to answer `page.evaluate(() => 1 + 1)` after each second.
+A probe normally waits for the suite's expect timeout (`e2e/expect-timeout.ts`, 15 s) before reporting that the renderer stopped answering.
+Before the trial passes, that full silence bound applies to the first state read and to probes during actionability.
+
+When the trial passes, the helper takes one deadline 40 s later.
+Every real click, retry, renderer probe and expected-state wait is capped by its own bound and the time remaining before that deadline.
+A probe or a retry with less than one 1 s probe window left does not start, and that time counts as spent: a probe with a few milliseconds measures no silence, so it may not report a stopped renderer.
+An expected-state read measures what it reads in any time, so it takes whatever time is left, down to 1 ms: a control that reaches its state in the last second passes.
+At the deadline it reports the cause the newest probe with a full window measured, leaving 5 s under the suite's 45 s action timeout (`actionTimeout` in `e2e/playwright.config.ts`) to report the failure.
+
+The real click also gets 15 s, with 250 ms for Playwright to report its own timeout before the watchdog ends the wait; a click capped by the deadline keeps those 250 ms.
+A click that finishes inside that bound passes even if its renderer was busy for several seconds.
+`clickExpandedControl` judges a click that may have sent its input by its expected `aria-expanded` state.
+It starts its 15 s state-judgment budget after the bounded click attempt and any post-click probe return, and reads the state in windows of 1 s, the last one cut to the time left before the deadline.
+After each window that misses the state, it probes the renderer again while a full probe window is left, so the last window and its probe can end after that judgment budget, but never beyond the shared 40 s deadline.
+
+`setExpanded` clicks only when the control does not already show the requested state.
+Its first read of that state uses the same windows and silence bound as the trial click.
+Both click helpers retry once, and only when Playwright's call log confirms that no input was dispatched.
+The normal actionability trial runs only before the first attempt.
+The retry uses the real click's 15 s bound, capped by the remaining shared time, instead of starting another 45 s trial wait.
+`clickWithRendererDiagnosis` checks click completion alone, so callers keep their own waits for results.
+
+`e2e/issue-details.diagnostic.stub.e2e.ts` tests these helpers.
+From the repository root, build the prerequisites, then run that file:
+
+```bash
+cd packages/dispatch
+bun run build:contracts
+bun run build:web
+bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-details.diagnostic.stub.e2e.ts
+```
 
 ## Projects
 
-The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs,
+`e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
 the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
 takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
-last two projects of the list run.
+last three projects of the list run.
+
+`e2e/conversation-refresh-retention.e2e.ts` holds comment responses to check that older ask and handoff controls keep their original elements and local state when a refresh adds another page.
+It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
+The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root during the first read and an open Reply displaced to the next page.
+
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
 only where the phone can change what it asserts: its layout, touch (`e2e/touch.ts`), a surface
@@ -391,8 +509,17 @@ that loses its tag drops out of them with no failure: read a project's rows with
 `bunx playwright test --config e2e/playwright.config.ts --project=<name> --list`. And
 `e2e/__tests__/row-configurations.test.ts` refuses a row that runs twice in one
 engine, viewport, origin and server-process count. The iPhone project uses Chromium with iPhone
-13 viewport, touch, and user-agent emulation. A deployed run (`bun run e2e:deployed`) uses the
-same projects but the two stubbed ones, the three `-alone` ones and `chromium-bus`, so its
+13 viewport, touch, and user-agent emulation.
+
+The components-write row in `architecture.e2e.ts` carries `@phone` because removing its saved
+row can shorten the page below the reader's current offset.
+The two live-loss send rows in `keyboard-agents.e2e.ts` carry it because conversation growth
+above the composer can trigger native scroll anchoring at the narrow layout.
+Both send timings run: after the sending state renders, and before that render.
+These rows require unchanged window and box offsets, not only an absence of focus or scroll calls.
+
+A deployed run (`bun run e2e:deployed`) uses the
+same projects but the three stubbed ones, the three `-alone` ones and `chromium-bus`, so its
 `iphone` project also runs only the `@phone` tests, and it holds no wall-clock row: that command
 names no project, and the three wall-clock projects are out of the default selection. A deployed
 run holds every row of its projects but the wall-clock ones, which are a run of their own, under
@@ -445,18 +572,25 @@ the Agents page paints six hundred sessions inside 100 milliseconds while holdin
 thread under 150 ms, the first load inside both of those bounds of up to twenty taken).
 `chromium-alone` also runs `e2e/agent-workspace-budget.e2e.ts`, which checks the pane and
 subscription budget and times a sleeping conversation's wake.
+`e2e/inbox-dismissed-timing.e2e.ts` measures the median time to the first drawn row with 5,000 dismissed
+threads: at most 1.25 times the median with 250, from eleven loads of each.
+`chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
+issue larger than the largest in production to every card drawn within 10 s of the press, with no
+long task over 500 ms, at 1440 px and at 390 px, and to a failed comments read that the tab says.
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
 Each sets `default: false`, so a run that names no project runs none of their rows. Each caps
 its own workers at one.
 Run wall-clock tests with one worker so that other rows do not affect the readings.
 `e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
-`e2e/nested-directive.e2e.ts` if the run uses more than one worker. The two workspace specs
-read their own clocks and take the one worker from the command that runs them.
+`e2e/nested-directive.e2e.ts` if the run uses more than one worker. The two workspace specs and
+`e2e/inbox-dismissed-timing.e2e.ts` read their own clocks and take the one worker from the command.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
 `bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
 Use `--project=<name>` because the option takes multiple values and would read the file after
 a space as a second project name.
+The Dismissed focus and row-count proof reads no clock.
+Run it on Chromium with `bun run e2e -- --project=chromium e2e/inbox-dismissed-window.e2e.ts --workers=1` and a real Dispatch stack.
 `chromium-bus` runs `e2e/answer-parties.bus.e2e.ts`, the rows whose claim is a delivery the
 server's outbox makes, which runs only for a server that has NATS: an answer reaching each agent
 its text names, an agent the answer named getting the next reply in the ask's thread, and the
@@ -470,6 +604,8 @@ publishes (`GET /__fixture/bus-frames`, 409 on a listener started with no bus). 
 server for every row of its stack, so the project sets `default: false`, `workers: 1` and
 `retries: 0`, and a run that names it beside another project is refused before anything starts.
 `bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
+`ask-card-pictures` runs `e2e/ask-card-pictures.e2e.ts`, the ask card's 25 pictures, and only
+where the command names it (above, after the harness inputs).
 `bun run e2e:install` installs all three browsers.
 
 ## The Playwright configuration
@@ -692,9 +828,10 @@ delivery the outbox makes over a bus is in a file of its own that this project's
 WebKit runs the rows a WebKit decision can change, and nothing else: it selects by the
 `@webkit` tag, so each row it runs carries that tag and a comment naming the clause below it
 exercises. Every clause here names one engine behaviour and the rows that exercise it.
-Intrinsic widths of capped paragraphs in auto table layout: `markdown-table-width`'s wide row.
+Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a
+cell: `markdown-table-width`'s wide-places rows.
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
-Scroll containment in each host: `markdown-table-width`'s each-place rows.
+Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Where a caret lands beside a collaborator's own caret: `collab-cursor`'s three rows.
 A closed select's `change` dispatched inside the key's own task, which the live header
@@ -737,6 +874,10 @@ ask before a tab unloads: nine `keyed-writes` rows and two `keyed-send` rows, on
 asks whether the engine's IndexedDB gives a kept upload its `File` back, which WebKit's does
 not. One of those nine, the ask answer whose answer is lost, carries `@webkit` alone: both of
 its measured failures were in WebKit.
+`spec-form`'s four rows of a review or an answer a reload left unconfirmed, whose Retry the
+reader presses from the keyboard after the reload, read the tab's storage too: the kept Approve
+refused after the reader moved, in the issue header and in the Dashboard's answer form, and the
+kept answer accepted after the reader left its form and came back and as the reader stays in it.
 The reload line a read-only admission names: `doc-reload-line`'s one row, which reads the
 socket the engine reconnects and the paint after it.
 A focused control taken away, itself or with a parent, which the HTML spec's focus fixup
@@ -769,9 +910,49 @@ references Retry on the Artifacts tab, the Inbox card's Referenced by Retry, Unf
 Unsubscribe on an Inbox card's recipients, and a group card's Rename in the Session groups
 dialog - which a native `disabled` takes the focus from, its row that offline, Take out
 of epic hands the focus to the marked row's checkbox in the render the bar goes, whose bar
-and rows the action takes away and whose frames each engine paces its own way, and its row
+and rows the action takes away and whose frames each engine paces its own way, its row
 that an epic group's Merge hands the focus to the Epic actions of the heading line now at
-their place, whose heading line the merge takes away with the focused Epic actions.
+their place, whose heading line the merge takes away with the focused Epic actions, and
+`inbox-reading-pane`'s row that a question the server withdraws below 1280 px under the focus
+in its reading view leaves the focus on the body, whose answer box the view's going takes away.
+A form's going with the focus in it is read by `spec-form`'s two rows of a kept answer that
+Dispatch accepts, whose record takes the answer form's place: the row that leaves the focus on
+the body once the reader left the form and came back, and the row that hands it to `main` as
+the reader stays in the form.
+`issue-page-l`'s three rows of a send landing after a live update removed the parent's link
+the reader moved to cover the same removal: a comment from the line at the foot, a reply to a
+turn of the history, and a reply under a view; the module doc of
+`web/src/components/focus-place.ts` states the hand-off rule.
+Its four held-frame Reply rows first prime the same reply target, then hold the writer's repeated caret placement after prefill has finished.
+The counterpart places the caret in the line when frames resume.
+The focus-only case preserves focus and scroll after a live update removes the parent link that took focus.
+The key-only case presses Shift on the Reply's own row.
+The combined case presses a key after moving focus to that parent link, before the live update removes it.
+They assert that the repeated Reply queued an additional held frame before testing either guard.
+The late view landings after that removal run in `issue-page-q` (the Decisions foot, an
+addressed decision, and the stage's take without an address), `issue-page-k` (the Plan stage's
+take and chart landing), and `issue-page-j` (the Spec view's absent line), and `inbox`'s row
+that a chip clicked with nothing taken off hands no focus on when another tab's sidebar
+narrowing removes it after a live focus loss; see the module doc of
+`web/src/components/focus-place.ts`.
+`issue-page-h`'s 21-pin row removes the focused Unpin and draws the held-back pin's Unpin in
+one commit, checking the item identity used by the keeper; see the module doc of
+`web/src/components/focus-place.ts`.
+`issue-page-threads`'s stored-page-choice row removes New thread at the same Threads address
+when a second tab turns the new issue page off, then reads the body focus and scroll offsets;
+see the module doc of `web/src/components/focus-place.ts`.
+`agent-workspace`'s Jump to latest row presses Shift+S on the open column's focused Open to the
+side: the sidebar it shows narrows the pane area, whose commit disables that control, and the
+row reads the focus on the pane; a native `disabled` takes the focus with no `focusout`. See the
+module doc of `web/src/components/focus-place.ts`.
+Delayed margin disclosures, whose focus and scroll frames the engine schedules: `issue-page-h`'s
+marked card reaching Details after the reader's first act, and `deep-links`' document item reaching
+the phone review sheet after that act, each keeping the closed disclosure and the reader's focus;
+see the module doc of `web/src/components/focus-place.ts`.
+`ask-card-quote`'s cached-read recovery rows hold a successful Retry after a background error while Quote reply waits for its field.
+The quote must enter the draft without taking outside focus or body focus after another session removes the reader's control.
+The rows use default browser scroll anchoring and require unchanged scroll offsets.
+Pointer and real-touch Retry counterparts keep the reader's focus and caret landing when the reader stays.
 Measured in WebKit as well as Firefox:
 neither fires a `focusout` for it. And a table scrolled while one of its rows holds the
 focus, whose row the virtual list takes away out of sight: `table-controls`'s
@@ -832,9 +1013,38 @@ The Inbox's reading view (INFRA-5200): `table-controls-interactions` covers Clea
 HTML drag and drop, which the engine dispatches to the element under the pointer by its own
 rule and which the target must take with `preventDefault` for a drop to land: `priorities`'
 one drag row, which drags a row of the priorities table by its grip and reads the order back.
+Safari's pointer press, which this engine's Linux build does not make (`e2e/safari-press.ts`),
+so the rows make it themselves: `document-way-back`'s row of the title form's Cancel and Save and
+`issue-page-h`'s of the blocked-by editor's, each form closing under the press, the blocked-by
+row at 1440 px, where the walk leaves the focus on the body, and at 390 px, where it focuses
+Details' sheet; `issue`'s row of Save route, the route editor closing under Save, whose walk
+focuses the page's main element, which holds the header's Details; `issue-page-p`'s row of Copy
+issue key whose clipboard refuses, whose fallback box takes the focus from the element the walk
+focused; `keyboard-agents`' row of the composer's Send, whose walk focuses the row, and its row
+of Send pressed while the composer's send is out, which the held fieldset refuses and whose walk
+to the row the send's watch keeps for the press's own; `issue-page-m`'s row of Show more pressed
+while the page an earlier press of it reads is out, whose walk to the history's box that press's
+hold keeps; `spec-form`'s rows of the Retry of an Approve a reload left unconfirmed, refused as
+the reader stays, in the issue header, whose walk focuses an element outside the chip and whose
+refusal gives the focus to Approve, and in the Dashboard's answer form, whose walk focuses an
+element that holds the form and whose refusal gives the focus to Answer;
+and `answers`' row of Change answer, whose walk focuses the page's main element,
+which holds the change card, and whose form takes that focus as the ask's thread lands. A
+hand-on that takes the walk's focus for the press's own must still leave where it is a focus
+that a live update dropped on the body, so the row of a hand-on that lands after a live update
+took away the control the reader moved to runs here too: `document-way-back`'s correction,
+`issue-page-h`'s blocked-by save, `issue-page-p`'s copy of the issue key that lands and its copy
+whose clipboard refuses, `keyboard-agents`' send, with the reader's move made after the page drew
+the send out and before it, `issue-page-m`'s Show more, whose page lands after the update,
+`spec-form`'s refused Retry of an Approve a reload left unconfirmed, in the issue header and in
+the Dashboard's answer form, whose refusal lands after the update, and
+`answers`' change form, whose thread lands after the update.
 The events the engine fires for a socket the server closes right after the handshake, where
 an `error` before the `close` would hide the close code the page stops on: `live-socket`'s
 retired-build row, whose socket Dispatch closes with 4002 as it opens.
+The CSP report the engine sends for a script from an origin the report-only policy does not
+allow: `csp`'s delivery row, which adds such a script element to the page and reads the
+server's count of the report the engine sends to the policy's `report-uri`.
 CSS custom highlight inheritance (`::highlight()`): `search`'s highlight-paint row checks that
 `dispatch-search` paints its light and dark background on text inside a document.
 The view chooser's rows in `issue-page-d`, each closing its menu with the focus on the control
@@ -877,9 +1087,10 @@ fragment is written, and the paragraph of `webkitPhoneDeliveryRow` says why the 
 Firefox runs the rows a Firefox decision can change, and nothing else: it selects by the
 `@firefox` tag, so each row it runs carries that tag and a comment naming the clause below it
 exercises. Every clause here names one engine behaviour and the rows that exercise it.
-Intrinsic widths of capped paragraphs in auto table layout: `markdown-table-width`'s wide row.
+Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a
+cell: `markdown-table-width`'s wide-places rows.
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
-Scroll containment in each host: `markdown-table-width`'s each-place rows.
+Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Native editing over what follows a block's last line break, which this engine mishandles:
 `code-line-replace`'s two rows.
@@ -922,6 +1133,8 @@ for it, from its page-own focus row to its row that offline, Take out of epic ha
 to the marked row's checkbox, and its scrolling-table row, whose focused row a scroll takes
 away. Each of those rows carries `@firefox` as well as `@webkit`, and its own comment names
 this clause.
+`issue-page-h`'s 21-pin row exercises the same focused-control removal while the held-back
+pin is drawn in that commit; see the module doc of `web/src/components/focus-place.ts`.
 The order in which the engine fires a text box's blur and lets React commit the save the blur
 made, which takes the box away: `issue`'s row that Enter in the title's editor, and a click
 outside it, close it and leave the next key to the page, as in the paragraph of `webkit`.
@@ -973,6 +1186,9 @@ The Inbox's reading view (INFRA-5200): `table-controls-interactions` covers Clea
 HTML drag and drop, where Firefox starts no drag whose `dragstart` carries no data, so the
 grip writes the id it moves into the drag: `priorities`' one drag row, which drags a row of the
 priorities table by its grip and reads the order back.
+The CSP report the engine sends for a script from an origin the report-only policy does not
+allow: `csp`'s delivery row, which adds such a script element to the page and reads the
+server's count of the report the engine sends to the policy's `report-uri`.
 CSS custom highlight inheritance (`::highlight()`), which Firefox does not inherit from `:root`
 to descendants: `search`'s highlight-paint row checks that `dispatch-search` paints its light
 and dark background on text inside a document.
@@ -1017,8 +1233,9 @@ What gives these rows the quiet machine is no longer the order they run in: it i
 worker wide. For the rows that measure through `e2e/main-thread-hold.ts` the row itself holds
 the run to that: its guard fails a measuring row in a run of more than one worker rather than
 letting it report a reading of what the other workers were running, so such a reading survives
-only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`
-and `agent-workspace-budget.e2e.ts` read their own clocks rather than using that guard.
+only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`,
+`agent-workspace-budget.e2e.ts` and `inbox-dismissed-timing.e2e.ts` read their own clocks rather
+than using that guard.
 For those files, the refusal at the top of `e2e/playwright.config.ts` (`clockFile`) prints `--workers=1`, and
 `bun run e2e:clock` names it too.
 Each still caps its own workers at one, which holds a project's own rows to one at a time
@@ -1041,6 +1258,8 @@ engine the timed halves are claimed for (the untimed halves of those checks stay
 and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
 `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
 conversation's wake after exercising the pane and subscription budget.
+`inbox-dismissed-timing.e2e.ts` also runs only in `chromium-alone`; the focus and row-count
+proof runs in `chromium`, in `inbox-dismissed-window.e2e.ts`.
 These three select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
 their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
 asserts, because what puts it here is that its claim is a wall-clock time, and
@@ -1133,13 +1352,15 @@ would be invisible to it.
 Its origin is its own, a static file server over `web/dist` rather than a Dispatch server
 (e2e/stub/origin.ts), which is also what gives it a configuration key of its own: `chromium`
 runs the same engine at the same viewport, and the origin is what tells the two apart.
-`testIgnore: []` because `e2e/playwright.config.ts`'s own `testIgnore` holds `stubSpecs`, to keep a project
-that names neither selector from picking these rows up; a project's `testIgnore` replaces this
-one's, so the empty array is what lets these rows reach the project that exists for them.
+Each names a `testIgnore` of its own because `e2e/playwright.config.ts`'s own `testIgnore` holds
+`stubSpecs`, to keep a project that names neither selector from picking these rows up; a
+project's `testIgnore` replaces this one's, so an array without `stubSpecs` is what lets these
+rows reach the projects that exist for them: `[]` for `stub-phone` and `stub-layout`, and for
+`stub` the layout spec alone (`layoutRuleSpecs`), whose rows `stub-layout` runs.
 Recording (`DISPATCH_E2E_STUB_RECORD=1`) is the one run where these rows meet the real stack:
 the project takes the harness's base URL, the static server is not started, and each row writes
 what it fetched (e2e/stub/stub-test.ts).
-`retries: 0` on both, for two reasons of this layer's own. On replay a stubbed row reaches
+`retries: 0` on all three, for two reasons of this layer's own. On replay a stubbed row reaches
 no server, no database and no fake: its answers come from a committed file, so a row that
 fails once and passes once is not a flake to be retried past but a defect of the recording,
 the page or the row, and the lane should say so. A recording run does reach the real
@@ -1152,8 +1373,8 @@ fixtures at all, so the guard's refusal is raised on the first attempt and never
 retry, and the run reports the row flaky and exits 0.
 
 `stub-phone`:
-The phone half, which `iphone` is to `chromium`, and exactly that: `stub` runs every stub
-row as `chromium` runs every row of the suite, and this one greps the `@phone` tag as
+The phone half, which `iphone` is to `chromium`, and exactly that: `stub` runs every stub row,
+`stub-layout`'s apart, as `chromium` runs every row of the suite, and this one greps `@phone` as
 `iphone` does. `stub` does **not** invert the tag, which it did until a review read the
 three rows that cost: a `@phone` row that `chromium` ran at the desktop width lost that
 case in the move, and a moved row has to assert what it asserted before. A row that is a
@@ -1162,10 +1383,28 @@ phone row alone carries ` @phone-only` beside its `@phone`, which this project g
 invert. Those rows used to say it in their own bodies instead, with a `test.skip` against
 `testInfo.project.name`, so `stub` scheduled a row it was never going to run.
 
+`stub-layout`:
+The layout rows of the stubbed layer (`layout-rule.stub.e2e.ts`, which `layoutRuleSpecs`
+names), with `stub`'s browser, origin, `grepInvert` and `retries: 0`, plus `workers: 1`.
+`stub` ignores that file and this project selects no other, so its rows run here alone; none
+of them carries `@phone`, so `stub-phone` runs none of them either. A layout row loads the
+whole app fresh for each reading, and `layoutRowTimeoutMs` (e2e/layout-check.ts) gives a row
+6 s for each reading it takes, and never less than 60 s.
+Measured in build Jobs with a 4-CPU limit and four Playwright workers, a layout row run alone
+read in a median of 1.1 to 2.0 s and at most 3.7 s. Four heavy layout rows run at once on the
+four workers, as one CI shard leg ran them, read in medians of 3.3 to 5.2 s and at most
+15.9 s, and one of them failed. With the cap a run takes its layout rows one at a time while
+its other workers run its other rows: Playwright takes `workers` per project, as the paragraph
+of `aloneProjects` says, and the run's own `workers` stays what it was given. The cap is the
+project's one remedy: a row's time budget is `layoutRowTimeoutMs`'s, `retries: 0` is `stub`'s,
+and no row skips. The rows' recordings are under `e2e/__recordings__/stub-layout/`, since a
+recording's directory is named for its project (e2e/stub/recordings.ts).
+
 `testIgnore`:
 The projects in `e2e/playwright.config.ts` that name no `testIgnore` of their own inherit this one. `stubSpecs` is
-here so that a project which names neither selector never picks a stubbed row up: the `stub`
-project names `testIgnore: []`, which is what lets those rows reach it.
+here so that a project which names neither selector never picks a stubbed row up: each stub
+project names a `testIgnore` of its own that leaves `stubSpecs` out, which is what lets those
+rows reach it.
 
 `fullyParallel`:
 Every row is independent: it empties its stack's database and fake listeners itself
@@ -1185,7 +1424,7 @@ One retry on CI, none locally. A row that fails once and passes on the retry is 
 `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
 publishes its flake rate from. Locally a retry would hide a failure the developer is looking
 at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-bus`, the two `visual` ones, the two
+none of its own: the three `-alone` projects, `chromium-bus`, the two `visual` ones, the three
 stubbed ones and the multiprocess one each set `retries: 0`, each for a reason its own
 paragraph gives.
 

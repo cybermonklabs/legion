@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    The worker image's `legion-testpg` server, at `max_connections=1015`, is below the 1023 from which
+    the Dispatch test harness gives its processes no connection budget, so there the harness now
+    gives each process it starts a budget (`DISPATCH_TEST_POOL_BUDGET`), and the rows that need
+    production's pool sizes refuse by name.
+time: 2026-11-16T01:57:49.000000000Z
+custom:
+    Issue: pr2404

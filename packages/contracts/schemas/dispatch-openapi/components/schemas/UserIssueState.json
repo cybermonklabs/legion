@@ -1,0 +1,30 @@
+{
+  "properties": {
+    "dismissed": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "last_read_seq": {
+      "type": "integer"
+    },
+    "pinned": {
+      "type": "boolean"
+    },
+    "seq": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "pinned",
+    "last_read_seq",
+    "dismissed",
+    "seq"
+  ],
+  "type": "object"
+}

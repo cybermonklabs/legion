@@ -107,7 +107,12 @@ trap 'exit 143' TERM
 # is made for this user alone: under a umask of 022 a plain mkfifo would make it prw-r--r--, and any
 # user of the machine could open it and read those lines.
 mkfifo -m 600 "$exports_fifo"
-bun e2e/harness-up.ts > "$exports_fifo" &
+# The stack starts without the real secrets broker and its dev OIDC issuer, so it builds no
+# cipherd: a harness with no `playwright test` command line of its own starts both unless
+# DISPATCH_E2E_REAL_BROKER is 0 (e2e/harness-real-broker.ts), and the run below names the
+# `visual` and `visual-phone` projects alone, which select visual.e2e.ts and so never reach
+# e2e/broker-approval.e2e.ts, the one spec that drives the pair (e2e/playwright.config.ts).
+DISPATCH_E2E_REAL_BROKER=0 bun e2e/harness-up.ts > "$exports_fifo" &
 harness=$!
 # Opened for the rest of the script, not for the loop alone: the harness writes nothing on
 # stdout after the last line below, and a reader that closed the pipe would kill it with SIGPIPE
@@ -157,7 +162,7 @@ done
 # The listeners whose names carry no `DISPATCH_E2E_` prefix (e2e/harness-ports.ts), the base URL
 # a deployed run targets, and CI, which the config reads for its retry count.
 for name in DEV_OIDC_ISSUER_PORT FAKE_BROKER_PORT FAKE_EMBEDDER_PORT FAKE_ENVOY_PORT \
-  FAKE_GITHUB_PORT PLAIN_HTTP_PORT REAL_BROKER_PORT PLAYWRIGHT_BASE_URL CI; do
+  FAKE_GITHUB_PORT FAKE_MODEL_PORT PLAIN_HTTP_PORT REAL_BROKER_PORT PLAYWRIGHT_BASE_URL CI; do
   forward="$forward -e $name"
 done
 
@@ -204,6 +209,9 @@ docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
 # next word always, and those written with `[value]`, which take it only when it starts with no
 # dash, so never an `--output`, and which end a cluster of short options. A short option that
 # takes a value takes the rest of its cluster where there is one (`-Gx`), else the next word.
+# After any other letter, a rest that begins with a dash is read again as a word of its own,
+# `-<rest>`, as Playwright's parser does: `-x-output DIR` is `-x --output DIR`, and `-x-` ends
+# the options as `--` does.
 # e2e/__tests__/visual-run.test.ts reads both lists against that help and fails when they differ.
 # The status stays the container's however the lines go: a write to a closed stderr fails and is
 # ignored, and a write to a pipe whose reader has gone would raise SIGPIPE and end this shell
@@ -215,7 +223,9 @@ if [ "$status" -ne 0 ]; then
   trap '' PIPE
   output=""
   next=""
-  for arg in "$@"; do
+  while [ "$#" -gt 0 ]; do
+    arg=$1
+    shift
     case $next in
       output) output=$arg ;;
     esac
@@ -246,6 +256,12 @@ if [ "$status" -ne 0 ]; then
           esac
           case $playwright_optional_options in
             *" -$letter "*) break ;;
+          esac
+          case $cluster in
+            -*)
+              set -- "-$cluster" "$@"
+              break
+              ;;
           esac
         done
         ;;

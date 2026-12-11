@@ -18,13 +18,24 @@ import (
 // new check's gh_guard, is_read, READ_ALL, READ_TWO, collect and api_read, and every definition
 // they reach (graphql_endpoint, API_VALUE_OPTS and FIELD_ARGS among them), against the old tag's;
 // port each change to what they read as a read into ghroutetest.PinnedCheckReads and the new
-// sha256 into ghroutetest.PinnedCheckPortSHA256; run INFRA-3562's xcheck4069 harness against it
-// with 0 mismatching rows; then write its tag here and the sha256 of its public_leak_check.py,
-// `git show <tag>:leak-check/public_leak_check.py | sha256sum` in the shared check's own
-// repository.
+// sha256 into ghroutetest.PinnedCheckPortSHA256; read the new check's fork_parent and vis_of, and
+// what they build their gh calls of (PARENT_LOOKUP_JQ, _read_visibility, and the environment each
+// sets and removes), against leakguard.ParentLookupArgs and leakguard.VisibilityReadArgs and the
+// variables cmd/legion's sharedCheckParentLookup and sharedCheckVisibilityRead ask of the call
+// (parentLookupUnset, GH_HOST, PUBLIC_LEAK_CHECK_VISIBILITY_READ), and move them with any change:
+// `legion gh` answers those two reads by their exact words and variables, every test builds the
+// call from those functions, and a call that differs in one word or one variable is guarded whole,
+// where a private-name rule naming the push's destination refuses the check's own read; read the
+// time each of those two gives one try of its gh call (PARENT_LOOKUP_SECONDS, _read_visibility's
+// timeout) against cmd/legion's visibilityAnswerBound, which with procgroup's grace must end every
+// gh it starts for them before the check stops waiting, and move docs/deployment.md's lines that
+// spell the lookup out with any change of its words, its variables or that time; run
+// INFRA-3562's xcheck4069 harness against it with 0 mismatching rows; then write its tag here and
+// the sha256 of its public_leak_check.py, `git show <tag>:leak-check/public_leak_check.py |
+// sha256sum` in the shared check's own repository.
 const (
-	ReadsProvenCheckTag    = "leak-check-v39"
-	ReadsProvenCheckSHA256 = "719e40385612c3f9ba707a9a45e7244315534c51f3952f8366c88a2d1b0e9221"
+	ReadsProvenCheckTag    = "leak-check-v40"
+	ReadsProvenCheckSHA256 = "076b39968f1d9b8a9734c8a43dcdc1b952fc2b0e066c37eb32a8e0d96068fe7b"
 )
 
 // readLeaves are the leaves that send GitHub no request that writes, by the canonical path the
