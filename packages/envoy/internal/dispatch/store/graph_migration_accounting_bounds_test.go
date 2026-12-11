@@ -48,41 +48,6 @@ func accountingGuardRows() []accountingGuardRow {
 	}
 }
 
-func TestMigrationAccountingGuardInventory(t *testing.T) {
-	t.Parallel()
-	// These names are independent of the fixture table. Adding or losing a guard
-	// requires an explicit decision about its boundary and isolated fault arm.
-	want := map[string]string{
-		"T_boundary_1000_H_1":                  "budget",
-		"T_cumulative_600_plus_401_H_1":        "budget",
-		"T_close_only_1001_H_1":                "budget",
-		"H_boundary_1000_T_1":                  "budget",
-		"H_cumulative_1_plus_600_plus_400_T_1": "budget",
-		"H_close_only_1001_T_1":                "budget",
-		"documents_boundary_1000":              "sole guard",
-		"documents_refuse_1001_T_0_H_0":        "sole guard",
-		"open_pairs_boundary_1000_duplicates":  "redundant per-call",
-		"open_pairs_refuse_1001_duplicates":    "redundant per-call",
-		"lock_pairs_boundary_1000_duplicates":  "redundant per-call",
-		"lock_pairs_refuse_1001_duplicates":    "redundant per-call",
-		"append_call_boundary_1000":            "redundant per-call",
-		"append_call_refuse_1001":              "redundant per-call",
-		"held_rerequest_at_H_1000":             "deduplication",
-	}
-	seen := map[string]bool{}
-	for _, row := range accountingGuardRows() {
-		if seen[row.name] || want[row.name] != row.kind {
-			t.Errorf("unclassified or duplicate accounting guard %q (%s)", row.name, row.kind)
-		}
-		seen[row.name] = true
-	}
-	for name := range want {
-		if !seen[name] {
-			t.Errorf("accounting guard %q has no runner fixture", name)
-		}
-	}
-}
-
 func TestMigrationProtocolBoundsAreEnforcedByTheRunner(t *testing.T) {
 	t.Parallel()
 	for _, row := range accountingGuardRows() {

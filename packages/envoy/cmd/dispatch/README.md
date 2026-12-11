@@ -5832,6 +5832,21 @@ The standard guardrails hold each migration instead:
   Concurrent index builds use their actual catalog target at `ddl_command_end`, and concurrent drops use their granted locks at `sql_drop`.
   The observer's identity assertion compares the recorded service with the filename supplied by the runner, not just with the migration's own marker.
 
+- An executed protocol migration has two independent actual-effect limits: at most 1,000 tuple inserts and at most 1,000 distinct held node heads.
+  The open records the backend's starting tuple-insert and head-update counts in two migration-only identity columns, before any gate or head effect.
+  Counts carried from a previous transaction on that connection are not charged to the migration.
+  Clearing the noted tuple ids cannot reset a limit, and changing or deleting the identity cannot replace the close's original INSERT-event floors.
+  The close reconciles the exact noted tuples and held heads through primary-key reads, takes the required publication-table locks, and publishes nothing in this release.
+  Ordinary graph writers remain protocol 0; their identity floors are NULL and they run no migration accounting.
+
+  `track_counts` must be `on` throughout a protocol migration.
+  GX011 (`graph migration effects do not match the protocol's record`) refuses a migration when counting is unavailable, its identity changed or disappeared, or its notes, tuple provenance or held list do not match the effects.
+  GX007 refuses a migration budget or per-call bound violation.
+  A migration's tuple append or new lazy head lock inside a savepoint raises GX004; a rolled-back attempt still contributes heap-write counts and cannot be hidden from a later close.
+  These are not lock timeouts, so the runner does not retry them.
+  Correct the migration or restore counting before booting again; do not edit the floors or lists to make the close pass.
+  The refused migration and its version record roll back together.
+
 A release that must repair rows it already holds does so in code: an idempotent pass at boot, and on the path that reads the rows, so a task of the earlier release still running during the roll cannot undo it.
 The restoration of decided asks' wordings (`docs.Service.RestoreDecidedWordings`, Database migrations above) is one.
 The repair of closed and reopened issues' asks (`api.RepairIssueAsks`, Database migrations above) is the exception:

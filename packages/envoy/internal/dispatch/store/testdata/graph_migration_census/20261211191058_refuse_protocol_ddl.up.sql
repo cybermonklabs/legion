@@ -1,0 +1,11 @@
+truncate graph_transactions;
+alter table graph_node_heads add column accounting_extra integer;
+drop table graph_relation_heads;
+cluster graph_value_heads using graph_value_heads_pkey;
+create trigger accounting_trigger before insert on graph_commit_positions for each row execute function accounting_trigger();
+create rule accounting_rule as on insert to graph_tuple_transactions do instead nothing;
+create policy accounting_policy on graph_read_epochs using (true);
+alter table graph_transactions disable trigger graph_transactions_close;
+alter table graph_transactions enable trigger graph_transactions_close;
+alter trigger graph_transactions_close on graph_transactions rename to another_close;
+drop trigger graph_transactions_close on graph_transactions;

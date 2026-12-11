@@ -1,6 +1,6 @@
 -- Graph transaction identities and lock targets precede the builds that use them. Existing
 -- graph writers remain protocol 0. No object or foreign key is added to either graph table.
--- The close checks the commit seal and transaction identity only: it publishes no position,
+-- The close checks the seal, identity and migration effect record, but publishes no position,
 -- tuple association, head revision, event association or read epoch in this release.
 create sequence public.graph_commit_position_seq as bigint cache 1;
 
@@ -17,10 +17,14 @@ create table public.graph_transactions (
   summary text,
   seq_floor bigint not null,
   event_floor bigint not null,
+  tuples_inserted_floor bigint,
+  heads_updated_floor bigint,
   node_mode_events boolean not null default false,
   protocol integer not null default 0 check (protocol >= 0),
   discovery text not null check (discovery in ('scan', 'noted')),
   check ((writer_kind = 'migration') = (discovery = 'noted')),
+  check ((tuples_inserted_floor is not null) = (discovery = 'noted') and
+    (heads_updated_floor is not null) = (discovery = 'noted')),
   check (writer_kind not in ('service', 'migration') or
     (service is not null and person_id is null and session_id is null and not session_proven))
 );
@@ -142,6 +146,8 @@ declare
   service_name text := writer->>'service';
   floor_seq bigint;
   floor_event bigint;
+  floor_tuples_inserted bigint;
+  floor_heads_updated bigint;
   inserted_xmin xid;
 begin
   if nullif(pg_catalog.current_setting('dispatch.graph_transaction', true), '') is not null then
@@ -178,6 +184,14 @@ begin
     end if;
   end loop;
   if kind = 'migration' then
+    if pg_catalog.cardinality(documents) > 1000 or pg_catalog.cardinality(node_kinds) > 1000 then
+      raise exception using errcode = 'GX007', message = 'graph migration opens more than 1000 documents or node pairs';
+    end if;
+    if pg_catalog.current_setting('track_counts') <> 'on' then
+      raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+    end if;
+    floor_tuples_inserted := pg_catalog.pg_stat_get_xact_tuples_inserted('public.graph_tuples'::regclass);
+    floor_heads_updated := pg_catalog.pg_stat_get_xact_tuples_updated('public.graph_node_heads'::regclass);
     lock table public.graph_transactions, public.graph_node_heads in row exclusive mode;
     if pg_catalog.cardinality(documents) > 0 then
       lock table public.graph_document_gates in row exclusive mode;
@@ -219,10 +233,12 @@ begin
   floor_seq := coalesce(pg_catalog.pg_sequence_last_value('public.graph_tuples_seq_seq'::regclass), 0);
   floor_event := coalesce(pg_catalog.pg_sequence_last_value('public.events_id_seq'::regclass), 0);
   insert into public.graph_transactions (id, xid, writer_kind, person_id, session_id, session_proven,
-      acting_credential_id, service, summary, seq_floor, event_floor, node_mode_events, protocol, discovery)
+      acting_credential_id, service, summary, seq_floor, event_floor, tuples_inserted_floor, heads_updated_floor,
+      node_mode_events, protocol, discovery)
   values (identity_id, transaction_xid, kind, nullif(writer->>'person_id', ''), nullif(writer->>'session_id', ''),
       coalesce((writer->>'session_proven')::boolean, false), nullif(writer->>'acting_credential_id', ''),
-      service_name, writer->>'summary', floor_seq, floor_event, coalesce((writer->>'node_mode_events')::boolean, false),
+      service_name, writer->>'summary', floor_seq, floor_event, floor_tuples_inserted, floor_heads_updated,
+      coalesce((writer->>'node_mode_events')::boolean, false),
       coalesce((writer->>'protocol')::integer, 0), case when kind = 'migration' then 'noted' else 'scan' end)
   returning xmin into inserted_xmin;
   if inserted_xmin::text::bigint <> (transaction_xid::text::bigint % 4294967296) then
@@ -239,10 +255,14 @@ returns void language plpgsql volatile as $$
 declare
   identity_id uuid := nullif(pg_catalog.current_setting('dispatch.graph_transaction', true), '')::uuid;
   transaction_xid xid8 := pg_catalog.pg_current_xact_id();
+  writer public.graph_transactions%rowtype;
   held jsonb := coalesce(nullif(pg_catalog.current_setting('dispatch.graph_held_nodes', true), ''), '[]')::jsonb;
   exclusive_documents jsonb := coalesce(nullif(pg_catalog.current_setting('dispatch.graph_exclusive_documents', true), ''), '[]')::jsonb;
   document text;
   listed record;
+  heads_updated bigint;
+  new_heads integer;
+  locked_xmin xid;
 begin
   if identity_id is null then
     raise exception using errcode = 'GX008', message = 'graph transaction is not open';
@@ -250,11 +270,32 @@ begin
   if nullif(pg_catalog.current_setting('dispatch.graph_sealed', true), '') is not null then
     raise exception using errcode = 'GX010', message = 'graph transaction is sealed';
   end if;
+  select * into strict writer from public.graph_transactions t where t.id = identity_id;
   if node_kinds is null or node_ids is null or pg_catalog.cardinality(node_kinds) <> pg_catalog.cardinality(node_ids)
       or pg_catalog.array_ndims(node_kinds) > 1 or pg_catalog.array_ndims(node_ids) > 1
       or exists (select from rows from (pg_catalog.unnest(node_kinds), pg_catalog.unnest(node_ids)) n(kind, id)
         where n.kind is null or n.kind = '' or pg_catalog.strpos(n.kind, '/') > 0 or n.id is null or n.id = '') then
     raise exception using errcode = 'GX007', message = 'graph transaction has invalid node arguments';
+  end if;
+  if writer.discovery = 'noted' then
+    if pg_catalog.cardinality(node_kinds) > 1000 then
+      raise exception using errcode = 'GX007', message = 'graph migration locks more than 1000 node pairs in one call';
+    end if;
+    if pg_catalog.current_setting('track_counts') <> 'on' then
+      raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+    end if;
+    heads_updated := pg_catalog.pg_stat_get_xact_tuples_updated('public.graph_node_heads'::regclass);
+    if heads_updated < writer.heads_updated_floor then
+      raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+    end if;
+    select count(*) into new_heads from (
+      select distinct n.kind collate "C", n.id collate "C"
+      from rows from (pg_catalog.unnest(node_kinds), pg_catalog.unnest(node_ids)) n(kind, id)
+      where not (held ? (n.kind || '/' || n.id))
+    ) requested;
+    if heads_updated - writer.heads_updated_floor + new_heads > 1000 then
+      raise exception using errcode = 'GX007', message = 'graph migration holds more than 1000 node heads';
+    end if;
   end if;
   -- The open admitted each declared artifact or block node only with its derived document in
   -- documents, so a held node needs no second document check. A node not yet held may be locked
@@ -275,10 +316,23 @@ begin
     from rows from (pg_catalog.unnest(node_kinds), pg_catalog.unnest(node_ids)) n(kind, id) order by 1, 2
   loop
     if held ? (listed.kind || '/' || listed.id) then continue; end if;
-    update public.graph_node_heads h set locked_xid = transaction_xid where h.kind = listed.kind and h.id = listed.id;
-    if not found then
-      insert into public.graph_node_heads (kind, id, locked_xid) values (listed.kind, listed.id, transaction_xid) on conflict do nothing;
+    if writer.discovery = 'noted' then
+      update public.graph_node_heads h set locked_xid = transaction_xid where h.kind = listed.kind and h.id = listed.id
+        returning xmin into locked_xmin;
+      if not found then
+        insert into public.graph_node_heads (kind, id, locked_xid) values (listed.kind, listed.id, transaction_xid) on conflict do nothing;
+        update public.graph_node_heads h set locked_xid = transaction_xid where h.kind = listed.kind and h.id = listed.id
+          returning xmin into locked_xmin;
+      end if;
+      if locked_xmin::text::bigint <> (transaction_xid::text::bigint % 4294967296) then
+        raise exception using errcode = 'GX004', message = 'graph migration cannot lock a new head inside a savepoint';
+      end if;
+    else
       update public.graph_node_heads h set locked_xid = transaction_xid where h.kind = listed.kind and h.id = listed.id;
+      if not found then
+        insert into public.graph_node_heads (kind, id, locked_xid) values (listed.kind, listed.id, transaction_xid) on conflict do nothing;
+        update public.graph_node_heads h set locked_xid = transaction_xid where h.kind = listed.kind and h.id = listed.id;
+      end if;
     end if;
     held := held || pg_catalog.jsonb_build_array(listed.kind || '/' || listed.id);
   end loop;
@@ -294,9 +348,11 @@ declare
   identity_id uuid := nullif(pg_catalog.current_setting('dispatch.graph_transaction', true), '')::uuid;
   writer public.graph_transactions%rowtype;
   inserted record;
-  noted jsonb := coalesce(nullif(pg_catalog.current_setting('dispatch.graph_noted_seqs', true), ''), '[]')::jsonb;
+  from_node record;
+  noted jsonb;
   appended bigint[] := '{}';
   n integer := pg_catalog.cardinality(from_kinds);
+  tuples_inserted bigint;
 begin
   if identity_id is null then
     raise exception using errcode = 'GX008', message = 'graph transaction is not open';
@@ -319,18 +375,43 @@ begin
       or writer.service is distinct from 'migration:' || public.graph_tx_migration_file() then
     raise exception using errcode = 'GX005', message = 'graph append requires the migration writer of this transaction';
   end if;
-  if pg_catalog.jsonb_array_length(noted) + n > 1000 then
+  if pg_catalog.current_setting('track_counts') <> 'on' then
+    raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+  end if;
+  tuples_inserted := pg_catalog.pg_stat_get_xact_tuples_inserted('public.graph_tuples'::regclass);
+  if tuples_inserted < writer.tuples_inserted_floor then
+    raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+  end if;
+  if tuples_inserted - writer.tuples_inserted_floor + n > 1000 then
     raise exception using errcode = 'GX007', message = 'graph migration appends more than 1000 tuples';
   end if;
+  for from_node in
+    select distinct n.kind collate "C" as kind, n.id collate "C" as id
+    from rows from (pg_catalog.unnest(from_kinds), pg_catalog.unnest(from_ids)) n(kind, id)
+  loop
+    perform 1 from public.graph_node_heads h
+      where h.kind = from_node.kind and h.id = from_node.id and h.locked_xid = writer.xid;
+    if not found then
+      raise exception using errcode = 'GX006', message = 'graph append from-end is not held';
+    end if;
+  end loop;
+  noted := coalesce(nullif(pg_catalog.current_setting('dispatch.graph_noted_seqs', true), ''), '[]')::jsonb;
   for inserted in
     insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
     select t.fk, t.fi, t.k, t.tk, t.ti, pg_catalog.clock_timestamp(),
       pg_catalog.jsonb_build_object('kind', 'migration', 'id', writer.service), 0, null, t.a
     from rows from (pg_catalog.unnest(from_kinds), pg_catalog.unnest(from_ids), pg_catalog.unnest(kinds), pg_catalog.unnest(to_kinds), pg_catalog.unnest(to_ids), pg_catalog.unnest(asserted)) with ordinality t(fk, fi, k, tk, ti, a, ord)
-    order by t.ord returning seq
+    order by t.ord returning seq, xmin
   loop
+    if inserted.xmin::text::bigint <> (writer.xid::text::bigint % 4294967296) then
+      raise exception using errcode = 'GX004', message = 'graph migration cannot append tuples inside a savepoint';
+    end if;
     appended := pg_catalog.array_append(appended, inserted.seq);
   end loop;
+  if pg_catalog.current_setting('track_counts') <> 'on'
+      or pg_catalog.pg_stat_get_xact_tuples_inserted('public.graph_tuples'::regclass) - tuples_inserted <> pg_catalog.cardinality(appended) then
+    raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+  end if;
   perform pg_catalog.set_config('dispatch.graph_noted_seqs', (noted || pg_catalog.to_jsonb(appended))::text, true);
 end $$;
 
@@ -346,18 +427,149 @@ end $$;
 create function public.graph_tx_close() returns trigger language plpgsql volatile as $$
 declare
   identity_xmin xid;
+  identity_changed boolean;
+  transaction_xid xid8;
+  tuples_inserted bigint;
+  heads_updated bigint;
+  tuple_count bigint;
+  head_count bigint;
+  noted_text text;
+  noted json;
+  noted_seqs bigint[] := '{}';
+  tuple_seq bigint;
+  tuple_row record;
+  tuple_from_kinds text[] := '{}';
+  tuple_from_ids text[] := '{}';
+  migration_who jsonb;
+  held jsonb;
+  element record;
+  held_entry text;
+  held_kind text;
+  held_id text;
+  separator integer;
+  previous_kind text;
+  previous_id text;
+  head_xid xid8;
+  tuple_index integer;
 begin
   if pg_catalog.current_setting('dispatch.graph_sealed', true) is distinct from new.id::text then
     raise exception using errcode = 'P0001', message = 'graph transaction ' || new.id::text || ' was closed before its commit';
   end if;
-  select t.xmin into strict identity_xmin from public.graph_transactions t where t.id = new.id;
-  if new.xid <> pg_catalog.pg_current_xact_id()
-      or identity_xmin::text::bigint <> (pg_catalog.pg_current_xact_id()::text::bigint % 4294967296) then
+  if new.discovery = 'noted' then
+    -- Compare the live row with the immutable INSERT-event tuple, including both floors.
+    select t.xmin, t is distinct from new into identity_xmin, identity_changed
+      from public.graph_transactions t where t.id = new.id;
+    if not found or identity_changed then
+      raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+    end if;
+  else
+    select t.xmin into strict identity_xmin from public.graph_transactions t where t.id = new.id;
+  end if;
+  transaction_xid := pg_catalog.pg_current_xact_id();
+  if new.xid <> transaction_xid
+      or identity_xmin::text::bigint <> (transaction_xid::text::bigint % 4294967296) then
     raise exception using errcode = 'GX004', message = 'graph transaction identity is not in the top-level transaction';
   end if;
   if new.discovery = 'noted' then
     lock table public.graph_commit_positions, public.graph_tuple_transactions, public.graph_relation_heads,
       public.graph_value_heads, public.graph_node_heads in row exclusive mode;
+    -- C1-C2: only the INSERT-event floors can separate this transaction's effects from carry-over.
+    if new.tuples_inserted_floor is null or new.heads_updated_floor is null
+        or pg_catalog.current_setting('track_counts') <> 'on' then
+      raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+    end if;
+    tuples_inserted := pg_catalog.pg_stat_get_xact_tuples_inserted('public.graph_tuples'::regclass);
+    heads_updated := pg_catalog.pg_stat_get_xact_tuples_updated('public.graph_node_heads'::regclass);
+    if tuples_inserted < new.tuples_inserted_floor or heads_updated < new.heads_updated_floor then
+      raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+    end if;
+    tuple_count := tuples_inserted - new.tuples_inserted_floor;
+    head_count := heads_updated - new.heads_updated_floor;
+    if tuple_count > 1000 or head_count > 1000 then
+      raise exception using errcode = 'GX007', message = 'graph migration exceeds 1000 tuples or 1000 held node heads';
+    end if;
+    -- C3: bound the transport text before parsing it. json preserves numeric spellings,
+    -- unlike jsonb, so a decimal or exponent cannot become a canonical integer here.
+    noted_text := coalesce(nullif(pg_catalog.current_setting('dispatch.graph_noted_seqs', true), ''), '[]');
+    if pg_catalog.octet_length(noted_text) > 21002 then
+      raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+    end if;
+    begin
+      noted := noted_text::json;
+      if pg_catalog.json_typeof(noted) is distinct from 'array' then
+        raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+      end if;
+      if pg_catalog.json_array_length(noted) <> tuple_count then
+        raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+      end if;
+      for element in select e.value from pg_catalog.json_array_elements(noted) e loop
+        if pg_catalog.json_typeof(element.value) is distinct from 'number'
+            or element.value::text !~ '^[1-9][0-9]{0,18}$' then
+          raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+        end if;
+        noted_seqs := pg_catalog.array_append(noted_seqs, element.value::text::bigint);
+      end loop;
+    exception when data_exception or program_limit_exceeded then
+      raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+    end;
+    if tuple_count <> (select count(distinct s.seq) from pg_catalog.unnest(noted_seqs) s(seq)) then
+      raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+    end if;
+    -- C4: one primary-key read for each listed tuple, never a sequence or event range.
+    migration_who := pg_catalog.jsonb_build_object('kind', 'migration', 'id', new.service);
+    foreach tuple_seq in array noted_seqs loop
+      select t.from_kind, t.from_id, t.who, t.source_event, t.xmin into tuple_row
+        from public.graph_tuples t where t.seq = tuple_seq;
+      if not found or tuple_row.xmin::text::bigint <> (transaction_xid::text::bigint % 4294967296)
+          or tuple_row.source_event is distinct from 0 or tuple_row.who is distinct from migration_who then
+        raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+      end if;
+      tuple_from_kinds := pg_catalog.array_append(tuple_from_kinds, tuple_row.from_kind);
+      tuple_from_ids := pg_catalog.array_append(tuple_from_ids, tuple_row.from_id);
+    end loop;
+    -- C5: held ids have no byte bound. Split only at the first slash and compare the
+    -- decoded pair in C order; ordering the encoded key would put a- before a.
+    begin
+      held := coalesce(nullif(pg_catalog.current_setting('dispatch.graph_held_nodes', true), ''), '[]')::jsonb;
+      if pg_catalog.jsonb_typeof(held) is distinct from 'array' then
+        raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+      end if;
+      if pg_catalog.jsonb_array_length(held) <> head_count then
+        raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+      end if;
+    exception when data_exception or program_limit_exceeded then
+      raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+    end;
+    for element in select e.value from pg_catalog.jsonb_array_elements(held) e loop
+      if pg_catalog.jsonb_typeof(element.value) is distinct from 'string' then
+        raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+      end if;
+      held_entry := element.value #>> '{}';
+      separator := pg_catalog.strpos(held_entry, '/');
+      if separator <= 1 or separator = pg_catalog.length(held_entry) then
+        raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+      end if;
+      held_kind := pg_catalog.substr(held_entry, 1, separator - 1);
+      held_id := pg_catalog.substr(held_entry, separator + 1);
+      if previous_kind is not null and
+          (held_kind collate "C", held_id collate "C") <= (previous_kind collate "C", previous_id collate "C") then
+        raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+      end if;
+      select h.locked_xid into head_xid from public.graph_node_heads h where h.kind = held_kind and h.id = held_id;
+      if not found or head_xid is distinct from transaction_xid then
+        raise exception using errcode = 'GX011', message = 'graph migration effects do not match the protocol''s record';
+      end if;
+      previous_kind := held_kind;
+      previous_id := held_id;
+    end loop;
+    -- C6: retain the separate kind/id values so a slash in a forged tuple kind cannot
+    -- collide with a slash in a legitimate full node id.
+    for tuple_index in 1..pg_catalog.cardinality(noted_seqs) loop
+      if pg_catalog.strpos(tuple_from_kinds[tuple_index], '/') > 0
+          or not (held ? (tuple_from_kinds[tuple_index] || '/' || tuple_from_ids[tuple_index])) then
+        raise exception using errcode = 'GX006', message = 'graph append from-end is not held';
+      end if;
+    end loop;
   end if;
   return new;
 end $$;

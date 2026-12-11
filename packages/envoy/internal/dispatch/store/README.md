@@ -76,7 +76,7 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 **Graph-writing migrations use the transaction protocol.**
 Migration `20261210183000_graph_transaction_protocol` creates graph identity, gate, head, horizon and epoch side tables and the final-signature open, lock, append and seal functions.
 No column, index, constraint, trigger or foreign key is added to `graph_nodes` or `graph_tuples`.
-The close is deliberately inert: it checks the commit seal and top-level transaction identity, takes the migration audit's table locks, and publishes nothing.
+The close is deliberately inert: it checks the commit seal, top-level identity and migration effect record, takes the required publication-table locks, and publishes nothing.
 Existing production writers still open no graph identity and advertise graph protocol 0.
 Migration `20261210183001_graph_transaction_arrivals` adds the two constant-default protocol columns and BEFORE INSERT arrival triggers.
 Earlier dashboard publishes and process registrations, including heartbeat readmission after a lapse, record arrivals; a plain heartbeat does not.
@@ -92,11 +92,45 @@ A later graph-writing migration starts with `select set_config('dispatch.migrati
 It writes only declared or exclusively locked nodes, appends through `graph_tx_append_tuples` with at most 1,000 tuples in total, and ends with `graph_tx_seal()` followed by `set constraints graph_transactions_close immediate`.
 The CI test's graph-specific SQL reader refuses a `copied_from` tuple to an `ask`, hidden graph writers in executable bodies, marker changes elsewhere and changes to the marker helper or its schema.
 It reads every embedded migration, including untaken branches, through `pgmigrate.GraphMigrationRefusals` on the runner's surviving PostgreSQL parser.
+In graph-writing files it refuses transaction/savepoint controls and PL/pgSQL EXCEPTION blocks.
+Every file above the foundation is refused for statistics resets or a write/reset of `track_counts`, including decoded setting names in executable bodies and role/database/system settings.
+The reader also refuses graph-table DDL in graph-writing files, protocol-table DDL in every later file, changes to the close trigger or protocol functions, and raw protocol-table DML, even when it would match no row.
+The exact historical-file inventory and the two foundation exceptions are unchanged.
 It is not deployment admission: no runner, boot, census command or deploy Job calls it.
 The marker is set by the file itself, never by its Go applier.
 The reader's sole private name constant may only compare decoded SQL setting names; the Go source census refuses using it to construct or execute a setting operation.
 
-The static reader checks each protocol call's literal argument bounds and the cumulative potential close work.
+Each migration may insert at most 1,000 tuples (T) and hold at most 1,000 distinct node heads (H).
+These are independent limits: 1,000 tuples on one head and one tuple with 1,000 held heads are both admitted.
+The open also limits documents and declared node pairs to 1,000 entries before deduplication, and each lazy-lock or append call has its own 1,000-entry limit.
+Repeated requests for an already-held head perform no head update.
+
+`graph_transactions.tuples_inserted_floor` and `heads_updated_floor` are nullable bigint columns.
+Both are non-NULL exactly when discovery is `noted`; ordinary `scan` identities record NULL and run no migration counter or budget checks.
+A migration's open samples `pg_stat_get_xact_tuples_inserted('public.graph_tuples'::regclass)` and `pg_stat_get_xact_tuples_updated('public.graph_node_heads'::regclass)` before its first gate or head effect.
+T and H are the respective counter differences from those floors, not counts assumed to start at zero: a backend can carry counts from a previous committed or rolled-back transaction.
+Only the open writes the floors.
+The deferred close compares every column of the current identity with the immutable row from its INSERT event and uses that event's floors.
+
+The noted sequence list transports ids; clearing or replacing it cannot reset the tuple budget.
+Before parsing it, the close permits at most 21,002 bytes.
+The list must contain exactly T distinct positive bigint numbers, each written as an integer of at most 19 digits.
+For each id the close reads one tuple by primary key and verifies its top-level xmin, migration `who` and `source_event` 0.
+The held list must contain exactly H strings, strictly ordered by `(kind, full id)` in C collation, with the first `/` separating kind from id.
+It has no additional byte cap.
+The close reads each listed head by primary key and verifies that the current transaction holds it, then checks every tuple's from-end against the held list.
+The append makes its earlier ownership check against the actual head row, never against that writable list.
+The inert close reads no sequence or event range and writes no publication row or head revision.
+
+Migration accounting requires `track_counts = on`.
+Open, lock, append and close use GX011, `graph migration effects do not match the protocol's record`, when counting is unavailable or the effect record is inconsistent.
+Only a migration can receive GX011.
+GX007 also covers the independent migration budgets and per-call caps; GX006 covers an unheld tuple from-end.
+A migration's append or new lazy head lock inside a savepoint raises GX004.
+Rolling back such an attempt does not remove its heap-write counts, so a later close refuses an unreconciled attempt.
+Ordinary writers retain their existing identity behavior: a missing identity raises PostgreSQL's native `no_data_found` from both lazy lock and close, not GX011.
+
+The static reader checks each protocol call's literal argument bounds, total appended tuples and distinct `(kind, id)` pairs across the open and lazy locks.
 An empty document list names and locks no `graph_document_gates`.
 `TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks` observes every embedded migration and the three `testdata/graph_migration/` fixtures through `Store.MigrateSet`.
 It compares locks above ACCESS SHARE in both directions with an independent operation/table matrix, including the zero-row update.

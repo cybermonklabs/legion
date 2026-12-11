@@ -20,8 +20,10 @@ import (
 // is never rewritten or given a transaction association. Every other graph writer must follow the
 // direct-literal open/append/seal/close protocol after foundation. A later migration also cannot
 // hide a writer in executable code, branch around one, compute a protocol argument, modify the
-// marker helper or its schema, or read or write the migration file setting elsewhere. The reader
-// reads every statement whether or not a database would run it, so it refuses an untaken branch,
+// marker helper or its schema, or read or write the migration file setting elsewhere.
+// Above the foundation it protects counter settings, statistics and protocol objects; graph-writing
+// files also forbid transaction controls and exception blocks that could hide rolled-back effects.
+// The reader reads every statement whether or not a database would run it, so it refuses an untaken branch,
 // a wrapper and a nonliteral argument, which a lock observer of the statements that ran cannot
 // see. The foundation's own files are checked separately by the catalog and migration-lock tests.
 func GraphMigrationRefusals(m Migration, foundation int, legacy bool) []string {
@@ -29,25 +31,31 @@ func GraphMigrationRefusals(m Migration, foundation int, legacy bool) []string {
 	if !parsed {
 		return []string{"migration does not parse; its graph writers cannot be read"}
 	}
-	graph := writesGraph(statements)
 	if m.Version < foundation {
+		// The frozen legacy inventory describes direct data/protocol writes, not
+		// historical schema creation. Post-foundation DDL protections do not widen it.
+		graph := slices.ContainsFunc(statements, func(s sqlStatement) bool {
+			return s.node != "CreateFunctionStmt" && graphStatementWithDDL(s.tree, false)
+		})
 		if graph && !legacy {
 			return []string{"unlisted graph-writing migration predates the graph transaction protocol"}
 		}
 		return nil
 	}
+	hidden := hiddenGraphWriters(statements)
+	graph := writesGraph(statements, hidden)
 	var refusals []string
 	refuse := func(format string, args ...any) { refusals = append(refusals, fmt.Sprintf(format, args...)) }
+	scope := graphSafetyScope{afterFoundation: m.Version > foundation, graphWriting: graph && m.Version > foundation}
 	for i, s := range statements {
 		marker := i == 0 && migrationFileMarker(s, m.Name)
-		for _, why := range graphStatementSafety(s, marker, false) {
+		for _, why := range graphStatementSafety(s, marker, false, scope) {
 			refuse("statement %d: %s", i+1, why)
 		}
 	}
 	// A definition is judged by its body and an execution by its call: a DO branch or statement
 	// that calls a function this migration defines with a hidden graph writer is refused for that
 	// call too, though the empty database of a test would never take the branch.
-	hidden := hiddenGraphWriters(statements)
 	for i, s := range statements {
 		if name := callOfHiddenWriter(s, hidden); name != "" {
 			refuse("statement %d calls %s, whose body hides a graph/protocol writer", i+1, name)
@@ -204,13 +212,34 @@ func graphDocument(kind, id string) (string, bool) {
 	return "", false
 }
 
-// writesGraph says whether a statement of statements, other than a function definition, writes a
-// graph or protocol table or calls the protocol (graphStatement). A definition's body runs only
-// where a statement calls it, and graphStatementSafety reads it apart.
-func writesGraph(statements []sqlStatement) bool {
-	return slices.ContainsFunc(statements, func(s sqlStatement) bool {
-		return s.node != "CreateFunctionStmt" && graphStatement(s.tree)
-	})
+// writesGraph reads executed statements, including DO branches and calls of locally defined
+// hidden writers. A definition alone does not execute its body; graphStatementSafety judges it.
+func writesGraph(statements []sqlStatement, hidden map[string]bool) bool {
+	for _, s := range statements {
+		if s.node == "CreateFunctionStmt" {
+			continue
+		}
+		if graphStatement(s.tree) {
+			return true
+		}
+		if s.node == "DoStmt" {
+			bodies, _ := executableBodies(s)
+			nested := hiddenGraphWriters(bodies)
+			if len(nested) == 0 {
+				nested = hidden
+			} else {
+				for name := range hidden {
+					nested[name] = true
+				}
+			}
+			if writesGraph(bodies, nested) {
+				return true
+			}
+		} else if callOfHiddenWriter(s, hidden) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // hiddenGraphWriters names each function or procedure statements define, other than an admitted
@@ -271,12 +300,19 @@ func callOfHiddenWriter(s sqlStatement, hidden map[string]bool) string {
 // graphStatement finds graph/protocol writes or calls anywhere in a statement's parsed tree.
 // Function bodies encoded as strings are read separately by graphStatementSafety.
 func graphStatement(node *pg_query.Node) bool {
+	return graphStatementWithDDL(node, true)
+}
+
+func graphStatementWithDDL(node *pg_query.Node, includeDDL bool) bool {
 	_, msg, ok := nodeOf(node)
 	if !ok {
 		return false
 	}
 	found := false
 	walk(msg, func(m protoreflect.Message) {
+		if includeDDL && graphDDLTable(m, true) != "" {
+			found = true
+		}
 		switch n := m.Interface().(type) {
 		case *pg_query.FuncCall:
 			parts := names(n.GetFuncname())
@@ -306,9 +342,156 @@ func graphTable(name string) bool {
 	return slices.Contains([]string{"graph_nodes", "graph_tuples", "graph_transactions", "graph_commit_positions", "graph_tuple_transactions", "graph_document_gates", "graph_node_heads", "graph_relation_heads", "graph_value_heads", "graph_head_state", "graph_horizon", "graph_legacy_arrivals", "graph_read_epochs", "graph_transaction_events"}, name)
 }
 
+// graphDDLTable reads only DDL target fields, never strings in expressions or comments.
+// includeData admits graph_nodes/graph_tuples; protocol tables are protected in every later file.
+func graphDDLTable(m protoreflect.Message, includeData bool) string {
+	protected := func(name string) bool {
+		return graphTable(name) && (includeData || (name != "graph_nodes" && name != "graph_tuples"))
+	}
+	var relation *pg_query.RangeVar
+	switch n := m.Interface().(type) {
+	case *pg_query.TruncateStmt:
+		for _, raw := range n.GetRelations() {
+			if name := raw.GetRangeVar().GetRelname(); protected(name) {
+				return name
+			}
+		}
+	case *pg_query.AlterTableStmt:
+		relation = n.GetRelation()
+	case *pg_query.ClusterStmt:
+		relation = n.GetRelation()
+	case *pg_query.CreateTrigStmt:
+		relation = n.GetRelation()
+	case *pg_query.RuleStmt:
+		relation = n.GetRelation()
+	case *pg_query.CreatePolicyStmt:
+		relation = n.GetTable()
+	case *pg_query.AlterPolicyStmt:
+		relation = n.GetTable()
+	case *pg_query.RenameStmt:
+		relation = n.GetRelation()
+	case *pg_query.AlterObjectSchemaStmt:
+		relation = n.GetRelation()
+	case *pg_query.AlterOwnerStmt:
+		relation = n.GetRelation()
+	case *pg_query.AlterObjectDependsStmt:
+		relation = n.GetRelation()
+	case *pg_query.DropStmt:
+		switch n.GetRemoveType() {
+		case pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_FOREIGN_TABLE:
+			for _, object := range n.GetObjects() {
+				parts := names(object.GetList().GetItems())
+				if len(parts) > 0 && protected(parts[len(parts)-1]) {
+					return parts[len(parts)-1]
+				}
+			}
+		case pg_query.ObjectType_OBJECT_TRIGGER, pg_query.ObjectType_OBJECT_RULE, pg_query.ObjectType_OBJECT_POLICY:
+			for _, object := range n.GetObjects() {
+				parts := names(object.GetList().GetItems())
+				if len(parts) > 1 && protected(parts[len(parts)-2]) {
+					return parts[len(parts)-2]
+				}
+			}
+		}
+	}
+	if name := relation.GetRelname(); protected(name) {
+		return name
+	}
+	return ""
+}
+
+func graphProtocolFunction(parts []*pg_query.Node) bool {
+	if len(parts) == 0 {
+		return false
+	}
+	switch parts[len(parts)-1].GetString_().GetSval() {
+	case graphTxOpen, graphTxLockNodes, graphTxAppendTuples, graphTxSeal, graphTxClose, graphTxMigrationFile:
+		return true
+	}
+	return false
+}
+
+func graphFunctionChange(m protoreflect.Message) bool {
+	switch n := m.Interface().(type) {
+	case *pg_query.DropStmt:
+		if slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE}, n.GetRemoveType()) {
+			for _, object := range n.GetObjects() {
+				if graphProtocolFunction(object.GetObjectWithArgs().GetObjname()) {
+					return true
+				}
+			}
+		}
+	case *pg_query.AlterFunctionStmt:
+		return graphProtocolFunction(n.GetFunc().GetObjname())
+	case *pg_query.RenameStmt:
+		return graphProtocolFunction(n.GetObject().GetObjectWithArgs().GetObjname())
+	case *pg_query.AlterObjectSchemaStmt:
+		return graphProtocolFunction(n.GetObject().GetObjectWithArgs().GetObjname())
+	case *pg_query.AlterOwnerStmt:
+		return graphProtocolFunction(n.GetObject().GetObjectWithArgs().GetObjname())
+	case *pg_query.AlterObjectDependsStmt:
+		return graphProtocolFunction(n.GetObject().GetObjectWithArgs().GetObjname())
+	}
+	return false
+}
+
+func graphCloseTriggerChange(m protoreflect.Message) bool {
+	switch n := m.Interface().(type) {
+	case *pg_query.DropStmt:
+		if n.GetRemoveType() == pg_query.ObjectType_OBJECT_TRIGGER {
+			for _, object := range n.GetObjects() {
+				parts := names(object.GetList().GetItems())
+				if len(parts) > 0 && parts[len(parts)-1] == graphCloseConstraint {
+					return true
+				}
+			}
+		}
+	case *pg_query.RenameStmt:
+		return n.GetRenameType() == pg_query.ObjectType_OBJECT_TRIGGER && n.GetSubname() == graphCloseConstraint
+	case *pg_query.AlterObjectDependsStmt:
+		parts := names(n.GetObject().GetList().GetItems())
+		return n.GetObjectType() == pg_query.ObjectType_OBJECT_TRIGGER && len(parts) > 0 && parts[len(parts)-1] == graphCloseConstraint
+	}
+	return false
+}
+
+func graphRawWriteTable(m protoreflect.Message) string {
+	var relation *pg_query.RangeVar
+	switch n := m.Interface().(type) {
+	case *pg_query.InsertStmt:
+		relation = n.GetRelation()
+	case *pg_query.UpdateStmt:
+		relation = n.GetRelation()
+	case *pg_query.DeleteStmt:
+		relation = n.GetRelation()
+	case *pg_query.MergeStmt:
+		relation = n.GetRelation()
+	case *pg_query.CopyStmt:
+		if n.GetIsFrom() {
+			relation = n.GetRelation()
+		}
+	}
+	if name := relation.GetRelname(); name != "graph_nodes" && graphTable(name) {
+		return name
+	}
+	return ""
+}
+
+type graphSafetyScope struct {
+	afterFoundation bool
+	graphWriting    bool
+}
+
 // graphStatementSafety compares decoded names in statements and executable bodies. Strings in a
 // function definition are not executable SQL until the language-specific reader parses them.
-func graphStatementSafety(s sqlStatement, marker, protocolBody bool) []string {
+func graphStatementSafety(s sqlStatement, marker, protocolBody bool, scope graphSafetyScope) []string {
+	switch s.node {
+	case "PLpgSQL_exception_block", "PLpgSQL_stmt_commit", "PLpgSQL_stmt_rollback":
+		if scope.graphWriting {
+			return []string{"S1: graph-writing migration contains " + s.node}
+		}
+		return nil
+	}
 	var refusals []string
 	refuse := func(why string) { refusals = append(refusals, why) }
 	_, msg, ok := nodeOf(s.tree)
@@ -346,7 +529,24 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool) []string {
 				return true
 			})
 		}
+		if scope.afterFoundation {
+			if table := graphDDLTable(m, scope.graphWriting); table != "" {
+				refuse("S3: graph/protocol table DDL is forbidden: " + table)
+			}
+			if graphFunctionChange(m) || graphCloseTriggerChange(m) {
+				refuse("S3: protocol functions and the close trigger may not be altered or removed")
+			}
+			if !protocolBody {
+				if table := graphRawWriteTable(m); table != "" {
+					refuse("S4: raw graph/protocol DML is forbidden: " + table)
+				}
+			}
+		}
 		switch n := m.Interface().(type) {
+		case *pg_query.TransactionStmt:
+			if scope.graphWriting {
+				refuse("S1: graph-writing migration contains transaction or savepoint control")
+			}
 		case *pg_query.String:
 			if n.GetSval() == graphTxMigrationFile && !allowedHelper[n] {
 				refuse("graph_tx_migration_file may be named only as a function call")
@@ -355,6 +555,9 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool) []string {
 				refuse("migration file setting is read or written outside its first-statement marker")
 			}
 		case *pg_query.VariableSetStmt:
+			if scope.afterFoundation && (strings.EqualFold(n.GetName(), "track_counts") || n.GetKind() == pg_query.VariableSetKind_VAR_RESET_ALL) {
+				refuse("S2: track_counts may not be changed or reset")
+			}
 			if strings.EqualFold(n.GetName(), migrationFileSetting) || n.GetKind() == pg_query.VariableSetKind_VAR_RESET_ALL {
 				refuse("SET or RESET may not change the migration file setting")
 			}
@@ -368,6 +571,9 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool) []string {
 				return
 			}
 			function := strings.ToLower(parts[len(parts)-1])
+			if scope.afterFoundation && (function == "pg_stat_reset" || strings.HasPrefix(function, "pg_stat_reset_")) {
+				refuse("S2: statistics reset is forbidden: " + function)
+			}
 			if function == "set_config" || function == "current_setting" {
 				if len(n.GetArgs()) == 0 {
 					refuse(function + " has no literal setting name")
@@ -378,6 +584,9 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool) []string {
 					refuse(function + " computes a setting name")
 				} else if strings.EqualFold(setting, migrationFileSetting) && !marker {
 					refuse(function + " names the migration file setting outside its marker")
+				}
+				if scope.afterFoundation && literal && function == "set_config" && strings.EqualFold(setting, "track_counts") {
+					refuse("S2: track_counts may not be changed by set_config")
 				}
 			}
 		case *pg_query.DropStmt:
@@ -418,7 +627,7 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool) []string {
 			refuse(why)
 		}
 		for _, body := range bodies {
-			refusals = append(refusals, graphStatementSafety(body, false, allowed)...)
+			refusals = append(refusals, graphStatementSafety(body, false, allowed, scope)...)
 			if !allowed && graphStatement(body.tree) {
 				refuse("function or procedure body hides a graph/protocol writer")
 			}
@@ -433,7 +642,7 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool) []string {
 			refuse(why)
 		}
 		for _, body := range bodies {
-			refusals = append(refusals, graphStatementSafety(body, false, false)...)
+			refusals = append(refusals, graphStatementSafety(body, false, false, scope)...)
 			if graphStatement(body.tree) {
 				refuse("DO body hides a graph/protocol writer")
 			}
@@ -496,9 +705,9 @@ func protocolReplacement(f *pg_query.CreateFunctionStmt, name string) bool {
 	return true
 }
 
-// executableBodies uses PostgreSQL's SQL and PL/pgSQL parsers. The latter returns each executable
-// SQL expression separately. Dynamic SQL must itself be one constant string; no unparsed body is
-// silently treated as safe. Definitions and executions remain separate.
+// executableBodies uses PostgreSQL's SQL and PL/pgSQL parsers. Alongside executable SQL it keeps
+// the PL/pgSQL parser's exception/transaction-control node kinds for S1. Dynamic SQL must itself be
+// one constant string; no unparsed body is silently treated as safe.
 func executableBodies(s sqlStatement) ([]sqlStatement, string) {
 	var options []*pg_query.Node
 	if s.node == "CreateFunctionStmt" {
@@ -607,6 +816,10 @@ func executableBodies(s sqlStatement) ([]sqlStatement, string) {
 					return
 				}
 				for key, child := range node {
+					switch key {
+					case "PLpgSQL_exception_block", "PLpgSQL_stmt_commit", "PLpgSQL_stmt_rollback":
+						statements = append(statements, sqlStatement{node: key})
+					}
 					isDynamic := dynamic || key == "PLpgSQL_stmt_dynexecute" || key == "PLpgSQL_stmt_dynfors"
 					visit(child, isDynamic)
 				}

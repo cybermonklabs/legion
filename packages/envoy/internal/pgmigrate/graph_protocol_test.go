@@ -90,7 +90,7 @@ func TestProtocolBoundsArePerArgumentAndPerTable(t *testing.T) {
 		t.Fatalf("open bounds=%v", bounds)
 	}
 	closed := closeRows(statements)
-	if closed["graph_commit_positions"] != 1 || closed["graph_tuple_transactions"] != 2 || closed["graph_relation_heads"] != 2 || closed["graph_value_heads"] != 2 || closed["graph_node_heads"] != 5 {
+	if closed["graph_commit_positions"] != 1 || closed["graph_tuple_transactions"] != 2 || closed["graph_relation_heads"] != 2 || closed["graph_value_heads"] != 2 || closed["graph_node_heads"] != 3 {
 		t.Fatalf("close bounds=%v", closed)
 	}
 }
@@ -121,7 +121,7 @@ func TestTheGraphReaderRefusesEveryOperationAboveItsBound(t *testing.T) {
 		{"lazy nodes", open(1, 1) + "select graph_tx_lock_nodes(" + array("block", "text", 1001) + ", " + array("d#b", "text", 1001) + ");", "graph_node_heads"},
 		{"one append", open(1, 1) + appendTuples(1001), "graph_tuples"},
 		{"two individually bounded appends", open(1, 1) + appendTuples(600) + appendTuples(600), "migration appends 1200 tuples"},
-		{"combined close heads", open(1, 600) + appendTuples(401), "the close firing writes 1001 rows of graph_node_heads"},
+		{"duplicate declarations keep one close head", open(1, 600) + appendTuples(401), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := Migration{Version: 20261211120000, Name: file, SQL: graphProtocolMarker + tc.body + close}

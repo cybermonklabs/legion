@@ -1,0 +1,12 @@
+select set_config('dispatch.migration_file', '20261211191053_refuse_transaction_controls.up.sql', true);
+select graph_tx_open('{"kind":"migration","service":"migration:20261211191053_refuse_transaction_controls.up.sql"}', '{}'::text[], '{}'::text[], '{}'::text[], '{}'::text[]);
+savepoint effect_attempt;
+release savepoint effect_attempt;
+rollback to savepoint effect_attempt;
+begin;
+start transaction;
+commit;
+rollback;
+prepare transaction 'effect_attempt';
+select graph_tx_seal();
+set constraints graph_transactions_close immediate;
