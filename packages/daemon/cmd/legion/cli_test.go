@@ -122,7 +122,7 @@ var legionHidden = [][]string{
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},
 	{"git-credential"}, {"git"}, {"jj"}, {"gh"},
-	{"leak-check"}, {"leak-check", "pre-push"}, {"leak-check", "text"},
+	{"leak-check"}, {"leak-check", "credentials"}, {"leak-check", "pre-push"}, {"leak-check", "text"},
 }
 
 // The conformance case's two lists are newRoot's commands, split by Hidden, cobra's own help and
