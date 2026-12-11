@@ -142,7 +142,7 @@ func checkServingAuthority(ctx context.Context, db rightsQuerier) error {
 		}
 	}
 	var object, owner string
-	if err := db.QueryRow(ctx, databaseRightsObjects+`, owned as (
+	if err := db.QueryRow(ctx, databaseRightsObjectsCTE+`, owned as (
 		select o.owner,o.kind||' '||identified.identity object from objects o
 		cross join lateral pg_catalog.pg_identify_object(o.classid,o.oid,0) identified where o.owner<>0
 		union all select n.nspowner,'schema '||quote_ident(n.nspname) from pg_catalog.pg_namespace n where n.nspname=$1

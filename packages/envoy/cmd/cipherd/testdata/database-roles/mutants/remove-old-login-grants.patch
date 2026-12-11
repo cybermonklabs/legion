@@ -13,8 +13,7 @@
 # must pass: dev-launcher
 --- a/packages/envoy/internal/cipher/store/roles_generate.py
 +++ b/packages/envoy/internal/cipher/store/roles_generate.py
-@@ -543,3 +543,4 @@
-         census_sql(),
+@@ -548,2 +548,3 @@
          "reset role;",
 +        f"revoke cipher_serving from {old};",
          "commit;",

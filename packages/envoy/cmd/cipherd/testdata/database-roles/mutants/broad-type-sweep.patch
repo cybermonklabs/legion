@@ -12,19 +12,17 @@
 # The named trusted-extension type has a permitted PUBLIC ACL; never grant serving TYPE USAGE.
 --- a/packages/envoy/internal/cipher/store/migrations/20261208034000_database_rights.up.sql
 +++ b/packages/envoy/internal/cipher/store/migrations/20261208034000_database_rights.up.sql
-@@ -229,3 +229,6 @@
+@@ -230,2 +230,5 @@
    end loop;
 +  for entry in select t.typname from pg_catalog.pg_type t join pg_catalog.pg_namespace n on n.oid=t.typnamespace where n.nspname=schema_name and t.typelem=0 and t.typowner=(select oid from pg_catalog.pg_roles where rolname=current_user) loop
 +    execute format('revoke all on type %I.%I from public',schema_name,entry.typname);
 +  end loop;
  end
- $cipher_rights$;
 --- a/packages/envoy/internal/cipher/store/migrations/20261211084614_database_rights_repair.up.sql
 +++ b/packages/envoy/internal/cipher/store/migrations/20261211084614_database_rights_repair.up.sql
-@@ -228,3 +228,6 @@
+@@ -229,2 +229,5 @@
    end loop;
 +  for entry in select t.typname from pg_catalog.pg_type t join pg_catalog.pg_namespace n on n.oid=t.typnamespace where n.nspname=schema_name and t.typelem=0 and t.typowner=(select oid from pg_catalog.pg_roles where rolname=current_user) loop
 +    execute format('revoke all on type %I.%I from public',schema_name,entry.typname);
 +  end loop;
  end
- $cipher_rights$;

@@ -11,7 +11,11 @@ var databaseRightsObjects string
 //go:embed roles_catalog.sql
 var databaseRightsCatalogQuery string
 
-var databaseRightsCatalog = databaseRightsObjects + databaseRightsCatalogQuery
+// Each caller reads the objects query as the objects CTE, so the SQL file stays
+// one complete statement.
+var databaseRightsObjectsCTE = "with objects as (\n" + databaseRightsObjects + ")\n"
+
+var databaseRightsCatalog = databaseRightsObjectsCTE + databaseRightsCatalogQuery
 
 // Fixed-role safety applies before any write. Defaults and column grants are
 // final-policy checks because pending grant snapshots may need to repair them.

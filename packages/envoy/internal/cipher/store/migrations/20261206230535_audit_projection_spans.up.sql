@@ -267,12 +267,13 @@ begin
   end loop;
   -- Validate all scoped identities and dependents before the first ACL write.
   select coalesce(jsonb_agg(catalog_object),'[]'::jsonb) into catalog_snapshot
-    from (with ns as (select oid from pg_catalog.pg_namespace where nspname=schema_name), roots as (
+    from (with objects as (
+with ns as (select oid from pg_catalog.pg_namespace where nspname=schema_name), roots as (
  select c.oid,c.reltoastrelid from pg_catalog.pg_class c join ns on ns.oid=c.relnamespace
 ), relations as (
  select oid from roots union select reltoastrelid from roots where reltoastrelid<>0
  union select i.indexrelid from pg_catalog.pg_index i join roots r on r.reltoastrelid=i.indrelid
-), objects as (
+)
  select 'pg_catalog.pg_class'::regclass classid,c.oid,c.relname name,
    case c.relkind when 'r' then 'table' when 'p' then 'partitioned_table' when 'v' then 'view'
      when 'm' then 'materialized_view' when 'S' then 'sequence' when 'i' then 'index' when 'I' then 'index'

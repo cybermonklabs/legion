@@ -40,6 +40,11 @@ def source_policy():
     return read_json(ROOT / "roles_policy.json")
 
 
+def collector_sql():
+    """Compose the collector as Go does: the objects query is the catalog query's objects CTE."""
+    return "with objects as (\n" + (ROOT / "roles_objects.sql").read_text() + ")\n" + (ROOT / "roles_catalog.sql").read_text()
+
+
 def migration_sql(names=None):
     policy = source_policy()
     if names:
@@ -49,10 +54,9 @@ def migration_sql(names=None):
         policy["objects"] = selected
     policy.pop("transient_objects")
     policy.pop("named_exclusions")
-    collector = (ROOT / "roles_objects.sql").read_text() + (ROOT / "roles_catalog.sql").read_text()
     return (ROOT / "roles_migration.sql").read_text().replace(
         "__CIPHER_RIGHTS_POLICY__", canonical(policy).rstrip("\n"), 1
-    ).replace("__CIPHER_RIGHTS_CATALOG__", collector.replace("$1", "schema_name"))
+    ).replace("__CIPHER_RIGHTS_CATALOG__", collector_sql().replace("$1", "schema_name"))
 
 
 def write_migration(name, names, append):
@@ -102,7 +106,7 @@ def write_history_fixtures():
 def census_sql():
     """Validate the fixture with the current policy and the production collector."""
     policy = canonical(source_policy()).rstrip("\n")
-    collector = ((ROOT / "roles_objects.sql").read_text() + (ROOT / "roles_catalog.sql").read_text()).replace("$1", "schema_name")
+    collector = collector_sql().replace("$1", "schema_name")
     return """
 do $fixture_census$
 declare

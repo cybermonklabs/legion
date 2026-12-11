@@ -3,7 +3,7 @@ with ns as (select oid from pg_catalog.pg_namespace where nspname=$1), roots as 
 ), relations as (
  select oid from roots union select reltoastrelid from roots where reltoastrelid<>0
  union select i.indexrelid from pg_catalog.pg_index i join roots r on r.reltoastrelid=i.indrelid
-), objects as (
+)
  select 'pg_catalog.pg_class'::regclass classid,c.oid,c.relname name,
    case c.relkind when 'r' then 'table' when 'p' then 'partitioned_table' when 'v' then 'view'
      when 'm' then 'materialized_view' when 'S' then 'sequence' when 'i' then 'index' when 'I' then 'index'
@@ -70,4 +70,3 @@ with ns as (select oid from pg_catalog.pg_namespace where nspname=$1), roots as 
  from pg_catalog.pg_cast c join pg_catalog.pg_depend d on d.classid='pg_catalog.pg_cast'::regclass and d.objid=c.oid
  where (d.refclassid='pg_catalog.pg_type'::regclass and exists(select from pg_catalog.pg_type t join ns on ns.oid=t.typnamespace where t.oid=d.refobjid))
    or (d.refclassid='pg_catalog.pg_proc'::regclass and exists(select from pg_catalog.pg_proc p join ns on ns.oid=p.pronamespace where p.oid=d.refobjid))
-)

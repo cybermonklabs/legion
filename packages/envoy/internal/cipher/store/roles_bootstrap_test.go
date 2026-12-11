@@ -320,7 +320,7 @@ set role none;`)},
 			t.Fatalf("execution/version role observations=%d error=%v, want 5", recorded, err)
 		}
 		var wrong []string
-		if err := f.admin.QueryRow(t.Context(), databaseRightsObjects+`select coalesce(array_agg(name order by name),'{}') from objects where owner<>0 and owner<>(select oid from pg_catalog.pg_roles where rolname='cipher_migrate')`, "public").Scan(&wrong); err != nil || len(wrong) != 0 {
+		if err := f.admin.QueryRow(t.Context(), databaseRightsObjectsCTE+`select coalesce(array_agg(name order by name),'{}') from objects where owner<>0 and owner<>(select oid from pg_catalog.pg_roles where rolname='cipher_migrate')`, "public").Scan(&wrong); err != nil || len(wrong) != 0 {
 			t.Fatalf("execution owners=%v error=%v", wrong, err)
 		}
 	})

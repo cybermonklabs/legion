@@ -13,30 +13,26 @@
 # must pass: dev-launcher
 --- a/packages/envoy/internal/cipher/store/roles_migration.sql
 +++ b/packages/envoy/internal/cipher/store/roles_migration.sql
-@@ -127,3 +127,4 @@
+@@ -127,2 +127,3 @@
    end loop;
 +  execute format('grant all on table %I.proof_jtis to cipher_serving',schema_name);
  end
- $cipher_rights$;
 --- a/packages/envoy/internal/cipher/store/migrations/20261208034000_database_rights.up.sql
 +++ b/packages/envoy/internal/cipher/store/migrations/20261208034000_database_rights.up.sql
-@@ -229,3 +229,4 @@
+@@ -230,2 +230,3 @@
    end loop;
 +  execute format('grant all on table %I.proof_jtis to cipher_serving',schema_name);
  end
- $cipher_rights$;
 --- a/packages/envoy/internal/cipher/store/migrations/20261211084614_database_rights_repair.up.sql
 +++ b/packages/envoy/internal/cipher/store/migrations/20261211084614_database_rights_repair.up.sql
-@@ -228,3 +228,4 @@
+@@ -229,2 +229,3 @@
    end loop;
 +  execute format('grant all on table %I.proof_jtis to cipher_serving',schema_name);
  end
- $cipher_rights$;
 --- a/packages/envoy/internal/cipher/store/roles.go
 +++ b/packages/envoy/internal/cipher/store/roles.go
-@@ -286,4 +286,4 @@
+@@ -286,3 +286,3 @@
  func (g *rightsGuard) terminal(ctx context.Context, tx pgx.Tx) error {
 -	if g == nil {
 +	if true || g == nil {
  		return nil
- 	}
