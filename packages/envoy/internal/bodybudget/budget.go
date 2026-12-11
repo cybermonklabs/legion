@@ -113,7 +113,7 @@ func (b *BodyBudget) begin(wait time.Duration) *bodyRead {
 // holder's own charge takes the total past the limit, and release gives that charge back before it
 // gives the right back, so the total is within the limit whenever no read holds it. A wait ends at
 // ctx's end, which is that error, or once this read has waited its room wait in all, which is
-// errNoRoom.
+// ErrNoRoom.
 func (r *bodyRead) charge(ctx context.Context, n int64) error {
 	b := r.budget
 	for {
@@ -256,8 +256,10 @@ func (r *bodyRead) readAll(ctx context.Context, body io.Reader, declared, limit 
 	}
 	var buf []byte
 	for {
-		if err := ctx.Err(); r.budget.strict && err != nil {
-			return nil, err
+		if r.budget.strict {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 		}
 		if declared >= 0 && int64(len(buf)) == declared {
 			return buf, nil

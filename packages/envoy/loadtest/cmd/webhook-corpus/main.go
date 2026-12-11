@@ -62,7 +62,7 @@ func runGenerate(args []string, stdout, stderr io.Writer) int {
 	flags.Uint64Var(&cfg.seed, "seed", 0, "the seed of the order, the delivery ids and the padding (required)")
 	flags.StringVar(&cfg.out, "out", "", "the corpus's directory, new or empty (required)")
 	flags.StringVar(&cfg.payloads, "payloads", "scripts/fixtures/github/recorded", "the scrubbed recorded GitHub payloads")
-	flags.StringVar(&cfg.slack, "slack", "internal/intake/receiver/testdata/slack", "Slack's published bodies")
+	flags.StringVar(&cfg.slack, "slack", "scripts/fixtures/slack", "Slack's published bodies")
 	flags.StringVar(&cfg.schemas, "schemas", "loadtest/cmd/webhook-corpus/schemas", "octokit/webhooks' schemas at "+octokitCommit)
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -281,7 +280,7 @@ func (s *Sweeper) due(listed map[string][]delivery, floor, now time.Time) ([]ope
 	if _, err := kvwatch.ScanFilteredKeys(s.config.Records, pendingFilters(floor, now), "intake sweep index", kvwatch.ScanIdleTimeout, s.logger, func(entry kvwatch.Entry) error {
 		keys = append(keys, entry.Key)
 		return nil
-	}, jetstream.MetaOnly(), jetstream.IgnoreDeletes()); err != nil {
+	}, kvwatch.ScanMetaOnly()); err != nil {
 		return nil, fmt.Errorf("intake sweep: read the due index entries: %w", err)
 	}
 	repairable := now.Add(-strayMargin)

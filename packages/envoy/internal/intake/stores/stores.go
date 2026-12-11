@@ -1,12 +1,6 @@
-// Package stores is webhook intake's stores as the intake spec declares them (Design, "The
-// stores and their limits"), each with its settings and its limit, and the check each program
-// runs at its start (R3). Neither program makes a store: the hub's topology provisioning makes
-// each from this declaration, and tests make them from it too. Check refuses a start, naming the
-// store, while a store the program uses is absent, in the receiver while either of the
-// processor's durables on the delivery stream is absent, and in the processor while its durable
-// on the pending stream is absent; it logs at ERROR and counts each setting that differs from the
-// declaration, and creates and changes nothing. Full tells a store's refusal for want of room from
-// its other refusals.
+// Package stores declares webhook intake's provisioned streams, durables, buckets and body
+// stores. Each program checks only the stores it uses, without creating or changing topology.
+// Missing stores refuse startup; differing settings are logged at ERROR and counted.
 package stores
 
 import (
@@ -44,32 +38,25 @@ const (
 	// PendingBytes and PendingMessages are the pending stream's byte and message limits.
 	PendingBytes    = 27 << 30
 	PendingMessages = 1_600_000
-	// LargestMessage is the largest message of the delivery stream and of the pending stream,
-	// and the largest value of the held bucket: NATS's own largest message.
+	// LargestMessage is the streams' maximum message size and the held bucket's largest value.
 	LargestMessage = 1 << 20
-	// DuplicateWindow is the delivery stream's and the pending stream's duplicate window.
+	// DuplicateWindow bounds stream-level deduplication.
 	DuplicateWindow = 2 * time.Minute
-	// GitHubUnacknowledged and SlackUnacknowledged are the delivery stream's two durables' bounds
-	// of unacknowledged deliveries, PendingUnacknowledged the pending durable's bound of
-	// unacknowledged copies, and AckWait the acknowledgement wait of all three.
+	// The route and pending durables' bounds and acknowledgement wait.
 	GitHubUnacknowledged  = 1000
 	SlackUnacknowledged   = 100
 	PendingUnacknowledged = 1000
 	AckWait               = 30 * time.Second
-	// BodiesBytes, PendingBodiesBytes, HeldBytes and StateBytes are the body store's, the
-	// pending body store's, the held bucket's and the state bucket's byte limits.
+	// The body stores', held bucket's and state bucket's byte limits.
 	BodiesBytes        = 3181 << 20
 	PendingBodiesBytes = 3181 << 20
 	HeldBytes          = 2500 << 20
 	StateBytes         = 64 << 20
-	// RedeliveryTTL is the age limit of envoy_webhook_redelivery's keys, as Dispatch keeps the
-	// bucket today (internal/dispatch/redeliver, OpenState).
+	// RedeliveryTTL is envoy_webhook_redelivery's key age limit, as Dispatch keeps it.
 	RedeliveryTTL = 72 * time.Hour
 )
 
-// PendingFilter is the pending durable's filter: every copy of a GitHub delivery the pending
-// stream holds, envoy.intake.ci-pending.github.<token>.<attempt>.<copy>, and not the stream's
-// fence subject (bus.IntakeCIPendingFenceSubject), so the interest stream keeps no fence.
+// PendingFilter takes every pending GitHub copy and not the stream's reclaim fence subject.
 const PendingFilter = bus.IntakeCIPendingSubjects + "." + string(delivery.GitHub) + ".>"
 
 // Store is one store of the declaration: a stream with its durables, a key-value bucket or an
@@ -86,13 +73,9 @@ type Store struct {
 	Object *nats.ObjectStoreConfig
 }
 
-// Declared is every store intake uses, each with copies copies, with the settings and the limit
-// the spec's table gives: ENVOY_INTAKE_DELIVERIES, which also captures the reclaim's fence
-// subject, with its two durables, each filtered to its route's subjects (delivery.Filter) and so
-// neither to the fence, envoy_intake_bodies, envoy_intake_held, ENVOY_INTAKE_CI_PENDING, which
-// also captures its own fence subject, with its durable filtered to its copies (PendingFilter),
-// envoy_intake_ci_pending_bodies, envoy_intake_state and envoy_webhook_redelivery as Dispatch
-// keeps it today. Each call builds lists of its own.
+// Declared returns every store intake uses, with the requested replica count: the receiver's
+// delivery stream, route durables and body store, and the processor's held, pending, state and
+// redelivery stores. Provisioning, not either program, creates them.
 func Declared(copies int) []Store {
 	durable := func(name, filter string, unacknowledged int) nats.ConsumerConfig {
 		return nats.ConsumerConfig{
@@ -168,10 +151,10 @@ func Declared(copies int) []Store {
 	}
 }
 
-// Program is which of the two programs a check is run for.
+// Program identifies the program whose startup is checked.
 type Program int
 
-// The two programs.
+// The two intake programs.
 const (
 	Receiver Program = iota + 1
 	Processor
@@ -188,10 +171,8 @@ func (p Program) String() string {
 	return "program " + strconv.Itoa(int(p))
 }
 
-// uses reports whether p uses store: the receiver stores each delivery in the delivery stream,
-// whose durables it needs because an interest stream keeps nothing for a route with no consumer,
-// and each large body in the body store, and uses neither pending store; the processor uses every
-// store, the pending stream with its durable and the pending body store among them.
+// uses reports whether program uses store. The receiver needs only the delivery stream,
+// including both provisioned route durables, and the body store; the processor needs them all.
 func (p Program) uses(store Store) bool {
 	return p == Processor || store.Name == bus.IntakeDeliveriesStream || store.Name == bus.IntakeBodiesBucket
 }
@@ -216,29 +197,15 @@ const (
 	maxMsgsExceeded  = "maximum messages exceeded"
 )
 
-// Full reports whether err is a store's refusal of a write for want of room: the delivery stream,
-// the pending stream, either body store or a bucket at its byte limit or its message limit. Each
-// is of discard new, so it keeps every message it holds and takes the write once it has room.
-// nats-server gives that answer to a stream's publish, to each chunk of an object's put and to a
-// bucket's put alike, and nats.go returns it as a *nats.APIError, which an object's put joins with
-// a failed clean-up of its chunks where there is one. Any other refusal is no full store's: a
-// message above the store's largest, the account's or the server's own limits, a timeout, a closed
-// connection.
+// Full reports a stream or object-store refusal caused by its byte or message limit.
 func Full(err error) bool {
 	var refusal *nats.APIError
 	return errors.As(err, &refusal) && refusal.ErrorCode == storeFailed &&
 		(refusal.Description == maxBytesExceeded || refusal.Description == maxMsgsExceeded)
 }
 
-// Check reads each store and durable program uses on js, with JetStream's stream and consumer
-// reads alone (STREAM.INFO and CONSUMER.INFO, which both programs' grants hold), so it creates and
-// changes nothing. It refuses the start, naming each store and durable that is absent (ErrAbsent)
-// or that it could not read, with that read's error: so the receiver refuses while either of the
-// processor's durables on the delivery stream is absent, and the processor while its durable on
-// the pending stream is absent too. It logs each setting of a store or a durable it read that
-// differs from Declared(Copies), a copy count below Copies, a missing limit or a missing fence
-// subject among them, at ERROR to logger (DifferenceLine) and counts it in differences
-// (DifferencesMetric), by store and setting, and starts all the same.
+// Check reads every store and durable program uses, creates and changes nothing,
+// refuses absent resources, and logs and counts each differing setting.
 func Check(ctx context.Context, js nats.JetStreamContext, program Program, logger *slog.Logger, differences *metrics.Counter) error {
 	if program != Receiver && program != Processor {
 		return fmt.Errorf("intake stores: no %s to check the stores of", program)
@@ -312,14 +279,7 @@ func (d *differences) compare(name, declared, actual string) {
 	}
 }
 
-// differences is each setting of held, the configuration of the stream s keeps its messages in as
-// the server holds it, that differs from the declaration: of the delivery stream and the pending
-// stream each setting the spec's table gives it, each subject and so each fence subject among
-// them, and of a bucket or an object store its storage, its copy count, its age limit and each
-// limit the declaration gives it. An object store's discard policy is new, as nats.go makes every
-// object store (v1.55.0 object.go) and as the table gives the pending body store, so a full object
-// store refuses a put and keeps each body it holds. A limit the declaration gives none, as
-// envoy_webhook_redelivery's bytes, which its provisioning sets, is no setting the check reads.
+// differences compares each declared limit, retention, storage and replica setting.
 func (s Store) differences(held nats.StreamConfig) []difference {
 	var d differences
 	switch {
@@ -351,6 +311,7 @@ func (s Store) differences(held nats.StreamConfig) []difference {
 		}
 	case s.Object != nil:
 		want := s.Object
+		d.compare("retention", named(nats.LimitsPolicy), named(held.Retention))
 		d.compare("storage", named(want.Storage), named(held.Storage))
 		d.compare("num_replicas", strconv.Itoa(want.Replicas), strconv.Itoa(held.Replicas))
 		d.compare("discard", named(nats.DiscardNew), named(held.Discard))

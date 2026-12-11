@@ -26,6 +26,7 @@ go_test(
     name = "intake-receiver_test",
     srcs = [
         "cli_test.go",
+        "contract_test.go",
         "drain_test.go",
         "settings_test.go",
     ],
@@ -46,6 +47,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",
     ],

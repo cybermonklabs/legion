@@ -1,8 +1,7 @@
-// Package bodies is the one put and delete of an object of either body store of webhook intake,
-// envoy_intake_bodies and envoy_intake_ci_pending_bodies, for both programs (R7 of the intake
-// spec). A put is the whole body, with nats.go's PutBytes, so each chunk but the last holds
+// Package bodies puts and deletes webhook body objects.
+// A put is the whole body, with nats.go's PutBytes, so each chunk but the last holds
 // nats.go's default 128 KiB, and with no description, headers or metadata, under a name whose
-// attempt id is at most MaxAttemptID characters: so each meta record stays under 1,024 bytes,
+// attempt id is at most MaxAttemptID bytes: so each meta record stays under 1,024 bytes,
 // which the stores' sizes count. A delete is two purges and writes nothing: first the object's
 // chunks, under the NUID its meta record names, then its meta subject below the sequence after
 // the meta record it read, so a meta record a later put wrote under the same name stays. Neither
@@ -22,13 +21,10 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// MaxAttemptID is the longest attempt id an object's name holds: the receiver's attempt id, the
-// segment after the route, the sender's token and the digest (delivery.ObjectName), before a
-// pending body's copy id where the name has one.
-const MaxAttemptID = 64
+// MaxAttemptID is the longest attempt ID in an object's name, in bytes.
+const MaxAttemptID = 22
 
-// attemptSegment is the place of the attempt id among a name's dot-separated segments:
-// <route>.<token>.<digest>.<attempt>, and a pending body's <copy> after it.
+// attemptSegment is the attempt's position in <route>.<token>.<digest>.<attempt>.
 const attemptSegment = 3
 
 // ErrName is wrapped by Put's refusal of a name that holds no attempt id, or one longer than

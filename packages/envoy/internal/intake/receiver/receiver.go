@@ -40,7 +40,7 @@ func Routes() []Route {
 // Reason is why the receiver answered a request other than 2xx.
 type Reason string
 
-// The reasons of R6.
+// The reasons a request is refused.
 const (
 	// FullStore is a 503: the delivery stream or the body store is full.
 	FullStore Reason = "full_store"
@@ -63,7 +63,7 @@ func Reasons() []Reason {
 	return []Reason{FullStore, StoreTimeout, StoreError, NoRoom, BadSignature, TooLarge, Method}
 }
 
-// The receiver's metrics (the spec's "Names a reader needs").
+// The receiver's metrics.
 const (
 	// DeliveriesMetric counts each delivery by route, hook and outcome: stored, duplicate or
 	// refused.
@@ -279,6 +279,9 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	sum := sha256.Sum256(body)
 	d := delivery.Delivery{Route: route, Attempt: nuid.Next(), SenderID: sender, Hook: hook,
 		Event: event, Received: start, Digest: hex.EncodeToString(sum[:]), Size: int64(len(body)), Body: body}
+	if route == delivery.GitHub {
+		d.TargetType = request.Header.Get("X-GitHub-Hook-Installation-Target-Type")
+	}
 	if len(body) > delivery.InlineLimit {
 		d.Object = delivery.ObjectName(route, sender, d.Digest, d.Attempt)
 	}

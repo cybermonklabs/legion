@@ -5,6 +5,7 @@ package testnats
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net"
@@ -63,6 +64,8 @@ type Proxy struct {
 	// The slice is replaced and never written, so a relay reads the one it was handed (relaying)
 	// without the lock.
 	withholds []*Withheld
+	// replies holds independently gated server messages, not client publishes.
+	replies []*Withheld
 }
 
 // ProxyOption configures a Proxy.
@@ -158,9 +161,12 @@ func (p *Proxy) SetLatency(rtt time.Duration) {
 // relaying is what a relayed connection's reader reads at each read, under one lock: the delay a
 // chunk queued now is held for (SetLatency), and the Withholds in force, a slice the caller only
 // reads.
-func (p *Proxy) relaying() (time.Duration, []*Withheld) {
+func (p *Proxy) relaying(serverToClient bool) (time.Duration, []*Withheld) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if serverToClient {
+		return p.delay, p.replies
+	}
 	return p.delay, p.withholds
 }
 
@@ -236,6 +242,17 @@ func (p *Proxy) Withhold(subject, contains string) *Withheld {
 	return w
 }
 
+// WithholdPublishAck holds only server messages containing the publish acknowledgement
+// for stream and sequence. The server has already stored the message when Held closes.
+// Other replies and client publishes continue. Release forwards the original bytes.
+func (p *Proxy) WithholdPublishAck(stream string, sequence uint64) *Withheld {
+	w := &Withheld{proxy: p, ackStream: stream, ackSequence: sequence, held: make(chan struct{})}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.replies = append(slices.Clip(p.replies), w)
+	return w
+}
+
 // stopWithholding takes w out of the Withholds in force.
 func (p *Proxy) stopWithholding(w *Withheld) {
 	p.mu.Lock()
@@ -243,14 +260,19 @@ func (p *Proxy) stopWithholding(w *Withheld) {
 	if i := slices.Index(p.withholds, w); i >= 0 {
 		p.withholds = slices.Delete(slices.Clone(p.withholds), i, i+1)
 	}
+	if i := slices.Index(p.replies, w); i >= 0 {
+		p.replies = slices.Delete(slices.Clone(p.replies), i, i+1)
+	}
 }
 
 // Withheld is a Withhold in force: the publishes it holds back, each with the connection it was
 // read from, until Release.
 type Withheld struct {
-	proxy    *Proxy
-	subject  string
-	contains []byte
+	proxy       *Proxy
+	subject     string
+	contains    []byte
+	ackStream   string
+	ackSequence uint64
 	// held is closed at the first publish held back.
 	held chan struct{}
 
@@ -433,10 +455,9 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 	// reader names the connection's client-to-server reader to gatedReaders, by the client's
 	// address, and operations reads what that reader reads.
 	var reader string
-	var operations *clientOperations
+	operations := &clientOperations{server: serverToClient}
 	if !serverToClient {
 		reader = src.RemoteAddr().String()
-		operations = &clientOperations{}
 	}
 	go func() {
 		defer queue.close()
@@ -445,17 +466,12 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 			p.pass(serverToClient, reader)
 			read, err := src.Read(buffer)
 			if read > 0 {
-				delay, withholds := p.relaying()
+				delay, withholds := p.relaying(serverToClient)
 				var due time.Time
 				if delay > 0 {
 					due = p.clock.Now().Add(delay)
 				}
-				var data []byte
-				if operations == nil {
-					data = bytes.Clone(buffer[:read])
-				} else {
-					data = operations.split(buffer[:read], withholds, queue, due)
-				}
+				data := operations.split(buffer[:read], withholds, queue, due)
 				// split queued what of the read crossed ahead of each message it offered the
 				// Withholds, so data is what crossed after the last: none where every byte is
 				// kept for a Withhold to judge, held back or queued by split.
@@ -502,6 +518,7 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 // it back. A stream that cannot be read as NATS protocol, as one with a message line messageLine
 // refuses, crosses as it is read from there on.
 type clientOperations struct {
+	server bool
 	// line is the control line read so far while it can be a message line; skip says the line
 	// being read cannot, so nothing more of it is kept.
 	line []byte
@@ -576,7 +593,14 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []byte {
 	before := len(s.line)
 	if !s.skip {
-		if mayBeMessageLine(s.line, piece) {
+		message := mayBeMessageLine(s.line, piece)
+		if s.server {
+			var prefix [5]byte
+			n := copy(prefix[:], s.line)
+			n += copy(prefix[n:], piece)
+			message = mayBeOperation(prefix[:n], "MSG") || mayBeOperation(prefix[:n], "HMSG")
+		}
+		if message {
 			s.line = append(s.line, piece...)
 			s.broken = len(s.line) > maxControlLine
 		} else {
@@ -598,6 +622,9 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 	}
 	if !s.skip {
 		subject, size, err := messageLine(s.line)
+		if s.server {
+			subject, size, err = serverMessageLine(s.line)
+		}
 		if err != nil {
 			s.broken = true
 			if kept {
@@ -608,7 +635,7 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		s.payload = size + len("\r\n")
 		switch {
 		case !kept:
-		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.subject == string(s.line[subject[0]:subject[1]]) }):
+		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.subject == "" || w.subject == string(s.line[subject[0]:subject[1]]) }):
 			s.message = append(make([]byte, 0, len(s.line)+min(s.payload, proxyReadBuffer)), s.line...)
 			s.subject, s.body = subject, len(s.line)
 		default:
@@ -625,7 +652,16 @@ func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) bo
 	subject := s.message[s.subject[0]:s.subject[1]]
 	body := s.message[s.body : len(s.message)-len("\r\n")]
 	for _, w := range withholds {
-		if w.subject == string(subject) && bytes.Contains(body, w.contains) && w.hold(queue, s.message) {
+		if w.ackStream != "" {
+			var ack struct {
+				Stream   string `json:"stream"`
+				Sequence uint64 `json:"seq"`
+			}
+			if json.Unmarshal(body, &ack) != nil || ack.Stream != w.ackStream || ack.Sequence != w.ackSequence {
+				continue
+			}
+		}
+		if (w.subject == "" || w.subject == string(subject)) && bytes.Contains(body, w.contains) && w.hold(queue, s.message) {
 			return true
 		}
 	}
@@ -809,4 +845,18 @@ func (p *Proxy) close() {
 		}
 		clear(p.conns)
 	})
+}
+
+// serverMessageLine reads MSG/HMSG framing, including its subscription ID.
+func serverMessageLine(line []byte) (subject [2]int, size int, err error) {
+	fields := bytes.Fields(line)
+	if len(fields) < 4 || (!bytes.Equal(fields[0], []byte("MSG")) && !bytes.Equal(fields[0], []byte("HMSG"))) {
+		return subject, 0, fmt.Errorf("not a server message: %q", line)
+	}
+	size, ok := messageSize(fields[len(fields)-1])
+	if !ok {
+		return subject, 0, fmt.Errorf("not a server message size: %q", line)
+	}
+	start := bytes.Index(line, fields[1])
+	return [2]int{start, start + len(fields[1])}, size, nil
 }

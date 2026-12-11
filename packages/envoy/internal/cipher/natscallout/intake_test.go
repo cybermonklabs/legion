@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -21,7 +22,7 @@ func TestAnIntakeServiceIsAnsweredWithItsGrant(t *testing.T) {
 	t.Parallel()
 	const receiverAccount = "system:serviceaccount:example-ns:intake-receiver"
 	const processorAccount = "system:serviceaccount:example-ns:intake-processor"
-	listed, err := config.ParseNATSServices("intake-receiver/-/*=" + receiverAccount + " intake-processor/-/*=" + processorAccount)
+	listed, err := config.ParseNATSServices("intake-receiver/-/*="+receiverAccount+" intake-processor/-/*="+processorAccount, boot.Settings{})
 	require.NoError(t, err)
 	for _, row := range []struct {
 		kind                             config.NATSServiceKind
@@ -43,6 +44,8 @@ func TestAnIntakeServiceIsAnsweredWithItsGrant(t *testing.T) {
 			_, err = js.AddStream(&nats.StreamConfig{Name: bus.IntakeDeliveriesStream, Subjects: []string{bus.IntakeDeliverySubjects + ".>"}})
 			require.NoError(t, err)
 			_, err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.IntakeStateBucket})
+			require.NoError(t, err)
+			_, err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.CIStateBucket})
 			require.NoError(t, err)
 
 			// Observe the real decision handed to the answerer, not a second call to serviceGrant.
@@ -69,6 +72,9 @@ func TestAnIntakeServiceIsAnsweredWithItsGrant(t *testing.T) {
 				return err
 			})
 			client.refused(t, row.refused, []byte("not stored"))
+			if row.kind == config.NATSIntakeReceiver {
+				client.refused(t, "$KV."+bus.CIStateBucket+".probe", []byte("not stored"))
+			}
 			_, err = client.SubscribeSync("_INBOX.>")
 			require.NoError(t, err)
 			require.NoError(t, client.Flush())

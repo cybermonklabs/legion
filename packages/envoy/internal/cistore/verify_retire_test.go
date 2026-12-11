@@ -51,7 +51,7 @@ func retiringHead(t *testing.T, ttl, idle time.Duration) *retiring {
 	t.Cleanup(cleanup)
 	fake := verifyFake()
 	h := &retiring{conn: conn, fake: fake, s: openVerifyingStoreWithTTL(t, conn, fake, ttl), pub: &recPub{}, logs: &logtest.Buffer{}}
-	h.writer = dispatchWriter(t, conn, WithWriterClock(stampsOn(fake)))
+	h.writer = dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
 	h.logger = logging.NewWithWriter("listener", h.logs)
 	h.z = testSummarizer(h.s, 0)
 	readyHead(t, h.s)

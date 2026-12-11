@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,12 +20,29 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // writeDeadline is the receiver's server's write deadline (R4), armed when net/http has read a
 // request's headers, before the handler runs.
 const writeDeadline = 8 * time.Second
+
+func openReceiverServer(t *testing.T) (*receiver.Server, string) {
+	t.Helper()
+	var server *receiver.Server
+	var address string
+	require.NoError(t, testport.RetryAddressInUse(func() error {
+		host, ports, err := testport.LoopbackPorts(2)
+		if err != nil {
+			return err
+		}
+		address = net.JoinHostPort(host, strconv.Itoa(ports[0]))
+		server = receiver.NewServer(address, net.JoinHostPort(host, strconv.Itoa(ports[1])), metrics.New(), logger(&logtest.Buffer{}), clock.Real())
+		return server.Open()
+	}))
+	return server, address
+}
 
 // heldLine is a log handler that holds each line msg for hold before it writes it through the
 // handler under it, and sends the moment the hold began on reached.
@@ -49,10 +67,7 @@ func (h heldLine) Handle(ctx context.Context, record slog.Record) error {
 // sender gets no answer at all, so no 2xx.
 func TestNoTwoHundredLeavesAfterTheWriteDeadline(t *testing.T) {
 	// Not parallel: it holds the handler past the server's 8-second write deadline on the wall clock.
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	address := listener.Addr().String()
-	require.NoError(t, listener.Close())
+	server, address := openReceiverServer(t)
 	reached := make(chan time.Time, 1)
 	served := newRouteRig(t, func(c *receiver.Config) {
 		// The deadline was armed before the handler ran, so it has passed once this hold, which
@@ -60,8 +75,6 @@ func TestNoTwoHundredLeavesAfterTheWriteDeadline(t *testing.T) {
 		c.Logger = slog.New(heldLine{Handler: slog.NewJSONHandler(&logtest.Buffer{}, nil), msg: "intake stored", hold: writeDeadline + 500*time.Millisecond, reached: reached})
 	})
 	returned := make(chan struct{})
-	server := receiver.NewServer(address, "127.0.0.1:0", metrics.New(), logger(&logtest.Buffer{}), clock.Real())
-	require.NoError(t, server.Open())
 	server.Ready(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(returned)
 		served.handler.ServeHTTP(w, r)

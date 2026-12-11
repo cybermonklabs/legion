@@ -16,6 +16,7 @@ go_library(
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/approval",
+        "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
@@ -64,6 +65,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/approval",
+        "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
@@ -77,6 +79,7 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/aws",
         "//packages/envoy/internal/cipher/secretstore/backends",
         "//packages/envoy/internal/cipher/secretstore/gcp",
+        "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
         "//packages/envoy/natscred",
         "@com_github_nats_io_nkeys//:nkeys",

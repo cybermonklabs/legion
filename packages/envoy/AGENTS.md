@@ -15,6 +15,11 @@ Start with `docs/architecture.md`; `.dispatch/architecture/` at the repository r
 - `cmd/cipherd` and `internal/cipher`: the secrets broker, with its clients `cmd/cipher` and `cmd/cipher-helper`;
   `cmd/cipherd/README.md`, `cmd/cipher/README.md` and `docs/site/src/content/docs/broker/` at the repository root describe them.
 
+- `cmd/intake-receiver` and `internal/intake/{receiver,delivery,bodies,stores}`:
+  the standalone public webhook receiver, its stored-receipt contract and provisioned-store checks.
+  `cmd/intake-receiver/README.md` documents its closed settings table, metrics and lifecycle.
+
+
 - `internal/contracts`: envelopes and NATS subject names, whose topics and payloads for subscribers are in `docs/site/src/content/docs/dispatch/envoy.md` at the repository root;
   `listenerwire` holds the bodies of the listener's `/v1` API, which every Go client of the listener uses.
 

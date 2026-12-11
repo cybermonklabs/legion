@@ -52,6 +52,13 @@ type Inputs struct {
 	Experiments []config.Experiment
 	// Claims are the supervision claims of this moment, which the claim views are built from.
 	Claims []supervise.Claim
+	// ClaimsOf, where it is set, is read for the claims in place of Claims, once the admission
+	// judgement has named the roots of the live trees (blockers.AdmissionJudgement.Live), with the
+	// records the state lists: one issue's record (the record route) reads only the claims its
+	// entry needs, its own issue's and, where its tree is live, its tree's members', beside the
+	// project's live claims (internal/daemon's source.Record), and judges liveness by the rule the
+	// quiet measure reads.
+	ClaimsOf func(issues []record.Issue, liveRoots map[string]struct{}) ([]supervise.Claim, error)
 	// Stranded are the claims the daemon judges nothing will wake (workflow.Stranded), handed
 	// in because that judgement reads the gated steps and the released wakes over the store and
 	// this package may not read internal/workflow: it is what says an issue's work has stopped
@@ -230,6 +237,26 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		refusedBranches[refusal.Issue] = refusal
 	}
 
+	// The admission block is the one judgement of it (blockers.JudgeAdmissionUnder, which builds it
+	// with blockers.AdmissionOf), read in this transaction's snapshot like every other fact here,
+	// under the rule the state is read under (Inputs.SlotRule), so the line, the held words and the
+	// answer of `why` below place each issue by the rule that placed it in the pass. The line it
+	// judged, the mirror rows it judged the links from and the facts it read are what each issue's
+	// view below is read from, so a member's place and every issue's `why` come from the judgement
+	// whose lists the block serves. The block carries the P0 holders as well, the count admission's
+	// cap readers make (record.HoldersOf), so the number the state gives is the number the pass
+	// admitted under. It is read before the claims, since a reader of one issue's claims
+	// (Inputs.ClaimsOf) reads its tree's members only where the judgement names its tree live.
+	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
+	if err != nil {
+		return api.State{}, err
+	}
+	claims := in.Claims
+	if in.ClaimsOf != nil {
+		if claims, err = in.ClaimsOf(issues, judged.Live); err != nil {
+			return api.State{}, err
+		}
+	}
 	// The wake each claim's own view names, read from the one list the state's `wakesWaiting` is
 	// taken from, so a claim view and that list report the same wake (api.ClaimWakes); a launch held
 	// out of the pacing is on its claim's view alone.
@@ -243,8 +270,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// the claim the admission pass weighs. Two claims can hold one role (record.WorkerClaim: a
 	// numbered agent `<role>-<n>` of it beside the role's own claim) — so the issue and the role do
 	// not name the claim, and the worker's token does.
-	entries := make(map[claim.Token]claimEntry, len(in.Claims))
-	for _, current := range in.Claims {
+	entries := make(map[claim.Token]claimEntry, len(claims))
+	for _, current := range claims {
 		entries[current.Token] = claimEntry{given: current.GivenEntry, handshake: current.Handshake}
 	}
 	// The project's token, as the claims of its issues spell it (claim.ProjectToken of the
@@ -252,8 +279,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// claim and reads as given nothing.
 	projectToken, _ := claim.ProjectToken(in.Project)
 
-	claimViews := make(map[claim.Token]api.ClaimView, len(in.Claims))
-	for _, current := range in.Claims {
+	claimViews := make(map[claim.Token]api.ClaimView, len(claims))
+	for _, current := range claims {
 		if current.Locator != nil {
 			if err := current.Locator.Validate(); err != nil {
 				return api.State{}, fmt.Errorf("project claim %s: %w", current.Token, err)
@@ -280,7 +307,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// and for the observed view of the state (Observe) alike, by the one definition both read
 	// (listIssues), and put on both views' issues by one function (putListed): the two views cannot
 	// disagree about what Dispatch observes.
-	listed, unrecorded := listIssues(issues, phases, slots, in.Claims, projectToken)
+	listed, unrecorded := listIssues(issues, phases, slots, claims, projectToken)
 
 	// The wakes the pacing holds, as the state names them beside the claim views that name
 	// their own: one list, set here, so the two readings come from one place.
@@ -506,19 +533,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			own = append(own, issue)
 		}
 	}
-	// The admission block is the one judgement of it (blockers.JudgeAdmissionUnder, which builds it
-	// with blockers.AdmissionOf), read in this transaction's snapshot like every other fact here,
-	// under the rule the state is read under (Inputs.SlotRule), so the line, the held words and the
-	// answer of `why` below place each issue by the rule that placed it in the pass. The line it
-	// judged, the mirror rows it judged the links from and the facts it read are what each issue's
-	// view below is read from, so a member's place and every issue's `why` come from the judgement
-	// whose lists the block serves. The block
-	// carries the P0 holders as well, the count admission's cap readers make (record.HoldersOf), so
-	// the number the state gives is the number the pass admitted under.
-	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
-	if err != nil {
-		return api.State{}, err
-	}
 	projected.Admission = api.AdmissionOf(judged.Block)
 	rows, facts, line, trees := judged.Rows, judged.Facts, judged.Line, judged.Live
 	// Each issue the line names carries its own place in it (contract 58), counted from 1 at the
@@ -664,7 +678,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// The measure is read once for the whole state (quietTrees), from the records and the claims
 	// this pass already holds, and a live root is always one of its trees whatever its own
 	// status says (record.QuietTrees), so the lookup below cannot miss.
-	quiet := quietTrees(own, in.Claims, in.Now)
+	quiet := quietTrees(own, claims, in.Now)
 	for _, issue := range own {
 		if _, live := trees[issue.Tree]; !live {
 			continue

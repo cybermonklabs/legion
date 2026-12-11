@@ -86,7 +86,7 @@ func countedAsAFailedPublish(line string) bool {
 // and both are answered 503 as before. The publisher answers each route's publish with the error
 // the bus returns for each case.
 func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T) {
-	var logged bytes.Buffer
+	var logged capturedLog
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(log.LstdFlags)

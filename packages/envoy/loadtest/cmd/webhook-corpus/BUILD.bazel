@@ -36,6 +36,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/intake/receiver:files_testdata_slack_any",  # keep
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
+        "//packages/envoy/scripts:files_fixtures_slack_any",  # keep
     ],
     embed = [":webhook-corpus_lib"],
     deps = [

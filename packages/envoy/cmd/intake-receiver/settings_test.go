@@ -62,13 +62,8 @@ func startReceiver(t *testing.T, environ []string) (int, string) {
 	return 0, stderr.String()
 }
 
-// The receiver refuses to start, naming the setting, when its environment holds a setting of
-// another Envoy or Dispatch program, a GitHub credential or the private-name term list (R1 of
-// dispatch://INFRA-8421): each row adds one such name to the receiver's own settings and starts
-// its binary. The names are each program's, one or more apiece, and the four that the
-// Verification document's ip-v-apart adds in turn; TestTheReceiverRefusesEveryOtherProgramsSetting
-// (internal/textcheck) holds the receiver's rule to every name every program reads. The control
-// starts it with its own settings alone, which it does not refuse.
+// Startup refuses settings belonging to other programs without printing their values.
+// The control uses the receiver's own settings alone.
 func TestTheReceiverRefusesEverySettingOutsideItsList(t *testing.T) {
 	t.Parallel()
 	for _, refused := range []string{

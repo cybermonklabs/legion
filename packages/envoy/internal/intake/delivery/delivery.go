@@ -1,6 +1,6 @@
 // Package delivery is a stored delivery of webhook intake: the message one attempt of the
 // receiver publishes to ENVOY_INTAKE_DELIVERIES and the processor takes through its route's
-// durable (R3, R5 and R7 of the intake spec). Each attempt is stored under a subject of its
+// durable. Each attempt is stored under a subject of its
 // own (Subject), envoy.intake.deliveries.<route>.<token>.<attempt>, and its message id
 // (Nats-Msg-Id) is its route and its sender's token (MessageID), the same for every attempt, so a
 // copy within the stream's duplicate window adds no copy. The sender's id itself, X-GitHub-Delivery
@@ -112,6 +112,8 @@ type Delivery struct {
 	// Hook is the hook label the receiver gave it (HookLabel): the bare X-GitHub-Hook-ID of a
 	// signed GitHub request, with no target type; empty for a Slack event.
 	Hook string
+	// TargetType is X-GitHub-Hook-Installation-Target-Type, unchanged; empty for Slack.
+	TargetType string
 	// Event is GitHub's X-GitHub-Event, or Slack's event type.
 	Event string
 	// SenderID is X-GitHub-Delivery or Slack's event_id, which MessageID keys the message on.
@@ -145,12 +147,13 @@ func objectName(route Route, token, digest, attempt string) string {
 // token and its attempt are its subject's, and its sender's id is its content's. The hook and the
 // event are absent where the delivery has none, and the object where its body is inline.
 const (
-	hookHeader     = "Envoy-Intake-Hook"
-	eventHeader    = "Envoy-Intake-Event"
-	receivedHeader = "Envoy-Intake-Received"
-	digestHeader   = "Envoy-Intake-Digest"
-	sizeHeader     = "Envoy-Intake-Size"
-	objectHeader   = "Envoy-Intake-Object"
+	hookHeader       = "Envoy-Intake-Hook"
+	targetTypeHeader = "X-GitHub-Hook-Installation-Target-Type"
+	eventHeader      = "Envoy-Intake-Event"
+	receivedHeader   = "Envoy-Intake-Received"
+	digestHeader     = "Envoy-Intake-Digest"
+	sizeHeader       = "Envoy-Intake-Size"
+	objectHeader     = "Envoy-Intake-Object"
 )
 
 // Message is the stream message d is stored as: its Subject, its headers, its message id and its
@@ -173,6 +176,9 @@ func (d Delivery) Message() (*nats.Msg, error) {
 	header.Set(nats.MsgIdHdr, messageID(d.Route, token))
 	if d.Hook != "" {
 		header.Set(hookHeader, d.Hook)
+	}
+	if d.TargetType != "" {
+		header.Set(targetTypeHeader, d.TargetType)
 	}
 	if d.Event != "" {
 		header.Set(eventHeader, d.Event)
@@ -216,8 +222,8 @@ func (d Delivery) check() (string, error) {
 		return "", fmt.Errorf("the receiver serves no route %q", d.Route)
 	case d.SenderID == "":
 		return "", errors.New("the delivery has no sender's id")
-	case !subjectToken(d.Attempt):
-		return "", fmt.Errorf("the attempt id %q is no subject token", d.Attempt)
+	case !subjectToken(d.Attempt) || len(d.Attempt) > 22:
+		return "", fmt.Errorf("the attempt id %q is not a subject token of 1 to 22 bytes", d.Attempt)
 	case d.Received.IsZero():
 		return "", errors.New("the delivery has no received time")
 	case !isDigest(d.Digest):
@@ -226,6 +232,8 @@ func (d Delivery) check() (string, error) {
 		return "", fmt.Errorf("the size %d is not the body's %d bytes", d.Size, len(d.Body))
 	case !headerKeeps(d.Hook):
 		return "", fmt.Errorf("the hook %q is no value a header keeps as it is", d.Hook)
+	case !headerKeeps(d.TargetType):
+		return "", fmt.Errorf("the target type %q is no value a header keeps as it is", d.TargetType)
 	case !headerKeeps(d.Event):
 		return "", fmt.Errorf("the event %q is no value a header keeps as it is", d.Event)
 	}
@@ -236,10 +244,24 @@ func (d Delivery) check() (string, error) {
 		}
 		return token, nil
 	}
-	if want := objectName(d.Route, token, d.Digest, d.Attempt); d.Object != want {
-		return "", fmt.Errorf("a body of %d bytes is the object %q of its attempt, not %q", d.Size, want, d.Object)
+	want := objectName(d.Route, token, d.Digest, d.Attempt)
+	if d.Object == want {
+		return token, nil
 	}
-	return token, nil
+	parts := strings.Split(d.Object, ".")
+	if len(parts) != 4 {
+		return "", errors.New("the object name has no route, sender token, digest and attempt")
+	}
+	if len(parts[1]) != tokenLength || !lowerHex(parts[1]) {
+		return "", errors.New("the object's sender token is not 32 bytes of lowercase hex")
+	}
+	if !isDigest(parts[2]) {
+		return "", errors.New("the object's digest is not 64 bytes of lowercase hex")
+	}
+	if !subjectToken(parts[3]) || len(parts[3]) > 22 {
+		return "", errors.New("the object's attempt is not a subject token of 1 to 22 bytes")
+	}
+	return "", fmt.Errorf("a body of %d bytes is the object %q of its attempt, not %q", d.Size, want, d.Object)
 }
 
 // subjectToken reports whether s is one subject token: not empty, and of printable ASCII but for
@@ -307,9 +329,17 @@ func Read(ctx context.Context, msg *nats.Msg, bodies nats.ObjectStore) (Delivery
 // parse is the delivery msg's subject, content and headers give, with its body unread, its
 // sender's token and the content past its sender's id, or why they give none.
 func parse(msg *nats.Msg) (Delivery, string, []byte, error) {
-	route, token, attempt, ok := parseSubject(msg.Subject)
-	if !ok {
-		return Delivery{}, "", nil, errors.New("its subject is no stored delivery's")
+	if headerBlock(msg.Header) > math.MaxUint16 {
+		return Delivery{}, "", nil, errors.New("its headers exceed the stored header block cap")
+	}
+	for _, name := range []string{hookHeader, targetTypeHeader, eventHeader} {
+		if !headerKeeps(msg.Header.Get(name)) {
+			return Delivery{}, "", nil, fmt.Errorf("its %s header would not read back whole", name)
+		}
+	}
+	route, token, attempt, err := parseSubject(msg.Subject)
+	if err != nil {
+		return Delivery{}, "", nil, err
 	}
 	senderID, rest, ok := parseContent(msg.Data)
 	if !ok {
@@ -338,33 +368,37 @@ func parse(msg *nats.Msg) (Delivery, string, []byte, error) {
 		return Delivery{}, "", nil, fmt.Errorf("a body of %d bytes with the object %q, where a body above %d bytes alone is an object", size, object, InlineLimit)
 	}
 	return Delivery{
-		Route:    route,
-		Attempt:  attempt,
-		Hook:     msg.Header.Get(hookHeader),
-		Event:    msg.Header.Get(eventHeader),
-		SenderID: senderID,
-		Received: received.UTC(),
-		Digest:   digest,
-		Size:     size,
-		Object:   object,
+		Route:      route,
+		Attempt:    attempt,
+		Hook:       msg.Header.Get(hookHeader),
+		TargetType: msg.Header.Get(targetTypeHeader),
+		Event:      msg.Header.Get(eventHeader),
+		SenderID:   senderID,
+		Received:   received.UTC(),
+		Digest:     digest,
+		Size:       size,
+		Object:     object,
 	}, token, rest, nil
 }
 
 // parseSubject is the route, the sender's token and the attempt of a delivery's subject.
-func parseSubject(s string) (route Route, token, attempt string, ok bool) {
+func parseSubject(s string) (route Route, token, attempt string, err error) {
 	rest, ok := strings.CutPrefix(s, bus.IntakeDeliverySubjects+".")
 	if !ok {
-		return "", "", "", false
+		return "", "", "", errors.New("its subject is no stored delivery's")
 	}
 	routeToken, rest, ok := strings.Cut(rest, ".")
 	if !ok || !slices.Contains(Routes(), Route(routeToken)) {
-		return "", "", "", false
+		return "", "", "", errors.New("its route is not github or slack")
 	}
 	token, attempt, ok = strings.Cut(rest, ".")
-	if !ok || len(token) != tokenLength || !lowerHex(token) || !subjectToken(attempt) {
-		return "", "", "", false
+	if !ok || len(token) != tokenLength || !lowerHex(token) {
+		return "", "", "", errors.New("its sender token is not 32 bytes of lowercase hex")
 	}
-	return Route(routeToken), token, attempt, true
+	if !subjectToken(attempt) || len(attempt) > 22 {
+		return "", "", "", errors.New("its attempt is not a subject token of 1 to 22 bytes")
+	}
+	return Route(routeToken), token, attempt, nil
 }
 
 // parseContent is the sender's id a delivery's content holds after its length and a colon, and

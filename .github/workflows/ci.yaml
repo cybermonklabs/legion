@@ -98,7 +98,6 @@ jobs:
     outputs:
       # why: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
       typecheck: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.typecheck }}
-      # Native fallback admission: event and lane policy only, never the graph's answer.
       test: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:test')) && 'true' || 'false' }}
       # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
       tooling_checks: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.tooling_checks }}
@@ -115,7 +114,6 @@ jobs:
       # why: .github/ci-notes/ci.md#why-the-docs-output-is-selected-like-any-other
       docs: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.docs }}
       worker_image: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.worker_image }}
-      # Native image admission excludes specialized alone dispatches, not unreached targets.
       browser_image: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       pgvector_textsearch_image: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
@@ -1022,9 +1020,15 @@ jobs:
       job: merge-window-image
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
+  # why: .github/ci-notes/ci.md#the-intake-receivers-image
+  # The same caller also builds the processor's image on each native platform.
   intake-images:
     needs: changes
     if: needs.changes.outputs.intake_images == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+      actions: read
+      checks: write
     uses: ./.github/workflows/ci-job-merge-window-image.yaml
     with:
       job: intake-images
@@ -1192,7 +1196,7 @@ jobs:
       - pgvector-textsearch-image
       - merge-window-image
       - intake-images
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 189 # 10 min verdict + 175 min hold + 4 min other steps; reconcile replaces hold.
     env:
@@ -1275,7 +1279,7 @@ jobs:
   # why: .github/ci-notes/ci-caches.md#what-bazel-disk-superseded-deletes
   bazel-disk-superseded:
     needs: [changes, ci-ok]
-    if: ${{ always() && !github.event.pull_request.draft && needs.changes.outputs.pull_request == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.pull_request == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:

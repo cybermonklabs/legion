@@ -23,8 +23,8 @@ func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
 // A put is the body whole, under nats.go's default chunks of 128 KiB, with no description,
 // headers or metadata, so its meta record stays under 1,024 bytes, and it refuses a name whose
-// attempt id is absent or longer than 64 characters, putting nothing (R7).
-func TestAPutIsTheWholeBodyWithNoMetadataAndAnAttemptOfAtMost64Characters(t *testing.T) {
+// attempt id is absent or longer than 22 bytes, putting nothing.
+func TestAPutIsTheWholeBodyWithNoMetadataAndAnAttemptOfAtMost22Bytes(t *testing.T) {
 	t.Parallel()
 	conn := testnats.Connect(t, testnats.URL(t))
 	testnats.CreateObjectStoreOn(t, conn, &natsgo.ObjectStoreConfig{Bucket: bus.IntakeBodiesBucket, Storage: natsgo.FileStorage, Replicas: 1})
@@ -34,7 +34,7 @@ func TestAPutIsTheWholeBodyWithNoMetadataAndAnAttemptOfAtMost64Characters(t *tes
 	require.NoError(t, err)
 	prefix := "github." + strings.Repeat("a", 32) + "." + strings.Repeat("d", 64) + "."
 
-	longest := prefix + strings.Repeat("x", bodies.MaxAttemptID)
+	longest := prefix + strings.Repeat("x", 22)
 	body := bytes.Repeat([]byte("0123456789abcdef"), 40<<10)
 	require.NoError(t, store.Put(t.Context(), longest, body))
 	record, err := js.GetLastMsg("OBJ_"+bus.IntakeBodiesBucket, "$O."+bus.IntakeBodiesBucket+".M."+base64.URLEncoding.EncodeToString([]byte(longest)))
@@ -56,9 +56,9 @@ func TestAPutIsTheWholeBodyWithNoMetadataAndAnAttemptOfAtMost64Characters(t *tes
 	require.True(t, bytes.Equal(body, read), "the object does not read back whole")
 
 	for name, refused := range map[string]string{
-		"an attempt id of 65 characters": prefix + strings.Repeat("x", bodies.MaxAttemptID+1),
-		"no attempt id":                  strings.TrimSuffix(prefix, "."),
-		"an empty attempt id":            prefix,
+		"an attempt id of 23 bytes": prefix + strings.Repeat("x", 23),
+		"no attempt id":             strings.TrimSuffix(prefix, "."),
+		"an empty attempt id":       prefix,
 	} {
 		require.ErrorIs(t, store.Put(t.Context(), refused, body), bodies.ErrName, name)
 		_, err := store.Objects().GetInfo(refused)

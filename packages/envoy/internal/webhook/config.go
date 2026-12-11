@@ -168,7 +168,7 @@ func loadSlack(cfg *WebhookConfig) error {
 	return nil
 }
 
-// parseBodyBudget reads BodyBudgetEnvVar: unset or blank is DefaultBodyBudget, and otherwise a
+// parseBodyBudget reads BodyBudgetEnvVar: unset or blank is bodybudget.DefaultBodyBudget, and otherwise a
 // positive whole number of bytes. 0, a negative number or a word is refused naming the variable
 // and the value, and the listener does not start: an operator who wrote a value meant a budget.
 func parseBodyBudget(raw string) (int64, error) {

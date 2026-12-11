@@ -56,6 +56,12 @@ Bodies at or below 512 KiB are inline; larger bodies are objects acknowledged in
 A delivery's subject and message id contain the route and a fixed-length token of its raw sender id.
 The unmodified sender id is length-framed in message content, never a NATS header, subject or object name.
 Each large body's object also contains its digest and a fresh attempt id.
+The sender token is exactly 32 lowercase hex bytes and the digest is 64 lowercase hex bytes.
+The attempt is one subject token of 1 to 22 bytes.
+The receipt's subject is at most 86 bytes, its object name at most 127, and the object's metadata subject at most 197.
+Both encoder and decoder reject invalid parts by name.
+GitHub's hook ID and `X-GitHub-Hook-Installation-Target-Type` remain separate fields in the stored receipt.
+
 A definitive stream refusal or duplicate acknowledgement deletes only that attempt's object.
 A timeout retains it because the stream may have stored the delivery without returning its acknowledgement.
 The processor owns later processing and orphan reclamation; the receiver never deletes an earlier attempt's object.

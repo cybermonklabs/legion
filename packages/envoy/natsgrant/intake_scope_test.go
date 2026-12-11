@@ -39,6 +39,8 @@ func TestTheReceiverGrantReadsNoCIStore(t *testing.T) {
 		"$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket,
 		"$JS.API.STREAM.MSG.GET.KV_" + bus.IntakeHeldBucket,
 		"$JS.API.STREAM.INFO.KV_" + bus.IntakeHeldBucket,
+		"$JS.API.STREAM.MSG.GET.KV_envoy_ci_evidence",
+		"$JS.API.STREAM.INFO.KV_envoy_ci_evidence",
 		"$JS.API.STREAM.MSG.GET." + bus.IntakeDeliveriesStream,
 		"$JS.API.CONSUMER.CREATE.>", "$JS.API.CONSUMER.DURABLE.CREATE.>",
 		"$JS.API.CONSUMER.MSG.NEXT.>", "$JS.API.DIRECT.GET.>",
@@ -50,7 +52,7 @@ func TestTheReceiverGrantReadsNoCIStore(t *testing.T) {
 		}
 	}
 	for _, allow := range grant.Publish {
-		for _, bucket := range []string{bus.CIStateBucket, bus.IntakeHeldBucket, bus.IntakeStateBucket, bus.WebhookRedeliveryBucket} {
+		for _, bucket := range []string{bus.CIStateBucket, "envoy_ci_evidence", bus.IntakeHeldBucket, bus.IntakeStateBucket, bus.WebhookRedeliveryBucket} {
 			require.NotContains(t, allow, bucket, "receiver reaches bucket %s", bucket)
 		}
 	}

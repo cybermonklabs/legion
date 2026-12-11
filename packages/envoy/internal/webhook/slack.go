@@ -33,7 +33,7 @@ const SlackAnswerBudget = 2500 * time.Millisecond
 // \uXXXX escape, the two come to 480,000 bytes, under half the limit.
 const slackMaxBody = 1 << 20
 
-// SlackRoomWait is the default wait for room in the listener's body budget (BodyBudget).
+// SlackRoomWait is the default wait for room in the listener's body budget (bodybudget.BodyBudget).
 // After it, the handler answers 503, which Slack retries. It leaves 1.5 s of SlackAnswerBudget
 // for the publish.
 const SlackRoomWait = time.Second

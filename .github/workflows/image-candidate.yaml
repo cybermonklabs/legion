@@ -32,6 +32,9 @@ jobs:
           - image: envoy-merge-window
             artifact: merge-window-image-oci
             legs: 2
+          - image: envoy-intake-receiver
+            artifact: intake-receiver-image-oci
+            legs: 2
           - image: loadtest
             artifact: loadtest-image-oci
             legs: 2

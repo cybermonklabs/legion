@@ -8,7 +8,10 @@ go_library(
         "rig.go",
         "stores.go",
     ],
-    data = ["//packages/envoy/scripts:files_fixtures_github_any"],  # keep
+    data = [
+        "//packages/envoy/scripts:files_fixtures_github_any",
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",
+    ],  # keep
     importpath = "github.com/sjawhar/envoy/internal/intake/intaketest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = select({

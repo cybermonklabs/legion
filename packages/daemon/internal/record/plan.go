@@ -1435,7 +1435,7 @@ const endsStepWait = `step_wait = '', step_wait_since = null, start_reason = '',
 func (s *Postgres) AgentWaiters(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]RunningStep, error) {
 	describe := fmt.Sprintf("read the steps of %s at generation %d that wait for their agent", issue, generation)
 	var raw []byte
-	if err := tx.QueryRow(ctx, agentWaitersQuery, issue, int64(generation)).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, string(agentWaitersQuery), issue, int64(generation)).Scan(&raw); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	rows, _, err := pods.DecodeRunning(raw)
@@ -1453,7 +1453,7 @@ func (s *Postgres) AgentWaiters(ctx context.Context, tx pgx.Tx, issue string, ge
 // step that waits for its agent (AgentWaiters answers one), in one query for all of keys; an issue
 // the record does not hold holds none.
 func (s *Postgres) IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
-	rows, err := tx.Query(ctx, issuesWithAgentWaitersQuery, keys)
+	rows, err := tx.Query(ctx, string(issuesWithAgentWaitersQuery), keys)
 	if err != nil {
 		return nil, fmt.Errorf("read which of %d issues hold a step that waits for its agent: %w", len(keys), err)
 	}
@@ -1468,9 +1468,9 @@ func (s *Postgres) IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys [
 // issuesWithAgentWaitersQuery the read IssuesWithAgentWaiters makes of the same column, over an
 // array of keys, each at its issue's generation.
 var (
-	agentWaitersQuery           = "select " + pods.AgentWaitersColumn("$1::text", "$2::bigint")
-	issuesWithAgentWaitersQuery = "select i.key from issues i where i.key = any($1::text[]) and json_array_length(" +
-		pods.AgentWaitersColumn("i.key", "i.generation") + ") > 0"
+	agentWaitersQuery           = builtSQL("select " + pods.AgentWaitersColumn("$1::text", "$2::bigint"))
+	issuesWithAgentWaitersQuery = builtSQL("select i.key from issues i where i.key = any($1::text[]) and json_array_length(" +
+		pods.AgentWaitersColumn("i.key", "i.generation") + ") > 0")
 )
 
 // hasPlan says whether issue has plan rows at generation.

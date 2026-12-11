@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	bodycontract "github.com/sjawhar/envoy/internal/intake/bodies"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -200,6 +201,19 @@ func requireWrongLastSequence(t *testing.T, err error, what string) {
 // call of the processor is refused, its subject discovery included.
 func TestEachIntakeGrantAllowsEachCallItsProgramMakes(t *testing.T) {
 	t.Parallel()
+	require.Equal(t, natsgrant.Permissions{
+		Publish: []string{
+			"envoy.intake.deliveries.>",
+			"$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES",
+			"$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-github",
+			"$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack",
+			"$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies",
+			"$JS.API.STREAM.MSG.GET.OBJ_envoy_intake_bodies",
+			"$JS.API.STREAM.PURGE.OBJ_envoy_intake_bodies",
+			"$O.envoy_intake_bodies.C.>", "$O.envoy_intake_bodies.M.>",
+		},
+		Subscribe: []string{"_INBOX_envoy._intake_receiver.>"},
+	}, natsgrant.IntakeReceiver(), "receiver must hold exactly its runtime calls")
 	server, admin, seeds := intakeTestServer(t)
 	receiver, receiverErrs := intakeSeedConnection(t, server.URL(), seeds.receiver, nats.CustomInboxPrefix(bus.IntakeReceiverInbox))
 	receiverJS, err := receiver.JetStream(testnats.MaxWait(t))
@@ -208,9 +222,11 @@ func TestEachIntakeGrantAllowsEachCallItsProgramMakes(t *testing.T) {
 	bodies, err := receiverJS.ObjectStore(bus.IntakeBodiesBucket)
 	require.NoError(t, err)
 	payload := bytes.Repeat([]byte("a nonempty body\n"), 50_000)
-	_, err = bodies.PutBytes("receiver-deletes-its-own-attempt", payload)
+	bodyStore, err := bodycontract.Open(receiverJS, bus.IntakeBodiesBucket)
 	require.NoError(t, err)
-	require.NoError(t, bodies.Delete("receiver-deletes-its-own-attempt"))
+	bodyName := delivery.ObjectName(delivery.GitHub, "receiver-deletes", strings.Repeat("a", 64), "attempt")
+	require.NoError(t, bodyStore.Put(testwait.Context(t), bodyName, payload))
+	require.NoError(t, bodyStore.Delete(testwait.Context(t), bodyName))
 	dispatch, dispatchErrs := intakeSeedConnection(t, server.URL(), seeds.dispatch)
 
 	for pass := range 2 {
@@ -513,6 +529,7 @@ func TestNeitherIntakeGrantCreatesOrChangesAStream(t *testing.T) {
 			for _, bucket := range intakeProcessorBuckets() {
 				intakePublishRefused(t, conn, errs, "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+".kept", nil)
 			}
+			intakePublishRefused(t, conn, errs, "$JS.API.DIRECT.GET.KV_envoy_ci_evidence.$KV.envoy_ci_evidence.kept", nil)
 			for stream, durables := range map[string]int{bus.IntakeDeliveriesStream: 2, bus.IntakeCIPendingStream: 1} {
 				info, err := admin.StreamInfo(stream)
 				require.NoError(t, err)

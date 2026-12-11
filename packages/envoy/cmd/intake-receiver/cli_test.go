@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -23,21 +25,44 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func receiverProcess(t *testing.T, url string) (*cmdtest.Process, string, string) {
+func receiverProcess(t *testing.T, url string, environment ...string) (*cmdtest.Process, string, string) {
 	t.Helper()
-	public, err := net.Listen("tcp", "127.0.0.1:0")
+	binary := cmdtest.Build(t, name)
+	var process *cmdtest.Process
+	var public, observations string
+	err := testport.RetryAddressInUse(func() error {
+		host, ports, err := testport.LoopbackPorts(2)
+		if err != nil {
+			return err
+		}
+		addr, metrics := net.JoinHostPort(host, strconv.Itoa(ports[0])), net.JoinHostPort(host, strconv.Itoa(ports[1]))
+		command := exec.Command(binary)
+		command.Env = append([]string{
+			"ENVOY_GITHUB_WEBHOOK_SECRET=" + intaketest.GitHubSecret, "ENVOY_SLACK_SIGNING_SECRET=" + intaketest.SlackSecret,
+			"NATS_URLS=" + url, "ENVOY_INTAKE_LISTEN=" + addr, "ENVOY_INTAKE_METRICS_LISTEN=" + metrics,
+		}, environment...)
+		process = cmdtest.Start(t, name, command)
+		testwait.Until(t, "receiver to bind or refuse its listeners", func() (string, bool) {
+			output := process.Output.String()
+			if strings.Contains(output, "intake receiver started") {
+				return output, true
+			}
+			select {
+			case <-process.Exited:
+				return output, true
+			default:
+				return output, false
+			}
+		})
+		if strings.Contains(process.Output.String(), "address already in use") {
+			<-process.Exited
+			return errors.New(process.Output.String())
+		}
+		public, observations = "http://"+addr, "http://"+metrics
+		return nil
+	})
 	require.NoError(t, err)
-	observations, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr, metrics := public.Addr().String(), observations.Addr().String()
-	command := exec.Command(cmdtest.Build(t, name))
-	command.Env = []string{
-		"ENVOY_GITHUB_WEBHOOK_SECRET=" + intaketest.GitHubSecret, "ENVOY_SLACK_SIGNING_SECRET=" + intaketest.SlackSecret,
-		"NATS_URLS=" + url, "ENVOY_INTAKE_LISTEN=" + addr, "ENVOY_INTAKE_METRICS_LISTEN=" + metrics,
-	}
-	require.NoError(t, public.Close())
-	require.NoError(t, observations.Close())
-	return cmdtest.Start(t, name, command), "http://" + addr, "http://" + metrics
+	return process, public, observations
 }
 
 func cliHealth(t *testing.T, base, path string) (int, listenerwire.Health) {

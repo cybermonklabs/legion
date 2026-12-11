@@ -470,3 +470,13 @@ release_build's entries become the release body's one "## Changelog" section, be
 sentence the release step writes. release-section replaces a section that heading already holds, and
 says there why the write is a replace and not an append. The artifact holds the one file fold-notes
 wrote, under the name release_build gave it, `envoy-release-notes`.
+
+## The receiver image
+
+Native amd64 and arm64 jobs build the standalone receiver Dockerfile, list its files, check its entrypoint and run `--help`.
+They hold only read permissions, export OCI archives with provenance and end with the credential tripwire.
+The main-only push jobs reuse the data-only archive push steps.
+The index job joins the two verified digests at `${envoy_image}-intake-receiver:<sha>` and the attestation job records that index.
+Neither credentialed job checks out or runs repository code.
+The branch image candidate workflow handles the receiver archive alongside the other Envoy images.
+

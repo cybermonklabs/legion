@@ -21,7 +21,7 @@ go run ./loadtest/cmd/webhook-corpus -mix loadtest/cmd/webhook-corpus/mix/provis
 | `-seed` | required | The seed of the deliveries' order, their delivery ids and the padding's words. |
 | `-out` | required | The corpus's directory, new or empty. |
 | `-payloads` | `scripts/fixtures/github/recorded` | The scrubbed recorded GitHub payloads, `<event>-<action>.json` (`push.json` for an event with no action), each from octokit/webhooks' payload examples at `aa80c24a3f55354465b8b1438d33dd5602956d0d`, scrubbed by `scripts/scrub-github-fixture`. |
-| `-slack` | `internal/intake/receiver/testdata/slack` | Slack's published bodies, `<type>.json`. |
+| `-slack` | `scripts/fixtures/slack` | Slack's published bodies, `<type>.json`. |
 | `-schemas` | `loadtest/cmd/webhook-corpus/schemas` | octokit/webhooks' JSON schemas at that commit that the derived payloads are checked against. |
 
 The same mix file, payloads and seed give the same bytes: two runs into two directories leave

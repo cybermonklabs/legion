@@ -1,11 +1,16 @@
 ---
 title: Envoy webhook intake
 parent: envoy
-depends_on: [clock, contracts, dispatch-checks, dispatch-redeliver, envoy-listener]
+depends_on: [envoy, clock, contracts, dispatch-checks, dispatch-redeliver, envoy-listener]
 paths:
   - packages/envoy/cmd/intake-hooks
   - packages/envoy/cmd/intake-processor
+  - packages/envoy/cmd/intake-receiver
   - packages/envoy/docker/intake-processor.Dockerfile
+  - packages/envoy/docker/intake-receiver.Dockerfile
+  - packages/envoy/internal/bodybudget
+  - packages/envoy/internal/serviceboot
+  - packages/envoy/internal/intake
   - packages/envoy/internal/intake/admin
   - packages/envoy/internal/intake/admission
   - packages/envoy/internal/intake/cilane
@@ -24,3 +29,19 @@ paths:
   - packages/envoy/modelreplay/intakeprocessor
   - tests/models/intake-processor
 ---
+
+The public receiver verifies raw GitHub and Slack requests and stores a receipt before it answers.
+`delivery` owns the receipt codec; `bodies` owns whole-body puts and two-purge deletes.
+`stores` declares the intake stores and provisioned durables and checks them without topology writes.
+`intaketest` runs receiver-only tests; `importtest` guards the executable's dependency boundary.
+
+The receiver imports Envoy's NATS dial and credential packages, shared `listenerwire.Health`, signature verification, metrics and redaction.
+Its test support uses Envoy's command, NATS, port, log and wait fixtures.
+The clock component supplies wall and test clocks; the bus uses the contracts component's envelope types.
+The broker's pure `oauthwire` contract is linked through NATS credential acquisition, but no broker implementation, CI store, Dispatch package or GitHub client is linked into the receiver.
+
+The receiver image contains only `envoy-intake-receiver` and its runtime and license files.
+It exposes webhook ingress and a separate metrics/health port, with no administrative API.
+
+The private processor consumes the stored receipts, publishes compact CI observations, and reconciles held and pending work.
+Its handover and coverage paths coordinate with Dispatch's CI loops and redelivery sweep.

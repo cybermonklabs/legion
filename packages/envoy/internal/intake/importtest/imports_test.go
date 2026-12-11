@@ -77,17 +77,11 @@ func TestTheProcessorsPackagesImportNoInternalCipherOrDispatchPackage(t *testing
 	}
 }
 
-// oauthwireExemption is the one package under internal/cipher/ the receiver links, by its full
-// path: the bus's connection proof goes through internal/cipherclient (internal/bus, natscred),
-// which reads oauthwire, a wire-contract package that imports nothing of the broker
-// (dispatch://INFRA-8421/comment/43b7a3a5-09c3-41ab-b6fb-f5ba41d42161). The test fails once the
-// receiver links it no more, so the exemption cannot outlive its reason.
+// oauthwireExemption is a pure wire contract used by the bus's connection proof.
 const oauthwireExemption = envoyModule + "/internal/cipher/oauthwire"
 
-// The receiver's binary links no CI evidence store, no GitHub client and no package of Dispatch
-// or Cipher (R1 of dispatch://INFRA-8421): go list -deps ./cmd/intake-receiver names no
-// internal/cistore, cievidence, internal/dispatch/..., internal/cipher/... but oauthwireExemption,
-// github.com/google/go-github/... or internal/intake/github, and names oauthwireExemption.
+// The receiver links no CI store, GitHub client, Dispatch or broker implementation.
+// The pure cievidence and oauthwire contracts are allowed but need not be imported.
 func TestTheReceiverImportsNoCIStoreOrGitHubClient(t *testing.T) {
 	t.Parallel()
 	deps := goList(t, "-deps", "./cmd/intake-receiver")
@@ -99,7 +93,7 @@ func TestTheReceiverImportsNoCIStoreOrGitHubClient(t *testing.T) {
 		case dep == oauthwireExemption:
 			return false
 		case dep == envoyModule+"/internal/cistore", strings.HasPrefix(dep, envoyModule+"/internal/cistore/"),
-			dep == envoyModule+"/cievidence", strings.HasPrefix(dep, envoyModule+"/cievidence/"),
+			dep == envoyModule+"/cievidence/kvask", strings.HasPrefix(dep, envoyModule+"/cievidence/kvask/"),
 			internalUnder(dep, "dispatch"), internalUnder(dep, "cipher"),
 			strings.HasPrefix(dep, "github.com/google/go-github/"),
 			dep == envoyModule+"/internal/intake/github":
@@ -111,9 +105,6 @@ func TestTheReceiverImportsNoCIStoreOrGitHubClient(t *testing.T) {
 		if refused(dep) {
 			t.Errorf("the receiver links %s", dep)
 		}
-	}
-	if !slices.Contains(deps, oauthwireExemption) {
-		t.Errorf("the receiver no longer links %s: remove its exemption (oauthwireExemption)", oauthwireExemption)
 	}
 }
 

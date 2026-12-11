@@ -141,11 +141,11 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		"Session(ses_a)":      session,
 		"Daemon()":            natsgrant.Daemon(),
 		"Measure()":           natsgrant.Measure(),
+		"IntakeReceiver()":    natsgrant.IntakeReceiver(),
 		"JSRead()":            natsgrant.JSRead(),
 		"StepDown()":          natsgrant.StepDown(),
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
-		"IntakeReceiver()":    natsgrant.IntakeReceiver(),
 		"IntakeProcessor()":   natsgrant.IntakeProcessor(),
 	} {
 		require.Empty(t, grant.PublishDeny, "%s publish deny", name)

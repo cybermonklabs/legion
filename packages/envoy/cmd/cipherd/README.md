@@ -45,6 +45,12 @@ The docs site's "Operating the broker" page
 (`docs/site/src/content/docs/broker/operate.md`) gives a minimal production configuration and
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
+The NATS auth service also admits a standalone webhook receiver through
+`BROKER_NATS_SERVICES=intake-receiver/-/*=<service account>`.
+This kind takes no machine ID, requires the all-projects scope `*`, and receives exactly `natsgrant.IntakeReceiver()`.
+Its replies use `_INBOX_envoy._intake_receiver`, outside other serving grants' inbox families.
+The receiver's own settings and credential choices are in `packages/envoy/cmd/intake-receiver/README.md`.
+
 
 Intake's two programs connect through the NATS auth callout with separate platform identities.
 Their `BROKER_NATS_SERVICES` entries are
@@ -97,8 +103,14 @@ On a file it would serve it prints every field of each kind and each profile the
 removes against the file `--against` names, and each field one both files hold changes: a kind's
 hosts, headers, variables, ways, `allow` rows, `placeholder_prefix` and `max_grant`; a profile's
 source, tier, requesters and `maxGrant`, the kind its `proxy` key names as a string, its own `allow`
-rows, its GitHub accounts, repositories, permissions and value, its Google scopes, and a `dpop`
+rows, its GitHub accounts, repositories, permissions, value and operations selector, its Google scopes, and a `dpop`
 block's hosts, headers, `allow` and `kind`.
+`github.operations` accepts only `webhook-deliveries`, only with `github.value: app` on a `github-app` source.
+It replaces default `GET`/`HEAD` under `/app` with only the exact delivery list and bodyless redelivery pair.
+The list accepts only `per_page`, `cursor` and `status` query keys.
+The redelivery POST accepts only an ASCII decimal id, with no query or body.
+An omitted or empty selector preserves the default scope.
+The report names selector changes under `--against`, and the profile fingerprint binds approvals and grants to that selection.
 It prints each namespace of the file's `namespaces` list that the file adds or removes, one line
 each (`namespace "<name>": added` or `removed`), after the kinds and the profiles; and a file that
 declares namespaces gets, after the line that says it is valid, one line naming them all on every

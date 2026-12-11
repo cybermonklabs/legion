@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Add a standalone GitHub and Slack webhook receiver that verifies raw signatures and stores each
+  delivery before answering, with bounded request memory and deadlines, private NATS permissions,
+  startup checks that never change topology, and a receiver-only image for amd64 and arm64.
+  Stored receipts retain the complete sender ID and GitHub hook target type. Large bodies use
+  per-attempt objects, and definitive refusals remove objects with two purges and no delete marker.

@@ -9,22 +9,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/stretchr/testify/require"
 )
 
 func TestTheReceiverBoundsTheRequestFromItsFirstByte(t *testing.T) {
 	// Not parallel: it distinguishes a 300 ms first-byte deadline from 500 ms at the handler.
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	address := listener.Addr().String()
-	require.NoError(t, listener.Close())
+	server, address := openReceiverServer(t)
 	served := newRouteRig(t, func(c *receiver.Config) { c.GitHubBound = 300 * time.Millisecond })
-	server := receiver.NewServer(address, "127.0.0.1:0", metrics.New(), logger(&logtest.Buffer{}), clock.Real())
-	require.NoError(t, server.Open())
 	server.Ready(served.handler, func() bool { return true }, nil)
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)

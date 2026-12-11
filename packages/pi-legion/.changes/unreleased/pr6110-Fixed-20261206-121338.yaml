@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    Forward scenario cells use their actual case-file count and both model families.
+    The head threshold stays two thirds, and control decisions keep their existing order.
+    The runner also supports one held case on the plain stand-in through the same label rig.
+    This smoke keeps stage evidence and scoring diagnostics separate from normal scored rows,
+    cells and restored runs, and refuses real models before setup.
+time: 2026-12-06T12:13:38Z
+custom:
+    Issue: pr6110

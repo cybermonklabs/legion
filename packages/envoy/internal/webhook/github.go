@@ -58,7 +58,7 @@ type CIRecorder interface {
 const githubMaxBody = 25 << 20
 
 // githubRoomWait is the most a GitHub delivery waits, in all, for room in the listener's body
-// budget (BodyBudget) before it is answered 503: half the 10 s GitHub waits for an answer, so a
+// budget (bodybudget.BodyBudget) before it is answered 503: half the 10 s GitHub waits for an answer, so a
 // delivery that gets room late still has the other half to be read and answered. A delivery that
 // would have got room between 5 s and GitHub's 10 s was served before the budget had a room wait
 // and is a 503 now. GitHub does not redeliver a failed delivery itself; the redelivery sweep
@@ -77,7 +77,7 @@ var githubRoomWait = 5 * time.Second
 //
 // The bounds are absolute, so they also cap what a sender that stalls can hold: its one connection
 // for up to about 70 s (the server's 10 s for the header, then githubBodyDeadline), at most twice
-// the bytes it has sent (BodyBudget) for githubBodyDeadline, and, when it holds the budget's right
+// the bytes it has sent (bodybudget.BodyBudget) for githubBodyDeadline, and, when it holds the budget's right
 // to go past the limit, the other deliveries waiting for room for up to their room wait. A
 // delivery waiting for room reads its body under the same deadline, so its wait ends at
 // githubRoomWait with a 503, or at this deadline with a 400 when that comes first.

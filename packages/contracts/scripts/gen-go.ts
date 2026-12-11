@@ -24,6 +24,8 @@ import {
   DISPATCH_AS_OF_SEARCH_NOT_FILLED,
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
   DISPATCH_ASKS_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_VALUE,
   DISPATCH_EVENT_TYPES,
   DISPATCH_INVALID_AS_OF,
   DISPATCH_LOGIN_CHANGED,
@@ -50,6 +52,17 @@ import {
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   HANDOFF_BODIES_MAX_BYTES,
   HANDOFF_BODIES_MAX_IDS,
+  HISTORICAL_TREE_BOUNDARIES,
+  HISTORICAL_TREE_CONTENTS,
+  HISTORICAL_TREE_MEMBER_CLASSES,
+  HISTORICAL_TREE_MEMBERSHIPS,
+  HISTORICAL_TREE_PARTS,
+  HISTORICAL_TREE_REASONS,
+  HISTORICAL_TREE_SHAPES,
+  HISTORY_BLOCK_ID_PREFIX,
+  HISTORY_IDENTITY_RULE,
+  HISTORY_PROJECTION_ID_PATTERN,
+  type HistoricalTreeShapeRule,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
@@ -95,6 +108,7 @@ import {
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_OR,
   SEARCH_OPERATOR_PHRASE,
+  SESSION_WRITES_SINCE_HUMAN_MAX,
   SPEC_CHECK_OBSERVED_CUT_NOTE,
   SPEC_CHECK_OBSERVED_END,
   SPEC_CHECK_OBSERVED_MAX,
@@ -269,6 +283,12 @@ function goConcat(parts: string[], values: string[]): string {
     ];
   });
   return terms.join(" + ");
+}
+
+// goNamedValues is one line of a Go const block for each of values: the constant prefix followed
+// by the value in Go's spelling (name), set to the value itself.
+function goNamedValues(prefix: string, values: readonly string[]): string {
+  return values.map((value) => `\t${prefix}${name(value)} = ${JSON.stringify(value)}`).join("\n");
 }
 
 // A Legion project token is lowercase alphanumeric (PROJECT_TOKEN in src/legion-roles.ts), which
@@ -673,6 +693,13 @@ const SpecCheckObservedEnd = ${SPEC_CHECK_OBSERVED_END}
 // one source, whatever that bound becomes.
 const SpecCheckResultBound = ${SPEC_CHECK_RESULT_BOUND_MS} * time.Millisecond
 
+// SessionWritesSinceHumanMax is the most writes a write's advice counts in
+// session_writes_since_human: the read stops at it and answers it for any count at or above it,
+// so it means that many writes or more. Generated from SESSION_WRITES_SINCE_HUMAN_MAX in
+// packages/contracts, so Dispatch's read and the \`dispatch\` command's "or more" stop at one
+// number.
+const SessionWritesSinceHumanMax = ${SESSION_WRITES_SINCE_HUMAN_MAX}
+
 // MaxThreadPageLimit is the most threads one page of an issue's threads holds, and
 // DefaultThreadPageLimit the page size when a caller names no limit: GET
 // /api/v1/issues/{key}/comments, GET /api/v1/issues/{key}/messages and GET
@@ -1044,6 +1071,36 @@ const DispatchAsOfAbsentHeader = ${JSON.stringify(DISPATCH_AS_OF_ABSENT_HEADER)}
 // the header once.
 const DispatchAsOfFilledThroughHeader = ${JSON.stringify(DISPATCH_AS_OF_FILLED_THROUGH_HEADER)}
 
+// HistoryIdentityRule is the rule every projection-only identity of a stored version's block
+// follows, and the text that opens one; HistoryBlockIDPrefix opens the block id the rule chooses
+// for a block its version saved no id for, its path following; HistoryProjectionIDPattern is one
+// whole projection-only identity. docs.BuildLegacySourceView builds every such identity from the
+// first two, and no store address of a block matches the third. Generated from
+// HISTORY_IDENTITY_RULE, HISTORY_BLOCK_ID_PREFIX and HISTORY_PROJECTION_ID_PATTERN in
+// packages/contracts, whose schema of the issue tree at a stored version reads them, so the
+// identities the server builds and the ones a client reads are spelled once.
+const HistoryIdentityRule = ${JSON.stringify(HISTORY_IDENTITY_RULE)}
+const HistoryBlockIDPrefix = ${JSON.stringify(HISTORY_BLOCK_ID_PREFIX)}
+const HistoryProjectionIDPattern = ${JSON.stringify(HISTORY_PROJECTION_ID_PATTERN.source)}
+
+// The closed values of the history member of the issue tree answered at a stored version: what
+// the version row records (HistoricalTreeContent*), what bounds the version
+// (HistoricalTreeBoundary*), whether its membership is complete (HistoricalTreeMembership*), and
+// each part that is not (HistoricalTreePart*) with why (HistoricalTreeReason*); and the classes of
+// the answer's members (HistoricalTreeMember*), which the api package's inventory of them names.
+// Generated from HISTORICAL_TREE_CONTENTS, HISTORICAL_TREE_BOUNDARIES, HISTORICAL_TREE_MEMBERSHIPS,
+// HISTORICAL_TREE_PARTS, HISTORICAL_TREE_REASONS and HISTORICAL_TREE_MEMBER_CLASSES in
+// packages/contracts, so the answer the server writes and the schema a client reads it with
+// spell each value once.
+const (
+${goNamedValues("HistoricalTreeContent", HISTORICAL_TREE_CONTENTS)}
+${goNamedValues("HistoricalTreeBoundary", HISTORICAL_TREE_BOUNDARIES)}
+${goNamedValues("HistoricalTreeMembership", HISTORICAL_TREE_MEMBERSHIPS)}
+${goNamedValues("HistoricalTreePart", HISTORICAL_TREE_PARTS)}
+${goNamedValues("HistoricalTreeReason", HISTORICAL_TREE_REASONS)}
+${goNamedValues("HistoricalTreeMember", HISTORICAL_TREE_MEMBER_CLASSES)}
+)
+
 // SessionHeartbeat is how often a pane's pi-envoy plugin refreshes its listener registration, and
 // SessionLiveWindow how long a session's last registration keeps it live to the listener. Three
 // heartbeats plus one whole listener call fit inside the live window, so two refreshes may fail
@@ -1088,6 +1145,17 @@ const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
 // DISPATCH_ASKS_HEADER in packages/contracts so the server and every client name it once.
 const DispatchAsksHeader = ${JSON.stringify(DISPATCH_ASKS_HEADER)}
 
+// DispatchDocumentRetiredHeader is the response header on a read of one document whose retirement
+// record holds it at the read's cut (GET /api/v1/artifacts/{id} and the issue and project slug
+// forms), and DispatchDocumentRetiredValue its value, a structured-field true. A retired document
+// is in no list of its owner's documents and takes no new text, and each version it saved stays
+// readable. The fact rides in a header, never in the strict JSON body a client of an earlier
+// release reads, and a refusal carries none. Generated from DISPATCH_DOCUMENT_RETIRED_HEADER and
+// DISPATCH_DOCUMENT_RETIRED_VALUE in packages/contracts so the server and every client name it
+// once.
+const DispatchDocumentRetiredHeader = ${JSON.stringify(DISPATCH_DOCUMENT_RETIRED_HEADER)}
+const DispatchDocumentRetiredValue = ${JSON.stringify(DISPATCH_DOCUMENT_RETIRED_VALUE)}
+
 // IDAmbiguous is the code of the 409 an id written as a prefix two items or more carry is
 // refused with, on a page address, a dispatch:// reference and a dashboard address in text, and
 // on a route that takes an id in its path; the refusal's candidates list the items it names.
@@ -1104,24 +1172,26 @@ const IDAmbiguous = ${JSON.stringify(ID_AMBIGUOUS)}
 const DispatchSignInRequired = ${JSON.stringify(DISPATCH_SIGN_IN_REQUIRED)}
 
 // DispatchReadOnlyToken is the code of the 403 for a request by a read-only token (any token that
-// holds read, a broker's or a personal one) to a route outside the read class: the route ran
-// nothing, and the request wrote only the record of the token's use. Generated from
-// DISPATCH_READ_ONLY_TOKEN in packages/contracts so the server's refusal and every client's
-// reading of it cannot drift apart.
+// holds read, a broker's or a personal one) to a route outside the read class and the
+// caller-introspection routes: the route ran nothing, and the request wrote only the record of
+// the token's use. Generated from DISPATCH_READ_ONLY_TOKEN in packages/contracts so the
+// server's refusal and every client's reading of it cannot drift apart.
 const DispatchReadOnlyToken = ${JSON.stringify(DISPATCH_READ_ONLY_TOKEN)}
 
 // DispatchApproveOnlyToken is the code of the 403 for a request by an approve-only token - the
 // token the secrets broker mints for a person's approve grant and spends through Cipher's proxy -
-// to a route the approve list does not name, or for its answer of an ask that is not an approval
-// request: nothing ran and nothing was recorded. Generated from DISPATCH_APPROVE_ONLY_TOKEN in
-// packages/contracts so the server's refusal and every client's reading of it cannot drift apart.
+// to a route outside the approve list and the caller-introspection routes, or for its answer
+// of an ask that is not an approval request: nothing ran and nothing was recorded. Generated
+// from DISPATCH_APPROVE_ONLY_TOKEN in packages/contracts so the server's refusal and every
+// client's reading of it cannot drift apart.
 const DispatchApproveOnlyToken = ${JSON.stringify(DISPATCH_APPROVE_ONLY_TOKEN)}
 
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
-// carries a cut (as_of) to a read that holds no past answer: GET /ws/live, and each read route
-// that does not answer as_of except GET /api/v1/whoami and GET /api/v2/me. A route that answers
-// as_of answers such a token as of its cut, and GET /api/v1/whoami and GET /api/v2/me name the cut.
-// No /api/v2 route answers as_of. The route ran nothing rather than answer with the present.
+// carries a cut (as_of) to GET /ws/live or to a read that holds no past answer, except
+// GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route that answers
+// as_of answers as of the cut, the two identity reads name the cut, and caller-introspection
+// routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route answers as_of.
+// The refused route ran nothing rather than answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = ${JSON.stringify(DISPATCH_AS_OF_TOKEN_NOT_SERVED)}
@@ -1506,6 +1576,44 @@ const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
 `;
 }
 
+// The api package's tests hold the Go types that write the issue tree at a stored version
+// (displaymodel.HistoricalIssueTreeRead) to HISTORICAL_TREE_SHAPES, so the inventory is written into a
+// test file of that package
+// (packages/envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go), which no
+// server binary carries.
+function renderHistoricalTreeShapes() {
+  const shapes: Readonly<Record<string, HistoricalTreeShapeRule>> = HISTORICAL_TREE_SHAPES;
+  const rows = Object.entries(shapes).map(([shape, rule]) => {
+    if ("arms" in rule) {
+      return `\t${JSON.stringify(shape)}: {arms: []string{${rule.arms.map((arm) => JSON.stringify(arm)).join(", ")}}},`;
+    }
+    const members = Object.entries(rule.members).map(([key, held]) => {
+      const fields = [
+        `class: contracts.HistoricalTreeMember${name(held.class)}`,
+        ...(held.shape === undefined ? [] : [`shape: ${JSON.stringify(held.shape)}`]),
+        ...(held.list === true ? ["list: true"] : []),
+        ...(held.reason === undefined ? [] : [`reason: ${JSON.stringify(held.reason)}`]),
+      ];
+      return `\t\t${JSON.stringify(key)}: {${fields.join(", ")}},`;
+    });
+    return `\t${JSON.stringify(shape)}: {members: map[string]historicalTreeMember{\n${members.join("\n")}\n\t}},`;
+  });
+  return `// Code generated by scripts/gen-go.ts from src/dispatch-api-history-absent.ts. DO NOT EDIT.
+
+package api
+
+import "github.com/sjawhar/envoy/internal/contracts"
+
+// historicalTreeShapes is every object of the issue tree answered at a stored version
+// (displaymodel.HistoricalIssueTreeRead), by the Go type that writes it, with each member's class, the
+// object it holds and, for a member that may be unknown or is excluded, why. Generated from
+// HISTORICAL_TREE_SHAPES in packages/contracts, the one inventory of the answer's members.
+var historicalTreeShapes = map[string]historicalTreeShape{
+${rows.join("\n")}
+}
+`;
+}
+
 // The envelope's Go mirror is the Envoy listener's wire package's, packages/envoy/listenerwire,
 // which the listener and its clients import and which imports the standard library and
 // httpoutage alone, and so is the one sentence of a registration's answer that a plugin reads by
@@ -1838,6 +1946,14 @@ const outputs = [
   {
     path: resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_frame_generated.go"),
     rendered: renderDispatchFrameSchemaGo(dispatchFrameSchema),
+    language: "go",
+  },
+  {
+    path: resolve(
+      import.meta.dir,
+      "../../envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go"
+    ),
+    rendered: renderHistoricalTreeShapes(),
     language: "go",
   },
   {

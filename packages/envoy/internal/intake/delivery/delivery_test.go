@@ -71,6 +71,14 @@ func (r rig) write(t *testing.T, d delivery.Delivery) *natsgo.Msg {
 func whole(route delivery.Route, senderID, hook, event string, body []byte) delivery.Delivery {
 	d := intaketest.Delivery(route, senderID, body)
 	d.Hook, d.Event = hook, event
+	if route == delivery.GitHub {
+		d.TargetType = "integration"
+		if hook == repositoryHook {
+			d.TargetType = "repository"
+		} else if hook == organizationHook {
+			d.TargetType = "organization"
+		}
+	}
 	return d
 }
 
@@ -119,6 +127,7 @@ func TestAStoredDeliveryReadsTheSameInTheProcessorAsTheReceiverWroteIt(t *testin
 			require.Equal(t, delivery.Subject(row.d.Route, row.d.SenderID, row.d.Attempt), written.Subject, "the delivery's subject")
 			require.NotContains(t, written.Subject, row.d.SenderID, "the delivery's subject holds the sender's id")
 			require.Equal(t, delivery.MessageID(row.d.Route, row.d.SenderID), written.Header.Get(natsgo.MsgIdHdr), "the delivery's message id")
+			require.Equal(t, row.d.TargetType, written.Header.Get("X-GitHub-Hook-Installation-Target-Type"))
 			for name, values := range written.Header {
 				for _, v := range values {
 					require.NotContains(t, v, row.d.SenderID, "the delivery's header %s holds the sender's id", name)

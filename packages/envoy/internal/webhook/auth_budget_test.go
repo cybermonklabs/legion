@@ -203,7 +203,7 @@ func TestSlackBodiesDrawFromTheBudgetGitHubBodiesDo(t *testing.T) {
 // answered 503 with Retry-After, having published nothing, and the budget counts the refusal by
 // route. Here an unsigned GitHub sender has sent twice a 64 KiB budget and stalled, holding the
 // budget past its limit, and a signed delivery to each route is refused. The room waits are
-// shortened, and only a room wait answers 503 (errNoRoom), so the 503 itself says the room wait
+// shortened, and only a room wait answers 503 (bodybudget.ErrNoRoom), so the 503 itself says the room wait
 // ended the wait. Each request carries a 5 s deadline, so a wait for room that nothing bounds ends
 // in a failed status rather than a hung test. A delivery that waits while the holder finishes gets
 // the room and is served.
@@ -277,7 +277,7 @@ func TestADeliveryThatFindsNoRoomIsAnswered503AfterItsRoomWait(t *testing.T) {
 
 // A delivery that ends before its handler publishes anything gives back everything its body
 // charged, so the room it held goes to the next delivery and is not lost to the budget for good.
-// Each row's body goes past a 16 KiB budget before it ends, so the budget held it (mostHeld), and
+// Each row's body goes past a 16 KiB budget before it ends, so the budget held it (Stats), and
 // the budget holds nothing once the handler has returned.
 func TestADeliveryThatEndsEarlyGivesBackWhatItCharged(t *testing.T) {
 	const budget = 16 << 10

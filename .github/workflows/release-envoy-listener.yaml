@@ -31,6 +31,7 @@ on:
       - "scripts/go-third-party-notices.sh"
       - "scripts/assemble-third-party-notices.sh"
       - ".github/go-release-targets.json"
+      - ".github/scripts/check-intake-receiver-image.sh"
       - ".github/agent-secrets-client-targets.json"
   workflow_dispatch:
     inputs:
@@ -130,7 +131,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
@@ -215,7 +216,7 @@ jobs:
           # about 0.5–1 GB against INFRA-490's target of an Actions cache under 9 GB.
           cache: ${{ matrix.arch == 'amd64' }}
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       - name: Generate Go contracts
         run: bun run gen:go
         working-directory: packages/contracts
@@ -502,6 +503,71 @@ jobs:
       IMAGE_ARTIFACT: intake-processor-image-digest
     steps: *push_steps
 
+  # why: .github/ci-notes/release-envoy-listener.md#the-receiver-image
+  intake_receiver_docker:
+    name: intake receiver docker (${{ matrix.arch }})
+    strategy: *image_platforms
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      OCI_ARCHIVE: envoy-intake-receiver
+      OCI_ARTIFACT: intake-receiver-image-oci
+      IMAGE_ARTIFACT: intake-receiver-image-digest
+      INTAKE_RECEIVER_IMAGE: legion-intake-receiver:${{ github.sha }}
+    steps:
+      - *image_checkout
+      - *image_buildx
+      - name: Build the receiver image for its smoke check
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          file: packages/envoy/docker/intake-receiver.Dockerfile
+          load: true
+          provenance: false
+          build-args: LEGION_COMMIT=${{ github.sha }}
+          tags: ${{ env.INTAKE_RECEIVER_IMAGE }}
+      - name: List files and check the receiver entrypoint
+        run: .github/scripts/check-intake-receiver-image.sh "$INTAKE_RECEIVER_IMAGE"
+      - name: Export the tested receiver image with provenance
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          file: packages/envoy/docker/intake-receiver.Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          provenance: mode=min
+          outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
+          build-args: LEGION_COMMIT=${{ github.sha }}
+      - *record_archive_digest
+      - *upload_archive_digest
+      - *upload_archive
+      - *image_credential_tripwire
+
+  intake_receiver_push:
+    name: intake receiver push (${{ matrix.arch }})
+    needs: [intake_receiver_docker, targets, ref]
+    if: needs.ref.outputs.main == 'true'
+    strategy: *push_platforms
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      packages: write
+    cache-mode: none
+    env:
+      IMAGE: ${{ needs.targets.outputs.envoy_image }}-intake-receiver
+      OCI_ARCHIVE: envoy-intake-receiver
+      OCI_ARTIFACT: intake-receiver-image-oci
+      IMAGE_ARTIFACT: intake-receiver-image-digest
+    steps: *push_steps
+
   # Joins the legs' images into the envoy:<sha> index. Its inputs come from the docker legs, which
   # ran dependency code, so it checks each digest it reads or writes.
   # why: .github/ci-notes/release-envoy-listener.md#what-image_index-does-and-why-it-checks-each-digest
@@ -587,6 +653,21 @@ jobs:
       digest: ${{ steps.index.outputs.digest }}
     steps: *index_steps
 
+  intake_receiver_index:
+    needs: [intake_receiver_push, targets]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    cache-mode: none
+    env:
+      IMAGE: ${{ needs.targets.outputs.envoy_image }}-intake-receiver
+      IMAGE_ARTIFACT: intake-receiver-image-digest
+      SHA: ${{ github.sha }}
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    steps: *index_steps
+
   # GitHub's attestation of the index. A consumer accepts only a certificate naming this file on
   # main, so the job stays here: in a called workflow, every consumer's check would refuse it.
   # why: .github/ci-notes/release-envoy-listener.md#what-the-image-attestation-proves-and-why-attest-stays-in-this-file
@@ -637,6 +718,20 @@ jobs:
         with:
           subject-name: ${{ needs.targets.outputs.envoy_image }}-intake-processor
           subject-digest: ${{ needs.intake_processor_index.outputs.digest }}
+
+  intake_receiver_attest:
+    needs: [intake_receiver_index, targets]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    cache-mode: none
+    steps:
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.targets.outputs.envoy_image }}-intake-receiver
+          subject-digest: ${{ needs.intake_receiver_index.outputs.digest }}
 
   # The agent-secrets archives and the release's version, stamped into them; main alone, and with no
   # write scope or secret.

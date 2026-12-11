@@ -118,9 +118,9 @@ func TestGitHubHandlerRefusesADeclaredOversizeBodyUnread(t *testing.T) {
 }
 
 // The handler buffers a body whole before it can check the signature, so anyone who can reach the
-// route can make it hold a body. The budget it reads bodies against holds at most DefaultBodyBudget
+// route can make it hold a body. The budget it reads bodies against holds at most bodybudget.DefaultBodyBudget
 // plus what the one request allowed past it charges beyond it, at most twice one cap-sized buffer
-// (BodyBudget); the rest wait for room and are then served. Here sixteen cap-sized
+// (bodybudget.BodyBudget); the rest wait for room and are then served. Here sixteen cap-sized
 // bodies with a wrong signature arrive together, sent as fast as they are read, and each is
 // answered 401.
 func TestGitHubHandlerBoundsTheBodyBytesItHoldsInABurst(t *testing.T) {

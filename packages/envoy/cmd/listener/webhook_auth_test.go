@@ -284,7 +284,7 @@ func TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget(t *testing.T) {
 	}
 }
 
-// This response identifies errNoRoom, not a failed publish or an interrupted body read.
+// This response identifies bodybudget.ErrNoRoom, not a failed publish or an interrupted body read.
 func wantWebhookBodyRefusal(t *testing.T, delivery string, answer webhookAnswer) {
 	t.Helper()
 	if answer.status != http.StatusServiceUnavailable || answer.retryAfter == "" || answer.body != "webhook body budget full\n" {

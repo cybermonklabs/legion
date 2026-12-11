@@ -1,9 +1,5 @@
 {
-  "x-slack-retry-num": [
-    "1",
-    "2",
-    "3"
-  ],
+  "x-slack-retry-num": ["1", "2", "3"],
   "x-slack-retry-reason": [
     "http_timeout",
     "too_many_redirects",

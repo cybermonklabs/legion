@@ -4,6 +4,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -25,7 +26,22 @@ const machineIDCarryRefusal = ", which a hub's grant entries or the watchdog's f
 // or trailing whitespace is refused rather than allowed to change either generated name. Each
 // refusal is an InputError naming input. Only a printable delimiter is quoted; control and
 // whitespace characters are described without being echoed.
+//
+// That durable is listener-<id>, the fixed consumer-name mode's, so a plain id fits up to 246
+// bytes. CheckMachineIDInMode holds a listener's id to the durable of its own mode, the fresh
+// mode's among them, and CheckMachineID is it with the mode unset. The machine ids of a hub's
+// users input (gcp's NatsHub and ClusteredNatsHub, gcp/natshub.go's authorization) carry no mode,
+// so they are held to this limit.
 func CheckMachineID(input, id string) error {
+	return CheckMachineIDInMode(input, id, "")
+}
+
+// CheckMachineIDInMode is CheckMachineID for the machine id of a listener whose consumer-name
+// setting is consumerNames, the value CheckConsumerNames takes: it holds the id to the durable the
+// listener names in that mode, as the listener's start does (internal/config's Load), by
+// bus.CheckListenerMachineIDInMode, whose fresh-mode refusal names the mode. Any other value is
+// CheckConsumerNames's to refuse, and is held to the fixed limit here.
+func CheckMachineIDInMode(input, id, consumerNames string) error {
 	if id == "" {
 		return InputErrorf(input, "%s is empty", input)
 	}
@@ -40,7 +56,7 @@ func CheckMachineID(input, id string) error {
 			return InputErrorf(input, "%s contains whitespace other than a space%s", input, machineIDCarryRefusal)
 		}
 	}
-	if err := bus.CheckListenerMachineID(id); err != nil {
+	if err := bus.CheckListenerMachineIDInMode(id, consumernames.Mode(consumerNames)); err != nil {
 		return InputErrorf(input, "%s %w", input, err)
 	}
 	return nil

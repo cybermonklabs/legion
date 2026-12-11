@@ -11,7 +11,7 @@
 # Sourced, never run.
 #
 # Every function here that holds a DSN or a connection string turns the shell's xtrace off for
-# itself (`local -`), the rule lib/process-tree.sh's env_of states for every reader of a secret, so
+# itself (`local -`), as lib/process-tree.sh's names_dir does for its environment read, so
 # a run under `bash -x` traces no password from inside them. A caller's own line that passes a DSN
 # still carries it into the trace. So a caller whose DSN is the value of NAME itself, `"$NAME"` at
 # the call, passes NAME alone, to require_loopback_env, run_database_url_env or psql_env. A caller
@@ -157,7 +157,10 @@ psql_env() {
 #
 #   empty_public_schema "$database_url" || fail "could not empty the database's public schema"
 #
-# Every table, view, routine and type of the public schema goes, and the extensions it holds stay.
+# Every table, view, sequence, routine and type of the public schema goes, and the extensions it
+# holds stay. A table takes the sequences it owns with it; a sequence a migration creates on its own,
+# such as 20261129073743_pull_request_window_facts's merge_window_queue_requests, would otherwise
+# stay and refuse the next run's migration with "relation ... already exists".
 # `vector` is installed by the cluster's master role (0072_embeddings_core.up.sql says so, and
 # takes it as given with `create extension if not exists`), which the role a run connects as need
 # not be, so dropping the schema would leave a database no build can migrate. A Legion pod's test
@@ -175,6 +178,13 @@ begin
     else
       execute format('drop table if exists public.%I cascade', object.table_name);
     end if;
+  end loop;
+  for object in
+    select c.oid::regclass as name from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind = 'S'
+      and not exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype = 'e')
+  loop
+    execute format('drop sequence if exists %s cascade', object.name);
   end loop;
   for object in
     select p.oid::regprocedure as signature from pg_proc p join pg_namespace n on n.oid = p.pronamespace

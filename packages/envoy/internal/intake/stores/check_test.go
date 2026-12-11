@@ -23,26 +23,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// used is each store each program uses, by the name an operator reads, the processor's three
-// durables among them: the receiver stores each delivery in the delivery stream, which keeps
-// nothing for a route with no durable, and each large body in the body store, and uses neither
-// pending store; the processor uses every store of the declaration, the pending stream, its
-// durable and the pending body store among them.
+// used names the receiver's stores and required route durables.
 var used = map[stores.Program][]string{
 	stores.Receiver: {
 		bus.IntakeDeliveriesStream, bus.IntakeGitHubDurable, bus.IntakeSlackDurable,
 		bus.IntakeBodiesBucket,
 	},
-	stores.Processor: {
-		bus.IntakeDeliveriesStream, bus.IntakeGitHubDurable, bus.IntakeSlackDurable,
-		bus.IntakeBodiesBucket, bus.IntakeHeldBucket,
-		bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable, bus.IntakeCIPendingBodiesBucket,
-		bus.IntakeStateBucket, bus.WebhookRedeliveryBucket,
-	},
 }
 
-// programs is both programs, each of which runs the check at its start.
-var programs = []stores.Program{stores.Receiver, stores.Processor}
+// programs enumerates the startup checks implemented by this slice.
+var programs = []stores.Program{stores.Receiver}
 
 // declaredNames is the name of each store of the declaration and of each of its durables.
 func declaredNames() []string {
@@ -241,16 +231,11 @@ func onDurable(durable string, change func(*natsgo.ConsumerConfig)) intaketest.O
 	}
 }
 
-// Each program refuses to start, naming the store, while a store it uses is absent, and its check
-// makes and changes no store (R3 and R20 of the intake spec): one row for each store and durable
-// of the declaration, so a store added to it is covered, the rows of the pending stream, its
-// durable and the pending body store among them, without each of which the processor refuses to
-// start and the receiver starts; one with every store absent, and the control with every store
-// present.
+// Startup refuses each absent store or durable without changing topology.
 func TestEachProgramRefusesToStartWithoutItsStores(t *testing.T) {
 	t.Parallel()
 	for _, name := range declaredNames() {
-		require.True(t, slices.Contains(used[stores.Receiver], name) || slices.Contains(used[stores.Processor], name),
+		require.True(t, slices.Contains(used[stores.Receiver], name),
 			"the declaration's %s is a store no program of this test uses", name)
 	}
 	for _, program := range programs {
@@ -325,15 +310,11 @@ func TestEachProgramRefusesToStartWithoutItsStores(t *testing.T) {
 				}
 			}
 		}
-		require.NoError(t, a.check(t, stores.Processor).err, "control: the stores are there")
+		require.NoError(t, a.check(t, stores.Receiver).err, "control: the stores are there")
 	})
 }
 
-// The receiver refuses to start while either durable of the processor on the delivery stream is
-// absent (R3 of the intake spec): an interest stream keeps nothing for a route with no consumer, so
-// a receiver that stored then would answer 2xx for a delivery the stream drops. It reads neither
-// pending store, so it starts while the processor's pending durable, the pending stream or the
-// pending body store is absent. Its check makes no durable.
+// An interest stream needs both route durables before the receiver may store.
 func TestTheReceiverRefusesToStartWithoutTheProcessorsDurables(t *testing.T) {
 	t.Parallel()
 	durables := []string{bus.IntakeGitHubDurable, bus.IntakeSlackDurable}
@@ -345,8 +326,6 @@ func TestTheReceiverRefusesToStartWithoutTheProcessorsDurables(t *testing.T) {
 		{"the Slack durable absent", []string{bus.IntakeSlackDurable}},
 		{"both durables absent", durables},
 		{"control: both durables present", nil},
-		{"control: the pending durable absent, which the receiver does not read", []string{bus.IntakeCIPendingDurable}},
-		{"control: every pending store absent, none of which the receiver reads", []string{bus.IntakeCIPendingDurable, bus.IntakeCIPendingStream, bus.IntakeCIPendingBodiesBucket}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -372,11 +351,7 @@ func TestTheReceiverRefusesToStartWithoutTheProcessorsDurables(t *testing.T) {
 	}
 }
 
-// The delivery stream keeps a delivery until its durable acknowledges it, at any age, and so does
-// the pending stream a copy (R3, R7 and R20 of the intake spec): the declaration gives both
-// streams and both body stores no age limit and the three durables no inactivity limit, the stores
-// made from it hold none, and a store that holds one is logged at ERROR and counted at each
-// program's start.
+// Delivery and body stores have no age limit, and route durables never expire.
 func TestTheDeliveryStoreHasNoAgeLimit(t *testing.T) {
 	t.Parallel()
 
@@ -395,17 +370,9 @@ func TestTheDeliveryStoreHasNoAgeLimit(t *testing.T) {
 			case bus.IntakeBodiesBucket:
 				found[store.Name] = true
 				require.Zero(t, store.Object.TTL, "the body store's age limit")
-			case bus.IntakeCIPendingStream:
-				found[store.Name] = true
-				require.Zero(t, store.Stream.MaxAge, "the pending stream's age limit")
-				require.Len(t, store.Consumers, 1)
-				require.Zero(t, store.Consumers[0].InactiveThreshold, "the inactivity limit of %s", store.Consumers[0].Durable)
-			case bus.IntakeCIPendingBodiesBucket:
-				found[store.Name] = true
-				require.Zero(t, store.Object.TTL, "the pending body store's age limit")
 			}
 		}
-		require.Len(t, found, 4, "the declaration lacks the delivery stream, the pending stream or a body store")
+		require.Len(t, found, 2, "the declaration lacks the delivery stream or body store")
 	})
 
 	t.Run("the stores made from it hold none", func(t *testing.T) {
@@ -422,15 +389,6 @@ func TestTheDeliveryStoreHasNoAgeLimit(t *testing.T) {
 		bodies, err := a.js.StreamInfo("OBJ_" + bus.IntakeBodiesBucket)
 		require.NoError(t, err)
 		require.Zero(t, bodies.Config.MaxAge, "the body store's age limit")
-		pending, err := a.js.StreamInfo(bus.IntakeCIPendingStream)
-		require.NoError(t, err)
-		require.Zero(t, pending.Config.MaxAge, "the pending stream's age limit")
-		consumer, err := a.js.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable)
-		require.NoError(t, err)
-		require.Zero(t, consumer.Config.InactiveThreshold, "the inactivity limit of %s", bus.IntakeCIPendingDurable)
-		pendingBodies, err := a.js.StreamInfo("OBJ_" + bus.IntakeCIPendingBodiesBucket)
-		require.NoError(t, err)
-		require.Zero(t, pendingBodies.Config.MaxAge, "the pending body store's age limit")
 	})
 
 	t.Run("a delivery stream with an age limit is logged and counted at each program's start", func(t *testing.T) {
@@ -451,41 +409,18 @@ func TestTheDeliveryStoreHasNoAgeLimit(t *testing.T) {
 		a.requirePlanted(t, map[difference]value{{bus.IntakeBodiesBucket, "max_age"}: {"none", "1h0m0s"}})
 	})
 
-	t.Run("a pending stream with an age limit is logged and counted at the processor's start", func(t *testing.T) {
-		t.Parallel()
-		a := newAccount(t, onStore(bus.IntakeCIPendingStream, func(s *stores.Store) { s.Stream.MaxAge = 72 * time.Hour }))
-		a.requirePlanted(t, map[difference]value{{bus.IntakeCIPendingStream, "max_age"}: {"none", "72h0m0s"}})
-	})
-
-	t.Run("a pending durable the server ends once idle is logged and counted at the processor's start", func(t *testing.T) {
-		t.Parallel()
-		a := newAccount(t, onDurable(bus.IntakeCIPendingDurable, func(c *natsgo.ConsumerConfig) { c.InactiveThreshold = time.Hour }))
-		a.requirePlanted(t, map[difference]value{{bus.IntakeCIPendingDurable, "inactive_threshold"}: {"none", "1h0m0s"}})
-	})
-
-	t.Run("a pending body store with an age limit is logged and counted at the processor's start", func(t *testing.T) {
-		t.Parallel()
-		a := newAccount(t, onStore(bus.IntakeCIPendingBodiesBucket, func(s *stores.Store) { s.Object.TTL = time.Hour }))
-		a.requirePlanted(t, map[difference]value{{bus.IntakeCIPendingBodiesBucket, "max_age"}: {"none", "1h0m0s"}})
-	})
 }
 
-// Each program logs at ERROR and counts, by store and setting, each setting of a store that
-// differs from the declaration, and starts (R3 and R20 of the intake spec): the test's own stores
-// of one copy show their copy counts, and each row plants one more setting that differs, the
-// delivery stream and the pending stream each without its fence subject among them.
+// Startup logs at ERROR and counts every differing declared setting.
 func TestADifferentStoreSettingIsLoggedAndCounted(t *testing.T) {
 	t.Parallel()
 	const (
-		deliveries     = bus.IntakeDeliveriesStream
-		github         = bus.IntakeGitHubDurable
-		slack          = bus.IntakeSlackDurable
-		deliveryFence  = bus.IntakeDeliveryFenceSubject
-		pending        = bus.IntakeCIPendingStream
-		pendingDurable = bus.IntakeCIPendingDurable
-		pendingFence   = bus.IntakeCIPendingFenceSubject
+		deliveries = bus.IntakeDeliveriesStream
+		github     = bus.IntakeGitHubDurable
+		slack      = bus.IntakeSlackDurable
 	)
 	githubSubjects, slackSubjects := delivery.Filter(delivery.GitHub), delivery.Filter(delivery.Slack)
+	fenceSubject := bus.IntakeDeliveryFenceSubject
 	otherSubjects := bus.IntakeDeliverySubjects + ".other.>"
 	withoutSubject := func(stream, subject string) intaketest.Option {
 		return onStore(stream, func(s *stores.Store) {
@@ -541,17 +476,19 @@ func TestADifferentStoreSettingIsLoggedAndCounted(t *testing.T) {
 			"a delivery stream with a subject more",
 			onStore(deliveries, func(s *stores.Store) { s.Stream.Subjects = append(s.Stream.Subjects, otherSubjects) }),
 			map[difference]value{{deliveries, "subjects"}: {
-				deliveryFence + "," + githubSubjects + "," + slackSubjects,
-				deliveryFence + "," + githubSubjects + "," + otherSubjects + "," + slackSubjects,
+				fenceSubject + "," + githubSubjects + "," + slackSubjects,
+				fenceSubject + "," + githubSubjects + "," + otherSubjects + "," + slackSubjects,
 			}},
 		},
 		{
+			"a delivery stream without its GitHub subject",
+			withoutSubject(deliveries, githubSubjects),
+			map[difference]value{{deliveries, "subjects"}: {fenceSubject + "," + githubSubjects + "," + slackSubjects, fenceSubject + "," + slackSubjects}},
+		},
+		{
 			"a delivery stream without its fence subject",
-			withoutSubject(deliveries, deliveryFence),
-			map[difference]value{{deliveries, "subjects"}: {
-				deliveryFence + "," + githubSubjects + "," + slackSubjects,
-				githubSubjects + "," + slackSubjects,
-			}},
+			withoutSubject(deliveries, fenceSubject),
+			map[difference]value{{deliveries, "subjects"}: {fenceSubject + "," + githubSubjects + "," + slackSubjects, githubSubjects + "," + slackSubjects}},
 		},
 		{
 			"a delivery stream in memory",
@@ -559,54 +496,9 @@ func TestADifferentStoreSettingIsLoggedAndCounted(t *testing.T) {
 			map[difference]value{{deliveries, "storage"}: {"file", "memory"}},
 		},
 		{
-			"a held bucket that keeps history",
-			onStore(bus.IntakeHeldBucket, func(s *stores.Store) { s.KeyValue.History = 5 }),
-			map[difference]value{{bus.IntakeHeldBucket, "max_msgs_per_subject"}: {"1", "5"}},
-		},
-		{
-			"a held bucket with a smaller largest value",
-			onStore(bus.IntakeHeldBucket, func(s *stores.Store) { s.KeyValue.MaxValueSize = 64 << 10 }),
-			map[difference]value{{bus.IntakeHeldBucket, "max_msg_size"}: {"1048576", "65536"}},
-		},
-		{
-			"a state bucket with no byte limit",
-			onStore(bus.IntakeStateBucket, func(s *stores.Store) { s.KeyValue.MaxBytes = -1 }),
-			map[difference]value{{bus.IntakeStateBucket, "max_bytes"}: {"67108864", "none"}},
-		},
-		{
 			"a body store with no byte limit",
 			onStore(bus.IntakeBodiesBucket, func(s *stores.Store) { s.Object.MaxBytes = -1 }),
 			map[difference]value{{bus.IntakeBodiesBucket, "max_bytes"}: {"3335520256", "none"}},
-		},
-		{
-			"a pending stream without its fence subject",
-			withoutSubject(pending, pendingFence),
-			map[difference]value{{pending, "subjects"}: {pendingFence + "," + stores.PendingFilter, stores.PendingFilter}},
-		},
-		{
-			"a pending stream with no message limit",
-			onStore(pending, func(s *stores.Store) { s.Stream.MaxMsgs = -1 }),
-			map[difference]value{{pending, "max_msgs"}: {"1600000", "none"}},
-		},
-		{
-			"a pending stream of limits retention",
-			onStore(pending, func(s *stores.Store) { s.Stream.Retention = natsgo.LimitsPolicy }),
-			map[difference]value{{pending, "retention"}: {"interest", "limits"}},
-		},
-		{
-			"a pending stream that discards its oldest copies",
-			onStore(pending, func(s *stores.Store) { s.Stream.Discard = natsgo.DiscardOld }),
-			map[difference]value{{pending, "discard"}: {"new", "old"}},
-		},
-		{
-			"a pending body store with no byte limit",
-			onStore(bus.IntakeCIPendingBodiesBucket, func(s *stores.Store) { s.Object.MaxBytes = -1 }),
-			map[difference]value{{bus.IntakeCIPendingBodiesBucket, "max_bytes"}: {"3335520256", "none"}},
-		},
-		{
-			"a redelivery bucket that keeps a key a day",
-			onStore(bus.WebhookRedeliveryBucket, func(s *stores.Store) { s.KeyValue.TTL = 24 * time.Hour }),
-			map[difference]value{{bus.WebhookRedeliveryBucket, "max_age"}: {"72h0m0s", "24h0m0s"}},
 		},
 		{
 			"a GitHub durable with a smaller bound of unacknowledged deliveries",
@@ -616,7 +508,7 @@ func TestADifferentStoreSettingIsLoggedAndCounted(t *testing.T) {
 		{
 			"durables with another acknowledgement wait",
 			intaketest.AckWait(time.Second),
-			map[difference]value{{github, "ack_wait"}: {"30s", "1s"}, {slack, "ack_wait"}: {"30s", "1s"}, {pendingDurable, "ack_wait"}: {"30s", "1s"}},
+			map[difference]value{{github, "ack_wait"}: {"30s", "1s"}, {slack, "ack_wait"}: {"30s", "1s"}},
 		},
 		{
 			"a Slack durable with a delivery limit",
@@ -638,16 +530,6 @@ func TestADifferentStoreSettingIsLoggedAndCounted(t *testing.T) {
 			onDurable(github, func(c *natsgo.ConsumerConfig) { c.AckPolicy = natsgo.AckAllPolicy }),
 			map[difference]value{{github, "ack_policy"}: {"explicit", "all"}},
 		},
-		{
-			"a pending durable with a smaller bound of unacknowledged copies",
-			onDurable(pendingDurable, func(c *natsgo.ConsumerConfig) { c.MaxAckPending = 10 }),
-			map[difference]value{{pendingDurable, "max_ack_pending"}: {"1000", "10"}},
-		},
-		{
-			"a pending durable on every pending subject, its fence among them",
-			onDurable(pendingDurable, func(c *natsgo.ConsumerConfig) { c.FilterSubject = bus.IntakeCIPendingSubjects + ".>" }),
-			map[difference]value{{pendingDurable, "filter_subject"}: {stores.PendingFilter, bus.IntakeCIPendingSubjects + ".>"}},
-		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -655,12 +537,26 @@ func TestADifferentStoreSettingIsLoggedAndCounted(t *testing.T) {
 		})
 	}
 
+	t.Run("a body store of interest retention is logged and counted", func(t *testing.T) {
+		t.Parallel()
+		a := newAccount(t)
+		info, err := a.js.StreamInfo("OBJ_" + bus.IntakeBodiesBucket)
+		require.NoError(t, err)
+		config := info.Config
+		config.Retention = natsgo.InterestPolicy
+		_, err = a.js.UpdateStream(&config)
+		require.NoError(t, err)
+		a.requirePlanted(t, map[difference]value{
+			{bus.IntakeBodiesBucket, "retention"}: {"limits", "interest"},
+		})
+	})
+
 	t.Run("body stores that discard their oldest objects are logged and counted at each program's start", func(t *testing.T) {
 		t.Parallel()
 		// nats.go makes every object store of discard new, so the row changes the stores it made.
 		a := newAccount(t)
 		planted := map[difference]value{}
-		for _, bucket := range []string{bus.IntakeBodiesBucket, bus.IntakeCIPendingBodiesBucket} {
+		for _, bucket := range []string{bus.IntakeBodiesBucket} {
 			info, err := a.js.StreamInfo("OBJ_" + bucket)
 			require.NoError(t, err)
 			require.Equal(t, natsgo.DiscardNew, info.Config.Discard, "the object store %s as nats.go made it", bucket)

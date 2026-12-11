@@ -1,7 +1,7 @@
 package main
 
 //ci:reads packages/envoy/scripts/fixtures/github/recorded/** sharedCorpus, TestTheSameMixAndSeedGiveTheSameCorpus, TestAProvisionalMixIsNamedSoInTheManifest and the refusal tests generate corpora from the recorded GitHub payloads; TestADerivedPayloadThatFailsItsSchemaIsRefused and TestTheManifestNamesEachDerivedPayload derive from them
-//ci:reads packages/envoy/internal/intake/receiver/testdata/slack/** sharedCorpus, TestTheSameMixAndSeedGiveTheSameCorpus, TestAProvisionalMixIsNamedSoInTheManifest and TestTheGeneratorRefusesATokenShapedString generate the corpus's Slack deliveries from Slack's published bodies
+//ci:reads packages/envoy/scripts/fixtures/slack/** sharedCorpus, TestTheSameMixAndSeedGiveTheSameCorpus, TestAProvisionalMixIsNamedSoInTheManifest and TestTheGeneratorRefusesATokenShapedString generate the corpus's Slack deliveries from Slack's published bodies
 
 import (
 	"bufio"
@@ -27,7 +27,7 @@ import (
 
 var (
 	recordedDir    = filepath.Join("..", "..", "..", "scripts", "fixtures", "github", "recorded")
-	slackDir       = filepath.Join("..", "..", "..", "internal", "intake", "receiver", "testdata", "slack")
+	slackDir       = filepath.Join("..", "..", "..", "scripts", "fixtures", "slack")
 	schemasDir     = "schemas"
 	provisionalMix = filepath.Join("mix", "provisional-2026-12-07.json")
 )
