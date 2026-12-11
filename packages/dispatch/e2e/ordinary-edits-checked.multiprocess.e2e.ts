@@ -1293,3 +1293,119 @@ test("typing while a reconnect's SyncStep2 is held: the dependent edit goes out,
     await page.context.close();
   }
 });
+
+/** Whether `frame`'s update carries a struct of `range`'s client, from its clocks, as collected
+ *  content: deleted content with no type (Yjs's ContentDeleted). */
+function carriesCollected(frame: DocumentFrame, range: ClientClockRange): boolean {
+  if (frame.update === undefined) return false;
+  return Y.decodeUpdate(frame.update).structs.some(
+    (struct) =>
+      struct instanceof Y.Item &&
+      struct.id.client === range.client &&
+      struct.id.clock >= range.from &&
+      struct.id.clock < range.to &&
+      struct.content instanceof Y.ContentDeleted
+  );
+}
+
+// SLOW(>=2s): a paragraph the author adds and removes on A, relayed to the receiver and held
+// unstored, A killed, and the receiving page's reconnect to B, whose SyncStep2 carries that
+// paragraph as collected content beside the receiver's own dependent edit.
+test("reconnect after an unstored relay of a paragraph added and then deleted: B applies the receiving page's SyncStep2, which carries that paragraph as collected content, and its own edit", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(150_000);
+  const issue = await createIssue({
+    project: "ORDINARY",
+    spec: fixture("editor-frames-plain").markdown,
+    title: "Reconnect after an unstored relay of a deleted paragraph",
+  });
+  const id = issue.primary_artifact_id;
+  const author = await openOn(browser, "a", issue.key, "Edit the plain body.");
+  const receiver = await openOn(browser, "a", issue.key, "Edit the plain body.");
+  try {
+    await holdPersistenceOn("a", id, 120);
+    // The author adds a paragraph after the insertion slot and removes it: Enter, a letter, then
+    // Backspace twice. The receiver takes both as another client's transactions, which its
+    // document collects at once (proof-editor's transport.ts, gcFilter).
+    const start = await editorMemory(author.page);
+    const from = start.state.get(start.clientID) ?? 0;
+    await placeCaret(author.page, "after", "Insertion slot.");
+    await author.page.keyboard.press("Enter");
+    await author.page.keyboard.type("Q");
+    await author.page.keyboard.press("Backspace");
+    await author.page.keyboard.press("Backspace");
+    let p: ClientClockRange = { client: start.clientID, from, to: from };
+    await expect
+      .poll(
+        async () => {
+          const memory = await editorMemory(author.page);
+          p = { client: memory.clientID, from, to: memory.state.get(memory.clientID) ?? 0 };
+          return p.to - from;
+        },
+        { message: "the author added a paragraph" }
+      )
+      .toBeGreaterThan(0);
+    await expect
+      .poll(async () => (await editorMemory(receiver.page)).state.get(p.client) ?? 0, {
+        message: "the receiver holds the author's paragraph and its removal",
+      })
+      .toBe(p.to);
+    await expect(documentEditor(receiver.page)).not.toContainText("Q");
+    const u = await typeAfter(receiver, "Insertion slot.", " U-edit");
+    await expect(documentEditor(author.page)).toContainText("Insertion slot. U-edit");
+    expect(await textOn("b", id, "stored"), "U is not stored").not.toContain("U-edit");
+
+    // A dies with the paragraph, its removal and U unstored. The author's reconnect waits, so
+    // only the receiving page can bring them to B.
+    author.transport.hold();
+    await pinContext(author.context, "b");
+    await pinContext(receiver.context, "b");
+    const before = lastSocket(receiver.transport);
+    await killProcess("a");
+    await deregisterKilledProcess("a");
+    const reconnected = await admittedSocket(receiver.transport, before);
+    expect(await lastSocketUpstream(id)).toBe("b");
+    let step2: DocumentFrame | undefined;
+    await expect
+      .poll(
+        () => {
+          step2 = receiver.transport
+            .clientFrames()
+            .find((frame) => frame.socket === reconnected && frame.sync === "step2");
+          return step2 !== undefined;
+        },
+        { message: "the receiving page sent its reconnect's SyncStep2" }
+      )
+      .toBe(true);
+    await testInfo.attach("collected-relay-ranges", {
+      body: JSON.stringify({ p, u }),
+      contentType: "application/json",
+    });
+    expect(
+      step2 !== undefined && carriesCollected(step2, p) && carriesClocks(step2, u),
+      "the receiving page's SyncStep2 carries the author's paragraph as collected content, and U"
+    ).toBe(true);
+    await expect
+      .poll(() => answerStatus(receiver.transport, reconnected, step2), {
+        message: "B applied the SyncStep2",
+        timeout: 30_000,
+      })
+      .toBe(1);
+    await expect
+      .poll(() => textOn("b", id, "stored"), { message: "U is stored", timeout: 30_000 })
+      .toContain("U-edit");
+    await expect
+      .poll(() => pendingRanges(receiver, id, [u]), {
+        message: "the receiver's row retired",
+        timeout: 30_000,
+      })
+      .toEqual([false]);
+    await expectNothingRefused([receiver], "after the kill");
+  } finally {
+    await attachFrames(testInfo, "collected-relay-receiver", receiver.transport).catch(() => {});
+    await author.context.close();
+    await receiver.context.close();
+    await restoreProcesses();
+  }
+});
