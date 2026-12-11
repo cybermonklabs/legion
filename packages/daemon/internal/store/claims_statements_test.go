@@ -26,11 +26,7 @@ import (
 // candidate of each probe; a pause holding the pods of LEGION-7 and LEGION-8; a confirmed
 // pending delivery of LEGION-7's implementer (the put back of a retaken confirmation); and the plan
 // of LEGION-41 at its generation 0, whose steps name the agents of the fixture's two claims of it,
-// the claims each read of plan steps probes by token (pods.AgentRoleSQL): task a runs at the step
-// of its keyed implementer, task b's step waits for that implementer, task c runs at the step of an
-// implementer of its own, implementer-2, the name NameAgents gives a second agent of the role, and
-// each task's acceptance is the key owner's. Each step whose start was delivered has its open run
-// and the key holds its name, as record's PutPlan and StartRun write them.
+// the claims each read of plan steps probes by token (pods.AgentRoleSQL).
 const planSeed = `update issues set generation = 1 where key in ('LEGION-5', 'LEGION-9');
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 	('LEGION-44', 'LEGION-5', 'legion', 'a child that left the workflow done', 'done', 1, 'done', '000044', 0),
@@ -55,10 +51,10 @@ insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, 
 	('legion-legion-legion-7-implementer', 'delivery-kept', 'the task', now(), now());
 insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values
 	('LEGION-41', 0, 1, 'owner', 'doc-legion-41', 'legion-legion-legion-41-architect', now());
-insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, step_wait, step_wait_since) values
-	('LEGION-41', 0, 'a', 1, 'Build the part.', 'running', 'step', 1, '', null),
-	('LEGION-41', 0, 'b', 1, 'Test the part.', 'running', 'step', 1, 'agent', now()),
-	('LEGION-41', 0, 'c', 1, 'Ship the part.', 'running', 'step', 1, '', null);
+insert into plan_tasks (issue, generation, task, plan_version, block_text, state) values
+	('LEGION-41', 0, 'a', 1, 'Build the part.', 'running'),
+	('LEGION-41', 0, 'b', 1, 'Test the part.', 'running'),
+	('LEGION-41', 0, 'c', 1, 'Ship the part.', 'running');
 insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) values
 	('LEGION-41', 0, 'a', 1, 'implementer', 'implementation', 'impl', 'implementer'),
 	('LEGION-41', 0, 'a', 2, 'acceptance', 'review', 'owner', ''),
@@ -66,12 +62,6 @@ insert into plan_steps (issue, generation, task, position, role, type, agent_key
 	('LEGION-41', 0, 'b', 2, 'acceptance', 'review', 'owner', ''),
 	('LEGION-41', 0, 'c', 1, 'implementer', 'implementation', '', 'implementer-2'),
 	('LEGION-41', 0, 'c', 2, 'acceptance', 'review', 'owner', '');
-insert into plan_key_names (issue, name, agent_key, generation) values ('LEGION-41', 'implementer', 'impl', 0);
-insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
-	select 'LEGION-41', 0, r.task, 'step', 1, 1, 'legion-legion-legion-41-' || r.agent, timestamptz '2026-12-09T10:00:00Z', 'open',
-		jsonb_build_object('task', r.task, 'kind', 'step', 'step', 1, 'generation', 0), 0, 'legion/LEGION-41',
-		step_run_role('LEGION-41', 0, r.task, 'step', 1)
-	from (values ('a', 'implementer'), ('c', 'implementer-2')) r (task, agent);
 analyze claims;
 analyze issues;
 analyze issue_plans;

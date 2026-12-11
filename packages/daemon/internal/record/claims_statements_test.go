@@ -18,64 +18,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// recordSeed is the rows the record's plan rows read beside pgplan.ClaimsFixture: the slot of
-// LEGION-7 and a queued start of its merger, which no claim holds (the slot holders); a name
-// LEGION-7's architect left behind, which claim_sessions holds (the left arm of SessionOfTree);
-// and the plans of three issues at their generation 0, whose steps name agents of the fixture's
-// claims, the claims each read of plan steps probes by token (pods.AgentRoleSQL). LEGION-7, filled
-// with its repository and its GitHub spelling, runs task a at its tester's step and task b at its
-// implementer's, whose handoff no pull request holds. LEGION-8, filled with its repository but not
-// its GitHub spelling, runs task b at its implementer's step, and its task a stopped at its
-// reviewer's. In both plans the implementer, the tester and the reviewer are keyed agents, each one
-// agent across both tasks, and the acceptance is the key owner's. LEGION-41, a queued root under
-// LEGION-5 with no repository, runs task a at its keyed implementer's step, task b's step waits for
-// that implementer, and task c runs at the step of an implementer of its own, implementer-2, the
-// name NameAgents gives a second agent of the role. Each step whose start was delivered has its
-// open run, a stop ended its run, and each key holds its name, as PutPlan, StartRun and StopTask
-// write them.
+// recordSeed adds LEGION-7's slot, its queued merger start and its architect's left-session row
+// beside pgplan.ClaimsFixture.
 const recordSeed = `insert into slots (issue, index, admitted_at) values ('LEGION-7', 0, now());
 insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 	('supervise', 'LEGION-7', '{"op": "start", "role": "merger"}', 0, now(), '');
 insert into claim_sessions (project, kind, name, claim) values
 	('legion', 'session', 'left-30', 'legion-legion-legion-7-architect');
-update issues set repo = 'sjawhar/legion', default_branch = 'main', github_repo = 'sjawhar/legion' where key = 'LEGION-7';
-update issues set repo = 'sjawhar/legion', default_branch = 'main' where key = 'LEGION-8';
-update issues set status = 'todo', handed_over = true, ancestry = '{LEGION-5}' where key = 'LEGION-41';
-insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-	select key, 0, 1, 'owner', 'doc-' || lower(key), 'legion-legion-' || lower(key) || '-architect', now()
-	from issues where key in ('LEGION-7', 'LEGION-8', 'LEGION-41');
-insert into plan_tasks (issue, generation, task, plan_version, block_text, state, stopped_reason, running_kind, position,
-	step_wait, step_wait_since) values
-	('LEGION-7', 0, 'a', 1, 'Build the widget.', 'running', '', 'step', 2, '', null),
-	('LEGION-7', 0, 'b', 1, 'Document the widget.', 'running', '', 'step', 1, '', null),
-	('LEGION-8', 0, 'a', 1, 'Build the gadget.', 'stopped', 'the operator stopped it', 'step', 3, '', null),
-	('LEGION-8', 0, 'b', 1, 'Document the gadget.', 'running', '', 'step', 1, '', null),
-	('LEGION-41', 0, 'a', 1, 'Build the part.', 'running', '', 'step', 1, '', null),
-	('LEGION-41', 0, 'b', 1, 'Test the part.', 'running', '', 'step', 1, 'agent', now()),
-	('LEGION-41', 0, 'c', 1, 'Ship the part.', 'running', '', 'step', 1, '', null);
-insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
-	select t.issue, 0, t.task, s.position, s.role, s.type, s.agent_key, s.agent from plan_tasks t
-	cross join (values (1, 'implementer', 'implementation', 'impl', 'implementer'), (2, 'tester', 'testing', 'test', 'tester'),
-		(3, 'reviewer', 'review', 'rev', 'reviewer'), (4, 'acceptance', 'review', 'owner', '')) s (position, role, type, agent_key, agent)
-	where t.issue in ('LEGION-7', 'LEGION-8');
-insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) values
-	('LEGION-41', 0, 'a', 1, 'implementer', 'implementation', 'impl', 'implementer'),
-	('LEGION-41', 0, 'a', 2, 'acceptance', 'review', 'owner', ''),
-	('LEGION-41', 0, 'b', 1, 'implementer', 'implementation', 'impl', 'implementer'),
-	('LEGION-41', 0, 'b', 2, 'acceptance', 'review', 'owner', ''),
-	('LEGION-41', 0, 'c', 1, 'implementer', 'implementation', '', 'implementer-2'),
-	('LEGION-41', 0, 'c', 2, 'acceptance', 'review', 'owner', '');
-insert into plan_key_names (issue, name, agent_key, generation)
-	select distinct issue, agent, agent_key, generation from plan_steps where agent_key not in ('', 'owner');
-insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
-	select r.issue, 0, r.task, 'step', r.place, 1, 'legion-legion-' || lower(r.issue) || '-' || r.agent,
-		timestamptz '2026-12-09T10:00:00Z', r.run, jsonb_build_object('task', r.task, 'kind', 'step', 'step', r.place, 'generation', 0),
-		0, 'legion/' || r.issue, step_run_role(r.issue, 0, r.task, 'step', r.place)
-	from (values ('LEGION-7', 'a', 2, 'tester', 'open'), ('LEGION-7', 'b', 1, 'implementer', 'open'),
-		('LEGION-8', 'a', 3, 'reviewer', 'ended'), ('LEGION-8', 'b', 1, 'implementer', 'open'),
-		('LEGION-41', 'a', 1, 'implementer', 'open'), ('LEGION-41', 'c', 1, 'implementer-2', 'open')) r (issue, task, place, agent, run);
-insert into phases (issue, role, claim, handoff_commit, rounds, verdict, completed_at, step_task, step_place) values
-	('LEGION-7', 'implementer', 'legion-legion-legion-7-implementer', 'c0ffee1', 0, '', timestamptz '2026-12-09T11:00:00Z', 'b', 1);
 analyze`
 
 // recordFixture is a store over a sealed database of pgplan.ClaimsFixture and recordSeed.
