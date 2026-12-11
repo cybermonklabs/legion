@@ -441,8 +441,9 @@ func TestAnIssueThatRanUnderTheReleaseBeforeKeepsItsClaims(t *testing.T) {
 	r.holdsClaimsOf(claim.RoleArchitect, claim.RoleImplementer, claim.RoleMerger, claim.RoleReviewer)
 }
 
-// The phases-key rollback preserves every old role row; today's run rows remain the worker
-// and entry authority. A return after the upgrade creates a new run on the key's same claim.
+// The newer ways back restore the phases rows the release before held. The session-agent and
+// phases-key rollbacks preserve every one of those rows, and the upgrade recreates the runs on
+// their original claims. A return creates a new run on the key's same claim.
 func TestAnIssueThatRanBeforeTheStepKeyKeepsItsRows(t *testing.T) {
 	t.Parallel()
 	r := newAgentsRig(t)
@@ -457,11 +458,13 @@ func TestAnIssueThatRanBeforeTheStepKeyKeepsItsRows(t *testing.T) {
 	r.finish(agent, "test", testCompletion(stepRecordsHead), phase.Reviewing)
 	r.worker(claim.RoleReviewer)
 	kept := r.latestStepRun(1)
-	left := r.stepRowsNow()
+	var left []string
 	if row := r.phaseOf(claim.RoleImplementer); row.LastHandoff == "" {
 		t.Fatal("the implementer's row names no handoff record before the rollback")
 	}
 	r.restartWith(func() {
+		r.rollBackBeforeClaimSessionAgent()
+		left = r.stepRowsNow()
 		r.rollBackClaimSessionAgent()
 		r.rollBackStepKey()
 		if key := r.phasesKey(); key != "issue, role" {

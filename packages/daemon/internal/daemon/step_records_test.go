@@ -258,18 +258,18 @@ var stepRecordsSeven = []stepWant{
 // run is open and the outbox holds the issue's step records and its other writes unsent, beside a
 // count of starts of each step that ran. With the daemon stopped, the operator's ways back run,
 // newest release first, following the guide's dependency order rather than their stamps.
-// Declared waits go first, then the step commits (rollBackStepCommits), then stored step runs, then
-// task attestations. The run rollback folds step_starts to each place's latest run and preserves its
-// entry for the earlier release. Concurrent-task and claim-keyed wake additions precede claim-token,
-// production-check and older releases. The cap-prompt rollback runs too, so the roll forward must
-// restore its outbox kind.
+// The legacy reviewer and wait rollbacks precede stored step runs and task attestations. The run
+// rollback folds step_starts to each place's latest run and preserves its entry for the earlier
+// release. The rest of that release precedes main's pull-request keys, step commits, status-write
+// conversion, sign-off wake and claim-token rollbacks. The cap-prompt rollback runs too, so the
+// roll forward must restore its outbox kind.
 //
 // Every outbox row and folded start count stands after the phase-key and step-record rollbacks.
 // Then the owner-plan rollback drops plan rows before the earlier daemon moves the issue. The
 // newer image re-applies each removed migration and continues the walk on its backfilled default
 // plan. The interrupted implementer keeps its original record and stopped moment; each tester
-// run gets its own record. The selected rollback keeps the claim-start task and per-role claim
-// entry columns, which this rig's store still names. It is not a full ship-order proof.
+// run gets its own record. The boot re-applies the dropped claim columns before re-observing live
+// workers. This selected rollback does not exercise every shipped way back.
 func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -300,34 +300,18 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// Remove the newer declared waits and then the step commits before folding runs, then undo the
-	// older attestations.
-	r.exec(r.wayBackEnding("_step_run_waits.up.sql"))
-	r.rollBackStepCommits()
-	r.rollBackStepRuns()
-	r.exec(r.wayBackEnding("_task_attestations.up.sql"))
+	r.rollBackBeforeClaimSessionAgent()
 	folded := r.storeRows(stepRecordsStartRows)
 	if len(folded) == 0 || len(folded) >= len(starts) {
 		t.Fatalf("the step runs' way back left step_starts %q of %q, want one row for each place, fewer than the runs", folded, starts)
 	}
 	starts = folded
-	for _, suffix := range []string{"_plan_added.up.sql", "_task_pull_request_kinds.up.sql", "_join_wait.up.sql",
-		"_idle_decline_claim.up.sql", "_pod_wake_backstop_claim.up.sql"} {
-		r.exec(r.wayBackEnding(suffix))
-	}
-	r.rollBackClaimTokens()
-	r.exec(r.wayBackEnding("_production_check_of_each_merge.up.sql"))
-	r.rollBackClaimLaunchFailureTimes()
-	r.rollBackClaimStartingSince()
-	r.rollBackCapPrompt()
-	r.rollBackReleaseCyberPolicyHolds()
-	r.rollBackStackedSnapshotsAndTreeRun()
-	r.rollBackDeliveryBranch()
-	r.rollBackStepWaits()
-	r.rollBackHeldTask()
 	r.rollBackClaimSessionAgent()
 	outbox := r.storeRows(stepRecordsOutboxRows)
 	r.rollBackStepKey()
+	for _, suffix := range []string{"_idle_decline_claim.up.sql", "_pod_wake_backstop_claim.up.sql"} {
+		r.exec(r.wayBackEnding(suffix))
+	}
 	r.rollBackStepRecords()
 	// The way back keeps the moment of the rollback beside the issue's witness, and the roll forward
 	// writes it as the end of a run the earlier release ended (step_starts_rollback.taken_at).
@@ -471,6 +455,36 @@ func (r *stepRecordsRig) phaseOf(role claim.Role) record.PhaseRow {
 	return record.PhaseRow{}
 }
 
+// rollBackBeforeClaimSessionAgent runs the required newer ways back in the release order of
+// docs/rollbacks/20261207052831_step_runs.md and the older-release order it links. The step-run
+// way back copies run entries onto the historical phases rows and restores step_starts.agent,
+// which the claim-session-agent migration must read when the daemon rolls forward again.
+// Both upgrade walks use this prefix with the daemon stopped, before the session-agent and
+// phase-key ways back. The status-write conversion keeps its version row, as its procedure requires.
+func (r *stepRecordsRig) rollBackBeforeClaimSessionAgent() {
+	r.t.Helper()
+	r.rollBackStepRuns()
+	r.exec(r.wayBackEnding("_task_attestations.up.sql"))
+	for _, suffix := range []string{"_claim_role_change.up.sql", "_claim_role_entries.up.sql", "_plan_added.up.sql",
+		"_claim_start_plan_task.up.sql", "_task_pull_request_kinds.up.sql", "_join_wait.up.sql",
+		"_next_change_follows_repo.up.sql", "_pull_requests_by_repository_and_number.up.sql"} {
+		r.exec(r.wayBackEnding(suffix))
+	}
+	r.rollBackStepCommits()
+	r.exec(strings.ReplaceAll(r.wayBackEnding("_status_write_ids.up.sql"), "<PROJECT>", r.cfg.Project))
+	r.exec(r.wayBackEnding("_sign_off_wake.up.sql"))
+	r.rollBackClaimTokens()
+	r.exec(r.wayBackEnding("_production_check_of_each_merge.up.sql"))
+	r.rollBackClaimLaunchFailureTimes()
+	r.rollBackReleaseCyberPolicyHolds()
+	r.rollBackClaimStartingSince()
+	r.rollBackCapPrompt()
+	r.rollBackStackedSnapshotsAndTreeRun()
+	r.rollBackDeliveryBranch()
+	r.rollBackStepWaits()
+	r.rollBackHeldTask()
+}
+
 // rollBackStepRecords runs the way back the roll forward's migration carries in its header
 // (migrations.WayBack), as an operator runs it with the daemon stopped.
 func (r *stepRecordsRig) rollBackStepRecords() {
@@ -482,37 +496,31 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 	r.exec(block)
 }
 
-// rollBackStepRuns runs the way back of the release that stores one row for each run of a step,
-// after newer dependent migrations, the step commits' last of them (rollBackStepCommits), and
-// before the older ways back this rig exercises (docs/rollbacks/20261207052831_step_runs.md). It
-// folds step_starts to each place's latest run, names its claim agent again, restores the key
-// (issue, task, kind, place), and drops the columns that migration added. It restores
-// claim_agent_from_steps from 20261203110224_claim_session_agent and deletes its version row, so
-// the step-record way back reads the table it was written for.
+// rollBackStepRuns runs the newer legacy-reviewer and wait ways back before folding stored runs,
+// as docs/rollbacks/20261207052831_step_runs.md requires. It leaves the commit columns for the
+// older step-commits way back and restores the sign-off columns for sign-off wake. It also
+// restores claim_agent_from_steps to read agent, so the claim-session-agent roll forward can
+// recreate that function before the step-run roll forward changes it to read claim again.
 func (r *stepRecordsRig) rollBackStepRuns() {
 	r.t.Helper()
-	r.exec(r.wayBackEnding("_step_runs.up.sql"))
+	for _, suffix := range []string{"_legacy_reviewer_runs.up.sql", "_children_wait_owner.up.sql",
+		"_step_run_waits.up.sql", "_step_runs.up.sql"} {
+		r.exec(r.wayBackEnding(suffix))
+	}
 }
 
-// rollBackStepCommits runs the way back of the step commits, in the header of the migration whose
-// name ends _step_commits.up.sql, as an operator runs it with the daemon stopped, after the declared
-// waits' way back, whose migration stands above it, and before the step runs' and every other
-// (docs/kubernetes.md, docs/rollbacks/20261208143936_step_commits.md): it takes the keys
-// startCommit and endCommit off each queued step record and off each kept start
-// (step_starts.record), drops step_starts.start_commit and step_starts.end_commit and deletes its
-// version row, so the roll forward adds the columns again. It touches nothing any way back after
-// it reads.
+// rollBackStepCommits runs after the step-run release and main's pull-request-key release, before
+// status-write conversion and sign-off wake (docs/rollbacks/20261208143936_step_commits.md).
+// It strips startCommit and endCommit from queued records and kept starts, drops the commit
+// columns, and removes its version row so the roll forward adds the columns again.
 func (r *stepRecordsRig) rollBackStepCommits() {
 	r.t.Helper()
 	r.exec(r.wayBackEnding("_step_commits.up.sql"))
 }
 
-// rollBackClaimTokens runs the ways back of the three migrations that mark a release's claims by
-// their tokens, key a pod resume by its claim and mark a claim's step suspension, as an operator
-// runs them with the daemon stopped, in that order, after the step commits' and the step runs'
-// (rollBackStepCommits, rollBackStepRuns) and before every other way back of the rollback, since
-// their releases reached main after every other release it undoes but those two, whatever their
-// stamps (docs/kubernetes.md, and each one's rollback file under docs/rollbacks/): the release
+// rollBackClaimTokens runs the release-claims, pod-resume and step-suspension ways back, in that
+// order, after sign-off wake and before production checks (docs/rollbacks/20261207052831_step_runs.md
+// and the older-release order in docs/rollbacks/20261117034837_issue_plans.md): the release
 // suspends claims', in the header of the migration whose name ends
 // _release_suspends_claims.up.sql, which writes each mark in flight back as the role each of its
 // tokens names and drops pod_releases.claims; the pod resume claim's, in the header of the one
@@ -537,15 +545,15 @@ func (r *stepRecordsRig) rollBackClaimLaunchFailureTimes() {
 	r.exec(r.wayBackEnding("_claim_launch_failure_times.up.sql"))
 }
 
-// rollBackReleaseCyberPolicyHolds removes that release's version after cap prompt and before
-// the stacked merge snapshots, so the roll forward re-applies it.
+// rollBackReleaseCyberPolicyHolds removes that release's version after launch failures and before
+// the starting time, so the roll forward re-applies it.
 func (r *stepRecordsRig) rollBackReleaseCyberPolicyHolds() {
 	r.t.Helper()
 	r.exec(r.wayBackEnding("_release_cyber_policy_holds.up.sql"))
 }
 
-// rollBackClaimStartingSince runs the starting-time way back after launch failures. It drops
-// claims.starting_since and removes its version row, without changing outbox or run rows.
+// rollBackClaimStartingSince runs after release holds. It drops claims.starting_since and removes
+// its version row, without changing outbox or run rows.
 func (r *stepRecordsRig) rollBackClaimStartingSince() {
 	r.t.Helper()
 	r.exec(r.wayBackEnding("_claim_starting_since.up.sql"))
@@ -566,9 +574,8 @@ func (r *stepRecordsRig) rollBackCapPrompt() {
 	r.exec(r.wayBackEnding("_cap_prompt.up.sql"))
 }
 
-// rollBackStackedSnapshotsAndTreeRun runs the stacked snapshot and tree-run ways back after the
-// selected newer-release rollbacks, the release holds' (rollBackReleaseCyberPolicyHolds) last of
-// them. The snapshots' rollback removes its version row; tree run also restores design_news_current,
+// rollBackStackedSnapshotsAndTreeRun runs the stacked snapshot and tree-run ways back after cap
+// prompt. The snapshots' rollback removes its version row; tree run also restores design_news_current,
 // design_news_credits, design_news_openings and step_run_witness to the earlier definitions. Thus
 // the step-record rollback reads its own release's witness. Both version rows are removed for the
 // roll forward.
@@ -589,8 +596,7 @@ func (r *stepRecordsRig) rollBackDeliveryBranch() {
 
 // rollBackStepWaits runs the ways back of the step wait's two migrations as an operator runs them
 // with the daemon stopped, after the delivery branch and before the held task. Both version rows
-// are removed so the roll forward adds their columns to the recreated plan_tasks table. The newer
-// claim-start task column remains because this rig's current store names it in claim writes.
+// are removed so the roll forward adds their columns to the recreated plan_tasks table.
 func (r *stepRecordsRig) rollBackStepWaits() {
 	r.t.Helper()
 	for _, suffix := range []string{"_waited_starts.up.sql", "_step_wait.up.sql"} {
