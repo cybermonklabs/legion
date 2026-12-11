@@ -30,7 +30,7 @@ import { compareStep, holdsForm, placeCaretInTask, type StepReading } from "./ke
 import { openLiveDocument } from "./mounts";
 import { PROJECT } from "./rows";
 import { seedDocument } from "./seed";
-import { type RowEvidence, settledEditor } from "./surfaces";
+import { markExtent, type RowEvidence, settledEditor } from "./surfaces";
 import { blockIdsOf, comparable } from "./trees";
 
 /** Two documents holding one fixture's tree, each open live on its build, writable and settled. */
@@ -296,19 +296,19 @@ export async function runTransition(
 }
 
 /** Asserts the head draws its one comment as `marked` says: the page's selection covering it and
- *  its box drawing a mark of an extent above zero (`DrawnMark`), or neither. It paints no glyph of
+ *  its box drawing a mark no wider than a caret (`markExtent`), or neither. It paints no glyph of
  *  the comment either way. */
 function expectMark(reading: StepReading, marked: boolean): void {
   expect(
     reading.head.html.map((node) => ({
-      marked: node.mark !== null,
+      mark: markExtent(node),
       selected: node.selected,
       shown: node.shown,
     })),
     `${reading.step}: the selection ${marked ? "covers" : "leaves"} the comment, whose box ${
-      marked ? "draws its mark" : "draws no mark"
+      marked ? "draws its mark, the width of a caret," : "draws no mark"
     } and no glyph`
-  ).toEqual([{ marked, selected: marked, shown: false }]);
+  ).toEqual([{ mark: marked ? "caret-wide" : "none", selected: marked, shown: false }]);
 }
 
 /** Runs `row` on `pair`: from the caret at the row's offset, compares and records the start, the

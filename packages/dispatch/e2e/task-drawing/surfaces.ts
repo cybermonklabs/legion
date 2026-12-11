@@ -296,11 +296,22 @@ export function expectHtmlFollowsPredicate(
   );
 }
 
-/** Asserts that each `html` node the editor hides draws its mark exactly while the editor's own
- *  selection covers it whole - a node selection of it, or a text or whole-document selection
- *  across it - as the live editor marks it, and that no other `html` node draws one. A node is
- *  hidden where the tree's own occurrence at that place is the form's comment
- *  (`expectHtmlFollowsPredicate`). */
+/** The widest a selected hidden comment's mark may be and still be the width of a caret: the
+ *  live editor's mark is a 1 px outline on each side of a box of zero width, 2 px in all, and a
+ *  browser draws its caret 1 or 2 px wide. */
+export const CARET_MARK_MAX_WIDTH = 3;
+
+/** How an `html` node's element draws its mark: none, one no wider than a caret, or a wider one. */
+export function markExtent(node: DrawnHtml): "none" | "caret-wide" | "wider" {
+  if (node.mark === null) return "none";
+  return node.mark.width <= CARET_MARK_MAX_WIDTH ? "caret-wide" : "wider";
+}
+
+/** Asserts that each `html` node the editor hides draws a mark the width of a caret exactly while
+ *  the editor's own selection covers it whole - a node selection of it, or a text or
+ *  whole-document selection across it - as the live editor marks it, and that no other `html`
+ *  node draws one. A node is hidden where the tree's own occurrence at that place is the form's
+ *  comment (`expectHtmlFollowsPredicate`). */
 export function expectMarksFollowSelection(
   state: EditorState,
   occurrences: readonly HtmlOccurrence[],
@@ -319,11 +330,11 @@ export function expectMarksFollowSelection(
     );
   };
   expect(
-    state.html.map((node) => ({ marked: node.mark !== null, value: node.value })),
-    `${what}: each hidden html node draws its mark exactly while the selection covers it`
+    state.html.map((node) => ({ mark: markExtent(node), value: node.value })),
+    `${what}: each hidden html node draws a mark the width of a caret exactly while the selection covers it`
   ).toEqual(
     state.html.map((node, index) => ({
-      marked: occurrences[index]?.qualifies === true && covers(node.position),
+      mark: occurrences[index]?.qualifies === true && covers(node.position) ? "caret-wide" : "none",
       value: node.value,
     }))
   );
