@@ -1,4 +1,5 @@
 import {
+  Fragment,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
@@ -9,8 +10,9 @@ import {
   useRef,
   useState,
 } from "react";
+import { Link } from "react-router-dom";
 
-import type { Actor, DisplayTree } from "../../../api/types";
+import type { DisplayTree } from "../../../api/types";
 import { pageFailedText, pageHeaderControl } from "../../../theme/classes";
 import { pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { getAskThread, rewriteAsk } from "../../ask-body/ask-writes";
@@ -19,9 +21,25 @@ import { cardPaths, fromEntry } from "../../decision-card/adapters";
 import type { CardPaths } from "../../decision-card/DecisionCard";
 import { useAskAnswerForm } from "../../inbox/useAskAnswerForm";
 import { useAgentText } from "../../refs/AgentName";
+import { buildIssuePath } from "../../refs/page-routes";
 import { appKeymap, useKeymap } from "../../shell/keymap";
+import { criterionNodeAuthor } from "../criteria-view/criteria-model";
 import { decisionQuestion, projectDecisionsItems } from "../decisions-filter/decisions-items";
 import type { AskEntry, DecisionsEntry } from "../decisions-filter/decisions-parts";
+import { GraphDeleteDialog } from "../graph-editing/GraphDeleteDialog";
+import { GraphDraftNode } from "../graph-editing/GraphDraftNode";
+import { GraphEditStatus } from "../graph-editing/GraphEditStatus";
+import { GraphNodeMenu } from "../graph-editing/GraphNodeMenu";
+import { graphNodeFacts, pendingWords } from "../graph-editing/graph-editing-model";
+import { useGraphEditing } from "../graph-editing/useGraphEditing";
+import { CanonicalLenses, useCanonicalLensControls } from "../lenses-view/CanonicalLenses";
+import { ConstraintList } from "../lenses-view/Constraints";
+import { LensControl, LensMenuItems } from "../lenses-view/LensControl";
+import type { LensActionsRenderer } from "../lenses-view/LensList";
+import { canonicalConstraint, canonicalNodeAddress } from "../lenses-view/canonical-lenses";
+import { lensNodeId } from "../lenses-view/lens-model";
+import { NodeEditor } from "../node-editor/NodeEditor";
+import type { NodeEditorTransport } from "../node-editor/node-editor-state";
 import { SharedNodeRow } from "../NodeRow";
 import { shortDay } from "../node-time";
 import { MemoSurface } from "../outline/MemoSurface";
@@ -45,6 +63,7 @@ import {
   SharedNodeItem,
   type SharedNodeItemProps,
 } from "../outline/SharedNodeItem";
+import { type ReplyItem, type StatementItem, useOutlineWriter } from "../outline-writer";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, EMPTY_STATE_LINES, GRAPH_WORDS, SETTLE_WORDS } from "../page-words";
 import { RowText, withoutDirectiveLines } from "../RowText";
@@ -62,6 +81,8 @@ export interface GraphViewBodyProps {
   readonly issueKey: string;
   readonly view?: "conversation" | "graph";
   readonly ownerMode?: "document" | "node";
+  readonly nodeEditorTransport?: NodeEditorTransport;
+  readonly isClosed?: boolean;
   /** Graph's canonical answer as projected (`projectOutline(pages, "graph")`); undefined while
    *  its first page is out, which draws the tree with no row and no empty-state sentence. */
   readonly source: OutlineSource | undefined;
@@ -157,9 +178,8 @@ interface RowViewProps {
  * - A node draws its first 50 children, then a control with the exact remaining count.
  * - A focused proposed row has Settle, which `f` presses (`node-settle.ts`).
  * - The memo the read marks is no row; its surface stands over the outline.
- * - The view writes no structure: it draws no create, retype, move or delete control, and each
- *   row says its menu's admission for the owner's mode (`data-graph-menu`), which for a document
- *   holds Lens alone.
+ * - Structural write components share one controller. Until native routes are bound its
+ *   transport stays undefined; a document-mode menu offers Lens alone.
  */
 export function GraphViewBody({
   addressActs,
@@ -167,7 +187,9 @@ export function GraphViewBody({
   allocatedFrameWidthPx,
   drawMemo = true,
   failure,
+  isClosed = false,
   issueKey,
+  nodeEditorTransport,
   onAddressDrawn,
   onNextPage,
   onSettled,
@@ -180,6 +202,9 @@ export function GraphViewBody({
   source,
 }: GraphViewBodyProps): ReactNode {
   const [zoomId, setZoomId] = useState<string | undefined>(undefined);
+  const lenses = useCanonicalLensControls(issueKey, view);
+  const writer = useOutlineWriter();
+  const ownerMode = givenOwnerMode ?? "document";
   const whole = useMemo(
     () =>
       source === undefined
@@ -245,6 +270,62 @@ export function GraphViewBody({
     hasRowFocus: rowHasFocus,
     nodeId: focusedRow?.nodeId,
   });
+  const focusNode = (id: string) => rowElement(tree.current, id)?.focus({ preventScroll: true });
+  const editing = useGraphEditing({
+    onFocusNode: focusNode,
+    onGone: () => {
+      tree.current?.querySelector<HTMLElement>(ROW)?.focus({ preventScroll: true });
+    },
+    onReread: () => onSettled(focusedRow?.nodeId ?? issueKey),
+    onUnfold: (id) => setFolds(new Set([...folds].filter((held) => held !== id))),
+    reader,
+    transport: undefined,
+    view,
+  });
+  const renderLensActions: LensActionsRenderer = (target, triggeredBy) => {
+    if (view !== "graph" || source === undefined) return null;
+    const row = model.placements.get(lensNodeId(target.address))?.[0];
+    if (row === undefined) return null;
+    return (
+      <GraphNodeMenu
+        editing={editing}
+        facts={graphNodeFacts(row, source, {
+          closed: isClosed,
+          issueKey,
+          ownerMode,
+          transportReady: false,
+        })}
+        placementKey={row.placementKey}
+        renderLensItems={(close) => (
+          <LensMenuItems
+            {...lenses}
+            close={close}
+            issueKey={row.node.issue ?? issueKey}
+            target={target}
+            triggeredBy={triggeredBy}
+          />
+        )}
+        view={view}
+      />
+    );
+  };
+  const lensChildren = useMemo(() => {
+    const ids = new Set<string>();
+    if (source === undefined) return ids;
+    for (const node of source.nodes.values()) {
+      if (
+        outlineKind(node) === "lens" &&
+        node.parent !== null &&
+        (model.placements.has(node.parent.id) || node.parent.id === model.memo?.id)
+      ) {
+        ids.add(node.id);
+      }
+    }
+    for (const node of source.nodes.values()) {
+      if (node.parent !== null && ids.has(node.parent.id)) ids.add(node.id);
+    }
+    return ids;
+  }, [model, source]);
   const [shown, setShown] = useState<ReadonlyMap<string, number>>(() => new Map());
   const entries = useMemo(
     () =>
@@ -363,7 +444,6 @@ export function GraphViewBody({
     moveToRow(to);
   };
 
-  const ownerMode = givenOwnerMode ?? (source?.pages[0]?.converted === true ? "node" : "document");
   const cardLinks = paths ?? cardPaths(issueKey, undefined);
   const line =
     failure === undefined ? null : (
@@ -383,6 +463,14 @@ export function GraphViewBody({
       {drawMemo && model.memo !== undefined ? (
         <div className="mb-3 min-w-0" {...authorText}>
           <MemoSurface nodeId={model.memo.id}>{renderText(model.memo)}</MemoSurface>
+          {source === undefined ? null : (
+            <CanonicalLenses
+              controls={lenses}
+              node={model.memo}
+              renderActions={renderLensActions}
+              source={source}
+            />
+          )}
         </div>
       ) : null}
       {model.breadcrumbs.length === 0 ? null : (
@@ -466,11 +554,113 @@ export function GraphViewBody({
             );
           }
           const { row } = entry;
+          if (lensChildren.has(row.nodeId)) return null;
+          const target = { ...row.node, address: canonicalNodeAddress(row.node) };
+          const menu =
+            view === "graph" && source !== undefined ? (
+              <GraphNodeMenu
+                editing={editing}
+                facts={graphNodeFacts(row, source, {
+                  closed: isClosed,
+                  issueKey,
+                  ownerMode,
+                  transportReady: false,
+                })}
+                placementKey={row.placementKey}
+                renderLensItems={(close) => (
+                  <LensMenuItems
+                    {...lenses}
+                    close={close}
+                    issueKey={row.node.issue ?? issueKey}
+                    target={target}
+                  />
+                )}
+                view={view}
+              />
+            ) : (
+              <LensControl {...lenses} issueKey={row.node.issue ?? issueKey} target={target} />
+            );
+          const addressLink = (
+            <Link
+              className={pageHeaderControl}
+              tabIndex={-1}
+              to={buildIssuePath({
+                key: row.node.issue ?? issueKey,
+                kind: "graph",
+                node: row.nodeId,
+              })}
+              {...pageChrome}
+            >
+              {GRAPH_WORDS.address}
+            </Link>
+          );
+          if (row.kind === "constraint" && source !== undefined) {
+            return (
+              <Fragment key={row.placementKey}>
+                <ConstraintList
+                  constraints={[canonicalConstraint(row.node)]}
+                  controls={lenses}
+                  renderActions={() => (
+                    <>
+                      {addressLink}
+                      {menu}
+                    </>
+                  )}
+                  view={view}
+                />
+                <CanonicalLenses
+                  controls={lenses}
+                  level={row.level}
+                  node={row.node}
+                  renderActions={renderLensActions}
+                  source={source}
+                />
+              </Fragment>
+            );
+          }
+          const author = criterionNodeAuthor(row.node);
+          const document = row.node.document;
+          const artifact =
+            document !== null && typeof document === "object" && "artifact_id" in document
+              ? document.artifact_id
+              : undefined;
+          const ownIssue = row.node.issue === undefined || row.node.issue === issueKey;
+          const reply: ReplyItem | StatementItem | undefined =
+            ownIssue &&
+            author !== undefined &&
+            (row.kind === "ask" || row.kind === "comment" || row.kind === "message")
+              ? { author, id: row.nodeId, kind: row.kind, text: row.node.text }
+              : ownIssue &&
+                  row.node.visibility !== "author" &&
+                  (row.kind === "requirement" || row.kind === "criterion") &&
+                  typeof artifact === "string"
+                ? {
+                    ...(author === undefined ? {} : { author }),
+                    artifact,
+                    id: row.nodeId,
+                    kind: "statement",
+                    text: withoutDirectiveLines(row.node.text),
+                  }
+                : undefined;
           const focused = focusWithin && focusedKey === row.placementKey;
           const held = settles.states.get(row.nodeId);
           const frame: RowFrame = {
             actions: (
               <>
+                {addressLink}
+                {reply === undefined || writer === undefined ? null : (
+                  <button
+                    className={pageHeaderControl}
+                    onClick={() => writer.replyTo(reply)}
+                    onMouseDown={keepRowFocus}
+                    tabIndex={-1}
+                    type="button"
+                    {...pageChrome}
+                  >
+                    {CONTROL_LABELS.reply}
+                  </button>
+                )}
+                {menu}
                 {focused && row.node.state === "proposed" ? (
                   <button
                     aria-busy={!maySettle(settles.states, row.nodeId)}
@@ -507,42 +697,67 @@ export function GraphViewBody({
             onFocus: () => setFocusedKey(row.placementKey),
             state: row.node.state,
             status:
-              held?.phase === "settling" ? (
-                <span data-settle-state="settling" {...pageChrome}>
-                  {SETTLE_WORDS.settling}
-                </span>
-              ) : held?.phase === "refused" ? (
-                <span
-                  className={pageFailedText}
-                  data-settle-refusal={held.refusal.kind}
-                  {...pageChrome}
-                >
-                  {held.refusal.sentence}
-                </span>
+              held?.phase === "settling" ||
+              held?.phase === "refused" ||
+              pendingWords(editing.state, row.nodeId) !== undefined ||
+              editing.state.notices.has(row.nodeId) ? (
+                <>
+                  <GraphEditStatus editing={editing} live={false} nodeId={row.nodeId} />
+                  {held?.phase === "settling" ? (
+                    <span data-settle-state="settling" {...pageChrome}>
+                      {SETTLE_WORDS.settling}
+                    </span>
+                  ) : held?.phase === "refused" ? (
+                    <span
+                      className={pageFailedText}
+                      data-settle-refusal={held.refusal.kind}
+                      {...pageChrome}
+                    >
+                      {held.refusal.sentence}
+                    </span>
+                  ) : null}
+                </>
               ) : undefined,
             tabStop: tabStopKey === row.placementKey,
             visibility: row.node.visibility,
           };
           return (
-            <GraphRowView
-              cardLinks={cardLinks}
-              disposition={{
-                anchorReady: false,
-                otherIssue: row.node.issue !== undefined && row.node.issue !== issueKey,
-                ownerMode,
-              }}
-              folds={folds}
-              frame={frame}
-              issueKey={issueKey}
-              key={row.placementKey}
-              onFoldsChange={setFolds}
-              record={records.get(row.nodeId)}
-              row={row}
-              words={renderText(row.node)}
-            />
+            <Fragment key={row.placementKey}>
+              <GraphRowView
+                cardLinks={cardLinks}
+                disposition={{
+                  anchorReady: false,
+                  otherIssue: row.node.issue !== undefined && row.node.issue !== issueKey,
+                  ownerMode,
+                }}
+                folds={folds}
+                frame={frame}
+                issueKey={issueKey}
+                isClosed={isClosed}
+                nodeEditorTransport={nodeEditorTransport}
+                onFoldsChange={setFolds}
+                record={records.get(row.nodeId)}
+                row={row}
+                words={renderText(row.node)}
+              />
+              {source === undefined || folds.has(row.nodeId) ? null : (
+                <CanonicalLenses
+                  controls={lenses}
+                  level={row.level}
+                  node={row.node}
+                  renderActions={renderLensActions}
+                  source={source}
+                />
+              )}
+            </Fragment>
           );
         })}
       </div>
+      <GraphDraftNode editing={editing} returnTo={(id) => rowElement(tree.current, id) ?? null} />
+      <GraphDeleteDialog
+        editing={editing}
+        returnTo={(id) => rowElement(tree.current, id) ?? null}
+      />
       {entries.length === 0 ? null : line}
       {source === undefined || source.nextCursor === null || onNextPage === undefined ? null : (
         <div className="min-w-0 pb-4">
@@ -576,12 +791,7 @@ function GraphAttribution({ issueKey, row }: { issueKey: string; row: GraphRow }
       </span>
     );
   }
-  const author = node.author[0];
-  const kind = author?.kind === "person" ? "user" : author?.kind;
-  const actor =
-    typeof author?.id === "string" && typeof kind === "string"
-      ? ({ ...author, id: author.id, kind } as Actor)
-      : undefined;
+  const actor = criterionNodeAuthor(node, row.kind === "reading");
   return (
     <>
       {node.issue === undefined || node.issue === issueKey ? null : (
@@ -606,12 +816,16 @@ function GraphAttribution({ issueKey, row }: { issueKey: string; row: GraphRow }
  *  question or a decision the read holds no record of is still drawn whole, as a plain row. */
 function GraphRowView({
   cardLinks,
+  isClosed,
   issueKey,
+  nodeEditorTransport,
   record,
   ...view
 }: RowViewProps & {
   readonly cardLinks: CardPaths;
+  readonly isClosed: boolean;
   readonly issueKey: string;
+  readonly nodeEditorTransport: NodeEditorTransport | undefined;
   readonly record: DecisionsEntry | undefined;
 }): ReactNode {
   const { disposition, folds, frame, onFoldsChange, row, words } = view;
@@ -648,7 +862,34 @@ function GraphRowView({
     };
     return <SharedNodeItem {...item} content={content} />;
   }
-  return <SharedNodeItem {...item} content={{ kind: "text", renderText: () => words }} />;
+  return (
+    <SharedNodeItem
+      {...item}
+      content={{
+        kind: "text",
+        renderText: () =>
+          disposition.ownerMode === "node" && nodeEditorTransport !== undefined ? (
+            <NodeEditor
+              isClosed={isClosed}
+              nodeId={row.nodeId}
+              onReturnToRow={() => {
+                document.activeElement
+                  ?.closest<HTMLElement>("[data-node-row]")
+                  ?.focus({ preventScroll: true });
+              }}
+              ownerMode="node"
+              protectedContent={row.node.kind === "issue"}
+              readOnly={row.node.read_only === true}
+              transport={nodeEditorTransport}
+            >
+              {words}
+            </NodeEditor>
+          ) : (
+            words
+          ),
+      }}
+    />
+  );
 }
 
 /** A question's row: the shared ask body over the ask the read holds, in the page's palette. */

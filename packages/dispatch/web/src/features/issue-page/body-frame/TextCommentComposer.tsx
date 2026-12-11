@@ -17,6 +17,8 @@ import { createPortal } from "react-dom";
 
 import { card, focusVisibleRing, linkText } from "../../../theme/shell-classes";
 import type { ComposerKind } from "../../conversation/composer-model";
+import { authorText, pageChrome } from "../page-structure";
+import { TEXT_COMMENT_ANSWERS, TEXT_THREAD_WORDS } from "../page-words";
 import { useReadOnlyTextCaret } from "./read-only-caret";
 import {
   admitTextSelection,
@@ -59,7 +61,7 @@ export function useTextCommentComposerState(): CommentComposerState {
 export type TextCommentSendAnswer =
   | {
       readonly kind: "accepted";
-      readonly id: string;
+      readonly id: string | undefined;
       readonly quoteKept: boolean;
       readonly quoteChanged?: boolean;
     }
@@ -297,7 +299,7 @@ export function TextCommentComposer({
     } catch (error) {
       sent.current = false;
       dispatch({
-        reason: error instanceof Error ? error.message : "The comment was not sent.",
+        reason: error instanceof Error ? error.message : TEXT_COMMENT_ANSWERS.failed,
         type: "refused",
       });
       return;
@@ -308,11 +310,13 @@ export function TextCommentComposer({
       dispatch({ reason: answer.reason, type: "refused" });
       return;
     }
-    onSent?.(answer, {
-      id: answer.id,
-      nodeId: node.id,
-      placement: answer.quoteKept ? "thread" : "reply-row",
-    });
+    if (answer.id !== undefined) {
+      onSent?.(answer, {
+        id: answer.id,
+        nodeId: node.id,
+        placement: answer.quoteKept ? "thread" : "reply-row",
+      });
+    }
     dispatch({ id: answer.id, quoteKept: answer.quoteKept, type: "accepted" });
     wordsRef.current?.ownerDocument.getSelection()?.removeAllRanges();
     setSelected(undefined);
@@ -322,7 +326,7 @@ export function TextCommentComposer({
     state.selection === undefined || !open ? null : (
       <form
         aria-busy={pending || undefined}
-        aria-label="Comment composer"
+        aria-label={TEXT_THREAD_WORDS.composer}
         className={`min-w-0 space-y-2 rounded-xl border p-3 ${card}`}
         data-comment-composer=""
         data-composer-state={state.phase}
@@ -335,11 +339,15 @@ export function TextCommentComposer({
         }}
         onSubmit={(event) => void submit(event)}
       >
-        <blockquote className="whitespace-pre-wrap border-l-2 pl-2">
+        <blockquote className="whitespace-pre-wrap border-l-2 pl-2" {...authorText}>
           {state.selection.quote}
         </blockquote>
-        <label className="block text-sm" htmlFor={fieldId}>
-          {kind === "ask" ? "Ask" : kind === "suggestion" ? "Suggest" : "Comment"}
+        <label className="block text-sm" htmlFor={fieldId} {...pageChrome}>
+          {kind === "ask"
+            ? TEXT_THREAD_WORDS.ask
+            : kind === "suggestion"
+              ? TEXT_THREAD_WORDS.suggest
+              : TEXT_THREAD_WORDS.comment}
         </label>
         <textarea
           className={`block min-h-24 w-full min-w-0 rounded border p-2 ${focusVisibleRing}`}
@@ -351,8 +359,8 @@ export function TextCommentComposer({
         />
         {state.announcement === "" ? null : <p role="status">{state.announcement}</p>}
         <div className="flex flex-wrap gap-3">
-          <button disabled={pending || state.draft.trim() === ""} type="submit">
-            {pending ? "Sending…" : "Send"}
+          <button disabled={pending || state.draft.trim() === ""} type="submit" {...pageChrome}>
+            {pending ? TEXT_THREAD_WORDS.sending : TEXT_THREAD_WORDS.send}
           </button>
           <button
             className={linkText}
@@ -363,8 +371,9 @@ export function TextCommentComposer({
               wordsRef.current?.closest<HTMLElement>("[data-node-id]")?.focus();
             }}
             type="button"
+            {...pageChrome}
           >
-            Cancel
+            {TEXT_THREAD_WORDS.cancel}
           </button>
         </div>
       </form>
@@ -385,8 +394,9 @@ export function TextCommentComposer({
             top: selected.top,
           }}
           type="button"
+          {...pageChrome}
         >
-          Comment
+          {TEXT_THREAD_WORDS.comment}
         </button>
       )}
       {composerHost == null || form === null ? form : createPortal(form, composerHost)}

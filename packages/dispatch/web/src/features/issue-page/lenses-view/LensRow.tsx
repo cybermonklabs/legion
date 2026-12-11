@@ -35,9 +35,11 @@ export function LensAttribution({
       <span data-node-author="" {...authorText}>
         {names.author(actor)}
       </span>
-      <time dateTime={time} {...authorText}>
-        {shortDay(time)}
-      </time>
+      {time === "" ? null : (
+        <time dateTime={time} {...authorText}>
+          {shortDay(time)}
+        </time>
+      )}
     </>
   );
 }

@@ -61,6 +61,7 @@ function CanonicalSpecSlot({
             addressActs={acts}
             allocatedFrameWidthPx={width}
             onAddressDrawn={onAddressDrawn}
+            ownerMode="document"
             reveal={reveal}
             source={outline.source}
           />

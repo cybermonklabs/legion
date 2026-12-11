@@ -2,11 +2,34 @@ import { freeze } from "./page-structure";
 import type { PartWords } from "./page-words-parts";
 
 export const GRAPH_WORDS = freeze({
+  address: "Open in Graph",
   left: "left",
   more: "Show more",
   next_children: "Show the next 50",
   zoom_in: "Zoom in",
   zoom_path: "Zoom path",
+});
+
+export const TEXT_THREAD_WORDS = freeze({
+  ask: "Ask",
+  cancel: "Cancel",
+  comment: "Comment",
+  composer: "Comment composer",
+  onText: "Comments on text",
+  send: "Send",
+  sending: "Sending…",
+  suggest: "Suggest",
+  threads: "Threads",
+});
+
+export const TEXT_COMMENT_ANSWERS = freeze({
+  changed: "The quoted words changed since you selected them.",
+  changedSent: "The quoted words changed. Your comment was sent.",
+  failed: "The comment was not sent.",
+  quoteGone: "The quoted text is no longer present.",
+  sent: "Comment sent.",
+  unbound: "This text has no comment transport.",
+  withoutQuote: "Your reply was sent without a quote. It is drawn as a reply row.",
 });
 
 export const SETTLE_WORDS = freeze({ act: "Settle", settling: "Settling…" });
@@ -138,6 +161,13 @@ export default {
       canonical_collection_refresh_failed: "Could not refresh Documents.",
     },
   },
-  unasked: [GRAPH_WORDS, SETTLE_WORDS, LENS_WORDS, PLAN_VIEW_WORDS, DOCUMENTS_WORDS],
-  answers: [SETTLE_REFUSAL_SENTENCES],
+  unasked: [
+    GRAPH_WORDS,
+    SETTLE_WORDS,
+    LENS_WORDS,
+    PLAN_VIEW_WORDS,
+    DOCUMENTS_WORDS,
+    TEXT_THREAD_WORDS,
+  ],
+  answers: [SETTLE_REFUSAL_SENTENCES, TEXT_COMMENT_ANSWERS],
 } as const satisfies PartWords;

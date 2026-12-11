@@ -1,4 +1,5 @@
 import {
+  Fragment,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -11,10 +12,26 @@ import { Link } from "react-router-dom";
 
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
-import { criterionNodeAuthor } from "../criteria-view/criteria-model";
+import {
+  ChildPlanTaskRow,
+  CriterionRow,
+  ReadingRow,
+  type ReadingRowProps,
+} from "../criteria-view/CriterionRows";
+import { WriteCriterionBox } from "../criteria-view/WriteCriterionBox";
+import {
+  criterionNodeAuthor,
+  projectChildPlanTasks,
+  projectCriteria,
+  projectReadings,
+} from "../criteria-view/criteria-model";
+import { CanonicalLenses, useCanonicalLensControls } from "../lenses-view/CanonicalLenses";
+import { LensControl } from "../lenses-view/LensControl";
+import { canonicalNodeAddress } from "../lenses-view/canonical-lenses";
 import { NodeMarks, SharedNodeRow } from "../NodeRow";
 import { shortDay } from "../node-time";
-import type { OutlineSource } from "../outline/outline-source";
+import { neutralKindMark, resolveNodeMarks } from "../outline/node-marks";
+import type { OutlineNode, OutlineSource } from "../outline/outline-source";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, EMPTY_STATE_LINES, NODE_STATE_WORDS, SPEC_WORDS } from "../page-words";
 import { RowText, withoutDirectiveLines } from "../RowText";
@@ -27,21 +44,37 @@ export function CanonicalSpecBody({
   addressActs,
   allocatedFrameWidthPx,
   onAddressDrawn,
+  ownerMode = "document",
   reveal,
   source,
 }: {
   readonly addressActs?: RefObject<AbortController | undefined>;
   readonly allocatedFrameWidthPx: number;
   readonly onAddressDrawn: (drawn: boolean) => void;
+  readonly ownerMode?: "document" | "node";
   readonly reveal?: string;
   readonly source: OutlineSource;
 }): ReactNode {
   const model = useMemo(() => projectSpecItems(source), [source]);
+  const issueKey = source.pages[0]?.issue ?? "";
+  const lenses = useCanonicalLensControls(issueKey, "spec");
+  const criteria = useMemo(() => projectCriteria(source), [source]);
+  const readings = useMemo(() => projectReadings(source, "spec"), [source]);
+  const childTasks = useMemo(() => projectChildPlanTasks(source, { view: "graph" }), [source]);
+  const nestedStatements = new Set(
+    criteria.flatMap((criterion) => criterion.statements.map((statement) => statement.nodeId))
+  );
+  const detachedReadings = useMemo(() => {
+    const decisions = new Set(
+      model.items.flatMap((item) => item.decisions.map((decision) => decision.nodeId))
+    );
+    return readings.filter((reading) => !decisions.has(reading.parentId ?? ""));
+  }, [model, readings]);
   const names = useAgentText();
   const tree = useRef<HTMLDivElement>(null);
   const landed = useRef<string | undefined>(undefined);
   const [focused, setFocused] = useState<string | undefined>(undefined);
-  const first = model.items[0]?.nodeId;
+  const first = model.items[0]?.nodeId ?? detachedReadings[0]?.nodeId;
   const tabStop = focused ?? (model.items.some((item) => item.nodeId === reveal) ? reveal : first);
   useLayoutEffect(() => {
     if (reveal === undefined) return;
@@ -76,6 +109,124 @@ export function CanonicalSpecBody({
     event.preventDefault();
     moveToRow(to);
   };
+  const drawReading = (reading: ReadingRowProps["item"], level = 2): ReactNode => (
+    <Fragment key={reading.placementKey}>
+      <ReadingRow
+        actions={
+          <LensControl
+            {...lenses}
+            target={{ ...reading.node, address: canonicalNodeAddress(reading.node) }}
+          />
+        }
+        allocatedFrameWidthPx={allocatedFrameWidthPx}
+        focused={focused === reading.nodeId}
+        item={reading}
+        level={level}
+        onFocus={() => setFocused(reading.nodeId)}
+        renderText={(held) => <RowText markdown={withoutDirectiveLines(held.text)} />}
+        tabStop={tabStop === reading.nodeId}
+      />
+      <CanonicalLenses controls={lenses} level={level} node={reading.node} source={source} />
+    </Fragment>
+  );
+  const drawNode = (
+    node: OutlineNode,
+    level = 1,
+    above: ReadonlySet<string> = new Set()
+  ): ReactNode => {
+    if (above.has(node.id)) return null;
+    const criterion = criteria.find((item) => item.nodeId === node.id);
+    const author = criterionNodeAuthor(node);
+    const producer = node.parent === null ? undefined : source.nodes.get(node.parent.id);
+    const frame = {
+      actions: (
+        <>
+          <LensControl {...lenses} target={{ ...node, address: canonicalNodeAddress(node) }} />
+          {producer === undefined ? null : (
+            <WriteCriterionBox
+              focused={focused === node.id}
+              issueKey={issueKey}
+              ownerMode={ownerMode}
+              target={producer}
+              targetIssue={producer.issue ?? issueKey}
+              transport={undefined}
+            />
+          )}
+        </>
+      ),
+      allocatedFrameWidthPx,
+      focused: focused === node.id,
+      level,
+      onFocus: () => setFocused(node.id),
+      tabStop: tabStop === node.id,
+    };
+    return (
+      <Fragment key={node.id}>
+        {criterion === undefined ? (
+          <SharedNodeRow
+            {...frame}
+            attribution={
+              <>
+                <span data-node-author="" {...authorText}>
+                  {names.author(author)}
+                </span>
+                {node.made_at === null ? null : (
+                  <time dateTime={node.made_at} {...authorText}>
+                    {shortDay(node.made_at)}
+                  </time>
+                )}
+              </>
+            }
+            issueKey={node.issue ?? issueKey}
+            kind={neutralKindMark("requirement")}
+            marks={resolveNodeMarks(node.state, node.visibility)}
+            nodeId={node.id}
+            nodeType="requirement"
+            parentId={node.parent?.id ?? null}
+            state={node.state}
+            visibility={node.visibility}
+            words={<RowText markdown={withoutDirectiveLines(node.text)} />}
+          />
+        ) : (
+          <CriterionRow
+            {...frame}
+            item={criterion}
+            renderText={(held) => <RowText markdown={withoutDirectiveLines(held.text)} />}
+          >
+            {criterion.statements.map((statement) =>
+              drawNode(statement.node, level + 1, new Set([...above, node.id]))
+            )}
+          </CriterionRow>
+        )}
+        <CanonicalLenses controls={lenses} level={level} node={node} source={source} />
+        {childTasks
+          .filter((task) => task.parentId === node.id)
+          .map((task) => (
+            <Fragment key={task.placementKey}>
+              <ChildPlanTaskRow
+                actions={
+                  <LensControl
+                    {...lenses}
+                    issueKey={task.issueKey}
+                    target={{ ...task.node, address: canonicalNodeAddress(task.node) }}
+                  />
+                }
+                allocatedFrameWidthPx={allocatedFrameWidthPx}
+                item={task}
+                level={level + 1}
+                renderText={(held) => <RowText markdown={withoutDirectiveLines(held.text)} />}
+              />
+              <CanonicalLenses
+                controls={lenses}
+                level={level + 1}
+                node={task.node}
+                source={source}
+              />
+            </Fragment>
+          ))}
+      </Fragment>
+    );
+  };
   return (
     <div
       aria-label={CONTROL_LABELS.tree}
@@ -90,7 +241,7 @@ export function CanonicalSpecBody({
         <p {...pageChrome}>{EMPTY_STATE_LINES.spec}</p>
       ) : null}
       {model.items.map((item) => {
-        const author = criterionNodeAuthor(item.node);
+        if (nestedStatements.has(item.nodeId)) return null;
         return (
           <div
             className="grid min-w-0 grid-cols-1 gap-x-6 min-[901px]:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]"
@@ -115,12 +266,18 @@ export function CanonicalSpecBody({
                       {SPEC_WORDS.decided_by}
                     </p>
                     <p {...authorText}>{names.author(decision.by)}</p>
-                    <div data-spec-source="">
-                      <RowText
-                        markdown={withoutDirectiveLines(
-                          typeof answer === "string" ? answer : (node?.text ?? decision.line)
-                        )}
-                      />
+                    <div
+                      data-canonical-text-surface=""
+                      data-node-id={decision.nodeId}
+                      data-spec-source=""
+                    >
+                      <div data-node-words="">
+                        <RowText
+                          markdown={withoutDirectiveLines(
+                            typeof answer === "string" ? answer : (node?.text ?? decision.line)
+                          )}
+                        />
+                      </div>
                       <Link
                         to={buildIssuePath({
                           key: source.pages[0]?.issue ?? "",
@@ -131,11 +288,23 @@ export function CanonicalSpecBody({
                       >
                         {SPEC_WORDS.whole_decision}
                       </Link>
+                      {node === undefined ? null : (
+                        <>
+                          <LensControl
+                            {...lenses}
+                            target={{ ...node, address: canonicalNodeAddress(node) }}
+                          />
+                          <CanonicalLenses controls={lenses} node={node} source={source} />
+                        </>
+                      )}
                     </div>
                     {decision.replaced ? (
                       <span {...pageChrome}>{NODE_STATE_WORDS.decision.replaced}</span>
                     ) : null}
                     <NodeMarks marks={decision.marks} place="state-line" />
+                    {readings
+                      .filter((reading) => reading.parentId === decision.nodeId)
+                      .map((reading) => drawReading(reading))}
                   </div>
                 );
               })}
@@ -143,37 +312,13 @@ export function CanonicalSpecBody({
                 <p {...pageChrome}>{EMPTY_STATE_LINES.spec_no_decision_one}</p>
               ) : null}
             </div>
-            <SharedNodeRow
-              allocatedFrameWidthPx={allocatedFrameWidthPx}
-              attribution={
-                <>
-                  <span data-node-author="" {...authorText}>
-                    {names.author(author)}
-                  </span>
-                  {item.node.made_at === null ? null : (
-                    <time dateTime={item.node.made_at} {...authorText}>
-                      {shortDay(item.node.made_at)}
-                    </time>
-                  )}
-                </>
-              }
-              focused={focused === item.nodeId}
-              issueKey={item.node.issue ?? source.pages[0]?.issue}
-              kind={item.kindMark}
-              level={1}
-              marks={item.marks}
-              nodeId={item.nodeId}
-              nodeType={item.kind}
-              onFocus={() => setFocused(item.nodeId)}
-              parentId={item.node.parent?.id ?? null}
-              state={item.node.state}
-              tabStop={tabStop === item.nodeId}
-              visibility={item.node.visibility}
-              words={<RowText markdown={withoutDirectiveLines(item.node.text)} />}
-            />
+            <div className="min-w-0" role="none">
+              {drawNode(item.node)}
+            </div>
           </div>
         );
       })}
+      {detachedReadings.map((reading) => drawReading(reading, 1))}
     </div>
   );
 }

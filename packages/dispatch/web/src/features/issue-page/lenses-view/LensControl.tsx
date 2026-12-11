@@ -63,19 +63,33 @@ export function LensControl(props: LensControlProps): ReactNode {
   return lensControlEligible(props.target) ? <EligibleLensControl {...props} /> : null;
 }
 
+/** Graph owns the surrounding menu; mounting these items is the lazy catalogue read. */
+export function LensMenuItems(
+  props: LensControlProps & { readonly close: () => void }
+): ReactNode {
+  return lensControlEligible(props.target) ? (
+    <EligibleLensControl {...props} menuItemsOnly />
+  ) : null;
+}
+
 function EligibleLensControl({
   api: lensApi = defaultLensApi,
   issueKey,
+  close,
   onLanded,
+  menuItemsOnly = false,
   placement = "row",
   reread,
   tabStop = true,
   target,
   triggeredBy,
   view,
-}: LensControlProps): ReactNode {
+}: LensControlProps & {
+  readonly close?: () => void;
+  readonly menuItemsOnly?: boolean;
+}): ReactNode {
   const client = useQueryClient();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(menuItemsOnly);
   const [state, dispatch] = useReducer(lensInvokeReducer, { phase: "lens-invoke/idle" });
   const wrapper = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -125,7 +139,7 @@ function EligibleLensControl({
   returnFocusRef.current = returnFocus;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || menuItemsOnly) return;
     const outside = (event: PointerEvent) => {
       if (!(event.target instanceof Node) || !wrapper.current?.contains(event.target)) {
         setOpen(false);
@@ -150,22 +164,27 @@ function EligibleLensControl({
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("keydown", onEscape, true);
     };
-  }, [open]);
+  }, [menuItemsOnly, open]);
 
   useLayoutEffect(() => {
-    if (open && (focusMenu.current || wrapper.current?.contains(document.activeElement))) {
+    if (
+      open &&
+      (menuItemsOnly || focusMenu.current || wrapper.current?.contains(document.activeElement))
+    ) {
       const first = menu.current?.querySelector<HTMLElement>('[role="menuitem"]');
       first?.focus();
       if (first !== null && first !== undefined) focusMenu.current = false;
     }
-  }, [open, catalogue.data]);
+  }, [open, catalogue.data, menuItemsOnly]);
 
   const pick = async (kind: LensKindRead) => {
     // The ref guards two presses before React commits the pending state.
     if (sending.current || state.phase === "lens-invoke/pending") return;
     sending.current = true;
-    returnFocus();
-    setOpen(false);
+    if (!menuItemsOnly) {
+      returnFocus();
+      setOpen(false);
+    }
     dispatch({ type: "pick", kind });
     let invoked: LensInvoked | null;
     try {
@@ -190,6 +209,7 @@ function EligibleLensControl({
     sending.current = false;
     const landing = lensLanding(view, placement, issueKey, invoked?.address);
     if (mounted.current) dispatch({ type: "succeeded", invoked, landing, refreshFailed });
+    close?.();
     onLanded?.(landing, invoked);
   };
 
@@ -210,6 +230,50 @@ function EligibleLensControl({
     event.stopPropagation();
   };
   const pending = state.phase === "lens-invoke/pending";
+  const catalogueItems =
+    catalogueState.phase === "lens-catalogue/loading" ? (
+      <p className={`px-2 py-2 text-sm ${pageMutedText}`} role="status" {...pageChrome}>
+        {LENS_WORDS.catalogueLoading}
+      </p>
+    ) : catalogueState.phase === "lens-catalogue/failed" ? (
+      <FailedReadLine
+        message={`${LENS_WORDS.catalogueFailed} ${catalogueState.reason}`}
+        onRetry={() => {
+          focusMenu.current = true;
+          void catalogue.refetch();
+        }}
+        retrying={catalogue.isFetching}
+      />
+    ) : catalogueState.kinds.length === 0 ? (
+      <p className={`px-2 py-2 text-sm ${pageMutedText}`} {...pageChrome}>
+        {LENS_WORDS.catalogueEmpty}
+      </p>
+    ) : (
+      catalogueState.kinds.map((kind) => {
+        const source = kind.sources?.[0];
+        return (
+          <button
+            className={`${pageMenuItem} flex min-w-0 flex-col items-start gap-1`}
+            disabled={pending}
+            key={kind.id}
+            onClick={() => {
+              void pick(kind);
+            }}
+            role="menuitem"
+            type="button"
+          >
+            <span className="whitespace-normal [overflow-wrap:anywhere]" {...authorText}>
+              {kind.words}
+            </span>
+            {source === undefined ? null : (
+              <span className={`text-xs ${pageMutedText}`} {...authorText}>
+                {[source.standard, source.reference].filter(Boolean).join(" · ")}
+              </span>
+            )}
+          </button>
+        );
+      })
+    );
   return (
     <div
       className="relative inline-flex min-w-0 flex-wrap items-start gap-2"
@@ -217,84 +281,45 @@ function EligibleLensControl({
       data-lens-invoke-state={state.phase}
       ref={wrapper}
     >
-      <button
-        aria-busy={pending || undefined}
-        aria-expanded={open}
-        aria-haspopup="menu"
-        className={pageHeaderControl}
-        disabled={pending}
-        data-lens-trigger=""
-        onClick={() => {
-          if (sending.current) return;
-          trigger.current?.focus({ preventScroll: true });
-          focusMenu.current = !open;
-          dispatch({ type: "dismiss" });
-          setOpen((shown) => !shown);
-        }}
-        onMouseDown={(event) => event.preventDefault()}
-        ref={trigger}
-        tabIndex={tabStop ? 0 : -1}
-        type="button"
-        {...pageChrome}
-      >
-        {LENS_WORDS.act}
-      </button>
-      {open ? (
+      {menuItemsOnly ? null : (
+        <button
+          aria-busy={pending || undefined}
+          aria-expanded={open}
+          aria-haspopup="menu"
+          className={pageHeaderControl}
+          disabled={pending}
+          data-lens-trigger=""
+          onClick={() => {
+            if (sending.current) return;
+            trigger.current?.focus({ preventScroll: true });
+            focusMenu.current = !open;
+            dispatch({ type: "dismiss" });
+            setOpen((shown) => !shown);
+          }}
+          onMouseDown={(event) => event.preventDefault()}
+          ref={trigger}
+          tabIndex={tabStop ? 0 : -1}
+          type="button"
+          {...pageChrome}
+        >
+          {LENS_WORDS.act}
+        </button>
+      )}
+      {open || menuItemsOnly ? (
         <div
           aria-busy={catalogue.isFetching || undefined}
           aria-label={LENS_WORDS.act}
-          className={`${pageMenu} right-0 max-w-[calc(100vw-32px)]`}
+          className={menuItemsOnly ? undefined : `${pageMenu} right-0 max-w-[calc(100vw-32px)]`}
           data-lens-catalogue-state={catalogueState.phase}
           onBlur={(event) => {
             const to = event.relatedTarget;
             if (to instanceof Node && !wrapper.current?.contains(to)) setOpen(false);
           }}
-          onKeyDown={menuKeys}
+          onKeyDown={menuItemsOnly ? undefined : menuKeys}
           ref={menu}
-          role="menu"
+          role={menuItemsOnly ? "none" : "menu"}
         >
-          {catalogueState.phase === "lens-catalogue/loading" ? (
-            <p className={`px-2 py-2 text-sm ${pageMutedText}`} role="status" {...pageChrome}>
-              {LENS_WORDS.catalogueLoading}
-            </p>
-          ) : catalogueState.phase === "lens-catalogue/failed" ? (
-            <FailedReadLine
-              message={`${LENS_WORDS.catalogueFailed} ${catalogueState.reason}`}
-              onRetry={() => {
-                focusMenu.current = true;
-                void catalogue.refetch();
-              }}
-              retrying={catalogue.isFetching}
-            />
-          ) : catalogueState.kinds.length === 0 ? (
-            <p className={`px-2 py-2 text-sm ${pageMutedText}`} {...pageChrome}>
-              {LENS_WORDS.catalogueEmpty}
-            </p>
-          ) : (
-            catalogueState.kinds.map((kind) => {
-              const source = kind.sources?.[0];
-              return (
-                <button
-                  className={`${pageMenuItem} flex min-w-0 flex-col items-start gap-1`}
-                  key={kind.id}
-                  onClick={() => {
-                    void pick(kind);
-                  }}
-                  role="menuitem"
-                  type="button"
-                >
-                  <span className="whitespace-normal [overflow-wrap:anywhere]" {...authorText}>
-                    {kind.words}
-                  </span>
-                  {source === undefined ? null : (
-                    <span className={`text-xs ${pageMutedText}`} {...authorText}>
-                      {[source.standard, source.reference].filter(Boolean).join(" · ")}
-                    </span>
-                  )}
-                </button>
-              );
-            })
-          )}
+          {catalogueItems}
         </div>
       ) : null}
       {pending ? (

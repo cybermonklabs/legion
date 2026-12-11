@@ -3,6 +3,7 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { focusOnDocument } from "../../shell/roving";
+import { CanonicalBodyThreads } from "../body-frame/CanonicalBodyThreads";
 import { DocumentStages } from "../document-stage";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
@@ -112,9 +113,8 @@ export function StageSlot({
   const swapped = undrawn?.following === following;
   const outline = beside && (!filled[preset] || swapped);
   const View = outline ? undefined : views[preset];
-  return (
-    <DocumentStages>
-      <ReaderActsWatch into={acts} key={following} />
+  const body = (
+    <>
       {View === undefined ? (
         <StageBox>
           <BodySlot {...props} acts={swapped && undrawn.viewsFocus ? undefined : acts} />
@@ -123,6 +123,16 @@ export function StageSlot({
         <ViewStage box={viewBox} key={preset}>
           <View {...props} acts={acts} onAddressDrawn={onAddressDrawn} />
         </ViewStage>
+      )}
+    </>
+  );
+  return (
+    <DocumentStages>
+      <ReaderActsWatch into={acts} key={following} />
+      {canonical ? (
+        <CanonicalBodyThreads issue={props.issue}>{body}</CanonicalBodyThreads>
+      ) : (
+        body
       )}
     </DocumentStages>
   );

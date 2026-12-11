@@ -84,6 +84,8 @@ export function ViewGraphSlot({
         <GraphViewBody
           allocatedFrameWidthPx={width}
           issueKey={issue.key}
+          isClosed={issue.closed_at !== null}
+          nodeEditorTransport={undefined}
           onAddressDrawn={onAddressDrawn}
           onSettled={reread}
           ownerMode="document"

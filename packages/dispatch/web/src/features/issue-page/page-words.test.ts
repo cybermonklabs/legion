@@ -1046,7 +1046,18 @@ test("each table a part's file declares is read through page-words.ts, and is fr
 });
 
 test("the canonical views declare their chrome words", () => {
-  for (const word of ["settle", "graph", "documents", "lens", "triggered", "constrained"]) {
+  for (const word of [
+    "settle",
+    "graph",
+    "documents",
+    "lens",
+    "triggered",
+    "constrained",
+    "comment",
+    "composer",
+    "sending",
+    "quote",
+  ]) {
     expect(DECLARED_WORDS).toContain(word);
   }
 });

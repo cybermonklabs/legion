@@ -31,9 +31,18 @@ export interface WriteCriterionBoxProps extends Omit<CriterionWriteGateInput, "t
   readonly onWriteOnIssue: (draft: string) => void;
 }
 
+/** An unbound native writer needs no fallback callbacks, because it admits no writing box. */
+export type UnboundCriterionBoxProps = Pick<
+  WriteCriterionBoxProps,
+  "focused" | "issueKey" | "ownerMode" | "target" | "targetIssue"
+> & { readonly transport: undefined };
+
 /** D1 is checked before mounting the composer. No native transport means no control, no first
  * load request, and no document-text fallback, including after the owner or target changes. */
-export function WriteCriterionBox(props: WriteCriterionBoxProps): ReactNode {
+export function WriteCriterionBox(
+  props: WriteCriterionBoxProps | UnboundCriterionBoxProps
+): ReactNode {
+  if (props.transport === undefined) return null;
   if (props.target.issue !== undefined && props.target.issue !== props.targetIssue) return null;
   const gate = canWriteCriterion({ ...props, targetKind: props.target.kind });
   return gate.writable ? (

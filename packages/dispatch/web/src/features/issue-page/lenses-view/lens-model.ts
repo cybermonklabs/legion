@@ -42,14 +42,18 @@ export function drawsLenses(
 ): boolean {
   return (
     nodeDrawn &&
-    (placement === "margin" || view === "conversation" || view === "graph" || view === "documents")
+    (placement === "margin" ||
+      view === "conversation" ||
+      view === "graph" ||
+      (view === "spec" && placement === "row") ||
+      view === "documents")
   );
 }
 
 /** A lens's UUID, or a finding's stored `lens/<uuid>#<block>` identity, never its label. */
 export function lensNodeId(address: string): string {
   const stored = address.replace(/^dispatch:\/\//, "").replace(/@v\d+$/, "");
-  if (stored.includes("#b-")) return stored.replace("#b-", "#");
+  if (stored.includes("#")) return stored.replace("#b-", "#");
   return stored.slice(stored.lastIndexOf("/") + 1);
 }
 

@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 
 import { useCardStack } from "../../margin/card-stack";
 import { ThreadCard, type ThreadCardProps } from "../../margin/ThreadCard";
+import { authorText, pageChrome } from "../page-structure";
+import { TEXT_COMMENT_ANSWERS, TEXT_THREAD_WORDS } from "../page-words";
 import { useBodyFrame } from "./BodyFrame";
 import { useTextCommentComposerState } from "./TextCommentComposer";
 import {
@@ -103,28 +105,42 @@ export function MarginThreads({
   const card = (entry: MarginThreadEntry) => {
     const props = cardProps(entry);
     return (
-      <ThreadCard
-        {...props}
-        anchorNodeId={entry.nodeId}
-        anchorParentId={entry.parentId}
-        displayQuote={formatThreadQuote}
-        expanded
-        hideReplyComposer={props.hideReplyComposer === true || writing}
-        onSelect={() => {
-          setSelected(entry.thread.key);
-          onFocusThread?.(entry.thread.key);
-          props.onSelect?.();
-        }}
-        rootKind={entry.rootKind}
-        selected={focused === entry.thread.key}
-        thread={entry.thread}
-      />
+      <>
+        {entry.nodeQuote === undefined ? null : (
+          <blockquote className="mb-2 border-l-2 pl-2" {...authorText}>
+            {formatThreadQuote(entry.nodeQuote.quote)}
+          </blockquote>
+        )}
+        {entry.nodeQuote?.orphaned === true ? (
+          <p {...pageChrome}>{TEXT_COMMENT_ANSWERS.quoteGone}</p>
+        ) : null}
+        <ThreadCard
+          {...props}
+          anchorNodeId={entry.nodeId}
+          anchorParentId={entry.parentId}
+          displayQuote={formatThreadQuote}
+          expanded
+          hideReplyComposer={props.hideReplyComposer === true || writing}
+          onSelect={() => {
+            setSelected(entry.thread.key);
+            onFocusThread?.(entry.thread.key);
+            props.onSelect?.();
+          }}
+          rootKind={entry.rootKind}
+          selected={focused === entry.thread.key}
+          thread={entry.thread}
+        />
+      </>
     );
   };
 
   if (mode === "inline") {
     const stack = (
-      <section aria-label="Comments on text" className="min-w-0 space-y-2" data-inline-threads="">
+      <section
+        aria-label={TEXT_THREAD_WORDS.onText}
+        className="min-w-0 space-y-2"
+        data-inline-threads=""
+      >
         {ordered.map((entry) => (
           <div className="min-w-0 w-full" key={entry.thread.key}>
             {card(entry)}
@@ -138,12 +154,12 @@ export function MarginThreads({
 
   return (
     <aside
-      aria-label="Comments on text"
+      aria-label={TEXT_THREAD_WORDS.onText}
       className="relative min-w-0 w-full [overflow-wrap:anywhere]"
       data-margin-column=""
     >
       <section
-        aria-label="Threads"
+        aria-label={TEXT_THREAD_WORDS.threads}
         className="relative"
         ref={region}
         style={{ minHeight: Math.max(0, height + shift) }}

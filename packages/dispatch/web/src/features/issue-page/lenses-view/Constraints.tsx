@@ -13,11 +13,13 @@ import { constraintWords, type LensChip } from "./lens-model";
 export function ConstraintList({
   constraints,
   controls,
+  renderActions,
   renderText = renderLensText,
   view,
 }: {
   readonly constraints: readonly ConstraintRead[];
   readonly controls: Omit<LensControlProps, "target" | "view">;
+  readonly renderActions?: (constraint: ConstraintRead) => ReactNode;
   readonly renderText?: LensTextRenderer;
   readonly view: OutlineHost;
 }): ReactNode {
@@ -25,11 +27,13 @@ export function ConstraintList({
   return constraints.map((constraint) => (
     <LensRow
       actions={
-        <LensControl
-          {...controls}
-          target={{ address: constraint.address, kind: "constraint" }}
-          view={view}
-        />
+        renderActions?.(constraint) ?? (
+          <LensControl
+            {...controls}
+            target={{ address: constraint.address, kind: "constraint" }}
+            view={view}
+          />
+        )
       }
       address={constraint.address}
       attribution={<LensAttribution author={constraint.author} time={constraint.created_at} />}

@@ -84,6 +84,8 @@ function CanonicalBodySlot({
           addressedNodeId={reveal}
           allocatedFrameWidthPx={width}
           issueKey={issue.key}
+          isClosed={issue.closed_at !== null}
+          nodeEditorTransport={undefined}
           onSettled={reread}
           ownerMode="document"
           source={outline.source}

@@ -11,6 +11,7 @@ import { ConstrainedBy, ConstraintList } from "../lenses-view/Constraints";
 import { LensControl, type LensControlProps } from "../lenses-view/LensControl";
 import { LensList, type LensListProps } from "../lenses-view/LensList";
 import type { LensTextRenderer } from "../lenses-view/LensRow";
+import { canonicalNodeAddress } from "../lenses-view/canonical-lenses";
 import {
   createLensApi,
   createLensTransport,
@@ -227,6 +228,20 @@ async function pickFirst(user: UserEvent) {
 }
 
 describe("Task 23's exact v2 lens boundary", () => {
+  test("canonical targets keep supported store addresses and complete finding identities", () => {
+    expect(canonicalNodeAddress({ id: "comment-one", kind: "comment" })).toBe(
+      "comment/comment-one"
+    );
+    expect(canonicalNodeAddress({ id: `${KEY}/spec#r1`, kind: "block" })).toBe(`${KEY}/spec#r1`);
+    expect(canonicalNodeAddress({ id: "lens-one", kind: "lens" })).toBe(
+      "dispatch://lens/lens-one"
+    );
+    expect(lensNodeId("lens/lens-one#finding-one")).toBe("lens/lens-one#finding-one");
+    expect(lensNodeId("dispatch://lens/lens-one#b-finding-one")).toBe(
+      "lens/lens-one#finding-one"
+    );
+  });
+
   test("uses the catalogue, node, chain-only selector and the existing keyed writer", async () => {
     const reads: string[] = [];
     const writes: WriteRequest[] = [];
@@ -429,10 +444,10 @@ describe("lenses from their node's read", () => {
     await waitFor(() => expect(server.api.getLensChain).toHaveBeenCalledTimes(2));
   });
 
-  test("LI-07/08: margin lenses stay in their thread even in a filter; no filter has lens rows", () => {
+  test("LI-07/08: margins keep their lenses; Spec alone also draws lenses on visible rows", () => {
     const read = nodeRead([lens(1)]);
     for (const view of ["spec", "verification", "decisions", "plan"] as const) {
-      expect(drawsLenses(view, "row", true)).toBe(false);
+      expect(drawsLenses(view, "row", true)).toBe(view === "spec");
       expect(drawsLenses(view, "memo", true)).toBe(false);
       expect(drawsLenses(view, "margin", true)).toBe(true);
     }
@@ -626,7 +641,7 @@ describe("the catalogue and invocation state machine", () => {
 
   test("LI-15 lens-invoke/success in a filter: one linked sentence, source focus and no row", async () => {
     const server = resource();
-    const { view, user } = draw(<InvokeHost api={server.api} view="spec" />, server);
+    const { view, user } = draw(<InvokeHost api={server.api} view="verification" />, server);
     await pickFirst(user);
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Lens added."));
     expect(within(screen.getByRole("status")).getByRole("link")).toHaveAttribute(
@@ -636,6 +651,17 @@ describe("the catalogue and invocation state machine", () => {
     expect(view.container.querySelector('[data-node-id="comment-one"]')).toHaveFocus();
     expect(view.container.querySelectorAll('[data-node-type="lens"]')).toHaveLength(0);
     expect(server.api.getNodeLenses).toHaveBeenCalledTimes(1);
+  });
+
+  test("a lens invoked on Spec's visible row stays there and takes focus", async () => {
+    const server = resource();
+    const { view, user } = draw(<InvokeHost api={server.api} view="spec" />, server);
+    await pickFirst(user);
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-node-id="lens-100"]')).toHaveFocus()
+    );
+    expect(server.api.getNodeLenses).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector('[data-node-type="lens"]')).not.toBeNull();
   });
 
   for (const gone of [false, true]) {

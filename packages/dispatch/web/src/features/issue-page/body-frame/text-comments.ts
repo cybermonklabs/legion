@@ -1,7 +1,11 @@
+import type { Anchor, DisplayTree } from "../../../api/types";
+import { compareTimestamps } from "../../../lib/timestamps";
 import type { ComposerKind } from "../../conversation/composer-model";
-import type { Thread } from "../../margin/useMarginItems";
+import type { Thread, ThreadComment } from "../../margin/useMarginItems";
+import { criterionNodeAuthor } from "../criteria-view/criteria-model";
 import { commentTargets, outlineKind } from "../outline/node-kind-tables";
 import type { OutlineNode, OutlinePlacement, OutlineSource } from "../outline/outline-source";
+import { TEXT_COMMENT_ANSWERS } from "../page-words";
 
 export type CommentNode = Pick<
   OutlineNode,
@@ -146,6 +150,7 @@ export interface TextCommentThread {
   readonly thread: Thread;
   readonly nodeId: string;
   readonly rootKind: TextThreadRootKind;
+  readonly nodeQuote?: { readonly quote: string; readonly orphaned: boolean };
   /** The server marks a removed quote; absence of a matching DOM mark never creates an anchor. */
   readonly orphaned?: boolean;
   readonly quotedItemDeleted?: boolean;
@@ -155,6 +160,7 @@ export interface TextCommentThread {
  * or an answer with no quote is a reply row; an ordinary issue post stays a post row. */
 export function textCommentPlacement(item: TextCommentThread): "thread" | "reply-row" | "post-row" {
   const root = item.thread.root.comment;
+  if (item.nodeQuote !== undefined) return "thread";
   if (item.thread.anchor !== null || root.anchor !== null) return "thread";
   const block = root.reply_block;
   if (
@@ -380,7 +386,7 @@ export type CommentComposerEvent =
     }
   | { readonly type: "draft"; readonly draft: string }
   | { readonly type: "send" }
-  | { readonly type: "accepted"; readonly id: string; readonly quoteKept: boolean }
+  | { readonly type: "accepted"; readonly id: string | undefined; readonly quoteKept: boolean }
   | { readonly type: "refused"; readonly reason: string }
   | { readonly type: "quote-changed" }
   | { readonly type: "cancel" };
@@ -442,7 +448,7 @@ export function commentComposerReducer(
       if (state.selection === undefined) return state;
       return {
         ...state,
-        announcement: "The quoted words changed since you selected them.",
+        announcement: TEXT_COMMENT_ANSWERS.changed,
         phase: state.phase === "composer/send-pending" ? state.phase : "composer/quote-changed",
         quoteChanged: true,
       };
@@ -452,18 +458,144 @@ export function commentComposerReducer(
         ...EMPTY_COMMENT_COMPOSER,
         announcement: event.quoteKept
           ? state.quoteChanged
-            ? "The quoted words changed. Your comment was sent."
-            : "Comment sent."
-          : "Your reply was sent without a quote. It is drawn as a reply row.",
+            ? TEXT_COMMENT_ANSWERS.changedSent
+            : TEXT_COMMENT_ANSWERS.sent
+          : TEXT_COMMENT_ANSWERS.withoutQuote,
         phase: event.quoteKept ? "composer/send-success" : "composer/kept-no-quote",
         surfaceId: state.surfaceId,
-        result: {
-          id: event.id,
-          nodeId: state.selection.nodeId,
-          placement: event.quoteKept ? "thread" : "reply-row",
-        },
+        result:
+          event.id === undefined
+            ? undefined
+            : {
+                id: event.id,
+                nodeId: state.selection.nodeId,
+                placement: event.quoteKept ? "thread" : "reply-row",
+              },
       };
     case "cancel":
       return state.phase === "composer/send-pending" ? state : EMPTY_COMMENT_COMPOSER;
   }
+}
+
+/** Comment cards are projections of the shared answer, including their replies and anchors.
+ * No comment list, thread read, optimistic comment or synthetic anchor supplies this surface. */
+export function canonicalTextCommentThreads(source: OutlineSource): readonly TextCommentThread[] {
+  const posts = new Map<string, ThreadComment>();
+  const anchors = new Map<string, Readonly<Record<string, unknown>>>();
+  const parents = new Map<string, string>();
+  for (const tuple of source.tuples) {
+    if (tuple.kind === "replies_to") parents.set(tuple.from.id, tuple.to.id);
+  }
+  for (const node of source.nodes.values()) {
+    if (node.kind !== "comment" && node.kind !== "message") continue;
+    const author = criterionNodeAuthor(node);
+    if (author === undefined || node.made_at === null) continue;
+    const data =
+      node.comment !== null && typeof node.comment === "object"
+        ? (node.comment as Readonly<Record<string, unknown>>)
+        : node;
+    const anchor = data.anchor;
+    if (anchor !== null && typeof anchor === "object") {
+      anchors.set(node.id, anchor as Readonly<Record<string, unknown>>);
+    }
+    const documentAnchor =
+      anchor !== null &&
+      typeof anchor === "object" &&
+      "artifact_id" in anchor &&
+      typeof anchor.artifact_id === "string" &&
+      "mark_id" in anchor
+        ? (anchor as Anchor)
+        : null;
+    const parent = parents.get(node.id);
+    const parentNode = parent === undefined ? undefined : source.nodes.get(parent);
+    posts.set(node.id, {
+      anchor: documentAnchor,
+      artifact_id: documentAnchor?.artifact_id ?? null,
+      ask_id: parentNode?.kind === "ask" ? parentNode.id : null,
+      author,
+      answers: (data.answers ?? null) as ThreadComment["answers"],
+      body: typeof data.body === "string" ? data.body : node.text,
+      ...(node.text_tree === undefined ? {} : { body_tree: node.text_tree as DisplayTree }),
+      created_at: node.made_at,
+      deleted_at: typeof node.deleted_at === "string" ? node.deleted_at : null,
+      deleted_by: (node.deleted_by ?? null) as ThreadComment["deleted_by"],
+      edited_at: typeof node.edited_at === "string" ? node.edited_at : null,
+      id: node.id,
+      issue_key: node.issue ?? source.pages[0]?.issue ?? null,
+      reply_block: (data.reply_block ?? null) as ThreadComment["reply_block"],
+      reply_to: parentNode?.kind === "comment" ? parentNode.id : null,
+      resolved:
+        data.resolved === true ||
+        node.attributes.resolved === true ||
+        node.attributes.resolved === "true",
+      resolved_at: (data.resolved_at ?? null) as ThreadComment["resolved_at"],
+      resolved_by: (data.resolved_by ?? null) as ThreadComment["resolved_by"],
+      suggestion: (data.suggestion ?? null) as ThreadComment["suggestion"],
+      turn: typeof data.turn === "string" ? data.turn : null,
+    });
+  }
+  const byParent = new Map<string, ThreadComment[]>();
+  for (const [id, post] of posts) {
+    const parent = parents.get(id);
+    if (parent === undefined) continue;
+    const siblings = byParent.get(parent);
+    if (siblings === undefined) byParent.set(parent, [post]);
+    else siblings.push(post);
+  }
+  const result: TextCommentThread[] = [];
+  for (const [id, root] of posts) {
+    const node = source.nodes.get(id);
+    if (node === undefined) continue;
+    const anchor = anchors.get(id);
+    const tuple = source.tuples.find(
+      (held) => held.kind === "anchored_to" && held.from.id === id
+    );
+    const quotedNode = anchor?.node;
+    let nodeId =
+      typeof anchor?.container_node_id === "string" ? anchor.container_node_id : undefined;
+    if (
+      nodeId === undefined &&
+      quotedNode !== null &&
+      typeof quotedNode === "object" &&
+      "id" in quotedNode &&
+      typeof quotedNode.id === "string"
+    ) {
+      nodeId = quotedNode.id;
+    }
+    if (nodeId === undefined) {
+      nodeId =
+        tuple?.to.kind !== "artifact" && tuple?.to.id !== undefined
+          ? tuple.to.id
+          : node.parent?.id;
+    }
+    if (nodeId === undefined || source.nodes.get(nodeId)?.kind === "issue") continue;
+    const replies: ThreadComment[] = [];
+    const included = new Set([id]);
+    for (const childId of included) {
+      for (const reply of byParent.get(childId) ?? []) {
+        if (included.has(reply.id)) continue;
+        included.add(reply.id);
+        replies.push(reply);
+      }
+    }
+    replies.sort((one, other) => compareTimestamps(one.created_at, other.created_at));
+    const entry: TextCommentThread = {
+      nodeId,
+      ...(anchor !== undefined && root.anchor === null && typeof anchor.quote === "string"
+        ? { nodeQuote: { orphaned: anchor.orphaned === true, quote: anchor.quote } }
+        : {}),
+      orphaned: anchor?.orphaned === true,
+      rootKind: node.kind === "message" ? "message" : root.reply_block === null ? "comment" : "reply",
+      thread: {
+        anchor: root.anchor,
+        key: id,
+        lastReplyAt: replies.at(-1)?.created_at,
+        replies,
+        resolved: root.resolved || root.suggestion?.accepted != null,
+        root: { comment: root, kind: "comment" },
+      },
+    };
+    if (textCommentPlacement(entry) === "thread") result.push(entry);
+  }
+  return result;
 }

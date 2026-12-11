@@ -19,10 +19,13 @@ import {
   type LensNameLookup,
   type LensPlacement,
   type LensRowModel,
+  type LensTarget,
   lensNodeId,
   projectLensChain,
   projectLensList,
 } from "./lens-model";
+
+export type LensActionsRenderer = (target: LensTarget, triggeredBy?: string) => ReactNode;
 
 export interface LensListProps {
   readonly read: NodeLenses;
@@ -36,6 +39,7 @@ export interface LensListProps {
   readonly api?: LensApi;
   readonly name?: LensNameLookup;
   readonly renderText?: LensTextRenderer;
+  readonly renderActions?: LensActionsRenderer;
   readonly reread?: LensControlProps["reread"];
   readonly onLanded?: LensControlProps["onLanded"];
 }
@@ -51,6 +55,7 @@ export function LensList({
   parentLevel = 1,
   placement = "row",
   read,
+  renderActions,
   renderText = renderLensText,
   reread,
   view,
@@ -67,7 +72,7 @@ export function LensList({
     <div className="min-w-0" data-lens-list="" data-lens-placement={placement}>
       {model.lenses.slice(0, visible).map((model) => {
         const focus = model.id === focusLensId || model.lens.address === focusLensId;
-        const actions = (
+        const actions = renderActions?.({ address: model.lens.address, kind: "lens" }) ?? (
           <LensControl {...controls} target={{ address: model.lens.address, kind: "lens" }} />
         );
         if (placement !== "row") {
@@ -89,11 +94,16 @@ export function LensList({
             {model.findings.map(({ finding, id }) => (
               <LensRow
                 actions={
-                  <LensControl
-                    {...controls}
-                    target={{ address: finding.address, kind: "lens_block" }}
-                    triggeredBy={model.lens.address}
-                  />
+                  renderActions?.(
+                    { address: finding.address, kind: "lens_block" },
+                    model.lens.address
+                  ) ?? (
+                    <LensControl
+                      {...controls}
+                      target={{ address: finding.address, kind: "lens_block" }}
+                      triggeredBy={model.lens.address}
+                    />
+                  )
                 }
                 address={finding.address}
                 id={id}
@@ -108,7 +118,9 @@ export function LensList({
             {model.risks.map(({ risk, id, checks }) => (
               <LensRow
                 actions={
-                  <LensControl {...controls} target={{ address: risk.address, kind: "risk" }} />
+                  renderActions?.({ address: risk.address, kind: "risk" }) ?? (
+                    <LensControl {...controls} target={{ address: risk.address, kind: "risk" }} />
+                  )
                 }
                 address={risk.address}
                 context={<RiskDetails checks={checks} risk={risk} renderText={renderText} />}
