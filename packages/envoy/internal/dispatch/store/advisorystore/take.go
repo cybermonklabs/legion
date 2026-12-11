@@ -504,7 +504,7 @@ func (r *takeRows) timed() bool { return r.a.sent != nil }
 
 func (r *takeRows) Next() bool {
 	if !r.Rows.Next() {
-		r.a.untraced(r.Rows.Err())
+		r.a.untraced(r.Err())
 		return false
 	}
 	// column is the first of the statement's own columns: the try's answer, behind a batched take's
