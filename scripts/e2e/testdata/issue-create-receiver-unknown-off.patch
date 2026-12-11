@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/dispatch/boot_config_features.go
++++ b/packages/envoy/cmd/dispatch/boot_config_features.go
+@@ -160,8 +160,6 @@
+ 		return bootConfig{}, err
+ 	}
+-	if boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE"); err != nil {
+-		return bootConfig{}, err
+-	}
++	boot.IssueCreateScope, _ = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
+ 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
+ 	if err != nil {
+ 		return bootConfig{}, err

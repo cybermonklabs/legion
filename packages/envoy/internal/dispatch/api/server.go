@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -166,6 +167,8 @@ type Deps struct {
 	// the recorded base-branch required checks include merge-window.
 	MergeWindowRepos     []string
 	MergeWindowQueueCaps mergewindow.QueueCaps
+	// ConflictWorker is shared with the merge window; repository reads use its same protocol and bound.
+	ConflictWorker *ForwardMergeWorker
 	// OIDC verifies a JWT-shaped bearer as a Kubernetes pod's projected
 	// service-account token; nil is the unconfigured deployment, where a
 	// JWT-shaped bearer is only ever an unknown personal token. A configured
@@ -194,6 +197,9 @@ type Deps struct {
 	// status write of the architect of an issue above (legion_status_scope.go). False refuses none
 	// of them, which is every deployment that has not turned it on.
 	LegionStatusScope bool
+	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
+	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
+	IssueCreateScope bool
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -201,6 +207,12 @@ type Deps struct {
 	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
 	SearchHedgeAfter time.Duration
+	// SearchItemsWorkerRuns says this server's process runs the search items worker (cmd/dispatch,
+	// RunSearchItemsWorker, every second), so a write reaches search_items within about a second of
+	// its commit. Where it is false, as for every server a test builds, a search of the present
+	// drains search_items_queue before it reads (drainSearchItemsBeforeSearch), so it reads every
+	// write committed before it.
+	SearchItemsWorkerRuns bool
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
@@ -441,6 +453,8 @@ type DepsInput struct {
 	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS (cmd/dispatch's main); a repository it does not name has
 	// none. See Deps.MergeWindowQueueCaps.
 	MergeWindowQueueCaps mergewindow.QueueCaps
+	// ConflictWorker is the production client also used by the merge-window evaluator.
+	ConflictWorker *ForwardMergeWorker
 
 	// App is the loaded GitHub App credentials (nil when unconfigured);
 	// GitHubAPIBase overrides the GitHub API origin (DISPATCH_GITHUB_API_BASE).
@@ -465,8 +479,12 @@ type DepsInput struct {
 	AgentSecretsTokenFile string
 	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See Deps.LegionStatusScope.
 	LegionStatusScope bool
+	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See Deps.IssueCreateScope.
+	IssueCreateScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
+	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
+	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
@@ -597,13 +615,16 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Attributor:             delivery.NewAttributor(input.Renames).WithMergeWindow(input.MergeWindowRepos),
 		MergeWindowRepos:       input.MergeWindowRepos,
 		MergeWindowQueueCaps:   input.MergeWindowQueueCaps,
+		ConflictWorker:         input.ConflictWorker,
 		OIDC:                   input.OIDC,
 		BrokerTokens:           input.BrokerTokens,
 		AgentStream:            input.AgentStream,
 		AgentPublisher:         input.AgentPublisher,
 		AgentSecrets:           agentSecretsClient,
 		LegionStatusScope:      input.LegionStatusScope,
+		IssueCreateScope:       input.IssueCreateScope,
 		SearchHedgeAfter:       input.SearchHedgeAfter,
+		SearchItemsWorkerRuns:  input.SearchItemsWorkerRuns,
 		Files:                  input.Files,
 		TestHooksEnabled:       input.TestHooksEnabled,
 		StreamHeartbeat:        heartbeat,
@@ -630,6 +651,13 @@ func NewDeps(input DepsInput) (Deps, error) {
 // independent work does not converge on this declaration.
 type server struct {
 	deps Deps
+	// searchItemsFilled holds that the search items fill has finished, once a search has read it
+	// so (searchItemsReady): a finished fill stays finished, so no later search reads it again.
+	searchItemsFilled atomic.Bool
+	// searchIndexesBuilt holds that every index a search of the present reads on search_items is
+	// built, once a search has read it so (searchIndexesReady): nothing drops one at run time, so
+	// no later search reads the catalog again.
+	searchIndexesBuilt atomic.Bool
 	// lifetime bounds every live socket and the loops that serve them: it is the process's own
 	// context, cancelled when the server is shutting down, so a deploy closes each live socket
 	// with 1012, ending every subscription it carries, and http.Server.Shutdown is not held for
@@ -850,10 +878,29 @@ func (s *server) goReadWorker(work func()) {
 const meaningSearchLimit = 4
 const searchBusyRetryAfterSeconds = 1
 
-// meaningSlots bounds concurrent query embeddings and meaning statements. Interactive
-// searches take a shared slot or receive a refusal. The question answerer waits for a
-// shared slot within its deadline. Related checks also need one of the relatedWork places,
-// so those checks cannot occupy the final shared slot.
+// meaningSlotWait is how long an interactive search waits in line for a meaning slot before it
+// answers by keywords alone (runSearch). A slot is held for the query's embedding and the meaning
+// statement, which can run to searchStatementBound (15 s), so a short wait seldom outlasts a held
+// search; what it buys is that a slot given back within it goes to the searches that waited, in
+// the order they came (semaphore.Weighted is first in, first out), rather than to whichever retry
+// arrives first. Two seconds keeps the worst wait a small part of the bound, and the keyword read
+// that follows a wait that ran out keeps the bound of its own. A server waits it unless a test
+// set server.slotWait (meaningSlotWaitBound).
+const meaningSlotWait = 2 * time.Second
+
+// meaningSlotWaitBound is how long an interactive search waits in line for a meaning slot:
+// whatever the server was built with, else meaningSlotWait. Only a test sets the field, so a row
+// that does not mean to race the wait is not a race against 2 s of wall clock.
+func (s *server) meaningSlotWaitBound() time.Duration {
+	return cmp.Or(s.slotWait, meaningSlotWait)
+}
+
+// meaningSlots bounds concurrent query embeddings and meaning statements. An interactive search
+// waits up to meaningSlotWaitBound for a shared slot, and searches by keywords alone when none
+// came free (runKeywordBusy). A search of the present whose kinds run no meaning arm takes a
+// shared slot if one is free, and with none answers by its keyword statement (runSearch). The
+// question answerer waits for a shared slot within its deadline. Related checks also need one of
+// the relatedWork places, so those checks cannot occupy the final shared slot.
 type meaningSlots struct {
 	shared      *semaphore.Weighted
 	relatedWork *semaphore.Weighted
@@ -871,12 +918,39 @@ func (s *server) meaningSearchSlots() meaningSlots {
 	return s.meaningSlots
 }
 
-// admitInteractive refuses an interactive search if it cannot take a shared slot at once.
-func (s meaningSlots) admitInteractive() *apiError {
-	if s.shared.TryAcquire(1) {
-		return nil
+// errMeaningSlotsBusy is waitInteractive's answer when no shared slot came free within its wait
+// while the search's own context still ran.
+var errMeaningSlotsBusy = errors.New("no meaning-search slot came free within the wait")
+
+// tryInteractive takes a shared slot for an interactive search if one is free now.
+func (s meaningSlots) tryInteractive() bool {
+	return s.shared.TryAcquire(1)
+}
+
+// waitInteractive waits in line up to wait (meaningSlotWaitBound) for a shared slot, for an
+// interactive search that found none free (tryInteractive). It answers nil with the slot held,
+// errMeaningSlotsBusy with none held when the wait ran out, or the context's own error, with none
+// held, when ctx ended first.
+func (s meaningSlots) waitInteractive(ctx context.Context, wait time.Duration) error {
+	bounded, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	if err := s.shared.Acquire(bounded, 1); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errMeaningSlotsBusy
 	}
-	refusal := errorf(apicode.SearchBusy, "Search is busy. Try again in %d second.", searchBusyRetryAfterSeconds)
+	return nil
+}
+
+// searchBusyError is the refusal of a search that found no meaning slot and whose keyword read
+// found nothing either: 503 SEARCH_BUSY with Retry-After, so a caller that asks again knows how
+// long the server wants it to wait, and no reader takes the empty keyword page for "nothing
+// matches". The message says what happened and what the answer means, and asks for no retry: a
+// refusal that tells every caller to try again multiplies the load that caused it.
+func searchBusyError() *apiError {
+	refusal := errorf(apicode.SearchBusy,
+		"every meaning-search slot was held, so the meaning half of this search never ran, and a search by keywords alone found nothing: its result is unknown, and this is not an empty result")
 	refusal.retryAfter = searchBusyRetryAfterSeconds
 	return refusal
 }
@@ -1267,7 +1341,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// reads whatever value the handler resolved for it (v1_successor.go).
 		served = linkSuccessor(route, served)
 	}
-	return withMountedRoute(route, served)
+	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, served)
 }
 
 // liveSocketPattern is the path of the live socket, which register mounts beside the table: the
@@ -1340,16 +1414,26 @@ func TagGitHubCalls(handler http.HandlerFunc) http.HandlerFunc {
 // the handler, which holds pooled connections of its own while it admits the socket, so it marks a
 // context of its own for the pool (store.ErrNestedAcquire), and it resolves on a context detached
 // from the access-log line, which names the caller the socket was admitted as (accesslog.Detached).
+// StreamHeartbeat defaults to fifteen seconds (defaultStreamHeartbeat).
 //
-// A refusal that is only the credential's own life ending (identity.ErrCredentialExpired: an IAP
-// assertion, which lives about ten minutes while IAP signs a fresh one for every request it
-// passes, that IAP's key set still verifies and whose person is still admitted) cancels the
-// context with errCredentialExpired instead, which each socket closes with a code on which the
-// page reopens it at once: the live socket with contracts.LiveSocketMaxAgeClose (liveSocket.write),
-// and the document socket with the close frame ygo sends for that cause. The reopened socket's
-// upgrade carries a fresh assertion, judged again as any upgrade is, so no socket is served past
-// its assertion and none is cut as if its person had gone. An expired assertion that is wrong in
-// any other way (a key IAP withdrew, a person no longer admitted) is a refusal like any other.
+// Under DISPATCH_IDENTITY=iap a websocket is the one request whose assertion ages. IAP signs a
+// fresh assertion for every request it passes. Google gives an assertion at most ten minutes.
+// The verifier also allows oidc.IAPClockSkew past its expiry. A heartbeat returns
+// identity.ErrCredentialExpired only for an expired assertion whose other checks still pass:
+// IAP's key set verifies it and its person is still admitted. The first heartbeat check that
+// observes this error cancels the context with errCredentialExpired to rotate the socket.
+//
+// The live socket closes with contracts.LiveSocketMaxAgeClose (4001, reason "credential expired",
+// liveSocket.write), on which the page reopens it at once and shows nothing. The document socket
+// closes with the frame ygo sends for that cause: contracts.DocumentAdmissionRevokedCloseCode
+// (4412, DOC_ADMISSION_REVOKED), on which the provider reconnects. The reopened socket's upgrade
+// carries a fresh assertion, judged again as any upgrade is. An expired assertion cannot admit
+// the reopened socket, and the rotation does not treat its person as no longer admitted.
+// An IAP user's sockets each reopen about every ten minutes.
+//
+// Any other refusal at a heartbeat closes the live socket with 1008 and the document socket with
+// no close frame, which its peer reads as 1006. This includes an expired assertion that IAP's keys
+// no longer verify (a key IAP withdrew) or whose person is no longer admitted.
 func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, closeConnection := context.WithCancelCause(r.Context())
@@ -1406,8 +1490,8 @@ func (credentialExpired) CloseCode() (int, string) {
 }
 
 // signInStillResolves answers whether the browser credential a document socket was admitted with
-// still resolves - the sign-in cookie, or under IAP identity the upgrade's IAP assertion - which
-// is what whileCallerResolves asks on that socket's every heartbeat. The document service admits a
+// still resolves: the sign-in cookie or, under DISPATCH_IDENTITY=iap, the upgrade's IAP assertion.
+// whileCallerResolves asks this on that socket's every heartbeat. The document service admits a
 // socket by that credential and nothing else (docs.Service.requestActor, Identity.Login), and this
 // asks the API's Identity the same question; cmd/dispatch hands the API and the document service
 // one Identity, so the two read one credential the same way. It reads no Authorization header. A
@@ -1643,9 +1727,9 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 
 // The two credentials every request of their kind shares. Each is a fact of the deployment
 // rather than of one request — a browser's cookie holds every scope (model.Scopes: person,
-// approve and p0), and the shared token and a service-account token hold none — and the cookie's
-// is on the dashboard's hottest path, so allocating either per request would be waste. Nothing
-// writes a Credential or appends to its Scopes: Holds reads, actScopes copies the slice header
+// approve, p0 and issue-create), and the shared token and a service-account token hold none.
+// The cookie's credential is on the dashboard's hottest path, so allocating either per request
+// would be waste. Nothing writes a Credential or appends to its Scopes: Holds reads, actScopes copies the slice header
 // onto the act it records, and tokenScopes builds a set of its own.
 var (
 	scopelessCredential = &model.Credential{}
@@ -1745,17 +1829,22 @@ func actScopes(credential *model.Credential) []string {
 // to one session — decides it instead, so such a caller need not name itself at all. A body
 // actor is then only an agreement: one that names the same session is taken, for its Origin,
 // which nothing else carries; one that names any other writer is 403 ACTOR_SESSION_MISMATCH,
-// naming the session the credential proved, rather than silently recording the write as a
-// session the caller merely asked for. Every credential that proves no session — a cookie, a
-// personal token, a Kubernetes service-account token — keeps the rule above exactly.
+// rather than silently recording the write as a session the caller merely asked for. The refusal
+// names no session ID: it points the caller at whoami, which names the session the credential
+// proved. Every credential that proves no session — a cookie, a personal token, a Kubernetes
+// service-account token — keeps the rule above exactly.
 func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	// The origin of the body's actor is free text a reader is shown, so it is stored with line
+	// feeds alone (pmdoc.LineFeeds), as every free text a write stores is, on both branches below.
+	// The id is left as sent: it names the writer.
+	supplied = actorWithOriginLineFeeds(supplied)
 	if credentialProvesSession(authenticated) {
 		// A body that names no writer at all leaves the session to the credential; one that names
 		// anything else than that same session is the mismatch.
 		named := actorNamesWriter(supplied)
 		if named && (supplied.Kind != "session" || strings.TrimSpace(supplied.ID) != authenticated.ID) {
 			return model.Actor{}, errorf(apicode.ActorSessionMismatch,
-				"this request's credential acts for session %s; its actor names another writer", authenticated.ID)
+				"this request's credential acts for a session of its own, and its actor names another writer; GET /api/v1/whoami names the credential's session")
 		}
 		// Recorded: the actor a handler writes and compares carries no credential, as a stored
 		// actor decoded from JSON carries none (model.Actor.Recorded). It keeps the Proven mark
@@ -1793,6 +1882,7 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 	if supplied == nil || supplied.Kind != "session" || strings.TrimSpace(supplied.ID) == "" {
 		return model.Actor{}, errorf(apicode.ActorKind, "bearer callers require actor.kind session")
 	}
+	warnOfALoneCR(r, "actor.id", supplied.ID)
 	accesslog.Note(r.Context(), accesslog.KindSession, supplied.ID)
 	return model.Actor{
 		Kind:    "session",
@@ -1806,6 +1896,26 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 		// Not Proven, whatever the body says: the body named this session and the credential
 		// proved none.
 	}, nil
+}
+
+// actorWithOriginLineFeeds is supplied, a body's actor, with each member of its origin written
+// with line feeds alone (pmdoc.LineFeeds): supplied itself where no member holds a carriage
+// return, else a copy, so the actor the body decoded is left as it was. The id stays as sent.
+func actorWithOriginLineFeeds(supplied *model.Actor) *model.Actor {
+	if supplied == nil || supplied.Origin == nil {
+		return supplied
+	}
+	origin := supplied.Origin
+	lined := *origin
+	lined.Host, lined.Machine, lined.Cwd = pmdoc.LineFeeds(origin.Host), pmdoc.LineFeeds(origin.Machine), pmdoc.LineFeeds(origin.Cwd)
+	lined.Tmux, lined.Pane, lined.SessionTitle = pmdoc.LineFeeds(origin.Tmux), pmdoc.LineFeeds(origin.Pane), pmdoc.LineFeeds(origin.SessionTitle)
+	if lined == *origin {
+		return supplied
+	}
+	// Copied to the heap only here: taking lined's address would move it there on every call.
+	actor := *supplied
+	actor.Origin = new(lined)
+	return &actor
 }
 
 // writeAuthenticationError answers a caller that did not resolve: 401 NO_IDENTITY, or 503
@@ -2298,12 +2408,14 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	}
 	var act *model.ActorAct
 	if credential.TokenID != "" || credential.Session != "" {
+		sent := requestSessionSent(r)
+		warnOfALoneCR(r, "session", sent)
 		session := credential.Session
-		named := requestSession(r)
+		named := strings.TrimSpace(sent)
 		if named != "" {
 			if session != "" && named != session {
-				writeError(w, r, apicode.ActorSessionMismatch, fmt.Sprintf(
-					"this request's credential acts for session %s; its session parameter names another session", session))
+				writeError(w, r, apicode.ActorSessionMismatch,
+					"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 				return model.Actor{}, false
 			}
 			session = named
@@ -2343,6 +2455,7 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 // (act is nil), so there is nothing for a body to name, and its body actor is ignored here as it
 // always was.
 func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
+	warnLoneCRActSession(r, actor, supplied)
 	named := ""
 	if supplied != nil && supplied.Kind == "session" {
 		named = strings.TrimSpace(supplied.ID)
@@ -2351,8 +2464,8 @@ func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Acto
 		return actor, true
 	}
 	if actor.Act.Session != "" && actor.Act.Session != named {
-		writeError(w, r, apicode.ActorSessionMismatch, fmt.Sprintf(
-			"this request acts for session %s; its actor names another session", actor.Act.Session))
+		writeError(w, r, apicode.ActorSessionMismatch,
+			"this request acts for a session of its own, and its actor names another session; GET /api/v1/whoami names the session its credential proved, and otherwise its session parameter names it")
 		return model.Actor{}, false
 	}
 	// A copy, so a handler holding the actor actingPerson answered keeps the act it was given.
@@ -2361,6 +2474,15 @@ func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Acto
 	act.Session = named
 	actor.Act = &act
 	return actor, true
+}
+
+// warnLoneCRActSession warns of a lone CR in the body's session id when actor records an act.
+// It reads the raw id before any trim. The v2 ask state route also calls it before a no-op
+// comparison can bypass actSessionFromBody.
+func warnLoneCRActSession(r *http.Request, actor model.Actor, supplied *model.Actor) {
+	if actor.Act != nil && supplied != nil && supplied.Kind == "session" {
+		warnOfALoneCR(r, "actor.id", supplied.ID)
+	}
 }
 
 // callerHoldsScope reports whether this request's credential holds one OAuth scope. It is the

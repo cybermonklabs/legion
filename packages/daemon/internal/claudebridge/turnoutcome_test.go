@@ -177,8 +177,7 @@ func TestTheBridgeReportsEveryTurnItEndsCleanAndRefusedAlike(t *testing.T) {
 // reason as the pinned Claude Code writes it (providerFailed): a step
 // Claude Code ended with its own cap on the steps of one turn (error_max_turns) is the worker
 // having worked, not the provider refusing, and a turn whose newest step ran is the provider
-// having answered after all. Counting either would walk a working claim to the launch failure
-// limit, fail it, and abandon the session it is working in (dispatch://INFRA-714).
+// having answered after all. These outcomes report work the agent did, not provider refusals.
 func TestOnlyTheStepsTheProviderRefusedAreReportedRefused(t *testing.T) {
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 
