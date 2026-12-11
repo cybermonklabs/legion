@@ -463,6 +463,37 @@
 // With NATS enabled, the process publishes queued messages to the stream and this hook returns 404
 // QUEUED_ON_BUS.
 //
+// POST /api/v1/github/_test/age changes only a durable GitHub timestamp, relative to PostgreSQL's
+// now(), and changes no process's hot cache. Its v2 path is /api/v2/_test/github/age.
+//
+// The body names kind and that kind's fields. visibility takes repository and age_ms and ages the
+// repository's visibility decision. proof takes repository, github_user_id and age_ms and ages
+// that reader's allowed proofs of the repository. denial takes repository and age_ms and ages the
+// repository's visibility decision if that decision named no visibility; with github_user_id it
+// ages that reader's denied proofs instead.
+//
+// token takes github_user_id and expires_in_ms, which can be negative, and sets the access token
+// expiry of that GitHub user's connected connections. pending_link takes person and age_ms and
+// ages that person's pending link flows. read_claim takes repository and ends the leases of its
+// read claims now.
+//
+// The hook returns 204, or 404 NOTHING_TO_AGE if no row matches. A missing field, a negative
+// age_ms, a github_user_id that is not a positive decimal or another kind returns 400
+// INVALID_BODY. A member the hook does not declare returns 400 INVALID_JSON.
+//
+// GET /api/v1/github/_test/authority reads durable GitHub authority without changing it and reads
+// no hot cache. Its v2 path is /api/v2/_test/github/authority.
+//
+// The query names kind and repository. kind=visibility returns {"validated_at_ms": n}, the epoch
+// milliseconds of the repository's visibility decision. kind=proof also takes github_user_id and
+// returns the same field for that reader's newest allowed proof whose connection and token
+// generations are still the connection's. kind=generation returns {"generation": "<decimal>"},
+// "0" before any invalidation of the repository.
+//
+// A missing visibility or proof returns 404 NOT_FOUND. A missing repository, another kind, or for
+// a proof a github_user_id that is not a positive decimal returns 400 INVALID_QUERY. The answer
+// carries no ETag.
+//
 // # Event payloads and dashboard refresh
 //
 // Event payloads identify what changed so the dashboard can refresh the affected reads.
@@ -545,6 +576,20 @@
 // seq. It sends no wake or NATS subject. The dashboard refreshes its priorities. On deletion it
 // also refreshes affected issue reads and listings, including work that had the priority or has
 // none.
+//
+// github_repository.invalidated carries repository_ids and every_repository. The delivery intake
+// appends it as the system actor github-events, in the transaction that applies a verified GitHub
+// authority event naming repositories by numeric id or naming every repository. A delivery applied
+// before appends nothing, and an authorization revocation appends no such event.
+//
+// repository_ids lists the numeric GitHub repository ids as decimal strings, the ids the snippet
+// route sends in X-Dispatch-Snippet-Repository-ID. With every_repository: true the event names
+// every repository and repository_ids is empty.
+//
+// The event has no issue or project owner. It has null issue_key, empty project and zero seq. It
+// sends no wake or NATS subject. The live socket's event feed carries it once the transaction
+// commits. The dashboard drops the GitHub snippet answers it keeps for those repositories and
+// withdraws their drawn snippets. The event grants no access and changes no document node.
 //
 // references_changed lists targets that readers can refresh by name.
 //

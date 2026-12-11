@@ -54,6 +54,18 @@
 // Sign-in also records the issuer's verified name claim. An empty claim keeps the stored name,
 // except that a Google sign-in with a changed subject clears it.
 //
+// Where the people store keeps browser principals, the same transaction binds the browser
+// principal: the issuer and subject of the verified ID token. The callback then sets the
+// dprincipal cookie beside the session cookie. That cookie binds the session cookie's exact value
+// to the binding's run, lives as long as the session cookie and grants nothing alone. The session
+// cookie keeps the shape every build reads. An ID token that names no issuer or subject gets the
+// session cookie alone.
+//
+// A later verified sign-in of the same account keeps the run, so each of that account's browsers
+// keeps its principal. A sign-in under another issuer or subject, and the first verified sign-in
+// after a sign-in that bound no principal, start a new run, so no earlier dprincipal cookie binds
+// again.
+//
 // Any process with the signing key can finish a sign-in that another process started.
 //
 // The code exchange uses the same callback URL that the start route sent for that origin.
@@ -85,8 +97,10 @@
 // POST /auth/logout resolves a browser session or a trusted harness header. It also accepts
 // browser identity from IAP where configured.
 //
-// Logout ends the person’s sessions and clears the cookie. It attempts to forget the refresh token
-// and logs a warning if that operation fails.
+// Logout ends the person’s sessions and clears the session cookie and the dprincipal cookie. A
+// dprincipal cookie bound to an ended session binds nothing. The person's principal binding stays,
+// so their next verified sign-in of the same account finds it again. Logout attempts to forget the
+// refresh token and logs a warning if that operation fails.
 //
 // The caller lookup returns 401 NO_IDENTITY if there is no sign-in, 503 SIGNIN_UNAVAILABLE if
 // issuer confirmation is unavailable, and 500 IDENTITY_ERROR if identity lookup fails.
@@ -104,6 +118,16 @@
 //
 // The dashboard resumes its first event subscription after that ID.
 //
+// For a verified browser principal the response also names principal_key: the lowercase hex
+// HMAC-SHA256 of the issuer and subject, each prefixed with its length, under a key derived from
+// the current signing key for this purpose alone. It exposes neither value and grants no access.
+// The dashboard uses it to partition the GitHub snippet answers it keeps. A signing-key rotation
+// changes it, which discards those answers.
+//
+// Without a verified principal the response omits principal_key: for a header identity, a session
+// cookie with no dprincipal cookie or one whose binding a later sign-in replaced, a server whose
+// people store keeps no principals, and an IAP assertion that names no subject.
+//
 // With DISPATCH_SERVED_ORIGINS or DISPATCH_FORMER_ORIGINS set, origins lists the
 // DISPATCH_SERVER_URL origin first. Served origins follow, then former origins.
 //
@@ -116,7 +140,7 @@
 //
 // The sign-in check runs first. If it fails, the route does not read the event head. The caller
 // lookup returns 401 NO_IDENTITY, 503 SIGNIN_UNAVAILABLE or 500 IDENTITY_ERROR for the same
-// conditions as logout.
+// conditions as logout. A failed read of the principal binding also returns 500 IDENTITY_ERROR.
 //
 // If no event ID is proven final, the route returns 503 EVENT_HEAD_UNAVAILABLE. The dashboard
 // retries until it can read a final ID. Other read failures return 503 EVENT_HEAD_READ_FAILED. The
@@ -137,6 +161,127 @@
 // X-Forwarded-Host, X-Forwarded-Proto, X-Real-IP or Via header returns 403 DEV_SIGNIN_FORBIDDEN.
 //
 // Each successful dev sign-in logs the email and peer at WARN.
+//
+// # GitHub account link routes
+//
+// These routes link a person's GitHub account to their verified browser principal through
+// GitHub's web application flow. A verified principal is the issuer and subject of a verified
+// sign-in, read through the browser's dprincipal cookie, or of a verified IAP assertion. A header
+// identity, a session cookie with no dprincipal cookie, and one whose binding a later sign-in
+// replaced name none.
+//
+// POST /auth/github/start resolves a browser session or an IAP assertion and needs a verified
+// browser principal.
+//
+// The route returns 303 to /login/oauth/authorize at DISPATCH_GITHUB_WEB_ORIGIN with the App's
+// client_id, redirect_uri set to DISPATCH_GITHUB_LINK_CALLBACK_URL, a signed state and an S256
+// code_challenge. The state names the origin the link started at, a nonce and an expiry ten
+// minutes later. It names no person.
+//
+// The answer sets the dispatch_github_link cookie, HttpOnly and SameSite=Strict at path
+// /auth/github, for ten minutes. The cookie is signed for its own purpose and holds the nonce, the
+// PKCE verifier, the person, the principal, the session generation (none under IAP) and the
+// origin, so whichever process the browser returns to can complete the link. The answer also sets
+// Cache-Control: no-store and Referrer-Policy: no-referrer.
+//
+// Where the server keeps GitHub connections, the start records the nonce in github_pending_links
+// for the person and principal, at the principal's current connection generation, on the
+// database's clock. It first deletes the principal's flows older than ten minutes. The completion
+// takes that row once, so the database bounds the flow to ten minutes and refuses a replay.
+//
+// A request with an Authorization header returns 403 BROWSER_SIGN_IN_REQUIRED before anything is
+// read, with or without a cookie. The caller lookup returns 401 NO_IDENTITY, 503
+// SIGNIN_UNAVAILABLE or 500 IDENTITY_ERROR for the same conditions as logout.
+//
+// If the App's client ID, DISPATCH_GITHUB_LINK_CLIENT_SECRET, DISPATCH_GITHUB_WEB_ORIGIN or
+// DISPATCH_GITHUB_LINK_CALLBACK_URL is empty, the route returns 503 GITHUB_LINK_UNCONFIGURED.
+//
+// A person without a verified principal gets 303 to /auth/start?next=/settings where the server
+// has a sign-in issuer, and 403 BROWSER_SIGN_IN_REQUIRED where it has none.
+//
+// A request with a verified principal on a former origin's host returns 403 ORIGIN_REFUSED. If
+// Dispatch cannot draw a random value, sign the state or the flow cookie, or record the pending
+// flow, it returns 500 GITHUB_LINK_START_FAILED.
+//
+// GET /auth/github/callback needs no credential.
+//
+// This route is the one callback the GitHub App registers, DISPATCH_GITHUB_LINK_CALLBACK_URL.
+// Every link names it as redirect_uri, whichever origin the link starts at. The callback exchanges
+// nothing and reads no person.
+//
+// The callback checks the state's signature and ten-minute expiry. It also checks that the origin
+// the start wrote into the state is the DISPATCH_SERVER_URL origin or a served origin in
+// DISPATCH_SERVED_ORIGINS, never a former origin. Without DISPATCH_SERVER_URL no origin passes.
+//
+// The callback then returns 303 to /auth/github/complete at that origin, with the code and the
+// state in the URL fragment, which no browser sends to a server or in a Referer header. The answer
+// sets Cache-Control: no-store and Referrer-Policy: no-referrer.
+//
+// GitHub's error, such as a person who cancelled, a missing code or state, or a code longer than
+// oidc.MaxCallbackCode returns 400 GITHUB_LINK_PARAMS_INVALID. A state that does not verify, has
+// lapsed or names an origin the server does not serve returns 400 GITHUB_LINK_STATE_INVALID.
+// Neither refusal relays anything.
+//
+// GET /auth/github/complete needs no credential and reads nothing of the request.
+//
+// This route answers the relay document. Its one script reads the code and the state from the
+// fragment and removes the fragment from the address and the history entry. It then posts both
+// with fetch to POST /auth/github/complete at the same origin, so the browser sends the page's
+// Origin and no Referer. A completed link returns the browser to /settings. A refusal stays on the
+// page and shows the reason.
+//
+// The document carries the headers of every HTML page, with its script's hash in the report-only
+// policy, and Cache-Control: no-store and Referrer-Policy: no-referrer.
+//
+// POST /auth/github/complete resolves a browser session or an IAP assertion and needs a verified
+// browser principal. The form carries code and state.
+//
+// Every answer of the route clears the dispatch_github_link cookie and sets Cache-Control:
+// no-store and Referrer-Policy: no-referrer. No answer carries a token.
+//
+// Before it asks GitHub anything, the completion proves, in order: the request's verified browser
+// principal; the code and the state; the flow cookie and the state, each verified for its own
+// purpose, not lapsed, and naming one nonce and this origin; the same person, principal and
+// session generation that started the flow; and the flow's pending row, which one statement takes.
+//
+// Only then does the completion exchange the code at /login/oauth/access_token at
+// DISPATCH_GITHUB_WEB_ORIGIN, with the App's client ID and secret, the flow's PKCE verifier and
+// DISPATCH_GITHUB_LINK_CALLBACK_URL as redirect_uri. It reads the numeric GitHub account the token
+// acts for at GitHub's /user, never a login the request names.
+//
+// The completion writes the sealed connection only while the pending row stands and the
+// principal's connection generation is the one the flow started from. A relink over a connected
+// account replaces its token pair, and after the commit the completion revokes the replaced access
+// token at GitHub. A failed revocation is logged, and the completion still succeeds. A token that
+// no connection keeps is revoked at GitHub. A completed link returns 200 {"ok": true}.
+//
+// A request with an Authorization header, and a person without a verified principal, return 403
+// BROWSER_SIGN_IN_REQUIRED. A server whose link is unconfigured or that keeps no GitHub connections
+// returns 503 GITHUB_LINK_UNCONFIGURED. The caller lookup returns 401 NO_IDENTITY, 503
+// SIGNIN_UNAVAILABLE or 500 IDENTITY_ERROR for the same conditions as logout. A browser signed out
+// since the start gets 401 NO_IDENTITY.
+//
+// A form that cannot be read, a missing code or state, a code longer than oidc.MaxCallbackCode or
+// a state longer than 2048 bytes returns 400 GITHUB_LINK_PARAMS_INVALID.
+//
+// The route returns 400 GITHUB_LINK_STATE_INVALID when the browser holds no flow cookie of this
+// flow at this origin, such as another browser or the other host name. It also returns this code
+// when the flow cookie or the state does not verify or has lapsed, and when the pending row is
+// gone: expired, completed already or ended by an unlink.
+//
+// Another person, principal or session generation returns 403 GITHUB_LINK_PERSON_CHANGED.
+//
+// GitHub's refusal of the code, or of the token at /user, returns 400 GITHUB_LINK_REFUSED. An
+// unlink, a revocation or another completion that moves the connection generation, or deletes the
+// pending row, during the exchange returns 409 GITHUB_LINK_ENDED.
+//
+// GitHub not answering, refusing the client's own credentials, or answering with no token or
+// account, such as a rate-limited /user, returns 502 GITHUB_LINK_FAILED. A pending row or a
+// connection that the database cannot read or write returns 500 GITHUB_LINK_FAILED.
+//
+// For a cookie or IAP request to the start or the completion, the origin guard returns 403
+// ORIGIN_REFUSED for another origin, even with an Authorization header. That refusal leaves the
+// flow cookie in place.
 //
 // # Served and former origins
 //
