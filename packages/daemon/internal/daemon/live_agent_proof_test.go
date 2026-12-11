@@ -1,33 +1,35 @@
 //go:build e2e
 
-// What the seven live proofs that drive real Oh My Pi panes share below the daemon: the constants
+// What the eight live proofs that drive real Oh My Pi panes share below the daemon: the constants
 // each reads off the daemon, the run each one is (liveAgentProof) with its reads of a claim, of a
 // pane and of the daemon's own log, the `legion` binary, the plugins and the pane listener a run
 // builds before the daemon boots, the model stand-in each pane talks to, the
 // provider answers those stand-ins write, the overlay writers that point a pane at one, and the
-// log handler those reads of the daemon's own decisions go through. The seven are
+// log handler those reads of the daemon's own decisions go through. The eight are
 // provider_error_retry_live_test.go, the driver of scripts/e2e/provider-error-retry.sh,
 // claim_compaction_live_test.go, the driver of scripts/e2e/claim-compaction.sh,
 // role_prompt_rule_live_test.go, the driver of scripts/e2e/role-prompt-rule.sh,
 // late_completion_live_test.go, the driver of scripts/e2e/late-completion.sh,
 // busy_relaunch_live_test.go, the driver of scripts/e2e/busy-relaunch-delivery.sh,
-// adoption_delivery_live_test.go, the driver of scripts/e2e/adoption-delivery.sh, and
-// turn_hold_delivery_live_test.go, the driver of scripts/e2e/turn-hold-delivery.sh. What belongs
-// to one proof stays in that proof's own file: its issues and their seed, its steps, and the Oh
-// My Pi profile and operator overlay its panes run under. The last two share more, since in each
-// the roles of an issue work that issue's one jj workspace, whose phase tasks the pane's own shim
+// adoption_delivery_live_test.go, the driver of scripts/e2e/adoption-delivery.sh,
+// turn_hold_delivery_live_test.go, the driver of scripts/e2e/turn-hold-delivery.sh, and
+// long_hold_told_live_test.go, the driver of scripts/e2e/long-hold-told.sh. What belongs to one
+// proof stays in that proof's own file: its issues and their seed, its steps, and the Oh My Pi
+// profile and operator overlay its panes run under. The last three share more, since in each the
+// roles of an issue work that issue's one jj workspace, whose phase tasks the pane's own shim
 // adopts (adoptionProof): the seeding, the clones and the workspaces, the profile and the
-// overlays, the stand-in, and the steps their checks run as.
+// overlays, the stand-in, the steps their checks run as, and, for the turn-hold and long-hold
+// proofs, the reads of a tester's phase task held behind the implementer's turn.
 //
-// A stand-in's handler belongs to the proof that decides an answer with it. Six proofs decide
+// A stand-in's handler belongs to the proof that decides an answer with it. Seven proofs decide
 // answers, through five handlers: the retry proof's three stand-ins answer by the provider name
 // each is given in the run's models.yml, the compaction proof's four answer by what the step
 // before them set, a turn's request apart from a compaction's summary request, the
 // late-completion proof's two answer the turn a step armed with a call of the `legion` tool and
 // that tool's result with a WAITING line, the busy-relaunch proof's five answer what a step
-// scripted in front of the compaction proof's paneStandin (scriptedStandin), and the adoption and
-// turn-hold proofs' stand-ins answer a turn with text until a step holds the turns that carry a
-// word, answering them 529 or keeping their stream open until the step ends it
+// scripted in front of the compaction proof's paneStandin (scriptedStandin), and the adoption,
+// turn-hold and long-hold proofs' stand-ins answer a turn with text until a step holds the turns
+// that carry a word, answering them 529 or keeping their stream open until the step ends it
 // (adoptionStandin). The prompt-rule proof decides nothing by an answer and writes no handler of
 // its own: its two stand-ins are paneStandin at its default, which answers every turn alike. What
 // every proof holds in common is here: the HTTP server, the bodies they were sent, and the
@@ -103,9 +105,10 @@ var ladderDelays = []time.Duration{30 * time.Second, time.Minute, 2 * time.Minut
 // and the operator's command line. providerErrorLive, claimCompactionLive
 // (claim_compaction_live_test.go), rolePromptRuleLive (role_prompt_rule_live_test.go),
 // lateCompletionLive (late_completion_live_test.go), busyRelaunchLive
-// (busy_relaunch_live_test.go), and adoptionDeliveryLive (adoption_delivery_live_test.go) and
-// turnHoldDeliveryLive (turn_hold_delivery_live_test.go) through adoptionProof, are each one, so
-// the seven proofs read a claim, wait for a pane and run `legion claims` the same way.
+// (busy_relaunch_live_test.go), and adoptionDeliveryLive (adoption_delivery_live_test.go),
+// turnHoldDeliveryLive (turn_hold_delivery_live_test.go) and longHoldToldLive
+// (long_hold_told_live_test.go) through adoptionProof, are each one, so the eight proofs read a
+// claim, wait for a pane and run `legion claims` the same way.
 type liveAgentProof struct {
 	liveProof
 	rt     *localRuntime
@@ -799,7 +802,7 @@ func (l *recordingLog) firstAfter(from int, want func(loggedRecord) bool) *logge
 // cause went, and the adoption's own jj commands, on a loaded runner.
 const adoptionNextSweep = 20 * time.Second
 
-// The daemon's own lines both proofs below read (internal/supervise), beside idleRigAdoptedLine,
+// The daemon's own lines the proofs below read (internal/supervise), beside idleRigAdoptedLine,
 // an adoption the shim answered ok.
 const (
 	// adoptionHeldMessage is a phase task held behind another claim of its issue in a turn
@@ -816,9 +819,10 @@ const (
 // roles do, and whose phase tasks the pane's own shim adopts over its worker stream
 // (localRuntime.adoptWithin): the claims it seeds and each one's stand-in, the Oh My Pi home and
 // profile every pane runs under, each issue's clone and workspace and the driver's own git and jj
-// that make them, the API port held for every boot, and the steps its checks run as.
-// adoptionDeliveryLive (adoption_delivery_live_test.go) and turnHoldDeliveryLive
-// (turn_hold_delivery_live_test.go) are each one.
+// that make them, the API port held for every boot, the steps its checks run as, and the reads
+// of a phase task held behind another claim's turn. adoptionDeliveryLive
+// (adoption_delivery_live_test.go), turnHoldDeliveryLive (turn_hold_delivery_live_test.go) and
+// longHoldToldLive (long_hold_told_live_test.go) are each one.
 type adoptionProof struct {
 	liveAgentProof
 	// home and profile are the Oh My Pi home and profile every pane runs under. The driver's own
@@ -1120,6 +1124,185 @@ func (r *adoptionProof) writeOverlays(work string) map[claim.Token][]string {
 		overlays[r.token(seeded.issue, seeded.role)] = []string{operator, path}
 	}
 	return overlays
+}
+
+// ---- the reads of a phase task held behind another claim's turn ----------------------------------
+
+// logOf matches the daemon's records of message about token's claim.
+func logOf(message string, token claim.Token) func(loggedRecord) bool {
+	return func(record loggedRecord) bool {
+		return record.Message == message && record.Attrs["claim"] == string(token)
+	}
+}
+
+// holdOf matches the hold record of tester's phase task held behind implementer's turn.
+func holdOf(tester, implementer claim.Token) func(loggedRecord) bool {
+	return func(record loggedRecord) bool {
+		return logOf(adoptionHeldMessage, tester)(record) && record.Attrs["inTurn"] == string(implementer)
+	}
+}
+
+// warmUp waits for the implementer of issue to report ready and answer the warm-up task its seed
+// left pending, and reads that the tester's launch is still held at its start.
+func (r *adoptionProof) warmUp(issue string) {
+	t := r.t
+	t.Helper()
+	implementer, tester := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester)
+	warm := r.seededFor(issue, claim.RoleImplementer)
+	r.awaitReady(implementer)
+	r.await(string(implementer)+" to answer its warm-up task", paneReady, func() bool {
+		held := r.claim(implementer)
+		return held.Pending == nil && held.State != string(supervise.StateWorking)
+	})
+	if got := r.stands[implementer].requestsHolding(warm.marker); got == 0 {
+		t.Fatalf("the %s stand-in answered no request carrying %s's warm-up task", warm.provider, implementer)
+	}
+	if state := r.claim(tester).State; state != string(supervise.StateQueued) && state != string(supervise.StateLaunching) {
+		t.Fatalf("%s is %s while its launch is held at its start, want it %s or %s", tester, state, supervise.StateQueued, supervise.StateLaunching)
+	}
+	r.note("%s answered its warm-up task and holds nothing; %s's launch is held at its start", implementer, tester)
+}
+
+// deliver gives token the operator's task that asks for marker, whose request its stand-in then
+// answers as the check set it to.
+func (r *adoptionProof) deliver(token claim.Token, marker string) {
+	r.t.Helper()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
+		api.DeliverRequest{Task: "Say the word " + marker + " and nothing else."}, true)
+	if status != http.StatusOK {
+		r.t.Fatalf("deliver %s's task = %d %s, want 200", token, status, body)
+	}
+}
+
+// storedTurn is token's last turn as the store holds it: its start, and whether it is open, with
+// no end recorded after that start (supervise.Claim.OpenTurn).
+func (r *adoptionProof) storedTurn(token claim.Token) (time.Time, bool) {
+	r.t.Helper()
+	c, found, err := r.st.ReadClaim(context.Background(), token)
+	if err != nil || !found {
+		r.t.Fatalf("read %s from the store: found %t, %v", token, found, err)
+	}
+	return c.OpenTurn()
+}
+
+// heldBehind lets the launch of issue's tester go (the file the runtime's gate names for it) and
+// waits for the tester's phase task to be held behind the implementer's turn: the hold record. A
+// send of the task first fails the check at assertion, since the implementer's turn still runs.
+// It answers the tester's pending task as the hold leaves it.
+func (r *adoptionProof) heldBehind(assertion, issue string) api.DeliveryView {
+	t := r.t
+	t.Helper()
+	implementer, tester := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester)
+	waiting := r.seededFor(issue, claim.RoleTester)
+	from := r.daemon.count()
+	writeProofFile(t, r.rt.gate(tester), "")
+	var hold *loggedRecord
+	var state string
+	r.await(string(tester)+"'s phase task held behind "+string(implementer)+"'s turn, or sent", paneReady, func() bool {
+		hold = r.daemon.firstAfter(from, holdOf(tester, implementer))
+		state = r.claim(tester).State
+		return hold != nil || r.sentTo(issue, from) != "" || state == string(supervise.StateFailed)
+	})
+	if sent := r.sentTo(issue, from); sent != "" {
+		r.fails(assertion, "%s's phase task was sent while %s's turn ran: %s", tester, implementer, sent)
+	}
+	if hold == nil {
+		t.Fatalf("%s is %s before its phase task was held; its workers' output is under %s", tester, state, r.rt.paneLogs)
+	}
+	held := r.claim(tester)
+	if held.Pending == nil || !strings.Contains(held.Pending.Task, waiting.marker) || held.Pending.DeliveredAt != nil {
+		t.Fatalf("%s holds pending %+v once held, want the phase task its seed left, undelivered", tester, held.Pending)
+	}
+	r.note("%s reported ready (%s, session %s, plugin contract %d), and its phase task %s waits behind %s's turn: %q, %v",
+		tester, held.State, held.Session, held.PluginContract, held.Pending.ID, implementer, hold.Message, hold.Attrs)
+	return *held.Pending
+}
+
+// sentTo names what shows the phase task of issue's tester sent since the mark from: an adoption
+// of the working copy for it, or a request carrying it at its stand-in. It is "" while neither
+// does.
+func (r *adoptionProof) sentTo(issue string, from int) string {
+	tester, waiting := r.token(issue, claim.RoleTester), r.seededFor(issue, claim.RoleTester)
+	var sent []string
+	if adopted := r.daemon.firstAfter(from, logOf(idleRigAdoptedLine, tester)); adopted != nil {
+		sent = append(sent, fmt.Sprintf("the daemon adopted the working copy for it (%v)", adopted.Attrs))
+	}
+	if got := r.stands[tester].requestsHolding(waiting.marker); got > 0 {
+		sent = append(sent, fmt.Sprintf("its stand-in received %d requests carrying it", got))
+	}
+	return strings.Join(sent, ", and ")
+}
+
+// stillPending fails the check at assertion unless issue's tester still holds pending, the task its
+// hold left, undelivered, with no request carrying it at its stand-in and no adoption for it since
+// the mark from.
+func (r *adoptionProof) stillPending(assertion, issue string, pending api.DeliveryView, from int) {
+	r.t.Helper()
+	tester := r.token(issue, claim.RoleTester)
+	if sent := r.sentTo(issue, from); sent != "" {
+		r.fails(assertion, "%s's phase task was sent while the implementer's turn runs: %s", tester, sent)
+	}
+	if held := r.claim(tester).Pending; held == nil || held.ID != pending.ID || held.DeliveredAt != nil {
+		r.fails(assertion, "%s holds pending %+v while the implementer's turn runs, want %s still undelivered", tester, held, pending.ID)
+	}
+}
+
+// streamOpen fails the check at stream-open unless the implementer of issue is still working and
+// the one request of its turn its stand-in keeps open is still open, with no other request of the
+// turn kept or held at the stand-in but the refused ones the check refused before it: what a check
+// reads at each read that relies on the kept stream (at). A request Oh My Pi sent again after the
+// first stalled would be a second one kept.
+func (r *adoptionProof) streamOpen(issue string, refused int, at string) {
+	r.t.Helper()
+	implementer := r.token(issue, claim.RoleImplementer)
+	stand := r.stands[implementer]
+	state := r.claim(implementer).State
+	if open, kept, held := stand.openStreams(), stand.streamedTurns(), stand.heldTurns(); open != 1 || kept != 1 || held != refused || state != string(supervise.StateWorking) {
+		r.fails("stream-open", "at %s, %s's stand-in has %d streams open of the %d it kept and held %d requests, and the claim is %s; "+
+			"want its one kept request still open, %d held, and the claim %s", at, implementer, open, kept, held, state, refused, supervise.StateWorking)
+	}
+	r.note("at %s, %s's stand-in still holds open the one request of its turn it kept (after %d refused), and the claim is %s", at, implementer, refused, state)
+}
+
+// adoptedAfter waits for the working copy to be adopted for the phase task of issue's tester once
+// the implementer's turn has ended: the mark from was taken, and the moment completed read, just
+// before the stand-in completed the turn's request. With no adoption within adoptionNextSweep of
+// completed it fails the check at assertion, saying why the task stayed. It answers the adoption.
+func (r *adoptionProof) adoptedAfter(assertion, issue string, from int, completed time.Time, why string) *loggedRecord {
+	r.t.Helper()
+	tester := r.token(issue, claim.RoleTester)
+	var adopted *loggedRecord
+	deadline := completed.Add(adoptionNextSweep)
+	for adopted == nil && time.Now().Before(deadline) {
+		if adopted = r.daemon.firstAfter(from, logOf(idleRigAdoptedLine, tester)); adopted == nil {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if adopted == nil || adopted.at.Sub(completed) > adoptionNextSweep {
+		r.fails(assertion, "the working copy was not adopted for %s's phase task within %s of the implementer's turn's end, at the next sweep: %s", tester, adoptionNextSweep, why)
+	}
+	return adopted
+}
+
+// prompted waits for the phase task of issue's tester to reach its stand-in within
+// adoptionNextSweep of completed, the moment the implementer's turn was completed, and answers how
+// long after it the task arrived. Too late, it fails the check at assertion, saying why (why).
+func (r *adoptionProof) prompted(assertion, issue string, completed time.Time, why string) time.Duration {
+	r.t.Helper()
+	tester, waiting := r.token(issue, claim.RoleTester), r.seededFor(issue, claim.RoleTester)
+	if !within(time.Until(completed.Add(adoptionNextSweep)), func() bool { return r.stands[tester].requestsHolding(waiting.marker) > 0 }) {
+		r.fails(assertion, "%s's phase task did not reach its stand-in within %s of the implementer's turn's end: %s", tester, adoptionNextSweep, why)
+	}
+	return time.Since(completed)
+}
+
+// sentAfter is adoptedAfter and then prompted: the tester's phase task adopted and at its
+// stand-in, each within adoptionNextSweep of completed. It answers how long after completed each
+// came.
+func (r *adoptionProof) sentAfter(assertion, issue string, from int, completed time.Time, why string) (time.Duration, time.Duration) {
+	r.t.Helper()
+	adopted := r.adoptedAfter(assertion, issue, from, completed, why)
+	return adopted.at.Sub(completed), r.prompted(assertion, issue, completed, why)
 }
 
 // adoptionStandin is one pane's provider endpoint, over the stand-in every agent proof shares,

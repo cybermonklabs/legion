@@ -99,6 +99,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [turn-hold-delivery.sh](docs/turn-hold-delivery.md)
 
+## [long-hold-told.sh](docs/long-hold-told.md)
+
 ## [claim-compaction.sh](docs/claim-compaction.md)
 
 ## [role-prompt-rule.sh](docs/role-prompt-rule.md)
