@@ -4,6 +4,24 @@ Derivations of `.github/workflows/ci-job-envoy-go-build.yaml`.
 The citations that point here name the sections below.
 The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-harness-pool.
 
+## One build for the paired Dispatch checks
+
+Before either check runs, setup-go installs the release that `packages/envoy/go.mod` names with its cache disabled.
+`.github/scripts/build-envoy-command.sh` then builds `./cmd/architecture-check ./cmd/spec-check` in one ordinary `go build -buildvcs=false -o <directory>/` invocation.
+Go compiles their shared dependencies once in that invocation, even with empty module and build stores.
+The binaries, module store and build store are under `$RUNNER_TEMP/dispatch-checks`, apart from the job's later Go cache restores.
+This paired build restores and saves no cache.
+The helper uses the same environment isolation as the standalone actions: `GOWORK=off`, `GOTOOLCHAIN=local`, empty `GOFLAGS`, `GOENV=off`, unset `GOOS` and `GOARCH`, and explicit `GOMODCACHE` and `GOCACHE`.
+
+The workflow passes each composite action its own executable through `binary`.
+Each action skips Go setup, cache restore/save and compilation, but still removes the `go` matcher before it prints the check's lines.
+The checks remain separate steps with the same arguments, count outputs, stdout handling and failure statuses.
+Their count-reading steps still follow them, and a refused tree still stops the job before its later checks.
+The job's later setup-go adds the Go problem matcher back for its other steps.
+
+Without `binary`, each standalone action still installs or checks its own Go, restores its own caches, builds its one package through the same helper and runs its check.
+The cache-fill workflow continues to exercise those standalone paths independently.
+
 ## Which steps run in the pool, and in what order
 
 The job's tests, its service and helper builds and its darwin vet are the targets of its three Bazel units (`envoy-go-build`, `services` and `vet-darwin`), and each Bazel step runs its unit's reached targets beside each other.

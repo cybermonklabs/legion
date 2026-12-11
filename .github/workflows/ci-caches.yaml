@@ -20,9 +20,8 @@ on:
           two Dispatch build jobs alone, as release_publish asks after a release. bazel runs the
           Bazel fill alone (bazel-units,
           bazel-repository, bazel, bazel-superseded), as the fill of a branch before a measured run
-          of ci.yaml there asks: that run must restore the go-*, elan, architecture-check and
-          spec-check entries from main, as a merge group does, so the fill saves none of them on the
-          branch.
+          of ci.yaml there asks: that run must restore the go-* and elan entries from main, as a
+          merge group does, so the fill saves none of them on the branch.
         type: choice
         options: [all, dispatch-builds, bazel]
         default: all

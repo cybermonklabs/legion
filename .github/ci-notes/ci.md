@@ -294,7 +294,7 @@ A job split off another keeps its steps in that job's file instead: its caller p
 Caches: no merge queue job saves an Actions cache entry, and a pull request's job saves only
 setup-bazel's per-job Bazel disk cache, on a pull request from this repository, into that pull
 request's scope (.github/ci-notes/ci-caches.md#the-bazel-caches).
-On dispatch or on a scheduled run, setup-bun, architecture-check and spec-check can save one.
+On dispatch or on a scheduled run, setup-bun can save one.
 The formal-models deep fuzz legs can save one on main. dispatch-two-builds restores the two
 earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
 ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
@@ -380,17 +380,19 @@ no job of ci-caches.yaml writes that entry. setup-bun reads and writes its cache
 (.github/actions/setup-bun), and
 not in the tool-fallback and tool-fallback-arm jobs at all: that action reads the id of the
 job that called it and passes no-cache for those two on every ref, so a restored Bun cannot
-stand in for the install each of their cases is a reading of. Two more families are the composite
-actions' own: `architecture-check-<os>-<arch>-go<version>-<hash>` is
+stand in for the install each of their cases is a reading of. Two more families belong to the
+standalone composite actions: `architecture-check-<os>-<arch>-go<version>-<hash>` is
 .github/actions/architecture-check's, and
-`spec-check-<os>-<arch>-go<version>-<hash>` is .github/actions/spec-check's; envoy-go-build runs
-both. Each action restores its family and saves it itself, from $RUNNER_TEMP/architecture-check
-or $RUNNER_TEMP/spec-check and not from the Go caches above, keyed on the Go version its own
-setup-go installed and on the SHA-256 of packages/envoy/go.sum (a miss restores the newest entry
-of that Go version), and the ci-caches.yaml job of the action's name fills it on main. Each
-action saves only in a push, schedule or workflow_dispatch run, so within this workflow, which
-runs on no push, only a dispatched or a scheduled run can save it (the bypass check dispatches
-one at main), only on a miss of the exact key, and into the scope of the ref it ran on.
+`spec-check-<os>-<arch>-go<version>-<hash>` is .github/actions/spec-check's.
+Without a `binary` input, each action restores its family and saves it itself, from
+$RUNNER_TEMP/architecture-check or $RUNNER_TEMP/spec-check and not from the Go caches above,
+keyed on the Go version and the SHA-256 of packages/envoy/go.sum (a miss restores the newest
+entry of that Go version). The ci-caches.yaml job of the action's name fills it on main.
+Each standalone action saves only on a miss of the exact key in a push, schedule or
+workflow_dispatch run, into the scope of the ref it ran on.
+envoy-go-build instead builds both commands together in disposable stores and passes their
+binaries to the actions, so those calls restore and save neither family
+(.github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks).
 Rule 14 of check-workflow-files.sh (`.github/scripts/ci_workflow_rules.py#check_cache_round_trip`)
 reads each restore of a composite action once for every call, with that call's inputs or the
 action's defaults, and holds its key and paths to a fill workflow's save of its family.
@@ -2782,8 +2784,9 @@ internal/runnerlog, internal/dispatch/specgraph, cmd/architecture-check, cmd/spe
 cmd/ci-report and cmd/dispatch-readme-guard, whose one run this is (envoy-go's native unit legs leave them out).
 It runs the architecture-note check over this repository's own .dispatch/architecture through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec through the
-composite action .github/actions/spec-check,
-both of which other repositories can call. These come back on every push; the slow half, the
+composite action .github/actions/spec-check, passing each its binary from one shared multi-package
+build (.github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks).
+Both actions remain independently callable. These come back on every push; the slow half, the
 envoy-go job (the module's unit tests, the container-backed NATS matrix and the integration
 suite), and the script tests, envoy-go-checks, are slow suites
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue). No
@@ -4356,9 +4359,10 @@ run 45317043698 (ci.yaml dispatched, every job selected) and the jobs of ci-cach
 45323050174, lint's go-notices restore was the only one with such a line. A reading of every step
 before every restore of every workflow file, and of the scripts, actions and test files those steps
 run, found one other step that writes a path its restore names, in the envoy fill below. Two
-earlier go commands write elsewhere: envoy-go-build runs the architecture-note and spec-file
-actions before its restore of the module cache, and their builds keep module and build caches of
-their own under `$RUNNER_TEMP` (.github/scripts/build-envoy-command.sh).
+earlier checkers build elsewhere: envoy-go-build builds the architecture-note and spec-file
+commands together before its restore of the module cache, using disposable module and build
+stores under `$RUNNER_TEMP/dispatch-checks` (.github/scripts/build-envoy-command.sh), then passes
+their binaries to the actions.
 No job restores `~/.bun/install/cache` or `node_modules`.
 The root `postinstall` runs `packages/contracts/scripts/gen-api.ts`, which assembles the two OpenAPI JSON documents under `packages/contracts/schemas/` and writes the two Dispatch API type modules under `packages/contracts/src/`, starting no Go command.
 Those outputs are not restored cache paths, so this `bun install` writes no restored path.

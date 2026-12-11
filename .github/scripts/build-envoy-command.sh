@@ -1,23 +1,22 @@
 #!/usr/bin/env bash
-# The one build of the commands of the composite actions .github/actions/architecture-check and
-# .github/actions/spec-check: each one's `check.sh build` runs it as
+# The build of the commands of the composite actions .github/actions/architecture-check and
+# .github/actions/spec-check. Their standalone builds and the paired CI build run it as
 #
-#   bash "$GITHUB_ACTION_PATH/../../scripts/build-envoy-command.sh" \
-#     <package> <binary> <module cache> <build cache>
+#   bash .github/scripts/build-envoy-command.sh \
+#     <binary directory> <module cache> <build cache> <package>...
 #
 # The runner fetches this whole repository for an action that another repository calls, so this
 # script is there beside the action, and it finds packages/envoy from its own path.
 #
-# It builds <package> of packages/envoy, such as ./cmd/spec-check, into <binary>, with its module
-# cache in <module cache> and its build cache in <build cache>, the two directories the action's
-# cache steps restore and save, and it makes the three directories first. A relative <binary>,
-# <module cache> or <build cache> is read against the directory the script runs in, before it
-# changes to packages/envoy. It exits with go build's status, or 2 with the usage for any other
-# number of arguments.
+# It builds the packages of packages/envoy, such as ./cmd/architecture-check ./cmd/spec-check,
+# into <binary directory> in one go build invocation, with the named module and build caches.
+# It makes all three directories first. Relative directories are read against the directory the
+# script runs in, before it changes to packages/envoy. It exits with go build's status, or 2 with
+# the usage when no package or fewer than three directories are given.
 set -euo pipefail
 
-if [ "$#" -ne 4 ]; then
-  echo 'usage: build-envoy-command.sh <package> <binary> <module cache> <build cache>' >&2
+if [ "$#" -lt 4 ]; then
+  echo 'usage: build-envoy-command.sh <binary directory> <module cache> <build cache> <package>...' >&2
   exit 2
 fi
 absolute() {
@@ -26,11 +25,11 @@ absolute() {
     *) printf '%s\n' "$PWD/$1" ;;
   esac
 }
-package=$1
-binary=$(absolute "$2") module_cache=$(absolute "$3") build_cache=$(absolute "$4")
+binary_directory=$(absolute "$1") module_cache=$(absolute "$2") build_cache=$(absolute "$3")
+shift 3
 module="$(dirname "${BASH_SOURCE[0]}")/../../packages/envoy"
 
-mkdir -p "$module_cache" "$build_cache" "$(dirname "$binary")"
+mkdir -p "$module_cache" "$build_cache" "$binary_directory"
 cd "$module"
 # Each setting keeps the caller's job out of this build:
 # - GOWORK=off: the build reads packages/envoy/go.mod and go.sum alone, whatever go.work lies
@@ -41,9 +40,9 @@ cd "$module"
 #   `go env -w` file instead, so the variable alone does not clear a flag a runner image set.
 # - GOOS and GOARCH unset: a job that cross-compiles its own code cannot make a binary this runner
 #   cannot run.
-# - GOMODCACHE and GOCACHE: the action's own caches, so an entry holds this build alone and never
-#   the caller's.
+# - GOMODCACHE and GOCACHE: stores for these commands alone, shared within a paired build and
+#   independent for each standalone action, never the caller's.
 env -u GOOS -u GOARCH \
   GOWORK=off GOTOOLCHAIN=local GOFLAGS= GOENV=off \
   GOMODCACHE="$module_cache" GOCACHE="$build_cache" \
-  go build -buildvcs=false -o "$binary" "$package"
+  go build -buildvcs=false -o "$binary_directory/" "$@"

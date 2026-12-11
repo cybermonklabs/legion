@@ -26,10 +26,10 @@ name: CI job envoy-go-build
 # summary (.github/ci-notes/ci.md#the-harness-pool; this job's steps,
 # .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order). Its
 # tests, its builds and its darwin vet are targets of its three units, which bazel test and bazel
-# build run beside each other. What stays synchronous: the checkout, the architecture-check and
-# spec-check composite actions and their count steps (both run before setup-go and fail the job
-# early on a refused tree, and their count steps read their outputs), setup-bun, bun install,
-# setup-go and the three cache restores (every pooled command inherits the PATH, installed tools and
+# build run beside each other. What stays synchronous: the checkout, the paired architecture-check
+# and spec-check build, their composite actions and count steps (all run before the job's Go setup
+# and fail the job early on a refused tree, and the count steps read their outputs), setup-bun,
+# bun install, setup-go and the three cache restores (every pooled command inherits the PATH, installed tools and
 # caches they leave); the operating-limits link gate, "Check that envoy-dispatch links every
 # package that declares an operating limit", after the pack and the format check are queued;
 # the migration-base step before the differential and migration lint are queued (it is the
@@ -140,21 +140,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The composite action other repositories call, run over this repository's own
-      # .dispatch/architecture (its default path), so every part of it is exercised here before
-      # another repository relies on it: its setup-go, its removal of setup-go's `go` problem
-      # matcher, its path resolved against the workspace, its cache restore, and its count output,
-      # which the next step reads. In a pull request and a merge group it restores its cache and
-      # saves nothing (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs,
-      # "Caches"). It runs right after the checkout, before this
-      # job's own setup-go, which adds setup-go's `go` problem matcher back for every later step
-      # of the job: the placement "before the Go setup of the job" of the action's README.md, "The
-      # Go toolchain". The checkout removes the problem matcher it adds before it ends, so no
-      # matcher of an earlier step reads the check's lines (README.md, "What the runner reads from
-      # the check's lines"). A refused note set fails the job before its other checks run.
+      # why: .github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks
+      - name: Install Go for the paired Dispatch checks
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Build the architecture-check and spec-check commands together
+        run: |
+          bash .github/scripts/build-envoy-command.sh \
+            "$RUNNER_TEMP/dispatch-checks/bin" \
+            "$RUNNER_TEMP/dispatch-checks/mod" "$RUNNER_TEMP/dispatch-checks/build" \
+            ./cmd/architecture-check ./cmd/spec-check
       - id: architecture-notes
         name: Check this repository's architecture notes with the composite action
         uses: ./.github/actions/architecture-check
+        with:
+          binary: ${{ runner.temp }}/dispatch-checks/bin/architecture-check
       # A caller reads the count through env, never inside run:, and so does this step. It runs
       # only when the action succeeded, which without allow-empty means a valid set of one note or
       # more, so a count that is missing or not a positive whole number is the action's fault.
@@ -167,16 +171,15 @@ jobs:
             exit 1
           fi
           echo "The architecture-check action judged $COUNT notes."
-      # The spec-file action, run over this repository's own .dispatch/spec (its default path) for
-      # the reasons and in the place the architecture-note action above runs: every part of it is
-      # exercised here, and it runs before this job's own setup-go. Its own setup-go adds the `go`
-      # matcher again and it removes it again. Main holds no spec file yet, so the directory does
-      # not exist and allow-empty reads it as the empty tree; a pull request that adds a spec file
-      # is judged by every rule. A refused tree fails the job before its other checks run.
+      # Run the spec-file action separately over .dispatch/spec, with its binary from the same
+      # build. Both actions still remove the `go` matcher before printing their checks' lines.
+      # Main holds no spec file yet, so allow-empty reads a missing directory as the empty tree;
+      # a pull request that adds a spec file is judged by every rule.
       - id: spec-files
         name: Check this repository's spec files with the composite action
         uses: ./.github/actions/spec-check
         with:
+          binary: ${{ runner.temp }}/dispatch-checks/bin/spec-check
           allow-empty: 'true'
       # It runs only when the action succeeded: a valid tree, or with allow-empty the empty one, so
       # 0 is a count, and a count that is missing or not a whole number is the action's fault.
