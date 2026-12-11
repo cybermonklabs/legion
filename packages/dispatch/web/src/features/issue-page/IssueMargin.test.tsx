@@ -1067,8 +1067,8 @@ function renderBesideControl(
 }
 
 // The press commits Details open with a busy history. The first task after that frame mounts the
-// history, by when every opening read has been sent once, while Development's link rows still
-// wait for the second stage. The rows share those requests.
+// history before Development's link rows, with every opening read sent once. The rows share
+// those requests and commit in the same task, without a second frame.
 test("a press opens Details with a busy history, then its first deferred task mounts the history with each opening read sent once before the rows draw", async () => {
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({
@@ -1127,6 +1127,7 @@ test("a press opens Details with a busy history, then its first deferred task mo
     reads: typeof once;
     rows: boolean;
   }[] = [];
+  let firstDeferredTask: typeof stages | undefined;
   const view = renderBesideControl((history, rows) => {
     if (!history) return;
     stages.push({
@@ -1135,6 +1136,11 @@ test("a press opens Details with a busy history, then its first deferred task mo
       reads: sent(from),
       rows,
     });
+    if (stages.length === 1) {
+      queueMicrotask(() => {
+        firstDeferredTask = [...stages];
+      });
+    }
   });
   try {
     const control = screen.getByTestId("issue-details-control");
@@ -1168,6 +1174,12 @@ test("a press opens Details with a busy history, then its first deferred task mo
       stages[0],
       "the first task did not mount the history over each opening read sent once, before the rows stage"
     ).toEqual({ busy: null, links: 0, reads: once, rows: false });
+    await waitFor(() =>
+      expect(
+        firstDeferredTask?.map(({ rows }) => rows),
+        "the rows waited for another frame or task after the history mounted"
+      ).toEqual([false, true])
+    );
 
     await waitFor(() =>
       expect(screen.getByTestId("issue-history").getAttribute("aria-busy")).toBeNull()

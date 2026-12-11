@@ -18,6 +18,7 @@ import {
   detailsBodyErrors,
 } from "./issue-page-details-declarations";
 import { withIssuePage } from "./issue-page-option";
+import { type ProcessRestartReceipt, restartProcesses, restoreProcesses } from "./process-control";
 import { type Browser, devices, expect, type TestInfo, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
@@ -66,8 +67,41 @@ async function pressDetails(
     ...devices[variant.device],
     viewport: variant.size,
   });
+  const run = `${variant.size.width}-cpu${variant.rate}-run${testInfo.repeatEachIndex + 1}`;
+  let restarts: readonly ProcessRestartReceipt[] = [];
+  let prepressGitHub:
+    | (DetailsAnswer & {
+        readonly sentAt: number;
+        readonly answeredAt: number;
+        readonly rawBody: string;
+      })
+    | undefined;
   try {
     await withIssuePage(context, "alice");
+    // Final setup is complete. No seed or fake write may follow this process replacement.
+    try {
+      restarts = await restartProcesses();
+      const path = `/api/github/rest/repos/${seeded.repository}/pulls/11`;
+      const sentAt = Date.now();
+      const response = await context.request.get(path);
+      const rawBody = await response.text();
+      prepressGitHub = {
+        path,
+        sentAt,
+        answeredAt: Date.now(),
+        status: response.status(),
+        rawBody,
+        body: null,
+      };
+      prepressGitHub = { ...prepressGitHub, body: JSON.parse(rawBody) as unknown };
+      expect(prepressGitHub.status, "fresh process's real Details repository route").toBe(503);
+      expect(prepressGitHub.body).toMatchObject({ code: "GITHUB_TOKEN_UNAVAILABLE" });
+    } finally {
+      await testInfo.attach(`details-setup-${run}.json`, {
+        body: JSON.stringify({ repository: seeded.repository, restarts, prepressGitHub }, null, 2),
+        contentType: "application/json",
+      });
+    }
     const page = await context.newPage();
     // One script body guarantees timing captures native timers before attribution wraps them.
     await page.addInitScript({
@@ -118,7 +152,6 @@ async function pressDetails(
       const declaration = declareDetailsOpening(seeded, initialAnswers, initialResources);
       const answerStart = answers.length;
       const probe = await watchDetailsOpening(page, declaration);
-      const run = `${variant.size.width}-cpu${variant.rate}-run${testInfo.repeatEachIndex + 1}`;
       let reading: DetailsReading | undefined;
       try {
         await control.click();
@@ -144,6 +177,8 @@ async function pressDetails(
             .map((target) => `History target needs occurrence-specific declarations: ${target.id}`);
           reading = { ...reading, errors: [...reading.errors, ...bodyErrors, ...ambiguityErrors] };
           const reported = {
+            restarts,
+            prepressGitHub,
             rate: variant.rate,
             reading,
             record,
@@ -175,7 +210,11 @@ async function pressDetails(
       await cpu.detach();
     }
   } finally {
-    await context.close();
+    try {
+      await context.close();
+    } finally {
+      await restoreProcesses();
+    }
   }
 }
 

@@ -5,6 +5,7 @@ import { Window as IsolatedWindow } from "happy-dom";
 
 import { installScheduledReadTracker } from "../act-read-attribution";
 import { installActTiming } from "../act-timing";
+import type { WholeIssueSeed } from "../issue-layout-seed";
 import {
   type DetailsDeclaration,
   type DetailsRecord,
@@ -12,7 +13,7 @@ import {
   judgeDetailsOpening,
   watchDetailsOpening,
 } from "../issue-page-details-ack";
-import { detailsBodyErrors } from "../issue-page-details-declarations";
+import { declareDetailsOpening, detailsBodyErrors } from "../issue-page-details-declarations";
 
 const CLICK = 1_000;
 const LOG = "/api/v1/issues/CORE-1/events";
@@ -114,7 +115,7 @@ function record(resources: readonly DetailsResource[]): DetailsRecord {
 }
 
 /** The real page instruments and serialized watch, with native callbacks driven by the row. */
-function isolatedOpening() {
+function isolatedOpening(supplied?: DetailsDeclaration) {
   const window = new IsolatedWindow({ url: "http://test.invalid" });
   window.HTMLElement.prototype.checkVisibility = () => true;
   const button = window.document.createElement("button");
@@ -132,10 +133,25 @@ function isolatedOpening() {
   const listeners: { readonly type: string; readonly listener: (event: object) => void }[] = [];
   const callbacks = new Map<number, () => void>();
   const microtasks: (() => void)[] = [];
+  const deliveries = new Map<string, Set<(entries: PerformanceEntry[]) => void>>();
   class Observer {
     static readonly supportedEntryTypes = ["event", "element", "resource"];
-    observe() {}
-    disconnect() {}
+    readonly #callback: (list: { getEntries(): PerformanceEntry[] }) => void;
+    #type: string | undefined;
+    readonly #deliver = (entries: PerformanceEntry[]) =>
+      this.#callback({ getEntries: () => entries });
+    constructor(callback: (list: { getEntries(): PerformanceEntry[] }) => void) {
+      this.#callback = callback;
+    }
+    observe({ type }: { type: string }) {
+      this.#type = type;
+      const callbacks = deliveries.get(type) ?? new Set<(entries: PerformanceEntry[]) => void>();
+      callbacks.add(this.#deliver);
+      deliveries.set(type, callbacks);
+    }
+    disconnect() {
+      if (this.#type !== undefined) deliveries.get(this.#type)?.delete(this.#deliver);
+    }
     takeRecords(): PerformanceEntry[] {
       return [];
     }
@@ -169,7 +185,7 @@ function isolatedOpening() {
   } as unknown as Window & typeof globalThis;
   installActTiming(scope);
   installScheduledReadTracker(scope);
-  const declaration: DetailsDeclaration = {
+  const declaration: DetailsDeclaration = supplied ?? {
     arm: {
       input: "button",
       scope: '[data-testid="desktop-margin-shell"]',
@@ -207,6 +223,29 @@ function isolatedOpening() {
     page,
     declaration,
     history,
+    drawer,
+    now: (at: number) => {
+      now = at;
+    },
+    mutated: () => window.happyDOM.waitUntilComplete(),
+    paint: (element: Element, renderTime: number, nativeElement: Element | null = element) => {
+      const entry = {
+        identifier: element.getAttribute("elementtiming"),
+        renderTime,
+        element: nativeElement,
+      } as unknown as PerformanceEntry;
+      for (const deliver of deliveries.get("element") ?? []) deliver([entry]);
+    },
+    resource: (path: string, startTime: number, responseEnd: number) => {
+      const entry = {
+        name: `http://test.invalid${path}`,
+        startTime,
+        responseEnd,
+        initiatorType: "fetch",
+        toJSON: () => ({ name: path, startTime, responseEnd }),
+      } as unknown as PerformanceEntry;
+      for (const deliver of deliveries.get("resource") ?? []) deliver([entry]);
+    },
     press: () => {
       now = CLICK;
       for (const { type, listener } of listeners) {
@@ -542,3 +581,84 @@ test("only the intact scheduled steps occurrence is passed over by the Details c
     await page.close();
   }
 });
+
+test.each(["upload", "pin"] as const)(
+  "the %s declaration credits only its newly inserted owning flex-item span",
+  async (kind) => {
+    const heldPaths = [
+      "/api/v1/issues/CORE-1/comments",
+      "/api/v1/issues/CORE-1/messages",
+      "/api/v1/issues/CORE-1/asks?state=all",
+    ];
+    const seed = {
+      key: "CORE-1",
+      repository: "acme/web",
+      handoffs: [],
+      pinnedEventId: 7,
+      pinnedEvent: { type: "issue.created", id: 7 },
+    } as unknown as WholeIssueSeed;
+    const declared = declareDetailsOpening(
+      seed,
+      heldPaths.map((path) => ({ path, status: 200, body: [] })),
+      heldPaths.map((path) => resource(path, -300, -200))
+    );
+    const target = declared.arm.paints.find((paint) =>
+      kind === "upload" ? paint.id === "history:upload" : paint.id === "pin:7"
+    );
+    if (target === undefined) throw new Error(`No ${kind} target was declared`);
+    const declaration: DetailsDeclaration = {
+      ...declared,
+      arm: { ...declared.arm, input: "button", paints: [target] },
+    };
+    const page = isolatedOpening(declaration);
+    const probe = await watchDetailsOpening(page.page, declaration);
+    try {
+      page.press();
+      page.scheduleCatchUp();
+      page.frame(CLICK + 16);
+      for (const path of target.reads) {
+        await page.fetch(path, CLICK + 20);
+        page.resource(path, CLICK + 20, CLICK + 30);
+      }
+      page.now(CLICK + 40);
+      page.history.innerHTML = '<li data-history-entry="event:1">History entry</li>';
+      if (kind === "upload") {
+        page.history.insertAdjacentHTML(
+          "beforeend",
+          '<li data-history-uploads="1"><ul><li data-history-entry="file:1">' +
+            "<span><a>shot.png</a></span><button>Pin</button></li></ul></li>"
+        );
+      } else {
+        page.drawer.insertAdjacentHTML(
+          "beforeend",
+          '<section data-testid="issue-pins"><ul><li data-pin="event:7">' +
+            "<span><span data-node-words>Issue created</span></span>" +
+            "<a>History</a><button>Unpin</button></li></ul></section>"
+        );
+      }
+      await page.mutated();
+      const span = page.drawer.querySelector(target.selector);
+      if (span === null) throw new Error(`The ${kind} owner did not match`);
+      expect(span.tagName).toBe("SPAN");
+      expect(span.textContent).toContain(kind === "upload" ? "shot.png" : "Issue created");
+      expect(span.getAttribute("elementtiming")).not.toBeNull();
+      const inner = span.firstElementChild;
+      if (inner === null) throw new Error("The owning span has no inner text element");
+      expect(inner.getAttribute("elementtiming")).toBeNull();
+      page.paint(span as unknown as Element, CLICK + 60, inner as unknown as Element);
+      page.frame(CLICK + 64);
+      const wrong = judgeDetailsOpening(await probe.evaluate((watch) => watch.read()), new Set());
+      expect(wrong.rows).toEqual([]);
+      expect(wrong.content?.pass).toBe(false);
+      page.paint(span as unknown as Element, CLICK + 70);
+      const right = judgeDetailsOpening(await probe.evaluate((watch) => watch.read()), new Set());
+      expect(right.errors).toEqual([]);
+      expect(right.rows).toMatchObject([
+        { text: target.text, mode: "element", at: CLICK + 70, ms: 40 },
+      ]);
+    } finally {
+      await probe.evaluate((watch) => watch.stop());
+      await page.close();
+    }
+  }
+);

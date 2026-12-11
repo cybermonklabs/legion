@@ -1,16 +1,16 @@
-/** The worker's side of the stack's two-process control server (`e2e/harness-pool.ts`): reads
+/** The worker's side of the stack's process control server (`e2e/harness-pool.ts`): reads
  *  `DISPATCH_E2E_CONTROL_PORT` from the worker's stack record through `harnessPort`
- *  (`e2e/harness-ports.ts`) and stops, starts or restores Dispatch A and B.
+ *  (`e2e/harness-ports.ts`) and controls the single server as A, or Dispatch A and B.
  *
  *  This lives in its own module rather than `e2e/harness-processes.ts` because `e2e/harness-ports.ts`
  *  imports `e2e/harness-processes.ts`, so readers of the stack record that need both live here
  *  without a cycle. */
 
 import { harnessPort } from "./harness-ports";
-import { type DispatchProcess, harnessProcessCount } from "./harness-processes";
+import type { DispatchProcess } from "./harness-processes";
 
-/** The stack's two-process control server port (`e2e/harness-pool.ts`), written into the stack's
- *  record in two-process mode so a row can stop, start or restore Dispatch A or B. */
+/** The stack's process control server port (`e2e/harness-pool.ts`), written into the stack's
+ *  record whenever the pool owns its Dispatch server processes. */
 export const controlPortVariable = "DISPATCH_E2E_CONTROL_PORT";
 
 /** Options for `startProcess`. */
@@ -18,6 +18,19 @@ export interface StartProcessOptions {
   /** An absolute path to a web dist directory that overrides the process's initial build until
    *  `restoreProcesses` (or another `startProcess`) puts it back. */
   readonly webDist?: string;
+}
+
+/** A completed replacement of an actual serving process, on the runner's wall clock. */
+export interface ProcessRestartReceipt {
+  readonly target: DispatchProcess;
+  readonly oldPid: number;
+  readonly newPid: number;
+  readonly port: number;
+  readonly restartStartedAt: number;
+  readonly stoppedAt: number;
+  readonly startedAt: number;
+  readonly healthyAt: number;
+  readonly health: { readonly path: string; readonly status: 200 };
 }
 
 /** Reads `DISPATCH_E2E_CONTROL_PORT` from this worker's stack record through `harnessPort`, which
@@ -28,33 +41,34 @@ export function controlPort(env: NodeJS.ProcessEnv = process.env): number | unde
   const { port } = harnessPort(
     env,
     controlPortVariable,
-    "The harness pool (e2e/harness-pool.ts) sets it for each stack it starts in two-process mode."
+    "The harness pool (e2e/harness-pool.ts) sets it for each stack whose Dispatch servers it owns."
   );
   return port === 0 ? undefined : port;
 }
 
 /** The control server's origin for this worker's stack, or a refusal naming why this run has none. */
 function controlOrigin(env: NodeJS.ProcessEnv = process.env): string {
-  const port = controlPort(env);
-  if (port !== undefined) return `http://127.0.0.1:${port}`;
   if (env.DISPATCH_E2E_REUSE_SERVERS === "1") {
     throw new Error(
-      `Cannot control Dispatch processes: ${controlPortVariable} is unset because ` +
+      "Cannot control Dispatch processes: " +
         "DISPATCH_E2E_REUSE_SERVERS=1 reuses servers started outside the harness pool."
     );
   }
-  if (harnessProcessCount !== 2) {
-    throw new Error(
-      `Cannot control Dispatch processes: ${controlPortVariable} is unset because this run is in ` +
-        "one-process mode (DISPATCH_E2E_PROCESSES is not 2)."
-    );
+  if (env.PLAYWRIGHT_BASE_URL) {
+    throw new Error("Cannot control an external server named by PLAYWRIGHT_BASE_URL.");
   }
+  const port = controlPort(env);
+  if (port !== undefined) return `http://127.0.0.1:${port}`;
   throw new Error(
-    `Cannot control Dispatch processes: ${controlPortVariable} is unset for this stack.`
+    `Cannot control Dispatch processes: ${controlPortVariable} is unset for this stack; ` +
+      "one-process mode also requires a harness-pool-owned server."
   );
 }
 
-async function postControl(path: string, body?: Readonly<Record<string, unknown>>): Promise<void> {
+async function postControl(
+  path: string,
+  body?: Readonly<Record<string, unknown>>
+): Promise<Response> {
   const origin = controlOrigin();
   const init: RequestInit =
     body === undefined
@@ -71,6 +85,7 @@ async function postControl(path: string, body?: Readonly<Record<string, unknown>
       `Control request POST ${path} failed (${response.status})${detail ? `: ${detail}` : ""}`
     );
   }
+  return response;
 }
 
 /** Stops one Dispatch process (`a` or `b`) of this worker's stack through the stack's control
@@ -98,4 +113,10 @@ export async function startProcess(
  *  given. */
 export async function restoreProcesses(): Promise<void> {
   await postControl("/restore");
+}
+
+/** Replaces every serving Dispatch process after the final setup write, retaining its database,
+ *  fakes, build and port. All old processes exit before any replacement starts. */
+export async function restartProcesses(): Promise<readonly ProcessRestartReceipt[]> {
+  return (await (await postControl("/restart")).json()) as ProcessRestartReceipt[];
 }

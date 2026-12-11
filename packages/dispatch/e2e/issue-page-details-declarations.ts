@@ -133,7 +133,7 @@ export function declareDetailsOpening(
     text: "shot.png",
     reads: history,
     selector:
-      '[data-testid="issue-history"] [data-history-uploads] [data-history-entry^="file:"] a',
+      '[data-testid="issue-history"] [data-history-uploads] [data-history-entry^="file:"] > span:first-child',
   });
   for (const handoff of seed.handoffs) {
     paints.push({
@@ -174,7 +174,7 @@ export function declareDetailsOpening(
     mode: "element",
     text: pinWords,
     reads: [pinRead],
-    selector: `[data-testid="issue-pins"] [data-pin="event:${seed.pinnedEventId}"] [data-node-words]`,
+    selector: `[data-testid="issue-pins"] [data-pin="event:${seed.pinnedEventId}"] > span:first-child`,
   });
   return {
     stepsPath: steps,
@@ -194,7 +194,10 @@ export function declareDetailsOpening(
           members: seed.handoffs.map(({ id }) => id),
         },
       ],
-      paints,
+      paints: paints.map((paint) => ({
+        ...paint,
+        elementProvenance: "inserted-after-click" as const,
+      })),
     },
   };
 }

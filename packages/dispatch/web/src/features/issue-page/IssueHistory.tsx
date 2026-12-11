@@ -48,7 +48,6 @@ import { useHistoryPaint } from "./history-paint";
 import { comparePlaces, type HistoryPlace } from "./history-place";
 import type { HistoryReadOwner, HistoryReads } from "./history-reads";
 import { HistoryTasks } from "./history-tasks";
-import { useDetailsPaintFrame } from "./margin-slot";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -736,10 +735,6 @@ function HistoryEntries({
   // press of either reads that page.
   const logFailed = standsFailed(log);
   const saysFailure = logFailed || nextPageFailed;
-  // A commit drawing the first entries or a log failure gets a paint frame before a later
-  // stage can draw over it. No reservation is made while the log, an older page or the timeline
-  // reads are pending: Development and References must draw their own answers independently.
-  useDetailsPaintFrame(listDrawn || logFailed);
   const failed = saysFailure ? (
     <div ref={failure}>
       <DetailsErrorLine

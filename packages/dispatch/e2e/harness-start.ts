@@ -46,7 +46,7 @@ import {
   type WatchedOutput,
   watchOutput,
 } from "./local-instance-support";
-import type { StartProcessOptions } from "./process-control";
+import type { ProcessRestartReceipt, StartProcessOptions } from "./process-control";
 
 const dispatchPackage = fileURLToPath(new URL("..", import.meta.url));
 const heldPortScript = fileURLToPath(
@@ -85,12 +85,15 @@ export interface HarnessProcess {
   readonly drained: Promise<void>;
 }
 
-/** Stops, restarts and restores the two Dispatch processes of a two-process harness, keeping the
- *  round-robin proxy informed around every transition and serializing operations one at a time. */
+/** Serializes transitions of the harness-owned Dispatch servers. A single server is A;
+ *  two-process mode also informs the round-robin proxy around each transition. */
 export interface HarnessProcessControl {
   stop(target: DispatchProcess): Promise<void>;
   start(target: DispatchProcess, options?: StartProcessOptions): Promise<void>;
   restore(): Promise<void>;
+  restart(): Promise<readonly ProcessRestartReceipt[]>;
+  /** Waits for in-flight transitions after the supervisor has interrupted further starts. */
+  settled(): Promise<void>;
 }
 
 export interface Harness {
@@ -100,8 +103,8 @@ export interface Harness {
    *  the environment a process that addresses the harness needs. */
   readonly env: Readonly<Record<string, string>>;
   readonly processes: readonly HarnessProcess[];
-  /** Present in two-process mode, where `e2e/harness-pool.ts` exposes it on the stack's control
-   *  server. */
+  /** Present when this harness owns Dispatch servers; the pool exposes it on the stack's
+   *  control server. */
   readonly processControl?: HarnessProcessControl;
   /** Rejects as soon as one of the processes exits by itself, naming it. */
   firstExit(): Promise<never>;
@@ -132,8 +135,7 @@ interface Watched extends HarnessProcess, WatchedOutput {
   readonly reported: () => number | undefined;
 }
 
-/** One of the two Dispatch processes of a two-process harness, as `createProcessControl` stops
- *  and starts it: what it was started with, and the process that runs now. */
+/** One Dispatch server's original inputs and currently serving process. */
 interface ManagedProcess {
   readonly listener: HarnessListener;
   readonly baseEnv: Readonly<NodeJS.ProcessEnv>;
@@ -185,7 +187,7 @@ async function serving(watched: Watched, given: number, supervisor: Supervisor):
       const response = await supervisor.untilInterrupted(
         fetch(url, { signal: AbortSignal.timeout(5000) })
       );
-      if (response.ok) return port;
+      if (response.status === 200) return port;
     } catch (error) {
       if (supervisor.signal.aborted) throw error;
       // not answering yet
@@ -259,14 +261,19 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   options.signal?.addEventListener("abort", interrupt, { once: true });
   if (options.signal?.aborted) interrupt();
   let keeperDir: string | undefined;
+  let processControl: HarnessProcessControl | undefined;
   const stop = async () => {
     await supervisor.stop();
+    await processControl?.settled();
     if (keeperDir !== undefined) rmSync(keeperDir, { force: true, recursive: true });
   };
   const env: Record<string, string> = {};
   const kept = new Map<HarnessListener, Kept>();
   const processes: Watched[] = [];
   const managedByTarget: Partial<Record<DispatchProcess, ManagedProcess>> = {};
+  const hasProxy = listeners.some(
+    (listener) => listener.key === "dispatchA" || listener.key === "dispatchB"
+  );
   try {
     for (const listener of listeners) {
       if (listener.heldAhead === undefined || given[listener.key].port !== 0) continue;
@@ -284,7 +291,10 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
           ? {}
           : held === undefined
             ? { [listener.heldAhead.portEnv]: String(given[listener.key].port) }
-            : { [listener.heldAhead.keeperEnv]: held.socket };
+            : {
+                [listener.heldAhead.keeperEnv]: held.socket,
+                [listener.heldAhead.portEnv]: undefined,
+              };
       const baseEnv: NodeJS.ProcessEnv = {
         ...environment,
         ...env,
@@ -294,14 +304,20 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       const running = supervisor.startPiped(listener.name, listener.argv, dispatchPackage, baseEnv);
       const watched = watch(running, listener, options.logDir);
       processes.push(watched);
-      env[harnessVariables[listener.key]] = String(
-        await serving(watched, given[listener.key].port, supervisor)
-      );
-      if (listener.key === "dispatchA" || listener.key === "dispatchB") {
-        managedByTarget[listener.key === "dispatchA" ? "a" : "b"] = {
-          baseEnv,
+      const port = await serving(watched, given[listener.key].port, supervisor);
+      env[harnessVariables[listener.key]] = String(port);
+      if (
+        listener.key === "dispatchA" ||
+        listener.key === "dispatchB" ||
+        (listener.key === "dispatch" && !hasProxy)
+      ) {
+        managedByTarget[listener.key === "dispatchB" ? "b" : "a"] = {
+          baseEnv:
+            listener.heldAhead === undefined
+              ? { ...baseEnv, [harnessVariables[listener.key]]: String(port) }
+              : baseEnv,
           current: watched,
-          givenPort: given[listener.key].port,
+          givenPort: port,
           listener,
           webDistOverride: undefined,
         };
@@ -315,11 +331,11 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   }
 
   const proxyPort = env[harnessVariables.dispatch];
-  const processControl: HarnessProcessControl | undefined =
-    proxyPort !== undefined && managedByTarget.a !== undefined && managedByTarget.b !== undefined
+  processControl =
+    managedByTarget.a !== undefined || managedByTarget.b !== undefined
       ? createProcessControl(
-          { a: managedByTarget.a, b: managedByTarget.b },
-          `http://127.0.0.1:${proxyPort}`,
+          managedByTarget,
+          hasProxy ? `http://127.0.0.1:${proxyPort}` : undefined,
           supervisor,
           processes,
           options.logDir
@@ -336,15 +352,19 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
 }
 
 function createProcessControl(
-  managed: Record<DispatchProcess, ManagedProcess>,
-  proxyOrigin: string,
+  managed: Partial<Record<DispatchProcess, ManagedProcess>>,
+  proxyOrigin: string | undefined,
   supervisor: Supervisor,
   processes: Watched[],
   logDir: string | undefined
 ): HarnessProcessControl {
   let queue: Promise<void> = Promise.resolve();
   const serialized = <T>(work: () => Promise<T>): Promise<T> => {
-    const next = queue.then(work, work);
+    const checked = async () => {
+      supervisor.signal.throwIfAborted();
+      return work();
+    };
+    const next = queue.then(checked, checked);
     queue = next.then(
       () => undefined,
       () => undefined
@@ -353,6 +373,7 @@ function createProcessControl(
   };
 
   const notifyProxy = async (action: "stopped" | "started", target: DispatchProcess) => {
+    if (proxyOrigin === undefined) return;
     const response = await fetch(`${proxyOrigin}/_proxy/${action}/${target}`, { method: "POST" });
     if (!response.ok) {
       throw new Error(
@@ -362,16 +383,23 @@ function createProcessControl(
     }
   };
 
+  const stateOf = (target: DispatchProcess): ManagedProcess => {
+    const state = managed[target];
+    if (state === undefined)
+      throw new Error(`Dispatch process ${target} is not owned by this stack.`);
+    return state;
+  };
+
   const isAlive = (target: DispatchProcess): boolean => {
-    const { current } = managed[target];
+    const { current } = stateOf(target);
     return (
       current !== undefined && current.child.exitCode === null && current.child.signalCode === null
     );
   };
 
   const stopUnlocked = async (target: DispatchProcess): Promise<void> => {
+    const state = stateOf(target);
     await notifyProxy("stopped", target);
-    const state = managed[target];
     if (state.current !== undefined) {
       const running = state.current;
       state.current = undefined;
@@ -383,7 +411,7 @@ function createProcessControl(
     target: DispatchProcess,
     startOptions?: StartProcessOptions
   ): Promise<void> => {
-    const state = managed[target];
+    const state = stateOf(target);
     const webDist = startOptions?.webDist;
     if (isAlive(target)) {
       if (state.webDistOverride === webDist) {
@@ -396,6 +424,7 @@ function createProcessControl(
       webDist === undefined
         ? { ...state.baseEnv }
         : { ...state.baseEnv, DISPATCH_E2E_SERVER_WEB_DIST: webDist };
+    supervisor.signal.throwIfAborted();
     const running = supervisor.startPiped(
       state.listener.name,
       state.listener.argv,
@@ -404,7 +433,11 @@ function createProcessControl(
     );
     const watched = watch(running, state.listener, logDir);
     try {
-      await serving(watched, state.givenPort, supervisor);
+      const port = await serving(watched, state.givenPort, supervisor);
+      if (port !== state.givenPort)
+        throw new Error(
+          `${state.listener.name} restarted on ${port}, expected ${state.givenPort}.`
+        );
     } catch (error) {
       await supervisor.stopOne(running.child);
       throw error;
@@ -417,10 +450,55 @@ function createProcessControl(
   };
 
   return {
+    settled: () => queue,
+    restart: () =>
+      serialized(async () => {
+        const restartStartedAt = Date.now();
+        const targets = dispatchProcesses.filter((target) => managed[target] !== undefined);
+        const previous = targets.map((target) => {
+          const state = stateOf(target);
+          const oldPid = state.current?.child.pid;
+          if (!isAlive(target) || oldPid === undefined || state.listener.health === undefined)
+            throw new Error(`Cannot restart ${target}: no healthy serving process is owned.`);
+          return { target, oldPid, webDist: state.webDistOverride, path: state.listener.health };
+        });
+        const stopped = new Map<DispatchProcess, number>();
+        for (const { target } of previous) {
+          await stopUnlocked(target);
+          stopped.set(target, Date.now());
+        }
+        const receipts: ProcessRestartReceipt[] = [];
+        for (const { target, oldPid, webDist, path } of previous) {
+          const startedAt = Date.now();
+          await startUnlocked(target, { webDist });
+          const state = stateOf(target);
+          const newPid = state.current?.child.pid;
+          if (newPid === undefined || newPid === oldPid)
+            throw new Error(`Dispatch ${target} did not replace serving PID ${oldPid}.`);
+          const stoppedAt = stopped.get(target);
+          if (stoppedAt === undefined)
+            throw new Error(`Dispatch ${target} has no completed stop receipt.`);
+          receipts.push({
+            target,
+            oldPid,
+            newPid,
+            port: state.givenPort,
+            restartStartedAt,
+            stoppedAt,
+            startedAt,
+            healthyAt: Date.now(),
+            health: { path, status: 200 },
+          });
+        }
+        return receipts;
+      }),
     restore: () =>
       serialized(async () => {
         for (const target of dispatchProcesses) {
-          if (!isAlive(target) || managed[target].webDistOverride !== undefined) {
+          if (
+            managed[target] !== undefined &&
+            (!isAlive(target) || stateOf(target).webDistOverride !== undefined)
+          ) {
             await startUnlocked(target, undefined);
           }
         }

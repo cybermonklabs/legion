@@ -277,8 +277,8 @@ function parseStartBody(
   return { webDist };
 }
 
-/** Runs one HTTP control server on `127.0.0.1:0` in this runner process for a two-process stack,
- *  so worker processes can stop, start or restore Dispatch A and B without holding the Supervisor. */
+/** Runs one loopback control server per harness-owned stack, so workers can stop, start,
+ *  restart or restore its Dispatch servers without holding the Supervisor. */
 async function startControlServer(control: HarnessProcessControl): Promise<ControlServer> {
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
@@ -287,6 +287,16 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
       return;
     }
     const body = await text(req);
+    if (pathname === "/restart") {
+      if (body.trim() !== "") {
+        sendControl(res, 400, "POST /restart takes no request body.");
+        return;
+      }
+      const receipts = await control.restart();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(receipts));
+      return;
+    }
     if (pathname === "/restore") {
       if (body.trim() !== "") {
         sendControl(res, 400, "POST /restore takes no request body.");
@@ -327,7 +337,7 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
     sendControl(
       res,
       400,
-      `Unknown control path ${JSON.stringify(pathname)}; expected /stop/{a|b}, /start/{a|b} or /restore.`
+      `Unknown control path ${JSON.stringify(pathname)}; expected /stop/{a|b}, /start/{a|b}, /restart or /restore.`
     );
   };
 

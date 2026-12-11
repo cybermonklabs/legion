@@ -349,6 +349,14 @@ It reads which process served what from the proxy's `/_proxy/requests` and `/_pr
 A row stops and starts one process through its stack's control: `stopProcess`, `startProcess` and `restoreProcesses` (`e2e/process-control.ts`) call the control server the harness pool runs beside each stack (`e2e/harness-pool.ts`).
 While a process is stopped, the proxy sends every request and websocket meant for it to the one still serving, as a load balancer does for a pod that has gone.
 `startProcess` can start a process on another web dist, and the reset before each row (`resetDatabase`, `e2e/seed.ts`) restores both processes with the builds the run gave them, so a row that failed leaves the next row the run's own pair.
+The same control is available in ordinary one-process mode, where `a` names the server and `b` is refused.
+Its OS-selected port stays held by the existing port keeper through replacements, and its per-run signing key keeps the seed's browser sessions usable.
+`restartProcesses` replaces every serving process in one serialized operation: every old serving PID exits before a replacement starts, and each replacement must report the same port and answer `/healthz` with 200.
+The receipt records the old and new serving PIDs, port, health result and runner wall-clock times for the restart, stop, start and readiness.
+It retains the original database, file-store bucket, fake processes and their final state; it neither resets nor reseeds them.
+`restoreProcesses` also starts a stopped single server, and teardown interrupts starts and waits for in-flight transitions before releasing the keepers.
+An absent target, reused external servers or `PLAYWRIGHT_BASE_URL` cannot supply a restart receipt.
+
 Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
 A B of its own comes from `packages/envoy/scripts/build-dispatch-build.sh`, which builds a release of this repository into one directory: the server as `envoy-dispatch`, its web dist as `web/`, and the commit it built as `COMMIT`.
@@ -527,6 +535,22 @@ Newly painted rows require their own registered Element Timing token and native 
 FRAME is available only as an explicit prepress declaration for a source-proved already-painted text update, never as a substitute for missing paint.
 The whole-issue fixture declares no such FRAME target.
 Its repository, event pin and handoff bodies come from the unchanged seed's existing operation results.
+After every seed and additive setup write, the row calls `restartProcesses` before navigation or timing, against the same database and the fakes' final state.
+Nothing writes setup state after this restart; only the browser run's own operations may write.
+This order applies unchanged to base, head and each negative control.
+Before navigation, the context's request client reads the measured repository's exact Details pull-request route and requires the real `503 GITHUB_TOKEN_UNAVAILABLE`.
+The separate `details-setup-*.json` attachment retains the response's raw body, path, status and wall-clock times beside the restart receipts, even if setup fails before a press.
+No successful-pull-request reseed, token TTL change, status remapping, disabled App, product reset route or fixed wait selects this state.
+Original failed proof evidence stays unchanged.
+The upload selector names the file row's direct owning span, not its inline link; the event pin selector names its direct owning flex-item span, not the inner words span.
+Both retain the original required words and reads, with strict ELEMENT mode fixed before input.
+Every Details target opts into first-insertion provenance: a native entry must identify the exact annotated element, first inserted after the trusted click, registered before its native `renderTime`, with the required words still on that element.
+Prepress or reinserted elements, descendant tokens, late selector matches, missing native identity or birth facts, and missing native entries earn no content credit.
+Mutation records establish first insertion only; neither those timestamps nor animation frames stand in for native paint.
+Other acts retain their existing ELEMENT, FRAME and held-content rules.
+The press keeps the acknowledgment frame busy, then commits the history and deferred rows in order in one frame-and-task continuation.
+JSON requests read the original response stream directly and restart the idle timer as each chunk arrives.
+The GitHub unavailable target requires the real `503 GITHUB_TOKEN_UNAVAILABLE` response; an upstream `500` is not that state.
 A predeclared handoff-body rule binds each fixed field target to its actual ordered request batch by ID; an unrequested batch is reported as not triggered, not as an exercised paint pass.
 Unknown IDs, repeated ownership, unanswered batches and missing or wrong-target body paint fail.
 Prepress-held dependencies retain their original response provenance and do not exempt later same-URL occurrences.
@@ -543,6 +567,13 @@ The measured page includes this instrumentation's work; this is not an uninstrum
 This measurement runs by hand: the project is out of the default selection, of CI and of `bun run e2e:clock`, and the configuration refuses a command that names the file without it.
 Run it ten times at each size with
 `bun run e2e -- --project=chromium-details-ack e2e/issue-page-details-ack.e2e.ts --workers=1 --repeat-each=10`.
+Parent verification runs in the builds environment, not in the shared worker pod.
+Run type and lint checks with `bun run typecheck` and `bun run lint` from `packages/dispatch`.
+Run focused harness coverage with `bun run test:harness e2e/__tests__/harness-control.test.ts e2e/__tests__/act-timing.test.ts e2e/__tests__/issue-page-details-ack.test.ts e2e/__tests__/act-read-attribution.test.ts`.
+With Node 26 selected as `node`, actual ESM discovery is `node node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts --project=chromium-details-ack e2e/issue-page-details-ack.e2e.ts --workers=1 --list`.
+After building the contracts and web assets, omit `--list` and use `--repeat-each=1` for native preflight at both declared sizes, then `--repeat-each=10` for the comparison and controls.
+Each timed side and control uses a builds Job fixed at 2 CPUs, 7 GiB memory and 10 GiB ephemeral storage.
+Static or discovery success is not native-paint evidence.
 `ask-card-pictures` runs `e2e/ask-card-pictures.e2e.ts`, the ask card's 25 pictures, and only
 where the command names it (above, after the harness inputs).
 `bun run e2e:install` installs all three browsers.

@@ -462,9 +462,15 @@ function isolatedPage() {
       };
     },
     resource,
-    paint: (token: string, renderTime: number) =>
-      delivered.get("element")?.([{ entryType: "element", identifier: token, renderTime }]),
+    paint: (token: string, renderTime: number, element?: Element | null) =>
+      delivered.get("element")?.([
+        { entryType: "element", identifier: token, renderTime, element },
+      ]),
+    now: (at: number) => {
+      now = at;
+    },
     trustedPress: (target: Element, at: number) => {
+      now = at;
       for (const listener of listeners) listener({ isTrusted: true, target, timeStamp: at });
     },
     frame: (at: number) => {
@@ -559,6 +565,148 @@ describe("the page instrument's registration boundary", () => {
         { target: 1, at: 340 },
         { target: 2, at: 340 },
       ]);
+    } finally {
+      await page.close();
+    }
+  });
+});
+
+interface StrictTimingPage {
+  readonly document: IsolatedWindow["document"];
+  readonly instrument: NonNullable<Window["__dispatchActTiming"]>;
+  paint(token: string, renderTime: number, element?: Element | null): void;
+}
+
+describe("strict Details element provenance", () => {
+  const strictArm = (): ActArm => ({
+    input: "button",
+    scope: "main",
+    reads: [],
+    paints: [
+      {
+        mode: "element",
+        elementProvenance: "inserted-after-click",
+        selector: "[data-owner]",
+        text: "Answer words",
+        reads: [],
+      },
+    ],
+  });
+  const verdict = (page: StrictTimingPage) =>
+    judgeActTiming(page.instrument.read(), 200, { contentOnly: true });
+  const owner = (page: StrictTimingPage) => {
+    const element = page.document.querySelector("[data-owner]");
+    if (element === null) throw new Error("The owning span was not inserted");
+    return element as unknown as Element;
+  };
+  const emit = (page: StrictTimingPage, element: Element, nativeElement = element) => {
+    const token = element.getAttribute("elementtiming");
+    if (token === null) throw new Error("The element was not annotated before paint");
+    page.paint(token, 175, nativeElement);
+  };
+
+  test("a newly inserted owning span with its own native identity and words is accepted", async () => {
+    const page = isolatedPage();
+    try {
+      armAndPress(page, strictArm());
+      page.now(110);
+      page.document
+        .querySelector("main")
+        ?.insertAdjacentHTML("beforeend", "<span data-owner><a>Answer words</a></span>");
+      await page.mutated();
+      const span = owner(page);
+      expect(span.querySelector("a")?.getAttribute("elementtiming")).toBeNull();
+      const waited = page.instrument.painted(1_000);
+      emit(page, span);
+      expect(await waited).toBe(true);
+      expect(verdict(page)).toMatchObject({
+        pass: true,
+        rows: [{ mode: "element", at: 175, from: "act", ms: 75 }],
+      });
+      expect(page.instrument.read().paints[0]?.element).toMatchObject({
+        insertedAfterClick: true,
+        insertedAt: 110,
+        registeredAt: 110,
+        textContent: "Answer words",
+      });
+    } finally {
+      await page.close();
+    }
+  });
+
+  test.each(["prepress", "reinserted", "before-click-delivery"] as const)(
+    "a %s block earns no credit after the press",
+    async (kind) => {
+      const page = isolatedPage();
+      try {
+        page.document.body.innerHTML = "<main><button>Open</button></main>";
+        page.instrument.arm(strictArm());
+        page.now(95);
+        page.document
+          .querySelector("main")
+          ?.insertAdjacentHTML("beforeend", "<span data-owner>Answer words</span>");
+        const retained = page.document.querySelector("[data-owner]");
+        if (retained === null) throw new Error("The owning span was not inserted");
+        const span = owner(page);
+        if (kind !== "before-click-delivery") await page.mutated();
+        if (kind === "reinserted") retained.remove();
+        const button = page.document.querySelector("button");
+        if (button === null) throw new Error("No Details control");
+        page.trustedPress(button as unknown as Element, 100);
+        page.now(110);
+        if (kind === "reinserted") page.document.querySelector("main")?.append(retained);
+        await page.mutated();
+        if (kind === "before-click-delivery") {
+          // Capture drained the prepress insertion without registering a native-paint token.
+          // Missing registration is failing evidence; do not manufacture an entry for it.
+          expect(span.getAttribute("elementtiming")).toBeNull();
+          const snapshot = page.instrument.read();
+          expect(snapshot.content[0]).toMatchObject({ present: true, tokens: [] });
+          expect(snapshot.paints).toEqual([]);
+        } else {
+          emit(page, span);
+          expect(page.instrument.read().paints[0]?.element?.insertedAfterClick).toBe(false);
+        }
+        expect(verdict(page).pass).toBe(false);
+        expect(verdict(page).rows).toEqual([]);
+      } finally {
+        await page.close();
+      }
+    }
+  );
+
+  test.each([
+    "wrong-element",
+    "missing-element",
+    "missing-entry",
+    "wrong-text",
+    "prepress-render",
+    "before-registration",
+  ] as const)("%s cannot supply a strict owning span's native paint", async (kind) => {
+    const page = isolatedPage();
+    try {
+      armAndPress(page, strictArm());
+      page.now(110);
+      page.document
+        .querySelector("main")
+        ?.insertAdjacentHTML("beforeend", "<span data-owner><a>Answer words</a></span>");
+      await page.mutated();
+      const span = owner(page);
+      const token = span.getAttribute("elementtiming");
+      if (token === null) throw new Error("No owning-span token");
+      if (kind === "wrong-text") span.textContent = "Other words";
+      if (kind === "wrong-element") page.paint(token, 175, span.querySelector("a"));
+      else if (kind === "missing-element") page.paint(token, 175);
+      else if (kind === "prepress-render") page.paint(token, 99, span);
+      else if (kind === "before-registration") page.paint(token, 105, span);
+      else if (kind !== "missing-entry") emit(page, span);
+      // A later selector/text match is not retroactive native evidence.
+      if (kind === "wrong-text") span.textContent = "Answer words";
+      expect(verdict(page).pass).toBe(false);
+      expect(verdict(page).rows).toEqual([]);
+      const waited = page.instrument.painted(1);
+      page.elapse(1);
+      expect(await waited).toBe(false);
     } finally {
       await page.close();
     }

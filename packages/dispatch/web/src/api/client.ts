@@ -1028,8 +1028,33 @@ function retryAfterMs(response: Response): number | undefined {
     : undefined;
 }
 
-async function errorFrom(response: Response): Promise<ApiError> {
-  const payload = (await response.json().catch(() => ({}))) as ErrorPayload;
+/** Reads the original stream directly, without another stream's asynchronous pull queue. */
+async function readBodyText(response: Response, arrived?: () => void): Promise<string> {
+  if (arrived === undefined || response.body === null) return response.text();
+  const pieces = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    for (;;) {
+      const piece = await pieces.read();
+      if (piece.done) return text + decoder.decode();
+      arrived();
+      text += decoder.decode(piece.value, { stream: true });
+    }
+  } finally {
+    pieces.releaseLock();
+  }
+}
+
+/** A JSON body, read with `response.json()` where no idle deadline watches it, and decoded from
+ *  the original stream where one does, so each chunk restarts that deadline (`exchange`). */
+async function readBodyJson(response: Response, arrived?: () => void): Promise<unknown> {
+  if (arrived === undefined) return response.json();
+  return JSON.parse(await readBodyText(response, arrived));
+}
+
+async function errorFrom(response: Response, arrived?: () => void): Promise<ApiError> {
+  const payload = (await readBodyJson(response, arrived).catch(() => ({}))) as ErrorPayload;
   return new ApiError(response.status, payload, retryAfterMs(response));
 }
 
@@ -1148,7 +1173,7 @@ export class DispatchApiClient {
     path: string,
     init: RequestInit,
     deadlineMs: number | null | undefined,
-    read: (response: Response) => Promise<T>,
+    read: (response: Response, arrived?: () => void) => Promise<T>,
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void
   ): Promise<T> {
@@ -1161,8 +1186,8 @@ export class DispatchApiClient {
     const readAnswer =
       timing === undefined
         ? read
-        : async (response: Response) => {
-            const result = await read(response);
+        : async (response: Response, arrived?: () => void) => {
+            const result = await read(response, arrived);
             timing.answered(response, result);
             return result;
           };
@@ -1185,7 +1210,8 @@ export class DispatchApiClient {
       const signal =
         caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
       return await readAnswer(
-        await this.answered(path, { ...init, signal }, arrived, timing, uploaded)
+        await this.answered(path, { ...init, signal }, arrived, timing, uploaded),
+        arrived
       );
     } catch (error) {
       timing?.failed();
@@ -1202,7 +1228,7 @@ export class DispatchApiClient {
     }
   }
 
-  /** Dispatch's response to one request, or its refusal as an `ApiError`; a connection that
+  /** Reads Dispatch's response to one request, or its refusal as an `ApiError`; a connection that
    *  failed is a `NetworkError`, and says Dispatch cannot be reached on its route - its method
    *  and path (`unreachable`). `arrived`, for a request held to a deadline, runs as the request's
    *  body goes up (an upload's), as the response's headers arrive and as each piece of its body
@@ -1262,9 +1288,8 @@ export class DispatchApiClient {
       timing?.received(answer);
       if (answer.status < 500) reachable("answer", routeOf(init.method, path));
       arrived?.();
-      const response = arrived === undefined ? answer : watchBody(answer, arrived);
-      if (!response.ok) throw await errorFrom(response);
-      return response;
+      if (!answer.ok) throw await errorFrom(answer, arrived);
+      return answer;
     };
     return retryNoRoute(attempt, isNoRoute, {
       exhausted: notOfferedYetError,
@@ -1280,11 +1305,18 @@ export class DispatchApiClient {
     init: RequestInit = {},
     deadlineMs?: number | null
   ): Promise<Response> {
-    return this.exchange(path, init, deadlineMs, async (response) => response);
+    return this.exchange(path, init, deadlineMs, async (response, arrived) =>
+      arrived === undefined ? response : watchBody(response, arrived)
+    );
   }
 
   private json<T>(path: string, init: RequestInit = {}, deadlineMs?: number | null): Promise<T> {
-    return this.exchange(path, init, deadlineMs, (response) => response.json() as Promise<T>);
+    return this.exchange(
+      path,
+      init,
+      deadlineMs,
+      (response, arrived) => readBodyJson(response, arrived) as Promise<T>
+    );
   }
 
   /**
@@ -1333,10 +1365,10 @@ export class DispatchApiClient {
       method,
     };
     sent?.(request);
-    const read = async (response: Response): Promise<T> => {
+    const read = async (response: Response, arrived?: () => void): Promise<T> => {
       let text: string;
       try {
-        text = await response.text();
+        text = await readBodyText(response, arrived);
       } catch (error) {
         // The connection dropped as the answer's body came down: the page knows nothing of what
         // Dispatch did, as for one that never answered, so the write is made again under its key.
@@ -1394,7 +1426,7 @@ export class DispatchApiClient {
       routeUrl(pattern, params, query),
       {},
       undefined,
-      (response) => response.json() as Promise<Json200<Op<P, "get">>>,
+      (response, arrived) => readBodyJson(response, arrived) as Promise<Json200<Op<P, "get">>>,
       timing
     );
   }
@@ -1995,8 +2027,8 @@ export class DispatchApiClient {
     id: string
   ): Promise<{ readonly answer: CommentBodyV2; readonly etag: string }> {
     const path = routeUrl("/api/v2/comments/{id}/body", { id });
-    return this.exchange(path, {}, undefined, async (response) => {
-      const answer = (await response.json()) as CommentBodyV2;
+    return this.exchange(path, {}, undefined, async (response, arrived) => {
+      const answer = (await readBodyJson(response, arrived)) as CommentBodyV2;
       const etag = response.headers.get("ETag")?.trim() ?? "";
       if (etag === "" || etag.startsWith("W/")) {
         throw new Error("Dispatch answered this comment's body with no ETag to save an edit over.");

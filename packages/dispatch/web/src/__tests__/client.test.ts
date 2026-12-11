@@ -185,6 +185,63 @@ test("a GET whose body streams a chunk every 10 s for a minute is read in full",
   });
 });
 
+// JSON and refusal bodies may start with a BOM and split a UTF-8 character over chunks.
+test.each([200, 500])("a %s streamed JSON answer handles a BOM and split UTF-8", async (status) => {
+  const payload = { code: "OVERLOADED", error: "Café 漢字", key: "CORE-1" };
+  const bytes = new TextEncoder().encode(`\uFEFF${JSON.stringify(payload)}`);
+  const answer = new Response(
+    new ReadableStream<Uint8Array>({
+      start(body) {
+        for (let at = 0; at < bytes.length; at += 1) body.enqueue(bytes.subarray(at, at + 1));
+        body.close();
+      },
+    }),
+    { status }
+  );
+  const read = await outcome(createApiClient(async () => answer).getIssue("CORE-1"));
+  if (status === 200) {
+    expect(read).toEqual(payload);
+  } else {
+    expect(read).toBeInstanceOf(ApiError);
+    expect(read).toMatchObject({ code: payload.code, message: payload.error, status });
+  }
+});
+
+// Closely spaced chunks each restart the idle deadline. A stalled body gets the full deadline
+// after its latest chunk, rather than after the request started or an earlier chunk arrived.
+test("chunks less than a second apart retain a full idle deadline after the latest chunk", async () => {
+  await onFakeClock(async () => {
+    const stub = heldFetch();
+    const read = outcome(createApiClient(stub.fetch).getIssue("CORE-1"));
+    const signal = stub.requests[0]?.init?.signal;
+    const encoder = new TextEncoder();
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    stub.answer(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(body) {
+            stream = body;
+            signal?.addEventListener("abort", () => body.error(signal.reason), { once: true });
+          },
+        })
+      )
+    );
+    await settle();
+    jest.advanceTimersByTime(500);
+    stream?.enqueue(encoder.encode('{"key":'));
+    await settle();
+    jest.advanceTimersByTime(400);
+    stream?.enqueue(encoder.encode('"CORE-1"}'));
+    await settle();
+
+    jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1);
+    expect(signal?.aborted).toBe(false);
+    jest.advanceTimersByTime(1);
+    expect(signal?.aborted).toBe(true);
+    expect(await read).toBeInstanceOf(RequestTimeoutError);
+  });
+});
+
 // W13. And the silence between pieces is bounded as the wait for the headers is: a body that
 // stops arriving is given up as a timeout, which the shared retry policy asks again, rather than
 // holding one of the browser's few connections to Dispatch for good.
@@ -206,7 +263,7 @@ test("a GET whose body stalls past the deadline fails with RequestTimeoutError",
         { headers: { "Content-Type": "application/json" } }
       )
     );
-    await Promise.resolve();
+    await settle();
     jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1);
     await Promise.resolve();
     expect(stub.requests[0]?.init?.signal?.aborted).toBe(false);
@@ -240,7 +297,7 @@ test("a refusal whose body stalls is given up at the deadline and settles as the
         { headers: { "Content-Type": "application/json" }, status: 500 }
       )
     );
-    await Promise.resolve();
+    await settle();
     jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1);
     await Promise.resolve();
     expect(signal?.aborted).toBe(false);
@@ -251,6 +308,54 @@ test("a refusal whose body stalls is given up at the deadline and settles as the
     expect(error).toBeInstanceOf(ApiError);
     expect(error).toMatchObject({ status: 500 });
   });
+});
+
+// A refusal that keeps streaming is not a timeout, even after a minute. Its status, parsed
+// reason and Retry-After survive the same direct body reader used for a successful GET.
+test("a refusal streaming for a minute keeps its status and complete reason", async () => {
+  await onFakeClock(async () => {
+    const stub = heldFetch();
+    const read = outcome(createApiClient(stub.fetch).getIssue("CORE-1"));
+    const signal = stub.requests[0]?.init?.signal;
+    const encoder = new TextEncoder();
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    stub.answer(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(body) {
+            stream = body;
+            signal?.addEventListener("abort", () => body.error(signal.reason), { once: true });
+          },
+        }),
+        { headers: { "Retry-After": "2" }, status: 500 }
+      )
+    );
+    await settle();
+    for (const piece of ['{"code":', '"OVERLOADED",', '"error":', '"Café', ' 漢字"', "}"]) {
+      jest.advanceTimersByTime(10_000);
+      expect(signal?.aborted).toBe(false);
+      stream?.enqueue(encoder.encode(piece));
+      await settle();
+    }
+    stream?.close();
+    const error = await read;
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      code: "OVERLOADED",
+      message: "Café 漢字",
+      retryAfterMs: 2_000,
+      status: 500,
+    });
+  });
+});
+
+test("a write with a deadline keeps malformed JSON as UnreadableAnswerError", async () => {
+  const api = createApiClient(async () => new Response("<html>502</html>", { status: 200 }));
+  const error = await outcome(
+    api.createIssue({ project: "CORE", title: "x" }, { ...keyed("k"), deadlineMs: 15_000 })
+  );
+  expect(error).toBeInstanceOf(UnreadableAnswerError);
+  expect(error).toMatchObject({ status: 200 });
 });
 
 // A write is not abandoned at the read deadline: a comment that mentions agents can take the
@@ -726,6 +831,70 @@ test("API client reads a comment's body with the ETag it was answered under, and
     const refused = await outcome(read);
     expect(refused).toBeInstanceOf(Error);
   }
+});
+
+// The editor's read of a comment body is a GET held to the idle deadline on its body as well as
+// its headers: a body that keeps arriving is read past 30 s, and one that stalls times out a full
+// deadline after its latest chunk, not after its headers.
+test("a comment body read restarts its idle deadline at each chunk of its body", async () => {
+  await onFakeClock(async () => {
+    const body = { blocks: [], body: "Alpha.", id: "comment-1", indexed: false };
+    const encoder = new TextEncoder();
+    const streamed = () => {
+      const stub = heldFetch();
+      const read = outcome(createApiClient(stub.fetch).getCommentBody("comment-1"));
+      const signal = stub.requests[0]?.init?.signal;
+      let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+      stub.answer(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              stream = controller;
+              signal?.addEventListener("abort", () => controller.error(signal.reason), {
+                once: true,
+              });
+            },
+          }),
+          { headers: { ETag: '"7"' } }
+        )
+      );
+      return {
+        read,
+        signal,
+        send: (text: string) => stream?.enqueue(encoder.encode(text)),
+        stream,
+      };
+    };
+
+    const steady = streamed();
+    await settle();
+    for (const piece of [
+      '{"blocks":[],',
+      '"body":',
+      '"Alpha.",',
+      '"id":',
+      '"comment-1",',
+      '"indexed":false}',
+    ]) {
+      jest.advanceTimersByTime(10_000);
+      expect(steady.signal?.aborted).toBe(false);
+      steady.send(piece);
+      await settle();
+    }
+    steady.stream?.close();
+    expect(await steady.read).toEqual({ answer: body, etag: '"7"' });
+
+    const stalled = streamed();
+    await settle();
+    jest.advanceTimersByTime(10_000);
+    stalled.send('{"blocks":');
+    await settle();
+    jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1);
+    expect(stalled.signal?.aborted).toBe(false);
+    jest.advanceTimersByTime(1);
+    expect(stalled.signal?.aborted).toBe(true);
+    expect(await stalled.read).toBeInstanceOf(RequestTimeoutError);
+  });
 });
 
 // A save of a comment's body whose If-Match is no longer the body's ETag is refused, and the

@@ -9,6 +9,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { flushSync } from "react-dom";
 
 import { afterComponents } from "../../components/after-components";
 
@@ -114,11 +115,11 @@ export interface MarginDrawerPage {
  * (`MarginDrawer.pressed`). The press draws the drawer, the Details control and the history's
  * busy place, and the commit that draws them sends every read of the opening
  * (`IssueHistory`, `PanelOpeningReads`) in the press's own task, through each read's own key and
- * options. The history's read observers stay mounted while its entries wait. Each stage
- * runs a frame and a task after the one before it (`DetailsHold`), so the frame that shows what
- * came before is painted first. A history commit that draws entries or a failure reserves its
- * next paint frame, but a pending read holds no stage back. Other openings draw every stage at
- * once, including an address or key that takes over a press's unfinished opening.
+ * options. The history's read observers stay mounted while its entries wait. Both stages run
+ * in one task after the acknowledgment frame (`afterComponents`), in separate commits so the
+ * history mounts before the rows without holding them behind another paint. Pending history
+ * reads hold no rows back. Other openings draw every stage at once, including an address or key
+ * that takes over a press's unfinished opening.
  *
  * - `history`: mounts the entries over the history's existing read observers.
  * - `rows`: draws Development and References' deferred rows and mounts the Legion block.
@@ -153,21 +154,15 @@ interface DetailsHeld {
  * nor the new page's root and its slots. Whether it is open is held for the issue it was opened
  * on: the shell makes one hold for its life, so every load opens it shut, and leaving the issue
  * forgets it (`follow`), so coming back to the issue - by a link or by Back - finds it shut, as a
- * load does. A press's opening draws each of `DETAILS_STAGES` a frame and a task after the one
- * before it (`afterComponents`), the first after the press. A part drawing an answer can reserve
- * its next paint frame (`useDetailsPaintFrame`); waiting for a read never reserves a frame. A
- * shut, or a non-press opening that takes over an unfinished press, ends the staged opening.
+ * load does. A press's opening draws `DETAILS_STAGES` in order in one task after the acknowledgment
+ * frame (`afterComponents`), without another frame between their commits. A shut, or a non-press
+ * opening that takes over an unfinished press, ends the staged opening.
  */
 export class DetailsHold {
   #held: DetailsHeld = {};
   readonly #listeners = new Set<() => void>();
   /** Ends the wait for the next stage of a press's opening, while one is out. */
   #stopStage: (() => void) | undefined;
-  /** How many parts hold the stages after the first (`holdLaterStages`). */
-  #holds = 0;
-  /** The press's opening whose next stage was due while a part held it, drawn a task after the
-   *  last hold lets go. */
-  #dueStage: DetailsOpening | undefined;
 
   /** Calls `listener` at each change of what the hold holds, until the answer is called. */
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -195,14 +190,13 @@ export class DetailsHold {
     } else if (!open && current === undefined) return;
     this.#stopStage?.();
     this.#stopStage = undefined;
-    this.#dueStage = undefined;
     if (!open) {
       this.#set({ ...this.#held, opening: undefined });
       return;
     }
     const opening: DetailsOpening = { drawn: press ? 0 : DETAILS_STAGES.length, issue, press };
     this.#set({ ...this.#held, opening });
-    if (press) this.#stopStage = afterComponents(() => this.#drawStage(opening));
+    if (press) this.#stopStage = afterComponents(() => this.#drawStages(opening));
   }
 
   /** Sets what the new page's root hands Details, or with `undefined` takes it away. */
@@ -217,42 +211,17 @@ export class DetailsHold {
     if (opening !== undefined && opening.issue !== issue) this.setOpen(opening.issue, false);
   }
 
-  /** Holds the stages after a press's first until the answer is called, once. A stage that came
-   *  due meanwhile is drawn a frame and a task after the last hold lets go, while it is still
-   *  Details' opening: after the frame that shows what the holder drew. */
-  holdLaterStages(): () => void {
-    this.#holds += 1;
-    let held = true;
-    return () => {
-      if (!held) return;
-      held = false;
-      this.#holds -= 1;
-      const due = this.#dueStage;
-      if (this.#holds > 0 || due === undefined) return;
-      this.#dueStage = undefined;
-      if (this.#held.opening === due) {
-        this.#stopStage = afterComponents(() => this.#drawStage(due));
-      }
-    };
-  }
-
-  /** Draws the next stage of the press's opening `from`, while it is still Details' opening, and
-   *  waits a frame and a task for the one after it (`afterComponents`), so the frame that shows
-   *  this stage is painted before the next is drawn. A stage after the first that comes due while
-   *  a part holds it (`holdLaterStages`) waits for that part instead. */
-  #drawStage(from: DetailsOpening): void {
-    if (this.#held.opening !== from) return;
-    if (from.drawn > 0 && this.#holds > 0) {
-      this.#stopStage = undefined;
-      this.#dueStage = from;
-      return;
+  /** Commits the history, then the rows in the same post-acknowledgment task. Each commit checks
+   *  that an address, close or navigation has not replaced this press's opening. */
+  #drawStages(from: DetailsOpening): void {
+    this.#stopStage = undefined;
+    let previous = from;
+    for (let drawn = from.drawn + 1; drawn <= DETAILS_STAGES.length; drawn += 1) {
+      if (this.#held.opening !== previous) return;
+      const opening: DetailsOpening = { ...from, drawn };
+      flushSync(() => this.#set({ ...this.#held, opening }));
+      previous = opening;
     }
-    const opening: DetailsOpening = { ...from, drawn: from.drawn + 1 };
-    this.#stopStage =
-      opening.drawn < DETAILS_STAGES.length
-        ? afterComponents(() => this.#drawStage(opening))
-        : undefined;
-    this.#set({ ...this.#held, opening });
   }
 
   #set(held: DetailsHeld): void {
@@ -282,9 +251,6 @@ interface DrawerSource {
   readonly drawer: () => MarginDrawer;
   /** How many of `DETAILS_STAGES` Details has drawn, -1 while it is shut. */
   readonly drawn: () => number;
-  /** Holds the stages after a press's first (`DetailsHold.holdLaterStages`); undefined where
-   *  every stage is drawn as Details opens. */
-  readonly holdLaterStages?: () => () => void;
   readonly subscribe: (listener: () => void) => () => void;
 }
 
@@ -320,7 +286,6 @@ function heldSource(hold: DetailsHold, issue: string): DrawerSource {
       const opening = hold.held().opening;
       return opening !== undefined && opening.issue === issue ? opening.drawn : -1;
     },
-    holdLaterStages: () => hold.holdLaterStages(),
     subscribe: hold.subscribe,
   };
 }
@@ -438,28 +403,6 @@ export function useDetailsWhole(): boolean {
     source?.subscribe ?? noChanges,
     () => source === undefined || source.drawn() >= DETAILS_STAGES.length
   );
-}
-
-/** Reserves the next paint frame for a commit that draws an answer (`DetailsHold.holdLaterStages`).
- *  The reservation expires through the existing frame-and-task helper, independently of every
- *  read, and is cancelled if the component leaves or no longer draws that answer. */
-export function useDetailsPaintFrame(ready: boolean): void {
-  const source = useContext(DrawerSourceContext);
-  useLayoutEffect(() => {
-    if (
-      !ready ||
-      source?.holdLaterStages === undefined ||
-      source.drawn() >= DETAILS_STAGES.length
-    ) {
-      return;
-    }
-    const release = source.holdLaterStages();
-    const cancel = afterComponents(release);
-    return () => {
-      cancel();
-      release();
-    };
-  }, [ready, source]);
 }
 
 /**

@@ -7,9 +7,10 @@ import {
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 
+import { onFakeClock, settle } from "../__tests__/fake-clock";
 import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing";
 import { nextFrame } from "../__tests__/frames";
-import { createApiClient } from "../api/client";
+import { createApiClient, REQUEST_DEADLINE_MS, RequestTimeoutError } from "../api/client";
 import { buildIssuePath } from "../features/refs/page-routes";
 import type * as BrowserTimings from "./browser-timings";
 import {
@@ -584,6 +585,86 @@ test("an Inbox read opts in on every attempt for its press and joins the answeri
       "1",
     ]);
     expect(requests.some((headers) => headers.has(DISPATCH_TIMING_ID_HEADER))).toBe(false);
+  } finally {
+    identifyBrowserUser(undefined);
+    history.replaceState(null, "", originalURL);
+    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+    else Object.defineProperty(document, "hidden", hidden);
+    startView.mockRestore();
+    reset.mockRestore();
+    tracking.mockRestore();
+  }
+});
+
+// An Inbox open's timed read holds the same idle deadline on its body as every other GET: a
+// thread that keeps arriving is read past 30 s, and one that stalls times out a full deadline
+// after its latest chunk, not after its headers.
+test("an Inbox open's timed read restarts its idle deadline at each chunk of its body", async () => {
+  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+  const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
+  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  const originalURL = location.href;
+  const encoder = new TextEncoder();
+  const requests: Headers[] = [];
+  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let signal: AbortSignal | undefined;
+  const client = createApiClient(async (_input, init) => {
+    requests.push(new Headers(init?.headers));
+    const aborted = init?.signal ?? undefined;
+    signal = aborted;
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(body) {
+          stream = body;
+          aborted?.addEventListener("abort", () => body.error(aborted.reason), { once: true });
+        },
+      })
+    );
+  });
+  const press = () =>
+    beginNamedPress("dispatch.inbox.open", {
+      isTrusted: true,
+      target: null,
+      timeStamp: performance.now() - 1,
+      type: "click",
+    });
+  const settled = (pending: Promise<unknown>) =>
+    pending.then(
+      (value) => value,
+      (error: unknown) => error
+    );
+  try {
+    await onFakeClock(async () => {
+      identifyBrowserUser(undefined);
+      history.replaceState(null, "", "/");
+      startBrowserVisit("/", "/", "inbox", undefined);
+
+      const steady = settled(client.getAsk("steady", press()));
+      await settle();
+      for (const piece of ['{"ask":', '{"id":', '"ste', 'ady"', "}", "}"]) {
+        jest.advanceTimersByTime(10_000);
+        expect(signal?.aborted).toBe(false);
+        stream?.enqueue(encoder.encode(piece));
+        await settle();
+      }
+      stream?.close();
+      expect(await steady).toEqual({ ask: { id: "steady" } });
+
+      const stalled = settled(client.getAsk("stalled", press()));
+      await settle();
+      jest.advanceTimersByTime(10_000);
+      stream?.enqueue(encoder.encode('{"ask":'));
+      await settle();
+      jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1);
+      expect(signal?.aborted).toBe(false);
+      jest.advanceTimersByTime(1);
+      expect(signal?.aborted).toBe(true);
+      expect(await stalled).toBeInstanceOf(RequestTimeoutError);
+    });
+    // Both reads went through the Inbox open's timed path, which opts each attempt in.
+    expect(requests.map((headers) => headers.get(DISPATCH_TIMING_HEADER))).toEqual(["1", "1"]);
   } finally {
     identifyBrowserUser(undefined);
     history.replaceState(null, "", originalURL);

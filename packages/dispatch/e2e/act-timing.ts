@@ -15,6 +15,9 @@ export interface ActPaint {
   /** Fixed before the act; only this member's actual ordered batch can activate the target. */
   readonly batch?: { readonly rule: string; readonly member: string };
   readonly id?: string;
+  /** Opt-in proof for Details: exactly this selector's element, first inserted after the click.
+   *  Other targets retain their established first-native-paint contract. */
+  readonly elementProvenance?: "inserted-after-click";
 }
 
 export interface ActArm {
@@ -73,6 +76,14 @@ interface EventEntry {
 interface PaintEntry {
   readonly token: string;
   readonly renderTime: number;
+  /** Native element identity joined only to its own registration, never a later selector match. */
+  readonly element?: {
+    readonly token: string;
+    readonly registeredAt: number;
+    readonly insertedAt: number | null;
+    readonly insertedAfterClick: boolean;
+    readonly textContent: string;
+  };
 }
 interface ResourceEntry {
   readonly path: string;
@@ -135,12 +146,42 @@ export function installActTiming(isolated?: unknown): void {
   /** Each annotated element's arm and the targets whose words it held when annotated. */
   const tokens = new WeakMap<
     Element,
-    { readonly serial: number; readonly targets: ReadonlySet<number> }
+    {
+      readonly serial: number;
+      readonly targets: ReadonlySet<number>;
+      readonly token: string;
+      readonly registeredAt: number;
+    }
   >();
   /** Per target, each candidate first seen without that target's words. */
   let unmatched: WeakSet<Element>[] = [];
   /** Per target, each token set while its element held that target's words. */
   let registered: string[][] = [];
+  let clickedAt: number | undefined;
+  // First connection is kept for the document's lifetime, including across arms and removals.
+  // Mutation delivery is a birth fact only, never a paint timestamp.
+  const births = new WeakMap<
+    Element,
+    { readonly at: number; readonly serial: number; readonly afterClick: boolean }
+  >();
+  const noteBirth = (element: Element) => {
+    if (births.has(element)) return;
+    births.set(element, {
+      at: performance.now(),
+      serial,
+      afterClick: clickedAt !== undefined,
+    });
+  };
+  for (const element of document.querySelectorAll("*")) noteBirth(element);
+  const noteInsertions = (records: readonly MutationRecord[]) => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (!(node instanceof Element)) continue;
+        noteBirth(node);
+        for (const element of node.querySelectorAll("*")) noteBirth(element);
+      }
+    }
+  };
   /** Each pending `painted` wait of the current arm, ended once with its answer. */
   const waiters = new Set<(painted: boolean) => void>();
   // Taken before a later init script replaces the page's timers (installScheduledReadTracker),
@@ -189,6 +230,7 @@ export function installActTiming(isolated?: unknown): void {
     return current.paints.every((paint, target) => {
       const reads = readsFor(paint);
       if (paint.batch !== undefined && reads.length === 0) return true;
+      if (paint.elementProvenance !== undefined && paint.mode !== "element") return false;
       if (paint.mode === "held") return true;
       if (paint.mode === "frame") return frames.some((frame) => frame.target === target);
       if (act === undefined) return false;
@@ -201,7 +243,21 @@ export function installActTiming(isolated?: unknown): void {
       const answer = Math.max(act, ...answers.map((entry) => entry?.responseEnd ?? 0));
       const own = registered[target] ?? [];
       return paints.some(
-        (entry) => own.includes(entry.token) && entry.renderTime > 0 && entry.renderTime >= answer
+        (entry) =>
+          own.includes(entry.token) &&
+          entry.renderTime > 0 &&
+          entry.renderTime >= answer &&
+          (paint.elementProvenance === undefined ||
+            (clickedAt !== undefined &&
+              entry.element !== undefined &&
+              entry.element.token === entry.token &&
+              entry.element.insertedAfterClick &&
+              entry.element.insertedAt !== null &&
+              entry.element.insertedAt > clickedAt &&
+              entry.element.insertedAt <= entry.element.registeredAt &&
+              entry.element.registeredAt < entry.renderTime &&
+              entry.renderTime > clickedAt &&
+              entry.element.textContent.includes(paint.text)))
       );
     });
   };
@@ -236,10 +292,33 @@ export function installActTiming(isolated?: unknown): void {
     });
   });
   const elementObserver = record("element", (entry) => {
-    const paint = entry as PerformanceEntry & { identifier: string; renderTime: number };
+    const paint = entry as PerformanceEntry & {
+      identifier: string;
+      renderTime: number;
+      element?: Element | null;
+    };
     if (arm === undefined || !paint.identifier.startsWith(`dispatch-act-${serial}-`)) return;
-    // Delivery-time DOM text is not provenance. The token's registration is.
-    paints.push({ token: paint.identifier, renderTime: paint.renderTime });
+    const element = paint.element instanceof Element ? paint.element : undefined;
+    const registration = element === undefined ? undefined : tokens.get(element);
+    const birth = element === undefined ? undefined : births.get(element);
+    // Text at delivery may reject this element, but can never register it for another target.
+    paints.push({
+      token: paint.identifier,
+      renderTime: paint.renderTime,
+      ...(element !== undefined &&
+      registration?.serial === serial &&
+      registration.token === paint.identifier
+        ? {
+            element: {
+              token: registration.token,
+              registeredAt: registration.registeredAt,
+              insertedAt: birth?.at ?? null,
+              insertedAfterClick: birth?.serial === serial && birth.afterClick,
+              textContent: element.textContent ?? "",
+            },
+          }
+        : {}),
+    });
   });
   const resourceObserver = record("resource", (entry) => {
     if (arm === undefined || entry.startTime < armedAt) return;
@@ -271,6 +350,11 @@ export function installActTiming(isolated?: unknown): void {
       (event) => {
         if (arm === undefined || !event.isTrusted || !(event.target instanceof Element)) return;
         if (event.target.closest(arm.input) === null) return;
+        if (name === "click" && clickedAt === undefined) {
+          // Drain prepress insertions before the capture listener hands control to React.
+          noteInsertions(mutations.takeRecords());
+          clickedAt = event.timeStamp;
+        }
         input.push({ name, at: event.timeStamp });
       },
       { capture: true }
@@ -292,7 +376,9 @@ export function installActTiming(isolated?: unknown): void {
       const seen = unmatched[target];
       if (paint.mode !== "element" || seen === undefined) return;
       for (const row of matching(current.scope, paint.selector)) {
-        for (const element of [row, ...row.querySelectorAll("*")]) {
+        const candidates =
+          paint.elementProvenance === undefined ? [row, ...row.querySelectorAll("*")] : [row];
+        for (const element of candidates) {
           if (seen.has(element)) continue;
           const held = tokens.get(element);
           if (held?.serial === serial) {
@@ -311,7 +397,7 @@ export function installActTiming(isolated?: unknown): void {
     });
     for (const [element, targets] of fresh) {
       const token = `dispatch-act-${serial}-${marked++}`;
-      tokens.set(element, { serial, targets });
+      tokens.set(element, { serial, targets, token, registeredAt: performance.now() });
       element.setAttribute("elementtiming", token);
       for (const target of targets) registered[target]?.push(token);
     }
@@ -394,17 +480,22 @@ export function installActTiming(isolated?: unknown): void {
     frameHandle = scope.requestAnimationFrame(frame);
   };
   // Attribute changes are deliberately not observed. Marking never causes a measurement loop.
-  const mutations = new MutationObserver(markRows);
+  const mutations = new MutationObserver((records) => {
+    noteInsertions(records);
+    markRows();
+  });
   mutations.observe(document, { subtree: true, childList: true, characterData: true });
   scope.__dispatchActTiming = {
     arm(options) {
       flush();
+      noteInsertions(mutations.takeRecords());
       // A wait reads the arm it began in, so a new arm ends it unanswered.
       for (const end of [...waiters]) end(false);
       serial += 1;
       scope.cancelAnimationFrame(frameHandle);
       marked = 0;
       input = [];
+      clickedAt = undefined;
       events = [];
       paints = [];
       resources = [];
@@ -414,8 +505,8 @@ export function installActTiming(isolated?: unknown): void {
       unmatched = options.paints.map(() => new WeakSet<Element>());
       registered = options.paints.map(() => []);
       armedAt = performance.now();
-      // Existing hidden content is eligible only if the browser actually reports its first
-      // paint after the press. Already-painted blocks are never cloned or remounted.
+      // Generic hidden content remains eligible for its first native paint. Opt-in strict
+      // targets additionally require their own first insertion after this arm's trusted click.
       markRows();
       watchFrames();
     },
@@ -664,6 +755,10 @@ export function judgeActTiming(
     }
   );
   const rows = seen.required.paints.flatMap<ActVerdict["rows"][number]>((paint, index) => {
+    if (paint.elementProvenance !== undefined && paint.mode !== "element") {
+      errors.push(`Strict inserted-element content must declare ELEMENT mode: ${paint.text}`);
+      return [];
+    }
     const bound = resolved.targetReads.get(index) ?? [];
     if (paint.batch !== undefined && bound.length === 0 && paint.reads.length === 0) return [];
     const reads = [...paint.reads, ...bound];
@@ -709,7 +804,23 @@ export function judgeActTiming(
     }
     const entries = seen.paints.filter(
       (entry) =>
-        content.tokens.includes(entry.token) && entry.renderTime > 0 && entry.renderTime >= answer
+        content.tokens.includes(entry.token) &&
+        entry.renderTime > 0 &&
+        entry.renderTime >= answer &&
+        (paint.elementProvenance === undefined ||
+          seen.input.some(
+            (input) =>
+              input.name === "click" &&
+              entry.element !== undefined &&
+              entry.element.token === entry.token &&
+              entry.element.insertedAfterClick &&
+              entry.element.insertedAt !== null &&
+              entry.element.insertedAt > input.at &&
+              entry.element.insertedAt <= entry.element.registeredAt &&
+              entry.element.registeredAt < entry.renderTime &&
+              entry.renderTime > input.at &&
+              entry.element.textContent.includes(paint.text)
+          ))
     );
     if (entries.length === 0) {
       errors.push(

@@ -13,8 +13,10 @@ import type { HarnessListener } from "../harness-listeners";
 import { type Stack, startStacks, stopStacks } from "../harness-pool";
 import { stacksVariable } from "../harness-ports";
 import type { DispatchProcess } from "../harness-processes";
+import { startHarness } from "../harness-start";
 import {
   controlPortVariable,
+  restartProcesses,
   restoreProcesses,
   startProcess,
   stopProcess,
@@ -46,6 +48,7 @@ restoreEnvironment([
   stacksVariable,
   "TEST_PARALLEL_INDEX",
   "DISPATCH_E2E_REUSE_SERVERS",
+  "PLAYWRIGHT_BASE_URL",
 ]);
 const launcherPath = join(scriptsDir, "launch-standin.sh");
 const standInPath = join(scriptsDir, "standin.mjs");
@@ -65,14 +68,14 @@ beforeAll(() => {
     ].join("\n"),
     { mode: 0o755 }
   );
-
   writeFileSync(
     standInPath,
-    `import { existsSync, renameSync, watch, writeFileSync } from "node:fs";
+    `import { existsSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
 import http from "node:http";
 import { dirname } from "node:path";
+import { text } from "node:stream/consumers";
 const fd = Number(process.env.DISPATCH_LISTEN_FD);
-const port = Number(process.env.DISPATCH_PORT);
+let port = Number(process.env.DISPATCH_PORT ?? 0);
 const name = process.env.STANDIN_NAME ?? "unknown";
 const webDist = process.env.DISPATCH_E2E_SERVER_WEB_DIST ?? null;
 const healthGate = process.env.STANDIN_HEALTH_GATE ?? "";
@@ -80,10 +83,32 @@ const healthChecked = process.env.STANDIN_HEALTH_CHECKED ?? "";
 const termSeen = process.env.STANDIN_TERM_SEEN ?? "";
 const termRelease = process.env.STANDIN_TERM_RELEASE ?? "";
 const proxyPort = process.env.DISPATCH_E2E_PORT ?? "";
+const fake = process.env.STANDIN_FAKE === "1";
+const databaseFile = process.env.STANDIN_DATABASE_FILE;
+let state = "";
 
 let checkedWritten = false;
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  if (url.pathname === "/database" && databaseFile) {
+    if (req.method === "PUT") writeFileSync(databaseFile, await text(req));
+    res.end(readFileSync(databaseFile, "utf8"));
+    return;
+  }
+  if (url.pathname === "/state") {
+    if (fake) {
+      if (req.method === "PUT") state = await text(req);
+      res.end(state);
+    } else {
+      const response = await fetch("http://127.0.0.1:" + process.env.FAKE_GITHUB_PORT + "/state", {
+        method: req.method,
+        ...(req.method === "PUT" ? { body: await text(req) } : {}),
+      });
+      res.writeHead(response.status);
+      res.end(await response.text());
+    }
+    return;
+  }
   if (url.pathname === "/healthz") {
     if (healthChecked !== "" && !checkedWritten) {
       checkedWritten = true;
@@ -137,7 +162,8 @@ process.on("SIGTERM", async () => {
   process.exit(0);
 });
 
-server.listen({ fd }, () => {
+server.listen(Number.isFinite(fd) ? { fd } : { host: "127.0.0.1", port: 0 }, () => {
+  port = server.address().port;
   console.error(\`msg="dispatch: listening" addr=127.0.0.1:\${port}\`);
 });
 `
@@ -216,10 +242,33 @@ function twoProcessStandIns(extra: StandInEnv = {}): readonly HarnessListener[] 
   ];
 }
 
-async function bootControlStack(extra: StandInEnv = {}): Promise<Stack> {
+function oneProcessStandIns(extra: StandInEnv = {}): readonly HarnessListener[] {
+  const dispatch = twoProcessStandIns(extra)[1];
+  if (dispatch === undefined) throw new Error("No Dispatch stand-in listener");
+  return [
+    {
+      argv: [node, standInPath],
+      bootMs: 30_000,
+      deployed: false,
+      env: { STANDIN_FAKE: "1", STANDIN_NAME: "fake" },
+      id: "fake-state",
+      key: "fakeGithub",
+      name: "the fake state server",
+      report: /msg="dispatch: listening" addr=127\.0\.0\.1:(\d+)(?:\s|$)/,
+    },
+    {
+      ...dispatch,
+      heldAhead: { keeperEnv: "DISPATCH_E2E_LISTEN_FROM", portEnv: "DISPATCH_E2E_PORT" },
+      id: "dispatch",
+      key: "dispatch",
+      name: "the Dispatch server",
+    },
+  ];
+}
+async function bootControlStack(extra: StandInEnv = {}, single = false): Promise<Stack> {
   const [stack] = await startStacks(1, {
     env: { DATABASE_URL: "postgres://stand-in.invalid/none" },
-    listeners: twoProcessStandIns(extra),
+    listeners: single ? oneProcessStandIns(extra) : twoProcessStandIns(extra),
   });
   expect(stack.env[controlPortVariable]).toMatch(/^[1-9][0-9]*$/);
   process.env[stacksVariable] = JSON.stringify([stack.env]);
@@ -424,6 +473,169 @@ test(
 );
 
 test(
+  "one-process stop/start replaces PID on the kept port without replacing database or fake state",
+  async () => {
+    const workDir = makeWorkDir();
+    const databaseFile = join(workDir, "standin-database");
+    const healthGate = join(workDir, "health-gate");
+    const healthChecked = join(workDir, "health-checked");
+    writeFileSync(databaseFile, "empty");
+    writeFileSync(healthGate, "ready");
+    const stack = await bootControlStack(
+      {
+        a: {
+          STANDIN_DATABASE_FILE: databaseFile,
+          STANDIN_HEALTH_GATE: healthGate,
+          STANDIN_HEALTH_CHECKED: healthChecked,
+        },
+      },
+      true
+    );
+    const port = stack.env.DISPATCH_E2E_PORT;
+    const origin = `http://127.0.0.1:${port}`;
+    const before = await infoFrom(port, "a");
+    const fakeBefore = await infoFrom(stack.env.FAKE_GITHUB_PORT, "a");
+    const databaseWrite = await fetch(`${origin}/database`, {
+      method: "PUT",
+      body: "final database setup",
+    });
+    expect(await databaseWrite.text()).toBe("final database setup");
+    const fakeWrite = await fetch(`${origin}/state`, { method: "PUT", body: "final fake setup" });
+    expect(await fakeWrite.text()).toBe("final fake setup");
+    await stopProcess("a");
+    expect(processAlive(before.pid)).toBe(false);
+    rmSync(healthGate);
+    rmSync(healthChecked);
+    const starting = startProcess("a");
+    const settled = watch(starting);
+    try {
+      await eventually("the single replacement's health check", () => existsSync(healthChecked));
+      expect(settled()).toBe(false);
+      expect((await fetch(`${origin}/healthz`)).status).toBe(503);
+    } finally {
+      writeFileSync(healthGate, "ready");
+      await starting;
+    }
+    const after = await infoFrom(port, "a");
+    expect(after.pid).not.toBe(before.pid);
+    expect(after.port).toBe(before.port);
+    expect(after.port).toBe(Number(port));
+    expect(await (await fetch(`${origin}/database`)).text()).toBe("final database setup");
+    expect(await (await fetch(`${origin}/state`)).text()).toBe("final fake setup");
+    expect((await infoFrom(stack.env.FAKE_GITHUB_PORT, "a")).pid).toBe(fakeBefore.pid);
+    await expect(stopProcess("b")).rejects.toThrow("b is not owned");
+    await expect(startProcess("b")).rejects.toThrow("b is not owned");
+    expect((await infoFrom(port, "a")).pid).toBe(after.pid);
+    const receipts = await restartProcesses();
+    const fresh = await infoFrom(port, "a");
+    expect(receipts[0]?.oldPid).toBe(after.pid);
+    expect(receipts[0]?.newPid).toBe(fresh.pid);
+    expect(processAlive(after.pid)).toBe(false);
+    expect(await (await fetch(`${origin}/database`)).text()).toBe("final database setup");
+    expect(await (await fetch(`${origin}/state`)).text()).toBe("final fake setup");
+    expect((await infoFrom(stack.env.FAKE_GITHUB_PORT, "a")).pid).toBe(fakeBefore.pid);
+    await stopProcess("a");
+    await restoreProcesses();
+    const restored = await infoFrom(port, "a");
+    expect(restored.pid).not.toBe(fresh.pid);
+    expect(await (await fetch(`${origin}/database`)).text()).toBe("final database setup");
+    expect(await (await fetch(`${origin}/state`)).text()).toBe("final fake setup");
+    await stopStacks(false);
+    expect(processAlive(restored.pid)).toBe(false);
+    expect(processAlive(fakeBefore.pid)).toBe(false);
+  },
+  rowLimit("short")
+);
+
+test(
+  "atomic restarts serialize single-server PID receipts and retain the serving port",
+  async () => {
+    const stack = await bootControlStack({}, true);
+    const before = await infoFrom(stack.env.DISPATCH_E2E_PORT, "a");
+    const [first, second] = await Promise.all([restartProcesses(), restartProcesses()]);
+    expect(first).toHaveLength(1);
+    expect(second).toHaveLength(1);
+    expect(first[0]?.oldPid).toBe(before.pid);
+    expect(second[0]?.oldPid).toBe(first[0]?.newPid);
+    const after = await infoFrom(stack.env.DISPATCH_E2E_PORT, "a");
+    expect(second[0]?.newPid).toBe(after.pid);
+    for (const receipt of [...first, ...second]) {
+      expect(receipt.newPid).not.toBe(receipt.oldPid);
+      expect(processAlive(receipt.oldPid)).toBe(false);
+      expect(receipt.port).toBe(before.port);
+      expect(receipt.health).toEqual({ path: "/healthz", status: 200 });
+      expect(receipt.restartStartedAt).toBeLessThanOrEqual(receipt.stoppedAt);
+      expect(receipt.stoppedAt).toBeLessThanOrEqual(receipt.startedAt);
+      expect(receipt.startedAt).toBeLessThanOrEqual(receipt.healthyAt);
+    }
+  },
+  rowLimit("short")
+);
+
+test(
+  "atomic two-process restart replaces both serving PIDs after both old processes exit",
+  async () => {
+    const stack = await bootControlStack();
+    const port = stack.env.DISPATCH_E2E_PORT;
+    const before = await Promise.all([infoFrom(port, "a"), infoFrom(port, "b")]);
+    const receipts = await restartProcesses();
+    expect(receipts.map(({ target }) => target)).toEqual(["a", "b"]);
+    for (const [index, receipt] of receipts.entries()) {
+      const after = await infoFrom(port, receipt.target);
+      expect(receipt.oldPid).toBe(before[index]?.pid);
+      expect(receipt.newPid).toBe(after.pid);
+      expect(receipt.newPid).not.toBe(receipt.oldPid);
+      expect(after.port).toBe(before[index]?.port);
+      expect(after.webDist).toBe(before[index]?.webDist);
+      expect(processAlive(receipt.oldPid)).toBe(false);
+      expect(receipt.health.status).toBe(200);
+    }
+    expect(Math.max(...receipts.map(({ stoppedAt }) => stoppedAt))).toBeLessThanOrEqual(
+      Math.min(...receipts.map(({ startedAt }) => startedAt))
+    );
+  },
+  rowLimit("short")
+);
+
+test(
+  "teardown waits for an in-flight controlled stop before releasing the harness",
+  async () => {
+    const workDir = makeWorkDir();
+    const termSeen = join(workDir, "term-seen.json");
+    const termRelease = join(workDir, "term-release");
+    const harness = await startHarness({
+      env: { DATABASE_URL: "postgres://stand-in.invalid/none" },
+      listeners: twoProcessStandIns({
+        a: { STANDIN_TERM_RELEASE: termRelease, STANDIN_TERM_SEEN: termSeen },
+      }),
+    });
+    try {
+      const control = harness.processControl;
+      if (control === undefined) throw new Error("The harness owns no Dispatch process control");
+      const before = await infoFrom(harness.env.DISPATCH_E2E_PORT, "a");
+      const other = await infoFrom(harness.env.DISPATCH_E2E_PORT, "b");
+      const stopping = control.stop("a");
+      await eventually("the controlled stop's held SIGTERM", () => existsSync(termSeen));
+      const teardown = harness.stop();
+      const settled = watch(teardown);
+      const turn = Promise.withResolvers<void>();
+      setImmediate(turn.resolve);
+      await turn.promise;
+      expect(settled()).toBe(false);
+      expect(processAlive(before.pid)).toBe(true);
+      writeFileSync(termRelease, "release");
+      await Promise.all([stopping, teardown]);
+      expect(processAlive(before.pid)).toBe(false);
+      expect(processAlive(other.pid)).toBe(false);
+    } finally {
+      if (!existsSync(termRelease)) writeFileSync(termRelease, "release");
+      await harness.stop();
+    }
+  },
+  rowLimit("short")
+);
+
+test(
   "the control refuses an unknown process and an unknown path",
   async () => {
     const stack = await bootControlStack();
@@ -464,6 +676,16 @@ test(
     });
     expect(extraField.status).toBe(400);
     expect(await extraField.text()).toContain("extra");
+    const restartBody = await fetch(`${controlUrl}/restart`, { body: "{}", method: "POST" });
+    expect(restartBody.status).toBe(400);
+    expect(await restartBody.text()).toContain("takes no request body");
+
+    process.env.DISPATCH_E2E_REUSE_SERVERS = "1";
+    await expect(restartProcesses()).rejects.toThrow("DISPATCH_E2E_REUSE_SERVERS=1");
+    delete process.env.DISPATCH_E2E_REUSE_SERVERS;
+    process.env.PLAYWRIGHT_BASE_URL = "http://external.invalid";
+    await expect(restartProcesses()).rejects.toThrow("external server");
+    delete process.env.PLAYWRIGHT_BASE_URL;
 
     // With no control port (reuse mode or one-process mode), helpers refuse with a sentence saying why.
     delete process.env[stacksVariable];
