@@ -40,6 +40,38 @@ func TestAQuotedCommentOfAPinnedVersionFollowsItsMovedBlock(t *testing.T) {
 	r.lands(t, r.issueRoute(), quotedOccurrence(words, version, 1), quotedMarkPiece{b, "", words})
 }
 
+func TestAQuotedCommentOfAPinnedCarriageReturnVersionFollowsItsMovedBlock(t *testing.T) {
+	t.Parallel()
+	for _, ending := range []struct{ name, bytes string }{{"CRLF", "\r\n"}, {"CR", "\r"}} {
+		for _, form := range []string{"occurrence", "place"} {
+			t.Run(ending.name+"/"+form, func(t *testing.T) {
+				r := newQuotedCommentRig(t, quotedTypedTwins)
+				read := r.read(t)
+				a, _ := read.block(t, 0)
+				b, _ := read.block(t, 1)
+				version := read.pinnedVersion(t)
+				var stored string
+				if err := r.database.Pool.QueryRow(t.Context(), "select markdown from artifact_versions where artifact_id = $1 and number = $2", r.artifact, version).Scan(&stored); err != nil {
+					t.Fatal(err)
+				}
+				legacy := strings.ReplaceAll(stored, "\n", ending.bytes)
+				if _, err := r.database.Pool.Exec(t.Context(), "update artifact_versions set markdown = $3 where artifact_id = $1 and number = $2", r.artifact, version, legacy); err != nil {
+					t.Fatal(err)
+				}
+				pinned := r.readPinned(t, version)
+				_, words := quotedBlock(t, pinned, 1)
+				r.edit(t, map[string]any{"op": "move", "block": b, "before": "start"})
+				requireSourceIDs(t, r.read(t).Tree, []string{b, a})
+				anchor := quotedOccurrence(words, version, 1)
+				if form == "place" {
+					anchor = map[string]any{"artifact": "spec", "quote": words, "version": version, "place": quotedPlace(b, b, "", "")}
+				}
+				r.lands(t, r.issueRoute(), anchor, quotedMarkPiece{b, "", words})
+			})
+		}
+	}
+}
+
 func TestAQuotedCommentOfAPinnedVersionPlaceLandsAfterWordsOutsideItsSuffixChanged(t *testing.T) {
 	t.Parallel()
 	r := newQuotedCommentRig(t, ":::callout{#ash}\nahead left hit right original\n:::\n")

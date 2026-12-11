@@ -6,6 +6,8 @@ package api
 // and its place there, which the server finds in the current text (docs.Service.MarkPlace). Only
 // /api/v2 serves them, so a build without them answers 404 NO_ROUTE and anchors nothing on text
 // its reader did not read.
+// A client never resends a refused quoted comment through /comments: that route resolves its
+// quote against the current text, not the version the reader quoted.
 
 import (
 	"context"

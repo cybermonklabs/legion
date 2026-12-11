@@ -44,6 +44,10 @@ func TestRenderWithSourcesNamesTheBytesOfEachWrittenCharacter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse(unreadableRun): %v", err)
 	}
+	segmented, err := Parse(noOneSpelling)
+	if err != nil {
+		t.Fatalf("Parse(noOneSpelling): %v", err)
+	}
 	const bareURL, angleURL = "https://x.com/a", "https://x.com/a`b"
 
 	for _, row := range []struct {
@@ -65,6 +69,10 @@ func TestRenderWithSourcesNamesTheBytesOfEachWrittenCharacter(t *testing.T) {
 		{"trailing line feed", prose("a\n"), []fragment{spelled("a", ""), syntax("\n\n")}},
 		{"multibyte", prose("aéz"), []fragment{literal("aéz"), syntax("\n")}},
 		{"astral", prose("a😀z"), []fragment{literal("a😀z"), syntax("\n")}},
+		{"respelling by segments", segmented, []fragment{
+			literal("p "), spelled("&#126;", `\\`, "&#97;"), syntax("*"), spelled("&#126;"), syntax("*"),
+			literal(" a"), syntax("*"), literal("a"), syntax("*~~*"), spelled("&#126;"), syntax("*~~\n"),
+		}},
 		{"respelling restores first writing", unreadable, []fragment{
 			syntax("["), literal("ax@y.zz"), syntax("](mailto:ax@y.zz)</b>"), literal("#!"),
 			syntax("<b>*"), literal(".~~a"), syntax("***"), literal("]-"), syntax("**"),

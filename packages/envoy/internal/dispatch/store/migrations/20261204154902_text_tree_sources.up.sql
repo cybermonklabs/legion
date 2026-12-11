@@ -2,6 +2,8 @@
 -- version as text_trees. Only document text has source rows. The hourly retention
 -- deletes old versions from both tables, using this index to find the source rows.
 -- mode and version keep text_trees' own types (smallint, integer), so the two tables share one key.
+-- The previous build neither reads nor writes these new tables. Rolling back the image
+-- leaves them unused and needs no schema rollback.
 create table text_tree_sources (
     sum bytea not null,
     -- squawk-ignore prefer-bigint-over-smallint

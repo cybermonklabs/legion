@@ -189,7 +189,7 @@ const pastAnyBlock = "    "
 // indentHTMLLine ends the line inline HTML opens after a hard break (htmlLineAt), which runs from
 // there to the end of the markdown written: where Go's reader refuses the HTML's line, as written
 // and unindented, as a paragraph's later line (refusesBlockHTML), four spaces are written before
-// it, and each text `<` recorded on it (openers) moves with them. The line is asked about after
+// it, and each offset recorded on it (shiftOffsets) moves with them. The line is asked about after
 // the line `x\`, with no container around it: it stands past its containers' prefix, which both
 // readers take off before they decide whether a block opens on it. A value holding a line feed
 // ends its first line here before writeInlineHTML writes its later lines. No text character starts
@@ -216,10 +216,8 @@ func (r *renderer) indentHTMLLine() {
 	// The HTML starts at at and writes no source character. Move the character edges
 	// after it, but keep the preceding hard break's end at at before the indentation.
 	r.sources.replace(at+1, len(pastAnyBlock))
-	// The openers on the line are the last ones recorded.
-	for index := len(r.openers) - 1; index >= 0 && r.openers[index].at >= at; index-- {
-		r.openers[index].at += len(pastAnyBlock)
-	}
+	// The offsets on the line are the last ones recorded.
+	r.shiftOffsets(at-1, len(pastAnyBlock))
 	r.htmlLine = markdownLineStart(written, at)
 }
 
