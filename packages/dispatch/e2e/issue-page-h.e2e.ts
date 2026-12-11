@@ -88,7 +88,7 @@ import {
   UNPINNED_COMMENT,
 } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
-import { assigneeTrigger, issueHeader } from "./issue-page-p";
+import { assigneeTrigger } from "./issue-page-p";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
@@ -1379,11 +1379,8 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     await expect(marginShell(page), "Add's Assignee left Details open").toBeHidden();
     await page.keyboard.press("Escape");
     await expect(listOf(assignee)).toHaveCount(0);
-    // The focus is on the assignee's control, which takes a typed character as its list's search
-    // (`MultiSelect`), so `Shift+M` would open that list again: Details is opened by its own
-    // control in the header, whose press leaves the focus where it is.
-    await issueHeader(page).getByTestId("issue-details-control").click();
-    await expect(marginShell(page), "Details' control opened no Details").toBeVisible();
+    // Reloaded: closing Details would refocus the assignee's trigger, whose search takes Shift+M.
+    await reopen(two);
     await addControl(page).click();
     await openMenu(page)
       .getByRole("menuitem", { exact: true, name: PROPERTY_LABELS.parent })
