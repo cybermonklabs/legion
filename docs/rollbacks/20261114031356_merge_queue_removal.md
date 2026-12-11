@@ -1,5 +1,3 @@
-20261114031356_merge_queue_removal, of dispatch://INFRA-3274, touches none of the six either, so the block holds over it too, and a rollback to a release before it reverses it by its own steps.
-
 # Rolling back the release that tells the merger of a merge-queue removal
 
 This release adds two outbox kinds, and its migration `20261114031356_merge_queue_removal` adds both names to the outbox's kind check (`outbox_kind_check`).
@@ -12,12 +10,7 @@ The migration changes no column.
 **The rows of the two new kinds must go before the earlier image is pinned.**
 An earlier release puts neither kind in an outbox lane (`laneKinds` in `record/outbox.go`), so it never decodes or runs a row of either kind, and such a row holds back no other row.
 Left in place, the row waits through the rollback and runs at the roll forward, when the removal it tells of may be long over.
-Run this with the daemon stopped, before the earlier image is pinned:
-
-```sql
--- The read of a pull request that left the merge queue, and the message to its merger.
-delete from outbox where kind in ('merge_queue_read', 'merge_queue_removal');
-```
+The way back in the header of `20261114031356_merge_queue_removal.up.sql` deletes them: run it with the daemon stopped, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
 
 Each deleted row costs one thing: a merger is not told of one removal from the merge queue.
 A deleted `merge_queue_read` row makes no read of GitHub, so the daemon writes no message for that removal.

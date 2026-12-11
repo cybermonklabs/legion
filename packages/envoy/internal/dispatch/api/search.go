@@ -41,6 +41,7 @@ import (
 )
 
 const (
+	searchMinLimit     = 1
 	searchDefaultLimit = 20
 	searchMaxLimit     = 50
 	// searchFusionK is the fusion constant: a row's legs contribute their own weighted scores,
@@ -337,8 +338,8 @@ func searchWrittenFilter(written string, window searchWindow) string {
 //
 // It reads document_search (migration 20261101182447), one row per document holding its latest
 // version's vector under a GIN index, rather than a lateral over artifact_versions: that table's
-// search column has no index and can have none (0010 left it out, and its 5.2 GiB is above what
-// the pre-deploy census lets a migration touch), so an arm reading it tests every document's
+// search column has no index and can have none (0010 left it out, and its 5.2 GiB makes an index
+// build a long lock), so an arm reading it tests every document's
 // latest version in turn. The rows are the same ones - 20261101182454's trigger holds
 // document_search at each document's latest version with markdown - and the join to artifacts
 // decides the arm's project, kind and issue.
@@ -1115,9 +1116,11 @@ func (s *server) searchFallbackAllowance() time.Duration {
 	return cmp.Or(s.searchFallbackBudget, searchTimeoutFallbackBudget)
 }
 
+const searchClientConnectionCheckInterval = time.Second
+
 // searchClientConnectionCheck is the connection check both scans set (searchMeaningScan says
 // what it is for).
-const searchClientConnectionCheck = `set local client_connection_check_interval = '1s'`
+var searchClientConnectionCheck = `set local client_connection_check_interval = '` + searchClientConnectionCheckInterval.String() + `'`
 
 // searchStatementEnded reports whether err is Postgres ending a search statement itself - a
 // meaning statement, or the keyword one - rather than answering it: SQLSTATE 57014,
@@ -2002,9 +2005,9 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	}
 
 	limit := searchDefaultLimit
-	if parsed, present, valid := parseQueryInt(query, "limit", 1, searchMaxLimit); present {
+	if parsed, present, valid := parseQueryInt(query, "limit", searchMinLimit, searchMaxLimit); present {
 		if !valid {
-			writeError(w, r, apicode.InvalidLimit, "limit must be an integer from 1 to 50")
+			writeError(w, r, apicode.InvalidLimit, fmt.Sprintf("limit must be an integer from %d to %d", searchMinLimit, searchMaxLimit))
 			return
 		}
 		limit = parsed
