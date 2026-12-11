@@ -4449,6 +4449,8 @@ type Store interface {
 	// Generation clears leave every run: the generation is part of the record's id already,
 	// and the count only rises across generations.
 	StartRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, start RunStart) (Run, error)
+	// RunStarts reads the place's highest start count across generations, before a new start.
+	RunStarts(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (int64, error)
 	// Run reads exactly the stored run ref names, whether open or ended, refusing a zero ref.
 	Run(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, error)
 	// Run-owned wait writes are fenced by the stored run reference and the declaration id.

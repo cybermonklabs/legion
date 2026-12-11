@@ -129,7 +129,10 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err := e.handOnAgents(ctx, tx, record.IssuesWritten(ctx)); err != nil {
 		return err
 	}
-	return e.joinAgain(ctx, tx, record.IssuesWritten(ctx))
+	if err := e.joinAgain(ctx, tx, record.IssuesWritten(ctx)); err != nil {
+		return err
+	}
+	return e.authorAgain(ctx, tx, record.IssuesWritten(ctx))
 }
 
 // joinAgain is the one place the join of a task's needs is queued again: of keys, each issue the

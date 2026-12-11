@@ -712,6 +712,9 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		}
 		return e.tellOwnersAcceptance(ctx, tx, s, pull, func(at Standing) string { return startTaskOf(begun, s.issue, at) })
 	}
+	if waits, err := e.waitForAuthor(ctx, tx, &s, begun); err != nil || waits {
+		return err
+	}
 	waits, err := e.waitForAgent(ctx, tx, &s, role)
 	if err != nil {
 		return err
@@ -1205,6 +1208,9 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 	}
 	if held, err := e.HoldPromotedStart(ctx, tx, s, role, task, carriedSlot, readmission); err != nil || held {
 		return held, err
+	}
+	if waits, err := e.waitForAuthor(ctx, tx, &s, record.WaitedStart{StartTask: task, Readmission: readmission}); err != nil || waits {
+		return false, err
 	}
 	waits, err := e.waitForAgent(ctx, tx, &s, role)
 	if err != nil {

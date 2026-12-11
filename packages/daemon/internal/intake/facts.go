@@ -2297,6 +2297,24 @@ type TaskJoined struct {
 
 func (f TaskJoined) namedIssue() (string, bool) { return f.Issue, true }
 
+// StepAuthorRead is the result of a read-only authorship comparison for one waiting start.
+// The workflow applies it only while the generation, task, attempt, position, candidate and
+// AuthorshipFence still name that start. A stale comparison starts nobody.
+type StepAuthorRead struct {
+	Issue         string
+	Generation    uint64
+	Task          string
+	Position      int
+	Attempt       int
+	Candidate     claim.Token
+	Fence         string
+	Verdict       record.AuthorshipVerdict
+	Reason        string
+	DefaultCommit string
+}
+
+func (f StepAuthorRead) namedIssue() (string, bool) { return f.Issue, true }
+
 // AttestationRead is a route-time GitHub comparison fenced again under the fact lock.
 type AttestationRead struct {
 	Task     string

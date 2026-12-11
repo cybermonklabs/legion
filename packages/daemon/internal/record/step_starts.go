@@ -398,16 +398,36 @@ func (s *Postgres) StartRun(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	if start.Author != nil && start.Author.Position != place.Position {
 		return Run{}, fmt.Errorf("%s: the authorship decision names position %d, not this run's position %d", describe, start.Author.Position, place.Position)
 	}
-	var starts int64
-	if err := tx.QueryRow(ctx, `select coalesce(max(starts), 0) + 1 from step_starts where issue = $1 and task = $2 and kind = $3 and place = $4`,
-		task.issue, task.id, place.Kind, place.Position).Scan(&starts); err != nil {
+	starts, err := runStarts(ctx, tx, task.issue, place.StepPlace(task.id))
+	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
+	starts++
 	if start.Author != nil && start.Author.Starts != starts-1 {
 		return Run{}, fmt.Errorf("%s: the authorship decision names start count %d, not %d, the place's highest count before this run",
 			describe, start.Author.Starts, starts-1)
 	}
 	return insertRun(ctx, tx, describe, task, place, starts, start)
+}
+
+// RunStarts reads the place's highest allocated start count across every generation, or zero
+// before its first run. StartRun allocates one above this same read under the fact lock.
+func (s *Postgres) RunStarts(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (int64, error) {
+	if task.zero() {
+		return 0, errNoTask
+	}
+	starts, err := runStarts(ctx, tx, task.issue, place.StepPlace(task.id))
+	if err != nil {
+		return 0, fmt.Errorf("read the start count of %s %s/%s/%d: %w", task.issue, task.id, place.Kind, place.Position, err)
+	}
+	return starts, nil
+}
+
+func runStarts(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (int64, error) {
+	var starts int64
+	err := tx.QueryRow(ctx, `select coalesce(max(starts), 0) from step_starts where issue = $1 and task = $2 and kind = $3 and place = $4`,
+		issue, place.Task, place.Kind, place.Place).Scan(&starts)
+	return starts, err
 }
 
 // insertRun pairs a store-read task identity with the allocated attempt and inserts its open run

@@ -310,6 +310,20 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // run and writes its record whole (recordMadeMerge).
 func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step standing, agent claim.Token, entry record.RunEntry, pull taskPull) error {
 	issue := s.issue
+	var author *record.AuthorDecision
+	if s.plan != nil {
+		task, _ := s.plan.TaskOf(s.walk.Task)
+		author = task.AuthorDecision
+	}
+	if needsAuthor(*s) {
+		starts, err := e.store.RunStarts(ctx, tx, s.taskID, step.place.TaskPlace())
+		if err != nil {
+			return err
+		}
+		if author == nil || author.Position != step.place.Place || author.Starts != starts {
+			return fmt.Errorf("start task %s step %d of %s: no authorship decision is bound to this start", s.walk.Task, step.place.Place, issue.Key)
+		}
+	}
 	if err := e.settleStart(ctx, tx, issue.Key, step.place); err != nil {
 		return err
 	}
@@ -330,7 +344,7 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 	var write record.StepRecord
 	place := step.place.TaskPlace()
 	run, err := e.store.StartRun(ctx, tx, s.taskID, place, record.RunStart{Claim: agent, StartedAt: now,
-		Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
+		Entry: entry, Author: author, Record: func(ref record.StepRef) record.StepRecord {
 			write = stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
 			write.StartedAt = new(now)
 			if head != "" {
@@ -340,6 +354,11 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 		}})
 	if err != nil {
 		return err
+	}
+	if author != nil {
+		if err := e.store.SetAuthorDecision(ctx, tx, issue.Key, issue.Generation, s.walk.Task, nil); err != nil {
+			return err
+		}
 	}
 	s.run = run.Ref
 	if step.place.Kind == record.PlaceRetro {
