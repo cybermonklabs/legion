@@ -154,45 +154,55 @@ test("opening earlier replies leaves the reader at the fold @firefox @webkit", a
 });
 
 for (const width of [1280, 390]) {
-  // SLOW(>=2s): use the menu's Ask back, then verify the waiting line does not shift Answer.
-  test(`a question back via the menu keeps Answer stable when the waiting line appears at ${width}px @firefox @webkit`, async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await createProject({ key: "BACK", name: "Back" });
-    const issue = await createIssue({ project: "BACK", title: "Release" });
-    const ask = await createAsk(
-      issue.key,
-      { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship the release?" },
-      asSession()
-    );
-    await createComment(issue.key, { ask_id: ask.id, body: "The mirror is ready." }, asSession());
-    await page.goto(`/?item=${encodeURIComponent(ask.id)}&assignee=everyone`);
-    const pane = inboxPane(page);
-    const card = pane.locator(`[data-ask-card="${ask.id}"]`);
-    await expect(card).toBeVisible();
-    await card.getByRole("radio", { name: "Ship" }).check();
-    const box = card.locator("[data-ask-answer]");
-    await box.fill("Which ledger goes first?");
-    const answer = card.getByRole("button", { name: "Answer", exact: true });
-    await expect(answer).toBeInViewport();
-    // Record Answer's position, then send the question back via the menu.
-    const before = await answer.evaluate((element) => element.getBoundingClientRect().top);
-    await card.locator("[data-ask-menu-button]").click();
-    await page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]').click();
-    // Wait for the question to arrive in the thread.
-    await expect(pane.getByText("Which ledger goes first?", { exact: true })).toBeVisible();
-    // Wait for the "Waiting on …" line to draw.
-    const turn = card.getByTestId(`turn-${ask.id}`);
-    await expect(turn).toBeVisible();
-    await frameAndTask(page);
-    const after = await answer.evaluate((element) => element.getBoundingClientRect().top);
-    console.log(`question-back-place width=${width} answer=${before}->${after}`);
-    expect(
-      Math.abs(after - before),
-      "Answer stays in place after the question back and the waiting line"
-    ).toBeLessThanOrEqual(1);
-  });
+  for (const method of ["keyboard", "menu"] as const) {
+    // SLOW(>=2s): send a question back via b (with focus on the option) or the menu's Ask back,
+    // then verify the question-back reply and the waiting line do not shift Answer.
+    test(`a question back via ${method} keeps Answer stable when the waiting line appears at ${width}px @firefox @webkit`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await createProject({ key: "BACK", name: "Back" });
+      const issue = await createIssue({ project: "BACK", title: "Release" });
+      const ask = await createAsk(
+        issue.key,
+        { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship the release?" },
+        asSession()
+      );
+      await createComment(issue.key, { ask_id: ask.id, body: "The mirror is ready." }, asSession());
+      await page.goto(`/?item=${encodeURIComponent(ask.id)}&assignee=everyone`);
+      const pane = inboxPane(page);
+      const card = pane.locator(`[data-ask-card="${ask.id}"]`);
+      await expect(card).toBeVisible();
+      const option = card.getByRole("radio", { name: "Ship" });
+      await option.check();
+      const box = card.locator("[data-ask-answer]");
+      await box.fill("Which ledger goes first?");
+      const answer = card.getByRole("button", { name: "Answer", exact: true });
+      await expect(answer).toBeInViewport();
+      // Record Answer's position, then send the question back.
+      const before = await answer.evaluate((element) => element.getBoundingClientRect().top);
+      if (method === "keyboard") {
+        // b is a card key; focus the option so the press reaches the card, not the textarea.
+        await option.focus();
+        await page.keyboard.press("b");
+      } else {
+        await card.locator("[data-ask-menu-button]").click();
+        await page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]').click();
+      }
+      // Wait for the question to arrive in the thread.
+      await expect(pane.getByText("Which ledger goes first?", { exact: true })).toBeVisible();
+      // Wait for the "Waiting on …" line to draw.
+      const turn = card.getByTestId(`turn-${ask.id}`);
+      await expect(turn).toBeVisible();
+      await frameAndTask(page);
+      const after = await answer.evaluate((element) => element.getBoundingClientRect().top);
+      console.log(`question-back-place method=${method} width=${width} answer=${before}->${after}`);
+      expect(
+        Math.abs(after - before),
+        "Answer stays in place after the question back and the waiting line"
+      ).toBeLessThanOrEqual(1);
+    });
+  }
 }
 
 // SLOW(>=2s): let Rewrite land, then show and hide the original wording.
