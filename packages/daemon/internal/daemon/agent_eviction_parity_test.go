@@ -286,11 +286,12 @@ func TestRetiredWorkerGrantIsRevokedWhetherMachineIsEvicted(t *testing.T) {
 	}
 }
 
-func retiredRegistrationOutcome(t *testing.T, keep bool) (int, string) {
+func retiredRegistrationOutcome(t *testing.T, keep bool, session string) (int, string) {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	trace := &claimsTrace{}
+	st, err := store.OpenTraced(ctx, pool.Config().ConnString(), trace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,14 +320,25 @@ func retiredRegistrationOutcome(t *testing.T, keep bool) (int, string) {
 	}
 	server := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
 		BootTokens: api.NewBootTokens(st), Pool: pool, Record: record.NewStore(), Trees: st, Log: quietLogger()})
-	body, err := json.Marshal(claim.RegisterRequest{BootToken: bootToken, SessionID: "ses-stale",
+	body, err := json.Marshal(claim.RegisterRequest{BootToken: bootToken, SessionID: session,
 		OmpSessionFile: "/sessions/stale.jsonl", AgentID: "agent", PluginContract: api.DaemonAPIVersion()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	request := httptest.NewRequest(http.MethodPost, "/legion/v1/claims/register", strings.NewReader(string(body)))
 	response := httptest.NewRecorder()
+	mark := trace.mark()
 	server.Handler.ServeHTTP(response, request)
+	sent := trace.since(mark)
+	if !keep {
+		if got := sup.count(); got != 0 {
+			t.Fatalf("registration retained %d machines, want none", got)
+		}
+		reads := claimsReads(t, sent)
+		if n := countReads(reads, "internal/store Store.ClaimOfProjectTx 1"); n != 1 {
+			t.Errorf("evicted registration made %d token-scoped claim reads, want one: %v", n, reads)
+		}
+	}
 	stored, found, err := st.ClaimOfProject(ctx, "legion", token)
 	if err != nil || !found || stored.State != supervise.StateRetired || stored.Session != c.Session {
 		t.Fatalf("after stale registration: found=%t claim=%+v err=%v", found, stored, err)
@@ -336,12 +348,21 @@ func retiredRegistrationOutcome(t *testing.T, keep bool) (int, string) {
 
 func TestRetiredRegistrationMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
-	retainedStatus, retainedBody := retiredRegistrationOutcome(t, true)
-	evictedStatus, evictedBody := retiredRegistrationOutcome(t, false)
-	if retainedStatus != evictedStatus || retainedBody != evictedBody {
-		t.Fatalf("retained: %d %s; evicted: %d %s", retainedStatus, retainedBody, evictedStatus, evictedBody)
-	}
-	if evictedStatus < http.StatusBadRequest || evictedStatus >= http.StatusInternalServerError {
-		t.Fatalf("retired registration = %d %s, want a refusal", evictedStatus, evictedBody)
+	for _, tc := range []struct {
+		name, session, message string
+	}{
+		{"different session", "ses-stale", claim.SameAgentRefusal.Message},
+		{"same session", "ses-fixed", "register refused: the claim is retired (the claim is retired)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			retainedStatus, retainedBody := retiredRegistrationOutcome(t, true, tc.session)
+			evictedStatus, evictedBody := retiredRegistrationOutcome(t, false, tc.session)
+			if retainedStatus != evictedStatus || retainedBody != evictedBody {
+				t.Fatalf("retained: %d %s; evicted: %d %s", retainedStatus, retainedBody, evictedStatus, evictedBody)
+			}
+			if evictedStatus != http.StatusConflict || !strings.Contains(evictedBody, tc.message) {
+				t.Fatalf("retired registration = %d %s, want 409 naming %q", evictedStatus, evictedBody, tc.message)
+			}
+		})
 	}
 }

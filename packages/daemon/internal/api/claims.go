@@ -99,6 +99,21 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	m, supervised := s.supervisor.Machine(launch.Claim)
 	if !supervised {
+		c, found, err := s.supervisor.ClaimOfProject(r.Context(), launch.Claim)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read a registration's claim")
+			s.refuse(w, r, http.StatusInternalServerError, "register failed: the daemon could not read the claim")
+			return
+		}
+		if found && c.State == supervise.StateRetired && c.Role != claim.RoleController {
+			if s.refusedDeploymentRole(w, r, c, launch, req.PluginContract) {
+				return
+			}
+			if refusal, retired := supervise.RetiredRegistrationRefusal(&c, launch.Generation, req.SessionID); retired {
+				s.claimFailure(w, r, "register", launch.Claim, refusal)
+				return
+			}
+		}
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return
 	}

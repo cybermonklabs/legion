@@ -4334,15 +4334,35 @@ func (m *Machine) keepStarted(started *runtime.StartedAt) {
 // registrationDeadline), except the two ends that name an outcome the policy charges nothing
 // (endOutcome).
 func (m *Machine) fenceRequest(request string, generation uint64, session string) (bool, error) {
-	if generation != m.claim.Generation {
+	return fenceClaimRequest(&m.claim, request, generation, session)
+}
+
+func fenceClaimRequest(c *Claim, request string, generation uint64, session string) (bool, error) {
+	if generation != c.Generation {
 		return false, fmt.Errorf("%s for %s at generation %d, the claim is at %d: %w",
-			request, m.claim.Token, generation, m.claim.Generation, claim.StaleGeneration)
+			request, c.Token, generation, c.Generation, claim.StaleGeneration)
 	}
-	if m.claim.Session != "" && !m.claim.HoldsSession(session) {
+	if c.Session != "" && !c.HoldsSession(session) {
 		return false, fmt.Errorf("%s for %s as session %q, the claim resumes %q: %w",
-			request, m.claim.Token, session, m.claim.Session, claim.SameAgentRefusal)
+			request, c.Token, session, c.Session, claim.SameAgentRefusal)
 	}
 	return true, nil
+}
+
+// RetiredRegistrationRefusal answers what the machine would refuse for a retired claim.
+// The bool is false for a claim that is not retired.
+func RetiredRegistrationRefusal(c *Claim, generation uint64, session string) (error, bool) {
+	if c.State != StateRetired {
+		return nil, false
+	}
+	if pass, err := fenceClaimRequest(c, "register", generation, session); !pass {
+		return err, true
+	}
+	r, ok := table[key{StateRetired, onRegister}]
+	if !ok || r.ignore == "" {
+		return errors.New("the retired registration has no refusal in the transition table"), true
+	}
+	return &RefusedError{State: c.State, Request: "register", Reason: r.ignore}, true
 }
 
 // markRollEdge is the roll edge of dispatch://INFRA-4108 R1, for a registration the fence refused

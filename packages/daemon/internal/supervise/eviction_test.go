@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 func TestAnEvictedMachineDecidesNothing(t *testing.T) {
@@ -98,5 +100,38 @@ func TestRetiredEvictionRetriesAfterAReadReleasesTheLock(t *testing.T) {
 	case <-retry:
 	case <-time.After(time.Second):
 		t.Fatal("eviction was not retried after the reader released the lock")
+	}
+}
+
+func TestRetiredRegistrationRefusalUsesTheRequestFence(t *testing.T) {
+	t.Parallel()
+	c := Claim{Token: testToken, State: StateRetired, Generation: 2, Session: "ses-fixed"}
+	for _, tc := range []struct {
+		name       string
+		generation uint64
+		session    string
+		want       error
+		text       string
+	}{
+		{"stale generation", 1, "ses-fixed", claim.StaleGeneration, ""},
+		{"different session", 2, "ses-other", claim.SameAgentRefusal, ""},
+		{"same session", 2, "ses-fixed", nil, "register refused: the claim is retired (the claim is retired)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err, retired := RetiredRegistrationRefusal(&c, tc.generation, tc.session)
+			if !retired || err == nil {
+				t.Fatalf("retired=%t err=%v, want a refusal", retired, err)
+			}
+			if tc.want != nil && !errors.Is(err, tc.want) {
+				t.Errorf("refusal = %v, want %v", err, tc.want)
+			}
+			if tc.text != "" && err.Error() != tc.text {
+				t.Errorf("refusal = %q, want %q", err, tc.text)
+			}
+		})
+	}
+	c.State = StateReady
+	if err, retired := RetiredRegistrationRefusal(&c, 2, "ses-fixed"); retired || err != nil {
+		t.Fatalf("a live claim returned retired=%t err=%v", retired, err)
 	}
 }
