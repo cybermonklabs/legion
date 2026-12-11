@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The CI-results guide explains when a merged final head can use a merge-group run: GitHub's
+  last merge-queue removal must say merged and name the pull request's merge commit. The result
+  stays at the final head and names the group commit and removal event. Missing or nondeciding
+  evidence gives no pass, while failed reads remain github_unreadable.

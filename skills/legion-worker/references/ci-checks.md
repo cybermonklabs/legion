@@ -20,11 +20,19 @@ No role runs its work in the pod or records a result for it: Dispatch refuses on
   Pull request line: - Check <id> (before_merge): <verdict> at <sha>, from CI run <name>. <words>
 ```
 
+Dispatch reads each open pull request's head, or, with none open, the final head of the pull request that merged last.
+At a merged final head whose own run gives no verdict, it can use the run at that pull request's merge commit only when GitHub's last `RemovedFromMergeQueueEvent` has reason `merged` and its `beforeCommit` is that merge commit.
+GitHub must also report the pull request merged and its final head equal to the head Dispatch reads.
+The result remains at the final head; its observation names the merge-group commit and the removal event id.
+An absent, pending, skipped, cancelled or otherwise nondeciding merge-group run gives no pass.
+A missing association keeps the head's own case and explains why; a failed association or merge-commit read is `github_unreadable`, repaired by the next read.
+Open heads and merged heads whose own run passes or fails never use this rule.
+
 When the run gives no result, the line reads `CI run <name> has no result (<case>)`, the case one of:
 
 - `not_completed`: the run is still going.
 
-- `absent`: no run of that name is at the head.
+- `absent`: no run of that name is at the head, and no associated merge-group run decides it.
 
 - `no_head`: Dispatch holds no pull request head of the issue.
 

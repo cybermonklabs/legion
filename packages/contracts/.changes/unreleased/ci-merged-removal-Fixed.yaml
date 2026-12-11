@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The dispatch results help and --at description state the strict merged-removal rule for
+  merge-group CI evidence. A derived result stays at the merged pull request's final head and
+  retains the merge-group commit and removal event id. Open heads and deciding head runs do
+  not read merge-group evidence, and failed association or merge-commit reads remain unread.

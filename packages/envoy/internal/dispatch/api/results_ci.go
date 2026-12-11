@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -31,6 +32,10 @@ import (
 // from the issue's pull requests in that repository alone, compared without case (R3), and no
 // check run of another repository is read for it. The derived results go through the same
 // comparisonReader a recorded result does, so one rule judges where both kinds stand.
+// At a known merged final head whose own run does not decide, readCIHeads also reads the merge
+// commit, but only when GitHub's last queue removal says merged and its beforeCommit equals that
+// merge commit. The result stays at the final head and retains the group commit and removal id.
+// No open head or deciding head run uses that association; a failed read remains unread.
 
 // ciReadDeadline bounds the whole read of the check runs of every head of one results read, the
 // token mints and every page together: the route is read inside a role's turn and inside the
@@ -151,6 +156,8 @@ type ciRun struct {
 // GitHub. issueKey is the route's issue, whose Verification document holds the checks and whose
 // pull request heads they are read at. Only a failed read of Dispatch's own database is an error;
 // whatever GitHub answers is a case of the answer.
+// A merged head whose own run does not decide may use the merge commit's run only under
+// readCIMergeGroup's merged-removal rule; ciAnswerAtHead retains its provenance at the head.
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock) (map[string]map[ciHeadKey]*model.CheckCI, error) {
 	var proved []provedCI
 	names := map[string]struct{}{}
@@ -222,7 +229,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 						issueKey, head.HeadSHA, head.Repo), words)
 				continue
 			}
-			answer, result := ciAnswerOf(*p.check, p.name, head, read.runs[p.name], job == jobAtHeadRecorded, words)
+			answer, result := ciAnswerAtHead(*p.check, p.name, head, read, job == jobAtHeadRecorded, words)
 			atHead[key] = answer
 			if result != nil {
 				p.check.Results = append(p.check.Results, *result)
@@ -363,6 +370,9 @@ func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comp
 // or merged pull request there adds no head, so ciAt answers it not_derived_at and Dispatch reads
 // no check run at it: the head of a pull request in another repository than the one scope names is
 // no head of the check.
+// Merged is taken only from a non-open attributed row: headsAttributedQuery excludes
+// closed-unmerged rows. NewestPullRequestHead's answer is marked only by a repository and number
+// match against those rows, without case as repositoryHeads compares, never by its position.
 func (s *server) ciHeadsOf(ctx context.Context, issueKey, scope string, reader *comparisonReader) ([]delivery.NewestHead, bool, error) {
 	for {
 		generation := reader.fills.generation
@@ -408,6 +418,9 @@ func (s *server) ciHeadsOf(ctx context.Context, issueKey, scope string, reader *
 			return nil, true, err
 		}
 		if found {
+			head.Merged = slices.ContainsFunc(attributed, func(row delivery.AttributedHead) bool {
+				return !row.Open && row.Number == head.Number && strings.EqualFold(row.Repo, head.Repo)
+			})
 			heads = append(heads, head)
 		}
 		return withNamedCommitHeads(heads, attributed, reader.at), true, nil
@@ -431,25 +444,29 @@ func withNamedCommitHeads(heads []delivery.NewestHead, attributed []delivery.Att
 
 // withCIHead is heads with head after them, read in the repository of its own row, unless one of
 // them is of that repository and commit already: two repositories at one commit are two heads,
-// each read there (ciHeadKey).
+// each read there (ciHeadKey). Only a non-open attributed row marks a head Merged, permitting
+// readCIMergeGroup's strict merged-removal read.
 func withCIHead(heads []delivery.NewestHead, head delivery.AttributedHead) []delivery.NewestHead {
 	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
 	if slices.ContainsFunc(heads, func(held delivery.NewestHead) bool { return ciHeadKeyOf(held.Repo, held.HeadSHA) == key }) {
 		return heads
 	}
-	return append(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
+	return append(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA, Merged: !head.Open})
 }
 
-// ciHeadRead is GitHub's answer for the check runs at one head: the run of each name, or the
-// error that made the read fail.
+// ciHeadRead is GitHub's answer at one head: its own runs or their read error, and the optional
+// merge-group read for names the head's runs did not decide (readCIMergeGroup).
 type ciHeadRead struct {
-	runs map[string]*ciRun
-	err  error
+	runs       map[string]*ciRun
+	err        error
+	mergeGroup ciMergeGroupRead
 }
 
 // readCIHeads reads the check runs of each head (readCIRuns), at most ciHeadReadConcurrency at one
 // time, all under one ciReadDeadline: a head whose read did not end by then answers its error,
-// and every other head keeps its own answer. Each answer is at the index of its head.
+// and every other head keeps its own answer. Each answer is at the index of its head. Only a
+// known merged head with an undecided name reads a merge-group association and its runs, under
+// the same groupCtx and deadline; deciding head runs and open heads make no GraphQL request.
 func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}) []ciHeadRead {
 	ctx, cancel := ciReadBound(ctx, s.clock())
 	defer cancel()
@@ -460,11 +477,191 @@ func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, n
 		group.Go(func() error {
 			runs, err := s.readCIRuns(groupCtx, head, names)
 			reads[index] = ciHeadRead{runs: runs, err: err}
+			if err == nil && head.Merged {
+				var undecided map[string]struct{}
+				for name := range names {
+					if !ciRunDecides(runs[name]) {
+						if undecided == nil {
+							undecided = make(map[string]struct{})
+						}
+						undecided[name] = struct{}{}
+					}
+				}
+				if len(undecided) > 0 {
+					reads[index].mergeGroup = s.readCIMergeGroup(groupCtx, head, undecided)
+				}
+			}
 			return nil
 		})
 	}
 	_ = group.Wait()
 	return reads
+}
+
+// ciRunDecides reports whether run supplies a pass or fail, the only head runs that prevent a
+// merged-removal read and the only merge-group runs that derive a result (ciAnswerAtHead).
+func ciRunDecides(run *ciRun) bool {
+	return run != nil && run.status == ciRunCompleted && delivery.ProofOfCheckRun(run.conclusion).Verdict != ""
+}
+
+// ciMergeGroupRead is the optional evidence for a known merged final head: the merge commit,
+// the last removal event, and its runs, or why none can decide. An error means evidence may exist
+// but was unreadable, and ciAnswerAtHead answers unread instead of the head's no-result case.
+type ciMergeGroupRead struct {
+	commit string
+	event  string
+	runs   map[string]*ciRun
+	detail string
+	err    error
+}
+
+// ciMergeGroupQuery asks only for the final head, merge commit and last queue removal. No branch
+// name, workflow-run association or time can substitute for that removal's merged reason.
+const ciMergeGroupQuery = `query($owner:String!, $name:String!, $number:Int!) {
+	repository(owner:$owner, name:$name) {
+		pullRequest(number:$number) {
+			merged headRefOid mergeCommit { oid }
+			timelineItems(last:1, itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+				nodes { ... on RemovedFromMergeQueueEvent { id reason beforeCommit { oid } } }
+			}
+		}
+	}
+}`
+
+// readCIMergeGroup reads one association for head under readCIHeads's context and deadline.
+// Only a merged pull request whose final head is head and whose last removal says merged with
+// beforeCommit equal to mergeCommit permits a run read, for undecided names alone. Every GraphQL
+// error, null data or decode failure fails the read, including errors beside usable data.
+func (s *server) readCIMergeGroup(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) ciMergeGroupRead {
+	group := ciMergeGroupRead{}
+	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
+	if err != nil {
+		group.err = err
+		return group
+	}
+	token, err := s.deps.GitHub.RepositoryToken(ctx, owner, repo)
+	if err != nil {
+		group.err = fmt.Errorf("mint an installation token: %w", err)
+		return group
+	}
+	body, status, header, err := s.deps.GitHub.GraphQL(ctx, token, ciMergeGroupQuery,
+		map[string]any{"owner": owner, "name": repo, "number": head.Number})
+	if err == nil {
+		err = githubapp.CheckResponse(status, header, body)
+	}
+	if err != nil {
+		group.err = err
+		return group
+	}
+	var envelope struct {
+		Data   json.RawMessage                  `json:"data"`
+		Errors []struct{ Type, Message string } `json:"errors"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		group.err = fmt.Errorf("decode merge-group GraphQL: %w", err)
+		return group
+	}
+	if len(envelope.Errors) > 0 {
+		group.err = fmt.Errorf("merge-group GraphQL %s: %s", envelope.Errors[0].Type, envelope.Errors[0].Message)
+		return group
+	}
+	if len(envelope.Data) == 0 || string(envelope.Data) == "null" {
+		group.err = errors.New("merge-group GraphQL returned no data")
+		return group
+	}
+	type commit struct{ OID string }
+	var data struct {
+		Repository *struct {
+			PullRequest *struct {
+				Merged        bool
+				HeadRefOID    string
+				MergeCommit   *commit
+				TimelineItems struct {
+					Nodes []struct {
+						ID, Reason   string
+						BeforeCommit *commit
+					}
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(envelope.Data, &data); err != nil {
+		group.err = fmt.Errorf("decode merge-group data: %w", err)
+		return group
+	}
+	if data.Repository == nil || data.Repository.PullRequest == nil {
+		group.detail = "GitHub returned no pull request for the merge-group association."
+		return group
+	}
+	pull := data.Repository.PullRequest
+	switch {
+	case !pull.Merged:
+		group.detail = "GitHub does not report the pull request as merged."
+	case pull.HeadRefOID != head.HeadSHA:
+		group.detail = fmt.Sprintf("The merge-group association's headRefOid %s is not the stored head %s.", pull.HeadRefOID, head.HeadSHA)
+	case pull.MergeCommit == nil || pull.MergeCommit.OID == "":
+		group.detail = "GitHub names no merge commit for the merge-group association."
+	case len(pull.TimelineItems.Nodes) == 0:
+		group.detail = "GitHub names no last merge-queue removal event."
+	default:
+		event := pull.TimelineItems.Nodes[len(pull.TimelineItems.Nodes)-1]
+		switch {
+		case event.Reason != "merged":
+			group.detail = fmt.Sprintf("The last merge-queue removal %s has reason %q, not merged.", event.ID, event.Reason)
+		case event.BeforeCommit == nil || event.BeforeCommit.OID != pull.MergeCommit.OID:
+			before := ""
+			if event.BeforeCommit != nil {
+				before = event.BeforeCommit.OID
+			}
+			group.detail = fmt.Sprintf("The last merge-queue removal %s has beforeCommit %q, not the merge commit %s.", event.ID, before, pull.MergeCommit.OID)
+		case pull.MergeCommit.OID == head.HeadSHA:
+			group.detail = "The merge-group commit is the head itself, whose runs already gave no verdict."
+		default:
+			group.commit, group.event = pull.MergeCommit.OID, event.ID
+			group.runs, group.err = s.readCIRunPages(ctx, owner, repo, group.commit, names)
+		}
+	}
+	return group
+}
+
+// ciAnswerAtHead keeps a deciding head run unchanged. Otherwise a known merged head uses a
+// deciding merge-group run only after readCIMergeGroup proved its association; the result remains
+// at head and names both evidence ids. A failed group read is unread, and every other no-result
+// answer keeps the head's case with the reason no merge-group run decides. A job's own result
+// still prevents a derived result (jobAtHeadRecorded, ciAnswerOf).
+func ciAnswerAtHead(check displaymodel.CheckBlock, name string, head delivery.NewestHead, read ciHeadRead, recorded bool, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
+	run := read.runs[name]
+	if ciRunDecides(run) || !head.Merged {
+		return ciAnswerOf(check, name, head, run, recorded, words)
+	}
+	group := read.mergeGroup
+	if group.err != nil {
+		detail := text.HeadRunes(fmt.Sprintf("GitHub could not be read for the merge-group evidence of %s#%d at head %s: %s.",
+			head.Repo, head.Number, head.HeadSHA, gitHubErrorText(group.err)), ciUnreadDetailRunes)
+		return ciUnconcluded(check, name, &head, model.CIStateUnread, ciCaseUnreadable, detail, words), nil
+	}
+	groupRun := group.runs[name]
+	if ciRunDecides(groupRun) {
+		answer, result := ciAnswerOf(check, name, head, groupRun, recorded, words)
+		if result != nil {
+			result.Observed += fmt.Sprintf("\nmerge-group commit: %s\nmerge-queue removal event: %s", group.commit, group.event)
+			answer.Detail = fmt.Sprintf("CI run %s concluded %s at merge-group commit %s for %s#%d, whose final head is %s; the last merge-queue removal event is %s.",
+				groupRun.name, groupRun.conclusion, group.commit, head.Repo, head.Number, head.HeadSHA, group.event)
+		}
+		return answer, result
+	}
+	answer, result := ciAnswerOf(check, name, head, run, recorded, words)
+	detail := group.detail
+	if group.commit != "" {
+		if groupRun == nil {
+			detail = fmt.Sprintf("No CI run named %s is on the merge-group commit %s.", name, group.commit)
+		} else {
+			detail = fmt.Sprintf("CI run %s at merge-group commit %s has status %q and conclusion %q, which gives no verdict.",
+				name, group.commit, groupRun.status, groupRun.conclusion)
+		}
+	}
+	answer.Detail += " " + detail
+	return answer, result
 }
 
 // newestResultsFirst orders results as the read of the stored ones does (loadCheckResults), by
@@ -556,8 +753,9 @@ func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names
 	return runs, err
 }
 
-// readCIRunPages is readCIRuns's own read, pages 1..N until the first page that is not full, as
-// cireconcile reads the same listing.
+// readCIRunPages reads pages 1..N until the first page that is not full, as cireconcile reads
+// the same listing. Both readCIRuns and readCIMergeGroup use it, keeping the highest run id for
+// each wanted name at the head or its strictly associated merge commit.
 func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, names map[string]struct{}) (map[string]*ciRun, error) {
 	token, err := s.deps.GitHub.RepositoryToken(ctx, owner, repo)
 	if err != nil {

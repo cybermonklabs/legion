@@ -1379,12 +1379,15 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, iss
 	return heads, nil
 }
 
-// NewestHead is the one pull request head the results read derives a check CI proves at: the
-// repository the row is stored under, the pull request's number and its head commit.
+// NewestHead is one pull request head the results read derives a check CI proves at: its
+// repository, number and commit. Merged is known only from a non-open AttributedHead returned by
+// HeadsAttributedTo; NewestPullRequestHead alone does not set it. Only a known merged head may
+// read a merge-group run, under the merged-removal rule in api/results_ci.go.
 type NewestHead struct {
 	Repo    string
 	Number  int
 	HeadSHA string
+	Merged  bool
 }
 
 // NewestPullRequestHead is the head of the open pull request of the highest number attributed

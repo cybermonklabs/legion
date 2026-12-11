@@ -2966,7 +2966,14 @@ export const dispatchToolSpecs = [
       "no role records its result. Dispatch reads GitHub at every open head, or the final head " +
       "of the last pull request to merge when none is open, each in that pull request's own " +
       "repository, and derives one result from the run that its ci_check names at each head it " +
-      "reads. The derived result at the open pull request of the highest " +
+      "reads. At a merged final head whose own run gives no verdict, Dispatch can use the merge " +
+      "commit's named run only when GitHub reports that merged final head and the last " +
+      "RemovedFromMergeQueueEvent has reason merged with beforeCommit equal to mergeCommit. " +
+      "Only a completed pass or fail there derives a result, still at the final head; its " +
+      "observation names the merge-group commit and removal event id. Missing or nondeciding " +
+      "group evidence keeps the head's case with an explanation; a failed read is " +
+      "github_unreadable. Open heads and deciding head runs make no merge-group read. " +
+      "The derived result at the open pull request of the highest " +
       "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
       "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +
@@ -3030,7 +3037,7 @@ export const dispatchToolSpecs = [
       at: z
         .string()
         .describe(
-          "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except for a check CI proves: where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads, and its check runs, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either."
+          "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except for a check CI proves: where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads, and its check runs, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head being read. At a merged final head whose own run gives no verdict, a completed pass or fail at mergeCommit can decide only when GitHub reports merged true and that head as headRefOid, and the last RemovedFromMergeQueueEvent has reason merged with beforeCommit equal to mergeCommit. The result stays at the final head and names the merge-group commit and removal event id. Missing or nondeciding group evidence keeps the head's case; a failed association or merge-commit read is github_unreadable. Open heads and deciding head runs make no merge-group read. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either."
         )
         .optional(),
       brief: z

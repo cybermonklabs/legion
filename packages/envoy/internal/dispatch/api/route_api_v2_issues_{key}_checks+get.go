@@ -57,8 +57,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"with and its subjects, and Dispatch reads no check run of another repository for it. ci is the read " +
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
-			"the head it was read at. ci's line, on the check and on each subject, marks each run of consecutive " +
-			"dropped words with one … in its place. Where Dispatch holds no head of the issue, or none in the check's ci_repo " +
+			"the head it was read at. At a known merged final head whose own run gives no pass or fail, " +
+			"Dispatch can instead use the merge commit's named run. GitHub must report merged true and " +
+			"that final head as headRefOid; the last RemovedFromMergeQueueEvent must have reason merged " +
+			"and beforeCommit equal to a non-null mergeCommit. Only a completed pass or fail there derives " +
+			"a result, still at the final head. observed and detail name the merge-group commit and " +
+			"removal event id. No association or no deciding group run keeps the head's own case with an " +
+			"explanation; a failed association or merge-commit read is unread/github_unreadable. An absent, " +
+			"pending, skipped or cancelled group run gives no pass. Open heads and merged heads whose own " +
+			"run decides make no merge-group read. ci's line, on the check and on each subject, marks each " +
+			"run of consecutive dropped words with one … in its place. Where Dispatch holds no head of " +
+			"the issue, or none in the check's ci_repo " +
 			"where it carries one (the case no_head), ci names no " +
 			"commit, and names the check's ci_repo as repo where the check carries one. at=<commit> compares the " +
 			"checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY " +

@@ -127,6 +127,25 @@ or reads as a line of the command's own, such as another check's head line or an
 `It counts for nothing: <reason>` under its reading. The `--json` forms of `dispatch results`
 print by the rule in JSON's escapes (`printableJson`).
 
+## A check CI proves at a merged head
+
+For an issue check carrying `ci_check`, Dispatch reads the exact named check run at each open pull request head, or, with none open, the final head of the pull request that merged last.
+A read with `--at` also reads that commit in each repository where it heads an open or merged pull request of the issue.
+The check's `ci_repo`, where set, limits those heads to that repository.
+No role records a result for a check CI proves.
+
+At a merged final head whose own run gives no pass or fail, Dispatch can use the run at the pull request's merge commit.
+GitHub must report the pull request merged, its final head must equal the head being read, and its last `RemovedFromMergeQueueEvent` must have reason `merged` with `beforeCommit` equal to that merge commit.
+Only a completed run with a pass or fail conclusion derives a result.
+An absent, pending, skipped, cancelled or otherwise nondeciding run gives no pass.
+Open heads and merged heads whose own run decides make no merge-group read.
+
+The derived result keeps `ci-run:<check run id>` and the pull request's final head as `commit_sha`.
+`ci.commit` is that final head, and `ci.repo` is its repository.
+Its observation and CI detail name the merge-group commit and removal event id, so the evidence can be traced without changing where the result stands.
+If no associated run decides, the head's own case remains, with a sentence explaining why.
+A failed association or merge-commit read is `unread` with case `github_unreadable`, not an absence; the next read tries again.
+
 ## A run Dispatch reads
 
 `ci-results.yaml` reports its jobs' results with no results token and no `dispatch result`. Each

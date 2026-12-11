@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A check CI proves at a merged pull request's final head can use its merge commit's run when
+  the head's own run gives no verdict. GitHub must confirm that final head and the merge, and
+  the last merge-queue removal must have reason merged with beforeCommit equal to mergeCommit.
+  The result remains at the final head and retains the merge-group commit and removal event id.
+  Missing or nondeciding evidence gives no pass, and an unreadable association or merge-commit
+  read remains unread. Open heads and deciding head runs keep their existing results.
