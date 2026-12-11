@@ -6,22 +6,33 @@ import { type ReactNode, useEffect, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { RegisterRouteDocument } from "../../__tests__/draft-matrix-fixture";
+import {
+  marginClient,
+  marginPage,
+  noteIn,
+  REFUSAL,
+  RegisterDocument,
+  RegisterRouteDocument,
+  STOPPED_NOTES,
+} from "../../__tests__/draft-matrix-fixture";
 import { realClock } from "../../__tests__/fake-clock";
-import { graphNode } from "../../__tests__/graph-fixture";
+import { nextFrame } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerAskAnswers } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, commentBodyRequest } from "../../api/client";
 import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";
 import { issueAsk } from "../inbox/inbox-fixture";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { DetailsDrawerShell, detailsDrawerClient } from "../issue-page/details-drawer-fixture";
+import { type MarginFill, useFillMarginSlot } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
-import { SendStoppedError } from "../writes/keyed-write";
 import { Margin } from "./Margin";
 import {
   type DocumentBridge,
@@ -570,7 +581,7 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue(answeredAsk);
+  const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>
@@ -645,7 +656,7 @@ test("Margin's Needs you card keeps Dispatch's form refusal of Approve through i
   // The refusal reads the Inbox again, and the request is still open in it.
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([approval]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
-  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(specFormRefusal());
+  const answerAsk = answerAskAnswers().mockRejectedValue(specFormRefusal());
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>
@@ -713,7 +724,7 @@ test("Margin moves an answered anchored ask out of Needs you in place, without t
   queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue(answeredAsk);
+  const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
   const refetched = Promise.withResolvers<IssueAskRow[]>();
   const getAsk = answerAskThreads(anchoredAsk);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
@@ -783,7 +794,7 @@ test("a reply typed into an answered ask's thread survives leaving the Comments 
   queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue(answeredAsk);
+  const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
     ask: anchoredAsk,
     answers: [],
@@ -1947,7 +1958,7 @@ test("a newer compose on the document offers the open compose's draft beside it,
 // reader can press Use my draft. Taken, the draft is carried here as the reader's own move carries
 // a stopped send (`HeldSends.carryInto`), so the same words stay with Discard draft until this
 // compose sends it or the reader discards it.
-test("a stopped compose that gives way to a newer one is offered saying it may have been delivered, and says so until discarded", async () => {
+test("a stopped compose that gives way to a newer one is offered saying it may have been posted, and says so until discarded", async () => {
   const user = userEvent.setup();
   const fake = fakeBridge((markId, kind) => ({
     markId: `${markId}-${kind}`,
@@ -1979,7 +1990,7 @@ test("a stopped compose that gives way to a newer one is offered saying it may h
     realClock();
   }
   const view = renderMarginWithBridge(fake.bridge, undefined, queryClient);
-  const stoppedNote = new SendStoppedError().message;
+  const stoppedNote = STOPPED_NOTES.comment;
   const movedWords = new SendMovedError({ owner, replyTo: null }).message;
 
   try {
@@ -2510,12 +2521,16 @@ function renderDocumentMargin(comments: Comment[]) {
   queryClient.setQueryData(["artifact", documentArtifact.id, "asks"], []);
   queryClient.setQueryData(["artifact", documentArtifact.id, "comments"], comments);
   const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue(comments);
-  // Each card's edit reads that comment's blocks; none of these comments is indexed, so a save
-  // carries no block ids.
-  const commentBlocks = spyOn(api, "commentBlocks").mockImplementation(async (id) => ({
-    blocks: [],
-    indexed: false,
-    item: graphNode({ id, kind: "comment" }),
+  // Each card's edit reads that comment's body with its ETag as it opens: as listed, under ETag
+  // "0"; none of these comments is indexed, so a save carries no block ids.
+  const getCommentBody = spyOn(api, "getCommentBody").mockImplementation(async (id) => ({
+    answer: {
+      blocks: [],
+      body: comments.find((comment) => comment.id === id)?.body ?? "",
+      id,
+      indexed: false,
+    },
+    etag: '"0"',
   }));
   // A save refetches the margin's own reads: the document's asks and the viewer's inbox, both
   // empty here as the cache was seeded.
@@ -2538,7 +2553,7 @@ function renderDocumentMargin(comments: Comment[]) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { commentBlocks, getInbox, listArtifactAsks, listArtifactComments, view };
+  return { getCommentBody, getInbox, listArtifactAsks, listArtifactComments, view };
 }
 
 async function expandThreadCard(user: UserEvent, card: HTMLElement): Promise<void> {
@@ -2567,8 +2582,8 @@ test("Margin keeps sibling edit controls hidden while an owner save is pending",
   const saving = documentComment("saving-comment", "Saving comment");
   const sibling = documentComment("sibling-comment", "Sibling comment");
   const save = Promise.withResolvers<Comment>();
-  const editComment = spyOn(api, "editComment").mockImplementation(() => save.promise);
-  const { commentBlocks, getInbox, listArtifactAsks, listArtifactComments, view } =
+  const editComment = spyOn(api, "saveCommentBody").mockImplementation(() => save.promise);
+  const { getCommentBody, getInbox, listArtifactAsks, listArtifactComments, view } =
     renderDocumentMargin([saving, sibling]);
 
   try {
@@ -2576,8 +2591,7 @@ test("Margin keeps sibling edit controls hidden while an owner save is pending",
     await saveMarginEdit(user, savingCard, "Updated saving comment");
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
-        saving.id,
-        { body: "Updated saving comment" },
+        commentBodyRequest(saving.id, { body: "Updated saving comment" }, '"0"'),
         keyedAttempt
       )
     );
@@ -2603,7 +2617,7 @@ test("Margin keeps sibling edit controls hidden while an owner save is pending",
     view.unmount();
     editComment.mockRestore();
     listArtifactComments.mockRestore();
-    commentBlocks.mockRestore();
+    getCommentBody.mockRestore();
     getInbox.mockRestore();
     listArtifactAsks.mockRestore();
   }
@@ -2614,8 +2628,8 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
   const root = documentComment("root-comment", "Root comment");
   const reply = documentComment("reply-comment", "Reply comment", root.id);
   const save = Promise.withResolvers<Comment>();
-  const editComment = spyOn(api, "editComment").mockImplementation(() => save.promise);
-  const { commentBlocks, getInbox, listArtifactAsks, listArtifactComments, view } =
+  const editComment = spyOn(api, "saveCommentBody").mockImplementation(() => save.promise);
+  const { getCommentBody, getInbox, listArtifactAsks, listArtifactComments, view } =
     renderDocumentMargin([root, reply]);
 
   try {
@@ -2631,7 +2645,10 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
     await user.paste("Draft survives");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
-      expect(editComment).toHaveBeenCalledWith(root.id, { body: "Draft survives" }, keyedAttempt)
+      expect(editComment).toHaveBeenCalledWith(
+        commentBodyRequest(root.id, { body: "Draft survives" }, '"0"'),
+        keyedAttempt
+      )
     );
     expect(within(card).queryAllByRole("button", { name: "Edit" })).toHaveLength(0);
     expect((screen.getByLabelText("Reply") as HTMLTextAreaElement).disabled).toBe(false);
@@ -2652,8 +2669,433 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
     view.unmount();
     editComment.mockRestore();
     listArtifactComments.mockRestore();
-    commentBlocks.mockRestore();
+    getCommentBody.mockRestore();
     getInbox.mockRestore();
     listArtifactAsks.mockRestore();
   }
 });
+
+test.each(["reader request", "stored arrival"] as const)(
+  "after the reader closes Details, a compose's %s keeps its own opening behavior",
+  async (source) => {
+    const user = userEvent.setup();
+    const client = detailsDrawerClient();
+    const viewport = stubViewport(DESKTOP_WIDTH);
+    const fill: MarginFill = (content) => content;
+    const held: { cancel?: () => void; arrive?: () => void } = {};
+    function Composes(): ReactNode {
+      // Details mounts its composer through the page's fill, not directly in the drawer shell.
+      useFillMarginSlot(fill);
+      const { cancelCompose, composes, revealCompose } = useMargin();
+      held.arrive = () => revealCompose(markComposerAnchor.artifact);
+      held.cancel = () => {
+        const compose = composes.get(markComposerAnchor.artifact);
+        if (compose?.open !== undefined) cancelCompose(markComposerAnchor.artifact, compose.seq);
+      };
+      return <MarkComposerProbe />;
+    }
+    const view = render(
+      <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+        <QueryClientProvider client={client}>
+          <DetailsDrawerShell>
+            <Composes />
+          </DetailsDrawerShell>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await user.click(screen.getByRole("button", { name: "Compose first" }));
+      const composer = await screen.findByRole("form", { name: "Comment composer" });
+      const field = within(composer).getByRole("textbox", { name: "Comment" });
+      await user.click(field);
+      await user.paste("Still the reader's draft");
+      const drawer = screen.getByTestId("desktop-margin-shell");
+      expect(drawer).not.toHaveAttribute("hidden");
+      await user.click(screen.getByTestId("details-close"));
+      expect(drawer, "the setup did not close Details").toHaveAttribute("hidden");
+      if (source === "reader request") {
+        await user.click(screen.getByRole("button", { name: "Compose second" }));
+        await act(nextFrame);
+        expect(drawer, "a new reader compose did not reopen Details").not.toHaveAttribute("hidden");
+        expect(
+          within(screen.getByRole("form", { name: "Comment composer" })).getByText("second")
+        ).toBeDefined();
+      } else {
+        act(() => held.arrive?.());
+        await act(nextFrame);
+        expect(drawer, "a stored compose arrival reopened reader-closed Details").toHaveAttribute(
+          "hidden"
+        );
+        expect(composer.isConnected, "the stored arrival lost the held composer").toBe(true);
+        expect(field).toHaveValue("Still the reader's draft");
+      }
+    } finally {
+      await act(async () => {
+        held.cancel?.();
+        await Promise.resolve();
+      });
+      view.unmount();
+      client.clear();
+      viewport();
+    }
+  }
+);
+
+/** A width below the column's (`COMPACT_VIEWPORT_QUERY`) and above a phone's, where the margin is
+ *  a review panel at the foot of the screen that opens over the document for a compose. */
+const COMPACT_WIDTH = 1100;
+
+/** Holds a compose of CORE-1's spec that Dispatch refused in `queryClient`'s held-send store, as a
+ *  reload brings one back: its draft, `Kept words`, and its refusal. Answers what puts the write
+ *  it refused back. */
+async function holdRefusedCompose(queryClient: QueryClient): Promise<() => void> {
+  const createComment = spyOn(api, "createComment").mockRejectedValue(REFUSAL);
+  const sendKey = marginComposeSendKey(specArtifact.id);
+  act(() => {
+    heldSends(queryClient).send(sendKey, {
+      anchor: markComposerAnchor,
+      ask: { multiple: false, options: [], urgency: "med" },
+      draft: { body: "Kept words", replacement: "" },
+      edit: undefined,
+      kind: "comment",
+      owner: { issueKey: issue.key, kind: "issue" },
+      plainDelivery: "steer",
+      replyTo: null,
+      sendKey: "refused-send",
+    });
+  });
+  await waitFor(() => expect(heldSends(queryClient).get(sendKey)?.status).toBe("refused"));
+  return () => createComment.mockRestore();
+}
+
+// A compose held for the document comes back with the margin's arrival, which on a compact
+// viewport opens the review panel on it while the address's reader-act watch is live. Threads that
+// come in after the reader acted elsewhere bring it back where it is, with its draft and its
+// refusal, and open no panel: the reader's focus stays where they put it. The module doc of
+// `components/focus-place.ts` states the rule.
+test("a held compose whose threads come in after the reader acted elsewhere opens no review panel and moves no focus", async () => {
+  const user = userEvent.setup();
+  const queryClient = marginClient([]);
+  queryClient.removeQueries({ queryKey: ["comments", issue.key] });
+  const threads = Promise.withResolvers<Comment[]>();
+  const reads = [
+    spyOn(api, "getIssue").mockResolvedValue(issue),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "listComments").mockImplementation(() => threads.promise),
+  ];
+  const restoreCompose = await holdRefusedCompose(queryClient);
+  const restoreViewport = stubViewport(COMPACT_WIDTH);
+  const view = render(
+    marginPage(
+      queryClient,
+      <>
+        <RegisterDocument />
+        <button type="button">Reopen issue</button>
+      </>
+    )
+  );
+  try {
+    await waitFor(() =>
+      expect(screen.getByLabelText("Margin review items")).toHaveAttribute("aria-busy", "true")
+    );
+    const reader = screen.getByRole("button", { name: "Reopen issue" });
+    await user.click(reader);
+    expect(reader, "the reader's press left the focus off their control").toHaveFocus();
+
+    await act(async () => threads.resolve([]));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Margin review items")).not.toHaveAttribute("aria-busy")
+    );
+    await act(nextFrame);
+    expect(document.activeElement, "the held compose's arrival took the reader's focus").toBe(
+      reader
+    );
+    const sheet = screen.getByTestId("margin-sheet");
+    const composer = within(sheet).getByRole("form", { name: "Comment composer" });
+    expect({
+      expanded: sheet.getAttribute("data-expanded"),
+      note: noteIn(composer),
+      text: within(composer).getByLabelText<HTMLTextAreaElement>("Comment").value,
+    }).toEqual({ expanded: "false", note: "refused", text: "Kept words" });
+  } finally {
+    view.unmount();
+    restoreViewport();
+    restoreCompose();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
+// At the column's width a held compose's composer is on screen as it mounts. One that mounts
+// after the reader acted - its issue read answering late - comes back with its draft and its
+// refusal and takes no focus: no opening granted it a landing (`composeFocus`). The
+// module doc of `components/focus-place.ts` states the rule.
+test("a held compose whose composer appears at the column's width after the reader acted takes no focus", async () => {
+  const user = userEvent.setup();
+  const queryClient = marginClient([]);
+  queryClient.removeQueries({ queryKey: ["issue", issue.key] });
+  const issueRead = Promise.withResolvers<IssueDetails>();
+  const reads = [
+    spyOn(api, "getIssue").mockImplementation(() => issueRead.promise),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "listComments").mockResolvedValue([]),
+  ];
+  const restoreCompose = await holdRefusedCompose(queryClient);
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const view = render(
+    marginPage(
+      queryClient,
+      <>
+        <RegisterDocument />
+        <button type="button">Reopen issue</button>
+      </>
+    )
+  );
+  try {
+    const reader = screen.getByRole("button", { name: "Reopen issue" });
+    await user.click(reader);
+    expect(reader, "the reader's press left the focus off their control").toHaveFocus();
+
+    await act(async () => issueRead.resolve(issue));
+    const composer = await screen.findByRole("form", { name: "Comment composer" });
+    await act(nextFrame);
+    expect(reader, "the held compose's late composer took the reader's focus").toHaveFocus();
+    expect({
+      note: noteIn(composer),
+      text: within(composer).getByLabelText<HTMLTextAreaElement>("Comment").value,
+    }).toEqual({ note: "refused", text: "Kept words" });
+  } finally {
+    view.unmount();
+    restoreViewport();
+    restoreCompose();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
+// The reader's own compose takes the focus in its composer as that comes on screen: at the
+// column's width as it mounts, and on a compact viewport in the review panel the compose opens
+// (`composeFocus`).
+test.each(["a compact viewport", "the column's width"] as const)(
+  "a compose the reader opens on %s takes the focus in its field",
+  async (at) => {
+    const user = userEvent.setup();
+    const queryClient = marginClient([]);
+    const reads = [
+      spyOn(api, "getIssue").mockResolvedValue(issue),
+      spyOn(api, "getInbox").mockResolvedValue([]),
+      spyOn(api, "listComments").mockResolvedValue([]),
+    ];
+    const compact = at === "a compact viewport";
+    const restoreViewport = stubViewport(compact ? COMPACT_WIDTH : DESKTOP_WIDTH);
+    const view = render(
+      marginPage(
+        queryClient,
+        <>
+          <RegisterDocument />
+          <MarkComposerProbe />
+        </>
+      )
+    );
+
+    try {
+      await user.click(screen.getByRole("button", { name: "Compose first" }));
+      const composer = await screen.findByRole("form", { name: "Comment composer" });
+      await act(nextFrame);
+      expect(
+        within(composer).getByLabelText("Comment"),
+        "the reader's compose put no focus in its field"
+      ).toHaveFocus();
+      if (compact) {
+        expect(screen.getByTestId("margin-sheet")).toHaveAttribute("data-expanded", "true");
+      }
+    } finally {
+      view.unmount();
+      restoreViewport();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);
+
+// Use the actual panel, rail and tab handlers. These openings grant only the first autofocus of
+// this mount; later Comments switches and passive reads must not take it again.
+test.each(["compact panel", "column rail", "compact Comments tab", "column Comments tab"] as const)(
+  "a kept compose first shown by the reader's %s focuses once",
+  async (opening) => {
+    const compact = opening.startsWith("compact");
+    const user = userEvent.setup();
+    const client = marginClient([]);
+    client.removeQueries({ queryKey: ["issue", issue.key] });
+    const read = Promise.withResolvers<IssueDetails>();
+    const reads = [
+      spyOn(api, "getIssue").mockImplementation(() => read.promise),
+      spyOn(api, "getInbox").mockResolvedValue([]),
+      spyOn(api, "listComments").mockResolvedValue([]),
+    ];
+    const restoreCompose = await holdRefusedCompose(client);
+    const viewport = stubViewport(compact ? COMPACT_WIDTH : DESKTOP_WIDTH);
+    function KeptMargin(): ReactNode {
+      const [collapsed, setCollapsed] = useState(opening === "column rail");
+      return (
+        <>
+          <RegisterDocument />
+          <button type="button">Reader control</button>
+          <Margin collapsed={collapsed} onCollapsedChange={setCollapsed} />
+        </>
+      );
+    }
+    const view = render(
+      <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "spec" })]}>
+        <QueryClientProvider client={client}>
+          <MarginProvider>
+            <KeptMargin />
+          </MarginProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      if (opening.includes("Comments tab")) {
+        if (compact) {
+          await user.click(screen.getByRole("button", { name: /^Open review panel/ }));
+        }
+        await user.click(screen.getByRole("tab", { name: "Pinned" }));
+      } else {
+        await user.click(screen.getByRole("button", { name: "Reader control" }));
+      }
+      await act(async () => read.resolve(issue));
+      await waitFor(() =>
+        expect(screen.getByTestId("margin-sheet").querySelector("[data-margin-composer]")).not.toBe(
+          null
+        )
+      );
+      const sheet = screen.getByTestId("margin-sheet");
+      const field = within(sheet).getByLabelText<HTMLTextAreaElement>("Comment");
+      expect(field.value).toBe("Kept words");
+      expect(field, "the hidden kept compose took focus before opening").not.toHaveFocus();
+      if (opening === "compact panel") {
+        expect(sheet).toHaveAttribute("data-expanded", "false");
+        await user.click(screen.getByRole("button", { name: /^Open review panel/ }));
+      } else if (opening === "column rail") {
+        expect(screen.getByTestId("margin-rail")).toBeDefined();
+        await user.click(screen.getByRole("button", { name: "Show margin" }));
+      } else {
+        expect(screen.getByRole("tab", { name: "Pinned" })).toHaveAttribute(
+          "aria-selected",
+          "true"
+        );
+        await user.click(screen.getByRole("tab", { name: "Comments" }));
+      }
+      await waitFor(() =>
+        expect(
+          document.activeElement,
+          "the reader's explicit kept-compose opening did not focus its field"
+        ).toBe(field)
+      );
+      const composer = field.closest("form");
+      if (composer === null) throw new Error("the kept field has no composer form");
+      expect(noteIn(composer)).toBe("refused");
+
+      await user.click(screen.getByRole("tab", { name: "Pinned" }));
+      const comments = screen.getByRole("tab", { name: "Comments" });
+      await user.click(comments);
+      expect(
+        document.activeElement,
+        "a second Comments switch repeated the composer's autofocus"
+      ).toBe(comments);
+      await act(async () => {
+        client.setQueryData(["issue", issue.key], { ...issue, title: "Updated" });
+      });
+      await act(nextFrame);
+      expect(document.activeElement, "a passive read repeated the composer's autofocus").toBe(
+        comments
+      );
+      expect(field.value).toBe("Kept words");
+    } finally {
+      view.unmount();
+      viewport();
+      restoreCompose();
+      for (const request of reads) request.mockRestore();
+    }
+  }
+);
+
+// show() can precede the issue read, which keeps the composer unmounted. No reader event follows
+// the request below. Uncaused source losses and moves cancel the grant; its own compact dialog
+// opening does not. See the module doc of components/focus-place.ts.
+test.each(["removed", "disabled", "hidden", "focus moved", "own compact dialog"] as const)(
+  "a delayed compose handles %s before its first focus placement",
+  async (loss) => {
+    const user = userEvent.setup();
+    const client = marginClient([]);
+    client.removeQueries({ queryKey: ["issue", issue.key] });
+    const read = Promise.withResolvers<IssueDetails>();
+    const reads = [
+      spyOn(api, "getIssue").mockImplementation(() => read.promise),
+      spyOn(api, "getInbox").mockResolvedValue([]),
+      spyOn(api, "listComments").mockResolvedValue([]),
+    ];
+    const compact = loss === "own compact dialog";
+    const viewport = stubViewport(compact ? COMPACT_WIDTH : DESKTOP_WIDTH);
+    const stopFixup = emulateChromiumFocusFixup();
+    const view = render(
+      marginPage(
+        client,
+        <>
+          <RegisterDocument />
+          <div>
+            <MarkComposerProbe />
+          </div>
+          <button type="button">Elsewhere</button>
+        </>
+      )
+    );
+    try {
+      const source = screen.getByRole("button", { name: "Compose first" });
+      await user.click(source);
+      if (!compact) expect(source).toHaveFocus();
+      else {
+        const dialog = screen.getByRole("dialog", { name: "Review panel" });
+        expect(dialog.contains(document.activeElement), "the compose opened no dialog").toBe(true);
+      }
+      expect(screen.queryByRole("form", { name: "Comment composer" })).toBe(null);
+      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+      await act(async () => {
+        if (loss === "removed") source.remove();
+        else if (loss === "disabled") source.setAttribute("disabled", "");
+        else if (loss === "hidden") {
+          source.hidden = true;
+          // happy-dom lacks the browser's focus fixup for hidden ancestors.
+          source.blur();
+        } else if (loss === "focus moved") elsewhere.focus();
+      });
+      const expected = compact
+        ? document.activeElement
+        : loss === "focus moved"
+          ? elsewhere
+          : document.body;
+      expect(document.activeElement, "the setup did not lose or move the source focus").toBe(
+        expected
+      );
+      await act(async () => read.resolve(issue));
+      const composer = await screen.findByRole("form", { name: "Comment composer" });
+      await act(nextFrame);
+      if (compact) {
+        await waitFor(() =>
+          expect(
+            document.activeElement,
+            "the delayed compose lost its own compact-dialog landing"
+          ).toBe(within(composer).getByLabelText("Comment"))
+        );
+      } else {
+        expect(
+          document.activeElement,
+          "the delayed compose took focus after the source loss or move"
+        ).toBe(expected);
+      }
+      expect(within(composer).getByText("selected")).toBeDefined();
+    } finally {
+      view.unmount();
+      stopFixup();
+      viewport();
+      for (const request of reads) request.mockRestore();
+    }
+  }
+);

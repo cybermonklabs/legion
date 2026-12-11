@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,15 +17,10 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 )
 
-// reconnectErrEvery is how often one connection reports a failed reconnect attempt. nats.go
-// retries about once a second forever (ReconnectWait, MaxReconnect -1), so an outage of an hour
-// would be thousands of identical lines; one a minute still names the outage in every log window
-// that matters.
-const reconnectErrEvery = time.Minute
-
 // reconnectErrThrottle lets the first failed reconnect attempt of an outage through and then one
-// per reconnectErrEvery of its clock. now is the clock so a test can pass a fake one: ./internal/bus
-// runs under -race with parallel tests, so there is no package-level clock any test could swap.
+// per natsconn.ReconnectErrorInterval of its clock. now is the clock so a test can pass a fake
+// one: ./internal/bus runs under -race with parallel tests, so there is no package-level clock any
+// test could swap.
 type reconnectErrThrottle struct {
 	mu   sync.Mutex
 	now  func() time.Time
@@ -34,12 +28,12 @@ type reconnectErrThrottle struct {
 }
 
 // allow reports whether this failure is logged: the first one is, and after it only one per
-// reconnectErrEvery.
+// natsconn.ReconnectErrorInterval.
 func (t *reconnectErrThrottle) allow() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	at := t.now()
-	if !t.last.IsZero() && at.Sub(t.last) < reconnectErrEvery {
+	if !t.last.IsZero() && at.Sub(t.last) < natsconn.ReconnectErrorInterval {
 		return false
 	}
 	t.last = at
@@ -153,10 +147,10 @@ func allOf(options ...nats.Option) nats.Option {
 // nats.go has sent the core subscriptions made before it.
 //
 // A refusal of the credential (authorizationRefusal) is logged at ERROR, at most once per
-// reconnectErrEvery of refusals: a refusal that lasts is a grant someone has to fix, and nats.go
-// retries it about once a second (every 1 to 2 s at WithPromptReconnect's cap, promptRedialWait).
-// Once the connection has connected, nats.go reports each refusal to the async error callback,
-// which takes the line here in place of its own; before then it reports none, and
+// natsconn.ReconnectErrorInterval of refusals: a refusal that lasts is a grant someone has to fix,
+// and nats.go retries it about once a second (every 1 to 2 s at WithPromptReconnect's cap,
+// promptRedialWait). Once the connection has connected, nats.go reports each refusal to the async
+// error callback, which takes the line here in place of its own; before then it reports none, and
 // reportRefusalsUntilConnected logs them on the same throttle.
 //
 // Its callbacks write no line on nats.go's callback goroutine, as none of options' does: each
@@ -414,6 +408,12 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 	// long they wait after NATS is back. A test's client may replace it (WithReconnectWait, which
 	// the connection's settings apply after these options).
 	opts.ReconnectWait = time.Second
+	// No reconnect buffer: a publish made while the connection is cut fails at once rather than
+	// wait in nats.go's buffer and go out on the next connection. A fixed-mode consumer create or
+	// durable bind checked against the marker gate of the old connection (GateOnMarker), whose
+	// request then timed out, must never reach the server on a connection whose cutover marker
+	// nothing has read: a server restarted inside a writer hold may come back converted
+	// (TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect).
 	opts.ReconnectBufSize = -1
 	opts.DisconnectedErrCB = func(nc *nats.Conn, err error) {
 		note(nc, false)
@@ -557,14 +557,12 @@ const (
 // within its caller's ctx. lines is the writer of the connection's lines, which the caller builds
 // for this connect alone (newCallbackLines) and every attempt of it shares (connectTrying).
 //
-// A connect through a proxy that fails names the setting and the proxy, whatever failed: its ten
-// attempts ran out, the credential was refused, or ctx ended first (a publish's own deadline). A
-// dial error comes back with the proxy's address but not the setting, and a refused dial as
-// nats.go's ErrNoServers alone, which names neither, so the proxy's own dial error stands in for
-// it. The address carries no credentials: CheckSOCKS5Proxy admits only an IP address with no zone
-// or a DNS name. A failed connect prints as its class alone (natsconn.ConnectionError): a
-// dial's error names the server by the host its URL spells, the proxy's among them, and that host
-// can be a piece of a credential (refuseRemoteNATS).
+// A failed connect through a proxy names the setting and proxy address, whether its attempts
+// ran out, its credential was refused, or ctx ended first. nats.go returns only ErrNoServers
+// for a refused dial, so the proxy's own dial error is joined with nats.go's error, keeping
+// both identities. CheckSOCKS5Proxy admits only an IP address without a zone or a DNS name,
+// so the address carries no credentials. natsconn.ConnectionError prints the failure as its
+// class alone: a dial error can name a server host that holds a credential (refuseRemoteNATS).
 func connectWithContext(ctx context.Context, lines *callbackLines, name string, urls []string, settings nats.Option, dialer *socks5Dialer, dialClock clock.Clock, callbacks connectCallbacks, now func() time.Time) (*nats.Conn, error) {
 	return connectTrying(ctx, connectTries, connectRetryWait, dialClock, lines, name, urls, settings, dialer, callbacks, now)
 }
@@ -661,7 +659,9 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		}
 	}
 	if dialer != nil && errors.Is(lastErr, nats.ErrNoServers) {
-		lastErr = cmp.Or(dialer.LastError(), lastErr)
+		if dialErr := dialer.LastError(); dialErr != nil {
+			lastErr = errors.Join(dialErr, lastErr)
+		}
 	}
 	return nil, natsconn.ConnectionError(lastErr)
 }

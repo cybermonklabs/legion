@@ -25,6 +25,9 @@ go_test(
         "template_test.go",
     ],
     embed = [":testpg"],
+    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
+    # the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/daemon/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
