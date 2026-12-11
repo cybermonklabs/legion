@@ -18,7 +18,7 @@ var ceilings = map[string]int{
 	"implementer":                           29732,
 	"tester":                                28881,
 	"reviewer":                              35157,
-	"merger":                                25412,
+	"merger":                                25765,
 	"sub-owner of an architect's task":      47247,
 	"sub-owner of a planner's task":         54560,
 	"sub-owner of an implementer's task":    58939,

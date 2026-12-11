@@ -30,6 +30,7 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
    - Its conflict with its base is confirmed: go to step 4. It is part of a GitHub stack: go to step 7. Else go to step 2.
 2. **REQUIRED: call `handoff_complete` before each merge or enqueue,** as "Working with Legion" says.
 3. **REQUIRED: merge or enqueue the head that you read.**
+   - Deployment route: where the deployment's instructions name another merge route for this repository and base branch, submit the head through it instead, bound to that exact head, with no direct merge or native enqueue there. A submission is no merge: end each turn with a `WAITING` line naming the route and the head until GitHub reports it merged.
    - Queue: enqueue with `expectedHeadOid` set to that head. Where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the `Dispatch:` line in the body.
    - Direct merge: match the head. Use the pull request's title and number as the subject, and an empty body.
    - Pass: GitHub merges or queues that head. When GitHub refuses, read why as the skill says. Wait for a pending check, or ask the reviewer for a required review. Go to step 6 for a failed check, or step 4 when the base's rules require an up-to-date head.
