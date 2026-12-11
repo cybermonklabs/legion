@@ -36,7 +36,7 @@ The completion barrier requires all of these facts:
 
 - `text_tree_rebuild.done` is true at the command's current `pmdoc.DisplayTreeVersionNow()`.
 
-- All four reference queues are empty: `refs_forms_owed`, `refs_decisions_forms_owed`, `refs_decisions_forms_seed_owed` and `refs_store_forms_owed`.
+- All five reference queues are empty: `refs_forms_owed`, `refs_decisions_forms_owed`, `refs_decisions_forms_seed_owed`, `refs_store_forms_owed` and `refs_result_forms_owed`.
 
 - `search_coverage_filled` has its row, and `search_coverage_deltas` and `search_items_queue` are empty.
 

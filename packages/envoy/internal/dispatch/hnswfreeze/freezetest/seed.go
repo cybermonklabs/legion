@@ -46,12 +46,13 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 			not exists(select from session_titles_backfill) and not exists(select from issue_sessions_fill),
 			not exists(select from refs_forms_owed) and not exists(select from refs_decisions_forms_owed)
 			and not exists(select from refs_decisions_forms_seed_owed) and not exists(select from refs_store_forms_owed)
+			and not exists(select from refs_result_forms_owed)
 			and not exists(select from search_items_queue) and not exists(select from search_coverage_deltas),
 			exists(select from search_coverage_filled),
 			exists(select from text_tree_rebuild where version=$1 and done)`, pmdoc.DisplayTreeVersionNow()).Scan(&cursors, &queues, &coverage, &tree); err != nil {
 			return err
 		}
-		probes["boot_cursors_empty"], probes["four_refs_and_search_queues_empty"], probes["coverage_filled"], probes["current_display_tree_done"] = cursors, queues, coverage, tree
+		probes["boot_cursors_empty"], probes["refs_and_search_queues_empty"], probes["coverage_filled"], probes["current_display_tree_done"] = cursors, queues, coverage, tree
 		probes["display_tree_version"] = pmdoc.DisplayTreeVersionNow()
 		ready = ready && cursors && queues && coverage && tree
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.URL+"/healthz", nil)
