@@ -70,6 +70,34 @@ func TestAnOlderBuildsRowReadsAsOneThatRunsTheLoops(t *testing.T) {
 	rig.awaitLocksAndMarker(t, "the stopped replica to write the marker once the earlier build's row lapsed", 0)
 }
 
+// Without the App reader there is no reconcile or verify work to gate on coverage. The replica
+// still holds all three locks and writes the stopped marker, but publishes no coverage ask.
+func TestDispatchAsksForNoCoverageWithoutAReconciler(t *testing.T) {
+	t.Parallel()
+	rig := newCILoopsRig(t)
+	conn := testnats.Connect(t, rig.natsURL)
+	var asks atomic.Int64
+	sub, err := conn.Subscribe(bus.IntakeCoverageAskSubject, func(*natsgo.Msg) { asks.Add(1) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	process := startDispatchProcessWith(t, rig.database.Pool.Config().ConnString(), dispatchOptions{
+		NATSURL:    rig.natsURL,
+		SigningKey: ciLoopsSigningKey,
+		Env:        map[string]string{ciLoopsSetting: ciLoopsIntake, "ENVOY_MACHINE_ID": ciLoopsMachineID},
+	})
+	process.waitHealthy(t)
+	rig.awaitLocksAndMarker(t, "the replica with no App reader to hold the locks and write the marker", 0)
+	testwait.Span(t, coverageAnswerWindow, "a replica with no reconcile or verify reader sends no first coverage ask")
+	if got := asks.Load(); got != 0 {
+		t.Fatalf("the replica with no App reader sent %d unused coverage asks", got)
+	}
+}
+
 // The repair of missed CI-results runs runs under DISPATCH_CI_LOOPS=intake, within the
 // ci-reconcile lock the replica holds and takes no second time: a completed CI-results run that no
 // event delivered is listed and read from a fake GitHub, and its read recorded in Dispatch's

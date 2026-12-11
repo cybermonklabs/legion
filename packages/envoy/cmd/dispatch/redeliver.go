@@ -47,7 +47,7 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 		if !natsClient.Connected() {
 			return bus.KeyValue{}, errors.New("NATS is not connected, so the sweep's state cannot be opened yet")
 		}
-		return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), replicas)
+		return redeliver.OpenState(ctx, natsClient.Connection(), natsClient.JS(), replicas)
 	}
 	return &redeliver.Sweeper{GitHub: github, Open: open, Limits: limits, Logger: slog.Default(), Pace: redeliveryPace}, nil
 }
@@ -64,7 +64,7 @@ func stoppedMarkerWriter(natsClient *bus.Client, replicas int) func(ctx context.
 		if !natsClient.Connected() {
 			return 0, errors.New("NATS is not connected, so the stopped marker cannot be written yet")
 		}
-		kv, err := redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), replicas)
+		kv, err := redeliver.OpenState(ctx, natsClient.Connection(), natsClient.JS(), replicas)
 		if err != nil {
 			return 0, err
 		}
@@ -177,7 +177,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 // bucket holds the stopped marker (redeliver.StoppedKey), or the marker could not be read, which
 // is refused too, since a run beside it would write the processor's records with no lock.
 func refuseBesideStoppedMarker(ctx context.Context, natsClient *bus.Client, replicas int) string {
-	kv, err := redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), replicas)
+	kv, err := redeliver.OpenState(ctx, natsClient.Connection(), natsClient.JS(), replicas)
 	if err != nil {
 		return fmt.Sprintf("read the stopped marker: %v", err)
 	}

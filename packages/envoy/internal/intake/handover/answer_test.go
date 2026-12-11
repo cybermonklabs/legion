@@ -10,6 +10,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/handover"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -35,7 +36,7 @@ func answersTo(t *testing.T, conn *natsgo.Conn, nonce string) ([]handover.Covera
 	defer func() { _ = sub.Unsubscribe() }()
 	require.NoError(t, conn.Flush())
 	sent := time.Now()
-	require.NoError(t, conn.PublishRequest(handover.CoverageAskSubject, reply, nil))
+	require.NoError(t, conn.PublishRequest(bus.IntakeCoverageAskSubject, reply, nil))
 	var answers []handover.CoverageAnswer
 	var first time.Duration
 	for {

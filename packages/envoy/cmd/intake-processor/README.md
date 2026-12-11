@@ -269,6 +269,10 @@ The processor reads the two keys only as it starts its loops, so with `handover.
 Once the record is present, the hand-over's reader reads every change of `envoy_ci_state` and `envoy_webhook_redelivery`, once a second, from its cursor of each, the key `handover.cursor.<bucket>` of `envoy_intake_state`.
 A change that carries neither the processor's mark, `Envoy-Writer: intake-processor`, nor a Dispatch fallback's, `Envoy-Writer: dispatch-fallback`, the marker's own rewrite excepted, is a Dispatch replica that runs a CI loop.
 The foreign changes of one bucket within a minute of one another are one run, which counts once in `envoy_intake_handover_conflicts_total{bucket}`.
+Each saved cursor holds its bucket's last accounted stream sequence, the actual last-read time `at`, and the last foreign change's stream timestamp `last_foreign`, so a restart or rebuilt reader continues the same run.
+The first cursor is created only where none exists; a delayed initializer never replaces a cursor another reader advanced.
+An older cursor without `last_foreign` remains readable and starts with no open run.
+A crash after a count but before its cursor save may count that run again.
 
 |Line|Level|Fields|
 |---|---|---|

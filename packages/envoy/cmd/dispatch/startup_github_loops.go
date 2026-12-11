@@ -137,14 +137,14 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 		// processor's answers to its coverage asks say (coverageView), through a writer whose
 		// every write is marked dispatch-fallback. It takes no lease of its own for the pass or
 		// the verify answers: it holds both.
-		view := coverageAsks(natsClient, boot.NATSMachineID)
 		if reconciler != nil {
+			view := coverageAsks(natsClient, boot.NATSMachineID)
 			reconciler.Covered = view.Covered
 			reconciler.Open = fallbackOpen(natsClient, ciVerifyWatch)
 			slog.Info("dispatch: CI reconcile and verify of the repositories the intake processor does not cover, under DISPATCH_CI_LOOPS=intake", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)
-		}
-		if view != nil {
-			go view.Run(ctx)
+			if view != nil {
+				go view.Run(ctx)
+			}
 		}
 		markerInterval := cmp.Or(boot.CILoopsMarkerInterval, stoppedMarkerInterval)
 		hold := &ciLoopsHold{

@@ -257,6 +257,97 @@ func TestDispatchKeepsTheRepositoriesIntakeDoesNotCover(t *testing.T) {
 	})
 }
 
+// Subscription setup, replacement and teardown may wait on NATS. Neither a coverage gate nor
+// the receipt of another answer may wait with them.
+func TestCoverageReadsAndAnswersDoNotWaitForSubscriptionIO(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []string{"subscribe", "flush", "unsubscribe"} {
+		t.Run(operation, func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.Start(t)
+			rig := newCoverageRig(t, url, time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC))
+			rig.stub.covers([]string{"acme/widgets"}, nil)
+			rig.ask(t)
+			rig.becomes(t, coveredRepository, true)
+			rig.view.mu.Lock()
+			var nonce string
+			for key := range rig.view.asks {
+				nonce = key
+			}
+			rig.view.mu.Unlock()
+
+			hold := testnats.StartHandshakeHold(t, url)
+			conn := testnats.Connect(t, hold.URL())
+			if operation == "unsubscribe" {
+				if err := rig.view.subscribe(conn); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var release func()
+			if operation == "flush" {
+				hold.FreezeServerReplies()
+				release = hold.Restore
+			} else {
+				release = hold.HoldWriteLockUnfrozen(t, conn)
+			}
+			t.Cleanup(release)
+			done := make(chan error, 1)
+			go func() {
+				if operation == "unsubscribe" {
+					rig.view.unsubscribe()
+					done <- nil
+				} else {
+					done <- rig.view.subscribe(conn)
+				}
+			}()
+			testwait.Until(t, "the subscription lifecycle to enter the held NATS operation", func() (string, bool) {
+				if rig.view.subMu.TryLock() {
+					rig.view.subMu.Unlock()
+					return "not entered", false
+				}
+				return operation + " holds the lifecycle lock", true
+			})
+			covered := make(chan bool, 1)
+			go func() { covered <- rig.view.Covered(coveredRepository) }()
+			if !testwait.Receive(t, "the coverage gate while subscription I/O is held", covered) {
+				t.Fatal("the network hold ended valid coverage")
+			}
+			answered := make(chan struct{})
+			go func() {
+				rig.view.answered(&natsgo.Msg{Subject: rig.view.replyPrefix + "." + nonce, Data: []byte(`{"covered":["acme/gadgets"],"ended":[]}`)})
+				close(answered)
+			}()
+			testwait.Receive(t, "the answer callback while subscription I/O is held", answered)
+			if !rig.view.Covered("acme/gadgets") {
+				t.Fatal("the answer received during subscription I/O was not counted")
+			}
+			rig.clock.Advance(coverageLasts)
+			if rig.view.Covered(coveredRepository) || rig.view.Covered("acme/gadgets") {
+				t.Fatal("subscription I/O extended coverage past the ask's lifetime")
+			}
+
+			// Teardown racing a connection replacement waits for that replacement, then removes
+			// its subscription too. No answer-map lock participates in that wait.
+			stopped := make(chan struct{})
+			go func() {
+				rig.view.unsubscribe()
+				close(stopped)
+			}()
+			release()
+			if err := testwait.Receive(t, "the held subscription operation", done); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Receive(t, "subscription teardown after replacement", stopped)
+			rig.view.subMu.Lock()
+			sub, subscribed := rig.view.sub, rig.view.subscribed
+			rig.view.subMu.Unlock()
+			if sub != nil || subscribed != nil {
+				t.Fatal("teardown left a reply subscription installed")
+			}
+		})
+	}
+}
+
 // readSpansTakeover is the row read spans takeover of TestDispatchKeepsTheRepositoriesIntakeDoesNotCover,
 // on a NATS server of its own: a verify pass of a replica under DISPATCH_CI_LOOPS=intake, through
 // the fallback writer and the replica's coverage view (cireconcile.Reconciler.Covered), answers a

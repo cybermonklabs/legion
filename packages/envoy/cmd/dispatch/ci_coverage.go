@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"strings"
@@ -13,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/id"
 )
 
 // The coverage view's bounds (R11 of the hand-over): a replica under DISPATCH_CI_LOOPS=intake
@@ -71,6 +70,9 @@ type coverageView struct {
 
 	mu   sync.Mutex
 	asks map[string]*coverageAsk
+
+	// subMu serializes subscription replacement and teardown, independently of answers.
+	subMu sync.Mutex
 	// subscribed is the connection the reply subscription is on, and sub that subscription.
 	subscribed *nats.Conn
 	sub        *nats.Subscription
@@ -139,11 +141,7 @@ func (v *coverageView) Ask() {
 		v.logger.Warn("dispatch: the coverage view could not subscribe its reply subjects; it takes no repository as covered until it can", "subject", v.replyPrefix+".>", "error", err)
 		return
 	}
-	nonce, err := coverageNonce()
-	if err != nil {
-		v.logger.Warn("dispatch: the coverage view drew no nonce for an ask", "error", err)
-		return
-	}
+	nonce := id.New()
 	v.mu.Lock()
 	now := v.clock.Now()
 	for key, ask := range v.asks {
@@ -160,8 +158,8 @@ func (v *coverageView) Ask() {
 
 // subscribe subscribes replyPrefix.> on conn, where the view holds no subscription on conn yet.
 func (v *coverageView) subscribe(conn *nats.Conn) error {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	v.subMu.Lock()
+	defer v.subMu.Unlock()
 	if v.subscribed == conn && v.sub != nil && v.sub.IsValid() {
 		return nil
 	}
@@ -179,8 +177,8 @@ func (v *coverageView) subscribe(conn *nats.Conn) error {
 
 // unsubscribe ends the reply subscription.
 func (v *coverageView) unsubscribe() {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	v.subMu.Lock()
+	defer v.subMu.Unlock()
 	if v.sub != nil {
 		_ = v.sub.Unsubscribe()
 		v.sub, v.subscribed = nil, nil
@@ -211,13 +209,4 @@ func (v *coverageView) answered(msg *nats.Msg) {
 	for _, repository := range answer.Ended {
 		ask.ended[strings.ToLower(repository)] = true
 	}
-}
-
-// coverageNonce is 128 random bits, hex: one subject token.
-func coverageNonce() (string, error) {
-	var nonce [16]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(nonce[:]), nil
 }

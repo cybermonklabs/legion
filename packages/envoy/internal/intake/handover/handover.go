@@ -11,7 +11,7 @@
 // Beside the gate (Handover) the package holds the hand-over's reader (Reader), which counts each
 // change of the CI state and redelivery buckets that neither the processor nor a Dispatch
 // replica's fallback marked, and the answerer of Dispatch's coverage asks (Answerer). No file of
-// it imports a Dispatch package: the names both sides read are written here as data.
+// it imports a Dispatch package: shared wire names come from internal/bus.
 package handover
 
 import (
@@ -25,7 +25,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // The two keys the hand-over reads.
@@ -60,9 +59,8 @@ type Config struct {
 	State      nats.KeyValue
 	// Clock stamps the record.
 	Clock clock.Clock
-	// Logger and Metrics take the hand-over's lines and counts.
-	Logger  *slog.Logger
-	Metrics *metrics.Registry
+	// Logger takes the hand-over's lines.
+	Logger *slog.Logger
 	// Cursors, where set, writes the reader's first cursor of each bucket (Reader.FirstCursors)
 	// with the record, so no change from before the hand-over is counted. A processor that runs
 	// its reader sets it.

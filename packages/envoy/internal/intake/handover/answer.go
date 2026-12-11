@@ -9,14 +9,12 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// The coverage protocol's names, as Dispatch's grant and the processor's hold them (R11): the ask
-// a Dispatch replica under DISPATCH_CI_LOOPS=intake publishes, which no stream captures, and the
-// family its reply subjects are of (internal/bus's IntakeCoverageAskSubject).
+// The coverage answer's bounds (R11).
 const (
-	CoverageAskSubject = "envoy.intake.coverage.ask"
 	// AnswerWithin is how soon after an ask's receipt the holder of the reconcile lease answers.
 	AnswerWithin = time.Second
 	// EndedWithin is how far back an answer names the repositories whose coverage ended.
@@ -94,7 +92,7 @@ func (a *Answerer) Run(ctx context.Context) error {
 // Start subscribes the ask, and returns once the server has the subscription, with the stop that
 // ends it.
 func (a *Answerer) Start() (stop func(), err error) {
-	sub, err := a.config.Conn.Subscribe(CoverageAskSubject, a.answer)
+	sub, err := a.config.Conn.Subscribe(bus.IntakeCoverageAskSubject, a.answer)
 	if err != nil {
 		return nil, err
 	}

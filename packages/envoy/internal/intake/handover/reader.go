@@ -12,21 +12,15 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The marks a change of a bucket the reader reads may carry (the header Envoy-Writer, which
-// internal/bus writes on each write of a marked handle): the processor's own, and a Dispatch
-// replica's under DISPATCH_CI_LOOPS=intake for a repository the processor does not cover. A change
-// with neither is a writer that runs a CI loop while the taken-over record is present.
+// The key-value operation header and the prefix of each bucket's cursor key.
 const (
-	writerHeader   = "Envoy-Writer"
-	processorMark  = "intake-processor"
-	fallbackMark   = "dispatch-fallback"
-	operationKey   = "KV-Operation"
-	cursorPrefix   = "handover.cursor."
-	redeliveryName = "envoy_webhook_redelivery"
+	operationKey = "KV-Operation"
+	cursorPrefix = "handover.cursor."
 )
 
 // The reader's metrics (the spec's "Names a reader needs").
@@ -57,7 +51,7 @@ const (
 
 // Buckets is the buckets the reader reads, in the order it reads them: envoy_ci_state and
 // envoy_webhook_redelivery. The evidence bucket envoy_ci_evidence joins them with dispatch://INFRA-8376.
-var Buckets = []string{"envoy_ci_state", redeliveryName}
+var Buckets = []string{bus.CIStateBucket, bus.WebhookRedeliveryBucket}
 
 // CursorKey is bucket's cursor key in envoy_intake_state.
 func CursorKey(bucket string) string { return cursorPrefix + bucket }
@@ -66,6 +60,9 @@ func CursorKey(bucket string) string { return cursorPrefix + bucket }
 type Cursor struct {
 	Sequence uint64    `json:"sequence"`
 	At       time.Time `json:"at"`
+	// LastForeign is the stream timestamp of the last foreign change accounted by Sequence.
+	// It keeps one run together across reader restarts; older cursors have no open run.
+	LastForeign time.Time `json:"last_foreign,omitzero"`
 }
 
 // ReaderConfig is one processor's hand-over reader.
@@ -101,7 +98,6 @@ type Reader struct {
 
 	mu        sync.Mutex
 	started   bool
-	lastRun   map[string]time.Time
 	stall     error
 	stallLine time.Time
 }
@@ -127,7 +123,6 @@ func NewReader(config ReaderConfig) (*Reader, error) {
 		config:    config,
 		conflicts: config.Metrics.NewCounter(ConflictsMetric, "Runs of changes of a CI bucket that neither the intake processor nor a Dispatch fallback marked while the taken-over record is present, by bucket."),
 		blind:     config.Metrics.NewCounter(BlindStartsMetric, "Starts of the hand-over's reader more than 72 hours after its last read, whose span may hold uncounted changes."),
-		lastRun:   map[string]time.Time{},
 	}, nil
 }
 
@@ -148,7 +143,7 @@ func (r *Reader) FirstCursors(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := r.save(bucket, last); err != nil {
+		if err := r.firstCursor(bucket, last); err != nil {
 			return err
 		}
 	}
@@ -240,14 +235,14 @@ func (r *Reader) readBucket(ctx context.Context, bucket string) error {
 		return err
 	}
 	if !found {
-		return r.save(bucket, last)
+		return r.firstCursor(bucket, last)
 	}
 	start := cursor.Sequence + 1
 	if start < firstSeq {
 		start = firstSeq
 	}
 	if start > last {
-		return r.save(bucket, cursor.Sequence)
+		return r.save(bucket, cursor)
 	}
 	consumer, err := r.config.Streams.SubscribeSync("$KV."+bucket+".>", nats.BindStream("KV_"+bucket), nats.OrderedConsumer(),
 		nats.HeadersOnly(), nats.StartSequence(start), nats.Context(ctx))
@@ -255,35 +250,34 @@ func (r *Reader) readBucket(ctx context.Context, bucket string) error {
 		return err
 	}
 	defer func() { _ = consumer.Unsubscribe() }()
-	accounted := cursor.Sequence
-	for accounted < last {
+	for cursor.Sequence < last {
 		msg, err := consumer.NextMsg(fetchWait)
 		if err != nil {
-			_ = r.save(bucket, accounted)
+			_ = r.save(bucket, cursor)
 			return err
 		}
 		meta, err := msg.Metadata()
 		if err != nil {
-			_ = r.save(bucket, accounted)
+			_ = r.save(bucket, cursor)
 			return err
 		}
-		accounted = meta.Sequence.Stream
-		if r.change(bucket, msg, meta) {
-			if err := r.save(bucket, accounted); err != nil {
+		cursor.Sequence = meta.Sequence.Stream
+		if r.change(bucket, msg, meta, &cursor) {
+			if err := r.save(bucket, cursor); err != nil {
 				return err
 			}
 		}
 	}
-	return r.save(bucket, accounted)
+	return r.save(bucket, cursor)
 }
 
 // change accounts one change of bucket and reports whether it opened a run, which it counted.
-func (r *Reader) change(bucket string, msg *nats.Msg, meta *nats.MsgMetadata) bool {
+func (r *Reader) change(bucket string, msg *nats.Msg, meta *nats.MsgMetadata, cursor *Cursor) bool {
 	key := strings.TrimPrefix(msg.Subject, "$KV."+bucket+".")
-	switch writer := msg.Header.Get(writerHeader); {
-	case writer == processorMark, writer == fallbackMark:
+	switch writer := msg.Header.Get(bus.WriterHeader); {
+	case writer == bus.IntakeProcessorMark.String(), writer == bus.DispatchFallbackMark.String():
 		return false
-	case bucket == redeliveryName && key == MarkerKey:
+	case bucket == bus.WebhookRedeliveryBucket && key == MarkerKey:
 		// The stopped replica's rewrite of the marker, every 10 minutes: no loop's write.
 		return false
 	}
@@ -291,12 +285,10 @@ func (r *Reader) change(bucket string, msg *nats.Msg, meta *nats.MsgMetadata) bo
 	if operation == "" {
 		operation = "PUT"
 	}
-	r.mu.Lock()
-	previous, open := r.lastRun[bucket]
-	r.lastRun[bucket] = meta.Timestamp
-	r.mu.Unlock()
-	fields := []any{"bucket", bucket, "key", key, "operation", operation, "sequence", meta.Sequence.Stream, "writer", msg.Header.Get(writerHeader)}
-	if open && meta.Timestamp.Sub(previous) <= RunGap {
+	previous := cursor.LastForeign
+	cursor.LastForeign = meta.Timestamp
+	fields := []any{"bucket", bucket, "key", key, "operation", operation, "sequence", meta.Sequence.Stream, "writer", msg.Header.Get(bus.WriterHeader)}
+	if !previous.IsZero() && meta.Timestamp.Sub(previous) <= RunGap {
 		r.config.Logger.Warn("intake handover reader: a further change of the run of unmarked changes counted above", fields...)
 		return false
 	}
@@ -330,9 +322,34 @@ func (r *Reader) cursor(bucket string) (Cursor, bool, error) {
 	return cursor, true, nil
 }
 
-// save writes bucket's cursor at sequence, read now.
-func (r *Reader) save(bucket string, sequence uint64) error {
+// firstCursor creates bucket's first cursor without replacing an existing cursor. A conflict
+// counts as initialized only once a valid cursor can be read: a competing proposal still in flight
+// leaves the original conflict for the hand-over's existing retry.
+func (r *Reader) firstCursor(bucket string, sequence uint64) error {
 	value, err := json.Marshal(Cursor{Sequence: sequence, At: r.config.Clock.Now().UTC()})
+	if err != nil {
+		return err
+	}
+	_, err = r.config.State.Create(CursorKey(bucket), value)
+	if bus.IsCASConflict(err) {
+		_, found, readErr := r.cursor(bucket)
+		if readErr == nil && found {
+			return nil
+		}
+		if readErr != nil {
+			err = errors.Join(err, readErr)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("write %s: %w", CursorKey(bucket), err)
+	}
+	return nil
+}
+
+// save writes bucket's accounted sequence and run state, stamped with the time of this read.
+func (r *Reader) save(bucket string, cursor Cursor) error {
+	cursor.At = r.config.Clock.Now().UTC()
+	value, err := json.Marshal(cursor)
 	if err != nil {
 		return err
 	}

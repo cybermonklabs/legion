@@ -1881,7 +1881,10 @@ Any other value refuses startup, and `intake` needs `ENVOY_MACHINE_ID`, the mach
   The intake processor starts its reconcile, its verify and read answers and its App-hook sweep once it reads the marker, writes `handover.taken` of `envoy_intake_state`, and never waits for the marker again (`cmd/intake-processor/README.md`, "The hand-over").
 
 - Under the locks it holds, and taking neither again, it runs the pass on its interval and the verify loop with no lease of their own, for each tracked repository the intake processor does not cover.
-  It asks the processor which repositories it covers at least every 15 seconds: a core NATS publish on `envoy.intake.coverage.ask` whose reply subject is `envoy.intake.coverage.reply.<ENVOY_MACHINE_ID>.<nonce>`, a nonce of 128 random bits for each ask, collecting every answer of the ask's window.
+  It asks the processor which repositories it covers at least every 15 seconds: a core NATS publish on `envoy.intake.coverage.ask` whose reply subject is `envoy.intake.coverage.reply.<machine-token>.<nonce>`, collecting every answer of the ask's window.
+  The machine token is `bus.ListenerSpelling(ENVOY_MACHINE_ID)`, so a dotted machine ID stays one subject token; the nonce holds 128 random bits for each ask.
+  It asks only when the CI reconciler exists: without NATS or the App's private key there is no reconcile or verify reader to use coverage.
+  Subscription setup and teardown do not hold the answer-map lock, so their NATS operations cannot delay a coverage check or the receipt of an answer.
   A repository is covered for 2 minutes of the replica's own clock after the newest ask an answer names it covered in, until an answer to a later ask names it ended with no answer of that ask naming it covered; a foreign answer, or one to an ask older than 2 minutes, counts nothing, and no answer is no coverage.
   The pass takes up no head of a covered repository, the verify loop lists no request of one, and each write of a head and each delete of a request asks again just before it is sent and is not sent where the repository has come to be covered (`cireconcile.ErrCovered`).
   Each write and delete it does make is marked `Envoy-Writer: dispatch-fallback`, with the expected-revision header, which the processor's hand-over reader counts as no conflict.

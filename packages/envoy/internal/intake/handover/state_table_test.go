@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/handover"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -48,7 +47,7 @@ func newHandoverRig(t *testing.T) *handoverRig {
 // start is a processor's hand-over as a processor that starts makes it.
 func (r *handoverRig) start(t *testing.T) *handover.Handover {
 	t.Helper()
-	started, err := handover.New(handover.Config{Redelivery: r.redelivery, State: r.state, Clock: r.clock, Logger: slog.New(slog.NewJSONHandler(r.logs, nil)), Metrics: metrics.New()})
+	started, err := handover.New(handover.Config{Redelivery: r.redelivery, State: r.state, Clock: r.clock, Logger: slog.New(slog.NewJSONHandler(r.logs, nil))})
 	require.NoError(t, err, "start the hand-over")
 	return started
 }

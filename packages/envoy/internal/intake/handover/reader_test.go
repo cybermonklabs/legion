@@ -2,9 +2,11 @@ package handover_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,7 +33,6 @@ type readerRig struct {
 	unmarked            map[string]bus.KeyValue
 	clock               *clocktest.Fake
 	logs                *logtest.Buffer
-	registry            *metrics.Registry
 	conn                *natsgo.Conn
 	js                  natsgo.JetStreamContext
 }
@@ -46,7 +47,7 @@ func newReaderRig(t *testing.T) *readerRig {
 	state, err := js.KeyValue(bus.IntakeStateBucket)
 	require.NoError(t, err)
 	rig := &readerRig{state: state, processor: map[string]bus.KeyValue{}, fallback: map[string]bus.KeyValue{}, unmarked: map[string]bus.KeyValue{},
-		clock: clocktest.New(time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)), logs: &logtest.Buffer{}, registry: metrics.New(), conn: conn, js: js}
+		clock: clocktest.New(time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)), logs: &logtest.Buffer{}, conn: conn, js: js}
 	for _, bucket := range handover.Buckets {
 		plain, err := bus.OpenKeyValue(t.Context(), conn, js, bucket)
 		require.NoError(t, err, "open %s", bucket)
@@ -57,8 +58,8 @@ func newReaderRig(t *testing.T) *readerRig {
 	return rig
 }
 
-// reader is a processor's reader as a processor that starts makes it, counting on the rig's one
-// registry, so the counts of a restarted reader add to the ones before.
+// reader is a processor's reader as a processor that starts makes it, with its own registry.
+// conflicts sums the counts of readers before and after a restart.
 func (r *readerRig) reader(t *testing.T) *handover.Reader {
 	t.Helper()
 	reader, err := handover.NewReader(handover.ReaderConfig{Streams: r.js, State: r.state, Clock: r.clock,
@@ -433,6 +434,14 @@ func TestEachBucketKeepsItsOwnCursor(t *testing.T) {
 		require.Equal(t, map[string]int{ciState: 1}, conflicts(t, reader))
 		accounted := rig.cursors(t)
 		require.Greater(t, accounted[ciState].Sequence, accounted[redelivery].Sequence, "the two buckets' cursors stand at one sequence")
+		// This row resumes distinct runs, not the continuation tested below. Age only the
+		// saved stream timestamp, leaving the sequence and actual last-read time unchanged.
+		ended := accounted[ciState]
+		ended.LastForeign = ended.LastForeign.Add(-handover.RunGap - time.Second)
+		value, err := json.Marshal(ended)
+		require.NoError(t, err)
+		_, err = rig.state.Put(handover.CursorKey(ciState), value)
+		require.NoError(t, err)
 		const whileStopped = "changed.while.stopped"
 		last := map[string]uint64{}
 		for _, bucket := range handover.Buckets {
@@ -448,4 +457,263 @@ func TestEachBucketKeepsItsOwnCursor(t *testing.T) {
 			require.Equal(t, last[bucket], cursor.Sequence, "the cursor of %s after the restart's read", bucket)
 		}
 	})
+}
+
+// cursorCreateState intercepts only the atomic first-cursor create. All reads and subsequent
+// saves still use the real state bucket.
+type cursorCreateState struct {
+	natsgo.KeyValue
+	create func(key string, value []byte) (uint64, error)
+}
+
+func (s cursorCreateState) Create(key string, value []byte) (uint64, error) {
+	return s.create(key, value)
+}
+
+func TestConcurrentCursorInitializationNeverRewindsAnAdvancedCursor(t *testing.T) {
+	t.Parallel()
+	for _, first := range []bool{true, false} {
+		name := "ReadOnce"
+		if first {
+			name = "FirstCursors"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newReaderRig(t)
+			entered, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(resume)
+			state := cursorCreateState{KeyValue: rig.state, create: func(key string, value []byte) (uint64, error) {
+				close(entered)
+				select {
+				case <-release:
+					return rig.state.Create(key, value)
+				case <-t.Context().Done():
+					return 0, t.Context().Err()
+				}
+			}}
+			delayed, err := handover.NewReader(handover.ReaderConfig{Streams: rig.js, State: state, Buckets: []string{ciState},
+				Clock: rig.clock, Logger: slog.New(slog.NewJSONHandler(rig.logs, nil))})
+			require.NoError(t, err)
+			done := make(chan error, 1)
+			go func() {
+				if first {
+					done <- delayed.FirstCursors(t.Context())
+				} else {
+					done <- delayed.ReadOnce(t.Context())
+				}
+			}()
+			testwait.Receive(t, "the delayed first cursor's create", entered)
+			winner := rig.reader(t)
+			rig.handedOver(t, winner)
+			sequence := put(t, rig.unmarked[ciState], "advanced.before.delayed.create", "{}")
+			read(t, winner)
+			before, err := rig.state.Get(handover.CursorKey(ciState))
+			require.NoError(t, err)
+			resume()
+			require.NoError(t, testwait.Receive(t, "the delayed initializer", done))
+			after, err := rig.state.Get(handover.CursorKey(ciState))
+			require.NoError(t, err)
+			require.Equal(t, before.Revision(), after.Revision(), "the delayed initializer rewrote an existing cursor")
+			require.Equal(t, before.Value(), after.Value(), "the delayed initializer changed the sequence, read time or run state")
+			require.Equal(t, sequence, rig.cursors(t)[ciState].Sequence)
+			read(t, winner)
+			require.Equal(t, map[string]int{ciState: 1}, conflicts(t, winner, delayed), "an accounted change was counted again")
+		})
+	}
+}
+
+func TestFirstCursorsRequiresAPersistedCursorBeforeTakeover(t *testing.T) {
+	t.Parallel()
+	conflict := &natsgo.APIError{ErrorCode: natsgo.JSErrCodeStreamWrongLastSequenceConstant}
+	unavailable := errors.New("the cursor create was not acknowledged")
+	for _, row := range []struct {
+		name    string
+		failure error
+		value   []byte
+		deleted bool
+	}{
+		{name: "an in-flight proposal leaves no cursor", failure: conflict},
+		{name: "a competing cursor was deleted", failure: conflict, deleted: true},
+		{name: "a competing cursor is malformed", failure: conflict, value: []byte("{")},
+		{name: "an advanced cursor is already persisted", failure: conflict, value: []byte(`{"sequence":42,"at":"2026-12-07T12:00:00Z"}`)},
+		{name: "a non-conflict failure stays a failure", failure: unavailable, value: []byte(`{"sequence":42,"at":"2026-12-07T12:00:00Z"}`)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newReaderRig(t)
+			_, err := rig.unmarked[redelivery].Put(handover.MarkerKey, []byte("{}"))
+			require.NoError(t, err)
+			state := cursorCreateState{KeyValue: rig.state, create: func(key string, _ []byte) (uint64, error) {
+				if row.value != nil || row.deleted {
+					_, err := rig.state.Put(key, row.value)
+					if err != nil {
+						return 0, err
+					}
+					if row.deleted {
+						if err := rig.state.Delete(key); err != nil {
+							return 0, err
+						}
+					}
+				}
+				return 0, row.failure
+			}}
+			reader, err := handover.NewReader(handover.ReaderConfig{Streams: rig.js, State: state, Buckets: []string{ciState}, Clock: rig.clock})
+			require.NoError(t, err)
+			gate, err := handover.New(handover.Config{Redelivery: rig.unmarked[redelivery].Legacy(), State: rig.state, Clock: rig.clock, Cursors: reader.FirstCursors})
+			require.NoError(t, err)
+			decision, err := gate.Decide(t.Context())
+			if row.name == "an advanced cursor is already persisted" {
+				require.NoError(t, err)
+				require.Equal(t, handover.TookOver, decision)
+				entry, err := rig.state.Get(handover.CursorKey(ciState))
+				require.NoError(t, err)
+				require.Equal(t, row.value, entry.Value(), "takeover replaced the winning cursor")
+				return
+			}
+			require.ErrorIs(t, err, row.failure, "the original create failure was lost")
+			require.Equal(t, handover.Waiting, decision)
+			_, err = rig.state.Get(handover.RecordKey)
+			require.ErrorIs(t, err, natsgo.ErrKeyNotFound, "takeover was recorded without valid first cursors")
+		})
+	}
+}
+
+func TestAReaderRestartContinuesTheSavedForeignChangeRun(t *testing.T) {
+	t.Parallel()
+	for _, bucket := range handover.Buckets {
+		t.Run(bucket, func(t *testing.T) {
+			t.Parallel()
+			rig := newReaderRig(t)
+			reader := rig.reader(t)
+			rig.handedOver(t, reader)
+			first := put(t, rig.unmarked[bucket], "run.first", "{}")
+			stored, err := rig.js.GetMsg("KV_"+bucket, first)
+			require.NoError(t, err)
+			read(t, reader)
+			require.Equal(t, map[string]int{bucket: 1}, conflicts(t, reader))
+			require.True(t, rig.cursors(t)[bucket].LastForeign.Equal(stored.Time), "run time must come from stream metadata")
+
+			// Empty reads and marked changes advance the actual last-read time, not the
+			// foreign-change timestamp. Moving this clock cannot split a stream-time run.
+			rig.clock.Advance(time.Hour)
+			put(t, rig.processor[bucket], "processor.between", "{}")
+			read(t, reader)
+			rig.clock.Advance(time.Hour)
+			read(t, reader)
+			saved := rig.cursors(t)[bucket]
+			require.True(t, saved.LastForeign.Equal(stored.Time))
+			require.True(t, saved.At.Equal(rig.clock.Now()))
+			from := rig.logs.Len()
+			restarted := rig.reader(t)
+			second := put(t, rig.unmarked[bucket], "run.after.restart", "{}")
+			read(t, restarted)
+			require.Equal(t, map[string]int{bucket: 1}, conflicts(t, reader, restarted), "a clean restart counted the same run twice")
+			require.Empty(t, opened(t, rig.logs.String()[from:]), "a clean restart opened another ERROR run")
+			lines := logtest.JSONLines(t, rig.logs.String()[from:])
+			require.Len(t, lines, 1)
+			require.Equal(t, "WARN", lines[0]["level"])
+			require.Equal(t, "run.after.restart", lines[0]["key"])
+			after := rig.cursors(t)[bucket]
+			require.Equal(t, second, after.Sequence)
+			require.True(t, after.At.Equal(rig.clock.Now()), "At is not the actual last-read time")
+			stored, err = rig.js.GetMsg("KV_"+bucket, second)
+			require.NoError(t, err)
+			require.True(t, after.LastForeign.Equal(stored.Time))
+		})
+	}
+}
+
+func TestSavedForeignChangeRunUsesTheStreamTimeBoundary(t *testing.T) {
+	t.Parallel()
+	for _, gap := range []time.Duration{handover.RunGap - time.Nanosecond, handover.RunGap, handover.RunGap + time.Nanosecond} {
+		t.Run(gap.String(), func(t *testing.T) {
+			t.Parallel()
+			rig := newReaderRig(t)
+			rig.handedOver(t, rig.reader(t))
+			sequence := put(t, rig.unmarked[ciState], "boundary.change", "{}")
+			stored, err := rig.js.GetMsg("KV_"+ciState, sequence)
+			require.NoError(t, err)
+			cursor := rig.cursors(t)[ciState]
+			cursor.LastForeign = stored.Time.Add(-gap)
+			value, err := json.Marshal(cursor)
+			require.NoError(t, err)
+			_, err = rig.state.Put(handover.CursorKey(ciState), value)
+			require.NoError(t, err)
+			reader := rig.reader(t)
+			read(t, reader)
+			if gap <= handover.RunGap {
+				require.Empty(t, conflicts(t, reader), "a change within the saved run opened another run")
+				require.Contains(t, rig.logs.String(), `"level":"WARN"`)
+			} else {
+				require.Equal(t, map[string]int{ciState: 1}, conflicts(t, reader))
+			}
+			require.True(t, rig.cursors(t)[ciState].LastForeign.Equal(stored.Time))
+		})
+	}
+}
+
+func TestAReaderStillReadsTheOriginalCursorJSON(t *testing.T) {
+	t.Parallel()
+	rig := newReaderRig(t)
+	for _, bucket := range handover.Buckets {
+		_, err := rig.state.Put(handover.CursorKey(bucket), []byte(`{"sequence":0,"at":"2026-12-07T12:00:00Z"}`))
+		require.NoError(t, err)
+	}
+	sequence := put(t, rig.unmarked[ciState], "after.old.cursor", "{}")
+	reader := rig.reader(t)
+	read(t, reader)
+	require.Equal(t, map[string]int{ciState: 1}, conflicts(t, reader))
+	cursor := rig.cursors(t)[ciState]
+	require.Equal(t, sequence, cursor.Sequence)
+	require.True(t, cursor.At.Equal(rig.clock.Now()))
+	require.Zero(t, blindStarts(t, reader))
+}
+
+func TestFirstCursorsAreCreatedBeforeTakeover(t *testing.T) {
+	t.Parallel()
+	for _, deleted := range []bool{false, true} {
+		name := "missing cursors"
+		if deleted {
+			name = "deleted cursors"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newReaderRig(t)
+			for _, bucket := range handover.Buckets {
+				put(t, rig.unmarked[bucket], "before.takeover", "{}")
+				if deleted {
+					key := handover.CursorKey(bucket)
+					_, err := rig.state.Put(key, []byte(`{"sequence":0,"at":"2026-12-07T12:00:00Z"}`))
+					require.NoError(t, err)
+					require.NoError(t, rig.state.Delete(key))
+				}
+			}
+			put(t, rig.unmarked[redelivery], handover.MarkerKey, "{}")
+			last := map[string]uint64{}
+			for _, bucket := range handover.Buckets {
+				info, err := rig.js.StreamInfo("KV_" + bucket)
+				require.NoError(t, err)
+				last[bucket] = info.State.LastSeq
+			}
+			reader := rig.reader(t)
+			gate, err := handover.New(handover.Config{Redelivery: rig.unmarked[redelivery].Legacy(), State: rig.state, Clock: rig.clock, Cursors: reader.FirstCursors})
+			require.NoError(t, err)
+			decision, err := gate.Decide(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, handover.TookOver, decision)
+			record, err := rig.state.Get(handover.RecordKey)
+			require.NoError(t, err)
+			for bucket, cursor := range rig.cursors(t) {
+				entry, err := rig.state.Get(handover.CursorKey(bucket))
+				require.NoError(t, err)
+				require.Less(t, entry.Revision(), record.Revision(), "takeover preceded the first cursor of %s", bucket)
+				require.Equal(t, last[bucket], cursor.Sequence)
+				require.True(t, cursor.At.Equal(rig.clock.Now()))
+				require.True(t, cursor.LastForeign.IsZero(), "a pre-takeover write opened a run")
+			}
+			read(t, reader)
+			require.Empty(t, conflicts(t, reader), "a pre-takeover change was counted")
+		})
+	}
 }

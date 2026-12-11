@@ -15,5 +15,10 @@ body: |-
   `internal/intake/handover` gains the processor's hand-over gate, its reader of unmarked changes
   (`envoy_intake_handover_conflicts_total`, `envoy_intake_handover_blind_starts_total`) and its
   answerer of the coverage asks.
+  First-cursor initialization cannot replace a cursor another reader advanced. Each saved cursor
+  also keeps its bucket's last foreign change's stream timestamp, so a clean reader restart
+  continues the same one-minute conflict run while `at` remains the actual last-read time.
+  Coverage checks and answers do not wait on subscription network operations, and a replica with
+  no CI reconciler starts no coverage asks.
 custom:
   Issue: pr7752
