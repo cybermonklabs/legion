@@ -96,32 +96,30 @@ const (
 // definition, a lease another process holds, or a lease or record it could not read, it tries
 // again after backlinkSweepRetry, in the same period, until one attempt serves it.
 func RunBacklinkSweep(ctx context.Context, identity *BacklinkIdentity, leases duty.Leases) {
-	runBacklinkSweepOn(ctx, clock.Real(), identity, leases, BacklinkSweepPeriod, backlinkSweepRetry)
+	runBacklinkSweepOn(ctx, clock.Real(), identity, leases)
 }
 
-// runBacklinkSweepOn is RunBacklinkSweep with its waits on c and its period and retry given, so a
-// check drives the loop on a fake clock. The lease's own statements keep their bound on the wall
-// clock (duty.ExclusiveAttempt).
+// runBacklinkSweepOn is RunBacklinkSweep with its waits on c, so a check drives the loop on a fake
+// clock. The lease's own statements keep their bound on the wall clock (duty.ExclusiveAttempt).
 //
 // A period served, by this attempt or another process's, is waited out from the moment the attempt
 // began: the next attempt is one period later, so it falls in the next period, as a ticker of that
 // period would deliver it. Any other attempt is repeated after the wait of its place in a row of
-// them (retry, then twice as long each time, up to backlinkSweepRetryMax), or at the end of the
-// period the attempt fell in when that is sooner, so the first attempt of the next period is not
-// late.
-func runBacklinkSweepOn(ctx context.Context, c clock.Clock, identity *BacklinkIdentity, leases duty.Leases, period, retry time.Duration) {
+// them (backlinkSweepRetry, then twice as long each time, up to backlinkSweepRetryMax), or at the
+// end of the period the attempt fell in when that is sooner, so the first attempt of the next
+// period is not late.
+func runBacklinkSweepOn(ctx context.Context, c clock.Clock, identity *BacklinkIdentity, leases duty.Leases) {
 	ctx = store.WithTransactionTracking(ctx)
-	backoff := retry
+	retry := duty.Backoff{First: backlinkSweepRetry, Max: backlinkSweepRetryMax}
 	for ctx.Err() == nil {
 		due := c.Now()
 		var wait time.Duration
-		switch duty.ExclusiveAttempt(ctx, identity.log, leases, BacklinkSweepLease, due, period, identity.sweep) {
+		switch duty.ExclusiveAttempt(ctx, identity.log, leases, BacklinkSweepLease, due, BacklinkSweepPeriod, identity.sweep) {
 		case duty.Ran, duty.AlreadyServed:
-			backoff = retry
-			wait = due.Add(period).Sub(c.Now())
+			retry.Reset()
+			wait = due.Add(BacklinkSweepPeriod).Sub(c.Now())
 		default:
-			wait = min(backoff, duty.PeriodEnd(due, period).Sub(c.Now()))
-			backoff = min(2*backoff, max(backlinkSweepRetryMax, retry))
+			wait = min(retry.Next(), duty.PeriodEnd(due, BacklinkSweepPeriod).Sub(c.Now()))
 		}
 		if c.Sleep(ctx, wait) != nil {
 			return

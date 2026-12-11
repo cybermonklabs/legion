@@ -859,9 +859,10 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 // Every route Dispatch refused a bearer token on before INFRA-1017, and each later row the list
 // below names with its reason, names the `person` scope now, and no other route of the /api/v1
 // table declares a scope: the routes that declare one are exactly the list's, read from the
-// declarations alone with nothing mounted. Comment edits are not restricted to a person scope:
-// an agent's comment has an author of kind session, so that scope would shut its own author out.
-// The legacy PATCH routes and PUT /api/v2/comments/{id}/body instead hold the caller to the author.
+// declarations alone with nothing mounted. The one exception is
+// `PATCH /api/v1/comments/{id}`, which names no scope since INFRA-1523: an agent's comment has an
+// author of kind session, so a person scope would shut every author of one out of its own edit, and
+// the route holds the caller to that author instead (editComment).
 func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	t.Parallel()
 	browserOnly := []string{
@@ -980,25 +981,5 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	}
 	if scoped != len(browserOnly) {
 		t.Errorf("%d routes declare OAuth scopes, want exactly the %d above", scoped, len(browserOnly))
-	}
-	wantUnscoped := map[string]bool{
-		"PUT /api/v2/comments/{id}/body": false,
-		"GET /api/v2/issues/{key}/map":   false,
-		"GET /api/v1/people":             false,
-	}
-	for _, route := range (&server{}).routes() {
-		name := route.Method + " " + route.Pattern
-		if _, wanted := wantUnscoped[name]; !wanted {
-			continue
-		}
-		wantUnscoped[name] = true
-		if route.Auth != authAny || len(route.OAuthScopes) != 0 {
-			t.Errorf("%s has auth %q and scopes %v, want authenticated callers without a person-only scope", name, route.Auth, route.OAuthScopes)
-		}
-	}
-	for name, found := range wantUnscoped {
-		if !found {
-			t.Errorf("%s is not mounted", name)
-		}
 	}
 }

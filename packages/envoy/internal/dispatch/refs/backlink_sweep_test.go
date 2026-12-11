@@ -375,9 +375,9 @@ func loseACME4sMark(t *testing.T, database *store.Store, seed markSeed, worker *
 	}
 }
 
-// startBacklinkSweep runs identity's sweep loop (runBacklinkSweepOn, with the sweep's own period
-// and retry) over database on a fake clock that starts at start, under a lease pool of its own,
-// until the check ends. It answers the clock, which moves only where the check moves it.
+// startBacklinkSweep runs identity's sweep loop (runBacklinkSweepOn) over database on a fake clock
+// that starts at start, under a lease pool of its own, until the check ends. It answers the clock,
+// which moves only where the check moves it.
 func startBacklinkSweep(t *testing.T, database *store.Store, identity *BacklinkIdentity, start time.Time) *clocktest.Fake {
 	t.Helper()
 	fake := clocktest.New(start)
@@ -386,7 +386,7 @@ func startBacklinkSweep(t *testing.T, database *store.Store, identity *BacklinkI
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runBacklinkSweepOn(ctx, fake, identity, leases, BacklinkSweepPeriod, backlinkSweepRetry)
+		runBacklinkSweepOn(ctx, fake, identity, leases)
 	}()
 	t.Cleanup(func() {
 		cancel()
