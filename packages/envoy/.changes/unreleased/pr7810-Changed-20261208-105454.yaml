@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The listener's role lane and Dispatch's document rooms now live in packages of their own,
+  `internal/bus/rolelane` and `internal/bus/rooms`, each with a Bazel test target of its own.
+  Test helpers and hook callbacks in `cmd/listener` and `internal/bus` now pass each subtest's
+  own `testing.T`, keep fixture lifetimes on their owning test, run worker and handler callbacks
+  without calling `testing.T` failure methods, and read the reconnect connection through the
+  client lock.
+time: 2026-12-08T10:54:54Z
+custom:
+  Issue: pr7810
