@@ -13,6 +13,7 @@ import (
 )
 
 func TestPostMessageSendsTheRowsKeyOnEveryTry(t *testing.T) {
+	t.Parallel()
 	var keys []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
@@ -55,6 +56,7 @@ func TestPostMessageSendsTheRowsKeyOnEveryTry(t *testing.T) {
 }
 
 func TestMessageKeyAnswersSettleOnlyWhenTheySaySo(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name               string
 		status             int

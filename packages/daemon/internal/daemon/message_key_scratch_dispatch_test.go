@@ -124,6 +124,7 @@ func (p *messageKeyTransport) check(t *testing.T, want string) {
 }
 
 func TestALostMessageReplyPostsOnce(t *testing.T) {
+	t.Parallel()
 	base, token := startScratchDispatch(t)
 	issue := createScratchDispatchIssue(t, base)
 	pool := isolatedOutboxPool(t)
@@ -164,6 +165,7 @@ func TestALostMessageReplyPostsOnce(t *testing.T) {
 // A real Dispatch has claimed the request key but its first message insert is held by a table
 // lock. The outbox must retry that in-flight answer, then replay the same committed request.
 func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
+	t.Parallel()
 	d := startScratchDispatchOn(t, scratchDispatchOptions{})
 	issue := createScratchDispatchIssue(t, d.base)
 	pool := isolatedOutboxPool(t)
@@ -264,6 +266,7 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 }
 
 func TestAMessagePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing.T) {
+	t.Parallel()
 	natsURL := testnats.URL(t)
 	base, token := startScratchDispatchWithNATS(t, natsURL)
 	issue := createScratchDispatchIssue(t, base)
@@ -350,6 +353,7 @@ func TestAMessagePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing
 }
 
 func TestAKeyReusedAnswerIsSettledByTheNextTrysMarkerRead(t *testing.T) {
+	t.Parallel()
 	base, token := startScratchDispatch(t)
 	issue := createScratchDispatchIssue(t, base)
 	now := time.Now().UTC()
