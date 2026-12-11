@@ -57,11 +57,13 @@ import {
 /** The three, in the order the head counts them. */
 export const STATEMENT_STATES: readonly StatementState[] = ["met", "not_met", "unknown"];
 
-/** A check as a results read holds it, whole (`CheckBlock`) or narrowed for a view's first draw
- *  (`NarrowedCheckBlock`): its address, the server's answer over its
- *  results, and each result whole or with its standing fields alone (`CheckResultRow`), which is
- *  all a check's reading here reads. */
-export type ReadCheck = Pick<CheckBlock, "ref"> & {
+/** A check from the results read, whole (`CheckBlock`) or narrowed for a view's first draw
+ *  (`NarrowedCheckBlock`).
+ *  It keeps its address, the server's answer and each result whole or with only its standing
+ *  fields (`CheckResultRow`).
+ *  Its subject and timing (`subject`, `when`) determine whether the server's answer is read
+ *  against its program's current deploy. */
+export type ReadCheck = Pick<CheckBlock, "ref" | "subject" | "when"> & {
   readonly pass_stands?: CheckBlock["pass_stands"];
   readonly results?: readonly CheckResultRow[] | null;
 };
