@@ -3,7 +3,7 @@ package api
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // relatedExcludedOwners is the exclusion filter the check's statements carry in their kinds CTE
@@ -32,7 +32,7 @@ func relatedExcludedOwners(owners int) string {
 // its other asks, comments and messages). Each is the best match for the source's own words, so
 // suggesting one says nothing, and acting on it (a reply on the ask's own issue) must never count
 // as acting on a suggestion.
-func (source suggestionSource) owns(result model.SearchResult) bool {
+func (source suggestionSource) owns(result displaymodel.SearchResult) bool {
 	if source.askID != "" && result.Kind == "ask" && result.ID == source.askID {
 		return true
 	}
@@ -47,13 +47,13 @@ func (source suggestionSource) owns(result model.SearchResult) bool {
 }
 
 // ownedByIssue reports whether result is the issue key or anything that issue owns.
-func ownedByIssue(result model.SearchResult, key string) bool {
+func ownedByIssue(result displaymodel.SearchResult, key string) bool {
 	return (result.Kind == "issue" && result.ID == key) || (result.Owner.Kind == "issue" && result.Owner.Key == key)
 }
 
 // excludes reports whether result is left out of the check's items: the source's own, the
 // excluded issue's, or any issue's on the exclusion list.
-func (input relatedInput) excludes(result model.SearchResult) bool {
+func (input relatedInput) excludes(result displaymodel.SearchResult) bool {
 	if input.source.owns(result) {
 		return true
 	}

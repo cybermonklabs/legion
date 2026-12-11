@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { hasReadingPane, isPhone } from "./reading-pane";
-import { expandedState, settledState } from "./settled";
+import { clickExpandedControl, expandedState, settledState } from "./settled";
 
 /**
  * The Inbox's reading column (INFRA-575) and, below its width, its reading view (INFRA-5200),
@@ -135,9 +135,8 @@ export async function headControls(page: Page): Promise<Locator> {
       await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, -8));
       await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     }
-    await more.click();
+    await clickExpandedControl("the reading view's More", more, "open");
   }
-  await expect(more).toHaveAttribute("aria-expanded", "true");
   return readingView(page).locator("[data-inbox-more-menu] header");
 }
 

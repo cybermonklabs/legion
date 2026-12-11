@@ -50,6 +50,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
@@ -82,6 +83,7 @@ go_test(
         "blocks_test.go",
         "caused_lock_steps_test.go",
         "changed_by_run_edges_test.go",
+        "closure_hidden_nodes_test.go",
         "closure_link_kinds_test.go",
         "closure_moved_lens_test.go",
         "closure_test.go",

@@ -104,6 +104,7 @@ go_test(
         "judge_boot_test.go",
         "logs_test.go",
         "main_test.go",
+        "marked_log_helpers_test.go",
         "minted_boot_test.go",
         "minters_test.go",
         "multiprocess_test.go",

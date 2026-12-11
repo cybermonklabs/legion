@@ -1,12 +1,48 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestRefusalsPrintsEachRouteOfTheAPIPage(t *testing.T) {
+	a, err := readAPI(repoRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := writeRefusals(&out, a); err != nil {
+		t.Fatalf("write refusals: %v", err)
+	}
+	var printed struct {
+		Routes map[string][]string `json:"routes"`
+		Bodies map[string][]string `json:"bodies"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &printed); err != nil {
+		t.Fatalf("decode refusals: %v\n%s", err, out.Bytes())
+	}
+	if len(printed.Routes) != len(a.routes) {
+		t.Errorf("printed %d routes, want %d", len(printed.Routes), len(a.routes))
+	}
+	for _, r := range a.routes {
+		route := r.Method + " " + r.Pattern
+		if printed.Routes[route] == nil {
+			t.Errorf("no refusal list for %s", route)
+		}
+	}
+	const approve = "POST /v1/credential-requests/{record}/approve"
+	if !slices.Contains(printed.Routes[approve], "403 DECIDE_ON_BROKER_PAGE") {
+		t.Errorf("%s refusals = %q, want 403 DECIDE_ON_BROKER_PAGE", approve, printed.Routes[approve])
+	}
+	if fields := printed.Bodies["DECIDE_ON_BROKER_PAGE"]; !slices.Contains(fields, "approve_url") {
+		t.Errorf("DECIDE_ON_BROKER_PAGE fields = %q, want approve_url", fields)
+	}
+}
 
 // TestTheApprovalPagesRoutesAreReadInTheirOwnPackage reads the broker's own source, as the docs
 // build does. A route whose handler is a method of *approval.Page is read in the approval package,

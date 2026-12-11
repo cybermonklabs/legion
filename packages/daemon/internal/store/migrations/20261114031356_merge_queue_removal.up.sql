@@ -21,10 +21,18 @@
 -- branch migrated before the forward merge does, and that database records neither of the update
 -- round's migrations, so it applies 20261113082214 before this file. That migration's list names
 -- neither kind of this one, so a queued merge_queue_read or merge_queue_removal row stops the
--- upgrade there (SQLSTATE 23514) and this file never runs. Delete those rows first, with the
--- statement of docs/kubernetes.md's rollback of this release; each costs a merger one message
--- about one removal. With none of them queued, the upgrade reaches this file, which writes the
--- check whole.
+-- upgrade there (SQLSTATE 23514) and this file never runs. Delete those rows first, with this
+-- header's way back; each costs a merger one message about one removal. With none of them queued,
+-- the upgrade reaches this file, which writes the check whole.
+--
+-- A release before this one puts neither kind in an outbox lane, so it never runs a row of either,
+-- and such a row would wait through the rollback and run at the roll forward, when the removal it
+-- tells of may be long over. So the way back, the statement that closes this header
+-- (migrations.WayBack), deletes the rows of both kinds, with the daemon stopped and before the
+-- earlier image is pinned. The kind check keeps both names: the earlier release never writes them.
+--
+-- -- The read of a pull request that left the merge queue, and the message to its merger.
+-- delete from outbox where kind in ('merge_queue_read', 'merge_queue_removal');
 alter table outbox drop constraint if exists outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',

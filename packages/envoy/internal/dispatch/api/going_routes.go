@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -197,7 +198,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.detached.goDetached(func() { s.startGoingRun(answering, origin, request) })
+	s.detached.Go(func() { s.startGoingRun(answering, origin, request) })
 	// The answer is a copy the run does not read, so shaping it races nothing. It reads the words
 	// where they stand, as a write's own answer does, before the write stores their tree behind its
 	// commit, so for a caller that asked for the tree the store finds that reading in the process's
@@ -281,7 +282,7 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author 
 // goingHitTitle names one hit to the model and to the reader: an issue's own title for a hit the
 // issue owns, and the document's name for every other, which is what search shows each of them
 // under.
-func goingHitTitle(result model.SearchResult) string {
+func goingHitTitle(result displaymodel.SearchResult) string {
 	if result.Owner.Kind == "issue" {
 		return result.Owner.Title
 	}
@@ -420,10 +421,8 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 			// between this reader's last read and its ending, and they belong to the stream
 			// before the frame that ends it.
 		default:
-			select {
-			case <-ctx.Done():
+			if polls.Sleep(ctx, goingStreamPoll) != nil {
 				return
-			case <-polls.After(goingStreamPoll):
 			}
 		}
 	}

@@ -1,7 +1,9 @@
 // Entry of the AskGate pre-send gate; the behaviour is described and implemented in
 // askgate-core.ts. This file binds the Oh My Pi objects the core needs (the completion, the gate
-// role's retry.fallbackChains chain, buildSessionContext for the primary's context, and the handler
-// ceiling), so the core imports nothing from the host and runs under `bun test` with fakes.
+// role's retry.fallbackChains chain, buildSessionContext for the primary's context, the handler
+// ceiling, and the URL router whose handlers declare which schemes the bash tool maps and locate
+// the file behind an internal URL), so the core imports nothing from the host and runs under
+// `bun test` with fakes.
 //
 // Every Oh My Pi module is loaded with a string-literal `import()` in `registerAskGate`, never a
 // static import, as `ompCapabilityHost` loads them (packages/pi-legion/src/capability-report.ts):
@@ -51,6 +53,7 @@ import {
   type RecordStillRunning,
 } from "./decision-record";
 import type { Usage } from "./rules-check";
+import { fileBackedSchemes, locateBackingPath } from "./url-inputs";
 
 /**
  * The one omp setting AskGate carries: the provider ids of one machine that reach one billing
@@ -71,9 +74,10 @@ const SHARED_ACCOUNT_PROVIDERS_ID = "askgate.sharedAccountProviders";
 /** What the entry hands the gate from its own extension: where the switch lives, and where notices go. */
 export interface AskGateHost {
   /**
-   * The session's envoy.json, found and read once by the extension that loads the gate: its path is
-   * named in the notice for an OMP_ASKGATE the gate ignores, and its Dispatch section is what the
-   * gate's own reads of a document and its decision records go through.
+   * The session's envoy.json, as the path the extension that loads the gate found for it. The
+   * notice for an OMP_ASKGATE the gate ignores names it. The gate hands it to its Dispatch clients
+   * (`sessionDispatchClient`) for its own reads of a document and its decision records. Each time
+   * one of those clients is built, it reads the file's Dispatch section again.
    */
   readonly configFile: Extract<SessionConfigFile, { error: null }>;
   /** Where the gate's bind-time warning goes: the host shows it again at each session start. */
@@ -119,15 +123,18 @@ function appendDump(p: string, text: string): void {
 type ToolCallHandler = (event: ToolCallEvent, ctx: GateCtx) => Promise<ToolCallResult>;
 
 /**
- * What the entry gets back from `registerAskGate`: the load, and the recorder for a write the
- * gate never saw, which the `dispatch` CLI logged in the session's ledger.
+ * What the entry gets back from `registerAskGate`: the load, and the recorder for a gated write
+ * the `dispatch` CLI logged in the session's ledger as unmarked.
  */
 export interface AskGateRegistration {
   /** Settles with the gate's load and rejects with its error, for the caller's notice. */
   readonly loaded: Promise<void>;
   /**
-   * Publishes one Dispatch decision record for a write that reached the CLI outside the form the
-   * gate reads (`decision-record.ts`). It ends at its named minute or the session's shutdown.
+   * Publishes one Dispatch decision record for a gated write the CLI logged as unmarked
+   * (`decision-record.ts`). The main entry calls this only when `asksCarried` is positive.
+   * This covers writes outside the literal grammar and literal writes whose marker the CLI
+   * could not consume, including changed files and expired markers. The record's write ends at
+   * its named minute or the session's shutdown, and the caller awaits it outside its own handler.
    * Answers the recorder's failure text or `RecordStillRunning` for the caller's log and
    * `advisor-gate-record` follow-up, and undefined when recorded or when there was nothing to record.
    */
@@ -210,6 +217,8 @@ async function loadAskGate(
     { findRetryFallbackCandidates, getRetryFallbackChains, resolveRetryFallbackChainKey },
     { cfgRetry },
     { lookup, register },
+    { InternalUrlRouter },
+    { parseInternalUrl },
   ] = await Promise.all([
     import("@oh-my-pi/pi-ai"),
     import("@oh-my-pi/pi-coding-agent/session/session-context"),
@@ -221,6 +230,8 @@ async function loadAskGate(
     import("@oh-my-pi/pi-coding-agent/session/retry-fallback-chains"),
     import("@oh-my-pi/pi-coding-agent/session/settings"),
     import("@oh-my-pi/pi-coding-agent/config/registry"),
+    import("@oh-my-pi/pi-coding-agent/internal-urls/router"),
+    import("@oh-my-pi/pi-coding-agent/internal-urls/parse"),
   ]);
 
   // AskGate's one setting of its own, declared on the host's registry so the gate reads it with
@@ -360,6 +371,9 @@ async function loadAskGate(
   // This process as the owner of each session's record (`selfOwner`): its marker store, and the
   // owner file setRecordMode rewrites with the current session's mode.
   const self = selfOwner(sessionStateRoot(process.env));
+  // The host's process-wide URL router, whose handlers the bash tool's shell filesystem reads for
+  // each URL argument of an external command.
+  const router = InternalUrlRouter.instance();
   createAskGate({
     env: process.env,
     home: os.homedir(),
@@ -404,6 +418,13 @@ async function loadAskGate(
         : EXTENSION_HANDLER_TIMEOUT_MS;
     },
     dryRun: spawnDryRun,
+    // Which schemes the bash tool maps for an external command, by each handler's declared
+    // backing, and each `local://` and `artifact://` URL's own handler, which the shell
+    // filesystem asks for such an argument; the URL resolver builds its context from the
+    // caller's `ctx` (`locateBackingPath` says why it asks the handler and not the shell
+    // filesystem).
+    fileBacked: fileBackedSchemes(router),
+    backingPath: locateBackingPath(router, parseInternalUrl),
     // The store envoy.ts names in the session's record: the CLI state root's, for this process.
     markerStore: self.store,
     // Records the check mode into the record of the session this process is bound to now, which

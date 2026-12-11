@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -147,24 +148,6 @@ func TestTheKnownSessionStoresMarkerPassRunsOnItsTimerClock(t *testing.T) {
 	requireKnownTopics(t, "the store after its background marker pass", rig.known, "ses_known_marked", kvchunktest.Topics("second", 400))
 }
 
-// lockedLog is a log a store writes from its own goroutines while a test reads it.
-type lockedLog struct {
-	mu  sync.Mutex
-	buf strings.Builder
-}
-
-func (l *lockedLog) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.Write(p)
-}
-
-func (l *lockedLog) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.String()
-}
-
 // markerRig is a tracing NATS server of a 64 KiB max payload whose one user may publish to
 // everything but deny, and the known-session store on it with a record clock the test moves and a
 // fake timer clock held until the test moves it. The session ses_known_marked has one replaced
@@ -176,7 +159,7 @@ type markerRig struct {
 	known  *KnownSessions
 	clock  *knownClock
 	timers *clocktest.Fake
-	logs   *lockedLog
+	logs   *logtest.Buffer
 	before int
 }
 
@@ -198,7 +181,7 @@ func newMarkerRig(t *testing.T, deny ...string) markerRig {
 	t.Cleanup(conn.Close)
 	clock := &knownClock{at: time.Now()}
 	timers := clocktest.New(clock.Now())
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	known, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), WithKnownSessionClock(clock.Now),
 		withKnownSessionTimers(timers), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
 	if err != nil {
@@ -658,7 +641,7 @@ func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) 
 	defer cancel()
 	conn := kvchunktest.SmallPayloadNATS(t)
 	clock := &knownClock{at: time.Now()}
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
 	known := newKnownSessions(conn, knownSessionsOpts{now: clock.Now, log: log})
 	kv, err := openKnownBucket(ctx, conn, 1, knownBucketOpenWait, knownBucketServeWait)

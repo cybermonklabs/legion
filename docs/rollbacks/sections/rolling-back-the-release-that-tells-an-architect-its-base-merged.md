@@ -7,7 +7,7 @@ It queues them once for each merge, in whatever phase the merged issue stands, a
 The release before this one decodes an outbox payload strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields`), and its list of notice kinds has no `base-merged`.
 It refuses a queued `base-merged` row at every attempt, and that row retries for ever on its issue's lane.
 So a rollback deletes those rows of the project that rolls back while that project's daemon is stopped.
-Stop the daemon of the project that rolls back, then run the statement below in one `psql` session (`psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`), with `<PROJECT>` the key of that project.
+Stop the daemon of the project that rolls back, then run the statement below in one `psql` session (`PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1`), with `<PROJECT>` the key of that project.
 It deletes the queued `base-merged` rows of that project and no row of another project:
 
 ```sql

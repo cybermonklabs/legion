@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -121,11 +122,13 @@ func consumeDelivery(ctx context.Context, d *fakeDelivery, run consumerRun, hand
 
 // productionRun is the Dispatch durable of project CAPTURE as the daemon runs it: the spec
 // normalizedSpec gives the NakDelay the daemon's connect sets (1 s) and nothing else of the
-// bound, on a stream that keeps a message for notificationStreamMaxAge, with now as its clock.
+// bound, on a stream that keeps a message for notificationStreamMaxAge, with now as its clock. It
+// reads each Dispatch fact back from the captured events (readCapturedEvent), as consumerSpec does.
 func productionRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, now func() time.Time) consumerRun {
 	t.Helper()
 	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", Repositories: capturedRepositories, NakDelay: time.Second,
-		Logger: slog.New(slog.NewTextHandler(logs, nil)), Now: now})
+		Logger: slog.New(slog.NewTextHandler(logs, nil)), Now: now, ReadDispatchEvent: readCapturedEvent,
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the production run")})
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
@@ -144,14 +147,18 @@ const notificationStreamMaxAge = 72 * time.Hour
 // metadata did not parse, waits the cap.
 func TestTheNakDelayDoublesFromNakDelayToItsCap(t *testing.T) {
 	t.Parallel()
-	production, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", NakDelay: time.Second})
+	production, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", NakDelay: time.Second,
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the nak delay's spec"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the nak delay's spec")})
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
 	if production.NakDelayCap != 5*time.Minute {
 		t.Fatalf("the cap a spec that sets none gets = %s, want 5m", production.NakDelayCap)
 	}
-	short := ConsumerSpec{NakDelay: 20 * time.Millisecond, NakDelayCap: 160 * time.Millisecond}
+	short := ConsumerSpec{NakDelay: 20 * time.Millisecond, NakDelayCap: 160 * time.Millisecond,
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the nak delay's spec"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the nak delay's spec")}
 	for _, row := range []struct {
 		spec      ConsumerSpec
 		delivered uint64
@@ -204,6 +211,8 @@ func TestTheGiveUpRule(t *testing.T) {
 	consumer := dispatchConsumerName("CAPTURE")
 	const subject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
 	captured := capturedIssueUpdatedEnvelope(t)
+	// The fake Dispatch each row's fact is read back from.
+	feed := capturedFeed(t)
 	retained := notificationStreamMaxAge - 30*time.Second
 	for i, row := range []struct {
 		name      string
@@ -245,8 +254,9 @@ func TestTheGiveUpRule(t *testing.T) {
 			stored := now.Add(-row.storedAgo)
 			// Each row's fact is an event of its own, so the one that applies is no duplicate of
 			// another row's.
-			eventID := fmt.Sprintf("dispatch-rule-%d", i)
-			data := envelopeWithID(t, captured, eventID)
+			id := int64(4100 + i)
+			eventID := fmt.Sprintf("dispatch-%d", id)
+			data := feed.renumbered(t, captured, id)
 			message := record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject, StreamSeq: seq, StoredAt: stored,
 				Payload: data, EventSource: "dispatch", EventID: eventID}
 			if row.seeded {
@@ -269,7 +279,9 @@ func TestTheGiveUpRule(t *testing.T) {
 				return Result{}, errors.New("the handler fails")
 			})
 			delivery := newDelivery(t, consumer, subject, data, seq, stored).deliveredAgain(row.delivered)
-			consumeDelivery(ctx, delivery, productionRun(t, pool, &lockedBuffer{}, func() time.Time { return now }), handler)
+			run := productionRun(t, pool, &lockedBuffer{}, func() time.Time { return now })
+			run.spec.ReadDispatchEvent = feed.read
+			consumeDelivery(ctx, delivery, run, handler)
 
 			if handled := calls == 1; handled != row.handled {
 				t.Errorf("the handler ran %d times, want it run: %t", calls, row.handled)
@@ -398,6 +410,8 @@ func TestALongerRetryLaterWaitReplacesTheDoubledDelay(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	captured := capturedIssueUpdatedEnvelope(t)
+	// The fake Dispatch each row's fact is read back from.
+	feed := capturedFeed(t)
 	for i, row := range []struct {
 		name      string
 		delivered uint64
@@ -410,9 +424,11 @@ func TestALongerRetryLaterWaitReplacesTheDoubledDelay(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logs := &lockedBuffer{}
-			data := envelopeWithID(t, captured, fmt.Sprintf("dispatch-wait-%d", i))
+			data := feed.renumbered(t, captured, int64(4200+i))
 			delivery := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", data, uint64(200+i), now).deliveredAgain(row.delivered)
-			consumeDelivery(context.Background(), delivery, productionRun(t, pool, logs, func() time.Time { return now }),
+			run := productionRun(t, pool, logs, func() time.Time { return now })
+			run.spec.ReadDispatchEvent = feed.read
+			consumeDelivery(context.Background(), delivery, run,
 				handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
 					return Result{}, &RetryLater{After: row.wait, Err: errors.New("GitHub's rate limit")}
 				}))
@@ -433,6 +449,8 @@ func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	captured := capturedIssueUpdatedEnvelope(t)
+	// The fake Dispatch each row's fact is read back from.
+	feed := capturedFeed(t)
 	for i, row := range []struct {
 		name string
 		data []byte
@@ -453,13 +471,14 @@ func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 			seq := uint64(300 + i)
 			data := row.data
 			if data == nil {
-				data = envelopeWithID(t, captured, fmt.Sprintf("dispatch-term-%d", i))
+				data = feed.renumbered(t, captured, int64(4300+i))
 			}
 			clock := func() time.Time { return now }
 			run := boundRun(t, pool, &lockedBuffer{}, clock)
 			if row.production {
 				run = productionRun(t, pool, &lockedBuffer{}, clock)
 			}
+			run.spec.ReadDispatchEvent = feed.read
 			first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", data, seq, now.Add(-row.storedAgo))
 			delivery := first
 			if row.stopFirst {
@@ -661,7 +680,9 @@ func TestAGiveUpIsLoggedOnceAtError(t *testing.T) {
 // stream's 72 hours less the margin.
 func TestTheProductionScheduleGivesUpBeforeTheStreamDeletesTheMessage(t *testing.T) {
 	t.Parallel()
-	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", NakDelay: time.Second})
+	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", NakDelay: time.Second,
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the production schedule's spec"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the production schedule's spec")})
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}

@@ -186,23 +186,12 @@ type Registry struct {
 	// renewalFailures is this registry's record of the role claim renewals that failed, by role
 	// and holder session (RenewalFailedWithin), under a mutex of its own (role_renewal.go).
 	renewalFailures renewalFailures
-	// changedRoles is every role whose holder the work under holdersMu stored or removed, which
-	// unlockHoldersAndNotify reports once that lock is released. Guarded by holdersMu.
-	changedRoles []string
-	// roleChangeMu guards onRoleChange, the functions OnRoleHolderChange registered, by
-	// registration number.
-	roleChangeMu   sync.Mutex
-	onRoleChange   map[uint64]func(role string)
-	nextRoleChange uint64
 	// legacySubjects counts the old-form names callers give the registry (LegacySubjectCounter);
 	// nil counts nothing.
 	legacySubjects LegacySubjectCounter
 	// timers is the clock the registry's own timers run on (WithTimerClock); nil, as in a Registry
 	// this package's tests build as a literal, is clock.Real() (timerClock).
 	timers clock.Clock
-	// chunkBarrierWait bounds how long collectInterestChunks waits for the copy to catch up with
-	// the bucket's stream; zero uses kvchunk.WriteBound, and only tests set it.
-	chunkBarrierWait time.Duration
 }
 
 // OpenOption configures the registry.
@@ -225,11 +214,11 @@ type openOpts struct {
 
 // WithLogger sets the logger the registry and its cache watcher write through. The listener passes
 // its own, so the registry's lines and the watcher's (internal/kvwatch) are the JSON records with
-// machine_id that the rest of its output is; the default is slog.Default(), which is what every
-// other caller and the tests use. The listener must not set that default instead: it also routes
-// the stdlib log package's output into the same handler, and the deployed CloudWatch metric filters
-// for publish failures, webhook refusals and dropped stream subjects are space-delimited text
-// patterns anchored on that package's date and time prefix
+// machine_id that the rest of its output is; the default is slog.Default(), which every other
+// caller uses, and a test that reads the lines passes a logger of its own. The listener must not
+// set that default instead: it also routes the stdlib log package's output into the same handler,
+// and the deployed CloudWatch metric filters for publish failures, webhook refusals and dropped
+// stream subjects are space-delimited text patterns anchored on that package's date and time prefix
 // (defined in the deployment repository's listener infrastructure), so JSON there silently stops three
 // alarms. No deployed pattern matches a line from this package or from internal/kvwatch.
 func WithLogger(log *slog.Logger) OpenOption {
@@ -257,8 +246,18 @@ func WithClock(now func() time.Time) OpenOption {
 // listener passes none, and the default is clock.Real(), the clock the listener's routes arm their
 // budgets on. A test whose routes run on a clocktest fake (cmd/listener's listenerDeps.clock) hands
 // the registry the same fake, so a claim those routes make ends its tries only where the test moves
-// that fake. WithClock is the
-// time the registry records and judges windows by.
+// that fake.
+//
+// It also runs the tick of each pass of StartReaper, StartRoleClaimReaper and
+// StartInterestMarkerCollector, the idle bound (kvwatch.ScanIdleTimeout) of the collector's scan
+// of the interest bucket and of the role claim listing's scan of the role bucket (roleClaimsUntil,
+// which the deregistration's fallback, ReleaseRefusedRoleClaims' fallback and the role claim
+// reaper's pass run), and the window a claim's rollback or topic merge runs in when its caller's
+// context has no deadline (claimCleanupWindow). A delete's history reconciliation (reconcileDeleted)
+// also runs its bus.RequestTimeout bound on it. A test moves its fake past a loop's tick once the
+// loop has armed it, so it waits out no interval, and a bound it does not move past never ends under
+// the test's load. WithClock is the time the registry records and judges windows by; a test that
+// wants both on one fake passes that fake's Now to WithClock too.
 func WithTimerClock(c clock.Clock) OpenOption {
 	return func(o *openOpts) { o.timers = c }
 }

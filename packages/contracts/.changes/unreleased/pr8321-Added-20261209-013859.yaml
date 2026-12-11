@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The shared issue-record schema accepts optional `completionPhase` and `completionRetroReport` metadata from entry `20261207105549_completion-phase`.
+  The phase admits all fourteen stored daemon values.
+  The independent boolean distinguishes a claim serving no retro from an older or unqualified response that carries no descriptor.
+  No pane consumer reads either field.
+time: 2026-12-09T01:38:59Z
+custom:
+    Issue: pr8321

@@ -129,7 +129,9 @@ type Progress struct {
 // WaitCaughtUp reads the bucket's stream once (bus.KeyValue.ReadStreamState, bounded by
 // bus.RequestTimeout and ctx), then waits at most bound for the current read to have applied a
 // record at or past the stream's LastSeq, reporting whether it caught up together with the read's
-// applied sequence and LastSeq.
+// applied sequence and LastSeq. The bound uses WithAfterFunc (time.AfterFunc by default), so a
+// test fires it through the watcher's timer seam. A bound of 0 or less arms no timer and answers
+// at the first reading.
 //
 // What it proves: on CaughtUp, the copy is on the same stream incarnation the read answered for
 // and either that stream held no messages (Msgs == 0, so no manifest can name a chunk) or the
@@ -160,9 +162,14 @@ func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progre
 	if err != nil {
 		return Progress{}, err
 	}
-	timer := time.NewTimer(bound)
-	defer timer.Stop()
 	expired := bound <= 0
+	var passed <-chan struct{}
+	if !expired {
+		fired := make(chan struct{}, 1)
+		timer := w.after(bound, notify(fired))
+		defer timer.Stop()
+		passed = fired
+	}
 	w.mu.Lock()
 	epoch := w.epoch
 	for {
@@ -186,7 +193,7 @@ func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progre
 		w.mu.Unlock()
 		select {
 		case <-changed:
-		case <-timer.C:
+		case <-passed:
 			expired = true
 		case <-ctx.Done():
 			return progress, ctx.Err()

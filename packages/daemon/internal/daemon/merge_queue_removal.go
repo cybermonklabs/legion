@@ -25,7 +25,7 @@ import (
 // merge it makes, so this read is what tells the merge from a removal once GitHub reports the
 // merge. A read made before GitHub reports it answers the pull request open, and the merger is
 // told of a removal that was the merge: step 5 of its role prompt reads that removal's `merged`
-// reason as no removal, and the issue closes on the merge's own event (plan D12 of
+// reason as no removal, and the merge's own event applies the merge (plan D12 of
 // dispatch://INFRA-3274, which adds no second read for it).
 //
 // Each attempt first reads the issue, its tree's root and its pull request record, and finishes

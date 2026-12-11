@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -162,13 +163,13 @@ func (w *searchAtCutWorld) embedPost(t *testing.T, kind, id string, vector []flo
 // searchAnswer is a search as the tests read it: the decoded answer, its JSON as an object, and
 // the pointers Dispatch-As-Of-Absent names.
 type searchAnswer struct {
-	model.SearchResponse
+	displaymodel.SearchResponse
 	raw    map[string]any
 	absent []string
 }
 
 // hit is the result of kind and id, or nil.
-func (a searchAnswer) hit(kind, id string) *model.SearchResult {
+func (a searchAnswer) hit(kind, id string) *displaymodel.SearchResult {
 	for index := range a.Results {
 		if a.Results[index].Kind == kind && a.Results[index].ID == id {
 			return &a.Results[index]
@@ -195,7 +196,7 @@ func (w *searchAtCutWorld) searchAtAs(t *testing.T, query url.Values, cut asof.C
 	if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
 		t.Fatalf("GET %s: %s is %q, want the cut %s", target, contracts.DispatchAsOfHeader, named, cut)
 	}
-	answer := searchAnswer{SearchResponse: decodeBody[model.SearchResponse](t, response),
+	answer := searchAnswer{SearchResponse: decodeBody[displaymodel.SearchResponse](t, response),
 		absent: absentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))}
 	if err := json.Unmarshal(response.Body.Bytes(), &answer.raw); err != nil {
 		t.Fatalf("GET %s: decode the answer: %v", target, err)
@@ -204,7 +205,7 @@ func (w *searchAtCutWorld) searchAtAs(t *testing.T, query url.Values, cut asof.C
 }
 
 // searchNow reads GET /api/v1/search/results with query at the present as alice.
-func (w *searchAtCutWorld) searchNow(t *testing.T, query url.Values) model.SearchResponse {
+func (w *searchAtCutWorld) searchNow(t *testing.T, query url.Values) displaymodel.SearchResponse {
 	t.Helper()
 	return searchResponseOn(t, w.handler, "/api/v1/search/results", query.Encode())
 }

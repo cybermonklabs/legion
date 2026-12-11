@@ -32,8 +32,9 @@
 #
 # It prints one `PASS <row>` (for a write, `PASS <row>: <what it observed>`) or `FAIL <row>: <why>`
 # per form and then `store-forms-check: <n> rows ran, <m> passed`, and exits 0 only when all seven
-# rows ran and passed; a stack that never printed its banner's exports, or one it could not enroll
-# the session in, runs no row and exits 1. It stops the stack when it ends.
+# rows ran and passed; a stack that never printed its banner's exports, one whose log holds its
+# banner's first line twice (lib/rig-banner.sh refuses it), or one it could not enroll the session
+# in, runs no row and exits 1. It stops the stack when it ends.
 #
 # Needs bash, jq and setsid (the stack runs in a session of its own), what dev-broker.sh needs (go,
 # a Postgres: DEV_BROKER_POSTGRES_URL or Docker), and, for --store gcp, gcloud; it refuses, naming
@@ -43,6 +44,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source-path=SCRIPTDIR source=lib/rig-banner.sh
+. "$SCRIPT_DIR/lib/rig-banner.sh"
 usage="usage: store-forms-check.sh --store memory|gcp [--control vanished]"
 
 store=""
@@ -133,7 +136,7 @@ broker_pid=$!
 # wait is 30 minutes, and ends at once when the stack exits.
 ready=false
 for _ in $(seq 1 3600); do
-  if grep -q '^dev-broker: ready\.' "$work/broker.out" 2>/dev/null; then
+  if rig_banner_complete "$work/broker.out" "${DEV_BROKER_BANNER[@]}"; then
     ready=true
     break
   fi
@@ -142,16 +145,16 @@ for _ in $(seq 1 3600); do
   fi
   sleep 0.5
 done
-while IFS= read -r line; do
-  if [[ "$line" =~ ^\ \ export\ ([A-Z_][A-Z0-9_]*)=(.*)$ ]]; then
-    name="${BASH_REMATCH[1]}"
-    value="${BASH_REMATCH[2]}"
-    if [ "$name" = PATH ]; then
-      value="${value%:\$PATH}:$PATH"
-    fi
-    export "$name=$value"
-  fi
-done <"$work/broker.out"
+# The banner's exports, from its own block of the log alone (lib/rig-banner.sh), once its last line
+# is written: the log holds the stack's processes' output too, and a line there that looks like an
+# export runs nothing. Each value is decoded without eval and exported, undoing the printf %q
+# escapes dev-broker.sh prints on paths, with the stack's binaries ahead of this shell's PATH.
+# A log that holds the banner's first line twice is refused, by name, and read not at all, so no
+# form runs on whatever this shell held before.
+if [ "$ready" = true ] && ! rig_banner_export "$work/broker.out" "${DEV_BROKER_BANNER[@]}"; then
+  echo "store-forms-check: the stack printed its banner's first line more than once, so no form ran" >&2
+  summary
+fi
 if [ "$ready" != true ] || [ -z "${AGENT_SECRETS_URL:-}" ] || [ -z "${DEV_BROKER_DIR:-}" ]; then
   echo "store-forms-check: the stack printed no banner with AGENT_SECRETS_URL and DEV_BROKER_DIR, so no form ran" >&2
   tail -20 "$work/broker.err" >&2 || true

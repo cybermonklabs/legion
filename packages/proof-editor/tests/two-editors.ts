@@ -11,7 +11,9 @@ import {
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
 
-const RELAY = "relay";
+/** The origin the relay applies each update with, so an update a replica emits with any other
+ *  origin is a change its own editor made. */
+export const RELAY = "relay";
 
 export interface Room {
   alice: EditorView;
@@ -27,9 +29,12 @@ export interface Room {
 }
 
 interface RoomOptions
-  extends Pick<CreateProofEditorOptions, "blockSchema" | "proofMarks" | "undo"> {
+  extends Pick<CreateProofEditorOptions, "blockSchema" | "highlightCode" | "proofMarks" | "undo"> {
   awareness?: boolean;
   observerAccess?: "comment" | "read";
+  /** Writes to the server's document after the seed and before any editor opens it, as the
+   *  document service writes a document it stores. */
+  store?: (server: Y.Doc) => void;
 }
 
 /** The `withTwoEditors` options that open a room whose editors run shared Undo. */
@@ -44,6 +49,7 @@ export async function withTwoEditors(
   const { parseMarkdown } = await createHeadlessProof({ blockSchema: options.blockSchema });
   const server = new Y.Doc();
   prosemirrorToYXmlFragment(parseMarkdown(markdown), server.getXmlFragment("prosemirror"));
+  options.store?.(server);
   const peers = [
     { name: "alice", doc: new Y.Doc(), access: "edit" },
     { name: "bob", doc: new Y.Doc(), access: "edit" },
@@ -81,6 +87,7 @@ export async function withTwoEditors(
             awareness: options.awareness ? new Awareness(doc) : undefined,
             blockSchema: options.blockSchema,
             heatMapMode: "hidden",
+            highlightCode: options.highlightCode,
             onMarkClick: () => {},
             onMarkHover: () => {},
             proofMarks: options.proofMarks,

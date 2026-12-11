@@ -30,6 +30,9 @@
 -- roll-forward they can be an older read's: evidence_read_at names the read that wrote them, and
 -- classify reads them as unread while it differs from state_read_at. So a rollback needs nothing
 -- put back.
+--
+-- It carries no way back: an earlier release neither reads nor writes these columns, so a rollback
+-- needs nothing put back.
 alter table pull_requests
   add column reviews_requested integer check (reviews_requested >= 0),
   add column head_checks text not null default '' check (head_checks in ('', 'running', 'concluded')),

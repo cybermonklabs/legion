@@ -93,12 +93,13 @@ the tests it is about.
 
 ## Why the race-impossible step and job have these timeouts
 
-`docs_norace_test`'s allowance adds 103 s of measured other work, 88.6 s for settlement past ygo's queue and 35.9 s for upload past the decode cap.
-The sum is about 228 s, not a measured whole-binary duration.
+`docs_norace_test`'s allowance adds 103 s of measured other work, 88.6 s for settlement past ygo's queue, 35.9 s for upload past the decode cap, and 28.7 s for the two room-heap tests (`TestAnEditedRoomHoldsOneCopyOfItsDocument` 26.97 s and `TestABlocksReadInstallsAndReusesTheResidentEntry` 1.76 s).
+The two room-heap times are per-test times from one build Job with a 4-CPU quota and `GODEBUG=checkfinalizers=1`, not times on a CI runner.
+The sum is about 256 s, not a measured whole-binary duration.
 `api_pg_stat_test` measured up to 223 s.
-Eight minutes is twice the roughly 228 s allowance, rounded up, and `--test_timeout=480` enforces that test allowance.
+`--test_timeout=480`, eight minutes, enforces that test allowance and is about 1.87 times the 256 s sum.
 
-One measurement of the norace-target step took 322 s with its longest binary at 128 s, leaving about 194 s, about 3.2 minutes, for compilation; the step allows about 4 minutes for it.
+One measurement of the norace-target step, before the two room-heap tests joined `docs_norace_test`, took 322 s with its longest binary at 128 s, leaving about 194 s, about 3.2 minutes, for compilation; the step allows about 4 minutes for it.
 Beside the Bazel step, the job holds about 2 minutes for setup, the second Postgres's 3-minute bound, 3 minutes for the CPU record and the round-trip probe's 7 (5+2).
 
 ## What the natslive step runs

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -23,10 +24,118 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// movedClockStart is where the settings-cache and page-retry tests' fake clocks stand before a
+// test moves them.
+var movedClockStart = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+
+// pageAnswer is what one page read answered: its status and its error.
+type pageAnswer struct {
+	status int
+	err    error
+}
+
+// TestAPageRetryWaitsOneThenTwoSecondsOnTheCallersClock: a page GitHub answers with its own
+// timeout (a 504) is asked again after 1 s and then after 2 s, each wait armed on the caller's
+// page clock, a fake that moves only where the test moves it, so no wait ends on any other
+// clock. A page read at the third try is that read; a page answered 504 at every try is
+// the third answer, after the two waits; and a context that ends during a wait ends the page with
+// the answer before the wait. The schedule the reads take (githubPageBackoff) is capped at 2 s, so
+// a retry past the three attempts a page has would wait 2 s too.
+func TestAPageRetryWaitsOneThenTwoSecondsOnTheCallersClock(t *testing.T) {
+	t.Parallel()
+	for attempt, want := range map[int]time.Duration{1: time.Second, 2: 2 * time.Second, 3: 2 * time.Second, 4: 2 * time.Second} {
+		if got := githubPageBackoff.Ceiling(attempt); got != want {
+			t.Fatalf("githubPageBackoff.Ceiling(%d) = %s, want %s", attempt, got, want)
+		}
+	}
+	// page serves one page that GitHub answers 504 at its first timeouts asks, and reads at each
+	// ask after them. It answers the client, the page clock and the asks made so far; read reads
+	// the page on ctx, on a goroutine of its own.
+	page := func(t *testing.T, timeouts int32) (*githubapp.Client, *clocktest.Fake, *atomic.Int32) {
+		t.Helper()
+		fake := newFakeGitHub(t)
+		var asks atomic.Int32
+		fake.handle("GET /repos/acme/widgets/pulls", func(w http.ResponseWriter, _ *http.Request) {
+			if asks.Add(1) <= timeouts {
+				http.Error(w, "upstream timed out", http.StatusGatewayTimeout)
+				return
+			}
+			mustEncode(t, w, []any{})
+		})
+		retries := clocktest.New(movedClockStart)
+		return fake.newTestClient(), retries, &asks
+	}
+	read := func(ctx context.Context, retries pageClock, client *githubapp.Client) <-chan pageAnswer {
+		answered := make(chan pageAnswer, 1)
+		go func() {
+			_, status, _, err := readGitHubPage(ctx, retries, client, "ghs_page_retry", "/repos/acme/widgets/pulls")
+			answered <- pageAnswer{status, err}
+		}()
+		return answered
+	}
+	// wantArmed waits for the retry armed at, and fails unless it is the one wait armed and the
+	// page was asked asked times before it.
+	wantArmed := func(t *testing.T, retries *clocktest.Fake, asks *atomic.Int32, at time.Time, asked int32) {
+		t.Helper()
+		if armed := retries.AwaitArmedAt(t, "the page's retry", at); !slices.Equal(armed, []time.Time{at}) {
+			t.Fatalf("armed on the retry clock = %v, want only the retry at %s", armed, at)
+		}
+		if got := asks.Load(); got != asked {
+			t.Fatalf("the page was asked %d times before the retry at %s, want %d", got, at, asked)
+		}
+	}
+	first, second := movedClockStart.Add(time.Second), movedClockStart.Add(3*time.Second)
+
+	t.Run("a page answered 504 twice is read at the third try", func(t *testing.T) {
+		t.Parallel()
+		client, retries, asks := page(t, 2)
+		answered := read(t.Context(), retries, client)
+		wantArmed(t, retries, asks, first, 1)
+		retries.Advance(time.Second)
+		wantArmed(t, retries, asks, second, 2)
+		retries.Advance(2 * time.Second)
+		if got := testwait.Receive(t, "the page read", answered); got.status != http.StatusOK || got.err != nil || asks.Load() != 3 {
+			t.Fatalf("the page = status %d, %v after %d asks; want it read at the third", got.status, got.err, asks.Load())
+		}
+		if armed := retries.Armed(); len(armed) != 0 {
+			t.Fatalf("armed on the retry clock after the read = %v, want nothing", armed)
+		}
+	})
+	t.Run("a page answered 504 at every try is the third answer", func(t *testing.T) {
+		t.Parallel()
+		client, retries, asks := page(t, 3)
+		answered := read(t.Context(), retries, client)
+		wantArmed(t, retries, asks, first, 1)
+		retries.Advance(time.Second)
+		wantArmed(t, retries, asks, second, 2)
+		retries.Advance(2 * time.Second)
+		if got := testwait.Receive(t, "the page read", answered); got.status != http.StatusGatewayTimeout || got.err != nil || asks.Load() != 3 {
+			t.Fatalf("the page = status %d, %v after %d asks; want the third ask's 504", got.status, got.err, asks.Load())
+		}
+		if armed := retries.Armed(); len(armed) != 0 {
+			t.Fatalf("armed on the retry clock after the third answer = %v, want no third wait", armed)
+		}
+	})
+	t.Run("a context that ends during a wait ends the page with the answer before it", func(t *testing.T) {
+		t.Parallel()
+		client, retries, asks := page(t, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		answered := read(ctx, retries, client)
+		wantArmed(t, retries, asks, first, 1)
+		cancel()
+		if got := testwait.Receive(t, "the page read", answered); got.status != http.StatusGatewayTimeout || got.err != nil || asks.Load() != 1 {
+			t.Fatalf("the page = status %d, %v after %d asks; want the first ask's 504", got.status, got.err, asks.Load())
+		}
+		if armed := retries.Armed(); len(armed) != 0 {
+			t.Fatalf("armed on the retry clock after the cancel = %v, want the retry stopped", armed)
+		}
+	})
+}
+
 // movePastPageRetries runs read on a goroutine of its own, its GitHub page reads waiting between
-// their tries on waits (waitBeforeRetry), moves waits past each such wait once read has armed it,
+// their tries on waits (githubPageBackoff), moves waits past each such wait once read has armed it,
 // and returns once read has, with the span of each wait it moved past, in the order it moved:
-// githubPageRetryWait times the attempt the wait follows. Nothing but those waits is armed on
+// githubPageBackoff.Ceiling of the attempt the wait follows. Nothing but those waits is armed on
 // waits. A read that neither arms a wait nor returns fails the row at testwait's give-up, naming
 // where the fake stands.
 func movePastPageRetries(t *testing.T, waits *clocktest.Fake, read func()) []time.Duration {

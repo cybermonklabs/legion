@@ -51,16 +51,10 @@ func TestShutdownSettlesARoomWithAnEditorConnectedBeforeClosingIt(t *testing.T) 
 	typeOver(t, editor, "before", "after")
 	waitForSettlementOwed(t, service, artifactID)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := service.Shutdown(ctx); err != nil {
+	if err := service.Shutdown(testwait.Context(t)); err != nil {
 		t.Fatalf("shutdown with an editor connected: %v", err)
 	}
-	select {
-	case <-editor.Ended:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the editor's connection was still open 5s after Shutdown returned")
-	}
+	testwait.Receive(t, "the editor's connection to close after Shutdown returned", editor.Ended)
 	if number, markdown, authors := latestDocumentVersion(t, database, artifactID); number != 2 || markdown != "after\n" ||
 		len(authors) != 1 || authors[0] != (model.Actor{Kind: "user", ID: "alice", Proven: true}) {
 		t.Fatalf("the document's latest version is %d holding %q by %v, want version 2 holding the editor's edit, %q, credited to alice",
@@ -115,7 +109,8 @@ func TestShutdownJoinsTheSettlementItsLastBrowserLeavingStarted(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service := newShutdownTestService(t, database, nil)
+	drainClock := clocktest.New(time.Now())
+	service := newShutdownTestServiceOn(t, database, nil, drainClock, nil)
 	pause := pauseRepairCommits(service)
 	testcleanup.Add(t, pause.let)
 	seedServiceText(t, service, artifactID, "before")
@@ -139,32 +134,35 @@ func TestShutdownJoinsTheSettlementItsLastBrowserLeavingStarted(t *testing.T) {
 
 	pause.armed.Store(true)
 	browser.Close()
-	select {
-	case <-pause.held:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the settlement the browser's leaving owed never stamped the room")
+	testwait.Receive(t, "the last browser's settlement to reach the room's stamp commit", pause.held)
+	joining := make(chan struct{}, 1)
+	service.srv.awaitingCloseGate = func(room string) {
+		if room != artifactID {
+			return
+		}
+		signal(joining)
 	}
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancelShutdown()
+	shutdownCtx := testwait.Context(t)
 	shutdown := make(chan error, 1)
 	go func() { shutdown <- service.Shutdown(shutdownCtx) }()
-	// Shutdown's own settlement of the room waits on the owner row the held one holds until the
-	// drain budget ends; a Shutdown still running a little after that is waiting on the held
-	// settlement.
-	select {
-	case err := <-shutdown:
-		t.Errorf("Shutdown returned (%v) while the settlement the browser's leaving started was still committing its stamp", err)
-		shutdown <- err
-	case <-time.After(ShutdownDrainBudget + 2*time.Second):
-	}
-	pause.let()
-	select {
-	case err := <-shutdown:
-		if err != nil {
-			t.Fatalf("shutdown under the browser's settlement: %v", err)
+	drainClock.AwaitArmedAt(t, "Shutdown's drain budget", drainClock.Now().Add(ShutdownDrainBudget))
+	drainClock.Advance(ShutdownDrainBudget)
+	testwait.Until(t, "Shutdown's room close to wait on the browser settlement's held repair gate", func() (string, bool) {
+		select {
+		case err := <-shutdown:
+			t.Fatalf("Shutdown returned (%v) while the settlement the browser's leaving started was still committing its stamp", err)
+		default:
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Shutdown never returned once the settlement the browser's leaving started could go on")
+		select {
+		case <-joining:
+			return "Shutdown found the repair gate contended", true
+		default:
+			return "Shutdown has not reached the held repair gate", false
+		}
+	})
+	pause.let()
+	if err := testwait.Receive(t, "Shutdown to return once the last browser's settlement could go on", shutdown); err != nil {
+		t.Fatalf("shutdown under the browser's settlement: %v", err)
 	}
 	// The stamp went with the shutdown's gate, so the document is left to resume, its edit stored.
 	if owed, err := settlementPending(context.Background(), database.Pool, artifactID); err != nil || !owed {
@@ -183,8 +181,9 @@ func TestShutdownSettlesEveryOtherRoomWhileOneRoomsQueuedAppendIsHeld(t *testing
 	quiet := createIssueDocument(t, database, 1, "quiet")
 	held := createIssueDocument(t, database, 2, "held")
 	appends := &heldStore{VersionedStore: NewPgVersioned(database), room: held, entered: make(chan struct{}), release: make(chan struct{})}
+	drainClock := clocktest.New(time.Now())
+	service := newShutdownTestServiceOn(t, database, appends, drainClock, nil)
 	testcleanup.Add(t, appends.let)
-	service := newShutdownTestService(t, database, appends)
 	seedServiceText(t, service, quiet, "quiet")
 	settleCurrentGeneration(t, service, quiet)
 	seedServiceText(t, service, held, "held")
@@ -198,22 +197,18 @@ func TestShutdownSettlesEveryOtherRoomWhileOneRoomsQueuedAppendIsHeld(t *testing
 	}
 	appends.armed.Store(true)
 	editLiveTree(t, service, held, replaceRun("held", "held, edited"))
-	select {
-	case <-appends.entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the held room's append never reached the store")
-	}
+	testwait.Receive(t, "the held room's append to reach the store", appends.entered)
 
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancelShutdown()
+	shutdownCtx := testwait.Context(t)
 	shutdown := make(chan error, 1)
 	go func() { shutdown <- service.Shutdown(shutdownCtx) }()
-	var shutdownErr error
-	select {
-	case shutdownErr = <-shutdown:
-	case <-time.After(ShutdownDrainBudget + 5*time.Second):
-		t.Fatal("Shutdown did not return once its drain budget ended")
-	}
+	testwait.Until(t, "the quiet room to settle while the other room's append stays held", func() (int, bool) {
+		number, _, _ := latestDocumentVersion(t, database, quiet)
+		return number, number == 2
+	})
+	drainClock.AwaitArmedAt(t, "Shutdown's drain budget", drainClock.Now().Add(ShutdownDrainBudget))
+	drainClock.Advance(ShutdownDrainBudget)
+	shutdownErr := testwait.Receive(t, "Shutdown to return once its drain budget ended", shutdown)
 	appends.let()
 	if number, markdown, _ := latestDocumentVersion(t, database, quiet); number != 2 || markdown != "quiet, edited\n" {
 		t.Errorf("the quiet document's latest version is %d holding %q, want version 2 holding %q: another room's held append spent its settlement's budget",
@@ -347,7 +342,7 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 
 // A room whose settlement is still rendering when Shutdown's own drain budget (drainCtx) ends
 // does not make Shutdown return the settlements-unconfirmed error: Shutdown's wait for its
-// per-room workers (waitGroup(ctx, &workers)) runs under the whole outer deadline, not the drain
+// per-room workers (workers.WaitContext(ctx)) runs under the whole outer deadline, not the drain
 // budget alone, because a render or commit already under way when the budget ends does not stop
 // for it. A commit the expired budget then refuses leaves the document to resume from its
 // pending-settlement row, which is a documented, non-error outcome (LEGION-501).

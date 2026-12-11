@@ -24,6 +24,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -5637,7 +5638,8 @@ func TestShutdownCompletesCompactionBeforeTestStoreCloses(t *testing.T) {
 		VersionedStore:       NewPgVersioned(database),
 		compactionAfterClose: make(chan struct{}, 1),
 	}
-	service := New(Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Settle: time.Hour})
+	serviceClock := clocktest.New(time.Now())
+	service := New(Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Settle: time.Hour, Clock: serviceClock})
 	service.settle = 0
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 
@@ -5659,13 +5661,30 @@ func TestShutdownCompletesCompactionBeforeTestStoreCloses(t *testing.T) {
 		t.Fatalf("stored updates after shutdown = %d, want the one row the close compacted them into", rows)
 	}
 
+	// Read the compaction worker's stop at Shutdown's return; waiting here would hide an early return.
+	select {
+	case <-service.compactions.done:
+	default:
+		t.Fatal("Shutdown returned before its compaction worker stopped")
+	}
+	service.timerMu.Lock()
+	timers := len(service.timers)
+	service.timerMu.Unlock()
+	if timers != 0 {
+		t.Fatalf("Shutdown left %d settlement timer(s) registered", timers)
+	}
 	persistence.closed.Store(true)
-	database.Pool.Close()
+	// Fire every timer still armed before the store closes, so any compaction it schedules
+	// reaches compactionAfterClose.
+	if armed := serviceClock.Armed(); len(armed) > 0 {
+		serviceClock.Set(armed[len(armed)-1])
+	}
 	select {
 	case <-persistence.compactionAfterClose:
 		t.Fatal("document compaction ran after the test store closed")
-	case <-time.After(100 * time.Millisecond):
+	default:
 	}
+	database.Pool.Close()
 }
 
 func TestShutdownBoundsAdvisoryLockedAppendAndPreservesUpdate(t *testing.T) {
@@ -6464,7 +6483,7 @@ func liveTree(t *testing.T, service *Service, artifactID string) *pmdoc.Node {
 	var tree *pmdoc.Node
 	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
 		var readErr error
-		tree, readErr = service.liveTree(artifactID, doc)
+		tree, readErr = service.liveTree(doc)
 		if readErr != nil {
 			t.Errorf("read live tree: %v", readErr)
 		}

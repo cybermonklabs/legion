@@ -193,12 +193,15 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "fact intake is unavailable")
 		return
 	}
-	machine, running := s.supervisor.Machine(grant.Claim)
+	_, running := s.supervisor.Machine(grant.Claim)
 	if !running {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_CLAIM", "the daemon supervises no claim for this grant")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, req.CheckOpenedAt)
+	// c is the stored claim of grant.Claim, which handoffPosition reads through its transaction
+	// only where no check is named. The check route returns below before any read of c.
+	var c supervise.Claim
+	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, req.CheckOpenedAt, &c)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
@@ -230,8 +233,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// two reads could straddle a delivery's confirmation. The retro the claim serves chooses the
 	// retro's route (the doc above), but for a completion that carries no rating, by the test
 	// planRatingOf and checkReport read, once that retro's report is recorded.
-	c := machine.Claim()
-	run := servedRetroRun(c, grant.Claim, position.retro)
+	of, run := selectCompletion(grant.Role, issue.Phase, &c, grant.Claim, position.retro)
 	unratedAfterReport := run > 0 && req.PlanRating == nil && req.PlanReason == nil && retroReportRecorded(position.retro, run)
 	if run > 0 && !unratedAfterReport {
 		s.retroReport(w, r, grant, *issue, position.retro, run, req)
@@ -377,18 +379,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	// The phase this completion is of is phase.Of's, and the issue's for the architect, which
-	// leaves none. The record a phase with a handoff ends with is read back and held to the
-	// completion before anything is recorded: always when the role works the issue's phase, and
-	// for a phase it left only when the completion names one. A completion of a left phase that
-	// names none is the engine's to decide (workflow's leftItsPhase), which answers
-	// HANDOFF_NOT_CURRENT_PHASE when the role's completion of that phase already stands or no role
-	// works the issue's phase. A phase that writes none takes no record, and a completion of such a
-	// phase that names one is refused.
-	of := phase.Of(grant.Role, issue.Phase)
-	if of == "" {
-		of = issue.Phase
-	}
+	// The record a phase with a handoff ends
+	// with is read back and held to the completion before anything is recorded: always when the
+	// role works the issue's phase, and for a phase it left only when the completion names one. A
+	// completion of a left phase that names none is the engine's to decide (workflow's
+	// leftItsPhase), which answers HANDOFF_NOT_CURRENT_PHASE when the role's completion of that
+	// phase already stands or no role works the issue's phase. A phase that writes none takes no
+	// record, and a completion of such a phase that names one is refused.
+	//
 	// The rating of the plan is held here to its form alone (planRatingOf), which no state of the
 	// issue changes; which completion ends the retro, and so carries a rating or must, is the
 	// workflow's to judge where it ends the retro, on the issue its transaction reads under the
@@ -956,7 +954,25 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		if record.LetsImplementationMove(recorded) && recorded.State != record.PullRequestOpen {
 			return true, false
 		}
-		message := fmt.Sprintf("no open pull request on %s %s; nothing was recorded. Open the pull request and complete again.", issue.GitHubRepo, branch)
+		var message string
+		if record.OnNextChange(*issue) && issue.Merge.Merged() {
+			message = fmt.Sprintf("no open pull request on %s %s. Nothing was recorded. "+
+				"For repository work, open a new pull request. Complete on that new pull request. "+
+				"For a record change outside the repository, use independent results only if this change opened no pull request. "+
+				"For that no-PR route, write your report to your architect as one Dispatch comment on this issue. "+
+				"In that comment, name the exact changed record by its name or link. "+
+				"Give the record's version in that comment. "+
+				"Write the evidence itself in that comment. "+
+				"The evidence is what changed, for a Dispatch document the `Content: sha256:` line that `dispatch doc-read --version <n>` prints, and what you observed in each check you ran. "+
+				"A comment that only repeats this refusal is not the report. "+
+				"A comment that only points to a handoff or another record for the evidence is not the report. "+
+				"Send your architect the comment's link. "+
+				"For that no-PR route, your architect must arrange an independent run and recorded results for the carried failed checks. "+
+				"Stop without an empty pull request or a completion claim. The previous merge does not authorize this completion.",
+				issue.GitHubRepo, branch)
+		} else {
+			message = fmt.Sprintf("no open pull request on %s %s; nothing was recorded. Open the pull request and complete again.", issue.GitHubRepo, branch)
+		}
 		if recorded != nil && recorded.State == record.PullRequestClosed {
 			message += fmt.Sprintf(" pull request #%d is closed; your architect was told and decides this issue's phase.", recorded.Number)
 		}

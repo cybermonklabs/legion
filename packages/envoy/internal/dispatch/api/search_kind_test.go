@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -56,7 +57,7 @@ func kindOf(corpus searchCorpus) map[string]string {
 }
 
 // resultKinds is the kind of each hit, in the order the page lists them.
-func resultKinds(results []model.SearchResult) []string {
+func resultKinds(results []displaymodel.SearchResult) []string {
 	kinds := make([]string, 0, len(results))
 	for _, result := range results {
 		kinds = append(kinds, result.Kind)
@@ -67,7 +68,7 @@ func resultKinds(results []model.SearchResult) []string {
 // kindsPresent is the kinds a page holds, sorted. A test about which kinds a search ranks says
 // nothing about the order they come back in: every match is ranked on one list by one score
 // (searchFusedSQL), so what leads is the best match and not the first kind.
-func kindsPresent(results []model.SearchResult) []string {
+func kindsPresent(results []displaymodel.SearchResult) []string {
 	return slices.Sorted(slices.Values(resultKinds(results)))
 }
 
@@ -149,7 +150,7 @@ func TestSearchByKindKeepsTheProjectLimitAndOffsetRules(t *testing.T) {
 		t.Fatalf("scoped hit owner = %#v, want %s", scoped.Results[0].Owner, first.issueKey)
 	}
 
-	page := func(offset int) model.SearchResponse {
+	page := func(offset int) displaymodel.SearchResponse {
 		t.Helper()
 		body := searchResponse(t, handler, fmt.Sprintf("q=astrolabe&kind=issue&limit=1&offset=%d", offset))
 		if len(body.Results) != 1 || body.Total != 2 || body.Reachable != 2 || body.Limit != 1 || body.Offset != offset {

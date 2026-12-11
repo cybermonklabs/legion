@@ -3,6 +3,7 @@ package intake
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -15,8 +16,9 @@ type StatusChange struct {
 	// Seq is the event's place in its issue's event log.
 	Seq int64
 	// Changed is true for an issue.closed, and for an issue.updated whose payload.changed holds
-	// "status". Every other event is false: a comment, a message, a document version, a claim, and
-	// an issue.updated that moved other fields. Dispatch leaves changed out of an event whose write
+	// "status" (statusChanged, the rule the decoder reads the same event by). Every other event is
+	// false: a comment, a message, a document version, a claim, an issue.created, and an
+	// issue.updated that moved other fields. Dispatch leaves changed out of an event whose write
 	// moved no field (its IssueEventPayload carries the list with omitzero), so a write of the
 	// status the issue already shows is false too.
 	Changed bool
@@ -44,7 +46,7 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return StatusChange{}, fmt.Errorf("decode Dispatch event: %w", err)
 	}
-	change := StatusChange{Seq: event.Seq, Actor: dispatch.Actor(event.Actor), DaemonActor: event.daemonActor(), Changed: event.Type == "issue.closed"}
+	change := StatusChange{Seq: event.Seq, Actor: dispatch.Actor(event.Actor), DaemonActor: event.daemonActor()}
 	if event.Type != "issue.updated" && event.Type != "issue.closed" {
 		return change, nil
 	}
@@ -58,10 +60,19 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 		}
 	}
 	change.WriteID = issue.WriteID
-	if event.Type == "issue.updated" {
-		change.Changed = slices.Contains(issue.Changed, "status")
-	}
+	change.Changed = statusChanged(event.Type, issue.Changed)
 	return change, nil
+}
+
+// statusChanged is the one rule of whether a Dispatch event of type typ, whose payload's changed
+// list is changed, changed its issue's status: an issue.closed, or an issue.updated whose changed
+// holds "status". StatusChangeOf reads an event of the log by it, and the decoder reads an event of
+// the stream by it (DispatchIssue.StatusChanged), so the workflow and the outbox's set-back judge
+// one event alike. An issue.updated with no changed list says false: Dispatch sends none for a write
+// that moved no field, and an event of an older Dispatch carries none. An issue.closed says true
+// whatever its payload carries.
+func statusChanged(typ string, changed []string) bool {
+	return typ == "issue.closed" || typ == "issue.updated" && slices.Contains(changed, "status")
 }
 
 // FirstStatusChange is the first event of events, an issue's Dispatch event log after some
@@ -123,6 +134,37 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 		}
 	}
 	return newest, nil
+}
+
+// StatusChangeTo is a status change of an issue's Dispatch event log (StatusChange) with the status
+// the event leaves the issue at, which StatusChange does not carry.
+type StatusChangeTo struct {
+	StatusChange
+	Status string
+}
+
+// NewestStatusChangeTo is the newest event of events, an issue's Dispatch event log after some
+// sequence as dispatch.Client.EventsAfter serves it, oldest first, that changed the issue's status,
+// whoever made it (NewestStatusChange over the whole page), with the status that event leaves the
+// issue at, as walkIssueEvents gives it for the issue event of the same sequence; nil for none.
+// StatusChange carries no status, so the two reads of the same events are paired by sequence. The
+// outbox asks it of the events after a set-back it finishes without writing (the daemon's
+// finishUnwritten), to tell whether the newest move is a person's move to an accepted status. An
+// event either read cannot decode is that read's error.
+func NewestStatusChangeTo(events []json.RawMessage) (*StatusChangeTo, error) {
+	change, err := NewestStatusChange(events, math.MaxInt64)
+	if err != nil || change == nil {
+		return nil, err
+	}
+	for event, err := range walkIssueEvents(events) {
+		if err != nil {
+			return nil, err
+		}
+		if event.Seq == change.Seq {
+			return &StatusChangeTo{StatusChange: *change, Status: event.Status}, nil
+		}
+	}
+	return nil, fmt.Errorf("Dispatch event %d changed the issue's status, and the issue events of its page hold no event of that sequence", change.Seq)
 }
 
 // NeedsEventLog says whether the fact's preparation reads the issue's Dispatch event log: a

@@ -32,8 +32,10 @@ type DecisionIssueFailure struct {
 
 // DecisionIssueLeft is an issue the third phase left for a later pass with nothing of it written:
 // a document of it owes its block index (Reason, errBlockIndexOwed), and the pass after the
-// block-index reconciliation has indexed that document takes it. It is no failure, and no
-// section count: DecisionIssue.Left counts the sections a pass that converted an issue left.
+// block-index reconciliation has indexed that document takes it. The decisions document a pass
+// takes out of its retirement leaves no issue so: that pass brings its block index current itself
+// (restoreIssueDecisions). It is no failure, and no section count: DecisionIssue.Left counts the
+// sections a pass that converted an issue left.
 //
 // kept for one release: decisions-step
 type DecisionIssueLeft struct {

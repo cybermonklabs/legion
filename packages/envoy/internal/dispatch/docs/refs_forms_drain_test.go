@@ -505,6 +505,71 @@ func TestTheFormsDrainDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) 
 	}
 }
 
+// A document the forms drain remembered live ahead and that is then retired is settled as gone by
+// the next pass with the same memo: the pass reads the retirement before the memo
+// (ReconcileRefsForms), so it counts the document gone, not live ahead, and settles its row of the
+// forms queue with no index (drainFormsDocument), and the row stays settled on a later pass. The
+// retirement leaves the document's pending settlement as it is (RetireDocument), so the document
+// still stands as the memo found it: at the same version, with the same settlement mark and no
+// room resident. Neither pass changes anything else of the document: its document_block_versions
+// row, its block rows and its block references stay as the retirement left them.
+func TestTheFormsDrainSettlesTheRowOfADocumentRetiredAfterItWasRememberedLiveAhead(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	ctx := context.Background()
+	notes := createOwedDocument(t, database, service, "CORE-1", "", "notes", "The plan: dispatch://CORE-2/plan.\n", "Old text.\n")
+	closeDocumentRoom(t, service, notes)
+	liveAhead := newFormsLiveAhead()
+	pass := func() RefsFormsTick {
+		t.Helper()
+		tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, liveAhead)
+		if err != nil {
+			t.Fatalf("forms drain pass: %v", err)
+		}
+		return tick
+	}
+	row := "artifact " + notes
+
+	if first := pass(); first.LiveAhead != 1 || first.Documents != 0 || len(liveAhead.documents) != 1 {
+		t.Fatalf("first pass = %#v remembering %v, want the notes live ahead and remembered", first, liveAhead.documents)
+	}
+	retireAsItStands(t, database, notes, "the notes")
+	listed, retired, err := service.latestDocumentVersion(ctx, notes)
+	if err != nil || !retired || !service.stillLiveAhead(liveAhead.documents, listed) {
+		t.Fatalf("after the retirement the notes read as %+v, retired %t (%v), against the memo %v; want them retired and as the memo found them: this test proves nothing of the memo",
+			listed, retired, err, liveAhead.documents)
+	}
+	stand := blockStandRow(t, database, notes)
+	held := indexHeldOf(t, database, notes)
+	assertNothingElseChanged := func(what string) {
+		t.Helper()
+		if after := blockStandRow(t, database, notes); after != stand {
+			t.Errorf("%s moved the notes' document_block_versions row from %s to %s, want it as the retirement left it", what, stand, after)
+		}
+		assertIndexHeldAsBefore(t, database, notes, held, what, "the notes'")
+	}
+
+	second := pass()
+	if second.Gone != 1 || second.LiveAhead != 0 || second.Documents != 0 || second.Unindexed != 0 || second.OwedTexts != 0 {
+		t.Errorf("the pass after the retirement = %#v, want the notes counted gone, not live ahead, and their row settled", second)
+	}
+	if _, owed := formsOwedRows(t, database)[row]; owed {
+		t.Errorf("after the pass that followed the retirement the forms queue still owes the notes")
+	}
+	if len(liveAhead.documents) != 0 || len(liveAhead.rows) != 0 {
+		t.Errorf("after the pass that followed the retirement the drain still remembers %v, want nothing", liveAhead.documents)
+	}
+	assertNothingElseChanged("the pass after the retirement")
+
+	if later := pass(); later.Gone != 0 || later.LiveAhead != 0 || later.Documents != 0 || later.Unindexed != 0 || later.OwedTexts != 0 {
+		t.Errorf("the later pass = %#v, want nothing owed and nothing drained", later)
+	}
+	if _, owed := formsOwedRows(t, database)[row]; owed {
+		t.Errorf("after the later pass the forms queue owes the notes again, want their row still settled")
+	}
+	assertNothingElseChanged("the later pass")
+}
+
 // A version's index whose block pass loses the revision fence writes no block of the version
 // (refs.BlockIndexing.Queue queues nothing for it), so its reconciliation settles nothing of the
 // forms queue either: the document's row stays owed for the next pass, as the block index's own

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -1976,8 +1977,8 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 	)
 	claimant, observer := trailingListeners(t)
 	// route is POST /v1/roles/set on d, through a handler whose log is the row's own.
-	route := func(d *listenerDeps) (*bytes.Buffer, func(body string) *httptest.ResponseRecorder) {
-		logs := &bytes.Buffer{}
+	route := func(d *listenerDeps) (*logtest.Buffer, func(body string) *httptest.ResponseRecorder) {
+		logs := &logtest.Buffer{}
 		handler := roleSetHandler(d, "test-machine", logging.NewWithWriter("test", logs))
 		return logs, func(body string) *httptest.ResponseRecorder {
 			recorder := httptest.NewRecorder()

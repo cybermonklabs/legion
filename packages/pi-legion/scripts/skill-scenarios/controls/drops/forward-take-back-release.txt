@@ -1,0 +1,1 @@
+To run the child under it now, unless the ancestor's pull request has merged, ask the merger, which works the ancestor's phase `merging`, to take it back with `request_backward_move` (the retro moves no work back, so an ancestor in `retro` waits for its merger), or call the same operation again once that ancestor has closed, where it is not the tree's root. 

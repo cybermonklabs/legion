@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -22,7 +23,7 @@ import (
 // recordResultAsSession records one result as a session rather than as a person: the shared
 // bearer token proves no session, so the session names itself in actor, and check_results.session
 // then holds it. That session is the first of the three callers a retraction admits.
-func recordResultAsSession(t *testing.T, handler http.Handler, issue, session string, body map[string]any) model.CheckResult {
+func recordResultAsSession(t *testing.T, handler http.Handler, issue, session string, body map[string]any) displaymodel.CheckResult {
 	t.Helper()
 	body["actor"] = map[string]any{"kind": "session", "id": session}
 	response := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body)

@@ -33,15 +33,6 @@ web lane, 13 to 44 s in the web-cold lane and 28 to 229 s in the harness lane: 2
 times the fastest. Taken once, those maxima would give 69, 9 and 136 minutes in place of 70, 10
 and 140. The job budget stays a backstop behind the step's, and decides no verdict.
 
-`packages/dispatch/e2e/__tests__/unit-repeat-budgets.test.ts`, which the dashboard job of
-`ci.yaml` runs on every change to the workflow, holds each lane's three budgets to exactly those
-rules, and holds the job and the step to the matrix's values. So a budget raised or cut with no
-new measurement fails it, and so does a measurement written with no budget set again from it.
-Its controls plant each fault in a parsed copy of the workflow, a step above and a step below
-each budget's rule as worked out from that lane's own measurements, and name the lane and the
-rules that fail. They repeat no measured number. So a new reading changes the matrix and these
-notes and no line of the test.
-
 ### What was measured, on 2026-11-20 to 2026-11-22
 
 The step times of every leg of 31 runs of the workflow, read from
@@ -267,8 +258,7 @@ tool is told of it, and the runner's own signals reach the tool too:
   names run runs to its bound (10 s, 20 s), the runner kills `timeout` 10 s after its SIGINT, and
   the step ends while the tool, its grandchild, goes on and writes its report: the step's log then
   need not hold the tool's errors, and the "Upload the report" step, which runs after a cancel too,
-  holds the report only where the tool wrote it first. `unit-repeat.test.ts` sends the SIGINT to
-  the workflow's own step text under `bash -e`, as the runner does.
+  holds the report only where the tool wrote it first.
 
 ### When Bun ends early, with no stop
 
@@ -295,8 +285,7 @@ That reading is the step's own `run:` text with the harness leg's values, two re
 deadline, over that copy, under a 40 s `timeout` that stands in for GitHub's step budget: the leg
 ended after 12 s and named the row. The seed is drawn afresh for each run, so the row's place
 moves with it. The workflow before this deadline, at main `1c7c825367` and at `5570d0acd2`, ran
-the same copy to the whole 40 s and printed no error and no report. `unit-repeat.test.ts` drives
-the same stop through the tool on every change to it.
+the same copy to the whole 40 s and printed no error and no report.
 
 What a stop cannot name, and what it names with care:
 
@@ -332,9 +321,8 @@ A stop has two bounds of its own, each a hang guard that decides no verdict:
   them, so the bound ends only a run that never prints them.
 
 A caller sets them with `DISPATCH_UNIT_REPEAT_STOP_GRACE_MS` and
-`DISPATCH_UNIT_REPEAT_NAMES_BOUND_MS`, as `unit-repeat.test.ts`'s stop rows do, so that neither
-decides a row's verdict; the one row that holds a names run which can never print to its bound
-sets that bound to 2 s. Each default is at least three times the largest reading of its kind.
+`DISPATCH_UNIT_REPEAT_NAMES_BOUND_MS`, each a whole number of milliseconds. Each default is at
+least three times the largest reading of its kind.
 
 The readings were taken on 2026-11-20, from 19:42Z to 19:58Z, on the dev box, at its own load of
 383 to 671. They come from nine legs, three of each lane, each in this tree's
@@ -357,3 +345,50 @@ reading short.
 - **Inside the kill-after:** the grace, the 2 s the tool then gives a pipe to close, the names
   bound and the 2 s it gives that run's pipe come to 34 s, inside the 60 s that the step's
   `timeout --kill-after` gives the tool after the stop.
+
+## A file whose runs cannot end by the deadline
+
+The historical readings below come from #5333, not a measurement of the current head.
+
+Bun runs every run of a test file one after another, in the one worker that loaded it, so a file
+whose one run takes long holds its worker for that run times the reruns, whatever the other
+workers do. A deadline then stops the leg with every row passing, and names only the row that was
+running at that moment, which reads as a hang.
+
+That is what held every harness leg of runs 45178675944, 45187075981, 45219952088, 45274062391
+and 45276453023 (2026-11-23) to its 7,800 s deadline. In each of their 15 legs
+`e2e/__tests__/outside-agent-codex.test.ts` was in its run 13 to 18 of 20 at the stop, with no
+row failed and the row in hand 2.1 to 24.4 s in. Read from each leg's `progress.jsonl`, each run
+of that file that ended took 439 to 493 s, from its first run to its last, and no row of it more
+than 57 s: its 20 runs alone take at least 8,780 s. In the 59 to 65 file legs, every other file
+had ended by 3,853 to 5,951 s. Its rows waited on fixed sleeps in the leg and its stand-ins, which
+#5247 ended on their facts. At a merge of main with #5247 the same file took about 66 to 78 s a
+run, and three harness legs in build-cluster pods on 4 CPUs ended by themselves in 1,961, 2,119
+and 2,514 s.
+
+So the tool takes the leg's deadline too (`--deadline`, the same `deadline_seconds` the step gives
+`timeout`). While Bun runs it reads the lines the progress file gained, nominally every 5 s, and
+for each file with a run ended projects the soonest its last run can end: the end of its latest
+ended run, then each run still to come as fast as its fastest ended one. Where that comes past the
+deadline, the leg cannot pass unless a later run of the file is faster than every one before it,
+and the tool stops it then, as the deadline's SIGTERM would: the report, the
+step summary and one `::error` for each such file name the file, its runs ended of the reruns, its
+fastest run and the projection, before the files that were running, with the command that runs its
+runs again. The tool exits 1.
+
+What the projection does not do:
+
+- A file whose projection stays inside the deadline does not trigger a stop.
+  Another file's projection can still stop the whole leg.
+  The tool takes each run to come as fast as the fastest that ended, so a file triggers a stop only where it could end in time only by a later run faster than every earlier one: a first run much slower than all the runs after it can stop a leg that would have fit.
+  It counts from Bun's start, a little after the step's `timeout` starts its count (the contracts build runs first), which errs toward no stop too.
+- It reads one file's runs, not the lane's: a leg whose files each fit but whose sum on the
+  runner's workers does not still runs to the deadline, which names the files then running.
+- It decides no row's verdict. Like the budgets, it only ends a leg its projection says will not
+  end in time.
+- It needs one run of the file to end. A first run that never ends is the deadline's to stop.
+- Without `--deadline`, as in a run by hand, it projects nothing.
+
+`DISPATCH_UNIT_REPEAT_PROJECTION_MS` sets how often it reads, nominally (5,000 ms by default).
+Each read decides from the runs that had ended by then.
+A nonempty value that is not a whole number of milliseconds of at least 1 is refused with exit 2 before Bun starts, even without `--deadline`.

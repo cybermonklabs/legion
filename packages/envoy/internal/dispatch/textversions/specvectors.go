@@ -38,8 +38,9 @@ import (
 // first sweep of each hold, and then the keys of the issues whose versions the fill wrote since
 // (filler.keep). SweepToEnd runs one whole first sweep, for tests and tools.
 const (
-	// sweepRows and sweepBytes bound one batch of the pass: at most 200 issue rows, and at most
-	// 2 MB of the vectors it reads, each row's stored search and its spec version's
+	// sweepRows and sweepBytes are the bounds of one batch of the pass and of the restore that
+	// newFiller gives (filler.maxSweepRows, filler.maxSweepBytes): at most 200 issue rows, and at
+	// most 2 MB of the vectors it reads, each row's stored search and its spec version's
 	// artifact_versions.search as pg_column_size gives them, which reads no TOAST value. The first
 	// row is in the batch whatever its bytes, so a row whose vectors pass the bound alone is a
 	// batch alone.
@@ -153,7 +154,7 @@ const specVectorBoundSQL = `pg_column_size(w.head) + pg_column_size(w.spec) >= 1
 // mark, read once (m: spec_vector and spec_vector_bytes, null for a row with none); whether it is
 // unmarked and replaced (a later row of the same issue), the mark tested first, so a marked row
 // reads no later row; and, for a row that is both, the bytes of its vectors, its own stored search
-// and its spec version's (sweepBytes), as pg_column_size gives them of the stored values.
+// and its spec version's (filler.maxSweepBytes), as pg_column_size gives them of the stored values.
 const sweepCandidatesSQL = `
 	  left join lateral (
 	    select s.spec_vector, s.spec_vector_bytes from public.search_text_versions_spec s
@@ -336,7 +337,7 @@ type sweepResult struct {
 	keys int
 	// examined is how many rows the batch decided or left, of which narrowed it narrowed and marked
 	// 'version', keptWhole it marked 'row' and left it left for a later sweep; bytesRead is what
-	// their vectors count against sweepBytes, and bytesBefore and bytesAfter the bytes of the
+	// their vectors count against maxSweepBytes, and bytesBefore and bytesAfter the bytes of the
 	// narrowed rows' vectors before and after.
 	examined, narrowed, keptWhole, left int
 	bytesRead, bytesBefore, bytesAfter  int64
@@ -403,7 +404,7 @@ func (f *filler) reportChanged(count int, rows []changedSpecVector) {
 	f.logger.Error(changedMessage, "count", count, "rows", named)
 }
 
-// sweepRow is a row a batch takes, and its vectors' bytes (sweepBytes).
+// sweepRow is a row a batch takes, and its vectors' bytes (filler.maxSweepBytes).
 type sweepRow struct {
 	key   sweepKey
 	bytes int64
@@ -411,15 +412,15 @@ type sweepRow struct {
 
 // batchFull is whether a batch of the pass or of the restore that has taken rows rows, of
 // bytesRead bytes of vectors, is full before a row of bytes more: it holds maxSweepRows rows, or
-// it holds one and the row would take it past sweepBytes. The first row is in a batch whatever its
-// bytes, so a row whose vectors pass the bound alone is a batch alone.
+// it holds one and the row would take it past maxSweepBytes. The first row is in a batch whatever
+// its bytes, so a row whose vectors pass the bound alone is a batch alone.
 func (f *filler) batchFull(rows int, bytesRead, bytes int64) bool {
-	return rows == f.maxSweepRows || (rows > 0 && bytesRead+bytes > sweepBytes)
+	return rows == f.maxSweepRows || (rows > 0 && bytesRead+bytes > f.maxSweepBytes)
 }
 
 // sweepFrom writes one batch of a first sweep: it reads at most sweepKeysRead keys of issue rows
 // after the key after, in the primary key's order, and takes of them the replaced and unmarked
-// rows within the batch's bounds (maxSweepRows, sweepBytes). It reads them in pages of
+// rows within the batch's bounds (maxSweepRows, maxSweepBytes). It reads them in pages of
 // maxSweepRows+1 keys (sweepFromQuery), each after the last key the one before read, and reads
 // another only while no bound has cut it, the last page came back full and it has read fewer than
 // sweepKeysRead keys, so a batch that a bound cuts reads no page past the one it was cut in. The
@@ -478,11 +479,11 @@ func (f *filler) sweepFrom(ctx context.Context, after sweepKey) (sweepResult, er
 }
 
 // sweepKeys writes one batch over the replaced and unmarked rows of the issues keys, by the
-// primary key's prefix (kind, id), within the batch's bounds (maxSweepRows, sweepBytes): the work
-// of the pass once a first sweep has ended, over the issues whose versions the fill wrote since.
-// It takes no row the decision would leave for a later sweep (sweepKeysQuery), so the rows one
-// batch takes are marked and the next batch of the round takes others. Its full is whether it left
-// rows it can take for another batch.
+// primary key's prefix (kind, id), within the batch's bounds (maxSweepRows, maxSweepBytes): the
+// work of the pass once a first sweep has ended, over the issues whose versions the fill wrote
+// since. It takes no row the decision would leave for a later sweep (sweepKeysQuery), so the rows
+// one batch takes are marked and the next batch of the round takes others. Its full is whether it
+// left rows it can take for another batch.
 func (f *filler) sweepKeys(ctx context.Context, keys []string) (sweepResult, error) {
 	return f.sweep(ctx, false, func(ctx context.Context, tx pgx.Tx, result *sweepResult) ([]sweepRow, error) {
 		rows, err := tx.Query(ctx, sweepKeysQuery, keys, f.maxSweepRows+1)

@@ -253,6 +253,20 @@ projects:
 #                                      # refuses acme/a -> acme/b beside acme/c -> d/c.
 #                                      # legion config check prints one line
 #                                      # per pair, to read the equivalence back before a transfer.
+# prepush_repositories:                # optional: the repositories whose pushes from a pod run
+#   - https://github.com/acme/widgets.git # the push step, each a repository URL. A file
+#                                      # that names no key trusts none, as
+#                                      # prepush_repositories: [] does, so no push runs the
+#                                      # step until a repository is listed. A github.com URL
+#                                      # matches a push to that owner and name, compared without
+#                                      # case, in any spelling git writes it in (https, ssh or
+#                                      # git@github.com:<owner>/<name>); another host's URL
+#                                      # matches a push to that exact URL alone. The daemon
+#                                      # writes the list into every role's gh bundle as the
+#                                      # read-only prepush-repositories.txt; a pod made before
+#                                      # the key reads none, and trusts none until its next pod.
+#                                      # The loader refuses an entry that is no repository URL,
+#                                      # naming the key and the entry's index.
 # hooks:                               # optional: the words the daemon puts in front of an
 #   - name: work-back                  # issue's workers when its work keeps going back to an
 #     on: work_back                    # earlier phase. A file that names no hooks key runs this

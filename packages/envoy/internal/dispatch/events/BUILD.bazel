@@ -15,8 +15,10 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/events",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -38,6 +40,7 @@ go_test(
     ],
     embed = [":events"],
     deps = [
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

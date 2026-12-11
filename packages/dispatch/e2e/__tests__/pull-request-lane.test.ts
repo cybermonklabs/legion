@@ -1,12 +1,12 @@
 /** The budget the pull-request lane is held to, read from the config the lane runs.
  *
  *  `.github/workflows/dispatch-browser.yaml`'s shard job runs the pull-request lane as
- *  `--project=chromium --project=iphone --project=stub --project=stub-phone` with
- *  `--grep=(^|\s)@pr(\s|$)`, and the full lane as every project with no grep. This lists the
- *  config exactly that way - the grep is `tagged("pr")`'s own source, so the two readings of
- *  the lane cannot select different rows - and holds the lane to two numbers, so a row added
- *  without a thought about which lane answers it fails here rather than on the day the lane is
- *  ten minutes slower than it was.
+ *  `--project=chromium --project=iphone --project=stub --project=stub-phone
+ *  --project=stub-layout` with `--grep=(^|\s)@pr(\s|$)`, and the full lane as every project with
+ *  no grep. This lists the config exactly that way - the grep is `tagged("pr")`'s own source, so
+ *  the two readings of the lane cannot select different rows - and holds the lane to two
+ *  numbers, so a row added without a thought about which lane answers it fails here rather than
+ *  on the day the lane is ten minutes slower than it was.
  *
  *  The budget is dispatch://INFRA-1407's R1: 350. It was 330 for a while, twenty rows held for
  *  dispatch://INFRA-1410 and dispatch://INFRA-1511, and both of those are done.
@@ -34,7 +34,7 @@ import { listing, projectArguments, retained } from "./playwright-listing";
 
 /** Three listings read one config: the pull-request rows, the default selection for the stubbed
  *  rows, and the full lane's actual projects. Start them here so collection runs concurrently.
- *  Both stubbed projects are in the default selection. The full listing also holds the rows
+ *  The three stubbed projects are in the default selection. The full listing also holds the rows
  *  that the full lane runs instead of a second copy of the pull-request lane. */
 const lane = retained(
   listing(import.meta.url, "e2e/playwright.config.ts", {}, [

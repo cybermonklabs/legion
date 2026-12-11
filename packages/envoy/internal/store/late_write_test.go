@@ -10,12 +10,12 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // lateKeyWrite runs late, once, before the first write through it of key (Put, Create or Update)
@@ -72,6 +72,7 @@ func createdAndDeleted(t *testing.T, raw natsgo.KeyValue, key string, value []by
 // (ErrInterestPlanConflict), and the bucket still holds no record for the session. The plan made
 // again over the bucket reads the delete, and its write lands over that delete.
 func TestALatePlannedInterestWriteIsRefusedOverADeleteMadeAfterItsPlan(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	reg, kv := coldRegistry(t, conn)
@@ -129,6 +130,7 @@ func TestALatePlannedInterestWriteIsRefusedOverADeleteMadeAfterItsPlan(t *testin
 // (IfClaimRevision), so it is answered *ErrRoleClaimRevisionMismatch, on which it decides once
 // more.
 func TestALateSoftClaimIsRefusedOverAReleaseMadeAfterItsRead(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	reg, _ := coldRegistry(t, conn)
@@ -199,6 +201,7 @@ func (kv *returnedKeyWrite) back(key string) {
 // the release's delete marker, updates at that marker's revision (nats.go@v1.55.0 kv.go:729-739)
 // and lands.
 func TestALateOutrightClaimItsCallerAbandonedIsRefusedOverAReleaseMadeAfterItsRead(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	reg, _ := coldRegistry(t, conn)
@@ -224,11 +227,7 @@ func TestALateOutrightClaimItsCallerAbandonedIsRefusedOverAReleaseMadeAfterItsRe
 	if late.writes == 0 {
 		t.Fatal("the claim never reached its write, so nothing overtook it")
 	}
-	select {
-	case <-late.returned:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the abandoned claim's write never came back from the bucket")
-	}
+	testwait.Receive(t, "the abandoned claim's write to come back from the bucket", late.returned)
 	if stood := storedRoleClaim(t, reg, role); stood.HolderSessionID != "" {
 		t.Fatalf("the role is held by %q at revision %d after the abandoned outright claim (answered %v): the claim read on no record landed over the release made after its read",
 			stood.HolderSessionID, stood.Revision, err)
@@ -246,6 +245,7 @@ func TestALateOutrightClaimItsCallerAbandonedIsRefusedOverAReleaseMadeAfterItsRe
 // that race twice, since it conditions such a claim on the revision it decided on, 0
 // (IfClaimRevision).
 func TestALateConditionalClaimOverAClaimAndItsReleaseSaysItsWriteLost(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	reg, _ := coldRegistry(t, conn)

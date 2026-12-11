@@ -13,4 +13,6 @@
 -- merge state, there is nothing in the row to derive one from, and the daemon's next read of the
 -- pull request fills it. '' is also what tells a row never read from one GitHub answered 'unknown'
 -- on while it was still computing the merge.
+--
+-- It carries no way back.
 alter table pull_requests add column merge_state text not null default '';

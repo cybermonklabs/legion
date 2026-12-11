@@ -116,7 +116,7 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 					t.Errorf("%s answered the %ss %v by meaning; a search of the present reads no %s window", row.target, kind, hits, kind)
 				}
 			}
-			w.served.detached.wait()
+			w.served.detached.Wait()
 			if record := oneSearchRecord(t, w.database, "id = $1::uuid", answer.record); record.Shape != row.shape {
 				t.Errorf("%s ran the shape %q, want %q", row.target, record.Shape, row.shape)
 			}
@@ -199,7 +199,7 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRunsItsKeywordStatemen
 			if !maps.EqualFunc(answer.hits, row.want, slices.Equal[[]string]) {
 				t.Errorf("%s answered %v, want %v", row.target, answer.hits, row.want)
 			}
-			served.detached.wait()
+			served.detached.Wait()
 			record := oneSearchRecord(t, database, "id = $1::uuid", answer.record)
 			embedded := slices.Contains(searchStepNames(record.Steps), searchStepEmbed)
 			if record.Shape != row.shape || embedded != (row.shape != searchShapeKeyword) {

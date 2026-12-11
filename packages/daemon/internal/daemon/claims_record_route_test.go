@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,12 +21,28 @@ import (
 // other issues and trees, each issue's record equals its entry in the whole state the same source
 // answers (source.State), its slot state and stall arms included; each statement of claims the
 // record sends is a line of the inventory, none reads every claim of the project or a page of
-// them, and none names an issue of the history.
+// them, and none names an issue of the history. One issue holds an observation of a pod that no
+// path could read and a person's confirmation of it, which its record carries as its entry does.
 func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	r := newObservedRig(t)
 	seedHistory(t, r.pool, false)
+	// The records of a pod of LEGION-174 that no path could read, keyed on the claim token's
+	// spelling of the project, as the idle rule writes them.
+	const withRecords = "LEGION-174"
+	if _, err := r.pool.Exec(ctx, `insert into workspace_no_reader_observations
+		(project, issue, pod_uid, operation, evidence, observed_at, architect_outbox_id, controller_outbox_id)
+		values ('legion', $1, 'pod-unread', 'idle_release', '{"architect: the shim refused workspace-work"}', $2, 900001, 900002)`,
+		withRecords, observedAt.Add(-20*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `insert into workspace_release_confirmations
+		(project, issue, pod_uid, caller_kind, confirmed_by, reason, confirmed_at, started_row)
+		values ('legion', $1, 'pod-unread', 'operator', 'operator', 'the record route test', $2, 0)`,
+		withRecords, observedAt.Add(-10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 	trace := &claimsTrace{}
 	traced := tracedStore(t, r.pool.Config().ConnString(), trace)
 	src := r.src
@@ -49,6 +66,9 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	})
 	if len(whole.Issues) == 0 {
 		t.Fatal("the whole state holds no issue: this proves nothing")
+	}
+	if view := whole.Issues[withRecords].PodReleaseRecords; view == nil || len(view.Observations) != 1 || len(view.Confirmations) != 1 {
+		t.Fatalf("the whole state's %s carries the release records %+v, want one observation and one confirmation: this proves nothing", withRecords, view)
 	}
 	for _, key := range r.keys {
 		inState, recorded := whole.Issues[key]

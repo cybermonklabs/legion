@@ -45,14 +45,16 @@ var stateKinds = record.LaneKinds(record.LaneState)
 // stateRig is the outbox of project LEGION, token legion, over a database of its own: it writes
 // through a record store whose state events are on and wake nothing, publishes through the
 // package's recording publisher (outboxPublisher) and logs as JSON into logged. stateURL is where
-// GET /legion/v1/state is served over the same database, once serveState serves it.
+// GET /legion/v1/state is served over the same database, once serveState serves it, and
+// stateClient is that server's own client, whose transport is no other test's.
 type stateRig struct {
-	pool      *store.Pool
-	records   *record.Postgres
-	publisher *outboxPublisher
-	runner    *outbox
-	logged    *syncBuffer
-	stateURL  string
+	pool        *store.Pool
+	records     *record.Postgres
+	publisher   *outboxPublisher
+	runner      *outbox
+	logged      *syncBuffer
+	stateURL    string
+	stateClient *http.Client
 }
 
 func newStateRig(t *testing.T) *stateRig {
@@ -92,14 +94,23 @@ func (r *stateRig) serveState(t *testing.T, view source) *store.Store {
 	view.reports = func() map[claim.Token]capabilities.Report { return nil }
 	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{State: &view, StateTransactions: st.Pool(), Log: quietLogger()}).Handler)
 	t.Cleanup(server.Close)
-	r.stateURL = server.URL
+	r.stateURL, r.stateClient = server.URL, server.Client()
 	return st
 }
 
 // getState is the body GET /legion/v1/state serves now (serveState), which a case expects served.
+// The request goes through the server's own client (stateClient), not http.DefaultTransport, which
+// another test's server's Close reaches, and waits for its reply under replyContext, cancelled once
+// the body is read.
 func (r *stateRig) getState(t *testing.T) []byte {
 	t.Helper()
-	response, err := http.Get(r.stateURL + "/legion/v1/state")
+	ctx, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, r.stateURL+"/legion/v1/state", nil)
+	if err != nil {
+		t.Fatalf("build the state request: %v", err)
+	}
+	response, err := r.stateClient.Do(request)
 	if err != nil {
 		t.Fatalf("GET the state: %v", err)
 	}

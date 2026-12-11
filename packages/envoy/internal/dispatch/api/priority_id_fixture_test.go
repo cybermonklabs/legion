@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 )
@@ -152,7 +153,7 @@ func TestPriorityIDFromTitleThroughTheRoute(t *testing.T) {
 				title, response.Code, response.Body.String(), priorityCase.ID)
 			continue
 		}
-		made := decodeBody[model.Priority](t, response)
+		made := decodeBody[displaymodel.Priority](t, response)
 		if made.ID != priorityCase.ID {
 			t.Errorf("the title %q is written under the id %q, want %q", title, made.ID, priorityCase.ID)
 		}

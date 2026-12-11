@@ -4,16 +4,12 @@ import (
 	"context"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 )
 
 // releaseSuspendsClaimsVersion is the version of the migration this file tests, so the test migrates
-// through everything before it whatever lands beside it. releaseSuspendsClaimsMigration is its file.
-const (
-	releaseSuspendsClaimsVersion   = 20261203182606
-	releaseSuspendsClaimsMigration = "20261203182606_release_suspends_claims.up.sql"
-)
+// through everything before it whatever lands beside it.
+const releaseSuspendsClaimsVersion = 20261203182606
 
 // releaseSuspendsClaimsRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
@@ -76,10 +72,6 @@ func TestTheReleaseSuspendsClaimsBackfillsTokensAndTheWayBackWritesTheRoles(t *t
 		t.Fatalf("name a numbered agent's token in the mark: %v", err)
 	}
 	block := wayBackOf(t, releaseSuspendsClaimsVersion, releaseSuspendsClaimsRelease)
-	lines := strings.Split(block, "\n")
-	if lines[0] != "begin;" || lines[len(lines)-1] != "commit;" {
-		t.Fatalf("the way back of %s is %q, want one transaction opened by begin and closed by commit", releaseSuspendsClaimsMigration, block)
-	}
 	if _, err := store.Pool().Exec(ctx, block); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}

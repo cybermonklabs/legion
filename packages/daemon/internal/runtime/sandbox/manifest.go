@@ -862,14 +862,17 @@ func kubeletEscape(text string) string {
 
 // The gh volumes come from the same Secret as the launcher token, so the refresher's one Update
 // reaches the role's gh directory. A projection's items are fixed for the pod's life, so a pod
-// holds the directories of its creation. A launch with no directory gets an empty directory
-// instead, the pairs file included: a Secret projection with no items would project every key of
-// the Secret, the launcher token among them.
+// holds the directories of its creation. Beside the directories every projection holds the
+// bundle's pairs file and the deployment's trusted list in its root (ghconfig.PairsFile,
+// ghconfig.PrepushRepositoriesFile), at the volume's mode 0440, like every file of it. A launch
+// with no directory gets an empty directory instead, the pairs file and the list included: a
+// Secret projection with no items would project every key of the Secret, the launcher token
+// among them.
 func (r *Runtime) volumes(l launch) []corev1.Volume {
 	providers, _ := r.providers()
 	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
 	roleVolumes := make([]corev1.Volume, 0, len(l.roles)*4)
-	ghItems := make([]corev1.KeyToPath, 0, 2*len(l.gitHubDirs)+1)
+	ghItems := make([]corev1.KeyToPath, 0, 2*len(l.gitHubDirs)+2)
 	for _, dir := range l.gitHubDirs {
 		ghItems = append(ghItems,
 			corev1.KeyToPath{Key: GitHubHostsKey(dir), Path: dir + "/" + ghconfig.HostsFile},
@@ -877,7 +880,8 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 		)
 	}
 	if len(ghItems) > 0 {
-		ghItems = append(ghItems, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile})
+		ghItems = append(ghItems, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile},
+			corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile})
 	}
 	for _, role := range l.roles {
 		roleVolumes = append(roleVolumes,

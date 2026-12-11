@@ -45,8 +45,8 @@ type baseRead struct {
 // read that took the pull request up before a later request changes nothing that request put;
 // alone, whether a query that asked for it alone failed, which has it asked for alone until GitHub
 // answers it, so a pull request GitHub cannot answer in time costs no other its read; and its own
-// ladder of reads after its climb or its handover, as one pull request's follow was
-// (dispatch://INFRA-4374 R4): attempt, the reads on that ladder so far, wait, the wait before the
+// ladder of reads after its climb or its handover:
+// attempt, the reads on that ladder so far, wait, the wait before the
 // next one, and due, when that one is due. A pull request is read on its ladder no sooner than it
 // is due, and a climb of other pull requests leaves its ladder as it is. once is a place owed one
 // read and no more: a push to the base of an issue in merging (classify.MergeStateReadOnce), whose
@@ -80,7 +80,7 @@ func baseReadKey(repo ghrepo.Repository, base string) string {
 // (workflow's basePush, the engine's Config.ReadBaseMergeStates): a read of GitHub's merge state
 // for each of reads, the pull requests on that base the push owes a read, each named by its
 // repository and number (pullRead), which a push onto the base can turn behind or conflicting with
-// it while GitHub sends no event of the pull request itself (dispatch://INFRA-4374 R0, R4). Two
+// it while GitHub sends no event of the pull request itself. Two
 // pull requests of one issue on the base are two reads, whichever repository they are of. They are
 // read in one batch, a climb of the base's reads (queueBaseReads): GraphQL queries of baseReadChunk
 // pull requests each, asked for by number, rather than one GET /pulls/{number} of each. A read
@@ -137,7 +137,7 @@ func (w *workflowRuntime) queueBaseReads(repo ghrepo.Repository, base string, re
 		return
 	}
 	key := baseReadKey(repo, base)
-	now, first := time.Now().UTC(), 2*w.mergeStateWait()
+	now, first := w.ladderClock().Now().UTC(), 2*w.mergeStateWait()
 	starts := false
 	w.mergeStateMu.Lock()
 	for _, request := range requests {
@@ -399,7 +399,7 @@ func (w *workflowRuntime) climbBase(ctx context.Context, key string) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(w.mergeStateWait()):
+		case <-w.ladderClock().After(w.mergeStateWait()):
 		}
 	}
 }
@@ -412,16 +412,15 @@ const (
 	followEndLine  = "github: the merge state reads after the ladder end: the pull request is no longer open at the head they read"
 )
 
-// followBase reads the pull requests key's batch owes again, each on its own ladder
-// (dispatch://INFRA-4374 R4): GitHub can go on answering `unknown` for an hour while it holds the
-// head CONFLICTING, and a ladder that stopped at its fifth read left the record reading `unknown`
-// all that while. A pull request's first read after its climb, or after it was handed over, falls
-// due two of the ladder's waits (mergeStateWait, which a test shortens) on, and each next one
+// followBase reads the pull requests key's batch owes again, each on its own ladder:
+// GitHub can keep answering `unknown` after a climb ends, and further reads are needed to record
+// the state it computes later. A pull request's first read after its climb, or after it was handed
+// over, falls due two of the ladder's waits (mergeStateWait, which a test shortens) on, and each next one
 // twice as long after the one before, up to mergeStateFollowWaits of them; it is read once it is
 // due and never before, in the same query as the others due then, later when the installation's
 // gate holds or paces it (queryGate). Each read is logged with its wait and what GitHub answered
-// (readBase), and applied as every read's is, so a CONFLICTING answer goes through R2's two reads
-// as any read's does.
+// (readBase), and applied as every read's is, so a CONFLICTING answer goes through the two
+// conflict-confirmation reads as any read's does.
 //
 // A pull request's reads end when GitHub answers it a state, or when the record no longer holds
 // it open at the head they follow, which is logged. The follow returns when a climb is asked or
@@ -442,27 +441,28 @@ func (w *workflowRuntime) followBase(ctx context.Context, key string) {
 // climb asked, at nothing owed, and at a pull request handed over that falls due sooner. A wake
 // that arrives after the request it was sent for was taken up leaves it waiting for the same read.
 func (w *workflowRuntime) baseFollowWait(ctx context.Context, key string) bool {
+	clock := w.ladderClock()
 	for {
 		w.mergeStateMu.Lock()
 		read := w.baseReads[key]
 		stop := read.climb || len(read.owed) == 0 || anyClimbing(read)
-		next := firstDue(read)
+		next := firstDue(read, clock.Now().UTC())
 		w.mergeStateMu.Unlock()
 		if stop {
 			return false
 		}
-		wait := time.Until(next)
+		wait := next.Sub(clock.Now())
 		if wait <= 0 {
 			return ctx.Err() == nil
 		}
-		timer := time.NewTimer(wait)
+		timer := clock.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return false
 		case <-read.wake:
 			timer.Stop()
-		case <-timer.C:
+		case <-timer.C():
 			return true
 		}
 	}
@@ -470,12 +470,12 @@ func (w *workflowRuntime) baseFollowWait(ctx context.Context, key string) bool {
 
 // firstDue is the soonest moment an owed pull request of read on its ladder falls due, now for
 // one with no due time yet. Under mergeStateMu, with nothing in a climb.
-func firstDue(read *baseRead) time.Time {
+func firstDue(read *baseRead, now time.Time) time.Time {
 	var first time.Time
 	for _, place := range read.owed {
 		due := place.due
 		if due.IsZero() {
-			due = time.Now().UTC()
+			due = now
 		}
 		if first.IsZero() || due.Before(first) {
 			first = due
@@ -518,7 +518,7 @@ func (w *workflowRuntime) readBase(ctx context.Context, key string) {
 	repo, base, owed := read.repo, read.base, maps.Clone(read.owed)
 	w.mergeStateMu.Unlock()
 
-	now := time.Now().UTC()
+	now := w.ladderClock().Now().UTC()
 	var together, alone []baseReading
 	for _, pull := range slices.SortedFunc(maps.Keys(owed), comparePullReads) {
 		place := owed[pull]
@@ -637,7 +637,7 @@ type chunkOutcome struct {
 // too, and so does one whose answer the record did not take (applyMergeability failed, as a write
 // the database fails fails it), whatever GitHub answered: the record holds what it held before, so
 // the pull request is owed a read still, and leaving the batch would leave it unread until its next
-// event (dispatch://INFRA-4374 R4). A pull request owed one read (baseOwed.once) leaves the batch
+// event. A pull request owed one read (baseOwed.once) leaves the batch
 // after its read whatever GitHub answered, an `unknown`, a `blocked` answer missing part of what
 // the round decides it on, or an answer on another base among them, and so does one whose answer
 // the record did not take or GitHub left out (missed): its one read was made.
@@ -755,7 +755,7 @@ func (w *workflowRuntime) missed(key string, pull pullRead, pr *record.PullReque
 		w.leaveBase(key, pull, place.asked)
 		return
 	}
-	next := w.nextPlace(place, "", time.Now().UTC(), after)
+	next := w.nextPlace(place, "", w.ladderClock().Now().UTC(), after)
 	next.alone = alone
 	if !place.climb {
 		w.log.Warn(followReadLine, append(pullAttributes(pull, pr), "head", place.head, "attempt", next.attempt,

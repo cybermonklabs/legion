@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 // durableBindInterval is how often an intake that does not deliver tries for its durable's hold,
@@ -328,6 +329,10 @@ const intakeHoldLost = "dispatch delivery: the intake's hold is lost; it stops d
 
 // takeOverStepRetried is the line of a take-over step retryHeld tries again.
 const takeOverStepRetried = "dispatch delivery: take-over step failed; trying it again"
+
+// takeOverBackoff is retryHeld's schedule of waits between the tries of one step, read by the wait
+// it last used (Next): takeOverFirstRetry doubling up to takeOverLastRetry, with no jitter.
+var takeOverBackoff = retry.Backoff{Base: takeOverFirstRetry, Cap: takeOverLastRetry}
 
 // run delivers from the durable while this intake holds its hold, and stands by for it otherwise,
 // until ctx ends; then it stops delivering and releases the hold (stop), under the one stop
