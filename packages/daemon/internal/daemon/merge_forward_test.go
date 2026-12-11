@@ -43,18 +43,30 @@ func mergeForwardRunnerIn(t *testing.T, publisher outboxNotices, state record.Pu
 	return mergeForwardRunnerAt(t, publisher, phase.Testing, "testing", state, asked)
 }
 
-// mergeForwardRunnerAt is mergeForwardRunnerIn with LEGION-208 standing in at with status.
+// mergeForwardRunnerAt is mergeForwardRunnerIn with LEGION-208 standing in at with status, a phase
+// after implementing. #86 is recorded while LEGION-208 stands in implementing, so the implementer's
+// open run names it, and the seed at at then ends that run, which keeps it, and starts each later
+// run naming it, as newOwedAskRig's move into testing does.
 func mergeForwardRunnerAt(t *testing.T, publisher outboxNotices, at phase.Phase, status string, state record.PullRequestState, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
 	t.Helper()
 	ctx := context.Background()
 	logs := &syncBuffer{}
-	runner, sup, pool := runnerIn(t, at, status, publisher, slog.New(slog.NewJSONHandler(logs, nil)))
+	runner, sup, pool := runnerIn(t, phase.Implementing, "in_progress", publisher, slog.New(slog.NewJSONHandler(logs, nil)))
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return runner.records.PutPullRequest(ctx, tx, record.PullRequest{State: state, Issue: "LEGION-208", Repo: "acme/widgets",
+		if err := runner.records.PutPullRequest(ctx, tx, record.PullRequest{State: state, Issue: "LEGION-208", Repo: "acme/widgets",
 			Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-1", HeadUpdatedAt: time.Now(), Failing: []string{},
-			CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: asked})
+			CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: asked}); err != nil {
+			return err
+		}
+		issue, err := runner.records.Issue(ctx, tx, "LEGION-208")
+		if err != nil || issue == nil {
+			return fmt.Errorf("read LEGION-208 to move it into %s: %+v, %w", at, issue, err)
+		}
+		issue.Phase, issue.Status = at, status
+		_, err = seedIssueAt(ctx, tx, runner.records, *issue, at)
+		return err
 	}); err != nil {
-		t.Fatalf("seed the pull request: %v", err)
+		t.Fatalf("seed the pull request and LEGION-208 in %s: %v", at, err)
 	}
 	return runner, sup, pool, logs
 }
