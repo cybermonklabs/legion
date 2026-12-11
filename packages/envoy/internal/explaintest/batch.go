@@ -140,6 +140,18 @@ var preparedPlans atomic.Int64
 // fails t.
 func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement string, args []any, mode, options, format string) ([]byte, error) {
 	t.Helper()
+	raw, err := explainExecutedEnvelope(t, ctx, tx, statement, args, mode, options, format, 0)
+	if err == nil && format == "json" {
+		return OnePlan(t, raw), nil
+	}
+	return raw, err
+}
+
+// explainExecutedEnvelope preserves EXPLAIN's complete answer. The older helpers
+// above still return only its Plan. Warmups use the same prepared statement and
+// bindings as the measured execution, rather than preparing a fresh auto plan.
+func explainExecutedEnvelope(t testing.TB, ctx context.Context, tx pgx.Tx, statement string, args []any, mode, options, format string, warmups int) ([]byte, error) {
+	t.Helper()
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = "+mode); err != nil {
 		t.Fatalf("set plan_cache_mode = %s: %v", mode, err)
 	}
@@ -169,6 +181,21 @@ func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement str
 	if len(literals) > 0 {
 		execute += "(" + strings.Join(literals, ", ") + ")"
 	}
+	for range warmups {
+		rows, err := tx.Query(ctx, execute)
+		if err != nil {
+			return nil, fmt.Errorf("warm the prepared statement under %s: %w", mode, err)
+		}
+		for rows.Next() {
+			if _, err := rows.Values(); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("materialize the prepared warmup: %w", err)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("warm the prepared statement under %s: %w", mode, err)
+		}
+	}
 	rows, err := tx.Query(ctx, "explain ("+options+", format "+format+") "+execute)
 	if err != nil {
 		return nil, fmt.Errorf("explain the statement under %s: %w", mode, err)
@@ -178,9 +205,6 @@ func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement str
 		return nil, fmt.Errorf("explain the statement under %s: %w", mode, err)
 	}
 	answer := []byte(strings.Join(lines, "\n"))
-	if format == "json" {
-		return OnePlan(t, answer), nil
-	}
 	return answer, nil
 }
 
