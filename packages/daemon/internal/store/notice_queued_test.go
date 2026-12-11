@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -17,6 +19,8 @@ import (
 // with the row's id, the notice's kind and the issue, to its transaction's pool's log once that
 // transaction commits. A transaction that rolls back writes no such line, and neither does a row of
 // another outbox kind, here the controller's copy of the same notice, whose payload is the notice's.
+// Enqueue's path dates its row, so its insert is the one that passes a created_at, which the row
+// keeps; EnqueueID's path passes none.
 func TestEachNoticeTheOutboxQueuesIsLoggedOnceItsTransactionCommits(t *testing.T) {
 	t.Parallel()
 	const (
@@ -52,15 +56,24 @@ func TestEachNoticeTheOutboxQueuesIsLoggedOnceItsTransactionCommits(t *testing.T
 		insert func(ctx context.Context, tx pgx.Tx, row record.OutboxRow) (int64, error)
 	}{
 		{"Enqueue", func(ctx context.Context, tx pgx.Tx, row record.OutboxRow) (int64, error) {
+			row.CreatedAt = at
 			if err := record.NewStore().Enqueue(ctx, tx, row); err != nil {
 				return 0, err
 			}
 			// Enqueue answers no id, so the row's id is read in the same transaction: the newest
-			// row of its kind and issue, which only this transaction writes.
+			// row of its kind and issue, which only this transaction writes. Its created_at is read
+			// beside it, and is the row's own, not the transaction's now().
 			var id int64
-			err := tx.QueryRow(ctx, `select max(id) from outbox where kind = $1 and issue = $2`,
-				string(row.Kind), row.Issue).Scan(&id)
-			return id, err
+			var createdAt time.Time
+			if err := tx.QueryRow(ctx, `select id, created_at from outbox
+				where id = (select max(id) from outbox where kind = $1 and issue = $2)`,
+				string(row.Kind), row.Issue).Scan(&id, &createdAt); err != nil {
+				return 0, err
+			}
+			if !createdAt.Equal(row.CreatedAt) {
+				return 0, fmt.Errorf("outbox row %d's created_at reads %s, want %s, the one it was queued with", id, createdAt, row.CreatedAt)
+			}
+			return id, nil
 		}},
 		{"EnqueueID", func(ctx context.Context, tx pgx.Tx, row record.OutboxRow) (int64, error) {
 			return record.NewStore().EnqueueID(ctx, tx, row)
@@ -131,5 +144,53 @@ func TestEachNoticeTheOutboxQueuesIsLoggedOnceItsTransactionCommits(t *testing.T
 				}
 			})
 		})
+	}
+}
+
+// A decline queues its message in the cancel's own transaction, so a decline whose message is a
+// notice writes its line `outbox notice queued` only once that transaction commits: a decline
+// whose cancel fails, here because the resume could not be built, writes none, and the decline
+// that commits writes exactly one, to the pool's log, with no line saying the notice was queued
+// outside a commit scope.
+func TestADeclinesNoticeIsLoggedOnlyOnceItsCancelCommits(t *testing.T) {
+	t.Parallel()
+	const (
+		first, boundary, last = 18, 20, 22
+		queued                = "outbox notice queued"
+	)
+	st := migratedStore(t)
+	log := captureLog(t, st.pool)
+	openRunningTree(t, st)
+	markRelease(t, st, first, boundary, last, 0, claim.RoleArchitect)
+	releasedClaim(t, st, claim.RoleArchitect)
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	m, err := record.NewOutboxRow(rootIssue, record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect,
+		Reason: "The daemon keeps the pod of " + rootIssue + " (pod pod-a) for its disk."}, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decline := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineUnpushedWork,
+		Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, Message: &IdleReleaseRow{Kind: string(m.Kind), Payload: m.Payload}}
+
+	refused := errors.New("the resume could not be encoded")
+	if _, err := st.DeclineIssueRelease(context.Background(), "legion", rootIssue, decline, func(claim.Token, claim.Role, IssueRun, DroppedWake) (IdleReleaseRow, error) {
+		return IdleReleaseRow{}, refused
+	}, record.OutOfWorkflow, ReleaseCancelPause{At: at}); !errors.Is(err, refused) {
+		t.Fatalf("a decline whose resume could not be built = %v, want %v", err, refused)
+	}
+	if n := logged(log, queued); n != 0 {
+		t.Fatalf("after a decline whose cancel rolled back the log holds %d lines %q, want none: nothing committed", n, queued)
+	}
+
+	declined, err := st.DeclineIssueRelease(context.Background(), "legion", rootIssue, decline, resumeRow, record.OutOfWorkflow, ReleaseCancelPause{At: at})
+	if err != nil || !declined.Declined {
+		t.Fatalf("decline the release = %+v, %v; want it declined", declined, err)
+	}
+	fields := []string{"kind=" + string(record.WorkspaceKeptNotice), "issue=" + rootIssue}
+	if n := logged(log, `msg="`+queued+`"`, fields...); n != 1 {
+		t.Fatalf("after the decline that committed the log holds %d lines %q carrying each of %q, want one", n, queued, fields)
+	}
+	if n := logged(log, "outside a commit scope"); n != 0 {
+		t.Fatalf("the log holds %d lines of a notice queued outside a commit scope, want none: the decline queues on its transaction's context", n)
 	}
 }
