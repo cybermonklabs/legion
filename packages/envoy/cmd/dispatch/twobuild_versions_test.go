@@ -992,10 +992,11 @@ func settleThroughTheSocket(t *testing.T, builds *twoBuilds, writer documentSide
 	}); err != nil || changeErr != nil {
 		t.Fatalf("type %q on the %s's document socket: %v %v", paragraph, writer.name, err, changeErr)
 	}
-	return testwait.Until(t, fmt.Sprintf("the %s's settlement of %s to write a version holding %q", writer.name, artifactID, paragraph), func() (int, bool) {
+	settled := testwait.Until(t, fmt.Sprintf("the %s's settlement of %s to write a version holding %q", writer.name, artifactID, paragraph), func() (int, bool) {
 		number, stored := latestVersionOf(t, writer.process, artifactID)
 		return number, number > before && strings.Contains(stored, paragraph)
 	})
+	return settled, true
 }
 
 // versionMarkdownThrough is the markdown of version number of the document as p serves it (GET
