@@ -4,7 +4,7 @@
 
 The `envoy-go-race/forced-order` unit runs four targets from `packages/envoy/scripts/BUILD.bazel`.
 `forced_order_test` runs the refusal harness.
-`forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` against the nats-server version the workspace links.
+`forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/` and `./internal/dispatch/legion/` against the nats-server version the workspace links.
 `forced_order_v2_15_3_test` runs hooktest, `./internal/bus/`, `./consumernames/` and listener against v2.15.3.
 `forced_order_v2_10_29_test` runs hooktest and `./consumernames/` against v2.10.29 and retains its `exclusive` tag because that server writes consumer state in place.
 The session consumers and the listener refuse 2.10.29, so the v2.10.29 target runs neither `internal/bus` nor listener.
@@ -20,16 +20,12 @@ The file requires `odatrace`; an ordinary `legion_test` run does not execute the
 `forced-order.sh` applies the server hooks and runs `go test -tags odatrace -race -run '^TestForcedOrder'`.
 It fails a package whose forced-order tests all skip.
 
-The linked target declares the Legion and topology packages' `all_files`, so their tagged test sources remain inputs in the default Go configuration.
-`forced_order_linked_go_srcs` depends on `legion_test` and `topology_test`, whose visibility admits the scripts package.
-These dependencies declare each test's transitive Go sources and embedded files.
-The Legion rig opens its database through `storetest.Open`, so the forced-order job starts the same pinned Postgres image, settings, shared memory and health check as the other jobs in this workflow.
+The linked target declares the Legion package's `all_files` so its tagged test source is an input even when the default Go configuration excludes it.
+`forced_order_linked_go_srcs` also depends on `legion_test`, whose visibility admits the scripts package, to declare the tests' transitive Go sources and embedded files.
+The rig opens its database through `storetest.Open`, so the forced-order job starts the same pinned Postgres image, settings, shared memory and health check as the other jobs in this workflow.
 It sets `DISPATCH_TEST_DATABASE_URL`, which the `test:ci` configuration in `.bazelrc` supplies to Bazel's tests.
 The job reads the service settings back and checks the connection ceiling before the tests run.
 An absent database must not turn this proof into skipped tests.
-
-The linked target is also the runner for `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` in `internal/topology/remake_forced_order_test.go`.
-It makes Dispatch's durable again 200 times on one three-member hub, and in one early cycle holds the meta leader's apply (`meta.apply`) of a decoy consumer's assignment, so that no member answers `AddConsumer`'s read of the durable after its delete.
 
 The linked and v2.15.3 targets set Go's timeout with `-timeout 12m`.
 The other targets keep the 10-minute `GO_TEST_TIMEOUT`.
