@@ -595,7 +595,11 @@ printf '%s\n' "${broker_env[@]}" >"$work/claude.env"
 claude_tmp=$(mktemp -d /tmp/ncs-claude.XXXXXX)
 client_fifo claude
 claude_flags=()
-! withholds claude || claude_flags=(--withhold-inbox-answers true)
+! withholds claude || claude_flags+=(--withhold-inbox-answers true)
+# Under the seedless control the channel server starts without a NATS credential and exits on
+# auth refusal, so its tool runtime never comes up; skip the tool-readiness probe so the
+# script reaches the receive checks and records `not admitted` as documented.
+[ "$told_nothing" = false ] || claude_flags+=(--skip-startup-wait true)
 (close_held_fifos && cd -- "$root/packages/claude-envoy" &&
   exec env -i PATH="$PATH" HOME="$work/bun-home" TMPDIR="$scratch" \
     bun "$drivers/claude-client.ts" --server "$channel_server" --session "$claude_session" \
