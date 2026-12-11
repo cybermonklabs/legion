@@ -353,7 +353,7 @@ func TestProjectReleaseReadsNoPodThroughTheReviewersShim(t *testing.T) {
 					pods.mu.Unlock()
 					if len(reads) == 0 || slices.ContainsFunc(reads, func(read runtime.UnpushedRead) bool { return read.Issue != "LEGION-208" }) ||
 						slices.ContainsFunc(claimsRead, func(tok claim.Token) bool { return tok != tester }) || (dryRun && len(reads) != 1) {
-						t.Errorf("the release read the shims of %+v through %v, want LEGION-208's through its tester %s alone, once in a dry run: the reviewer's shim reads its own clone",
+						t.Errorf("the release read the shims of %+v through %v, want LEGION-208's through its tester %s alone, once in a dry run: the release reads no workspace through a reviewer",
 							reads, claimsRead, tester)
 					}
 					if !slices.Equal(launcherReads, []string{"LEGION-209"}) {

@@ -169,8 +169,9 @@ func (s releasingStore) IssueClaims(ctx context.Context, project, issue string) 
 // claim of it is suspended by an operator; read through its launcher, when no role process runs
 // there; read through a role otherwise. Each pod is then taken on a goroutine of its own: a pod
 // read through a role has its workspace read through the shim of one running role other than the
-// reviewer, whose shim reads its own clone of the issue, or through no shim where only the
-// reviewer runs, and each running role of a pod whose workspace holds unpushed work, whose shim
+// reviewer, which an earlier release may have started in a private clone of the issue that it
+// still works in, or through no shim where only the reviewer runs, and each running role of a pod
+// whose workspace holds unpushed work, whose shim
 // refused the read, that has a role in a turn, or that has a role whose activity report names
 // running background work or that has sent no report since its last turn started (background) is
 // asked; an ask that cannot be written is written again until the bound, and a pod whose ask

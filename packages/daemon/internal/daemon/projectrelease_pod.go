@@ -60,10 +60,11 @@ func (r *projectReleaser) readPod(ctx context.Context, issue string) releaseRead
 }
 
 // read reads issue's workspace through one running claim's shim, the first by token that is not
-// the reviewer's, with what the shim tells the issue's own commits by (unpushedRead). The
-// reviewer's shim reads its own clone of the issue, not the issue workspace
-// (internal/runtime/sandbox's WorkspaceWork), so a pod where only the reviewer runs is unread
-// here, as a pod where no role process runs now is; one no such read reaches is read through its
+// the reviewer's, with what the shim tells the issue's own commits by (unpushedRead). A reviewer
+// an earlier release started may still work in its private clone of the issue rather than the
+// issue workspace (internal/runtime/sandbox's WorkspaceWork), so its shim's answer could leave out
+// the workspace's unpushed work, and a pod where only the reviewer runs is unread here, as a pod
+// where no role process runs now is; one no such read reaches is read through its
 // launcher once, before its delete (stopAndDelete, launcherRead). A shim that refused, a read that
 // failed, and a read the daemon could not make are a refusal, which asks the pod's roles, whose
 // text keeps the start of the error's, and the log the whole of it, in parts that name the issue

@@ -262,6 +262,7 @@ func (r *sessionsRun) seed() {
 	var firstPhase map[string][]string
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		starts, differences, firstPhase = map[claim.Token]record.SuperviseRequest{}, nil, map[string][]string{}
+		r.pulls = map[int]versionNewsPull{}
 		issues := make([]record.Issue, len(r.members))
 		for i, member := range r.members {
 			var listed struct {
@@ -301,6 +302,9 @@ func (r *sessionsRun) seed() {
 				}
 				if err := r.records.PutPullRequest(ctx, tx, pr); err != nil {
 					return err
+				}
+				if reviewerLaunchedFrom(member.phase) {
+					r.pulls[pr.Number] = versionNewsPull{key: member.key, head: pr.HeadSHA}
 				}
 			}
 			if err := r.admit(ctx, tx, member.key); err != nil {
@@ -666,6 +670,11 @@ func (r *sessionsRun) boot() {
 	o.workflowTokens = r.workflowTokens
 	if o.workflowTokens == nil {
 		o.workflowTokens = &workflowTokenRecorder{}
+	}
+	// The repositories as repositoriesGitHub answers them, and the pull request of each member a
+	// reviewer is launched from, whose base that launch reads (versionNewsGitHub).
+	if o.githubAPI == "" {
+		o.githubAPI = versionNewsGitHub(t, r.pulls)
 	}
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemon))
 	r.deadline = time.Now().Add(r.s.bound)

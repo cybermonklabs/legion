@@ -14,13 +14,15 @@ import (
 // ask, and each role is asked once, with the text supervise.ReleaseTask builds for that role's
 // own claim, the release's round, the issue and the release's bound. The reviewer creates no
 // commit and the implementer does (roles/reviewer.md), so their texts differ, and a release that
-// builds one role's text for both fails here. Supervise's
+// builds one role's text for both fails here. The issue has a pull request open, which the rig's
+// GitHub answers, since a reviewer's launch reads the head it reviews and its base from it and is
+// refused without one. Supervise's
 // TestReleaseTaskTellsOnlyARoleThatCommitsToCommitAndPush checks what each text says.
 func TestProjectReleaseAsksEachRoleOfAPodWithItsOwnText(t *testing.T) {
 	t.Parallel()
 	plan := idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 1}, AnswerRelease: true}
-	rig := newIdleRigWith(t, idleRigOptions{},
-		idleRigSeed{name: "pair", roles: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, plan: &plan})
+	rig := newIdleRigWith(t, idleRigOptions{reviewedPulls: []string{"pair"}},
+		idleRigSeed{name: "pair", roles: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, pull: true, plan: &plan})
 	pair := rig.issue("pair")
 	rig.launchAll()
 

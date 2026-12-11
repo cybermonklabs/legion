@@ -546,8 +546,8 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
 		}
 	}
-	if reason, below := r.floorDrift(annotations); below {
-		drifted = append(drifted, reason)
+	if floor, below := r.floorDrift(annotations); below {
+		drifted = append(drifted, floor)
 	}
 	return drifted, nil
 }

@@ -60,8 +60,10 @@ type Runtime interface {
 	// Resume by the id alone that the runtime could not send, because the pod's launcher has not
 	// said it can look a session up by its id, is ErrSessionLookupUnavailable, having started
 	// nothing; only the sandbox runtime answers it, and the caller's next Resume has the agent's own
-	// command resolve the id (ResumeByAgent). On an error the caller owns stopping prev (Suspend),
-	// and Resume has stopped any process it started itself.
+	// command resolve the id (ResumeByAgent). An Oh My Pi Resume into a kept pod that cannot show
+	// its Oh My Pi takes --resume-in-cwd is ErrResumeDirectoryUnknown, having started nothing; only
+	// the sandbox runtime answers it, and the caller starts a fresh agent instead. On an error the
+	// caller owns stopping prev (Suspend), and Resume has stopped any process it started itself.
 	Resume(ctx context.Context, prev *Locator, spec SpawnSpec) (Locator, error)
 	// Suspend stops the process gracefully, within the runtime's stop grace, and keeps everything
 	// a later Resume needs: the agent's session, and whatever the runtime holds for the claim. The
@@ -260,6 +262,21 @@ func (e *AwaitingPodRound) Is(target error) bool { return target == ErrAwaitingP
 // the id instead (supervise's start). The sandbox runtime wraps it in an error that names the
 // claim, the Sandbox and the pod uid.
 var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a session up by its id")
+
+// ErrResumeDirectoryUnknown is an Oh My Pi Resume the runtime refused because the place it would
+// start the agent cannot show that its Oh My Pi takes --resume-in-cwd: the Sandbox runtime keeps a
+// live issue pod on another image than the configured one whose record of its maker is below the
+// task-branch adoption entry (sandbox.Contracts.BelowResumeInCWD). That entry's image already pins
+// an Oh My Pi with the flag, and its probe requires the plugin to declare the maker's contract;
+// later pins take it too, so pods alive at rollout at or above that entry resume with the flag.
+// Every Oh My Pi resume carries it, since a resumed session otherwise runs in the directory it
+// was saved in while that directory exists, and an Oh My Pi without it stops at the flag; a resume
+// without the flag could run the agent in a stale directory. So the runtime sends neither, and nothing was
+// started. The session is still in its store: the caller starts a fresh agent in the pod's launch
+// directory in its place, charged nothing and reported in true words (supervise's start,
+// SessionLossResumeDirectoryUnknown), and that Spawn carries SpawnSpec.InPlaceOfResume. The
+// Sandbox runtime wraps it in an error that names the claim, the pod, its image and its record.
+var ErrResumeDirectoryUnknown = errors.New("the pod cannot show that its Oh My Pi takes --resume-in-cwd")
 
 // BreakingDrift is the mark a round's recorded reasons put at the start of each reason of a kind
 // that breaks the pod (DriftKind.Drains false: no role can keep working in it, R7 of #5285 and
@@ -724,7 +741,8 @@ type IssueVolumeReader interface {
 // Sandbox of the project as the runtime watches it and as the
 // API server lists it now, a read of an issue workspace's unpushed work through one role's shim,
 // the read through the pod's launcher (PodWorkspaceReader) of a pod in which no role process runs,
-// or only the reviewer's, whose shim reads its own clone of the issue, and the deletes of the
+// or only the reviewer's, which an earlier release may have started in a private clone of the
+// issue, and the deletes of the
 // Sandboxes that are no issue's. The issue pods themselves go through IssueSuspender. A runtime
 // that runs no pod implements none of it, so the daemon on it refuses a release, and the assertion
 // is made where the release is built, as IssueSuspender's is.
@@ -742,8 +760,9 @@ type ProjectPods interface {
 	// as the runtime's store holds them, so a Sandbox the store has not heard of yet is in it.
 	ProjectSandboxesFromAPI(ctx context.Context) ([]ProjectSandbox, error)
 	// ReadUnpushed has token's shim read the issue's unpushed work in the workspace of read.Issue
-	// (Conn.ReadUnpushed), under UnpushedReadTimeout. A read through the reviewer is refused, since
-	// its shim reads its own clone of the issue, not the issue workspace.
+	// (Conn.ReadUnpushed), under UnpushedReadTimeout. A read through the reviewer is refused: a
+	// reviewer an earlier release started may still work in its private clone of the issue, not
+	// the issue workspace.
 	ReadUnpushed(ctx context.Context, read UnpushedRead, token claim.Token) (UnpushedWork, error)
 	// DeleteProjectSandbox deletes the repository cache's or the image probe's Sandbox name, as
 	// the runtime's own deletes of those do: under the pod's launch turn, fenced to the Sandbox
@@ -796,10 +815,12 @@ type ProjectSandbox struct {
 // when the read finds no work: nothing keeps a copy of work a taken pod's workspace held. The claim
 // is named by its token, since two claims of one issue can hold one role (record.WorkerClaim),
 // and its process must run in the issue's pod:
-// its shim reads the workspace with the jj it already works with. The reviewer's shim works in a
-// clone of its own, which holds none of that workspace's work, so a read through a reviewer's
-// claim is made by another reader of the pod its process runs in. The read keeps nothing of the
-// work; the one thing it writes is jj's snapshot of the working copy
+// its shim reads the workspace with the jj it already works with. This includes a current reviewer,
+// whose local edits must be counted before the pod is taken; for a legacy or unrecorded-contract
+// reviewer whose shim answers clean, the Sandbox runtime also reads the ordinary issue workspace
+// through another reader of the pod its process runs in, so an earlier own-clone generation cannot
+// hide issue-workspace work. The read keeps nothing of the work; the one thing it writes is jj's
+// snapshot of the working copy
 // (Conn.WorkspaceWork). mergedHeads are the final heads of the issue's merged pull requests that
 // the issue's record names (internal/store's MergedHeads), which the read leaves out with their
 // ancestors (shimwire.WorkspaceWork.MergedHeads): a squash merge leaves such a head on no branch of
@@ -811,8 +832,8 @@ type ProjectSandbox struct {
 // A role's shim that cannot read the workspace (ErrShimCannotReadWorkspace) does not end the read:
 // the runtime reads through the pod's launcher where its hello said it reads a workspace, with the
 // same mergedHeads. All roles of a pod run one image, so after that refusal no shim of another role
-// is asked. A read through the reviewer, which asks no shim of its own, also asks the shim of
-// another role whose process runs in that pod, with the same mergedHeads. The answer names the pod
+// is asked. A read after a legacy reviewer's clean answer also asks the shim of another role whose
+// process runs in that pod, with the same mergedHeads. The answer names the pod
 // it was read in (WorkspaceWork.PodUID). Where the runtime knows that no reader of the pod can read
 // it, the error is a *NoWorkspaceReaderError. Every other error is a read that could not be made,
 // and the caller asks again later.
@@ -1148,26 +1169,35 @@ func (k Known) Validate() error {
 // image's own copies; nil for every launch that installs nothing — every tmux launch, and every
 // Kubernetes launch that is not replacing a process on another plugin contract. The tmux runtime
 // ignores it: a pane always resumes on the plugin installed on the daemon's host, which the boot
-// gate already holds to the daemon's contract. Variants are the arms of the project's declared
-// experiments this launch's unit was drawn into, in the order the project's file declares the
-// experiments (internal/daemon's specs reads them): such a launch names each variant's overlays
-// last in PI_CONFIG_FILES, in that order, and ends its system prompt with each variant's
-// instructions in that same order; empty for a launch in no experiment and for the controller,
-// which runs in no tree. IssueTrailer is the issue key this pane stamps into its
+// gate already holds to the daemon's contract. A Spawn installs no pair, so a fresh agent loads
+// the image's copies, save one that carries InPlaceOfResume: supervise's Machine sets it on the
+// Spawn of a fresh agent in place of a Resume the runtime refused with ErrResumeDirectoryUnknown,
+// and on that agent's later launches until it is ready, and the spec builder then sets Plugins to
+// the current pair. Such a Spawn installs the pair into the kept pod as a stale-plugin Resume
+// does, so the fresh agent registers on the daemon's contract and no stale-plugin relaunch, which
+// would be another Resume the runtime refuses, follows it. A launch that replaces the pod installs
+// nothing either way, and a Resume reads no InPlaceOfResume. Variants are the arms of the
+// project's declared experiments this launch's unit was drawn into, in the order the project's
+// file declares the experiments (internal/daemon's specs reads them): such a launch names each
+// variant's overlays last in PI_CONFIG_FILES, in that order, and ends its system prompt with each
+// variant's instructions in that same order; empty for a launch in no experiment and for the
+// controller, which runs in no tree. IssueTrailer is the issue key this pane stamps into its
 // commits, as the `Dispatch: <KEY>` trailer the agent's jj overlay writes (LEGION_ISSUE_TRAILER,
 // which each runtime sets itself): the claim's own issue when the project names its repository in
 // `commit_issue_trailer_repos` (which internal/daemon's specs reads); "" for a repository the
 // project does not name, for a launch with no repository, and for the controller, which works
 // neither. Backend is the harness the process runs (`worker_backends`,
-// Backends); "" is Oh My Pi (Of). ReviewHead is the commit a reviewer's launch is given to review,
-// the head of the issue's pull request the daemon records (internal/daemon's specs reads it): a
-// pod's reviewer is told it as workspace.ReviewHeadEnv, and its role-init refuses to start it
-// where its own clone cannot stand there (workspace.ProvisionReviewClone); "" for every other
-// role and for a reviewer whose issue the daemon records no head for. The tmux runtime ignores
-// it: the daemon makes a tmux reviewer's clone itself, at that head, before the launch. It is the
-// head of this launch alone: a reviewer whose record's head has moved since is started again, on
-// its session, by a launch that reads the head again (supervise's ReviewHeadMoved). Model is the
-// model the harness runs, the `model` the settings give a role of the deployment
+// Backends); "" is Oh My Pi (Of). ReviewHead and ReviewBase are the commits a reviewer's launch
+// is given: the head of the issue's pull request the daemon records and the pull request's base
+// tip read from the forge (internal/daemon's specs reads them, reviewCommits); "" for every other
+// role and for a launch with no repository. The Sandbox runtime tells a pod's reviewer them as
+// workspace.ReviewHeadEnv and workspace.ReviewBaseEnv, and its role-init fills any of them the
+// shared object store lacks before its shim starts (internal/launcher's prepareReviewObjects).
+// The tmux runtime ignores them: the daemon fills them itself and puts the variables in Env before
+// the launch (internal/daemon's reviewerEnvironment). Neither moves the issue workspace's
+// checkout. They are the commits of this launch alone: a reviewer whose record's head has moved
+// since is started again, on its session, at the new head (supervise's ReviewHeadMoved). Model
+// is the model the harness runs, the `model` the settings give a role of the deployment
 // (`roles.<name>.model`); "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and
 // no model named to Claude Code. MergedHeads are the final heads of the issue's merged pull
 // requests that the issue's record names at the launch (internal/daemon's specs reads them from
@@ -1194,10 +1224,12 @@ type SpawnSpec struct {
 	ResumeSession     string
 	ResumeByAgent     bool
 	Plugins           *PluginInstall
+	InPlaceOfResume   bool
 	Variants          []Variant
 	IssueTrailer      string
 	Backend           Backend
 	ReviewHead        string
+	ReviewBase        string
 	Model             string
 	MergedHeads       []string
 }

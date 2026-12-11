@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -209,6 +210,11 @@ type idleRigOptions struct {
 	// test shortens so a session it stops hearing from is unresponsive, then gone, and its role
 	// claim freed within the test.
 	ListenerEnv []string
+	// reviewedPulls names, by the name a test calls it, each seeded issue with a pull request
+	// (idleRigSeed.pull) whose pull request the rig's GitHub answers (idleRigGitHub): a reviewer's
+	// launch reads its base from that answer (readReviewBase) and is refused without one, so an
+	// issue whose reviewer runs is named here.
+	reviewedPulls []string
 }
 
 // idleRigSeed is one issue the rig seeds: what the test calls it, every role it has a claim of
@@ -738,6 +744,50 @@ func idleRigHead(key string) string {
 	return head[:40]
 }
 
+// github is the GitHub REST API the rig's daemon reads: repositoriesGitHub, which answers every
+// repository and nothing else, where the test names no reviewed pull request, and otherwise
+// idleRigGitHub over the pull request of each issue options.reviewedPulls names.
+func (r *idleWakeRig) github() string {
+	r.t.Helper()
+	if len(r.options.reviewedPulls) == 0 {
+		return repositoriesGitHub(r.owner())
+	}
+	pulls := map[int]string{}
+	for _, name := range r.options.reviewedPulls {
+		issue := r.issue(name)
+		pulls[idleRigPullNumber(issue.key)] = issue.key
+	}
+	return idleRigGitHub(r.owner(), pulls)
+}
+
+// idleRigGitHub is GitHub's REST API answering each repository with default branch main, as
+// repositoriesGitHub does, and each pull request of pulls, a pull request number to its issue's
+// key, open on its issue's branch at its head (idleRigHead) on a base tip of its own, from which a
+// reviewer's launch reads its base (readReviewBase). Every other request is answered 404.
+func idleRigGitHub(t *testing.T, pulls map[int]string) string {
+	t.Helper()
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		rest, isRepository := strings.CutPrefix(req.URL.Path, "/repos/")
+		parts := strings.Split(rest, "/")
+		number := 0
+		if len(parts) == 4 && parts[2] == "pulls" {
+			number, _ = strconv.Atoi(parts[3])
+		}
+		key, known := pulls[number]
+		switch {
+		case req.Method == http.MethodGet && isRepository && len(parts) == 2:
+			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
+		case req.Method == http.MethodGet && isRepository && known:
+			repo := parts[0] + "/" + parts[1]
+			_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},"mergeable":true,"mergeable_state":"clean"}`,
+				number, "legion/"+key, idleRigHead(key), repo, idleRigHead("the base of "+key), repo)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+		}
+	}})
+}
+
 // boot runs the daemon over the rig until the test ends, returning once it answers /healthz. The
 // runtime it is given is the real Sandbox runtime over the rig's Kubernetes API.
 func (r *idleWakeRig) boot() {
@@ -755,7 +805,7 @@ func (r *idleWakeRig) boot() {
 	o := overrides{
 		listen: heldListen, runtime: r.newRuntime, clock: stillClock{}, idleTick: idleRigTick, orphanSweep: r.options.orphanSweep,
 		entrySweep: r.options.entrySweep, outboxSweep: idleRigOutboxSweep,
-		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.owner()),
+		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: r.github(), owedRest: testOwedPassRest,
 		// The still clock fires no timer, and the pod start gate ends a role's session load on a
 		// timer a settle after its registration (supervise.PodStarts), so on it the second role of
 		// a pod would never start. The gate runs on the wall clock, as in a deployment.
