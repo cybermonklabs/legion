@@ -447,9 +447,9 @@ describe("NE: node sessions and reserved row layout", () => {
     });
     await answer(held.saves[0], { kind: "conflict", reason: "The original write was refused." });
     expect(drawn.root.dataset.persistedRevision).toBe("remote-r2");
-    await userEvent.setup().click(
-      within(drawn.status).getByRole("button", { name: NODE_EDITOR_WORDS.retry })
-    );
+    await userEvent
+      .setup()
+      .click(within(drawn.status).getByRole("button", { name: NODE_EDITOR_WORDS.retry }));
     expect(held.saves[1]?.write.revision).toBe(TOKEN);
     expect(held.reads).toHaveLength(1);
     expect(box.textContent).toContain("Remote.");
@@ -511,9 +511,9 @@ describe("NE: node sessions and reserved row layout", () => {
     const box = await openBox(drawn, held, { kind: "read", content: rich, revision: TOKEN });
     typeIn(box, " Elm");
     await answer(held.saves[0], { kind: "conflict", reason: "Changed by another reader." });
-    await userEvent.setup().click(
-      within(drawn.status).getByRole("button", { name: NODE_EDITOR_WORDS.merge })
-    );
+    await userEvent
+      .setup()
+      .click(within(drawn.status).getByRole("button", { name: NODE_EDITOR_WORDS.merge }));
     expect(drawn.message()).toBe(NODE_EDITOR_WORDS.merging);
     const first = rich.content?.[0];
     if (first === undefined) throw new Error("The rich fixture has no paragraph.");
@@ -636,9 +636,7 @@ describe("NE: node sessions and reserved row layout", () => {
       expect(documentOf(box)).toEqual(draft);
       expect(drawn.message()).toContain("This text cannot be stored yet.");
       expect(drawn.status.textContent).not.toContain("Saved");
-      await userEvent
-        .setup()
-        .click(within(drawn.status).getByRole("button", { name: /^Retry$/ }));
+      await userEvent.setup().click(within(drawn.status).getByRole("button", { name: /^Retry$/ }));
       expect(held.saves).toHaveLength(2);
       expect(held.reads).toHaveLength(1);
       expect(held.saves[1]?.write).toEqual({ content: draft, revision: TOKEN });

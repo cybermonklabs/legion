@@ -1,11 +1,12 @@
 import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
+import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import type { Comment } from "../../../api/types";
 import { saveCommentEdit } from "../../conversation/send-request";
 import type { Thread } from "../../margin/useMarginItems";
@@ -116,9 +117,7 @@ function frameGeometry(initial: number) {
 }
 
 function renderPage(children: ReactNode): RenderResult {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
+  const client = signedInAsReader(newQueryClient());
   clients.push(client);
   const view = render(children, {
     wrapper: ({ children }) => (

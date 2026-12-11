@@ -39,6 +39,7 @@ The outline writer observes legacy history answers from the query cache without
 starting those reads. The tree and history surfaces own their requests.
 Canonical text-thread cards mount their reply composer only when opened or held
 by an unfinished send; message roots keep the message-reply writing contract.
+Their reply fields use the shared inline Reply composer.
 
 The live read needs the scoped tree endpoint from the #8204 → #8642 → #8775
 server sequence. Canonical Plan currently draws Steps. Its `Chart` input stays

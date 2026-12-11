@@ -367,7 +367,10 @@ describe("criteria, readings and child tasks from the canonical outline", () => 
     expect(conversation.placements.has(CHILD_RESULT)).toBe(false);
     for (const view of ["verification", "graph"] as const) {
       const source = projectOutline([domain(view)], view);
-      const check = required(projectVerificationItems(source).statements[0]?.checks[0]);
+      const statement = required(
+        projectVerificationItems(source).statements.find((item) => item.nodeId === R1)
+      );
+      const check = required(statement.checks.find((item) => item.nodeId === CHILD_CHECK));
       expect(check.results.map((result) => result.nodeId)).toEqual([CHILD_RESULT]);
       expect(check.results[0]?.node).toBe(required(source.nodes.get(CHILD_RESULT)));
     }
@@ -377,7 +380,11 @@ describe("criteria, readings and child tasks from the canonical outline", () => 
     const source = projectOutline([domain("verification")], "verification");
     const model = projectVerificationItems(source);
     expect(model.checkCount).toBe(1);
-    expect(model.statements.map((statement) => statement.checkCount)).toEqual([1, 1]);
+    expect(model.statements.map((statement) => [statement.nodeId, statement.checkCount])).toEqual([
+      [CRITERION, 0],
+      [R1, 1],
+      [R2, 1],
+    ]);
     expect((source.childrenByParent.get(CHILD) ?? []).map((item) => item.nodeId)).not.toContain(
       CHILD_CHECK
     );
@@ -726,9 +733,7 @@ describe("D1 native criterion write state machine", () => {
     expect(rowIn(view.container, ASK)).toHaveFocus();
     await view.user.click(screen.getByRole("button", { name: /^Write a criterion$/ }));
     expect(screen.getByRole("textbox")).toHaveValue("A kept draft.");
-    await view.user.click(
-      screen.getByRole("button", { name: /^Write on the issue instead$/ })
-    );
+    await view.user.click(screen.getByRole("button", { name: /^Write on the issue instead$/ }));
     expect(deps.onWriteOnIssue).toHaveBeenCalledWith("A kept draft.");
     expect(screen.queryByRole("textbox")).toBeNull();
   });

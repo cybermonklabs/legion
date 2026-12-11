@@ -508,7 +508,7 @@ export function VerificationFilterBody({
           data-verification-historical=""
           {...pageChrome}
         >
-          {VERIFICATION_WORDS.historical_results}
+          {STATE_LINES.historical_results}
         </p>
       )}
       {/* The page holds one tree on every address, and it holds everything the view draws: the

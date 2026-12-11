@@ -29,9 +29,6 @@ export default {
        *  "Show the next 50 · 13 left" (R5.6). Paging is no fold: what it draws stays drawn. */
       next_results: "Show the next 50",
       results_left: "left",
-      /** A legacy results read has no version selector, so its current results cannot prove
-       *  statements at a saved cut. The canonical versioned read supplies that evidence. */
-      historical_results: "Results are unavailable at this version.",
     },
     STATE_LINES: {
       /** What the Spec view says over its columns, on load as much as later, of a group of its
@@ -41,6 +38,9 @@ export default {
        *  `results_unreadable`, which names the results read alone. */
       statements_unreadable: "Could not load the statements.",
       spec_results_unreadable: "Could not load the results.",
+      /** A legacy results read has no version selector, so its current results cannot prove
+       *  statements at a saved cut. The canonical versioned read supplies that evidence. */
+      historical_results: "Results are unavailable at this version.",
     },
     CONTROL_LABELS: {
       /** The labels of the two rows under the sentences, each a control that turns a filter on:

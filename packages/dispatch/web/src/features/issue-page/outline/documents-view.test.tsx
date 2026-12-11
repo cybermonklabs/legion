@@ -717,10 +717,7 @@ describe("Documents as drawn", () => {
     await waitFor(() => expect(server.api.renameFolder).toHaveBeenCalledTimes(1));
     expect(folderRow(view.container, "Alder before")).toBeVisible();
     expect(screen.queryByRole("button", { name: /^Aspen after$/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /^Save$/ })).toHaveAttribute(
-      "aria-busy",
-      "true"
-    );
+    expect(screen.getByRole("button", { name: /^Save$/ })).toHaveAttribute("aria-busy", "true");
     const renamed = folder("alder", null, "Aspen after");
     server.state.folders = [renamed];
     act(() => held.resolve(renamed));
@@ -794,9 +791,7 @@ describe("Documents as drawn", () => {
       "true"
     );
     act(() => held.resolve());
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: /^middle$/ })).toBeNull()
-    );
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^middle$/ })).toBeNull());
     expect(server.state.folders.find((item) => item.id === child.id)?.parent_id).toBe(parent.id);
     expect(server.state.folders.find((item) => item.id === grand.id)?.parent_id).toBe(child.id);
     expect(server.state.placement.get(artifact.id)).toBe(parent.id);
@@ -913,9 +908,7 @@ describe("Documents as drawn", () => {
     const artifact = document();
     const { view } = draw(resource([artifact]));
     await screen.findByRole("link", { name: artifact.name });
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: /^New document$/ }));
+    await userEvent.setup().click(screen.getByRole("button", { name: /^New document$/ }));
     expect(screen.getByRole("form", { name: "New document" })).toBeVisible();
     expect(screen.getByRole("button", { name: /^Upload$/ })).toBeVisible();
     expect(view.container.querySelector('input[type="file"]')).not.toBeNull();
@@ -1014,9 +1007,7 @@ describe("Documents as drawn", () => {
     const { view } = draw(server);
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load Documents.");
     expect(screen.queryByText("No documents or folders yet.")).toBeNull();
-    await userEvent
-      .setup()
-      .click(within(view.container).getByRole("button", { name: /^Retry$/ }));
+    await userEvent.setup().click(within(view.container).getByRole("button", { name: /^Retry$/ }));
     expect(await screen.findByText("No documents or folders yet.")).toBeVisible();
   });
 
@@ -1068,9 +1059,7 @@ describe("Documents as drawn", () => {
     server.state.placement.set(artifact.id, "target");
     const answer = await server.api.getPlacement(artifact.id);
     act(() => held.resolve(answer));
-    await waitFor(() =>
-      expect(screen.queryByRole("link", { name: artifact.name })).toBeNull()
-    );
+    await waitFor(() => expect(screen.queryByRole("link", { name: artifact.name })).toBeNull());
     await user.click(screen.getByRole("button", { name: /^target$/ }));
     await screen.findByRole("link", { name: artifact.name });
     expect(documentRow(view.container, artifact.id)).toHaveAttribute("data-folder-id", "target");

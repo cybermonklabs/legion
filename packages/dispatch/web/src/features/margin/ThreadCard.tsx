@@ -596,7 +596,7 @@ export function ThreadCard({
           closed={isClosed}
           finishing={terminalSuggestion}
           frame={composerClassName}
-          inline={rootKind === undefined}
+          inline
           kind="comment"
           mutationKey={replyMutationKey}
           onCancelReply={closeReply}

@@ -515,9 +515,10 @@ test("the controls are toggles with an address each, one line at every width, an
       if (preset === "dashboard" || preset === "conversation") continue;
       // Threads has no waiting thread in this seed. Graph and Documents never draw counts.
       if (preset === "threads" || preset === "graph" || preset === "documents") {
-        await expect(presetCount(page, preset), `${PRESET_NAMES[preset]} draws a count`).toHaveCount(
-          0
-        );
+        await expect(
+          presetCount(page, preset),
+          `${PRESET_NAMES[preset]} draws a count`
+        ).toHaveCount(0);
         continue;
       }
       await expect(presetCount(page, preset)).toHaveText(String(SEEDED_COUNTS[preset]));

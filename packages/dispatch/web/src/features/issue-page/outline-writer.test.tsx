@@ -92,7 +92,7 @@ test("a window focus more than 30 s after the load reads the writer's asks, comm
 
 /** What `drawWriter` reads beside the comments and messages: `openAsks`, the asks the issue holds
  *  open, none unless given, and `asks`, the answer of the asks read, none unless given; `asks`
- *  given as `undefined` seeds no answer, so the writer sends the read itself. */
+ *  given as `undefined` starts a pending source read before the writer observes its cache. */
 interface WriterReads {
   readonly asks?: readonly IssueAskRow[] | undefined;
   readonly openAsks?: IssueDetails["open_asks"];
@@ -114,7 +114,8 @@ function drawWriter(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  if (asks !== undefined) client.setQueryData(["asks", "CORE-1"], [...asks]);
+  if (asks === undefined) void client.prefetchQuery(issueAsksQuery("CORE-1"));
+  else client.setQueryData(["asks", "CORE-1"], [...asks]);
   client.setQueryData(["comments", "CORE-1"], [...comments]);
   client.setQueryData(["issue-messages", "CORE-1"], [...messages]);
   const held: { writer?: OutlineWriter } = {};
@@ -273,7 +274,9 @@ test("with the asks read out, a reply to an agent's comment under an open approv
     openAsks: [approval] as unknown as IssueDetails["open_asks"],
   });
   try {
-    await waitFor(() => expect(asksRead, "the writer did not read the asks").toHaveBeenCalled());
+    await waitFor(() =>
+      expect(asksRead, "the source did not start the asks read").toHaveBeenCalledTimes(1)
+    );
     expect(page.client.getQueryData(["asks", "CORE-1"]), "the asks read answered").toBeUndefined();
     act(() => page.writer()?.land({ to: "newest", under: { id: comment.id, kind: "comment" } }));
     expect(
