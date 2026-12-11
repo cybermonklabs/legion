@@ -309,6 +309,9 @@ func TestTheCeilingAndSignalsStopOnlyNewRuns(t *testing.T) {
 		admission.UseSignals(func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error) {
 			return snapshot, true, nil
 		})
+		// apply applies a fact through the daemon's handlers and then the pass the fact owes, as the
+		// daemon's timer runs it (the pass rule, Apply), and leaves the rank read a pass asks for to
+		// readRank.
 		apply := func(id string, fact intake.Fact) {
 			t.Helper()
 			result, err := intake.ApplyFact(t.Context(), pool, "test-recovery", id, fact,
@@ -316,6 +319,7 @@ func TestTheCeilingAndSignalsStopOnlyNewRuns(t *testing.T) {
 			if err != nil || result.Refusal != nil {
 				t.Fatalf("apply %s = %+v, %v", id, result.Refusal, err)
 			}
+			settleOwedPasses(t, pool, admission)
 		}
 		readRank := func() {
 			t.Helper()

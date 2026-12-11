@@ -67,15 +67,51 @@ func timed(admission *Admission) *owedTimer {
 }
 
 // seedNoRankRoute stores the unread rank state of a Dispatch that serves no delivery-rank route
-// (record.RankReasonNoRoute): the one state in which the line moves with no decision, in the
-// order it had before the reader (record.LineBeforeRank). So any pass admits the first root of
-// the line into a free slot with no rank read, and a test reads which pass admitted it.
+// (record.RankReasonNoRoute): the line keeps the order it had before the reader for display
+// (record.LineBeforeRank), and no pass starts a new run on it, as under any other unread state.
 func seedNoRankRoute(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutRankState(context.Background(), tx, testProject,
 			record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: fixedNow}}); err != nil {
 			t.Fatalf("seed the unread rank state of no route: %v", err)
+		}
+	})
+}
+
+// seedCurrentRank stores a delivery-rank decision read for the test project's line as it stands,
+// with its holders and the issues that wait for a slot (seedFixtureRank): the one state in which a
+// pass starts a new run. So a pass that finds the line, the holders and the waiters as they stood
+// admits the first root of the line into a free slot with no rank read of its own, and a test
+// reads which pass admitted it. An admission of its own judges the line, so the admission under
+// test counts no read of the project for it and owes and pays nothing.
+func seedCurrentRank(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	seedFixtureRank(t, pool, quiet(t, 0))
+}
+
+// seedCurrentRankSeeing is seedCurrentRank of a decision Dispatch read once it held each issue of
+// seen at the sequence seen gives it (record.RankReadSet), past the observation of it the daemon
+// has applied, as a read can be ahead of the Dispatch consumer. An event that then observes one of
+// them at that sequence is no newer than the read, so it leaves the decision current
+// (observeRank).
+func seedCurrentRankSeeing(t *testing.T, pool *pgxpool.Pool, seen map[string]int64) {
+	t.Helper()
+	seedCurrentRank(t, pool)
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := context.Background(), record.NewStore()
+		state, err := records.RankState(ctx, tx, testProject)
+		if err != nil || state.Decision == nil {
+			t.Fatalf("read the seeded rank state = %+v, %v; want its decision", state, err)
+		}
+		for key, seq := range seen {
+			if _, read := state.Decision.ReadSet.Issues[key]; !read {
+				t.Fatalf("the seeded decision read no issue %s: %+v", key, state.Decision.ReadSet)
+			}
+			state.Decision.ReadSet.Issues[key] = seq
+		}
+		if err := records.PutRankState(ctx, tx, testProject, state); err != nil {
+			t.Fatalf("store the seeded rank state: %v", err)
 		}
 	})
 }
@@ -210,7 +246,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			t.Helper()
 			oweOnePass(t, pool, a)
 			seedWaiting(t, pool, inventoryRoot, "A")
-			seedNoRankRoute(t, pool)
+			seedCurrentRank(t, pool)
 			return fact
 		}
 	}
@@ -269,14 +305,14 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 				}
 			})
 			seedWaiting(t, pool, inventoryRoot, "A")
-			seedNoRankRoute(t, pool)
+			seedCurrentRank(t, pool)
 			return intake.Handover{Issue: child, Tree: lingering, Generation: 1}
 		}},
 		"OwedPass": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
 			oweOnePass(t, pool, a)
 			seedWaiting(t, pool, inventoryRoot, "A")
-			seedNoRankRoute(t, pool)
+			seedCurrentRank(t, pool)
 			_, _, last := a.OwedPasses()
 			return intake.OwedPass{Since: last.Began}
 		}},
@@ -380,7 +416,9 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 // replay of a key the boot's listing holds, a new labelled root, and a labelled root in triage
 // whose label a person set or a session set. Each arrives through the daemon's handler order (the
 // mirror, which writes its row, and the workflow), with a root waiting in the line, and the owed
-// pass then admits that root where a slot is free. The fact holds an unlabelled todo wake for the
+// pass then admits that root where a slot is free, on a delivery-rank decision read for the line
+// the event left (an event that observes an issue the decision read, or adds a root to the line,
+// leaves no decision read before it current). The fact holds an unlabelled todo wake for the
 // paying pass; only the triage wake of a labelled root in triage a session labelled is publishable
 // before that pass.
 func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
@@ -424,7 +462,6 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 				seedSlotted(t, pool, "LEGION-FULL", "0")
 			}
 			seedWaiting(t, pool, inventoryRoot, "A")
-			seedNoRankRoute(t, pool)
 			if tc.hold {
 				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": heldListing()}, 100)
 			}
@@ -452,6 +489,7 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 			if tc.after != nil {
 				tc.after(t, pool)
 			}
+			seedCurrentRank(t, pool)
 
 			if applied := settleOwedPasses(t, pool, admission); applied != 1 {
 				t.Fatalf("%d owed passes settled the event, want one", applied)
@@ -473,7 +511,7 @@ func TestACatchUpReleaseOwesItsPassWhenItCommits(t *testing.T) {
 	admission := quiet(t, 1)
 	timer := timed(admission)
 	seedWaiting(t, pool, held, "A")
-	seedNoRankRoute(t, pool)
+	seedCurrentRank(t, pool)
 	admission.HoldForCatchUp(held)
 
 	admission.ReleaseCatchUp(held)
@@ -596,7 +634,7 @@ func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
 			seedMirror(t, pool, held, "todo")
 			seedMirror(t, pool, first, "todo")
 			seedMirror(t, pool, blocker, "in_progress")
-			seedNoRankRoute(t, pool)
+			seedCurrentRank(t, pool)
 			admission.HoldForCatchUp(held)
 			applySweep(t, pool, admission, "sweep")
 			if tc.paused {
@@ -645,8 +683,9 @@ func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
 }
 
 // The owed pass is one admission pass with the block judged: a root that arrived waits for it,
-// the owed pass admits the root, writes the block once, logs its pass line once it commits and
-// tells the timer, and a second owed pass with nothing owed runs no pass at all.
+// with a delivery-rank decision read for the line it joined, the owed pass admits the root, writes
+// the block once, logs its pass line once it commits and tells the timer, and a second owed pass
+// with nothing owed runs no pass at all.
 func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-101"
@@ -656,7 +695,6 @@ func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	var logged bytes.Buffer
 	admission.log = slog.New(slog.NewJSONHandler(&logged, nil))
 	timer := timed(admission)
-	seedNoRankRoute(t, pool)
 	applySweep(t, pool, admission, "sweep")
 	before := len(admissionEvents(t, pool))
 
@@ -665,6 +703,7 @@ func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	if holdsSlot(t, pool, root) || len(admissionEvents(t, pool)) != before {
 		t.Fatalf("the arriving root's own fact admitted it or wrote the block, want both owed")
 	}
+	seedCurrentRank(t, pool)
 	reads.live = 0
 	_, _, last := admission.OwedPasses()
 
@@ -966,7 +1005,8 @@ func TestARankReadsPassReadsTheProjectOnce(t *testing.T) {
 // rule keeps it for a change of the parent (applyFact's reparents): the same pass adopts a queued
 // root into a live tree, and a later event can move the parent back before an owed pass would run.
 // Each pays the pass an event before it owed, and the root waiting in the line takes the free slot
-// at the fact's own commit.
+// at the fact's own commit, on a delivery-rank decision Dispatch read once it held the recorded
+// root at the event's sequence, so the event leaves that decision current.
 func TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass(t *testing.T) {
 	t.Parallel()
 	const moved = "LEGION-MOVED"
@@ -999,7 +1039,11 @@ func TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass(t *testing.T) 
 				putIssue(t, pool, *tc.recorded)
 			}
 			seedWaiting(t, pool, root, "A")
-			seedNoRankRoute(t, pool)
+			if tc.recorded != nil {
+				seedCurrentRankSeeing(t, pool, map[string]int64{moved: tc.fact.Seq})
+			} else {
+				seedCurrentRank(t, pool)
+			}
 			reads.live = 0
 
 			applyUnsettled(t, pool, "dispatch", "the-event", tc.fact, engineStub{}, admission)
@@ -1042,7 +1086,9 @@ func TestAParentChangeKeepsItsOwnPassAfterTheWorkflowKeepsStatus(t *testing.T) {
 			seedRewritten(t, pool)
 			oweOnePass(t, pool, admission)
 			seedWaiting(t, pool, inventoryRoot, "A")
-			seedNoRankRoute(t, pool)
+			// Dispatch read the delivery rank once it held the holder at the event's sequence, so
+			// the event leaves the decision current, and a pass the event runs admits the waiting root.
+			seedCurrentRankSeeing(t, pool, map[string]int64{moved: tc.seq})
 			reads.live = 0
 
 			applyUnsettled(t, pool, "dispatch", "parent", intake.DispatchIssue{
@@ -1326,19 +1372,20 @@ func TestAnUnlabelledTodoEventOwesItsWakeToTheNextPass(t *testing.T) {
 }
 
 // Roots that arrive within one rest are decided together by the one pass the rest owes, in the
-// line's order, as one pass over both decides: with one slot free, the root ranked higher, which
-// arrived second, takes it, and the first to arrive waits.
+// line's order, as one pass over both decides: with one slot free and a delivery-rank decision
+// read for the line both joined, the root ranked higher, which arrived second, takes it, and the
+// first to arrive waits.
 func TestRootsArrivingWithinOneRestAreAdmittedInLineOrder(t *testing.T) {
 	t.Parallel()
 	const first, second = "LEGION-FIRST", "LEGION-SECOND"
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	seedNoRankRoute(t, pool)
 
 	applyUnsettled(t, pool, "dispatch", "first", intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created",
 		Status: "todo", Title: first, Rank: "B", HandedOver: handed}, engineStub{}, admission)
 	applyUnsettled(t, pool, "dispatch", "second", intake.DispatchIssue{Key: second, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created",
 		Status: "todo", Title: second, Rank: "A", HandedOver: handed}, engineStub{}, admission)
+	seedCurrentRank(t, pool)
 	if applied := settleOwedPasses(t, pool, admission); applied != 1 {
 		t.Fatalf("%d owed passes settled the two arrivals, want one", applied)
 	}
