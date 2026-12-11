@@ -180,7 +180,7 @@ The current lists carry membership, not new measurements or a promise that the s
 
 ## Why the race legs warm the build of the Dispatch and listener commands
 
-The daemon and intake tests start the real Dispatch and listener through `packages/daemon/internal/testbuild/testbuild.go`'s `EnvoyBinary`.
+The daemon and intake tests start the real Dispatch and listener through `packages/daemon/internal/testbuild/testbuild.go#EnvoyBinary`.
 That helper builds each command once per test process, and tests needing the same command wait for its build.
 Bazel supplies the command sources, not a prebuilt executable: the tests still build and link their own binaries with the host Go.
 
@@ -207,7 +207,7 @@ A shorter test span alone does not prove a faster job.
 ## Reading the daemon jobs' evidence
 
 No `bazel-test` call of the daemon jobs (`legs`, `race-daemon`, `race` or `merge-order`) passes `go-cpu-exec`, so their tests run under no CPU wrapper and no `cpu/` rows are written.
-The envoy-go jobs record those rows (`.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary`).
+The envoy-go jobs record those rows ([ci.md](ci.md#the-cpu-time-of-each-envoy-go-test-binary)).
 `bazel-test` converts each Go test target's `test.log` into one `*.jsonl` file of `go test -json` events, whose name holds the unit, leg, package and target.
 A non-Go test target gets no such file.
 Each of the three jobs uploads those files as `go-test-events-<job id>`, including after failure, using `.github/actions/go-test-events-upload`.
@@ -221,6 +221,6 @@ Compare complete job durations, not just those test-build durations, when assess
 
 Keep the other artifacts with the events.
 `bazel-reached` records each unit and leg's selected target list, including a `whole` marker where the unit ran whole.
-`bazel-bep-daemon-go-<unit>-<leg>` holds the BEP file, actual target list and each target's `test.xml`, `test.log` and outputs.
+`bazel-bep-daemon-go-<unit>-<leg>` holds the BEP file, the actual target list, and each target's `test.xml` and `test.log` and its other outputs.
 These distinguish the tests a change selected from the tests that actually ran, and show target failures and compilation time.
 The rest job has separate `race` and `merge-order` BEP artifacts but one events upload.
