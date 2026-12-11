@@ -1,5 +1,11 @@
 name: CI job dispatch-multiprocess
 
+# Temporary proof only; NEVER MERGE this instrumentation.
+# ci.yaml dispatches only the migration proof, without a changes job or ci-ok report.
+# This cohort is not SQL-only routing evidence and cannot serve as c-required proof.
+# The permanent Bazel command test remains unchanged before the native Go proof.
+# The comments below describe the canonical caller, not this temporary caller.
+#
 # The steps of two jobs, `.github/workflows/ci.yaml#dispatch-multiprocess` and
 # `.github/workflows/ci.yaml#dispatch-migration-locks`, in one file.
 # ci.yaml's job of each id calls this file and passes its own id as `job`. Each caller keeps
@@ -31,9 +37,11 @@ on:
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
-          (.github/actions/ci-ok-report), as every job of ci.yaml ends.
+          (.github/actions/ci-ok-report), as every job of ci.yaml ends. Empty for the temporary
+          proof-only manual caller, which has no changes job and reports no check.
         type: string
-        required: true
+        required: false
+        default: ""
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -222,6 +230,8 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -250,6 +260,23 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-migration-locks
           flags: --test_timeout=1800
+      # Temporary proof only; NEVER MERGE. After the unchanged permanent tests above,
+      # full TestTheControls baselines surround M2 and M12. The driver requires strict
+      # inventories, all five verdicts, exact diagnostics, source hashes and restored bytes.
+      # M12 disables all row counting but retains SHARE-or-stronger counting.
+      - name: Prove the row-counting negative controls
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python3 ../../.github/scripts/dispatch-migration-locks-negative-controls.py --binary "$RUNNER_TEMP/dispatch-migration-locks"
+        working-directory: packages/envoy
+
+      - name: Upload the temporary negative-control proof
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dispatch-migration-locks-negative-controls-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dispatch-migration-locks-negative-controls/
+          if-no-files-found: error
+          retention-days: 7
 
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
@@ -260,7 +287,7 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
 
       - name: Report ci-ok when this job decides a merge-group run
-        if: always()
+        if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
         with:
           job: dispatch-migration-locks
