@@ -28,8 +28,8 @@
  * hidden comment as selected while a node or text selection covers it, and no element under an
  * empty caret, a selection elsewhere or a selection of a comment it draws. The rows that type
  * through the browser's keyboard and an input method, Enter and Backspace among the keys, compare
- * the tree and selection after every step with pinned main's, and read the selected comment's
- * mark after ArrowRight and Shift+ArrowRight
+ * the tree and selection after every step with pinned main's, and read the hidden comment's mark
+ * after every compared step, ArrowRight, Shift+ArrowRight and ArrowLeft among them
  * (`packages/dispatch/e2e/task-comment-drawing.multiprocess.e2e.ts`).
  */
 
@@ -616,12 +616,6 @@ function selectedElements(view: EditorView): Element[] {
   return Array.from(view.dom.querySelectorAll(`.${TASK_FORM_COMMENT_SELECTED_CLASS}`));
 }
 
-/** Whether each element of `elements` is one the live editor hides in `view`. */
-function areHidden(view: EditorView, elements: readonly Element[]): boolean[] {
-  const hidden = hiddenElements(view);
-  return elements.map((element) => hidden.includes(element));
-}
-
 /** A Yjs document holding `doc`, as the server's copy of a document holds it. */
 function sharedDocument(doc: ProseMirrorNode): Y.Doc {
   const ydoc = new Y.Doc();
@@ -878,8 +872,12 @@ for (const name of SINGLE_FORMS) {
       ];
       for (const [what, selection, marked] of selections) {
         view.dispatch(view.state.tr.setSelection(selection));
-        const selected = selectedElements(view);
-        expect(areHidden(view, selected), what).toEqual(marked ? [true] : []);
+        expect(
+          selectedElements(view).map((element) =>
+            element.classList.contains(TASK_FORM_COMMENT_CLASS)
+          ),
+          what
+        ).toEqual(marked ? [true] : []);
         expect(hiddenElements(view), `${what}: the comment stays hidden`).toHaveLength(1);
         expect(taskFormCommentKey.getState(view.state), `${what}: the hidden set`).toBe(drawn);
       }
@@ -893,7 +891,9 @@ for (const name of ["task-form-nested-task-checked", "task-form-nested-task-unch
   test(`task form comment/live/${name}: a selection of the whole document marks both hidden comments as selected`, async () => {
     await withMarksEditor(sharedDocument(tree(name)), ({ view }) => {
       view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
-      expect(areHidden(view, selectedElements(view))).toEqual([true, true]);
+      expect(
+        selectedElements(view).map((element) => element.classList.contains(TASK_FORM_COMMENT_CLASS))
+      ).toEqual([true, true]);
     });
   });
 }

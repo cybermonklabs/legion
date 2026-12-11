@@ -104,6 +104,7 @@ import {
 import { latestText, seedDocument, storedVersion } from "./task-drawing/seed";
 import {
   attachRowEvidence,
+  type EditorState,
   expectBoxAndBlock,
   expectCommentsShown,
   formOf,
@@ -379,7 +380,10 @@ async function dragAcrossTask(page: Page, root: Locator): Promise<void> {
   await item.scrollIntoViewIfNeeded();
   const { from, to } = await settledValue(
     "where the task's box and the block after its first paragraph are drawn",
-    async () => ({ from: await box.boundingBox(), to: await block.boundingBox() })
+    async () => {
+      const [from, to] = await Promise.all([box.boundingBox(), block.boundingBox()]);
+      return { from, to };
+    }
   );
   if (from === null || to === null) throw new Error("the task form has no layout");
   await page.mouse.move(from.x + from.width + 1, from.y + from.height / 2);
@@ -420,12 +424,18 @@ test("task drawing/read-access selection: a selection dragged from the task's bo
         const what = `${fixture.name} in ${mount}`;
         const { root } = await open();
         await dragAcrossTask(page, root);
+        let state: EditorState | undefined;
         await expect
-          .poll(async () => (await settledEditor(page, of)).html.map((node) => node.selected), {
-            message: `${what}: the dragged selection covers the comment's element`,
-          })
+          .poll(
+            async () => {
+              state = await settledEditor(page, of);
+              return state.html.map((node) => node.selected);
+            },
+            { message: `${what}: the dragged selection covers the comment's element` }
+          )
           .toEqual([true]);
-        const state = await settledEditor(page, of);
+        // A poll whose row has already ended passes without reading, and leaves no state behind.
+        if (state === undefined) throw new Error(`${what}: the editor's state was never read`);
         expect(
           state.html.map(({ mark, shown }) => ({ mark, shown })),
           `${what}: the comment's element draws no mark and no glyph`

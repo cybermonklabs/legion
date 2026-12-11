@@ -119,8 +119,9 @@ export async function compareStep(
     comparable(both.pinned.doc, fixtureIds)
   );
   expect(both.head.selection, `${step}: selection`).toEqual(both.pinned.selection);
-  expectHtmlFollowsPredicate(both.head, htmlOccurrences(both.head.doc), `${step} on the head`);
-  expectMarksFollowSelection(both.head, htmlOccurrences(both.head.doc), `${step} on the head`);
+  const occurrences = htmlOccurrences(both.head.doc);
+  expectHtmlFollowsPredicate(both.head, occurrences, `${step} on the head`);
+  expectMarksFollowSelection(both.head, occurrences, `${step} on the head`);
   expect(
     both.pinned.html.map((node) => node.shown),
     `${step}: pinned main draws every html node`

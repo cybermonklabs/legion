@@ -78,7 +78,7 @@ function withSelectedComments(state: EditorState, hidden: DecorationSet): Decora
       }
     }
   }
-  return selected.length === 0 ? hidden : hidden.add(state.doc, selected);
+  return hidden.add(state.doc, selected);
 }
 
 export const taskFormCommentPlugin = $prose(

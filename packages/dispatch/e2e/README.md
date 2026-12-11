@@ -669,8 +669,8 @@ They compare the tree, selection and drawing at the start, after every compositi
 The selection rows, `task drawing/transition arrow-right-before`, `shift-arrow-right-before` and `arrow-left-after` in each form, place the caret before the comment and press ArrowRight, which puts a node selection over it, or Shift+ArrowRight, which puts a text selection over it, and then ArrowRight, or place it after the comment and press ArrowLeft, which puts a node selection over it, and then ArrowLeft.
 After each key the tree and selection must be pinned main's, and the head's selection must be that selection over the comment and then the caret past it.
 The page's selection must cover the comment and its box draw a mark the width of a caret while that selection stands, and neither at the start nor once the caret is past it, and the box must paint no glyph of the comment in any of the three.
-The mark is read from the element's computed outline: its style, width and colour, the element's effective opacity, its own `opacity` multiplied by each ancestor's, and the extent it outsets from the box (`DrawnMark`, `e2e/task-drawing/surfaces.ts`).
-An outline on an element whose effective opacity is 0 is drawn where no reader sees it, so it counts as no mark, and a mark wider than `CARET_MARK_MAX_WIDTH`, 3 px, is no caret's width and fails the row.
+The mark is read from the element's computed outline: its style, width and colour, and the extent it outsets from the box (`DrawnMark`, `e2e/task-drawing/surfaces.ts`).
+An outline on an element that is not visible, or that is or lies inside an element at opacity 0 (`checkVisibility`), is drawn where no reader sees it, so it counts as no mark, and a mark wider than `CARET_MARK_MAX_WIDTH`, 3 px, is no caret's width and fails the row.
 After every step of every transition, each comment the head hides must draw a mark the width of a caret, and the page's selection must cover its element, exactly while the head's selection covers it (`expectMarksFollowSelection`).
 Every compared step is recorded in the row's evidence.
 It runs only where Dispatch B is that build, and skips every row naming the B it found otherwise:

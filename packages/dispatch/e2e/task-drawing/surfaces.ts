@@ -127,15 +127,13 @@ type PaintedRequest = { readonly read: "text" } | { readonly read: "editor"; rea
  *
  * An editor's read also gives each `html` node's element the outline it draws around its box
  * (`DrawnMark`): one whose style is neither `none` nor `hidden`, whose width is above zero and
- * whose colour is not wholly transparent, on a visible element whose effective opacity is above
- * zero, where the box it outsets has an area above zero. The effective opacity is the element's
- * computed `opacity` multiplied by each ancestor's up to the document element: an element at
- * opacity 0, or inside an ancestor at opacity 0, draws its outline wholly transparent, though its
- * own visibility and outline colour say nothing of it. The live editor draws the mark of a
- * selected hidden comment as an outline, which changes no layout and leaves the comment's glyphs
- * clipped. It gives each element, too, whether the page's selection covers it: whether the DOM
- * range the browser selects starts at or before the element and ends at or after it, as a
- * reader's drag or ProseMirror's own selection leaves it.
+ * whose colour is not wholly transparent, where the box it outsets has an area above zero. An
+ * outline on an element that is not visible, or that is or lies inside an element at opacity 0
+ * (`checkVisibility`), counts as no mark: no reader sees it, whatever its own colour. The live
+ * editor draws the mark of a selected hidden comment as an outline, which changes no layout and
+ * leaves the comment's glyphs clipped. It gives each element, too, whether the page's selection
+ * covers it: whether the DOM range the browser selects starts at or before the element and ends
+ * at or after it, as a reader's drag or ProseMirror's own selection leaves it.
  */
 function paintedReading(root: Element, request: PaintedRequest): string | EditorState {
   const paints = (element: Element, look: CSSStyleDeclaration): boolean => {
@@ -160,24 +158,16 @@ function paintedReading(root: Element, request: PaintedRequest): string | Editor
       return width > 0 && height > 0;
     });
   };
-  const opacity = (element: Element, look: CSSStyleDeclaration): number => {
-    let product = Number.parseFloat(look.opacity);
-    for (let at = element.parentElement; at !== null; at = at.parentElement) {
-      product *= Number.parseFloat(getComputedStyle(at).opacity);
-    }
-    return product;
-  };
   const marked = (element: Element, look: CSSStyleDeclaration): DrawnMark | null => {
     const width = Number.parseFloat(look.outlineWidth);
     const transparent =
       look.outlineColor === "transparent" || /^rgba\((?:[^,]+,){3}\s*0\)$/.test(look.outlineColor);
     if (
-      look.visibility !== "visible" ||
+      !element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ||
       look.outlineStyle === "none" ||
       look.outlineStyle === "hidden" ||
       !(width > 0) ||
-      transparent ||
-      !(opacity(element, look) > 0)
+      transparent
     ) {
       return null;
     }
@@ -315,7 +305,7 @@ export function expectHtmlFollowsPredicate(
 /** The widest a selected hidden comment's mark may be and still be the width of a caret: the
  *  live editor's mark is a 1 px outline on each side of a box of zero width, 2 px in all, and a
  *  browser draws its caret 1 or 2 px wide. */
-export const CARET_MARK_MAX_WIDTH = 3;
+const CARET_MARK_MAX_WIDTH = 3;
 
 /** How an `html` node's element draws its mark: none, one no wider than a caret, or a wider one. */
 function markExtent(node: DrawnHtml): "none" | "caret-wide" | "wider" {
