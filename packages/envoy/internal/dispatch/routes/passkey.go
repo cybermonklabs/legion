@@ -30,16 +30,21 @@ const (
 	maxPasskeyBody = 64 << 10
 )
 
+// passkeyCeremonies is each ceremony's route, a POST, with the handler that answers it:
+// mountPasskeys mounts each, and isPasskeyCeremony matches each path, so the two name the same
+// routes.
+var passkeyCeremonies = map[string]func(r *router) http.HandlerFunc{
+	"/auth/passkey/register/begin":  func(r *router) http.HandlerFunc { return r.limitPasskeyBegins(r.passkeyRegisterBegin) },
+	"/auth/passkey/register/finish": func(r *router) http.HandlerFunc { return r.passkeyRegisterFinish },
+	"/auth/passkey/login/begin":     func(r *router) http.HandlerFunc { return r.limitPasskeyBegins(r.passkeyLoginBegin) },
+	"/auth/passkey/login/finish":    func(r *router) http.HandlerFunc { return r.passkeyLoginFinish },
+}
+
 // mountPasskeys mounts the ceremonies in every deployment. Their own gate serves only a
 // CookieIdentity deployment, before the former-address check, origin check and begin bound.
 func (r *router) mountPasskeys(mux api.RouteMux) {
-	for path, handler := range map[string]http.HandlerFunc{
-		"/auth/passkey/register/begin":  r.limitPasskeyBegins(r.passkeyRegisterBegin),
-		"/auth/passkey/register/finish": r.passkeyRegisterFinish,
-		"/auth/passkey/login/begin":     r.limitPasskeyBegins(r.passkeyLoginBegin),
-		"/auth/passkey/login/finish":    r.passkeyLoginFinish,
-	} {
-		mux.HandleFunc("POST "+path, accesslog.HandlerFunc(path, r.passkeyHere(handler)))
+	for path, handler := range passkeyCeremonies {
+		mux.HandleFunc("POST "+path, accesslog.HandlerFunc(path, r.passkeyHere(handler(r))))
 	}
 }
 
@@ -49,12 +54,8 @@ func isPasskeyCeremony(req *http.Request) bool {
 	if req.Method != http.MethodPost {
 		return false
 	}
-	switch req.URL.Path {
-	case "/auth/passkey/register/begin", "/auth/passkey/register/finish",
-		"/auth/passkey/login/begin", "/auth/passkey/login/finish":
-		return true
-	}
-	return false
+	_, ceremony := passkeyCeremonies[req.URL.Path]
+	return ceremony
 }
 
 func (r *router) passkeyHere(next http.HandlerFunc) http.HandlerFunc {
@@ -83,7 +84,7 @@ func (r *router) passkeyRegisterBegin(w http.ResponseWriter, req *http.Request) 
 		Token string `json:"token"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, maxPasskeyBody)).Decode(&body); err != nil {
-		writeCodeError(w, http.StatusBadRequest, "the body is {\"token\": the link's fragment}", "PASSKEY_REFUSED")
+		writeCodeError(w, http.StatusBadRequest, "the body is {\"token\": the link's fragment}", codePasskeyRefused)
 		return
 	}
 	options, ceremony, err := r.ctx.Passkeys.BeginEnrollment(req.Context(), r.ctx.hosts.publicOrigin(req), body.Token)
@@ -149,7 +150,7 @@ func (r *router) setPasskeyCeremony(w http.ResponseWriter, ceremony identity.Pas
 	value, err := signPasskeyCeremony(r.ctx.SigningKey, ceremony)
 	if err != nil {
 		slog.Error("dispatch: the passkey ceremony could not be signed", "error", err)
-		writeCodeError(w, http.StatusInternalServerError, "the passkey ceremony could not be started", "PASSKEY_ERROR")
+		writeCodeError(w, http.StatusInternalServerError, "the passkey ceremony could not be started", codePasskeyError)
 		return false
 	}
 	http.SetCookie(w, passkeyCeremonyCookieFor(value, passkeyCeremonyMaxAge, !r.ctx.InsecureCookie))
@@ -228,14 +229,14 @@ var passkeyRefusals = []struct {
 	{store.ErrInvitationUnknown, "INVITATION_UNKNOWN", http.StatusNotFound},
 	{store.ErrInvitationUsed, "INVITATION_USED", http.StatusGone},
 	{store.ErrInvitationExpired, "INVITATION_EXPIRED", http.StatusGone},
-	{store.ErrEnrollmentSuperseded, "CEREMONY_EXPIRED", http.StatusBadRequest},
+	{store.ErrEnrollmentSuperseded, codeCeremonyExpired, http.StatusBadRequest},
 	{identity.ErrWorkspaceAddress, "WORKSPACE_ADDRESS", http.StatusForbidden},
 	{identity.ErrInvitationsUnreadable, "MEMBERSHIP_UNREADABLE", http.StatusServiceUnavailable},
 	{store.ErrPasskeyUnknown, "PASSKEY_UNKNOWN", http.StatusUnauthorized},
 	{store.ErrPasskeySignCount, "PASSKEY_SIGN_COUNT", http.StatusUnauthorized},
-	{identity.ErrPasskeyCeremonyExpired, "CEREMONY_EXPIRED", http.StatusBadRequest},
-	{store.ErrPasskeyCeremonyUsed, "CEREMONY_EXPIRED", http.StatusBadRequest},
-	{identity.ErrPasskeyRefused, "PASSKEY_REFUSED", http.StatusBadRequest},
+	{identity.ErrPasskeyCeremonyExpired, codeCeremonyExpired, http.StatusBadRequest},
+	{store.ErrPasskeyCeremonyUsed, codeCeremonyExpired, http.StatusBadRequest},
+	{identity.ErrPasskeyRefused, codePasskeyRefused, http.StatusBadRequest},
 }
 
 func writePasskeyRefusal(w http.ResponseWriter, err error, enrollment bool) {
@@ -254,5 +255,5 @@ func writePasskeyRefusal(w http.ResponseWriter, err error, enrollment bool) {
 		}
 	}
 	slog.Error("dispatch: a passkey ceremony failed", "error", err)
-	writeCodeError(w, http.StatusInternalServerError, "the passkey ceremony could not be completed", "PASSKEY_ERROR")
+	writeCodeError(w, http.StatusInternalServerError, "the passkey ceremony could not be completed", codePasskeyError)
 }

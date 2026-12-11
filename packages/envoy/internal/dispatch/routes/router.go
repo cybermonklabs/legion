@@ -1612,6 +1612,14 @@ const (
 	codeSigninRecordFailed = "SIGNIN_RECORD_FAILED"
 	// codeSessionFailed is a session generation that could not be ensured or revoked.
 	codeSessionFailed = "SESSION_FAILED"
+	// codePasskeyRefused is a passkey ceremony whose body, origin or browser answer does not verify.
+	codePasskeyRefused = "PASSKEY_REFUSED"
+	// codeCeremonyExpired is a passkey finish whose ceremony cookie is missing, lapsed or used, or
+	// whose enrollment another enrollment of the same address finished first.
+	codeCeremonyExpired = "CEREMONY_EXPIRED"
+	// codePasskeyError is a passkey ceremony whose cookie could not be signed, or that failed for
+	// no refusal of its own.
+	codePasskeyError = "PASSKEY_ERROR"
 	// codeDashboardNotBuilt is a dashboard path on a server with no dashboard build to serve.
 	codeDashboardNotBuilt = "DASHBOARD_NOT_BUILT"
 	// codeStaticNotFound is a file path no build holds, here or in the asset store, and every path

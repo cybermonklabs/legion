@@ -29,9 +29,9 @@ const passkeyLinkLifetime = 7 * 24 * time.Hour
 const elsewhereOrigin = "http://elsewhere.localhost"
 
 func TestAPasskeySignsInTheSameMemberAsGoogle(t *testing.T) {
-	// Not parallel: the real-process passkey check runs one server at a time.
+	t.Parallel()
 	t.Run("a_new_person_is_limited", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "new@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.invite(t, "INVITED", email)
@@ -44,7 +44,7 @@ func TestAPasskeySignsInTheSameMemberAsGoogle(t *testing.T) {
 	})
 
 	t.Run("Google_first_then_passkey", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "google-first@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.createProject(t, "OTHER", passkeyAdmin)
@@ -72,7 +72,7 @@ func TestAPasskeySignsInTheSameMemberAsGoogle(t *testing.T) {
 	})
 
 	t.Run("passkey_first_then_Google", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "passkey-first@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.createProject(t, "OTHER", passkeyAdmin)
@@ -110,7 +110,7 @@ func TestAPasskeySignsInTheSameMemberAsGoogle(t *testing.T) {
 	})
 
 	t.Run("a_Google_sign-in_after_a_passkey_one_is_confirmed_through_Google", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "confirmed@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.invite(t, "INVITED", email)
@@ -142,10 +142,10 @@ func TestAPasskeySignsInTheSameMemberAsGoogle(t *testing.T) {
 }
 
 func TestAPasskeySettlesAnUnregisteredFullRowAsGoogleDoes(t *testing.T) {
-	// Not parallel: the real-process passkey check runs one server at a time.
+	t.Parallel()
 	for _, row := range []string{"a_full_row", "an_owners_full_row"} {
 		t.Run(row, func(t *testing.T) {
-			h := newPasskeyHarness(t, "workspace.example")
+			h := newPasskeyHarness(t)
 			const email = "existing@outside.example"
 			h.createProject(t, "INVITED", passkeyAdmin)
 			h.createProject(t, "OTHER", passkeyAdmin)
@@ -177,10 +177,10 @@ func TestAPasskeySettlesAnUnregisteredFullRowAsGoogleDoes(t *testing.T) {
 }
 
 func TestAPasskeyKeepsTheKindAnAdminRegistered(t *testing.T) {
-	// Not parallel: the real-process passkey check runs one server at a time.
+	t.Parallel()
 	for _, kind := range []string{"full", "limited"} {
 		t.Run(kind, func(t *testing.T) {
-			h := newPasskeyHarness(t, "workspace.example")
+			h := newPasskeyHarness(t)
 			const email = "registered@outside.example"
 			h.createProject(t, "INVITED", passkeyAdmin)
 			h.createProject(t, "OTHER", passkeyAdmin)
@@ -210,7 +210,7 @@ func TestAPasskeyKeepsTheKindAnAdminRegistered(t *testing.T) {
 func TestAPasskeyLinkEnrollsTheInvitedEmail(t *testing.T) {
 	t.Parallel()
 	t.Run("listed", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "listed@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.invite(t, "INVITED", email)
@@ -252,7 +252,7 @@ func TestAPasskeyLinkEnrollsTheInvitedEmail(t *testing.T) {
 	})
 
 	t.Run("through_a_group", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "grouped@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.createProject(t, "OTHER", passkeyAdmin)
@@ -266,7 +266,7 @@ func TestAPasskeyLinkEnrollsTheInvitedEmail(t *testing.T) {
 	})
 
 	t.Run("registered", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "registered@outside.example"
 		h.registerMember(t, email, "limited")
 		_, session := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
@@ -275,7 +275,7 @@ func TestAPasskeyLinkEnrollsTheInvitedEmail(t *testing.T) {
 
 	// makeLink holds the answer to the canonical origin whatever address the admin made it at.
 	t.Run("the_link_is_the_canonical_address_s", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "canonical@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.invite(t, "INVITED", email)
@@ -284,7 +284,7 @@ func TestAPasskeyLinkEnrollsTheInvitedEmail(t *testing.T) {
 	})
 
 	t.Run("signs_in_again_with_the_passkey", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "again@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.invite(t, "INVITED", email)
@@ -302,7 +302,7 @@ func TestAPasskeyLinkEnrollsTheInvitedEmail(t *testing.T) {
 
 func TestAPasskeyLinkWorksOnce(t *testing.T) {
 	t.Parallel()
-	h := newPasskeyHarness(t, "workspace.example")
+	h := newPasskeyHarness(t)
 	const email = "once@outside.example"
 	h.createProject(t, "INVITED", passkeyAdmin)
 	h.invite(t, "INVITED", email)
@@ -334,7 +334,7 @@ func TestAPasskeyLinkLapsesAfterSevenDays(t *testing.T) {
 	// after the finish: an enrollment that ended before the lapse must have enrolled, and one that
 	// a slow machine carried past it is tried again with twice the time to spare, up to a minute.
 	t.Run("a_second_short_of_seven_days_enrolls", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "inside@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.invite(t, "INVITED", email)
@@ -368,7 +368,7 @@ func TestAPasskeyLinkLapsesAfterSevenDays(t *testing.T) {
 	})
 
 	t.Run("at_seven_days_the_begin_is_refused", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "begin-lapsed@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.invite(t, "INVITED", email)
@@ -380,7 +380,7 @@ func TestAPasskeyLinkLapsesAfterSevenDays(t *testing.T) {
 	})
 
 	t.Run("at_seven_days_the_finish_is_refused", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "finish-lapsed@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.invite(t, "INVITED", email)
@@ -396,7 +396,7 @@ func TestAPasskeyLinkLapsesAfterSevenDays(t *testing.T) {
 
 func TestANewPasskeyLinkEndsTheEmailsUnusedLinks(t *testing.T) {
 	t.Parallel()
-	h := newPasskeyHarness(t, "workspace.example")
+	h := newPasskeyHarness(t)
 	const email, other = "renewed@outside.example", "other@outside.example"
 	h.createProject(t, "INVITED", passkeyAdmin)
 	h.invite(t, "INVITED", email)
@@ -425,7 +425,7 @@ func TestAPasskeyLinkStopsOnceTheEmailIsNoLongerInvited(t *testing.T) {
 	for _, invitation := range passkeyInvitations() {
 		t.Run(invitation.name, func(t *testing.T) {
 			t.Run("before_the_begin", func(t *testing.T) {
-				h := newPasskeyHarness(t, "workspace.example")
+				h := newPasskeyHarness(t)
 				const email = "withdrawn@outside.example"
 				invitation.invite(t, h, email)
 				link := h.makeLink(t, email, passkeyOrigin)
@@ -435,7 +435,7 @@ func TestAPasskeyLinkStopsOnceTheEmailIsNoLongerInvited(t *testing.T) {
 				h.requireNothingEnrolled(t, email, link)
 			})
 			t.Run("between_the_begin_and_the_finish", func(t *testing.T) {
-				h := newPasskeyHarness(t, "workspace.example")
+				h := newPasskeyHarness(t)
 				const email = "withdrawn@outside.example"
 				invitation.invite(t, h, email)
 				link := h.makeLink(t, email, passkeyOrigin)
@@ -454,7 +454,7 @@ func TestOnlyAnAdminMakesAPasskeyLink(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
 	agent := ciphertokentest.NewCaller(t)
-	h := newPasskeyHarnessWith(t, "workspace.example", map[string]string{
+	h := newPasskeyHarnessWith(t, map[string]string{
 		"DISPATCH_AGENT_SECRETS_URL":                broker.Server.URL,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "broker-account-token", "the dispatch account's projected token\n"),
 	})
@@ -503,7 +503,7 @@ func TestOnlyAnAdminMakesAPasskeyLink(t *testing.T) {
 
 func TestNoPasskeyLinkForAnUninvitedEmail(t *testing.T) {
 	t.Parallel()
-	h := newPasskeyHarness(t, "workspace.example")
+	h := newPasskeyHarness(t)
 	h.createProject(t, "INVITED", passkeyAdmin)
 	const withdrawn = "withdrawn@outside.example"
 	h.invite(t, "INVITED", withdrawn)
@@ -525,7 +525,7 @@ func TestNoPasskeyLinkForAnUninvitedEmail(t *testing.T) {
 
 func TestAPasskeyLinkIsStoredOnlyAsItsHash(t *testing.T) {
 	t.Parallel()
-	h := newPasskeyHarness(t, "workspace.example")
+	h := newPasskeyHarness(t)
 	const email = "hashed@outside.example"
 	h.createProject(t, "INVITED", passkeyAdmin)
 	h.invite(t, "INVITED", email)
@@ -601,7 +601,7 @@ func TestAPasskeyCeremonyIsTakenOnce(t *testing.T) {
 	}
 
 	t.Run("enrollment", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "enrolled-once@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.invite(t, "INVITED", email)
@@ -616,7 +616,7 @@ func TestAPasskeyCeremonyIsTakenOnce(t *testing.T) {
 	})
 
 	t.Run("sign-in_same_answer", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		device := enrolled(t, h, "same-answer@outside.example")
 		begin, ceremony := beginPasskey(t, h.process, passkeyOrigin, "login", "{}")
 		answer := device.assert(t, begin.body)
@@ -625,7 +625,7 @@ func TestAPasskeyCeremonyIsTakenOnce(t *testing.T) {
 	})
 
 	t.Run("sign-in_second_answer_to_one_begin", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		device := enrolled(t, h, "second-answer@outside.example")
 		begin, ceremony := beginPasskey(t, h.process, passkeyOrigin, "login", "{}")
 		first, second := device.assert(t, begin.body), device.assert(t, begin.body)
@@ -640,7 +640,7 @@ func TestAPasskeyCeremonyIsTakenOnce(t *testing.T) {
 	// use in Postgres, never in the memory of the process that began it.
 	t.Run("a_begin_on_one_process_finishes_on_another", func(t *testing.T) {
 		dispatchSlots.reserve(t, 2)
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		other := startPasskeyProcess(t, h.database, h.issuer, "workspace.example", nil)
 		const email = "two-processes@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
@@ -682,7 +682,7 @@ func TestAPasskeyOfAnotherOriginIsRefused(t *testing.T) {
 		{name: "enrollment_for_another_relying_party", rpID: passkeyHost(elsewhereOrigin), origin: passkeyOrigin},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			h := newPasskeyHarness(t, "workspace.example")
+			h := newPasskeyHarness(t)
 			const email = "elsewhere@outside.example"
 			link := invited(t, h, email)
 			begin, ceremony := beginPasskey(t, h.process, passkeyOrigin, "register", enrollmentBody(t, link))
@@ -694,7 +694,7 @@ func TestAPasskeyOfAnotherOriginIsRefused(t *testing.T) {
 	}
 
 	t.Run("sign-in_from_another_origin", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "signs-in-elsewhere@outside.example"
 		device, _ := h.enroll(t, email, invited(t, h, email), passkeyOrigin)
 		device.origin = elsewhereOrigin
@@ -707,7 +707,7 @@ func TestAPasskeyOfAnotherOriginIsRefused(t *testing.T) {
 	})
 
 	t.Run("at_a_served_address_the_begin_names_its_host", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "served@outside.example"
 		link := invited(t, h, email)
 		begin, _ := beginPasskey(t, h.process, passkeyServedOrigin, "login", "{}")
@@ -720,7 +720,7 @@ func TestAPasskeyOfAnotherOriginIsRefused(t *testing.T) {
 	})
 
 	t.Run("a_passkey_enrolled_at_the_canonical_address_is_refused_at_a_served_address", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "canonical-only@outside.example"
 		device, _ := h.enroll(t, email, invited(t, h, email), passkeyOrigin)
 		// The browser at the served address presents the canonical relying party's passkey.
@@ -732,7 +732,7 @@ func TestAPasskeyOfAnotherOriginIsRefused(t *testing.T) {
 
 	t.Run("a_former_address_answers_404", func(t *testing.T) {
 		const former = "http://former.localhost"
-		h := newPasskeyHarnessWith(t, "workspace.example", map[string]string{"DISPATCH_FORMER_ORIGINS": former})
+		h := newPasskeyHarnessWith(t, map[string]string{"DISPATCH_FORMER_ORIGINS": former})
 		const email = "former@outside.example"
 		link := invited(t, h, email)
 		beginPasskey(t, h.process, passkeyOrigin, "login", "{}")
@@ -757,7 +757,7 @@ func TestAPasskeyOfAnotherOriginIsRefused(t *testing.T) {
 
 func TestASignCountThatDidNotAdvanceIsRefused(t *testing.T) {
 	t.Parallel()
-	h := newPasskeyHarness(t, "workspace.example")
+	h := newPasskeyHarness(t)
 	h.createProject(t, "INVITED", passkeyAdmin)
 	for _, row := range []struct {
 		stored, presented uint32
@@ -792,7 +792,7 @@ func TestASignCountThatDidNotAdvanceIsRefused(t *testing.T) {
 func TestAPasskeyWithoutUserVerificationIsRefused(t *testing.T) {
 	t.Parallel()
 	t.Run("enrollment", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "unverified@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.invite(t, "INVITED", email)
@@ -806,7 +806,7 @@ func TestAPasskeyWithoutUserVerificationIsRefused(t *testing.T) {
 	})
 
 	t.Run("sign-in", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "unverified-sign-in@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.invite(t, "INVITED", email)

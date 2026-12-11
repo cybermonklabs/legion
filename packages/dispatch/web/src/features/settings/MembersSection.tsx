@@ -61,6 +61,7 @@ function MembersForAdmin(): ReactNode {
     },
   });
   const [invitedEmail, setInvitedEmail] = useState("");
+  const invitedAddress = invitedEmail.trim().toLowerCase();
   const [confirmDelete, setConfirmDelete] = useState<string>();
   const linkForm = useRef<HTMLFormElement>(null);
   const guard = useSubmitGuard();
@@ -261,7 +262,7 @@ function MembersForAdmin(): ReactNode {
         ref={linkForm}
         onSubmit={(event) => {
           event.preventDefault();
-          if (invitedEmail.trim() !== "") makeLink(invitedEmail.trim().toLowerCase());
+          if (invitedAddress !== "") makeLink(invitedAddress);
         }}
       >
         <label className={`min-w-0 flex-1 basis-48 ${settingsFieldLabel}`}>
@@ -282,7 +283,7 @@ function MembersForAdmin(): ReactNode {
         >
           Passkey link
         </button>
-        <div className="w-full">{refusalFor(invitedEmail.trim().toLowerCase())}</div>
+        <div className="w-full">{refusalFor(invitedAddress)}</div>
       </form>
       {confirmDelete === undefined ? null : (
         <ConfirmDialog

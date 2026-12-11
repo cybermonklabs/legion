@@ -901,7 +901,9 @@ What a reader sees while two servers are serving:
   being sent, an open dialog or a field with text in it. While two versions are serving, no page
   is closed for its version.
 - Signing in works whichever server each step reaches, and a sign-in made on one server is good on
-  the other.
+  the other. Passkey sign-in is the exception during the rollout that brings it: until the rollout
+  ends, a server of the earlier version serves no passkey ceremony and answers 401 to the session
+  of a person who signs in only with a passkey.
 
 Dispatch announces a new version on NATS (`server.started`) once every running server serves it,
 not as each one starts: a rollout announces once its last old server has stopped, restarting

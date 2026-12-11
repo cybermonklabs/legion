@@ -1,7 +1,6 @@
 package routes
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -65,7 +64,7 @@ func TestPasskeyBeginsAnswer429PastTheirBound(t *testing.T) {
 	past := func(t *testing.T, what string, response *httptest.ResponseRecorder) {
 		t.Helper()
 		retry, err := strconv.Atoi(response.Header().Get("Retry-After"))
-		if response.Code != http.StatusTooManyRequests || passkeyLimitCode(response) != "PASSKEY_RATE_LIMITED" || err != nil || retry < 1 ||
+		if response.Code != http.StatusTooManyRequests || errorCodeOf(t, response) != "PASSKEY_RATE_LIMITED" || err != nil || retry < 1 ||
 			len(response.Header().Values("Set-Cookie")) != 0 {
 			t.Fatalf("%s answered %d %s with Retry-After %q and cookies %v, want 429 PASSKEY_RATE_LIMITED with a Retry-After and no cookie",
 				what, response.Code, response.Body.String(), response.Header().Get("Retry-After"), response.Header().Values("Set-Cookie"))
@@ -113,20 +112,11 @@ func TestPasskeyBeginsAnswer429PastTheirBound(t *testing.T) {
 		for _, path := range []string{"/auth/passkey/login/finish", "/auth/passkey/register/finish"} {
 			for n := range 20 {
 				response := send(path, "198.51.100.7:40001")
-				if response.Code != http.StatusBadRequest || passkeyLimitCode(response) != "CEREMONY_EXPIRED" {
+				if response.Code != http.StatusBadRequest || errorCodeOf(t, response) != "CEREMONY_EXPIRED" {
 					t.Fatalf("%s %d from an address past its begins' bound answered %d %s, want 400 CEREMONY_EXPIRED",
 						path, n+1, response.Code, response.Body.String())
 				}
 			}
 		}
 	})
-}
-
-// passkeyLimitCode is the code of response's JSON refusal, "" where it carries none.
-func passkeyLimitCode(response *httptest.ResponseRecorder) string {
-	var body struct {
-		Code string `json:"code"`
-	}
-	_ = json.Unmarshal(response.Body.Bytes(), &body)
-	return body.Code
 }

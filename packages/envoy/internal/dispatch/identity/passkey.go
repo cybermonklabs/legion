@@ -32,6 +32,10 @@ var (
 // PasskeyCeremonyTimeout bounds both WebAuthn ceremonies and their signed cookies.
 const PasskeyCeremonyTimeout = 5 * time.Minute
 
+// passkeyUserHandleBytes is the length of the random user handle an account's first enrollment
+// makes, which passkey_accounts' check also holds.
+const passkeyUserHandleBytes = 16
+
 // PasskeySignIns settles an invited member and writes their passkey in the same transaction.
 // app.Invitations implements it without making identity depend on the application layer.
 type PasskeySignIns interface {
@@ -132,7 +136,8 @@ func (p *Passkeys) relyingParty(origin string) (*webauthn.WebAuthn, error) {
 	return party.party, party.refusal
 }
 
-// Store is the system store the ceremonies and admin routes share.
+// Store is the ceremonies' system store. The router checks a finished ceremony's session on it
+// (SessionStands) before it signs the session's cookie.
 func (p *Passkeys) Store() *store.PgPasskeys { return p.store }
 
 // WorkspaceAddress reports whether the domain rule admits email only through Workspace Google
@@ -142,7 +147,8 @@ func WorkspaceAddress(rule SignInRule, email string) bool {
 	return ok && !domain.RequiresInvitation(email)
 }
 
-// WorkspaceAddress is the ceremony's Workspace check, also used by the admin link route.
+// WorkspaceAddress is WorkspaceAddress under the ceremonies' sign-in rule: the ceremonies, the
+// recheck and the sweep call it. The admin link route calls the function on the router's rule.
 func (p *Passkeys) WorkspaceAddress(email string) bool { return WorkspaceAddress(p.rule, email) }
 
 // LinkHash is the SHA-256 of the link token's 32 random bytes. Only unpadded base64url tokens
@@ -206,11 +212,11 @@ func (p *Passkeys) BeginEnrollment(ctx context.Context, origin, token string) (E
 		return EnrollmentOptions{}, PasskeyCeremony{}, ErrWorkspaceAddress
 	}
 	if err := pgx.BeginFunc(ctx, p.store, func(tx pgx.Tx) error {
-		invited, err := p.invited(ctx, tx, link.Email)
+		admitted, err := p.admitted(ctx, tx, link.Email)
 		if err != nil {
-			return fmt.Errorf("%w: %w", ErrInvitationsUnreadable, err)
+			return err
 		}
-		if !invited {
+		if !admitted {
 			return ErrNotInvited
 		}
 		return nil
@@ -223,7 +229,7 @@ func (p *Passkeys) BeginEnrollment(ctx context.Context, origin, token string) (E
 	}
 	handle := account.UserHandle
 	if len(handle) == 0 {
-		handle = make([]byte, 16)
+		handle = make([]byte, passkeyUserHandleBytes)
 		if _, err := rand.Read(handle); err != nil {
 			return EnrollmentOptions{}, PasskeyCeremony{}, fmt.Errorf("make the passkey user handle: %w", err)
 		}
@@ -244,7 +250,7 @@ func (p *Passkeys) BeginEnrollment(ctx context.Context, origin, token string) (E
 // FinishEnrollment verifies the browser's answer, then settles the invited member, consumes the
 // ceremony and link, stores the credential and captures the session generation in one transaction.
 func (p *Passkeys) FinishEnrollment(ctx context.Context, origin string, ceremony PasskeyCeremony, body io.Reader) (string, int64, error) {
-	if !ceremony.Enrollment || ceremony.Expired(time.Now()) || len(ceremony.LinkHash) != sha256.Size || len(ceremony.UserHandle) != 16 {
+	if !ceremony.Enrollment || ceremony.Expired(time.Now()) || len(ceremony.LinkHash) != sha256.Size || len(ceremony.UserHandle) != passkeyUserHandleBytes {
 		return "", 0, ErrPasskeyCeremonyExpired
 	}
 	party, err := p.relyingParty(origin)

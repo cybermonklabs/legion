@@ -58,6 +58,25 @@ func (i *Invitations) Invited(ctx context.Context, email string) (bool, error) {
 	return invited, nil
 }
 
+// prepareInvited settles login's member row in tx through access.PrepareInvitedMember, which
+// rereads the invitation under the row lock. A read that fails answers an error that wraps
+// identity.ErrInvitationsUnreadable and the read's own, and an invitation no longer standing
+// refuses with identity.ErrNotInvited.
+func prepareInvited(ctx context.Context, tx pgx.Tx, write *access.BucketWrite, login string) error {
+	invited, err := access.PrepareInvitedMember(ctx, tx, write, login)
+	if err != nil {
+		var read *access.InvitationReadError
+		if errors.As(err, &read) {
+			return unreadable(err)
+		}
+		return err
+	}
+	if !invited {
+		return identity.ErrNotInvited
+	}
+	return nil
+}
+
 // SignIn records the kind and Google sign-in in one system-pool transaction. PrepareInvitedMember
 // takes the access-write locks, rereads the invitation under the row lock and writes any kind and
 // bucket change. An invitation withdrawn since the callback's read refuses with
@@ -68,16 +87,9 @@ func (i *Invitations) SignIn(ctx context.Context, email, subject, refreshToken s
 	login := model.CanonicalLogin(email)
 	var effects store.SignInEffects
 	if err := access.WriteWithBucket(ctx, i.pool.Begin, i.bucket, func(tx pgx.Tx, write *access.BucketWrite) error {
-		invited, err := access.PrepareInvitedMember(ctx, tx, write, login)
+		err := prepareInvited(ctx, tx, write, login)
 		if err != nil {
-			var read *access.InvitationReadError
-			if errors.As(err, &read) {
-				return unreadable(err)
-			}
 			return err
-		}
-		if !invited {
-			return identity.ErrNotInvited
 		}
 		effects, err = i.people.SignInSubjectIn(ctx, tx, login, subject, refreshToken, true)
 		return err
@@ -93,16 +105,8 @@ func (i *Invitations) SignIn(ctx context.Context, email, subject, refreshToken s
 func (i *Invitations) SignInPasskey(ctx context.Context, email string, write func(tx pgx.Tx) error) error {
 	login := model.CanonicalLogin(email)
 	return access.WriteWithBucket(ctx, i.pool.Begin, i.bucket, func(tx pgx.Tx, bucket *access.BucketWrite) error {
-		invited, err := access.PrepareInvitedMember(ctx, tx, bucket, login)
-		if err != nil {
-			var read *access.InvitationReadError
-			if errors.As(err, &read) {
-				return unreadable(err)
-			}
+		if err := prepareInvited(ctx, tx, bucket, login); err != nil {
 			return err
-		}
-		if !invited {
-			return identity.ErrNotInvited
 		}
 		if err := write(tx); err != nil {
 			return err

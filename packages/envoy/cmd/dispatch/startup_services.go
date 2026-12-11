@@ -106,7 +106,6 @@ func (startup *startupState) prepareServices() {
 	startup.signIn = signIn
 	startup.signInRule = rule
 	startup.passkeys = passkeys
-	startup.sweepPasskeys = passkeys.SweepUninvited
 	startup.people = people
 	startup.signingKey = signingKey
 	startup.sessions = sessions

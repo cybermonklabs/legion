@@ -68,7 +68,6 @@ type ceremonyOptions struct {
 			ResidentKey      string `json:"residentKey"`
 			UserVerification string `json:"userVerification"`
 		} `json:"authenticatorSelection"`
-		AllowCredentials   []json.RawMessage `json:"allowCredentials"`
 		ExcludeCredentials []struct {
 			ID string `json:"id"`
 		} `json:"excludeCredentials"`

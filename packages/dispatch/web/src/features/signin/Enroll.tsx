@@ -1,4 +1,3 @@
-import type { PasskeyEnrollmentOptions } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -19,7 +18,7 @@ import { passkeySignedIn } from "./signed-in";
 import { makePasskey, passkeysSupported } from "./webauthn";
 
 const LINK_READ = { enrollLinkRead: true } as const;
-type Check = { options: PasskeyEnrollmentOptions } | { refusal: CeremonyRefusal };
+type Check = { email: string } | { refusal: CeremonyRefusal };
 
 /** Public enrollment: scrub the fragment before paint or a request, and keep it only in this mount. */
 export function Enroll(): ReactNode {
@@ -61,7 +60,7 @@ export function Enroll(): ReactNode {
       .passkeyEnrollmentOptions(token)
       .then(
         (options) => {
-          if (here) setCheck({ options });
+          if (here) setCheck({ email: options.email });
         },
         (error: unknown) => {
           if (here) setCheck({ refusal: ceremonyRefusal(error, "create") });
@@ -121,7 +120,7 @@ export function Enroll(): ReactNode {
     return (
       <>
         <p className={`mt-3 break-words ${textSecondaryOnSurface}`}>
-          Create a passkey for <strong>{check.options.email}</strong>.
+          Create a passkey for <strong>{check.email}</strong>.
         </p>
         {refusal?.retry === false ? null : (
           <button

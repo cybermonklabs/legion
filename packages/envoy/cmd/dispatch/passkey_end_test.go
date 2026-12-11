@@ -46,7 +46,7 @@ func sweepEvery(interval time.Duration) map[string]string {
 
 func TestNoPasskeyLinkForAWorkspaceEmail(t *testing.T) {
 	t.Parallel()
-	h := newPasskeyHarness(t, "workspace.example")
+	h := newPasskeyHarness(t)
 	h.createProject(t, "INVITED", passkeyAdmin)
 	// Each address is invited, so the Workspace is the one reason left to refuse it: the first
 	// three by the admin's registration, which sets a Workspace person's kind, the last by a
@@ -79,7 +79,7 @@ func TestAPasskeyIsRefusedAtSignInOnceTheEmailIsNoLongerInvited(t *testing.T) {
 	t.Parallel()
 	for _, invitation := range passkeyInvitations() {
 		t.Run(invitation.name, func(t *testing.T) {
-			h := newPasskeyHarness(t, "workspace.example")
+			h := newPasskeyHarness(t)
 			const email = "withdrawn@outside.example"
 			invitation.invite(t, h, email)
 			device, session := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
@@ -102,7 +102,7 @@ func TestAPasskeyIsRefusedAtSignInOnceTheEmailIsNoLongerInvited(t *testing.T) {
 func TestAPasskeyEndsAtTheRecheckOnceTheEmailIsNoLongerInvited(t *testing.T) {
 	t.Parallel()
 	t.Run("an_invited_email_s_lapsed_confirmation_is_renewed", func(t *testing.T) {
-		h := newPasskeyHarnessWith(t, "workspace.example", sweepEvery(passkeyRecheckOnlySweepInterval))
+		h := newPasskeyHarnessWith(t, sweepEvery(passkeyRecheckOnlySweepInterval))
 		const email = "still-invited@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.invite(t, "INVITED", email)
@@ -117,7 +117,7 @@ func TestAPasskeyEndsAtTheRecheckOnceTheEmailIsNoLongerInvited(t *testing.T) {
 	})
 
 	t.Run("a_lapsed_confirmation_ends_the_session_and_deletes_the_passkeys", func(t *testing.T) {
-		h := newPasskeyHarnessWith(t, "workspace.example", sweepEvery(passkeyRecheckOnlySweepInterval))
+		h := newPasskeyHarnessWith(t, sweepEvery(passkeyRecheckOnlySweepInterval))
 		const email = "no-longer-invited@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.invite(t, "INVITED", email)
@@ -133,7 +133,7 @@ func TestAPasskeyEndsAtTheRecheckOnceTheEmailIsNoLongerInvited(t *testing.T) {
 	// No request is sent after the enrollment, so no recheck runs: the sweep alone reads the
 	// account.
 	t.Run("with_no_session_the_sweep_deletes_the_passkeys", func(t *testing.T) {
-		h := newPasskeyHarnessWith(t, "workspace.example", sweepEvery(passkeyMaintenanceSweepInterval))
+		h := newPasskeyHarnessWith(t, sweepEvery(passkeyMaintenanceSweepInterval))
 		const email = "swept@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.invite(t, "INVITED", email)
@@ -148,7 +148,7 @@ func TestAPasskeyEndsAtTheRecheckOnceTheEmailIsNoLongerInvited(t *testing.T) {
 	})
 
 	t.Run("an_unreadable_invitation_ends_nothing", func(t *testing.T) {
-		h := newPasskeyHarnessWith(t, "workspace.example", sweepEvery(passkeyMaintenanceSweepInterval))
+		h := newPasskeyHarnessWith(t, sweepEvery(passkeyMaintenanceSweepInterval))
 		const email = "unread@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.invite(t, "INVITED", email)
@@ -178,7 +178,7 @@ func TestAPasskeyEndsAtTheRecheckOnceTheEmailIsNoLongerInvited(t *testing.T) {
 	})
 
 	t.Run("a_second_sweep_pass_changes_no_row_and_no_generation", func(t *testing.T) {
-		h := newPasskeyHarnessWith(t, "workspace.example", sweepEvery(passkeyMaintenanceSweepInterval))
+		h := newPasskeyHarnessWith(t, sweepEvery(passkeyMaintenanceSweepInterval))
 		const email = "swept-once@outside.example"
 		h.createProject(t, "INVITED", passkeyAdmin)
 		h.invite(t, "INVITED", email)
@@ -208,7 +208,7 @@ func TestNoPasskeySignInForAWorkspaceEmail(t *testing.T) {
 	}
 
 	t.Run("a_link_made_before_the_address_joined_the_Workspace_enrolls_nothing", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		invited(t, h)
 		link := h.makeLink(t, joinedEmail, passkeyOrigin)
 		begin, ceremony := beginPasskey(t, h.process, passkeyOrigin, "register", enrollmentBody(t, link))
@@ -222,7 +222,7 @@ func TestNoPasskeySignInForAWorkspaceEmail(t *testing.T) {
 	})
 
 	t.Run("sign-in_is_refused", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		invited(t, h)
 		device, session := h.enroll(t, joinedEmail, h.makeLink(t, joinedEmail, passkeyOrigin), passkeyOrigin)
 		h.restart(t, joinedWorkspaceDomains, nil)
@@ -235,7 +235,7 @@ func TestNoPasskeySignInForAWorkspaceEmail(t *testing.T) {
 	})
 
 	t.Run("the_recheck_ends_the_session", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		invited(t, h)
 		_, session := h.enroll(t, joinedEmail, h.makeLink(t, joinedEmail, passkeyOrigin), passkeyOrigin)
 		h.restart(t, joinedWorkspaceDomains, sweepEvery(passkeyRecheckOnlySweepInterval))
@@ -250,7 +250,7 @@ func TestNoPasskeySignInForAWorkspaceEmail(t *testing.T) {
 	// once, so the generation is read after it. Later passes find no passkey to end and leave the
 	// Google session and its generation as they are.
 	t.Run("a_google_session_of_the_address_survives_later_sweeps", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		invited(t, h)
 		h.enroll(t, joinedEmail, h.makeLink(t, joinedEmail, passkeyOrigin), passkeyOrigin)
 		h.restart(t, joinedWorkspaceDomains, sweepEvery(passkeyMaintenanceSweepInterval))
@@ -277,7 +277,7 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 	}
 
 	t.Run("only_an_admin_deletes", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "kept@outside.example"
 		invited(t, h, email)
 		_, session := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
@@ -299,7 +299,7 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 	})
 
 	t.Run("a_deleted_passkey_signs_in_nobody", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "deleted@outside.example"
 		invited(t, h, email)
 		device, _ := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
@@ -310,7 +310,7 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 	})
 
 	t.Run("a_credential_no_row_holds", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		device := newVirtualAuthenticator(t, passkeyHost(passkeyOrigin), passkeyOrigin)
 		device.handle = make([]byte, 16)
 		if _, err := rand.Read(device.handle); err != nil {
@@ -322,7 +322,7 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 	})
 
 	t.Run("the_sessions_it_signed_in_end_at_once", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "ended@outside.example"
 		invited(t, h, email)
 		device, enrolled := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
@@ -339,7 +339,7 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 	})
 
 	t.Run("a_new_link_enrolls_the_person_again", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "lost@outside.example"
 		invited(t, h, email)
 		lost, _ := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
@@ -361,7 +361,7 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 	})
 
 	t.Run("the_member_and_access_reads_count_the_passkeys", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const counted, uncounted = "counted@outside.example", "uncounted@outside.example"
 		invited(t, h, counted)
 		h.invite(t, "INVITED", uncounted)
@@ -373,7 +373,7 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 	})
 
 	t.Run("member_kind_writes_keep_the_passkey_count", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const email = "kind-with-passkey@outside.example"
 		invited(t, h, email)
 		h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
@@ -419,7 +419,7 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 	// A deletion advances the generation only where it deleted a passkey or cleared a
 	// confirmation: of an email that holds neither it ends no session.
 	t.Run("a_deletion_that_finds_nothing_ends_no_session", func(t *testing.T) {
-		h := newPasskeyHarness(t, "workspace.example")
+		h := newPasskeyHarness(t)
 		const google, again = "google-only@outside.example", "deleted-twice@outside.example"
 		invited(t, h, google)
 		h.invite(t, "INVITED", again)

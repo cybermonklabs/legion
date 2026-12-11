@@ -406,7 +406,10 @@ func TestEndingAPasskeySignInRevokesOnlyOnceAndKeepsTheHandle(t *testing.T) {
 		t.Fatalf("ended account: %+v (%v), want stable handle, no keys or confirmation", account, err)
 	}
 	passkeyTransaction(t, database, func(tx pgx.Tx) error {
-		renewed, err := passkeys.ConfirmTx(t.Context(), tx, email)
+		if _, _, err := passkeys.LockAccountTx(t.Context(), tx, email); err != nil {
+			return err
+		}
+		renewed, err := passkeys.ConfirmLockedTx(t.Context(), tx, email)
 		if err == nil && renewed {
 			t.Fatal("an ended confirmation was renewed")
 		}

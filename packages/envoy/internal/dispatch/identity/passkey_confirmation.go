@@ -29,15 +29,7 @@ func (p *Passkeys) Confirm(ctx context.Context, email string) error {
 		if err != nil || !found || !account.Confirmed {
 			return err
 		}
-		admitted, err := p.admitted(ctx, tx, login)
-		if err != nil {
-			return err
-		}
-		if !admitted {
-			_, err := store.EndPasskeySignInTx(ctx, tx, login)
-			return err
-		}
-		confirmed, err = p.store.ConfirmLockedTx(ctx, tx, login)
+		confirmed, err = p.recheckLockedTx(ctx, tx, login)
 		return err
 	})
 	if err != nil {
@@ -62,6 +54,20 @@ func (p *Passkeys) admitted(ctx context.Context, tx pgx.Tx, email string) (bool,
 	return invited, nil
 }
 
+// recheckLockedTx ends the locked account's passkey sign-in when its email is no longer admitted,
+// and otherwise renews its confirmation, answering whether it renewed one.
+func (p *Passkeys) recheckLockedTx(ctx context.Context, tx pgx.Tx, email string) (bool, error) {
+	admitted, err := p.admitted(ctx, tx, email)
+	if err != nil {
+		return false, err
+	}
+	if !admitted {
+		_, err = store.EndPasskeySignInTx(ctx, tx, email)
+		return false, err
+	}
+	return p.store.ConfirmLockedTx(ctx, tx, email)
+}
+
 func (p *Passkeys) end(ctx context.Context, email string) error {
 	return pgx.BeginFunc(ctx, p.store, func(tx pgx.Tx) error {
 		_, err := store.EndPasskeySignInTx(ctx, tx, email)
@@ -84,15 +90,7 @@ func (p *Passkeys) SweepUninvited(ctx context.Context) error {
 			if err != nil || !due {
 				return err
 			}
-			admitted, err := p.admitted(ctx, tx, email)
-			if err != nil {
-				return err
-			}
-			if !admitted {
-				_, err := store.EndPasskeySignInTx(ctx, tx, email)
-				return err
-			}
-			_, err = p.store.ConfirmLockedTx(ctx, tx, email)
+			_, err = p.recheckLockedTx(ctx, tx, email)
 			return err
 		})
 		if err != nil {

@@ -30,7 +30,6 @@ const PasskeyLinkLifetime = 7 * 24 * time.Hour
 // PasskeyLink is a link's state, judged by the database's clock. It holds no token.
 type PasskeyLink struct {
 	Email   string
-	MadeBy  string
 	Used    bool
 	Expired bool
 }
@@ -162,8 +161,8 @@ func (p *PgPasskeys) Link(ctx context.Context, tokenHash [32]byte) (PasskeyLink,
 
 func readPasskeyLink(ctx context.Context, q Queryer, tokenHash [32]byte, lock string) (PasskeyLink, error) {
 	var link PasskeyLink
-	err := q.QueryRow(ctx, `select email, made_by, used_at is not null, expires_at <= now()
-		from passkey_links where token_sha256 = $1 `+lock, tokenHash[:]).Scan(&link.Email, &link.MadeBy, &link.Used, &link.Expired)
+	err := q.QueryRow(ctx, `select email, used_at is not null, expires_at <= now()
+		from passkey_links where token_sha256 = $1 `+lock, tokenHash[:]).Scan(&link.Email, &link.Used, &link.Expired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PasskeyLink{}, ErrInvitationUnknown
 	}
@@ -335,17 +334,6 @@ func (p *PgPasskeys) SessionStands(ctx context.Context, email string, generation
 		return false, fmt.Errorf("check the passkey session's generation: %w", err)
 	}
 	return stands, nil
-}
-
-// ConfirmTx renews only a still-confirmed account with a credential, under its account lock.
-// An end that committed first cannot be undone by a recheck that read the old confirmation.
-func (p *PgPasskeys) ConfirmTx(ctx context.Context, tx pgx.Tx, email string) (bool, error) {
-	login := model.CanonicalLogin(email)
-	account, found, err := p.LockAccountTx(ctx, tx, login)
-	if err != nil || !found || !account.Confirmed {
-		return false, err
-	}
-	return p.ConfirmLockedTx(ctx, tx, login)
 }
 
 // AccountsDueForSweep reads only accounts that still hold a credential and whose confirmation

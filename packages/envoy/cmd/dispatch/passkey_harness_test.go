@@ -73,17 +73,17 @@ func startPasskeyProcess(t *testing.T, database *store.Store, issuer *oidctest.I
 	return process
 }
 
-func newPasskeyHarness(t *testing.T, workspaceDomains string) *passkeyHarness {
+func newPasskeyHarness(t *testing.T) *passkeyHarness {
 	t.Helper()
-	return newPasskeyHarnessWith(t, workspaceDomains, nil)
+	return newPasskeyHarnessWith(t, nil)
 }
 
 // newPasskeyHarnessWith is newPasskeyHarness with overrides added to the process's environment, as
 // startPasskeyProcess adds them.
-func newPasskeyHarnessWith(t *testing.T, workspaceDomains string, overrides map[string]string) *passkeyHarness {
+func newPasskeyHarnessWith(t *testing.T, overrides map[string]string) *passkeyHarness {
 	t.Helper()
 	h := &passkeyHarness{database: storetest.Open(t), issuer: newPasskeyIssuer(t)}
-	h.process = startPasskeyProcess(t, h.database, h.issuer, workspaceDomains, overrides)
+	h.process = startPasskeyProcess(t, h.database, h.issuer, "workspace.example", overrides)
 	h.admin = signInWithGoogle(t, h.process, h.issuer, passkeyAdmin, "example.com")
 	return h
 }
@@ -229,18 +229,9 @@ func passkeyHost(origin string) string {
 	return parsed.Hostname()
 }
 
-func passkeyJSON(t *testing.T, value any) string {
-	t.Helper()
-	body, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(body)
-}
-
 func (h *passkeyHarness) write(t *testing.T, method, path string, body any, status int) httpAnswer {
 	t.Helper()
-	answer := passkeyRequest(t, h.process, passkeyOrigin, method, path, passkeyJSON(t, body), h.admin, "", uuid.NewString())
+	answer := passkeyRequest(t, h.process, passkeyOrigin, method, path, encodedBody(t, body), h.admin, "", uuid.NewString())
 	requirePasskeyStatus(t, answer, status, "")
 	return answer
 }
@@ -277,7 +268,7 @@ func (h *passkeyHarness) mintToken(t *testing.T, session *http.Cookie, name stri
 	if projects != nil {
 		body["projects"] = projects
 	}
-	answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPost, "/api/v2/me/agent-tokens", passkeyJSON(t, body), session, "", uuid.NewString())
+	answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPost, "/api/v2/me/agent-tokens", encodedBody(t, body), session, "", uuid.NewString())
 	requirePasskeyStatus(t, answer, http.StatusCreated, "")
 	var token passkeyAgentToken
 	if err := json.Unmarshal(answer.body, &token); err != nil || token.ID == "" || token.Token == "" {
@@ -293,7 +284,7 @@ type passkeyLink struct {
 
 func (h *passkeyHarness) makeLink(t *testing.T, email, origin string) passkeyLink {
 	t.Helper()
-	answer := passkeyRequest(t, h.process, origin, http.MethodPost, "/api/v2/members/"+url.PathEscape(email)+"/passkey-links", "{}", h.admin, "", uuid.NewString())
+	answer := passkeyRequest(t, h.process, origin, http.MethodPost, passkeyLinkPath(email), "{}", h.admin, "", uuid.NewString())
 	requirePasskeyStatus(t, answer, http.StatusCreated, "")
 	var link passkeyLink
 	if err := json.Unmarshal(answer.body, &link); err != nil || link.ExpiresAt.IsZero() {
@@ -326,11 +317,7 @@ func finishPasskey(t *testing.T, process *dispatchProcess, origin, kind string, 
 
 func (h *passkeyHarness) enroll(t *testing.T, email string, link passkeyLink, origin string) (*virtualAuthenticator, *http.Cookie) {
 	t.Helper()
-	parsed, err := url.Parse(link.Link)
-	if err != nil {
-		t.Fatal(err)
-	}
-	begin, ceremony := beginPasskey(t, h.process, origin, "register", passkeyJSON(t, map[string]string{"token": parsed.Fragment}))
+	begin, ceremony := beginPasskey(t, h.process, origin, "register", enrollmentBody(t, link))
 	options := readCeremonyOptions(t, begin.body)
 	public, _ := url.Parse(origin)
 	if options.Email != email || options.PublicKey.User.Name != email || options.PublicKey.RP.ID != public.Hostname() ||
@@ -425,7 +412,7 @@ func linkToken(t *testing.T, link passkeyLink) (string, []byte) {
 func enrollmentBody(t *testing.T, link passkeyLink) string {
 	t.Helper()
 	token, _ := linkToken(t, link)
-	return passkeyJSON(t, map[string]string{"token": token})
+	return encodedBody(t, map[string]string{"token": token})
 }
 
 // requirePasskeyRefusal requires answer to be the refusal status and code with no session cookie

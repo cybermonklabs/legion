@@ -106,7 +106,7 @@ func TestPasskeyRoutesAnswerWithNoSetting(t *testing.T) {
 					path := "/auth/passkey/" + kind + "/" + step
 					body := "{}"
 					if kind == "register" && step == "begin" {
-						body = passkeyJSON(t, map[string]string{"token": token})
+						body = encodedBody(t, map[string]string{"token": token})
 					}
 					answer := passkeyRequest(t, process, origin, http.MethodPost, path, body, nil, "", "")
 					want, code := http.StatusServiceUnavailable, "SIGNIN_UNCONFIGURED"
@@ -195,7 +195,7 @@ func TestPasskeyRoutesAnswerWithNoSetting(t *testing.T) {
 }
 
 func TestPasskeyIPOriginsKeepOrdinarySignInAndRefuseCeremonies(t *testing.T) {
-	// Not parallel: the real-process passkey check runs one server at a time.
+	t.Parallel()
 	for _, origin := range []string{"http://127.0.0.1", "http://[::1]"} {
 		t.Run(origin, func(t *testing.T) {
 			database := storetest.Open(t)

@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium } from "@playwright/test";
 
+import { addVirtualPasskey } from "../virtual-passkey";
+
 const { values } = parseArgs({
   args: process.argv.slice(2),
   options: { out: { type: "string" } },
@@ -53,18 +55,7 @@ try {
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage();
-    const cdp = await page.context().newCDPSession(page);
-    await cdp.send("WebAuthn.enable");
-    await cdp.send("WebAuthn.addVirtualAuthenticator", {
-      options: {
-        automaticPresenceSimulation: true,
-        hasResidentKey: true,
-        hasUserVerification: true,
-        isUserVerified: true,
-        protocol: "ctap2",
-        transport: "internal",
-      },
-    });
+    await addVirtualPasskey(page);
     await page.goto(`http://localhost:${server.port}`);
     const captured = await page.evaluate(
       async ({ creation, request }) => {

@@ -7,7 +7,7 @@ import { rm } from "node:fs/promises";
 import { createProject } from "./api";
 import { harnessVariables, stacksVariable, stackValue } from "./harness-ports";
 import { startHarness } from "./harness-start";
-import { dropDatabase, sqlAt } from "./psql";
+import { dropDatabase, postgresUrlParts, sqlAt } from "./psql";
 import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -113,26 +113,21 @@ async function signedOut(page: Page): Promise<void> {
   await expect(page.getByText(`Signed in as ${outsider}`, { exact: true })).toHaveCount(0);
 }
 
-/** A libpq URL can name a Unix socket with an empty authority, which WHATWG URL rejects. */
-function databaseUrl(url: string, name: string): string {
-  const parts = /^(postgres(?:ql)?:\/\/[^/?#]*)(?:\/[^?#]*)?([?#][\s\S]*)?$/.exec(url);
-  if (parts === null) throw new Error("this stack's DATABASE_URL is no postgres:// URL");
-  return `${parts[1]}/${name}${parts[2] ?? ""}`;
-}
-
 // One row keeps the enrollment, sign-out and revocation in order: the automatic fixture resets
 // the database before each row. No @pr tag: this row boots another real stack.
 // SLOW(>=2s): A fresh admin stack migrates a database and three contexts exercise real WebAuthn ceremonies.
 test("an invited person enrolls from an admin's single-use link, signs in with a passkey and loses that session when the admin deletes it", async ({
   browser,
 }, testInfo) => {
+  // Building and starting a separate stack can exceed the default timeout in an issue pod.
+  test.setTimeout(240_000);
+  test.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL), "needs a local Postgres for its own server");
   const stackDatabase = stackValue(process.env, "DATABASE_URL");
-  if (!stackDatabase) throw new Error("the Playwright stack needs its own Postgres URL");
+  const parts = postgresUrlParts(stackDatabase ?? "");
+  if (!stackDatabase || !parts) throw new Error("the Playwright stack needs its own Postgres URL");
   const name = `outside_passkey_${randomUUID().replaceAll("-", "")}`;
-  const database = databaseUrl(stackDatabase, name);
-  const brokerServer = database
-    .slice(0, database.indexOf(`/${name}`))
-    .replace(/[^a-zA-Z0-9_.-]/g, "_");
+  const database = `${parts.server}/${name}${parts.tail}`;
+  const brokerServer = parts.server.replace(/[^a-zA-Z0-9_.-]/g, "_");
   await sqlAt(stackDatabase, [`create database ${name}`]);
   try {
     const harness = await startHarness({

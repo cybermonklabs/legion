@@ -47,7 +47,7 @@ function credential(response: Record<string, unknown>): Credential {
   } as unknown as Credential;
 }
 
-export function createdPasskey(): Credential {
+function createdPasskey(): Credential {
   return credential({
     attestationObject: bytes(255, 239),
     clientDataJSON: bytes(251),
@@ -62,7 +62,7 @@ export const createdPasskeyJSON = {
   response: { attestationObject: "_-8", clientDataJSON: "-w", transports: ["internal"] },
   type: "public-key",
 } as const;
-export function passkeySignature(): Credential {
+function passkeySignature(): Credential {
   return credential({
     authenticatorData: bytes(255, 239),
     clientDataJSON: bytes(251),
