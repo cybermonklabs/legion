@@ -49,9 +49,20 @@ export const ITEM_WORDS: Options = {
   ],
 };
 
-/** CommonMark with GFM's tables, read only for the lines that are no list item line
- *  (`blockLines`). */
-const TABLES: Options = { extensions: [gfmTable()], mdastExtensions: [gfmTableFromMarkdown()] };
+/** CommonMark with GFM's tables, which `ITEM_WORDS` leaves out: read for the lines that are no
+ *  list item line (`tableBlocks`, `blockLines`), and by the newline key for the table rows the lines
+ *  it moves can form (`textarea-list-newline.ts`). */
+export const TABLES: Options = {
+  extensions: [gfmTable()],
+  mdastExtensions: [gfmTableFromMarkdown()],
+};
+
+/** The blocks of `text` with its tables read (`TABLES`): `tree`, `text`'s own read with
+ *  `ITEM_WORDS`, which reads a table's rows as a paragraph, where `text` holds no `|`, as every
+ *  table does, and `text` read again with GFM's tables where it holds one. */
+export function tableBlocks(text: string, tree: readonly Block[]): readonly Block[] {
+  return text.includes("|") ? fromMarkdown(text, TABLES).children : tree;
+}
 
 /** Whether `node`, a block of a list item, is words of the item as the list keys read them: a
  *  paragraph, or a heading whose underline is a line that holds a list marker alone. GFM reads
@@ -67,33 +78,38 @@ function itemWords(text: string, node: Block): boolean {
   );
 }
 
-/** The lines of `text`, counted from 1, that are no list item line: a list item line is a line of
- *  one of the item's own paragraphs (`itemWords`). Each line that GFM reads as part of another
- *  block inside an item is none: a heading, a quote, a table, code, indented or fenced, an HTML
- *  block or a thematic break, also where the block starts on the item's marker line, as in
- *  `- # Title`, `- > a b`, `- ```js` or `- | a | b |`. A list inside such a quote holds items whose
- *  own paragraphs are list item lines, and a quote that holds a list keeps its items' paragraphs
- *  list item lines. Each block outside every item is no list item line either. On such a line the
- *  list keys do what they do outside a list, as the Proof editor's list Tab moves only the items
- *  whose own paragraphs a caret or a selection touches (`touchesParagraph` in
+/** Where each line of `text` that is no list item line starts: a list item line is a line of one
+ *  of the item's own paragraphs (`itemWords`). Each line that GFM reads as part of another block
+ *  inside an item is none: a heading, a quote, a table, code, indented or fenced, an HTML block or
+ *  a thematic break, also where the block starts on the item's marker line, as in `- # Title`,
+ *  `- > a b`, `- ```js` or `- | a | b |`. A list inside such a quote holds items whose own
+ *  paragraphs are list item lines, and a quote that holds a list keeps its items' paragraphs list
+ *  item lines. Each block outside every item is no list item line either. On such a line the list
+ *  keys do what they do outside a list, as the Proof editor's list Tab moves only the items whose
+ *  own paragraphs a caret or a selection touches (`touchesParagraph` in
  *  `packages/proof-editor/src/list-tab.ts`), and its Tab in a table moves between cells. An empty
- *  item's marker line holds no block and is a list item line. `tree` is `text`'s own, read with
- *  `ITEM_WORDS`, which reads a table's rows as a paragraph: text that holds a `|`, as every table
- *  does, is read again with GFM's tables. */
-export function blockLines(text: string, tree: readonly Block[]): ReadonlySet<number> {
+ *  item's marker line holds no block and is a list item line. `blocks` are `text`'s own, with its
+ *  tables read (`tableBlocks`). */
+export function blockLines(text: string, blocks: readonly Block[]): ReadonlySet<number> {
   const lines = new Set<number>();
   const visit = (nodes: readonly Block[], inItem: boolean) => {
     for (const node of nodes) {
       if (node.type === "listItem") visit(node.children, true);
       else if (node.type === "list" || node.type === "blockquote") visit(node.children, false);
-      else if (node.position !== undefined && !(inItem && itemWords(text, node))) {
-        for (let line = node.position.start.line; line <= node.position.end.line; line++) {
-          lines.add(line);
+      else if (!(inItem && itemWords(text, node))) {
+        const from = node.position?.start.offset;
+        const to = node.position?.end.offset;
+        if (from === undefined || to === undefined) continue;
+        for (let at = lineStart(text, from); at <= to; ) {
+          lines.add(at);
+          const newline = text.indexOf("\n", at);
+          if (newline === -1) break;
+          at = newline + 1;
         }
       }
     }
   };
-  visit(text.includes("|") ? fromMarkdown(text, TABLES).children : tree, false);
+  visit(blocks, false);
   return lines;
 }
 
@@ -794,7 +810,7 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
       item: inner,
       lineFirst: found,
       list,
-      outer: { after: item.after, list: item.list, parent: item.parent },
+      outer: item,
       parent: item.item,
       previous: undefined,
       quotes: item.quotes,

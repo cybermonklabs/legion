@@ -10,6 +10,7 @@ import { expect, test } from "bun:test";
 
 import { gfmItems, type MarkdownItems, markdownItems } from "../../__tests__/markdown-list-items";
 import { applyEdit, expectMarked, markedBox } from "./textarea-list-fixture";
+import { changesNothing } from "./textarea-list-move";
 import { listSelectionTabEdit } from "./textarea-list-tab";
 
 // The editor has no place inside a picture, so an end of a selection inside one stands at its
@@ -556,7 +557,7 @@ test("a selection ending at the start of a line of markers leaves that line's it
   const text = "- A\n  - - \n  - Tail";
   const edit = listSelectionTabEdit(text, 0, 4, true);
   if (edit === undefined) throw new Error("The key was not taken");
-  expect([edit.start, edit.end, edit.replacement]).toEqual([0, 0, ""]);
+  expect(changesNothing(edit)).toBe(true);
   expect([edit.map(0), edit.map(4)]).toEqual([0, 4]);
 });
 

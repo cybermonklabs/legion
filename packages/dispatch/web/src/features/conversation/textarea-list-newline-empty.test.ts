@@ -1053,6 +1053,85 @@ for (const [before, carets, after, items, typed, blocks] of [
   }
 }
 
+// Where the parent's list goes on after the parent, with an item written at or past the content
+// column of the item the newline key moves out, CommonMark reads that item as one of the parent's
+// list, since the parent's content starts further right still. Once the empty item moves out to the
+// parent's marker column, that item would go on with it, or with the item of its own the parent's
+// later blocks go in, so the key moves it, with its lines, to the column of the blocks that hold
+// the parent's list, as Shift+Tab keeps it there and as the editor's Enter leaves it, in a quote
+// too. The editor holds `P`, the empty item and `Q` at the first level for the first row, and
+// stores the second as `* P\n\n  * a\n*\n*\n\n  *\n\n  para\n* Q`, whose new item GFM reads
+// apart from its empty inner item there, where the box writes them on one line as the server
+// does. GFM reads the editor's items after the key (`items`) and once `Zed` is typed at the caret
+// (`typed`). `|` marks the caret after the key.
+for (const [before, carets, after, items, typed] of [
+  [
+    "-   P\n    - a\n    -\n  - Q",
+    [14, 19],
+    "-   P\n    - a\n- |\n- Q",
+    [
+      ["P", null, 1, null],
+      ["a", "P", 2, null],
+      ["", null, 1, null],
+      ["Q", null, 1, null],
+    ],
+    [
+      ["P", null, 1, null],
+      ["a", "P", 2, null],
+      ["Zed", null, 1, null],
+      ["Q", null, 1, null],
+    ],
+  ],
+  [
+    "-   P\n    - a\n    -\n\n    para\n  - Q",
+    [14, 19],
+    "-   P\n    - a\n- |\n- - \n  para\n- Q",
+    [
+      ["P", null, 1, null],
+      ["a", "P", 2, null],
+      ["", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Q", null, 1, null],
+    ],
+    [
+      ["P", null, 1, null],
+      ["a", "P", 2, null],
+      ["Zed", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Q", null, 1, null],
+    ],
+  ],
+  [
+    "> -   P\n>     - a\n>     -\n>   - Q",
+    [18, 25],
+    "> -   P\n>     - a\n> - |\n> - Q",
+    [
+      ["P", null, 1, null],
+      ["a", "P", 2, null],
+      ["", null, 1, null],
+      ["Q", null, 1, null],
+    ],
+    [
+      ["P", null, 1, null],
+      ["a", "P", 2, null],
+      ["Zed", null, 1, null],
+      ["Q", null, 1, null],
+    ],
+  ],
+] as const) {
+  for (const at of carets) {
+    test(`the newline key on an empty last item keeps the parent list's later items where GFM read them: ${JSON.stringify(before)} at ${at}`, () => {
+      const caret = after.indexOf("|");
+      const text = after.replace("|", "");
+      expect(pressNewline(before, at)).toEqual({ caret, text });
+      expect(gfmItems(text)).toEqual(items);
+      expect(gfmItems(typeZed(text, caret))).toEqual(typed);
+    });
+  }
+}
+
 // On an empty item of a sublist with an item after it, the newline key takes the marker away, a
 // task's box with it, and leaves the line in the parent item at the parent's content column, as
 // the editor's Enter makes the item a paragraph of the parent. A blank line goes between that line
@@ -1122,7 +1201,8 @@ for (const [before, at, after, caret, items] of [
 // would go on with the item before it, so the newline key moves that later item, with its lines,
 // and a paragraph it would then take in, to the parent's content column, as at the first level,
 // with the caret at the start of the line, at the marker or at the end of the line, in a bullet
-// and a numbered sublist, one deeper down and a quote. The editor stores the first row as `* P\n\n
+// and a numbered sublist, one deeper down and a quote, and where the parent's marker follows
+// another on its line, as in `- - P`. The editor stores the first row as `* P\n\n
 //   * Alpha\n\n\n\n  * Bravo\n\n  Para`. GFM reads the editor's items after the key and once `Zed`
 // is typed at the caret (`items`), with Para a paragraph of P, and `Zed` one between P's sublists.
 // In a quote the editor holds the same items and blocks, but its stored Markdown drops the blank
@@ -1178,6 +1258,39 @@ for (const [before, carets, after, items] of [
       ["P", null, 1, null],
       ["Alpha", "P", 2, null],
       ["Bravo", "P", 2, null],
+    ],
+  ],
+  [
+    "- - P\n    - Alpha\n    -\n\n      - Bravo\n\n      Para",
+    [18, 23],
+    "- - P\n    - Alpha\n\n    |\n\n    - Bravo\n\n    Para",
+    [
+      ["", null, 1, null],
+      ["P", "", 2, null],
+      ["Alpha", "P", 3, null],
+      ["Bravo", "P", 3, null],
+    ],
+  ],
+  [
+    "1. 1. P\n      1. Alpha\n      2.\n\n         3. Bravo\n\n         Para",
+    [23, 31],
+    "1. 1. P\n      1. Alpha\n\n      |\n\n      3. Bravo\n\n      Para",
+    [
+      ["", null, 1, null],
+      ["P", "", 2, null],
+      ["Alpha", "P", 3, null],
+      ["Bravo", "P", 3, null],
+    ],
+  ],
+  [
+    "> - - P\n>     - Alpha\n>     -\n>\n>       - Bravo\n>\n>       Para",
+    [22, 29],
+    "> - - P\n>     - Alpha\n>\n>     |\n>\n>     - Bravo\n>\n>     Para",
+    [
+      ["", null, 1, null],
+      ["P", "", 2, null],
+      ["Alpha", "P", 3, null],
+      ["Bravo", "P", 3, null],
     ],
   ],
 ] as const) {

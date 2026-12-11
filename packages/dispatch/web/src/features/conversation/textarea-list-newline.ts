@@ -1,14 +1,11 @@
-import { fromMarkdown, type Options } from "mdast-util-from-markdown";
-import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
-import { gfmTable } from "micromark-extension-gfm-table";
+import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { afterOpeners, splitMarks, stripsSpace, unitEdge } from "./textarea-list-inline";
 import {
   changesNothing,
   itemTabEdit,
   joinEdits,
-  keepBlocksOut,
-  keepItemsOut,
+  keepLinesOut,
   moveItem,
   shiftLines,
 } from "./textarea-list-move";
@@ -44,6 +41,8 @@ import {
   quotePrefixLength,
   type SourceEdit,
   selectionMarker,
+  TABLES,
+  tableBlocks,
 } from "./textarea-list-source";
 
 /**
@@ -282,10 +281,10 @@ function sublistAt(item: Item, at: number, original: (offset: number) => number)
  *  marker goes, an item or a block at or past the content column of the item before would go on
  *  with that item, so each moves to the column of the blocks that hold the list, where the editor
  *  writes it: the list's own column at the first level, the parent's content column in a sublist.
- *  The later items move with their lines (`keepItemsOut`) and, where they all move or none comes
- *  after the empty item, the blocks after the list, indented code as fenced code
- *  (`keepBlocksOut`), as Tab and Shift+Tab keep the lines after an item they move out of the item
- *  they put right before them (`keepItemsOut`, `shiftBlocksOut` in `textarea-list-move.ts`). */
+ *  The later items move with their lines and, where they all move or none comes after the empty
+ *  item, the blocks after the list, indented code as fenced code, as Tab and Shift+Tab keep the
+ *  lines after an item they move out of the item they put right before them (`keepLinesOut` in
+ *  `textarea-list-move.ts`). */
 function emptyItemEdit(
   text: string,
   start: number,
@@ -315,11 +314,8 @@ function emptyItemEdit(
   }
   const from = start + head.prefixEnd;
   let indent = "";
-  // The column, after the line's quotes, where the blocks that hold the item's list start.
-  let container: number | undefined = 0;
   if (found.parent !== undefined) {
     const parent = marker(text, found.parent, found.quotes, original);
-    container = parent === undefined ? undefined : contentIndent(parent);
     indent =
       parent === undefined
         ? text.slice(from, head.at)
@@ -338,18 +334,14 @@ function emptyItemEdit(
     found.previous === undefined
       ? undefined
       : selectionMarker(text, found.previous, found.quotes, original);
-  let kept: number | undefined;
-  if (previous !== undefined && container !== undefined) {
-    const { after, list, quotes } = found;
-    const index = list.children.indexOf(found.item) + 1;
-    const column = contentIndent(previous);
-    const items = keepItemsOut(text, list, index, column, container, quotes, original, edits);
-    kept =
-      items.last === undefined
-        ? items.end
-        : (keepBlocksOut(text, after, items.last, container, quotes, original, edits) ?? items.end);
-  }
-  const joined = joinEdits(text, edits[0].start, kept ?? edits[edits.length - 1].end, edits);
+  const index = found.list.children.indexOf(found.item) + 1;
+  const column = previous === undefined ? undefined : contentIndent(previous);
+  const kept =
+    column === undefined
+      ? undefined
+      : keepLinesOut(text, found, index, column, found.quotes, original, edits, true);
+  const end = typeof kept === "number" ? kept : edits[edits.length - 1].end;
+  const joined = joinEdits(text, edits[0].start, end, edits);
   return {
     caret: from + (above ? blank.length : 0) + indent.length,
     end: joined.end,
@@ -371,12 +363,6 @@ function otherBullet(text: string, start: number, head: ListMarker): string | un
   if (run < 3) return undefined;
   return head.token === "-" ? "*" : "-";
 }
-
-/** CommonMark with GFM's tables, which the list keys' own tree reads as paragraphs
- *  (`ITEM_WORDS`): a line that holds a `|` and the line under it can read as a table's header and
- *  delimiter rows (`blockKinds`), and a line the keys' tree reads as an item's words can be a
- *  table's row (`tableAt`). */
-const TABLES: Options = { extensions: [gfmTable()], mdastExtensions: [gfmTableFromMarkdown()] };
 
 /** The kinds of the blocks GFM reads in `markdown`, its tables included (`TABLES`), in document
  *  order, through its lists, items and quotes. */
@@ -625,13 +611,15 @@ function continuationEscape(
  *  heading, a quote, a table or code inside the item, its marker line included where that block
  *  starts there, and on a marker that GFM reads as the underline of a heading the item's words
  *  make. Only a line after a marker line can go on with an item's words, so on a line with no
- *  marker the text's tree is read only where one comes before it (`markerBefore`). */
+ *  marker the text's tree is read only where one comes before it (`markerBefore`). `tables` is the
+ *  text's blocks with its tables read (`tableBlocks`). */
 function newlineItem(text: string, caret: number) {
   const caretLine = lineStart(text, caret);
   const candidate = markerLine(text, caretLine);
   if (candidate === undefined && !markerBefore(text, caretLine)) return undefined;
   const tree = fromMarkdown(text, ITEM_WORDS).children;
-  if (blockLines(text, tree).has(text.slice(0, caretLine).split("\n").length)) return undefined;
+  const tables = tableBlocks(text, tree);
+  if (blockLines(text, tables).has(caretLine)) return undefined;
   const continued = continuedLine(text, caretLine, candidate, tree, true);
   if (continued !== undefined) {
     const own = ownLineItem(text, continued.item, tree);
@@ -649,6 +637,7 @@ function newlineItem(text: string, caret: number) {
       nodes: words.children,
       offset,
       paragraph: words,
+      tables,
     };
   }
   if (candidate === undefined || caret > candidate.end) return undefined;
@@ -657,7 +646,8 @@ function newlineItem(text: string, caret: number) {
   const opening = openingWords(text, located.found.item, located.head, located.original);
   if (opening !== undefined) return newlineItem(text, opening);
   const offset = itemPlace(text, located.head, caret);
-  return { ...located, offset, paragraph: located.found.item.children[0], start: caretLine };
+  const paragraph = located.found.item.children[0];
+  return { ...located, offset, paragraph, start: caretLine, tables };
 }
 
 /** Where the GFM table among the blocks `nodes`, read through their lists, items and quotes, that
@@ -825,15 +815,15 @@ function rowsOutsideTables(
 export function listNewlineEdit(text: string, caret: number): NewlineEdit | undefined {
   const located = newlineItem(text, caret);
   if (located === undefined) return undefined;
-  const { found, head, lead, nodes, offset, original, paragraph, start } = located;
+  const { found, head, lead, nodes, offset, original, paragraph, start, tables } = located;
   const itemEnd = found.item.position?.end.offset;
   if (itemEnd === undefined) return undefined;
   const end = original(itemEnd);
   if (head.empty && end <= head.end) return emptyItemEdit(text, start, located, head);
   // Where the item's lines hold a `|`, the lines of the new item's words can read as a table's
   // rows after the key where they read as none before it (`rows`). Only such an item can hold a
-  // table.
-  const table = text.slice(start, end).includes("|") ? fromMarkdown(text, TABLES) : undefined;
+  // table, and the text that holds it has its tables read (`tables`).
+  const table = text.slice(start, end).includes("|") ? tables : undefined;
   // After 999999999 the newline is the browser's own (`nextMarker`).
   const nextToken = nextMarker(head.token);
   if (nextToken === undefined) return undefined;
@@ -1089,7 +1079,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       // lazy lines as words.
       if (table !== undefined && goesOn) {
         const under = text.indexOf("\n", text.indexOf("\n", lineEnd) + 1) + 1;
-        rows = rowsOutsideTables(text, table.children, under, paragraphEnd, found.quotes);
+        rows = rowsOutsideTables(text, table, under, paragraphEnd, found.quotes);
       }
     }
   } else if (place <= boxEnd) {
@@ -1251,7 +1241,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     // split; a row of a table GFM read before the key stays one.
     if (table !== undefined && goesOn) {
       const next = text.indexOf("\n", lineEnd) + 1;
-      rows = rowsOutsideTables(text, table.children, next, paragraphEnd, found.quotes);
+      rows = rowsOutsideTables(text, table, next, paragraphEnd, found.quotes);
     }
   }
   const shift = markerWidth(token, newPadding, column) - head.width;

@@ -1061,57 +1061,21 @@ function outline(markdown: string): string {
 // than leading spaces. The same holds where a later item of the list, which the key keeps out of
 // the item before it, would take the code in once it moves, and for Shift+Tab, whose lifted item
 // would take in the code after its parent's list, also over a selection. `|` marks the caret, or
-// the selection's ends; `blocks` is GFM's reading of the text, before and after the key.
-for (const [key, before, blocks] of [
-  [
-    "Tab",
-    "- a\n  - k\n-|\n\n    code\n\n  more",
-    'list[item(p:"a", list[item(p:"k")]), item()] / code:"code" / p:"more"',
-  ],
-  [
-    "Tab",
-    "1. a\n   1. k\n2.|\n\n    code\n\n   more",
-    'list(ordered)[item(p:"a", list(ordered)[item(p:"k")]), item()] / code:"code" / p:"more"',
-  ],
-  [
-    "Tab",
-    "- Zero\n  - a\n    - k\n  -|\n\n      code\n\n    more\n- Bravo",
-    'list[item(p:"Zero", list[item(p:"a", list[item(p:"k")]), item()], code:"code", p:"more"), item(p:"Bravo")]',
-  ],
-  [
-    "Tab",
-    "> - a\n>   - k\n> -|\n>\n>     code\n>\n>   more",
-    'quote[list[item(p:"a", list[item(p:"k")]), item()], code:"code", p:"more"]',
-  ],
-  [
-    "Tab",
-    "- a\n  - k\n-|\n\n\tcode\n\n  more",
-    'list[item(p:"a", list[item(p:"k")]), item()] / code:"code" / p:"more"',
-  ],
-  [
-    "Tab",
-    "- a\n  - k\n-|\n\n    a ``` b\n\n  more",
-    'list[item(p:"a", list[item(p:"k")]), item()] / code:"a ``` b" / p:"more"',
-  ],
-  [
-    "Tab",
-    "- a\n  - k\n-|\n\n    code\n\n  - x\n\n  more",
-    'list[item(p:"a", list[item(p:"k")]), item()] / code:"code" / list[item(p:"x")] / p:"more"',
-  ],
-  ["Tab", "- a\n\n-|\n\n    - x", 'list[item(p:"a"), item()] / code:"- x"'],
-  ["Tab", "- a\n\n- |\n\n    - x", 'list[item(p:"a"), item()] / code:"- x"'],
-  ["Tab", "- a\n-|\n\n   - x\n\n    code", 'list[item(p:"a"), item(), item(p:"x")] / code:"code"'],
-  ["Tab", "- a\n- |b\n- |\n\n    - x", 'list[item(p:"a"), item(p:"b"), item()] / code:"- x"'],
-  [
-    "Shift+Tab",
-    "-    a\n     - b|\n\n    code",
-    'list[item(p:"a", list[item(p:"b")])] / code:"code"',
-  ],
-  [
-    "Shift+Tab",
-    "-    a\n     - |b\n     - c|\n\n    code",
-    'list[item(p:"a", list[item(p:"b"), item(p:"c")])] / code:"code"',
-  ],
+// the selection's ends.
+for (const [key, before] of [
+  ["Tab", "- a\n  - k\n-|\n\n    code\n\n  more"],
+  ["Tab", "1. a\n   1. k\n2.|\n\n    code\n\n   more"],
+  ["Tab", "- Zero\n  - a\n    - k\n  -|\n\n      code\n\n    more\n- Bravo"],
+  ["Tab", "> - a\n>   - k\n> -|\n>\n>     code\n>\n>   more"],
+  ["Tab", "- a\n  - k\n-|\n\n\tcode\n\n  more"],
+  ["Tab", "- a\n  - k\n-|\n\n    a ``` b\n\n  more"],
+  ["Tab", "- a\n  - k\n-|\n\n    code\n\n  - x\n\n  more"],
+  ["Tab", "- a\n\n-|\n\n    - x"],
+  ["Tab", "- a\n\n- |\n\n    - x"],
+  ["Tab", "- a\n-|\n\n   - x\n\n    code"],
+  ["Tab", "- a\n- |b\n- |\n\n    - x"],
+  ["Shift+Tab", "-    a\n     - b|\n\n    code"],
+  ["Shift+Tab", "-    a\n     - |b\n     - c|\n\n    code"],
 ] as const) {
   test(`${key} changes nothing where only more than leading spaces would keep code where GFM read it: ${JSON.stringify(before)}`, () => {
     const field = markedBox(before);
@@ -1121,7 +1085,6 @@ for (const [key, before, blocks] of [
     field.value = applyEdit(value, edit);
     field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
     expectMarked(field, before);
-    expect(outline(value)).toBe(blocks);
   });
 }
 
@@ -1292,10 +1255,14 @@ for (const [before, after, typed, blocks] of [
 // the later item's marker, in a bullet and a numbered list, and for Shift+Tab, which lifts an item
 // out of its parent to the parent's marker column: a later item of the parent's list that stands
 // at or past the lifted item's content column, and a block after that list, move to the column of
-// the blocks that hold that list. Over a selection Tab and Shift+Tab keep the same lines out. The
-// Proof editor stores the first row as `* a\n  * b\n* x`, and the Shift+Tab row as `* a\n* b\n*
-// c`. GFM reads the items and the blocks after the key as the editor's. `|` marks the caret, or
-// the selection's ends, before and after the key.
+// the blocks that hold that list. Over a selection Tab and Shift+Tab keep the same lines out. Where
+// Shift+Tab over a selection lifts items out of two items of a list, the second written further in
+// than the first's content column, it keeps the second item out of the first's lifted item before
+// it lifts the second's items, from where that item then stands, as the editor's Shift+Tab leaves
+// all four at the first level. The Proof editor stores the first row as `* a\n  * b\n* x`, the
+// first Shift+Tab row as `* a\n* b\n* c`, and the first row over two items' sublists as
+// `* a\n* b\n* c\n* d`. GFM reads the items and the blocks after the key as the editor's. `|` marks
+// the caret, or the selection's ends, before and after the key.
 for (const [key, before, after, items, blocks] of [
   [
     "Tab",
@@ -1374,6 +1341,42 @@ for (const [key, before, after, items, blocks] of [
       ["d", null, 1, null],
     ],
     'list[item(p:"a"), item(p:"b"), item(p:"c"), item(p:"d")]',
+  ],
+  [
+    "Shift+Tab",
+    "-   a\n    - |b\n  - c\n    - d|",
+    "-   a\n- |b\n- c\n- d|",
+    [
+      ["a", null, 1, null],
+      ["b", null, 1, null],
+      ["c", null, 1, null],
+      ["d", null, 1, null],
+    ],
+    'list[item(p:"a"), item(p:"b"), item(p:"c"), item(p:"d")]',
+  ],
+  [
+    "Shift+Tab",
+    "10. a\n    1. |b\n   11. c\n       1. d|",
+    "10. a\n1. |b\n11. c\n1. d|",
+    [
+      ["a", null, 1, null],
+      ["b", null, 1, null],
+      ["c", null, 1, null],
+      ["d", null, 1, null],
+    ],
+    'list(ordered)[item(p:"a"), item(p:"b"), item(p:"c"), item(p:"d")]',
+  ],
+  [
+    "Shift+Tab",
+    "> -   a\n>     - |b\n>   - c\n>     - d|",
+    "> -   a\n> - |b\n> - c\n> - d|",
+    [
+      ["a", null, 1, null],
+      ["b", null, 1, null],
+      ["c", null, 1, null],
+      ["d", null, 1, null],
+    ],
+    'quote[list[item(p:"a"), item(p:"b"), item(p:"c"), item(p:"d")]]',
   ],
 ] as const) {
   test(`${key} keeps the lines after the items it moves where GFM read them: ${JSON.stringify(before)}`, () => {

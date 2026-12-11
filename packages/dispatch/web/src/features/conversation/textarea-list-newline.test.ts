@@ -10,8 +10,6 @@
 
 import { expect, test } from "bun:test";
 import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
-import { gfmTable } from "micromark-extension-gfm-table";
 
 import {
   blockWords,
@@ -33,6 +31,7 @@ import {
 } from "./textarea-list-fixture";
 import { listenListTyping, textareaListNewline } from "./textarea-list-keys";
 import { listNewlineEdit } from "./textarea-list-newline";
+import { TABLES } from "./textarea-list-source";
 
 /** The text after the newline key with the caret at `caret`, or undefined where the key is the
  *  browser's own newline. */
@@ -349,9 +348,6 @@ function expectWordsKept(before: string, after: string): void {
   }
   expect(code(held[index])).toEqual(parts);
 }
-
-/** GFM's tables, which `itemBlocks` reads and `itemRuns` does not. */
-const TABLES = { extensions: [gfmTable()], mdastExtensions: [gfmTableFromMarkdown()] };
 
 /** A node of GFM's tree as far as `itemBlocks` reads it: a heading's depth too. */
 interface BlockNode {
