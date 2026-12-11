@@ -17,21 +17,22 @@
  * micromark, classifies UTF-16 code units, so a character outside the Basic Multilingual Plane is
  * a surrogate half to it, neither whitespace nor punctuation; goldmark, Go's reader, classifies
  * whole characters, so a symbol there such as U+1F600 is punctuation to it, and it takes a
- * byte-order mark for a letter. `encodeInfo` asks the engine's classification alone, so it wrote
- * `see a**😀Zed** here`, whose `**` goldmark reads as literal delimiters between a letter and
- * punctuation. The handlers here ask both: a character is written as a reference where either
- * classification asks for one (`encodeSides`). A reference is punctuation to both readers, so one
- * written for either keeps the run opening and closing for the other.
+ * byte-order mark for a letter. `encodeInfo` asks the engine's classification alone, by which
+ * `see a**😀Zed** here` needs no reference, though goldmark reads its `**`, between a letter and
+ * punctuation, as literal delimiters. The handlers here ask both: a character is written as a
+ * reference where either classification asks for one (`encodeSides`). A reference is punctuation
+ * to both readers, so one written for either keeps the run opening and closing for the other.
  *
  * `@milkdown/core` registers text, strong and emphasis handlers of its own in the live editor's
  * `remarkStringifyOptionsCtx`, which do none of this: its text handler writes a text that ends in
  * whitespace as it is, and its strong and emphasis handlers put the run beside whatever stands
- * there. So the live editor wrote each of the shapes above as Markdown that reads back without
- * the mark, or without the spaces. `liveInlineHandlers` gives the live editor
- * mdast-util-to-markdown's own text handler and this module's mark handlers in their place.
- * mdast-util-gfm-strikethrough's handler writes `~~` with no rule at all, in both writers, so it
- * wrote `~~` beside a no-break space as well; GFM's tildes open and close by the same flanking
- * rules as an asterisk, so this module's strikethrough handler is its strong handler with `~~`.
+ * there, so each of the shapes above would read back without the mark, or without the spaces.
+ * `attentionHandlers`, which both writers install, holds mdast-util-to-markdown's own text
+ * handler, which the headless engine's writer has already and the live editor's takes in place of
+ * Milkdown's, and this module's mark handlers. mdast-util-gfm-strikethrough's handler writes `~~`
+ * with no rule at all, beside a no-break space too; GFM's tildes open and close by the same
+ * flanking rules as an asterisk, so this module's strikethrough handler is its strong handler with
+ * `~~`.
  *
  * A line ending beside a run stays as it is. Where the words start or end with whitespace, the
  * rule writes the character outside the run as a reference too, but a line ending there needs
@@ -48,14 +49,19 @@
  * outside, so neither side is written as a reference.
  *
  * Milkdown's strong and emphasis marks hold the marker they were typed or read with, `*` or `_`,
- * and `@milkdown/core`'s handlers wrote each mark with its own. Both writers' handlers here do too
+ * and `@milkdown/core`'s handlers write each mark with its own. Both writers' handlers here do too
  * (`heldMarker`), so touching marks of one kind held with different markers are written
  * `__Zed__**More**`, which reads back, where one marker for both would write `**Zed****More**`. A
- * run of `_` opens and closes by a stricter rule than `*` (`underscoreForms`), and a `_` beside it
- * joins it: touching marks held with `_` were written `__Zed___More_`, and `b` alone under one
- * between the letters `a` and `c` as `a_b_c`, each of which reads back as text. So a mark held
- * with `_` that cannot open or close where it stands is written with `*`, unless a `*` stands
- * beside it, which a run of `*` would join.
+ * run of `_` opens and closes by a stricter rule than `*` (`underscoreForms`): never between two
+ * letters, and a `_` beside it joins it, so `a_b_c` and `__Zed___More_` read as text. So a mark
+ * held with `_` whose runs cannot open or close where they stand is written with `*`, unless a
+ * mark of its own kind whose marker is `*` stands right beside it among its parent's children:
+ * the two runs of `*` would join into one that misreads, as `*Zed**More*` reads as one emphasis
+ * over `Zed**More`. There the mark keeps `_`, and each character beside it that keeps a run of `_`
+ * from opening or closing is written as a reference, by `encodeInfo`'s rule for `_`
+ * (`sidesUnder`), as in `*Zed*_More_&#x78;`. The nodes beside the mark decide this, not the
+ * characters written there: beside a mark of another kind written with `*`, or a text that ends
+ * in `*`, a run of `*` reads back, as `**Zed***More*` and `a\**b*c` do.
  */
 
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
@@ -116,31 +122,35 @@ function goldmarkKind(code: number): Kind {
 }
 
 /**
- * Which characters beside a run of `*` or `~`, as one reader classifies them, keep it from
- * opening or closing, and are written as references: the rule of mdast-util-to-markdown's
- * `encodeInfo` (`lib/util/encode-info.js`) for a marker other than `_`, which the package does
- * not export.
+ * Which characters beside a run of `marker`, as one reader classifies them, keep it from opening
+ * or closing, and are written as references: the rule of mdast-util-to-markdown's `encodeInfo`
+ * (`lib/util/encode-info.js`), which the package does not export.
  *
  * - Whitespace inside keeps any run from forming: it is written as a reference, and so is a
  *   letter or whitespace outside, which would then stand beside punctuation.
  * - Punctuation inside forms only with whitespace or punctuation outside, so a letter outside is
  *   written as a reference.
- * - Anything else inside forms whatever stands outside.
+ * - A letter inside forms whatever stands outside a run of `*` or `~`, but a run of `_` between
+ *   two letters neither opens nor closes, so for `_` a letter outside is written as a reference.
+ *   `encodeInfo` writes the letter inside as one too; the one outside is enough, since a
+ *   reference is punctuation to both readers, and a run of `_` opens after punctuation and closes
+ *   before it.
  */
-function sidesUnder(outside: Kind, inside: Kind): EncodeSides {
+function sidesUnder(outside: Kind, inside: Kind, marker: string): EncodeSides {
   if (inside === "whitespace") return outside === "punctuation" ? INSIDE : BOTH;
-  return inside === "punctuation" && outside === "other" ? OUTSIDE : NEITHER;
+  if (outside !== "other") return NEITHER;
+  return inside === "punctuation" || marker === "_" ? OUTSIDE : NEITHER;
 }
 
-/** Which of `outside` and `inside`, the characters on either side of a run of `*` or `~`, are
+/** Which of `outside` and `inside`, the characters on either side of a run of `marker`, are
  *  written as references: each side the engine's classification or goldmark's asks for
  *  (`sidesUnder`), save a line ending outside, beside which the run forms as it is, and save a
  *  character whose reference a reader decodes as U+FFFD (`decodesAsReplacement`). The line feed
  *  and carriage return are tested as code points: micromark-util-character's
  *  `markdownLineEnding` takes micromark's own codes for them. */
-function encodeSides(outside: number, inside: number): EncodeSides {
-  const engine = sidesUnder(engineKind(outside), engineKind(inside));
-  const goldmark = sidesUnder(goldmarkKind(outside), goldmarkKind(inside));
+function encodeSides(outside: number, inside: number, marker: string): EncodeSides {
+  const engine = sidesUnder(engineKind(outside), engineKind(inside), marker);
+  const goldmark = sidesUnder(goldmarkKind(outside), goldmarkKind(inside), marker);
   const encodeInside = engine.inside || goldmark.inside;
   if (encodeInside && decodesAsReplacement(inside)) return NEITHER;
   return {
@@ -156,9 +166,10 @@ function encodeSides(outside: number, inside: number): EncodeSides {
 /** Whether the readers decode the numeric character reference to `code` as U+FFFD, `code` itself
  *  being no U+FFFD. NaN, which stands for no character, is not, and neither is a half of a
  *  surrogate pair: the phrasing hands a mark only the last code unit of the text before it, and a
- *  half written as a reference is joined with its other half into the whole character's reference
+ *  half written as a reference is joined with its other half into the whole character's
+ *  reference, or into the character itself where the readers decode that reference as U+FFFD
  *  (./whole-character-references.ts). */
-function decodesAsReplacement(code: number): boolean {
+export function decodesAsReplacement(code: number): boolean {
   return (
     !Number.isNaN(code) &&
     code !== 0xfffd &&
@@ -209,21 +220,46 @@ function underscoreForms(before: number, after: number, side: "open" | "close"):
   });
 }
 
+/** Whether a mark of `node`'s own type whose marker is `*` stands right before or right after
+ *  `node` among `parent`'s children, where its run of `*` would join a run of `*` of `node`'s into
+ *  one. `node`'s index is the top of `state.indexStack`, where `containerPhrasing` keeps the index
+ *  of the child it writes, else found by search. */
+function touchesStarredTwin(
+  node: Parameters<Handle>[0],
+  parent: Parameters<Handle>[1],
+  state: State,
+  info: Info,
+  marker: Handle
+): boolean {
+  if (parent === undefined) return false;
+  const siblings = parent.children;
+  const top = state.indexStack[state.indexStack.length - 1] ?? -1;
+  const index = siblings[top] === node ? top : (siblings as readonly unknown[]).indexOf(node);
+  return (
+    index >= 0 &&
+    [siblings[index - 1], siblings[index + 1]].some(
+      (sibling) => sibling?.type === node.type && marker(sibling, parent, state, info) === "*"
+    )
+  );
+}
+
 /**
  * The handler of a mark written as a delimiter run, as mdast-util-to-markdown's strong and
  * emphasis handlers (`lib/handle/strong.js`, `lib/handle/emphasis.js`) write it: the run, the
  * words through the writer's own phrasing, and the run again.
  *
  * A mark whose marker is `_` is written so where both of its runs can open and close as they
- * stand (`underscoreForms`), and with `*` otherwise, so that two touching marks held with `_` are
- * no longer written `__Zed___More_`, whose joined `___` neither opens nor closes. A `*` beside the
- * mark is the one exception, since a run of `*` would join it: there the mark keeps `_`.
+ * stand (`underscoreForms`). Otherwise it is written with `*`, which opens and closes beside more
+ * characters, save where a mark of its own type whose marker is `*` touches it
+ * (`touchesStarredTwin`), whose run would join a run of `*` into one: there it keeps `_`.
  *
- * A run of `*` or `~` has `encodeSides` at both runs. A character inside a run that keeps it from
- * forming is written as a reference here, the whole character's where it is outside the Basic
- * Multilingual Plane. One outside it is written so by the phrasing around the mark, which reads
- * `attentionEncodeSurroundingInfo` and writes a half of a surrogate pair there, which the writer
- * then joins into the whole character's reference (./whole-character-references.ts).
+ * A run of `*` or `~`, and a run of `_` that touches such a mark, has `encodeSides` for its marker
+ * at both runs. A character inside a run that keeps it from forming is written as a reference
+ * here, the whole character's where it is outside the Basic Multilingual Plane. One outside it is
+ * written so by the phrasing around the mark, which reads `attentionEncodeSurroundingInfo` and
+ * writes a half of a surrogate pair there, which the writer then joins into the whole character's
+ * reference, or into the character itself where that reference decodes as U+FFFD
+ * (./whole-character-references.ts).
  */
 function attentionHandler({ construct, length, marker }: DelimiterRun): Handle & { peek: Handle } {
   /** The mark written with `char`: its opening run, its words and its closing run. */
@@ -253,26 +289,27 @@ function attentionHandler({ construct, length, marker }: DelimiterRun): Handle &
     const outsideBefore = lastCodePoint(info.before);
     const outsideAfter = info.after.codePointAt(0) ?? Number.NaN;
     let char = marker(node, parent, state, info);
+    let runs = written(node, state, info, char);
     if (char === "_") {
-      const underscored = written(node, state, info, "_");
-      const words = underscored[1];
+      const words = runs[1];
       if (
-        (underscoreForms(outsideBefore, words.codePointAt(0) ?? Number.NaN, "open") &&
-          underscoreForms(lastCodePoint(words), outsideAfter, "close")) ||
-        outsideBefore === 0x2a ||
-        outsideAfter === 0x2a
+        underscoreForms(outsideBefore, words.codePointAt(0) ?? Number.NaN, "open") &&
+        underscoreForms(lastCodePoint(words), outsideAfter, "close")
       ) {
         state.attentionEncodeSurroundingInfo = { after: false, before: false };
-        return underscored.join("");
+        return runs.join("");
       }
-      char = "*";
+      if (!touchesStarredTwin(node, parent, state, info, marker)) {
+        char = "*";
+        runs = written(node, state, info, char);
+      }
     }
-    let [before, between, after] = written(node, state, info, char);
+    let [before, between, after] = runs;
     const head = between.codePointAt(0) ?? Number.NaN;
-    const open = encodeSides(outsideBefore, head);
+    const open = encodeSides(outsideBefore, head, char);
     if (open.inside) between = characterReference(head) + between.slice(head > 0xffff ? 2 : 1);
     const tail = lastCodePoint(between);
-    const close = encodeSides(outsideAfter, tail);
+    const close = encodeSides(outsideAfter, tail, char);
     if (close.inside) {
       between = between.slice(0, tail > 0xffff ? -2 : -1) + characterReference(tail);
     }
@@ -295,19 +332,14 @@ function heldMarker(option: "strong" | "emphasis"): Handle {
 }
 
 /**
- * The handlers of the three marks written as a delimiter run, which both writers install: strong
- * and emphasis with the marker each mark holds (`heldMarker`), and strikethrough with `~~`, in
- * place of mdast-util-gfm-strikethrough's handler.
+ * The handlers both writers install: mdast-util-to-markdown's own text handler, which the
+ * headless engine's writer has already and the live editor's takes in place of
+ * `@milkdown/core`'s, strong and emphasis with the marker each mark holds (`heldMarker`), and
+ * strikethrough with `~~`, in place of mdast-util-gfm-strikethrough's handler.
  */
 export const attentionHandlers = {
+  text: defaultHandlers.text,
   strong: attentionHandler({ construct: "strong", length: 2, marker: heldMarker("strong") }),
   emphasis: attentionHandler({ construct: "emphasis", length: 1, marker: heldMarker("emphasis") }),
   delete: attentionHandler({ construct: "strikethrough", length: 2, marker: () => "~" }),
 };
-
-/**
- * The handlers the live editor puts in `remarkStringifyOptionsCtx` over `@milkdown/core`'s:
- * mdast-util-to-markdown's own text handler, which the headless engine's writer has already, and
- * `attentionHandlers`.
- */
-export const liveInlineHandlers = { text: defaultHandlers.text, ...attentionHandlers };

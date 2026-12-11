@@ -199,7 +199,7 @@
 +} from "./file-insertion";
 +import { foldAnchor } from "./fold-anchor";
 +import { hardBreakHandlers } from "./hard-break-before-html";
-+import { liveInlineHandlers } from "./inline-attention";
++import { attentionHandlers } from "./inline-attention";
 +import { insertMenuPlugin } from "./insert-menu";
 +import { linkBoxPlugin } from "./link-box";
 +import { configureListTab, listTabPlugin } from "./list-tab";
@@ -931,7 +931,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +890,116 @@ export async function createProofEditor(
+@@ -304,49 +890,117 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -1001,9 +1001,10 @@
          ...prev,
          handlers: {
            ...(prev.handlers ?? {}),
-+          // Text and the delimiter-run marks write a character beside a run that would keep it
-+          // from opening or closing as a character reference (./inline-attention.ts).
-+          ...liveInlineHandlers,
++          // Text and the delimiter-run marks, as the headless engine writes them: a character
++          // beside a run that would keep it from opening or closing is a character reference
++          // (./inline-attention.ts).
++          ...attentionHandlers,
 +          // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
            proofMark: proofMarkHandler,
            dispatchMark: dispatchMarkHandler,
@@ -1059,7 +1060,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1007,218 @@ export async function createProofEditor(
+@@ -354,91 +1008,218 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1321,7 +1322,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1228,147 @@ export async function createProofEditor(
+@@ -448,16 +1229,147 @@ export async function createProofEditor(
        }
        return null;
      },

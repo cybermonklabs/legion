@@ -155,7 +155,7 @@ import {
 } from "./file-insertion";
 import { foldAnchor } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
-import { liveInlineHandlers } from "./inline-attention";
+import { attentionHandlers } from "./inline-attention";
 import { insertMenuPlugin } from "./insert-menu";
 import { linkBoxPlugin } from "./link-box";
 import { configureListTab, listTabPlugin } from "./list-tab";
@@ -950,9 +950,10 @@ async function theConstruction(
         ...prev,
         handlers: {
           ...(prev.handlers ?? {}),
-          // Text and the delimiter-run marks write a character beside a run that would keep it
-          // from opening or closing as a character reference (./inline-attention.ts).
-          ...liveInlineHandlers,
+          // Text and the delimiter-run marks, as the headless engine writes them: a character
+          // beside a run that would keep it from opening or closing is a character reference
+          // (./inline-attention.ts).
+          ...attentionHandlers,
           // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
           proofMark: proofMarkHandler,
           dispatchMark: dispatchMarkHandler,

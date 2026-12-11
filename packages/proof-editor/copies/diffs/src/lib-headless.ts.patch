@@ -284,9 +284,9 @@
 +        // A hard break keeps its line ending before inline HTML, and after a backslash is two
 +        // spaces and a line ending, as the Go renderer writes it (./hard-break-before-html.ts).
 +        ...hardBreakHandlers,
-+        // Strong, emphasis and strikethrough write a character beside their run that would keep
-+        // it from opening or closing as a character reference, and a line ending beside it as it
-+        // is (./inline-attention.ts).
++        // Text and the delimiter-run marks, as the live editor writes them: a character beside a
++        // run that would keep it from opening or closing is a character reference, and a line
++        // ending beside it is as it is (./inline-attention.ts).
 +        ...attentionHandlers,
        },
 -    });
