@@ -73,6 +73,32 @@ var renderedMarkTypes = map[string]bool{
 	"link": true, "strong": true, "emphasis": true, "strike_through": true, "inlineCode": true,
 }
 
+// sameWrittenMarks compares mark sets in the same order without a bold or italic
+// marker: every renderer writes those as asterisks and every parser reads them so.
+// Other attributes, including a link's address and title, remain significant.
+func sameWrittenMarks(left, right []Mark) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index, mark := range left {
+		other := right[index]
+		if mark.Type != other.Type {
+			return false
+		}
+		switch mark.Type {
+		case "strong", "emphasis":
+			if !sameAttrMap(mark.Attrs.carried, other.Attrs.carried, func(name string) bool { return name == "marker" }, sameCarriedValue) {
+				return false
+			}
+		default:
+			if !markAttrsEqual(mark.Attrs, other.Attrs) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // anchorMarkTypes are the marks an ask or comment row anchors to: its quote is the text they
 // cover (FindMark). They are exactly the marks whose schema declares an empty excludes (the fork's
 // proofComment and proofSuggestion, packages/proof-editor's dispatchAsk), so two of one type may

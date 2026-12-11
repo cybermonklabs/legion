@@ -1,25 +1,22 @@
 # shellcheck shell=bash
+# shellcheck source-path=SCRIPTDIR
 # shellcheck disable=SC2154,SC2034 # the leg that sources this file sets what it reads, and reads what it sets
-# The browser gate's grants control (row grants of outside-agent-tailnet.sh): a full member's own
-# list of credential grants, GET /api/v1/credential-grants?approver=me, read with the full member's
-# personal token (OUTSIDE_SWEEP_FULL_TOKEN_FILE, the person scope). outside-agent-tailnet.sh sources
-# this file from beside it, after outside-agent-lib.sh, and the functions read its `work`, `tab`,
-# `person` and `token_header` and set `grants_before`, `grants_probe` and `grants_problem`.
+# The browser gate's grants control: OUTSIDE_GRANTS_SELF_COMMAND reads `agent-secrets self --json`
+# through an already-authorized key-dir identity in an existing service pod. The trusted adapter
+# verifies `agent-secrets identity --source` starts with `key-dir:` and prints only the self JSON.
+# Nothing here enrolls, renews, requests a secret or changes a grant. outside-agent-tailnet.sh
+# sources this file after outside-agent-lib.sh and supplies `work` and `tab`; the control retains
+# `grants_enrollment` and `grants_probe` from the first read and requires both in the second.
 #
-# A grant every signed-in person is listed (one the model judge approved, whose approver is
-# `anyone`, or one a pod that acts for no person got without asking, with no approver and no
-# operator) is what the test person's own list must not hold. The probe grant the runner revokes is
-# the first grant of the list with no approver and no operator, which no person may end at the
-# broker whatever Dispatch relays, and whose approver and operator name neither the full member
-# nor the test person: a revoke Dispatch lets through ends nothing, and nothing here makes or ends
-# a grant.
+# The adapter is whitespace-split argv with globbing disabled, not shell text. Bun parses the real
+# selfResponse JSON: a pod with explicitly null operator and a live grant with explicitly null
+# approver is a safe negative revoke control. A former person's pod still names that person on
+# self, so it is ineligible. Missing fields never count as null.
 #
-# Run alone, `bash outside-agent-grants.sh`, it is the browser gate's preflight, to run before a
-# live gate is asked for: with OUTSIDE_SWEEP_FULL_TOKEN_FILE, OUTSIDE_TAILNET_DISPATCH_URL and
-# OUTSIDE_PERSON (and OUTSIDE_ALLOW_HTTP=1 for a local stack), it reads the list as the gate reads
-# it before its run and prints `grant <id>`, the probe grant the gate would pass (exit 0); `no grant
-# with no approver and no operator` (exit 1); or `UNKNOWN: <why>` (exit 2). It writes nothing but
-# its own scratch directory, which it removes.
+# Run alone, `bash outside-agent-grants.sh` needs only OUTSIDE_GRANTS_SELF_COMMAND and Bun. It
+# prints `grant <id>` (exit 0), `no grant with no approver and no operator` (exit 1), or
+# `UNKNOWN: <why>` (exit 2). Only its own scratch directory is written and removed.
+# full_token_get and token_setup are the independent read sweep's token helpers.
 
 # full_token_get PATH OUT: GET PATH at Dispatch's private origin with the full member's personal
 # token, which reaches curl in a header file of mode 0600 alone, never on a command line; prints the
@@ -47,74 +44,103 @@ token_setup() {
   printf '%s' "$problem"
 }
 
-# grant_rows FILE: each grant of the credential-grants answer in FILE, one a line,
-# `<grant_id><TAB><granted><TAB><approver><TAB><operator>`, the approver `null` where the grant
-# names none; nothing for an answer that holds no `grants` list. Dispatch relays the broker's
-# compact JSON, in which each grant is an object that opens with "grant_id" and holds one
-# "operator", its enrollment's.
-grant_rows() {
-  local rest chunk
-  rest=$(tr -d ' \n' <"$1" 2>/dev/null)
-  case $rest in *'"grants":['*) ;; *) return 0 ;; esac
-  rest=${rest#*\"grants\":[}
-  while :; do
-    case $rest in *'{"grant_id":'*) ;; *) break ;; esac
-    rest=${rest#*\{\"grant_id\":}
-    chunk="\"grant_id\":${rest%%\{\"grant_id\":*}"
-    printf '%s\t%s\t%s\t%s\n' "$(json_field grant_id "$chunk")" "$(json_field granted "$chunk")" \
-      "$(json_field approver "$chunk")" "$(json_field operator "$chunk")"
-  done
-}
-
-# everyone_grants ROWS: the ids of the grant_rows lines in the file ROWS that every signed-in person
-# is listed, one a line.
-everyone_grants() {
-  local id granted approver operator
-  while IFS="$tab" read -r id granted approver operator || [ -n "$id" ]; do
-    case $approver:$granted:$operator in
-      anyone:*:* | null:automatic:) printf '%s\n' "$id" ;;
-    esac
-  done <"$1"
-}
-
-# grants_read LABEL: the full member's list into $work/grants-LABEL.json, its rows into
-# $work/grants-LABEL.rows; prints why it was not read, or nothing.
+# grants_read LABEL [ENROLLMENT GRANT]: run the same read-only adapter each time, and validate its
+# JSON with Bun. The parser classifies valid evidence with exit 0 and exactly one line in
+# grants-LABEL.probe: `none`, or the safe enrollment and grant ids, tab-separated. Any other parser
+# exit or output is no evidence. Returns 0 for a validated pair (the given ENROLLMENT and GRANT
+# where they are given), 1 for `none`, which means no eligible control, and 2 for unavailable or
+# malformed evidence. Only fixed diagnostics are printed: adapter stdout/stderr and parser errors
+# may contain private metadata.
 grants_read() {
-  local status
-  status=$(full_token_get '/api/v1/credential-grants?approver=me' "$work/grants-$1.json")
-  if [ "$status" != 200 ]; then
-    printf 'the full member'"'"'s credential-grants list answered %s %s the run: %s' "$status" "$1" "$(text_of "$work/grants-$1.json")"
-    return
+  local label=$1 status parsed='' extra='' enrollment grant
+  if [ -z "${OUTSIDE_GRANTS_SELF_COMMAND:-}" ]; then
+    printf '%s' 'OUTSIDE_GRANTS_SELF_COMMAND is unset'
+    return 2
   fi
-  grant_rows "$work/grants-$1.json" >"$work/grants-$1.rows"
+  if ! command -v bun >/dev/null 2>&1; then
+    printf '%s' 'bun not on PATH; holder metadata cannot be parsed'
+    return 2
+  fi
+  (
+    set -f
+    # shellcheck disable=SC2086 # command inputs are whitespace-split argv, never shell text
+    set -- $OUTSIDE_GRANTS_SELF_COMMAND
+    [ "$#" -gt 0 ] || exit 2
+    "$@" </dev/null
+  ) >"$work/grants-$label.json" 2>"$work/grants-$label.err"
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    printf 'the holder self command exited %s %s the run (output is not quoted)' "$status" "$label"
+    return 2
+  fi
+  # shellcheck disable=SC2016 # Bun, not the shell, expands the JavaScript template literal
+  bun -e '
+    const [file, enrollment, probe] = process.argv.slice(1);
+    const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+    const id = (v) => typeof v === "string" && v.length > 0 && !/[\s\x00-\x1f\x7f]/.test(v);
+    const named = (v) => v === null || (typeof v === "string" && v.trim().length > 0);
+    const stamp = (v) => {
+      if (typeof v !== "string") return NaN;
+      const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/.exec(v);
+      if (!m || +m[2] < 1 || +m[2] > 12 || +m[3] < 1 ||
+          +m[3] > new Date(Date.UTC(+m[1], +m[2], 0)).getUTCDate() ||
+          +m[4] > 23 || +m[5] > 59 || +m[6] > 59 || +(m[7] ?? 0) > 23 ||
+          +(m[8] ?? 0) > 59) return NaN;
+      return Date.parse(v);
+    };
+    try {
+      const self = JSON.parse(await Bun.file(file).text());
+      if (!object(self) || !id(self.enrollment_id) || typeof self.kind !== "string" ||
+          !named(self.operator) || !Array.isArray(self.grants)) process.exit(2);
+      const now = Date.now();
+      for (const grant of self.grants) {
+        if (!object(grant) || !id(grant.grant_id) || !named(grant.approver) ||
+            !(grant.expires_at === null || Number.isFinite(stamp(grant.expires_at)))) process.exit(2);
+      }
+      const safe = self.kind === "pod" && self.operator === null &&
+        (!enrollment || self.enrollment_id === enrollment) &&
+        self.grants.find((grant) =>
+          (!probe || grant.grant_id === probe) && grant.approver === null &&
+          (grant.expires_at === null || stamp(grant.expires_at) > now));
+      console.log(safe ? `${self.enrollment_id}\t${safe.grant_id}` : "none");
+    } catch {
+      process.exit(2);
+    }
+  ' "$work/grants-$label.json" "${2:-}" "${3:-}" \
+    >"$work/grants-$label.probe" 2>"$work/grants-$label.parse.err"
+  status=$?
+  if [ "$status" -eq 2 ]; then
+    printf 'the holder self response is empty, malformed or missing required fields %s the run' "$label"
+    return 2
+  fi
+  if [ "$status" -ne 0 ]; then
+    printf 'the holder self parser exited %s %s the run (output is not quoted)' "$status" "$label"
+    return 2
+  fi
+  # One newline-ended line and nothing after it; a line cut short or a second line is no result.
+  if ! { IFS= read -r parsed && ! IFS= read -r extra && [ -z "$extra" ]; } <"$work/grants-$label.probe"; then
+    parsed=''
+  fi
+  if [ "$parsed" = none ]; then
+    printf 'no safe grant of the same service holder %s the run' "$label"
+    return 1
+  fi
+  enrollment=${parsed%%"$tab"*}
+  grant=${parsed#*"$tab"}
+  case $enrollment in '' | "$parsed" | *[[:space:][:cntrl:]]*) enrollment='' ;; esac
+  case $grant in *[[:space:][:cntrl:]]*) grant='' ;; esac
+  if [ -z "$enrollment" ] || [ -z "$grant" ] || { [ -n "${2:-}" ] && [ "$enrollment$tab$grant" != "$2$tab${3:-}" ]; }; then
+    printf 'the holder self parser printed no valid result %s the run' "$label"
+    return 2
+  fi
 }
 
-# grants_read_before: the full member's login and list, and the probe grant: sets grants_before
-# (the ids every signed-in person is listed, one a line), grants_probe and grants_problem. The
-# probe is the first grant with no approver and no operator, each field read and compared with
-# the full member's login and the test person's address, case ignored.
+# grants_read_before: retain the real holder and safe probe, never a person-facing grant list.
 grants_read_before() {
-  local status self who id granted approver operator
-  [ -z "$grants_problem" ] || return 0
-  status=$(full_token_get /api/v1/whoami "$work/token-whoami.json")
-  self=$(json_field login "$(tr -d ' \n' <"$work/token-whoami.json" 2>/dev/null)" | tr '[:upper:]' '[:lower:]')
-  if [ "$status" != 200 ] || [ -z "$self" ]; then
-    grants_problem="whoami with the full member's token answered $status: $(text_of "$work/token-whoami.json")"
-    return 0
-  fi
   grants_problem=$(grants_read before)
+  grants_status=$?
   [ -z "$grants_problem" ] || return 0
-  grants_before=$(everyone_grants "$work/grants-before.rows")
-  who=$(printf '%s' "$person" | tr '[:upper:]' '[:lower:]')
-  while IFS="$tab" read -r id granted approver operator || [ -n "$id" ]; do
-    [ "$granted:$approver:$operator" = automatic:null: ] || continue
-    approver=$(printf '%s' "$approver" | tr '[:upper:]' '[:lower:]')
-    operator=$(printf '%s' "$operator" | tr '[:upper:]' '[:lower:]')
-    [ "$approver" != "$self" ] && [ "$operator" != "$self" ] || continue
-    [ -z "$who" ] || { [ "$approver" != "$who" ] && [ "$operator" != "$who" ]; } || continue
-    grants_probe=$id
-    break
-  done <"$work/grants-before.rows"
+  IFS="$tab" read -r grants_enrollment grants_probe <"$work/grants-before.probe"
 }
 
 # The preflight, where this file runs alone.
@@ -123,26 +149,22 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   # shellcheck source=outside-agent-lib.sh
   . "$here/outside-agent-lib.sh"
   tab=$(printf '\t')
-  allow_http=${OUTSIDE_ALLOW_HTTP:-}
-  person=${OUTSIDE_PERSON:-}
+  grants_enrollment=''
   work=$(mktemp -d) || {
     echo 'UNKNOWN: mktemp -d made no scratch directory'
     exit 2
   }
   trap 'rm -rf "$work"' EXIT
-  token_header="$work/full-token.h"
-  grants_before=''
   grants_probe=''
-  grants_problem=$(lacking OUTSIDE_PERSON)
-  [ -n "$grants_problem" ] || grants_problem=$(token_setup)
+  grants_problem=''
   grants_read_before
+  if [ "$grants_status" -eq 1 ]; then
+    echo 'no grant with no approver and no operator'
+    exit 1
+  fi
   if [ -n "$grants_problem" ]; then
     printf 'UNKNOWN: %s\n' "$(cell "$grants_problem")"
     exit 2
-  fi
-  if [ -z "$grants_probe" ]; then
-    echo 'no grant with no approver and no operator'
-    exit 1
   fi
   printf 'grant %s\n' "$grants_probe"
 fi
