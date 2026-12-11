@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"runtime"
 	"runtime/debug"
 	"sync/atomic"
 	"time"
@@ -18,10 +19,8 @@ import (
 )
 
 // TxPool is what TransactWith opens its transaction on, and the outcome read of a lost commit
-// its own read-only one. In the daemon it is always the guarded pool (*Pool), so a body that asks
-// for a second connection while its transaction holds one is refused at that call
-// (ErrNestedAcquire); the packages that measure their handlers against a real PostgreSQL pass a
-// pgx pool of their own.
+// its own read-only one. The daemon usually passes its guarded *Pool; the merge-read slot passes
+// its already-acquired connection, and tests may pass a pgx pool or another implementation.
 type TxPool interface {
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
@@ -383,6 +382,8 @@ func TransactWith(ctx context.Context, pool TxPool, options pgx.TxOptions, write
 		return fmt.Errorf("%w: %w", errSavepointNotEnded, scope.savepointNotEnded)
 	}
 	xid := ""
+	var noWriteStack [refusalDepth]uintptr
+	noWrite := false
 	if options.AccessMode != pgx.ReadOnly {
 		var assigned *string
 		if err := tx.QueryRow(ctx, "select pg_current_xact_id_if_assigned()::text").Scan(&assigned); err != nil {
@@ -390,6 +391,9 @@ func TransactWith(ctx context.Context, pool TxPool, options pgx.TxOptions, write
 		}
 		if assigned != nil {
 			xid = *assigned
+		} else {
+			noWrite = true
+			runtime.Callers(1, noWriteStack[:])
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -400,6 +404,13 @@ func TransactWith(ctx context.Context, pool TxPool, options pgx.TxOptions, write
 	stop()
 	switch {
 	case err == nil:
+		if noWrite {
+			if p, ok := pool.(*Pool); ok {
+				p.logWroteNothing(&noWriteStack)
+			} else {
+				nonPoolNoWriteSites.logWroteNothing(logOf(pool), &noWriteStack)
+			}
+		}
 		runHooks(scope.hooks)
 		return nil
 	case commitErrorKind(err) != commitAmbiguous:

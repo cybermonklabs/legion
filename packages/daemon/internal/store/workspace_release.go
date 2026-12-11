@@ -445,7 +445,12 @@ const confirmationClaims = `select coalesce(string_agg(token || ' (' || state ||
 func (s *Store) PodReleaseConfirmationNow(ctx context.Context, project, issue, pod string) (PodReleaseConfirmation, bool, error) {
 	var found PodReleaseConfirmation
 	var holds bool
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	// This read also joins callers that use the confirmation in their write transaction.
+	opts := pgx.TxOptions{}
+	if scopeOf(ctx) == nil {
+		opts.AccessMode = pgx.ReadOnly
+	}
+	err := TransactWith(ctx, s.pool, opts, func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}

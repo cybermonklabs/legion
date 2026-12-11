@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,22 +42,16 @@ func ForConcurrentWorker(ctx context.Context) context.Context {
 	return context.WithValue(poolguard.ForConcurrentWorker(ctx), commitHooksKey{}, (*commitScope)(nil))
 }
 
-// refusalSites is the calling stacks that have already logged a refusal on one pool: one line per
-// distinct stack that reaches the guard. A site reached by N different paths logs at most N lines,
-// one per path, and a call repeated in a loop has the same stack every time, so it logs once
-// instead of flooding the log. The error itself is returned to every caller, every time. The key
-// is the stack's program counters themselves (refusalDepth), a comparable array, so a stack already
-// seen is found with no allocation and no walk of its frames. A function the compiler copies into
-// each of its callers stands at a different counter in each copy, but each copy is on a path of its
-// own, so it adds no line that path would not log anyway.
+// refusalSites records stacks already logged by one diagnostic. Its fixed-size key avoids
+// allocating or formatting a stack again when the same path is observed.
 type refusalSites struct {
 	sync.Mutex
 	seen map[[refusalDepth]uintptr]struct{}
 }
 
-// refusalDepth is how many frames of a refused call's stack, from the guard outwards, make up its
-// key. The frames nearest the guard — the guarded method, pgx's wrapper, a forwarder the compiler
-// keeps whole — are the same program counters on every path through them; the frames beyond them
+// refusalDepth is how many frames of a diagnostic's calling stack make up its key. The frames
+// nearest the diagnostic — the guarded method, pgx's wrapper, a forwarder the compiler keeps whole
+// — are the same program counters on every path through them; the frames beyond them
 // are the ones that tell the paths into the pool apart, so two stacks that differ only beyond this
 // depth share one line.
 const refusalDepth = 32
@@ -84,6 +79,39 @@ func (p *Pool) logRefusal() {
 		"error", poolguard.ErrNestedAcquire, "stack", string(debug.Stack()))
 }
 
+// nonPoolNoWriteSites deduplicates warnings for TxPool implementations without a Pool of their own.
+var nonPoolNoWriteSites = refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}
+
+// logWroteNothing reports a stack once for this pool.
+func (p *Pool) logWroteNothing(stack *[refusalDepth]uintptr) {
+	p.wroteNothing.logWroteNothing(p.logger(), stack)
+}
+
+// logWroteNothing logs the first no-write commit at each calling stack in sites.
+func (sites *refusalSites) logWroteNothing(logger *slog.Logger, stack *[refusalDepth]uintptr) {
+	sites.Lock()
+	_, seen := sites.seen[*stack]
+	if !seen {
+		sites.seen[*stack] = struct{}{}
+	}
+	sites.Unlock()
+	if seen {
+		return
+	}
+	pcs := *stack
+	var text strings.Builder
+	frames := runtime.CallersFrames(pcs[:])
+	for {
+		frame, more := frames.Next()
+		fmt.Fprintf(&text, "%s\n\t%s:%d\n", frame.Function, frame.File, frame.Line)
+		if !more {
+			break
+		}
+	}
+	logger.Warn("legion: a read-write transaction committed without writing; a candidate for a read-only transaction or a read before its write",
+		"stack", text.String())
+}
+
 // Pool is the daemon's connection pool. Every way it hands out a connection refuses one asked for
 // while the caller already holds one; see poolguard.ErrNestedAcquire. The pgx pool is private so no caller
 // can reach past the refusal: Store.Pool hands out this type and nothing else.
@@ -93,13 +121,12 @@ type Pool struct {
 	maxConns int
 	// factTurn holds the one turn this pool gives at a time to a fact (FactTurn).
 	factTurn chan struct{}
-	// log is where the pool's refusals (logRefusal) and Transact's lines about a commit over the
-	// pool (logOf) are written, and nil writes them to the process's default logger, as the
-	// daemon's are. A test that reads those lines gives its own pool a logger of its own, so it
-	// reads its own lines beside tests running in parallel.
+	// log receives the pool's refusals and commit warnings, or the process default when nil.
 	log *slog.Logger
-	// refused is the calling stacks that logged a refusal on this pool (logRefusal).
+	// refused records stacks that logged a nested-acquire refusal on this pool.
 	refused refusalSites
+	// wroteNothing records stacks that logged a no-write commit on this pool.
+	wroteNothing refusalSites
 }
 
 // NewPool wraps an open pgx pool. The daemon's own pool is opened by Open; a test that builds a
@@ -111,7 +138,8 @@ type Pool struct {
 // refuses the write.
 func NewPool(pool *pgxpool.Pool) *Pool {
 	return &Pool{pool: pool, maxConns: int(pool.Config().MaxConns), factTurn: make(chan struct{}, 1),
-		refused: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}}
+		refused:      refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}},
+		wroteNothing: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}}
 }
 
 // logger is the pool's log (Pool.log), the process's default logger where it has none.
