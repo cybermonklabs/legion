@@ -203,6 +203,7 @@ test("a second dispatch login --device names the earlier login's credential, whi
 });
 
 test("of two dispatch login --device at once, the one kept second names the other's credential", async () => {
+  useRowGuard(HANG_GUARD_MS);
   const first = broker({ credentialId: "cred-first-1" });
   const second = broker({ credentialId: "cred-second-1" });
   const file = path.join(tempDir(), "legion", "device-login.json");

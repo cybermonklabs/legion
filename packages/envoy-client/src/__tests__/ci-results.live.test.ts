@@ -948,7 +948,11 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
       ]),
       env
     );
-    let failed = true;
+    const stepEnded = step.then(
+      () => undefined,
+      () => undefined
+    );
+    let cleanupFailure: { error: unknown } | undefined;
     try {
       const first = await until("gated child to write first.exit", () =>
         existsSync(firstExit) ? readFileSync(firstExit, "utf8").trim() : ""
@@ -1012,19 +1016,14 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
         ],
         access: [],
       });
-      failed = false;
     } finally {
       try {
         if (!existsSync(go)) writeFileSync(go, "");
       } catch (error) {
-        if (!failed) {
-          failed = true;
-          throw error;
-        }
-      } finally {
-        if (failed) await step.catch(() => undefined);
-        else await step;
+        cleanupFailure = { error };
       }
+      await stepEnded;
     }
+    if (cleanupFailure !== undefined) throw cleanupFailure.error;
   }, 180_000);
 });

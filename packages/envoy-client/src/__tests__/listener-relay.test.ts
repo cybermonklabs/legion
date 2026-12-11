@@ -252,7 +252,10 @@ describe("a relay socket", () => {
     server.refuseOwnSubject = true;
     const relay = await opened(server, "ses_a", { outage });
     relay.subscribe(standInDeliverSubject("ses_a"));
-    await until(() => told.length > 0, () => "the refused relay subject was never told");
+    await until(
+      () => told.length > 0,
+      () => "the refused relay subject was never told"
+    );
     expect(told).toEqual([
       `the listener's relay socket refused the subject ${standInDeliverSubject("ses_a")} (subject_not_granted)`,
     ]);
@@ -551,14 +554,17 @@ describe("a relay socket", () => {
     ];
     // Each refused subscription ends with an error naming the subject and code, as a nats.js
     // subscription a server refused does, so its reader is told why.
-    const ended = await Promise.all(
-      refused.map((subscription) =>
-        subscription[Symbol.asyncIterator]()
-          .next()
-          .then(
-            (next) => (next.done === true ? "ended with no error" : "yielded a frame"),
-            (error: unknown) => (error instanceof Error ? error.message : String(error))
-          )
+    const ended = await settled(
+      "both refused agentstream.ses_a.control subscriptions to end",
+      Promise.all(
+        refused.map((subscription) =>
+          subscription[Symbol.asyncIterator]()
+            .next()
+            .then(
+              (next) => (next.done === true ? "ended with no error" : "yielded a frame"),
+              (error: unknown) => (error instanceof Error ? error.message : String(error))
+            )
+        )
       )
     );
     expect(ended).toEqual([
@@ -671,9 +677,15 @@ describe("a relay socket", () => {
     // later (`RETRY_FIRST_WAIT_MS`, @legion/cipher-client/token-client), and the relay asks it at
     // 1 s, 3 s, 7 s, 15 s and 31 s: the open comes on one of the last two.
     const opening = opened(server, "ses_a", { asks, outage, boundMs: 50_000 });
-    await until(() => told.length > 0, () => "a refused trade was never told");
+    await until(
+      () => told.length > 0,
+      () => "a refused trade was never told"
+    );
     // Asked again after 1 s, then 2 s: still refused, and told no second time.
-    await until(() => asks.count >= 3, () => `the relay asked its credential ${asks.count} times`);
+    await until(
+      () => asks.count >= 3,
+      () => `the relay asked its credential ${asks.count} times`
+    );
     expect(told).toHaveLength(1);
     expect(told[0]).toContain(
       "the secrets broker refused the projected service-account token AGENT_SECRETS_MACHINE_TOKEN_FILE names: HTTP 400 invalid_grant"
@@ -927,9 +939,9 @@ describe("a relay socket", () => {
         )
       ).done
     ).toBe(true);
-    expect(
-      (await settled("relay status iterator to end on close", statuses.next())).done
-    ).toBe(true);
+    expect((await settled("relay status iterator to end on close", statuses.next())).done).toBe(
+      true
+    );
   });
 });
 
