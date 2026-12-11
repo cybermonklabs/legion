@@ -190,6 +190,13 @@ func (input *acceptDeliveryInput) logTiming() (time.Time, float64) {
 	return storedAt, elapsedMs
 }
 
+// deliveryKeyedAuthText is what the accept, recover and written routes say of a request with no
+// Authorization header.
+const deliveryKeyedAuthText = "Without an Authorization header, the handler answers 403 ACCEPT_FORBIDDEN before it decodes the JSON body. " +
+	"With a valid Idempotency-Key and no valid sign-in, the keyed layer answers such a request 401 NO_IDENTITY before the handler runs. " +
+	"With a valid Idempotency-Key and a sign-in cookie, the keyed layer can fingerprint the body before the handler's 403. " +
+	"Dispatch may read and discard a refused request's body."
+
 // acceptDelivery is POST /api/v1/messages/{id}/deliveries/{attempt}/accept: the session an
 // attempt went to records that it took the message as its user's own turn, and is answered the
 // message's stored body in that attempt's mode. It is one compare-and-set under the message's
