@@ -94,14 +94,15 @@ func TestCipherdPageAccountingProcess(t *testing.T) {
 		t.Fatal("cannot pause owned source broker")
 	}
 	t.Cleanup(func() { _ = original.Signal(syscall.SIGCONT) })
-	db := membershipConnect(t, stack.brokerEnv["BROKER_DATABASE_URL"])
+	dsn := pageAccountingDSN(t, stack.brokerEnv["BROKER_DATABASE_URL"], "")
+	db := membershipConnect(t, dsn)
 	var version string
 	if db.QueryRow(t.Context(), "show server_version").Scan(&version) != nil || !strings.HasPrefix(version, "18.") {
 		t.Fatal("page accounting requires PostgreSQL 18")
 	}
 	e.write(t, map[string]any{"kind": "postgres", "version": version})
 	access := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{"PRIV": {Visibility: "private", Owner: "carol@example.com"}}, map[string]string{"alice@example.com": "full", "ada@example.com": "full", "carol@example.com": "full", "hidden-viewer@example.com": "full", "boundary-viewer@example.com": "full", "terminal-viewer@example.com": "full", "queue-viewer@example.com": "full", "restricted-viewer@example.com": "restricted", wiredMember: "full", wiredOutsider: "full"})
-	s := &pageAccountingSuite{e: e, stack: stack, db: db, inputs: inputs, out: out, access: access, pods: pods, pod: pod, public: stack.exports["AGENT_SECRETS_URL"], dsn: stack.brokerEnv["BROKER_DATABASE_URL"]}
+	s := &pageAccountingSuite{e: e, stack: stack, db: db, inputs: inputs, out: out, access: access, pods: pods, pod: pod, public: stack.exports["AGENT_SECRETS_URL"], dsn: dsn}
 	s.configure(t)
 	s.source(t)
 	s.corpus(t)
@@ -238,20 +239,6 @@ type pageAccountingSuite struct {
 	completeEnv   map[string]string
 	closeComplete func()
 	approveURL    func(recordID string) string
-}
-
-// pageAccountingDSN is dsn with application_name set to name, the name that pg_stat_activity
-// shows for each of its connections.
-func pageAccountingDSN(t *testing.T, dsn, name string) string {
-	t.Helper()
-	parsed, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal("invalid owned broker database URL")
-	}
-	q := parsed.Query()
-	q.Set("application_name", name)
-	parsed.RawQuery = q.Encode()
-	return parsed.String()
 }
 
 // brokerEnv is the environment start gives the measured broker over pendingEnv: the stack
