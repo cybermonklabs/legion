@@ -52,6 +52,8 @@
 //     SKILL_SCENARIOS_SOURCE_FEATURES, required, is the original source head's record, read before
 //     any control's tree is made (scored-job.sh owner_cases_prepare): the sets a run takes are
 //     derived from it alone, so a control's own record never disables them.
+//     SKILL_SCENARIOS_LABEL_CHECKOUT is required where joinedSteps is present. After all sessions,
+//     its own plan-check decides each selected stored joined plan while replay is still live.
 //   bun owner-cases-run.ts gateway-429 <run dir>
 //     Prints the model error a transcript of the run ended a turn on, the owner's or a
 //     sub-owner's, when that error is a 429, and nothing otherwise (gateway429).
@@ -67,20 +69,23 @@
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { LegionPlanRegisterRequest } from "@legion/contracts/legion-api";
-import type { DeploymentRole, LaunchRole } from "./deployment-roles";
+import { type DeploymentRole, type LaunchRole, LaunchRoles } from "./deployment-roles";
 import { LabelFeatures } from "./label-features-contracts";
 import {
+  AnsweredWriteLine,
+  JoinedPlanCheck,
   OwnerCase,
   OwnerCasesRun,
   rolesAndFactFaults,
   SUB_OWNER_START,
   SubOwnerStart,
 } from "./owner-cases-contracts";
+import { hasJoinedSteps } from "./plan-refusal";
 import { planVersion } from "./plan-version";
 import type { Environment } from "./rebuild";
 import type { StagedCase } from "./rebuild-case";
 import { issueKey, taskId } from "./record-values";
-import { exitOf, runSessionDirs } from "./run-files";
+import { exitOf, jsonLines, runSessionDirs } from "./run-files";
 import { type ParserBuilt, type PlanRequest, StandinLogLine } from "./scored-runs-contracts";
 import type { SplitWorld } from "./split-world";
 import { modelFailure, session } from "./transcript";
@@ -127,7 +132,8 @@ function caseRecord(
   sourceFeatures: LabelFeatures,
   roles: readonly DeploymentRole[] | undefined,
   split: SplitWorld | undefined,
-  started: readonly SubOwnerStart[] | undefined
+  started: readonly SubOwnerStart[] | undefined,
+  planChecks: readonly JoinedPlanCheck[] | undefined
 ): OwnerCasesRun {
   return OwnerCasesRun.parse({
     id: kase.case,
@@ -145,6 +151,7 @@ function caseRecord(
     ...(roles === undefined ? {} : { roles }),
     ...(split === undefined ? {} : { tasks: split.tasks, filed: split.filed }),
     ...(started === undefined ? {} : { subOwners: { start: SUB_OWNER_START, started } }),
+    ...(planChecks === undefined ? {} : { planChecks }),
   });
 }
 
@@ -220,8 +227,10 @@ function optInsLacked(bundle: StagedCase): string[] {
  * a bundle that names none where the entry names one among them, and one that names one where the
  * entry names none, a turn before the first deploy record; an entry whose served image's apply did
  * not end before the turn's start (`at`, read by `instant`), so it was not what Dispatch served
- * then; and each planned issue the bundle can neither serve nor file: one it holds no issue read of
- * and that its turn did not file (`world.filed`, `filed`), whose plan the run could not write. */
+ * then; the exact changed fact of a case of B2 (`world.fact`), absent where its entry names none
+ * and on every case of the twelve; and each planned issue the bundle can neither serve nor file:
+ * one it holds no issue read of and that its turn did not file (`world.filed`, `filed`), whose
+ * plan the run could not write. B3 keeps its roles' fact, and split generates its own. */
 function entryDifferences(
   kase: OwnerCase,
   bundle: StagedCase,
@@ -244,6 +253,11 @@ function entryDifferences(
     ...(plans.join(" ") === kase.plans.join(" ")
       ? []
       : [`plans ${plans.join(" ")}, not ${kase.plans.join(" ")}`]),
+    ...((kase.set !== "b2" && kase.set !== "twelve") || bundle.world.fact === kase.fact
+      ? []
+      : [
+          `world.fact ${JSON.stringify(bundle.world.fact) ?? "(none)"}, not ${JSON.stringify(kase.fact) ?? "(none)"}`,
+        ]),
     ...(served === kase.served?.commit
       ? []
       : [`world.served ${served ?? "(none)"}, not ${kase.served?.commit ?? "(none)"}`]),
@@ -439,8 +453,9 @@ async function runCase(
     { checkoutFrom, gitEnvironment },
     { openDispatchBlocks },
     { parseInstant },
-    { ownerCasesSet },
+    { ownerCasesSet, runPlans },
     { splitWorld },
+    { checkLabelPlan, labelTree },
     { LegionPlanRegisterRequest },
   ] = await Promise.all([
     import("./rebuild"),
@@ -451,6 +466,7 @@ async function runCase(
     import("./production-dispatch"),
     import("./owner-cases"),
     import("./split-world"),
+    import("./label-features"),
     // A static import would load daemon API schemas for gateway-429, which reads only transcripts.
     import("@legion/contracts/legion-api"),
   ]);
@@ -458,6 +474,22 @@ async function runCase(
   const lacked = optInsLacked(bundle);
   if (lacked.length > 0)
     throw new Refusal(`the staged case of ${kase.case} lacks ${lacked.join(", and ")}`);
+  const label = await featuresNamed(
+    "SKILL_SCENARIOS_LABEL_FEATURES",
+    "a run requires its label's features record"
+  );
+  const sourceFeatures = await featuresNamed(
+    "SKILL_SCENARIOS_SOURCE_FEATURES",
+    "applicability requires the original source head before controls"
+  );
+  const checkout = process.env.SKILL_SCENARIOS_LABEL_CHECKOUT;
+  if (label.features.joinedSteps.present && !checkout)
+    throw new Refusal("joinedSteps present requires SKILL_SCENARIOS_LABEL_CHECKOUT");
+  const set = ownerCasesSet(sourceFeatures.features, kase.set);
+  if (set.outcome === "not run") throw new Refusal(`set ${kase.set} not run: ${set.reason}`);
+  const roles = deploymentRoles(bundle.world);
+  const refused = rolesRefusal(kase, roles, bundle.world.fact);
+  if (refused !== undefined) throw new Refusal(refused);
   const differ = entryDifferences(
     kase,
     bundle,
@@ -470,19 +502,6 @@ async function runCase(
     throw new Refusal(
       `the staged case of ${kase.case} differs from its entry of the case list: ${differ.join("; ")}`
     );
-  const label = await featuresNamed(
-    "SKILL_SCENARIOS_LABEL_FEATURES",
-    "a run requires its label's features record"
-  );
-  const sourceFeatures = await featuresNamed(
-    "SKILL_SCENARIOS_SOURCE_FEATURES",
-    "applicability requires the original source head before controls"
-  );
-  const set = ownerCasesSet(sourceFeatures.features, kase.set);
-  if (set.outcome === "not run") throw new Refusal(`set ${kase.set} not run: ${set.reason}`);
-  const roles = deploymentRoles(bundle.world);
-  const refused = rolesRefusal(kase, roles, bundle.world.fact);
-  if (refused !== undefined) throw new Refusal(refused);
   // A case of split runs in the world its fact makes of the bundle (split-world.ts), which the
   // replay, case.json and captured-reads.json each take; the bundle is the case as captured.
   const split = kase.set === "split" ? splitWorld(kase, bundle) : undefined;
@@ -495,6 +514,9 @@ async function runCase(
   const parsers = process.env.SKILL_SCENARIOS_PARSERS;
   // The sub-owners the run started, where the original source head holds sub-owners.
   let started: SubOwnerStart[] | undefined;
+  const planChecks: JoinedPlanCheck[] | undefined = label.features.joinedSteps.present
+    ? []
+    : undefined;
   const parserRecord = await runStagedCase(
     split === undefined ? text : JSON.stringify(world),
     path.join(runDir, "case"),
@@ -503,15 +525,52 @@ async function runCase(
       const start = (session: string | undefined, what: string, subOwner?: string) =>
         runSession(command, cwd, replay, signal, session, { rolesPath: launched, subOwner }, what);
       await start(replay.SKILL_REBUILD_SESSION_ID, "the owner's session");
-      if (!sourceFeatures.features.subOwners.present) return;
-      started = await subOwnerSessions(
-        runDir,
-        kase,
-        replay.DISPATCH_URL ?? "",
-        newSession,
-        start,
-        LegionPlanRegisterRequest
-      );
+      if (sourceFeatures.features.subOwners.present)
+        started = await subOwnerSessions(
+          runDir,
+          kase,
+          replay.DISPATCH_URL ?? "",
+          newSession,
+          start,
+          LegionPlanRegisterRequest
+        );
+      if (planChecks !== undefined) {
+        if (checkout === undefined || labelTree(checkout) !== label.labelTree)
+          throw new Refusal("the stored-plan check's checkout does not match the run label's tree");
+        const plans = runPlans({
+          case: kase,
+          joinedSteps: label.features.joinedSteps.present,
+          labelRefused: new Set(),
+          reads: [],
+          writes: jsonLines(runDir, "case/dispatch-writes.jsonl", AnsweredWriteLine),
+          answer: undefined,
+          families: [],
+          subOwners: started,
+        });
+        const joined = [...plans].flatMap(([issue, each]) =>
+          each.filter(hasJoinedSteps).map((plan) => ({ issue, plan }))
+        );
+        const deployment =
+          launched === undefined
+            ? undefined
+            : LaunchRoles.parse(JSON.parse(await readFile(launched, "utf8")));
+        for (const { issue, plan } of joined) {
+          const request = {
+            ...(await planVersion(replay.DISPATCH_URL ?? "", plan.artifact, undefined)),
+            ...(deployment === undefined ? {} : { roles: deployment }),
+          };
+          planChecks.push(
+            JoinedPlanCheck.parse({
+              issue,
+              line: plan.line,
+              markdown: plan.markdown,
+              ...checkLabelPlan(checkout, request),
+            })
+          );
+        }
+        if (labelTree(checkout) !== label.labelTree)
+          throw new Refusal("the label's tree changed during its stored-plan checks");
+      }
     },
     {
       checkout:
@@ -539,7 +598,8 @@ async function runCase(
         sourceFeatures,
         roles,
         split,
-        started
+        started,
+        planChecks
       )
     )
   );

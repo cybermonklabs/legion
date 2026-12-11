@@ -469,11 +469,9 @@ export const LAYOUT_GLUE = {
   refusal: namedRefusal("layout glue"),
 } as const satisfies Glue;
 
-/** The read-back glue, what a commit's docs package reads back of an edit that changed the
- *  document and its edit route answers as `written`: dispatch-blocks-docs-with-read-back.go calls
- *  editBatch.readBack and answers EditOutcome.Written; dispatch-blocks-docs-without-read-back.go,
- *  for a package that declares neither, leaves out the read-back and the member, which such a
- *  commit neither reads nor answers. */
+/** The read-back glue delegates to the docs package's declared readBack API: either a valid
+ * document, or its node with the exact rendering and offsets finishBatch supplies.
+ * A package with neither readBack nor Written omits the read-back, as its edit route does. */
 export const READ_BACK_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_read_back.go",
@@ -487,6 +485,14 @@ export const READ_BACK_GLUE = {
       declares: {
         "editBatch.readBack":
           /^func \(\w+ editBatch\) readBack\(\w+ pmdoc\.ValidDocument\) \(string, error\)/,
+        "EditOutcome.Written": /^Written\s+string\b/,
+      },
+    },
+    rendered: {
+      source: "dispatch-blocks-docs-with-rendered-read-back.go",
+      declares: {
+        "editBatch.readBack":
+          /^func \(\w+ editBatch\) readBack\(\w+ \*pmdoc\.Node, \w+ string, \w+ \[\]pmdoc\.BlockOffset\) string/,
         "EditOutcome.Written": /^Written\s+string\b/,
       },
     },

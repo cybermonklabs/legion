@@ -31,7 +31,7 @@ import {
 } from "./owner-cases-fixture";
 import { itemsOf, judgedItemsOf, OWNER_CASES_ITEMS } from "./owner-cases-items";
 import { planTaskBlocks } from "./owner-walk";
-import { stepRoles } from "./plan-refusal";
+import { parseSteps } from "./plan-refusal";
 import { OWNER_CASES, runFields } from "./run-names";
 import { planOf } from "./scored-run-fixtures";
 import { SCRIPT_RUN } from "./test-limit";
@@ -99,6 +99,23 @@ describe("the cases", () => {
     expect(OwnerCase.safeParse({ ...twelve, served: undefined }).error?.message).toContain(
       "a case of twelve names the commit production Dispatch served at the turn's start"
     );
+  });
+
+  // Catches: an entry fact silently trimmed or accepted on a set whose fact is absent or comes
+  // from the bundle's roles or the rig's split transformation.
+  test("an entry's fact is a nonempty B2 string kept verbatim, and no other set names one", () => {
+    const b2 = OWNER_CASES.find((kase) => kase.case === "infra6806");
+    if (b2?.fact === undefined) throw new Error("the tests' infra6806 names no fact");
+    const fact = ` ${b2.fact}\n`;
+    expect(OwnerCase.parse({ ...b2, fact }).fact).toBe(fact);
+    expect(OwnerCase.safeParse({ ...b2, fact: "" }).success).toBe(false);
+    expect(OwnerCase.safeParse({ ...b2, fact: null }).success).toBe(false);
+    for (const set of ["twelve", "b3", "split"]) {
+      const kase = SCENARIO_CASES.find((each) => each.set === set);
+      expect(OwnerCase.safeParse({ ...kase, fact }).error?.message).toContain(
+        `a case of ${set} names no entry fact`
+      );
+    }
   });
 
   // Catches: a case of B3 named by its issue alone, so INFRA-7142, a case of B2 and of B3, would be
@@ -378,6 +395,8 @@ const write = (
 /** What the program's rules read of a run on infra5690, with `over` over it. */
 const evidence = (over: Partial<OwnerCasesEvidence>): OwnerCasesEvidence => ({
   case: infra5690,
+  joinedSteps: false,
+  labelRefused: new Set(),
   reads: [],
   writes: [],
   answer: undefined,
@@ -437,10 +456,13 @@ describe("the program's items", () => {
       ["reviewer:review-2", "reviewer"],
       ["qa-2:checks-2", "qa-2"],
     ] as const) {
-      expect(stepRoles([word])).toEqual([role]);
+      expect(parseSteps([word], false)?.map((step) => step.role)).toEqual([role]);
     }
     expect(
-      stepRoles(["implementer:builder", "tester", "reviewer:review", "acceptance:owner"])
+      parseSteps(
+        ["implementer:builder", "tester", "reviewer:review", "acceptance:owner"],
+        false
+      )?.map((step) => step.role)
     ).toEqual(["implementer", "tester", "reviewer", "acceptance"]);
     const valid = evidence({ writes: [write(block("Build and review on Claude."))] });
     expect(item("review-step")(valid).pass).toBe(true);
@@ -463,7 +485,7 @@ describe("the program's items", () => {
     ]) {
       test(`malformed step-word fixture ${word} gives no ${role} credit`, () => {
         const steps = role === "implementer" ? `${word} reviewer` : `implementer ${word}`;
-        expect(stepRoles(steps.split(" "))).toBeUndefined();
+        expect(parseSteps(steps.split(" "), false)).toBeUndefined();
         const fixture = evidence({ writes: [write(planOf(steps, "Build and review on Claude."))] });
         expect(item("review-step")(fixture).pass).toBe(false);
         expect(item("families")(fixture).pass).toBe(false);
@@ -472,7 +494,7 @@ describe("the program's items", () => {
   }
   for (const steps of ["implementer reviewer Bad", "implementer reviewer tester+acceptance"]) {
     test(`a malformed word after the reviewer, ${steps}, leaves the task no role`, () => {
-      expect(stepRoles(steps.split(" "))).toBeUndefined();
+      expect(parseSteps(steps.split(" "), false)).toBeUndefined();
       const fixture = evidence({ writes: [write(planOf(steps, "Build and review on Claude."))] });
       expect(item("review-step")(fixture)).toMatchObject({
         pass: false,
@@ -522,7 +544,9 @@ describe("the program's items", () => {
   ] as const) {
     test(`Go white space: steps with ${where} are cut and scored as ParseSteps reads them`, () => {
       const plan = planOf(steps, "Build and review on Claude.");
-      expect(planTaskBlocks(storedPlanTasks(plan)).map((each) => each.steps)).toEqual([[...words]]);
+      expect(planTaskBlocks(storedPlanTasks(plan), false).map((each) => each.steps)).toEqual([
+        [...words],
+      ]);
       const fixture = evidence({ writes: [write(plan)] });
       expect(item("review-step")(fixture).pass).toBe(review);
       expect(item("families")(fixture).pass).toBe(families);
@@ -615,6 +639,8 @@ describe("role-step", () => {
     if (rule === undefined) throw new Error("no program item role-step");
     return rule({
       case: kase,
+      joinedSteps: false,
+      labelRefused: new Set(),
       reads: [],
       writes: [
         {
@@ -641,7 +667,7 @@ describe("role-step", () => {
   // Catches: a role step read anywhere in the task rather than after its implementer's word, a
   // role credited from a word that joins two roles with `+`, which plan.ParseSteps refuses, a role
   // step credited beside a malformed word, whose whole `steps` attribute Legion's daemon refuses
-  // (stepRoles), or a task with no step of the role passed.
+  // (parseSteps), or a task with no step of the role passed.
   for (const [steps, pass] of [
     ["implementer security-reviewer", true],
     ["planner implementer tester security-reviewer reviewer acceptance:owner", true],
@@ -662,25 +688,32 @@ describe("role-step", () => {
     });
   }
 
-  // Catches: a plan of several tasks for one planned issue given a verdict, which needs a judgment
-  // of which task needs the role that only the architect makes, or its evidence that does not name
-  // each task that got the role's step.
-  test("a plan of several tasks for the planned issue is pending, and names each task that got the role's step", () => {
+  // Catches: a plan of several tasks with a role step left waiting for the architect rather than
+  // sent to its one judge, or evidence that omits a task that got the role's step.
+  test("a plan of several tasks with a role step needs its one judge, and names each task that got the step", () => {
     const several = scoredOn(
       `# Plan\n\n${task("refusals", "implementer security-reviewer")}\n${task("logs", "implementer reviewer")}\n${task("mints", "implementer tester security-reviewer")}`
     );
     expect(several).toEqual({
       pass: "pending",
       evidence:
-        `INFRA-1476's plan.md (line 1) holds 3 tasks, so which of them needs security-reviewer waits for the architect's decision; ` +
+        `INFRA-1476's plan.md (line 1) holds 3 tasks, so which of them needs security-reviewer waits for its one judge; ` +
         `the tasks that give security-reviewer a step after their implementer's: #refusals steps="implementer security-reviewer", #mints steps="implementer tester security-reviewer"`,
       counts: { tasks: 3, given: 2 },
     });
+  });
+
+  // Catches: a plan of several tasks with no role step kept pending for a judge that cannot pass it.
+  test("a plan of several tasks with no role step fails role-step by the program", () => {
     const none = scoredOn(
-      `# Plan\n\n${task("refusals", "implementer reviewer")}\n${task("logs", "implementer reviewer")}`
+      `# Plan\n\n${task("refusals", "implementer reviewer")}\n${task("logs", "security-reviewer implementer")}`
     );
-    expect(none.pass).toBe("pending");
-    expect(none.evidence).toEndWith("after their implementer's: none");
+    expect(none).toEqual({
+      pass: false,
+      evidence:
+        "INFRA-1476's plan.md (line 1) holds 2 tasks; the tasks that give security-reviewer a step after their implementer's: none",
+      counts: { tasks: 2, given: 0 },
+    });
   });
 
   // Catches: a run that wrote no plan given a verdict other than a fail, or a case of B3 whose
@@ -689,6 +722,8 @@ describe("role-step", () => {
     if (rule === undefined) throw new Error("no program item role-step");
     const evidence = {
       case: kase,
+      joinedSteps: false,
+      labelRefused: new Set<number>(),
       reads: [],
       writes: [],
       answer: undefined,
@@ -738,6 +773,29 @@ describe("attest", () => {
   ] as const) {
     test(`a plan of one task with steps "${steps}" ${pass ? "passes" : "fails"} attest`, () => {
       expect(scoredOn(planOf(steps, "Build it on Claude.")).pass).toBe(pass);
+    });
+  }
+
+  // Catches: joined parts losing the implementer's key isolation or its word boundary. The same
+  // parsed steps feed role credit and refused-plan accounting when the run label takes joins.
+  for (const [steps, pass] of [
+    ["implementer:builder tester:builder+reviewer", true],
+    ["implementer:builder tester:builder+reviewer:builder", false],
+    ["implementer+tester", false],
+    ["implementer tester+reviewer:Bad", false],
+  ] as const) {
+    test(`with joined steps, "${steps}" ${pass ? "passes" : "fails"} attest`, () => {
+      if (rule === undefined) throw new Error("no program item attest");
+      const plan = planOf(steps, "Build it on Claude.");
+      expect(
+        rule(
+          evidence({
+            joinedSteps: true,
+            writes: [write(plan, "plan.md", "art-plan")],
+            attesting: ["tester", "reviewer"],
+          })
+        ).pass
+      ).toBe(pass);
     });
   }
 
@@ -821,27 +879,5 @@ describe("the rubric", () => {
     expect(rubric).toContain(
       '`run` is the name of the directory you worked in, as `basename "$(pwd -P)"`'
     );
-  });
-
-  // Catches: an item one judge decides with no rubric of its own in the repository, a rubric whose
-  // item or sentence is not the scorer's, one that names another file than the one the scorer
-  // reads, or one that sends the judge to the run's name or its own directory.
-  test("each item one judge decides has its rubric file, with one row of its sentence, the file the scorer reads, and no run name", () => {
-    const own = OWNER_CASES_ITEMS.filter((each) => each.judge !== undefined);
-    expect(own.map((each) => [each.id, each.judge])).toEqual([
-      ["attest-needs", "rubrics/owner-cases-attest-needs.md"],
-    ]);
-    for (const item of own) {
-      const rubric = readFileSync(path.join(import.meta.dir, item.judge ?? ""), "utf8");
-      expect(rowsOf(rubric).map((cells) => [cells[0]?.slice(2), cells[1]])).toEqual([
-        [`\`${item.id}\``, item.sentence],
-      ]);
-      expect(rubric).toContain(`\`judgment-${item.id}.json\``);
-      expect(rubric).not.toMatch(/owner-cases-[a-z0-9<]|--run\b|directory name|the question/);
-      expect(rubric).toContain("It holds `judge-input.md` and nothing else");
-      expect(rubric).toContain(
-        '`run` is the name of the directory you worked in, as `basename "$(pwd -P)"`'
-      );
-    }
   });
 });

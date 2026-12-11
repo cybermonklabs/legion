@@ -10,6 +10,7 @@ export const stepRole = z.string().regex(NAME_WORD);
 const Feature = z.strictObject({ present: z.boolean(), evidence: nonEmpty });
 export const Features = z.strictObject({
   stepAgents: Feature,
+  joinedSteps: Feature,
   manyTasks: z.strictObject({
     ...Feature.shape,
     // null means that the plan-check refused several tasks outright (present false), so needs was

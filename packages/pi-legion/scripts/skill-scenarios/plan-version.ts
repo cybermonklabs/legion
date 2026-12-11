@@ -68,14 +68,13 @@ export function cutBlocks(
   return { blocks };
 }
 
-/** Version VERSION of the document ARTIFACT on the Dispatch at URL, which takes no bearer (a run's
- * replay, rebuild.ts), as the plan request the label's route took it in: its id, the version, the
- * document's latest version and its blocks. A read Dispatch does not answer as these schemas say,
- * or a version that cannot be cut, is thrown, naming the read. */
+/** Version VERSION of ARTIFACT on the run's replay Dispatch, or its latest version where
+ * VERSION is undefined, as the plan request the label's route reads.
+ * An unreadable document, version or block is a rig error, named by its read. */
 export async function planVersion(
   url: string,
   artifact: string,
-  version: number
+  version: number | undefined
 ): Promise<PlanRequest> {
   const artifactId = artifact.toLowerCase();
   const read = async <T>(route: string, schema: z.ZodType<T>): Promise<T> => {
@@ -88,14 +87,13 @@ export async function planVersion(
   };
   const route = `/api/v1/artifacts/${encodeURIComponent(artifactId)}`;
   const document = await read(route, DispatchDocument);
-  const cut = cutBlocks(
-    await read(`${route}/versions/${version}?blocks=true`, DispatchVersion),
-    version
-  );
-  if ("error" in cut) throw new Error(`version ${version} of ${artifactId}: ${cut.error}`);
+  const asked = version ?? document.approval.latest_version;
+  const given = await read(`${route}/versions/${asked}?blocks=true`, DispatchVersion);
+  const cut = cutBlocks(given, asked);
+  if ("error" in cut) throw new Error(`version ${asked} of ${artifactId}: ${cut.error}`);
   return PlanRequest.parse({
     artifactId,
-    version,
+    version: asked,
     latestVersion: document.approval.latest_version,
     blocks: cut.blocks,
   });

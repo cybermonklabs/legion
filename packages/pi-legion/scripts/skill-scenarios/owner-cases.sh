@@ -30,8 +30,8 @@ owner_cases_case() {
 # owner_cases_entry CASE prints the case CASE's entry of the case list, the file
 # SKILL_SCENARIOS_OWNER_CASES_LIST names, else worlds/owner-cases/cases.json (run-names.ts
 # OWNER_CASES reads the same), as one line of JSON, {case, issue, owner, tree, plans, kind, set,
-# served, links}, and fails when the list holds none. Only a case of split names links, and a case
-# of split whose turn started before the first deploy record names no served.
+# served, fact, links}, and fails when the list holds none. Only a rebuilt case of B2 names fact,
+# only a case of split names links, and a case of split before the first deploy record names no served.
 owner_cases_entry() {
   local list=${SKILL_SCENARIOS_OWNER_CASES_LIST:-$here/worlds/owner-cases/cases.json}
   jq -ce --arg case "$1" 'first(.[] | select(.case == $case))' "$list" ||
@@ -95,7 +95,7 @@ run_owner_cases() {
   fi
   bundle=$(mktemp "$work/.bundle.XXXXXX")
   cp -- "$SKILL_SCENARIOS_OWNER_CASES_BUNDLES/$kase.json" "$bundle"
-  SKILL_SCENARIOS_SOURCE_FEATURES=$source SKILL_SCENARIOS_LABEL_FEATURES=$P/features.json SKILL_SCENARIOS_PARSERS=$work/parsers bun "$here/owner-cases-run.ts" run "$bundle" "$R" "$entry" "$arm" "$family" -- \
+  SKILL_SCENARIOS_LABEL_CHECKOUT=$co SKILL_SCENARIOS_SOURCE_FEATURES=$source SKILL_SCENARIOS_LABEL_FEATURES=$P/features.json SKILL_SCENARIOS_PARSERS=$work/parsers bun "$here/owner-cases-run.ts" run "$bundle" "$R" "$entry" "$arm" "$family" -- \
     bash "$here/rig.sh" owner-cases-session "$name" "$3" "$run_case" || status=$?
   rm -f -- "$bundle"
   [ "$status" = 0 ] || exit 1
@@ -246,6 +246,7 @@ owner_cases_session() {
   # owner_cases_launch writes: the launch request names the stand-in's URL, so the stand-in starts
   # first and reads the file when the pane registers, after the launch.
   [ "$task" = - ] || claim=(--agent-file "$R/texts/agent")
+  [ -z "${SKILL_SCENARIOS_REPLAY_ROLES:-}" ] || claim+=(--roles "$SKILL_SCENARIOS_REPLAY_ROLES")
   jq -n --argjson entry "$entry" --arg phase "$phase" --arg status "$status" --arg issue "$issue" --arg sub "$sub" '
     [{key: $entry.owner, tree: $entry.tree, phase: $phase, status: $status}]
     + [$entry.plans[] | select(. != $entry.owner) | {key: ., tree: $entry.tree, phase: null, status: "backlog"}]
@@ -289,7 +290,7 @@ owner_cases_session() {
 # owner_cases_launch DAEMON_URL [GUIDANCE [WORLD_REQUEST WORLD_ANSWER WORKSPACE GH PATH]] composes
 # the owner's launch as rig.sh's owner_launch does with the same arguments. For a case of B3, whose
 # roles file SKILL_SCENARIOS_REPLAY_ROLES names (owner-cases-run.ts rolesFile), it adds those roles
-# to launch_request's request as `roles` (deployment-roles.ts OwnerCasesLaunchRequest), and for a
+# to launch_request's request as `roles` (scored-runs-contracts.ts OwnerCasesLaunchRequest), and for a
 # sub-owner's session, whose file SKILL_SCENARIOS_REPLAY_SUB_OWNER names, the sub-owner's task to
 # the claim and its plan as `plan` (sub-owner-launch.ts SubOwnerLaunchRequest), before the label's
 # composer reads it, the request owner-only as owner_launch keeps it, since it can name the batch's

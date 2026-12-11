@@ -1666,6 +1666,9 @@ test("feature records are strict and required in saved owner cases and scored ro
   for (const changed of [
     { ...features, unknown: true },
     { ...features, stepAgents: { present: false, evidence: "" } },
+    without(features, "joinedSteps"),
+    { ...features, joinedSteps: { present: "false", evidence: "not a boolean" } },
+    { ...features, joinedSteps: { present: false, evidence: "" } },
     { ...features, roles: without(features.roles, "launchable") },
     { ...features, subOwners: without(features.subOwners, "composer") },
     { ...features, attestation: without(features.attestation, "sentences") },
@@ -1682,6 +1685,18 @@ test("feature records are strict and required in saved owner cases and scored ro
   ]) {
     expect(OwnerCasesRun.safeParse({ ...record, features: changed }).success).toBe(false);
     expect(RunRow.safeParse({ ...OWNER_CASES_ROW, features: changed }).success).toBe(false);
+    expect(
+      OwnerCasesRun.safeParse({
+        ...record,
+        sourceFeatures: { ...record.sourceFeatures, features: changed },
+      }).success
+    ).toBe(false);
+    expect(
+      RunRow.safeParse({
+        ...OWNER_CASES_ROW,
+        sourceFeatures: { ...OWNER_CASES_ROW.sourceFeatures, features: changed },
+      }).success
+    ).toBe(false);
   }
 });
 

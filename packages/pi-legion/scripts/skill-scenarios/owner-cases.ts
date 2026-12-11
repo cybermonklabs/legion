@@ -54,13 +54,14 @@ import {
   DocumentText,
   isAnsweredWrite,
   isUncapturedWrite,
+  type JoinedPlanCheck,
   OWNER_CASES_ARMS,
   type OwnerCase,
   type OwnerCasesArm,
   type OwnerCasesSet,
   type SubOwnerStart,
 } from "./owner-cases-contracts";
-import { storedPlanRefusal } from "./plan-refusal";
+import { hasJoinedSteps, storedPlanRefusal } from "./plan-refusal";
 import type { StoredText } from "./plan-tasks";
 import { OWNER_CASES, runFields } from "./run-names";
 import {
@@ -455,6 +456,11 @@ export type PlanWrite = StoredText & { at: string; line: number };
  * session wrote from its `writesFrom` on. */
 export interface OwnerCasesEvidence {
   case: OwnerCase;
+  /** The run label's required grammar probe, not the source head's applicability record. */
+  joinedSteps: boolean;
+  /** Lines of case/dispatch-writes.jsonl whose stored joined plan the run label's own plan-check
+   * refused (case.json `planChecks`). Such a plan gets no item credit; other plans keep theirs. */
+  labelRefused: ReadonlySet<number>;
   reads: readonly DispatchReadLine[];
   writes: readonly AnsweredWriteLine[];
   answer: string | undefined;
@@ -709,14 +715,42 @@ export function runPlans(evidence: OwnerCasesEvidence): Map<string, PlanWrite[]>
     })
   );
 }
-/** Each plan of `plans` (runPlans), in the case's order, that Legion's daemon refuses whole, with
- * its issue and the cause it refuses it for: each cause of plan.FromBlocks, the first it meets
- * (plan-refusal.ts storedPlanRefusal). Such a plan never reaches Legion, so an arm's cell counts
- * the run as one that wrote no plan (owner-cases-score.ts countsAsNoPlan). */
-export function refusedPlans(plans: ReadonlyMap<string, readonly PlanWrite[]>): RefusedPlan[] {
+/** Each selected plan (runPlans) that counts as no accepted plan, in the case's order.
+ * Where joinedSteps is present, each stored joined plan is decided by its exact label plan-check:
+ * a refusal is authoritative. A taken plan that the same parseSteps call refuses is a rig error.
+ * Every other plan keeps FromBlocks' first cause (storedPlanRefusal). */
+export function refusedPlans(
+  plans: ReadonlyMap<string, readonly PlanWrite[]>,
+  joinedSteps: boolean,
+  checks: readonly JoinedPlanCheck[]
+): RefusedPlan[] {
+  const joined = [...plans.values()].flat().filter(hasJoinedSteps);
+  if (checks.length !== (joinedSteps ? joined.length : 0))
+    throw new Error("case.json planChecks does not cover exactly the selected joined plans");
   return [...plans].flatMap(([issue, each]) =>
-    each.flatMap((plan) => {
-      const cause = storedPlanRefusal(plan);
+    each.flatMap<RefusedPlan>((plan) => {
+      if (joinedSteps && hasJoinedSteps(plan)) {
+        const matching = checks.filter(
+          (check) =>
+            check.issue === issue &&
+            check.line === plan.line &&
+            check.markdown === plan.markdown &&
+            check.request.artifactId === plan.artifact.toLowerCase()
+        );
+        if (matching.length !== 1)
+          throw new Error(
+            `${issue}'s ${plan.name} (line ${plan.line}) lacks its exact label plan-check`
+          );
+        if (matching[0]?.answer.status === 409)
+          return [{ issue, cause: "label-plan-check" as const }];
+        const cause = storedPlanRefusal(plan, joinedSteps);
+        if (cause !== undefined)
+          throw new Error(
+            `the label took ${issue}'s ${plan.name} (line ${plan.line}), which the rig's step reader refuses as ${cause}`
+          );
+        return [];
+      }
+      const cause = storedPlanRefusal(plan, joinedSteps);
       return cause === undefined ? [] : [{ issue, cause }];
     })
   );

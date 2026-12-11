@@ -20,15 +20,14 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { askOpenerBlockId, typedBlockOpeners } from "@legion/contracts";
 import { z } from "zod";
-import { commitId, forwardIssueKey as issueKey, nonEmpty } from "./record-values";
+import { commitId, forwardIssueKey, issueKey, nonEmpty } from "./record-values";
 import { FORWARD_SCENARIOS, RigDaemonRequest, repository } from "./scored-runs-contracts";
 
 export { FORWARD_SCENARIOS };
 export type ForwardScenario = (typeof FORWARD_SCENARIOS)[number];
 
-export const caseIssueKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9]\d*$/);
 export const CaseInput = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("comment"), body: nonEmpty, issue: caseIssueKey.optional() }),
+  z.strictObject({ kind: z.literal("comment"), body: nonEmpty, issue: issueKey.optional() }),
   z.strictObject({ kind: z.literal("envoy"), message: nonEmpty }),
 ]);
 
@@ -170,7 +169,7 @@ export const REQUIREMENT_ANCHOR = /^[\w.-]+$/;
  * no merge of the case's issue only when its store records that pull request, so it records it
  * before its boot (rig_daemon_pane_test.go, caseBasePull). */
 export const CaseBase = z.strictObject({
-  baseIssue: issueKey.optional(),
+  baseIssue: forwardIssueKey.optional(),
   baseNumber: z.number().int().positive().optional(),
   baseHead: commitId.optional(),
   // The source names its record: a blank one names none.
@@ -237,16 +236,16 @@ export const CaseDispatch = z.strictObject({
   project: z.strictObject({ key: nonEmpty, name: nonEmpty }),
   issues: z.array(
     z.strictObject({
-      key: issueKey,
+      key: forwardIssueKey,
       title: nonEmpty,
       status: nonEmpty,
-      parent: issueKey.optional(),
+      parent: forwardIssueKey.optional(),
       spec: z.string().optional(),
       documents: z.array(z.strictObject({ name: nonEmpty, markdown: z.string() })),
       handoffs: z.array(z.strictObject({ phase: nonEmpty, body: z.string() })),
     })
   ),
-  comments: z.array(z.strictObject({ issue: issueKey, body: z.string() })),
+  comments: z.array(z.strictObject({ issue: forwardIssueKey, body: z.string() })),
 });
 
 /** `world.json`. */
@@ -258,7 +257,7 @@ const ForwardWorldFile = z.strictObject({
   role: RigDaemonRequest.shape.role,
   moment: RigDaemonRequest.shape.moment,
   phase: z.enum(["retro", "merging"]).optional(),
-  issue: issueKey,
+  issue: forwardIssueKey,
   title: nonEmpty,
   steps: z.array(nonEmpty).min(1),
   repository,
@@ -267,11 +266,11 @@ const ForwardWorldFile = z.strictObject({
   item: z.literal(1),
   mergeForward: z.literal(true).optional(),
   evidence: CaseEvidence.optional(),
-  parent: issueKey.optional(),
-  rootIssue: issueKey.optional(),
+  parent: forwardIssueKey.optional(),
+  rootIssue: forwardIssueKey.optional(),
   rootPhase: z.enum(["retro", "merging"]).optional(),
   // The label daemon posts the child's comment after it applies the move to todo.
-  child: z.strictObject({ issue: issueKey, title: nonEmpty }).optional(),
+  child: z.strictObject({ issue: forwardIssueKey, title: nonEmpty }).optional(),
 });
 type ForwardWorldFile = z.infer<typeof ForwardWorldFile>;
 
@@ -357,7 +356,7 @@ export function forwardWorldProblems(dir: string): string[] {
 
 /** `fixture.json` of a forward run: the seeded spec and manual passes at the case's head. */
 export const ForwardFixture = z.strictObject({
-  issue: issueKey,
+  issue: forwardIssueKey,
   passes: z.array(nonEmpty),
   spec: z.strictObject({ artifact: nonEmpty, seeded: z.number().int().positive() }),
 });
@@ -409,7 +408,7 @@ export function manualPassAt(
  * the issue's spec with its markdown, and every approval request of the spec with the version it
  * asks about. */
 export const ForwardCaptured = z.strictObject({
-  issue: issueKey,
+  issue: forwardIssueKey,
   spec: z.strictObject({
     artifact: nonEmpty,
     seeded: z.number().int().positive(),

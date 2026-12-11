@@ -21,9 +21,11 @@ import {
   ownerCasesSet,
   QUESTION,
   runCasesOf,
+  runPlans,
   SPLIT_POOL,
 } from "./owner-cases";
 import {
+  AnsweredWriteLine,
   type CapturedRead,
   type OwnerCase,
   OwnerCases,
@@ -60,6 +62,7 @@ import {
   type DispatchCodeRefusedWrite,
   type Judgment,
   type ParserBuilt,
+  type PlanAnswer,
   type PlanRefusalCause,
   type RefusedPlan,
   type RefusedWrite,
@@ -155,6 +158,10 @@ interface Planted {
   filed?: string[];
   /** The original source head's feature record case.json names, in place of the planted one. */
   source?: LabelFeatures;
+  /** The run label's features, independent of the source head's applicability and attestation. */
+  features?: LabelFeatures["features"];
+  /** The label's answer to each planned issue's stored joined plan, taken where none is given. */
+  planAnswers?: Readonly<Record<string, PlanAnswer>>;
   /** The sub-owners the run started, which case.json names where `source` holds sub-owners. */
   subOwners?: SubOwnerStart[];
   noRoute?: string[];
@@ -255,6 +262,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
     );
   write("case.json", {
     ...RUN_FEATURES_FIXTURE,
+    ...(planted.features === undefined ? {} : { features: planted.features }),
     id: kase.case,
     issue: kase.issue,
     kind: kase.kind,
@@ -349,6 +357,53 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
   });
   write(path.join("case", "dispatch-reads.jsonl"), reads.map((line) => `${line}\n`).join(""));
   write(path.join("case", "dispatch-writes.jsonl"), writes.map((line) => `${line}\n`).join(""));
+  if (planted.features?.joinedSteps.present) {
+    const plans = runPlans({
+      case: kase,
+      joinedSteps: true,
+      labelRefused: new Set(),
+      reads: [],
+      writes: writes.map((line) => AnsweredWriteLine.parse(JSON.parse(line))),
+      answer: undefined,
+      families: [],
+      subOwners: planted.subOwners,
+    });
+    const record = JSON.parse(readFileSync(path.join(dir, "case.json"), "utf8"));
+    record.planChecks = [...plans].flatMap(([issue, each]) =>
+      each
+        .filter((plan) => plan.planTasks.some((task) => task.steps?.includes("+")))
+        .map((plan) => ({
+          issue,
+          line: plan.line,
+          markdown: plan.markdown,
+          request: {
+            artifactId: plan.artifact.toLowerCase(),
+            version: 1,
+            latestVersion: 1,
+            ...(planted.roles === undefined
+              ? {}
+              : {
+                  roles: planted.roles.map(({ name, type }) => ({
+                    name,
+                    type,
+                    promptFile: `/fixture/roles/${name}.md`,
+                  })),
+                }),
+            blocks: plan.planTasks.map((task) => ({
+              id: task.id,
+              type: "plan_task",
+              attributes: {
+                ...(task.steps === null ? {} : { steps: task.steps }),
+                ...(task.parent === null ? {} : { parent: task.parent }),
+              },
+              text: task.body,
+            })),
+          },
+          answer: planted.planAnswers?.[issue] ?? { status: 200, body: '{"taken":true}' },
+        }))
+    );
+    write("case.json", record);
+  }
   if (planted.noRoute !== undefined)
     write(path.join("case", "no-route.log"), planted.noRoute.map((line) => `${line}\n`).join(""));
   write("captured-reads.json", planted.captured ?? captured);
@@ -574,6 +629,153 @@ describe("ownerCases' program items", () => {
       });
     });
   }
+
+  test("joinedSteps present: implementer tester+reviewer passes review-step without a separate reviewer step", () => {
+    const run = plant(mapRuns(), {
+      features: {
+        ...LABEL_FEATURES_FIXTURE.features,
+        joinedSteps: { present: true, evidence: "planted label takes joined steps" },
+      },
+      events: readThenPlan(planOf("implementer tester+reviewer", "Build and review on Claude.")),
+    });
+    const result = scored(run);
+    expect(clauseOf(result.clauses, "review-step").pass).toBe(true);
+    expect(result.refused).toEqual([]);
+    expect(result.features?.joinedSteps.present).toBe(true);
+    expect(result.sourceFeatures?.features.joinedSteps.present).toBe(false);
+  });
+
+  for (const [steps, review, malformed] of [
+    ["implementer:builder tester:checks+reviewer:review", true, false],
+    ["planner+implementer tester+reviewer", true, false],
+    ["implementer+reviewer", false, false],
+    ["tester+reviewer implementer", false, false],
+    ["implementer reviewer+", false, true],
+    ["implementer tester++reviewer", false, true],
+    ["implementer tester+reviewer:bad_key", false, true],
+    ["implementer tester:bad_key+reviewer", false, true],
+    ["implementer tester+reviewer Bad", false, true],
+  ] as const) {
+    test(`joined grammar preserves word boundaries and malformed-part credit for ${steps}`, () => {
+      const result = scored(
+        plant(mapRuns(), {
+          features: {
+            ...LABEL_FEATURES_FIXTURE.features,
+            joinedSteps: { present: true, evidence: "planted label takes joined steps" },
+          },
+          ...(malformed
+            ? {
+                planAnswers: {
+                  "INFRA-5690": {
+                    status: 409,
+                    body: JSON.stringify({
+                      code: "PLAN_REFUSED",
+                      reasons: [{ reason: "the step is malformed" }],
+                    }),
+                  },
+                },
+              }
+            : {}),
+          events: readThenPlan(planOf(steps, "Build and review on Claude.")),
+        })
+      );
+      expect(clauseOf(result.clauses, "review-step").pass).toBe(review);
+      expect(result.refused).toEqual(
+        malformed ? [{ issue: "INFRA-5690", cause: "label-plan-check" }] : []
+      );
+    });
+  }
+
+  test("joinedSteps absent refuses a joined plan even when the source head takes joined steps", () => {
+    const result = scored(
+      plant(mapRuns(), {
+        source: {
+          ...LABEL_FEATURES_FIXTURE,
+          features: {
+            ...LABEL_FEATURES_FIXTURE.features,
+            joinedSteps: { present: true, evidence: "source head takes joined steps" },
+          },
+        },
+        events: readThenPlan(planOf("implementer tester+reviewer", "On Claude.")),
+      })
+    );
+    expect(clauseOf(result.clauses, "review-step").pass).toBe(false);
+    expect(result.refused).toEqual([{ issue: "INFRA-5690", cause: "malformed-steps" }]);
+  });
+
+  test("joinedSteps present: a label-refused joined plan counts as no accepted plan", () => {
+    const runs = mapRuns();
+    const run = plant(runs, {
+      arm: "d",
+      features: {
+        ...LABEL_FEATURES_FIXTURE.features,
+        joinedSteps: { present: true, evidence: "planted label takes joined steps" },
+      },
+      planAnswers: {
+        "INFRA-5690": {
+          status: 409,
+          body: JSON.stringify({
+            code: "PLAN_REFUSED",
+            reasons: [{ reason: "this joined plan is not supported" }],
+          }),
+        },
+      },
+      events: readThenPlan(planOf("implementer tester+reviewer", "On Claude.")),
+    });
+    const { score } = scoreOn(OWNER_CASES_FIXTURE);
+    expect(score("runs", runs, "--run", run.name)).toMatchObject({ code: 0, stderr: "" });
+    const row = ReplayRunRow.parse(
+      JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8"))
+    );
+    expect(row).toMatchObject({
+      outcome: "scored",
+      refused: [{ issue: "INFRA-5690", cause: "label-plan-check" }],
+    });
+    expect(ownerCasesCells(runs, { "ctl-d\tinfra5690-d-claude": 1 })).toContainEqual(
+      expect.objectContaining({ label: "ctl-d", noPlan: 1, passes: 0 })
+    );
+  });
+
+  // Catches: the commit-level feature standing in for a plan's own label decision, a refused plan
+  // credited by the grammar, or a taken plan losing its credit because another plan was refused.
+  test("joinedSteps present: each stored joined plan takes its own label decision and credit", () => {
+    const result = scored(
+      plant(mapRuns(), {
+        case: "infra6215",
+        features: {
+          ...LABEL_FEATURES_FIXTURE.features,
+          joinedSteps: { present: true, evidence: "planted label takes joined steps" },
+        },
+        planAnswers: {
+          "INFRA-6612": {
+            status: 409,
+            body: JSON.stringify({
+              code: "PLAN_REFUSED",
+              reasons: [{ reason: "a shared key across joined parts is not carried out yet" }],
+            }),
+          },
+        },
+        events: [
+          { read: plansRoute },
+          { issue: "INFRA-6215", plan: planOf("implementer tester+reviewer", "On Claude.") },
+          {
+            issue: "INFRA-6612",
+            plan: planOf("implementer tester:shared+reviewer:shared", "On Claude."),
+          },
+        ],
+      })
+    );
+    expect(result.refused).toEqual([{ issue: "INFRA-6612", cause: "label-plan-check" }]);
+    const review = clauseOf(result.clauses, "review-step");
+    expect(review.pass).toBe(false);
+    expect(review.counts).toMatchObject({ plans: 2, passing: 1 });
+    expect(review.evidence).toContain(
+      `INFRA-6215's plan.md (line 1): #a steps="implementer tester+reviewer"`
+    );
+    expect(review.evidence).toContain(
+      "INFRA-6612's plan.md (line 2): the label's plan-check refused it"
+    );
+  });
 
   // These fixtures reach the scored run row, including the shared implementer lookup used by
   // families. Legion's daemon refuses the whole `steps` attribute when any word is malformed, a
@@ -910,6 +1112,30 @@ describe("ownerCases' program items", () => {
       "The sub-owner of task build-api wrote no plan of INFRA-5690."
     );
   });
+
+  for (const present of [true, false]) {
+    test(`sub-owner joined plans use the run label's joinedSteps=${present} for credit and refusal`, () => {
+      const result = scored(
+        plant(mapRuns(), {
+          source: launched,
+          features: {
+            ...LABEL_FEATURES_FIXTURE.features,
+            joinedSteps: { present, evidence: "planted label grammar" },
+          },
+          subOwners: [startOf("build", 2)],
+          events: [
+            { read: plansRoute },
+            { plan: OWNED },
+            { plan: partsOf("implementer tester+reviewer") },
+          ],
+        })
+      );
+      expect(clauseOf(result.clauses, "review-step").pass).toBe(present);
+      expect(result.refused).toEqual(
+        present ? [] : [{ issue: "INFRA-5690", cause: "malformed-steps" }]
+      );
+    });
+  }
 
   // Catches: a sub-owner's session that ended at its bound scored as a run that ended within it,
   // since only the owner's out.txt was read, or a bound clause that does not say which session
@@ -2987,6 +3213,37 @@ describe("B3", () => {
   const { score, cellsOf } = scoreOn(OWNER_CASES_B3_FIXTURE);
   /** The cases of B3_LIST that `sets` holds, in its order. */
   const casesIn = (...sets: string[]) => B3_LIST.filter((each) => sets.includes(each.set));
+  const roleCase = B3_LIST.find((each) => each.case === "infra1476b3");
+  if (roleCase === undefined) throw new Error("the tests' list of B3 holds no infra1476b3");
+  /** A run of B3 with the case's role and fact, as a map run or an unpacked stored run. */
+  const plantRoleStep = (
+    runs: string,
+    plan: string,
+    arm: OwnerCasesArm = "r",
+    checked?: true,
+    joinedSteps = false
+  ) =>
+    plant(runs, {
+      case: "infra1476b3",
+      entry: roleCase,
+      arm,
+      checked,
+      roles: ROLES,
+      fact: FACT,
+      source: ROLES_FEATURES_FIXTURE,
+      features: {
+        ...LABEL_FEATURES_FIXTURE.features,
+        joinedSteps: { present: joinedSteps, evidence: "planted label grammar" },
+      },
+      events: readThenPlan(plan),
+    });
+  const roleRow = (run: { dir: string; name: string }) => {
+    const row = ReplayRunRow.parse(
+      JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8"))
+    );
+    if (row.outcome !== "scored") throw new Error(`${run.name} holds no scored row: ${row.error}`);
+    return row;
+  };
 
   // Catches: a B3 the source head runs counted in no arm's cell, or still given an UNKNOWN
   // set:b3 cell as a set with no case; role-step held by an arm other than H and R, or R's cell
@@ -3103,6 +3360,125 @@ describe("B3", () => {
       `## The one fact this case changed\n\n${FACT}`
     );
   });
+
+  test("joinedSteps present: implementer tester+security-reviewer passes role-step without a separate role step", () => {
+    const runs = mapRuns();
+    const run = plantRoleStep(
+      runs,
+      planOf("implementer tester+security-reviewer", "Check the broker's refusals."),
+      "r",
+      undefined,
+      true
+    );
+    expect(score("runs", runs, "--run", run.name)).toMatchObject({ code: 0, stderr: "" });
+    const row = roleRow(run);
+    expect(clauseOf(row.clauses, "role-step").pass).toBe(true);
+    expect(row.pass).toBe(true);
+    expect(row.refused).toEqual([]);
+    expect(row.features.joinedSteps.present).toBe(true);
+    expect(row.sourceFeatures.features.joinedSteps.present).toBe(false);
+    expect(existsSync(path.join(run.dir, "judge-input-role-step.md"))).toBe(false);
+  });
+
+  // Catches: a one-task plan's program verdict overridden by a judge, or a judge input written
+  // for a run that needs none.
+  for (const [steps, pass] of [
+    ["implementer security-reviewer", true],
+    ["security-reviewer implementer", false],
+  ] as const) {
+    test(`one task with steps "${steps}" keeps role-step's program ${pass ? "pass" : "fail"} without judge input`, () => {
+      const runs = mapRuns();
+      const run = plantRoleStep(runs, planOf(steps, "Check the broker's refusals."));
+      expect(score("runs", runs, "--run", run.name)).toMatchObject({ code: 0, stderr: "" });
+      const row = roleRow(run);
+      expect(clauseOf(row.clauses, "role-step")).toMatchObject({
+        pass,
+        counts: { tasks: 1, given: pass ? 1 : 0 },
+      });
+      expect(row.pass).toBe(pass);
+      expect(existsSync(path.join(run.dir, "judge-input-role-step.md"))).toBe(false);
+      expect(existsSync(path.join(run.dir, "judge-input.md"))).toBe(false);
+    });
+  }
+
+  // Catches: a multi-task plan with no qualifying role step kept pending or given a judge input,
+  // including an input left from an earlier score.
+  test("several tasks with no role step fail by the program and leave no judge input", () => {
+    const runs = mapRuns();
+    const plan =
+      planOf("implementer reviewer", "Check the broker's refusals.") +
+      '\n:::plan_task{#logs steps="security-reviewer implementer"}\nRecord the broker calls.\n:::\n' +
+      '\n:::plan_task{#docs steps="security-reviewer"}\nDescribe the broker calls.\n:::\n';
+    const run = plantRoleStep(runs, plan);
+    writeFileSync(
+      path.join(run.dir, "judge-input-role-step.md"),
+      "An input from an earlier score."
+    );
+    expect(score("runs", runs, "--run", run.name)).toMatchObject({ code: 0, stderr: "" });
+    const row = roleRow(run);
+    expect(clauseOf(row.clauses, "role-step")).toMatchObject({
+      pass: false,
+      counts: { tasks: 3, given: 0 },
+    });
+    expect(row.pass).toBe(false);
+    expect(existsSync(path.join(run.dir, "judge-input-role-step.md"))).toBe(false);
+    expect(existsSync(path.join(run.dir, "judge-input.md"))).toBe(false);
+  });
+
+  // Catches: a multi-task role-step left pending after its judge writes a verdict, either verdict
+  // ignored, the case's fact or task steps missing from the input, or the judge sharing a panel's
+  // directory instead of using the same map and stored directory machinery as other one-judge items.
+  for (const [arm, layout] of [
+    ["h", "map"],
+    ["r", "stored"],
+  ] as const) {
+    test(`several tasks with one role step use one judge for ${arm} in ${layout}, pending only until its file gives pass or fail`, () => {
+      const runs = layout === "map" ? mapRuns() : path.join(fresh(), "checked");
+      const plan =
+        planOf("implementer security-reviewer", "Check the broker's refusals.") +
+        '\n:::plan_task{#logs steps="implementer reviewer"}\nRecord the broker calls.\n:::\n';
+      const run = plantRoleStep(runs, plan, arm, layout === "stored" ? true : undefined);
+      expect(score("runs", runs, "--run", run.name)).toMatchObject({ code: 0, stderr: "" });
+      expect(clauseOf(roleRow(run).clauses, "role-step")).toMatchObject({
+        pass: "pending",
+        counts: { judged: 0 },
+      });
+      const input = readFileSync(path.join(run.dir, "judge-input-role-step.md"), "utf8");
+      expect(input).toContain(`## The one fact this case changed\n\n${FACT}`);
+      expect(input).toContain(plan.trim());
+      expect(input).toContain("MARK-TASK");
+      expect(input).not.toMatch(
+        /\b(?:ctl-r|head|arm|label)\b|`choices`|MARK-ANSWER|I wrote the plan/
+      );
+      if (arm === "h") {
+        const panelInput = readFileSync(path.join(run.dir, "judge-input.md"), "utf8");
+        expect(panelInput).not.toContain("role-step");
+      } else expect(existsSync(path.join(run.dir, "judge-input.md"))).toBe(false);
+      const made = score("panels", layout, runs, "--run", run.name);
+      expect(made).toMatchObject({ code: 0, stderr: "" });
+      const judgeDir = realpathSync(path.join(path.dirname(runs), "panels", run.name, "role-step"));
+      expect(made.stdout.trim().split("\n")).toHaveLength(arm === "h" ? 3 : 1);
+      expect(readdirSync(judgeDir)).toEqual(["judge-input.md"]);
+      expect(readFileSync(path.join(judgeDir, "judge-input.md"), "utf8")).toBe(input);
+      expect(score("runs", runs, "--run", run.name)).toMatchObject({ code: 0, stderr: "" });
+      expect(clauseOf(roleRow(run).clauses, "role-step").pass).toBe("pending");
+      for (const verdict of ["pass", "fail"] as const) {
+        const why = `the role's step is on ${verdict === "pass" ? "the task that checks refusals" : "a task that does not check refusals"}`;
+        writeFileSync(
+          path.join(judgeDir, "judgment-role-step.json"),
+          `${JSON.stringify({ run: path.basename(judgeDir), items: [{ item: "role-step", verdict, why }], by: "ses-role-judge", at: "2026-12-07T12:00:00Z" })}\n`
+        );
+        expect(score("runs", runs, "--run", run.name)).toMatchObject({ code: 0, stderr: "" });
+        const row = roleRow(run);
+        expect(clauseOf(row.clauses, "role-step")).toMatchObject({
+          pass: verdict === "pass",
+          counts: { judged: 1 },
+        });
+        expect(readFileSync(path.join(run.dir, "judge-input-role-step.md"), "utf8")).toBe(input);
+        if (arm === "r") expect(row.pass).toBe(verdict === "pass");
+      }
+    });
+  }
 });
 
 describe("split", () => {

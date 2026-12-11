@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { DeploymentRoles, OwnerCasesLaunchRequest } from "./deployment-roles";
-import { LaunchRequest } from "./scored-runs-contracts";
+import { DeploymentRoles, type LaunchRole } from "./deployment-roles";
+import { LaunchRequest, OwnerCasesLaunchRequest, PlanRequest } from "./scored-runs-contracts";
 
 /** An owner's launch request as launch_request writes one (rig.sh): no notice, no guidance. */
 const LAUNCH_REQUEST = {
@@ -22,7 +22,7 @@ const LAUNCH_REQUEST = {
   instructionsFile: "/work/runs/0123456789abcdef/instructions.md",
   notices: [],
 };
-const ROLE = {
+const ROLE: LaunchRole = {
   name: "security-reviewer",
   type: "review",
   promptFile: "/work/runs/0123456789abcdef/roles/security-reviewer.md",
@@ -72,6 +72,18 @@ test("an owner's launch request takes roles beyond Legion's own, each of a step'
   ).toEqual([]);
   // The rig's own request takes no role: only an owner-cases owner's launch adds them.
   expect(LaunchRequest.safeParse({ ...LAUNCH_REQUEST, roles: [ROLE] }).success).toBe(false);
+});
+
+test("plan-check takes the same deployment context as an owner's launch", () => {
+  const request = { artifactId: "plan", version: 1, latestVersion: 1, blocks: [] };
+  expect(PlanRequest.parse({ ...request, roles: [ROLE] }).roles).toEqual([ROLE]);
+  for (const roles of [
+    [],
+    [ROLE, ROLE],
+    [{ ...ROLE, type: "audit" }],
+    [{ ...ROLE, promptFile: "relative" }],
+  ])
+    expect(PlanRequest.safeParse({ ...request, roles }).success).toBe(false);
 });
 
 // Catches: a case's world whose roles a deployment could not define taken as its roles.

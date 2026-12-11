@@ -1306,6 +1306,8 @@ test("the layout glue selects buildable forms and refuses a mix", () => {
 const READ_BACK_DECLARATIONS = {
   "editBatch.readBack":
     'func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) { return "read back " + written.Text, nil }',
+  "editBatch.readBackOffsets":
+    'func (b editBatch) readBack(written *pmdoc.Node, markdown string, offsets []pmdoc.BlockOffset) string { reads++; return fmt.Sprintf("read back %s / %s / %d", written.Type, markdown, len(offsets)) }',
   "EditOutcome.Written": "Written string",
 } as const;
 
@@ -1317,6 +1319,7 @@ function readBackModule(...names: (keyof typeof READ_BACK_DECLARATIONS)[]): stri
       "package docs",
       "",
       `import "${DISPATCH}/pmdoc"`,
+      ...(names.includes("editBatch.readBackOffsets") ? ['import "fmt"', 'import "errors"'] : []),
       "",
       "var _ pmdoc.ValidDocument",
       "",
@@ -1331,30 +1334,55 @@ function readBackModule(...names: (keyof typeof READ_BACK_DECLARATIONS)[]): stri
       ...(names.includes("editBatch.readBack")
         ? [READ_BACK_DECLARATIONS["editBatch.readBack"]]
         : []),
+      ...(names.includes("editBatch.readBackOffsets")
+        ? [
+            "var reads int",
+            READ_BACK_DECLARATIONS["editBatch.readBackOffsets"],
+            "func documentRenderingValidWithLayout(written pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {",
+            '\tif written.Text == "bad" { return "", nil, nil, errors.New("render refused") }',
+            '\treturn "rendered " + written.Text, []pmdoc.BlockOffset{{}}, nil, nil',
+            "}",
+          ]
+        : []),
     ],
     "internal/dispatch/docs/probe.go": [
       "package docs",
       "",
       `import "${DISPATCH}/pmdoc"`,
+      ...ERROR_TEXT_HELPER,
       "",
       "func Probe() []any {",
       '\toutcome, err := skillScenariosReadBack(editBatch{}, EditOutcome{Changed: true}, pmdoc.ValidDocument{Text: "text"})',
       "\twritten, answered := SkillScenariosWritten(outcome)",
-      "\treturn []any{written, answered, err == nil}",
+      ...(names.includes("editBatch.readBackOffsets")
+        ? [
+            '\tfailed, failure := skillScenariosReadBack(editBatch{}, EditOutcome{Written: "old"}, pmdoc.ValidDocument{Text: "bad"})',
+            "\treturn []any{written, answered, err == nil, failed.Written, text(failure), reads}",
+          ]
+        : []),
+      ...(names.includes("editBatch.readBackOffsets")
+        ? []
+        : ["\treturn []any{written, answered, err == nil}"]),
       "}",
+    ],
+    "internal/dispatch/pmdoc/read_back.go": [
+      "package pmdoc",
+      "func (d ValidDocument) Node() *Node { return &Node{Type: d.Text} }",
     ],
   });
 }
 
-// The method and member must be declared together, on the right types. Both selected forms build,
-// the declared form cannot build without the method, and the undeclared form answers no written.
+// Every selected API builds and delegates its output. Unknown, missing and mixed declarations
+// are refused, and a native rendering failure reaches the caller without a fabricated Written.
 test("the read-back glue selects buildable forms and refuses a mix", () => {
   const commit = "c".repeat(40);
-  const { declared, undeclared } = READ_BACK_GLUE.forms;
+  const { declared, rendered, undeclared } = READ_BACK_GLUE.forms;
   const both = readBackModule("editBatch.readBack", "EditOutcome.Written");
+  const native = readBackModule("editBatch.readBackOffsets", "EditOutcome.Written");
   const none = readBackModule();
-  expect([both, none].map((module) => readBackGlue(module, commit))).toEqual([
+  expect([both, native, none].map((module) => readBackGlue(module, commit))).toEqual([
     declared.source,
+    rendered.source,
     undeclared.source,
   ]);
   const unrelated = readBackModule();
@@ -1379,12 +1407,33 @@ test("the read-back glue selects buildable forms and refuses a mix", () => {
   expect(() => readBackGlue(memberOnly, commit)).toThrow(
     `dispatch-blocks.go does not build against ${memberOnly} at ${commit}: no one form of its read-back glue matches what ${docs(memberOnly)} declares of editBatch.readBack, EditOutcome.Written: Written string`
   );
+  const mixed = readBackModule(
+    "editBatch.readBack",
+    "editBatch.readBackOffsets",
+    "EditOutcome.Written"
+  );
+  expect(() => readBackGlue(mixed, commit)).toThrow("no one form of its read-back glue");
+  const unknown = readBackModule("EditOutcome.Written");
+  writeFileSync(
+    path.join(docs(unknown), "unknown.go"),
+    "package docs\nfunc (b editBatch) readBack(written string) string { return written }\n"
+  );
+  expect(() => readBackGlue(unknown, commit)).toThrow("no one form of its read-back glue");
   const probe = (module: string, source: string) =>
     runProbe(probedModule(module, [[READ_BACK_GLUE.placed, source]], "docs"));
-  for (const module of [both, none]) {
+  for (const module of [both, native, none]) {
     const called = probe(module, readBackGlue(module, commit));
     expect(called.exitCode, called.stderr).toBe(0);
     if (module === none) expect(JSON.parse(called.stdout)).toEqual(["", false, true]);
+    else if (module === native)
+      expect(JSON.parse(called.stdout)).toEqual([
+        "read back text / rendered text / 1",
+        true,
+        true,
+        "",
+        "render refused",
+        1,
+      ]);
     else {
       const answered = JSON.parse(called.stdout);
       expect(answered[0]).toStartWith("read back ");

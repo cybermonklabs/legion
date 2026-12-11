@@ -125,6 +125,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type ZodSafeParseResult, z } from "zod";
 import pkg from "../../package.json";
 import { DAEMON_MODULE, runDaemonPane } from "./daemon-pane";
+import { LaunchRoles } from "./deployment-roles";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { cutBlocks, DispatchDocument, DispatchVersion } from "./plan-version";
 import {
@@ -138,7 +139,7 @@ import {
 
 const GRANT_TTL_MS = 60_000;
 const USAGE =
-  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--dispatch <url> [<token file>]] [--agent-file <file>]\n" +
+  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>]\n" +
   "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>]";
 
 function refuse(message: string): never {
@@ -161,6 +162,7 @@ const options: {
   issues?: string;
   agentFile?: string;
   label?: string;
+  roles?: string;
   dispatchUrl?: string;
   dispatchTokenFile?: string;
 } = {};
@@ -182,6 +184,9 @@ while (optionWords.length > 0) {
       break;
     case "--label":
       options.label = take(option);
+      break;
+    case "--roles":
+      options.roles = take(option);
       break;
     case "--agent-file":
       options.agentFile = take(option);
@@ -273,6 +278,11 @@ function labelContract(checkout: string): number {
 
 /** The label checkout whose entry answers `register_plan`. */
 const LABEL = options.label;
+/** The same role context the case gives its owner and sub-owner launches. */
+const DEPLOYMENT_ROLES =
+  options.roles === undefined
+    ? undefined
+    : LaunchRoles.parse(JSON.parse(readFileSync(options.roles, "utf8")));
 
 /** The run's Dispatch as the stand-in reads it: its root, and its bearer when it takes one. */
 interface StandinDispatch {
@@ -608,7 +618,13 @@ async function planCheck(request: {
   }
   return runEntry(
     LABEL,
-    PlanRequest.parse({ artifactId, version: request.version, latestVersion, blocks })
+    PlanRequest.parse({
+      artifactId,
+      version: request.version,
+      latestVersion,
+      blocks,
+      ...(DEPLOYMENT_ROLES === undefined ? {} : { roles: DEPLOYMENT_ROLES }),
+    })
   );
 }
 
@@ -627,7 +643,10 @@ async function runEntry(label: string, request: PlanRequest): Promise<Response> 
     const [exit, stderr] = await Promise.all([entry.exited, new Response(entry.stderr).text()]);
     process.stderr.write(stderr);
     if (exit !== 0) {
-      const last = stderr.trimEnd().split("\n").at(-1)?.trim() || "nothing on stderr";
+      const last =
+        stderr.split("\n").find((line) => line.includes('unknown field "roles"')) ||
+        stderr.trimEnd().split("\n").at(-1)?.trim() ||
+        "nothing on stderr";
       const reason = `label-texts.sh plan-check exited ${exit}: ${last}`;
       console.error(`daemon-standin: register_plan answered 500: ${reason}`);
       return failure(500, "PLAN_CHECK_FAILED", reason);

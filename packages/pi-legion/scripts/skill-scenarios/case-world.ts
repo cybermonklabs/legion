@@ -16,13 +16,12 @@ import {
   CaseEvidence,
   CaseInput,
   caseIdentity,
-  caseIssueKey,
   manualPassAt,
   pullBaseProblem,
   REQUIREMENT_ANCHOR,
   requireCaseEvidence,
 } from "./forward-world";
-import { commitId, nonEmpty } from "./record-values";
+import { commitId, issueKey, nonEmpty } from "./record-values";
 import { GhRoute, RigDaemonRequest, repository } from "./scored-runs-contracts";
 import { capturedSeedDocuments } from "./seed-documents";
 
@@ -43,7 +42,7 @@ const RecordedRead = z.strictObject({
 const StagedCase = z.strictObject({
   version: z.literal(1),
   id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/),
-  issue: z.strictObject({ key: caseIssueKey, repository }),
+  issue: z.strictObject({ key: issueKey, repository }),
   commit: commitId,
   patch: nonEmpty.optional(),
   at: z.iso.datetime(),
@@ -100,17 +99,17 @@ const ROLES: Record<Moment, StagedCase["world"]["role"]> = {
 };
 
 const ReadIssue = z.object({
-  key: caseIssueKey,
+  key: issueKey,
   title: nonEmpty,
   status: nonEmpty,
-  parent: caseIssueKey.nullish(),
+  parent: issueKey.nullish(),
   primary_artifact_id: z.string().nullish(),
   verification_artifact_id: z.string().nullish(),
   plan_artifact_id: z.string().nullish(),
 });
 const ReadComment = z.object({ id: z.string().optional(), body: z.string() });
 const HandoffList = z.array(z.object({ id: nonEmpty, phase: nonEmpty })).nullable();
-const HandoffRead = z.object({ issue_key: caseIssueKey, phase: nonEmpty, body: z.string() });
+const HandoffRead = z.object({ issue_key: issueKey, phase: nonEmpty, body: z.string() });
 const Artifacts = z.array(z.object({ id: nonEmpty, slug: nonEmpty }));
 const Markdown = z.object({ markdown: z.string() });
 const ResultCount = z.union([z.number().int().nonnegative(), z.boolean()]).nullish();

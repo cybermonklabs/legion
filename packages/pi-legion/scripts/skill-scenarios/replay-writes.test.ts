@@ -804,6 +804,8 @@ test("owner-cases scores each plan's final stored state across the replay's uplo
     const scores = lines.map((_, index) => {
       const evidence: OwnerCasesEvidence = {
         case: kase,
+        joinedSteps: false,
+        labelRefused: new Set(),
         reads: [],
         writes: lines.slice(0, index + 1),
         answer: undefined,

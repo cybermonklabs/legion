@@ -1,9 +1,9 @@
 /**
  * The judges of owner-cases: the two blind panels, which judge the items no program decides and
  * that have no judge of their own, and the one judge of each item that has one (OwnerCasesItem
- * `judge`, `attest-needs`). The judge's input each judges from (judge-input.md for the panels,
- * judge-input-<item>.md for an item's one judge), each one's directory of a run, and the clause
- * their verdicts give a judged item. owner-cases-score.ts ownerCases writes the inputs and takes
+ * `judge`, `role-step` and `attest-needs`). The judge's input each judges from (judge-input.md for
+ * the panels, judge-input-<item>.md for an item's one judge), each one's directory of a run, and
+ * the clause their verdicts give a judged item. owner-cases-score.ts ownerCases writes the inputs and takes
  * the clauses, and score.ts runs ownerCasesPanels and ownerCasesJudges:
  *
  *   score.ts panels <map|stored> <runs dir> --run <name>
@@ -118,9 +118,9 @@ const judgedInputs = (runsDir: string, run: string) =>
  * (judgeLink), is the one record of whose it is, and no panel reads it. A panel works in its
  * directory alone and writes its judgment-<panel>.json there, which ownerCases reads. A run that
  * holds no judge-input.md, whose arm the panels judge no item of, has no panel, and one that holds
- * no judge input at all, neither the panels' nor an item's one judge's (it is not scored yet, it
- * wrote no plan, or its arm judges no item), is refused. A directory already made is kept, and its
- * judge-input.md must be the run's.
+ * no judge input at all (not scored yet, no plan, no judged item, or final rule verdicts for every
+ * judged item) is refused. A directory already made is kept, and its judge-input.md must be the
+ * run's.
  */
 export function ownerCasesPanels(
   runsDir: string,
@@ -135,7 +135,7 @@ export function ownerCasesPanels(
   if (!existsSync(input)) {
     if (judgedInputs(runsDir, run).length > 0) return [];
     throw new Error(
-      `${run} holds no judge-input.md: score it first (score.ts runs --run), or it wrote no plan, or its arm judges no item`
+      `${run} holds no judge-input.md: score it first (score.ts runs --run), or it wrote no plan, or its arm judges no item, or its rules gave every judged item a final verdict`
     );
   }
   return PANELS.map((panel) => ({
@@ -146,8 +146,8 @@ export function ownerCasesPanels(
 
 /** The directory of the one judge of each item of the owner-cases run `run` in `runsDir` that has
  * one (OwnerCasesItem `judge`) and whose input the run holds (judgeInputFile, which ownerCases
- * writes for each such item of the run's arm where the run wrote a plan), made where it has none,
- * in OWNER_CASES_ITEMS' order: a directory made as a panel's is (ownerCasesPanels), where
+ * writes only where that run needs the item's judge), made where it has none, in OWNER_CASES_ITEMS'
+ * order: a directory made as a panel's is (ownerCasesPanels), where
  * `layout` puts a panel's, linked from `<runs dir>/../panels/<run>/<item>`, that holds a copy of
  * that input as its judge-input.md and nothing else. The judge works there alone and writes its
  * judgment-<item>.json there, which ownerCases reads. A run that holds no such input has none. */
@@ -307,6 +307,7 @@ export function ownerCasesJudgeInput(input: {
   judged: OwnerCasesItem[];
   rubric: string;
   kase: OwnerCase;
+  joinedSteps: boolean;
   records: CaseRecords;
   task: string;
   fact: string | null;
@@ -387,6 +388,22 @@ export function ownerCasesJudgeInput(input: {
         ])
   );
   if (input.fact !== null) parts.push("", "## The one fact this case changed", "", input.fact);
+  // role-step's judge reads plan steps, so it gets the run label's grammar capability alone.
+  if (input.judged.some((item) => item.id === "role-step"))
+    parts.push(
+      "",
+      "## Step grammar",
+      "",
+      ...(input.joinedSteps
+        ? [
+            "A step word is a role or role:key, or such parts joined with +. Each role and key matches [a-z][a-z0-9-]*.",
+            "Only a later word than the implementer's word is after its step. Another part of the implementer's own word is not after it.",
+          ]
+        : [
+            "Each step word is a role or role:key. Each role and key matches [a-z][a-z0-9-]*. A word with + is malformed, so its task has no step role.",
+            "Only a later word than the implementer's word is after its step.",
+          ])
+    );
   parts.push("", "## The task the owner got", "", fenced(input.task));
   const project = issueProject(kase.issue);
   if (project === undefined) throw new Error(`${kase.issue} is no issue key of a project`);

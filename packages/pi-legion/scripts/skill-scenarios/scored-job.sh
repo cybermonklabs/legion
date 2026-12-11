@@ -301,13 +301,22 @@ model_route() {
   say "the model: $provider/$SKILL_SCENARIOS_MODEL_ID"
 }
 
-# bun_install runs `bun install --frozen-lockfile --ignore-scripts` in this checkout and in the label checkout.
-bun_install() {
+# install_checkout installs the label checkout's packages, when it is not this checkout.
+install_checkout() {
+  [ "$checkout" = "$root" ] || (cd "$checkout" && bun install --frozen-lockfile --ignore-scripts) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
+    refuse "bun install --frozen-lockfile --ignore-scripts in $checkout failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+}
+# install_root starts the install log with this checkout's packages.
+install_root() {
   say "bun install --frozen-lockfile --ignore-scripts"
   (cd "$root" && bun install --frozen-lockfile --ignore-scripts) >"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
     refuse "bun install --frozen-lockfile --ignore-scripts failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
-  [ "$checkout" = "$root" ] || (cd "$checkout" && bun install --frozen-lockfile --ignore-scripts) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
-    refuse "bun install --frozen-lockfile --ignore-scripts in $checkout failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+}
+
+# bun_install installs this checkout and, when different, the label checkout.
+bun_install() {
+  install_root
+  install_checkout
 }
 
 # rig_error_tails SCENARIO: a run the rig failed keeps its logs in the pod alone, and the pod keeps
@@ -582,11 +591,6 @@ case_counts() {
     for label in "${of_case[@]}"; do printf '%s\t%s\t%s\n' "$label" "$name" "$(case_count "$name")"; done
   done | jq -c -R -s 'split("\n") | map(select(length > 0) | split("\t")) |
     map({key: (.[0] + "\t" + .[1]), value: (.[2] | tonumber)}) | from_entries'
-}
-# install_checkout installs the label checkout's packages, when it is not this checkout.
-install_checkout() {
-  [ "$checkout" = "$root" ] || (cd "$checkout" && bun install --frozen-lockfile --ignore-scripts) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
-    refuse "bun install --frozen-lockfile --ignore-scripts in $checkout failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
 }
 # select_cases sets selected to the case --case names, which must be of a group field the label
 # group runs, or without --case to each case of the group's group fields on the family
@@ -879,9 +883,7 @@ model_route "$family"
 select_checkout
 say "$scenario, label group $group, cases ${selected[*]}, label checkout $checkout at $commit, work $SKILL_SCENARIOS_WORK"
 restore_stored
-say "bun install --frozen-lockfile --ignore-scripts"
-(cd "$root" && bun install --frozen-lockfile --ignore-scripts) >"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
-  refuse "bun install --frozen-lockfile --ignore-scripts failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+install_root
 "${job}_prepare"
 
 # Each label that runs a case of the Job, in the group's order: its tree, and its profile. The

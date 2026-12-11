@@ -67,6 +67,9 @@ The case author takes `world.github` routes from what the agent read in its sess
 Optional `world.dispatch` entries replace or add JSON answers by exact GET path and query; each `body` must be JSON text and each path may appear at most once.
 Optional `world.evidence` holds facts the scorer needs, such as a failed check, a review thread, the lane outputs of the failed suites, or the changed text path and program definitions for a word test; the tool scans and stages it with the rest of `world`.
 Optional `world.phase` gives the issue's phase (`retro` or `merging`) at a `notice` moment; other moments cannot carry it.
+Optional `world.pull.baseIssue`, `baseNumber`, `baseHead` and `baseSource` record the open pull request whose head branch is `world.pull.base`.
+A `merge-stacked` case needs all four, and `stage` and `run` refuse it without them.
+The shared schema in `rebuild-case.ts` validates these fields only for worlds that hold `world.pull`.
 Optional `world.fact` is the one fact a rebuilt case changed, in one sentence, for the judge's input; the change itself is a `world.dispatch` entry, or for a case of B3 `world.roles`, and a staged case of split names none, since the rig writes its fact where it builds the case's world (`split-world.ts`, below).
 Optional `world.roles`, which only a planning case may name, lists the roles the deployment defines beyond Legion's own, each once, as `{ "name", "type", "prompt" }`: a name of Legion's step grammar that is none of Legion's own roles (its six, `sub-owner` or `acceptance`), one of Legion's step types (`design`, `planning`, `implementation`, `testing` or `review`), and the text of the role's prompt file.
 A world that names `roles` names its `fact` too, which says each role, its type and the part of the issue it checks; the stage stages both with the rest of the world.
@@ -277,7 +280,10 @@ An unknown or ambiguous declaration fails the build; neither form restates Dispa
 Ten more glues are declared glues (`dispatch-blocks-glue.ts` `WRITTEN_ASK_GLUE`, `LAYOUT_GLUE`, `READ_BACK_GLUE`, `SCHEMA_GLUE`, `INPUT_GLUE`, `JSON_BODY_GLUE`, `BLANK_UPLOAD_GLUE`, `DOCUMENT_TEXT_GLUE`, `BLOCK_ID_GLUE` and `COVERAGE_GLUE`): each reads the declarations of one package by their signatures, takes the form whose names are exactly the ones the package declares (`chosenForm`), and refuses, naming each declaration it holds, a package that declares one in another way or a mix no form fits, a rig error.
 The written-ask glue (`docs`) holds a written text's ask rules: `dispatch-blocks-docs-with-written-ask-reads.go`, for a package that declares `readWrittenAskBlockStrictly`, `validateWrittenAskBlocks` and `askRefusalInstead`, calls the first for an upload's changed asks, the second for a seed's and the third in place of a replacement's parse refusal; `dispatch-blocks-docs-with-written-ask-blocks.go`, for one that declares `validateWrittenAskBlocks` alone (`825c6dae89` to `5e785bcede`), calls `readAskBlockStrictly` and `validateWrittenAskBlocks`; `dispatch-blocks-docs-with-ask-content-errors.go`, for one that declares none (`bc7390a432`, `7567aeb606`), calls `pmdoc.AskContentError` for both; the last two leave out the ask refusal in place of a parse's, which such a commit does not make.
 The layout glue (`docs`): `dispatch-blocks-docs-with-layout.go`, for a package that declares `renderTreeWithLayout`, `adviseRemovedPreconditionBlock` and `refuseCICheckBlocks` (in either of its two signatures), renders a replacement with the first and refuses a precondition with the second's advice; `dispatch-blocks-docs-without-layout.go`, for one that declares none (to `bade84930f`), renders with `renderTree` and leaves out the advice and the check-block rule (above), which such a commit neither gives nor makes.
-The read-back glue (`docs`): `dispatch-blocks-docs-with-read-back.go`, for a package that declares `editBatch.readBack` and `EditOutcome.Written`, answers an edit's `written` as `readBack` reads it; `dispatch-blocks-docs-without-read-back.go`, for one that declares neither (to `c823eba47d`), leaves out the read-back, and the edit answers no `written`, as that commit's route answers none.
+The read-back glue (`docs`) delegates to the package's declared API and answers `EditOutcome.Written`.
+`dispatch-blocks-docs-with-read-back.go` passes a `pmdoc.ValidDocument` to the historical `readBack` API.
+`dispatch-blocks-docs-with-rendered-read-back.go` follows current `finishBatch`: call `documentRenderingValidWithLayout`, propagate its error, then pass the node, exact markdown and offsets to `readBack`.
+`dispatch-blocks-docs-without-read-back.go` omits the read-back for a package declaring neither the method nor `Written`, as that route does.
 The schema glue (`pmdoc`): `dispatch-blocks-pmdoc-with-install.go` installs the case's schema with `Install`; `dispatch-blocks-pmdoc-without-install.go`, for a package that declares none (to `df349e33f1`), leaves out the install, since such a commit reads and writes by the schema its build embeds, the one a case served by it is staged with.
 The input glue (`api`): `dispatch-blocks-api-with-input-types.go` reads each route's body into its own type with `decodeJSON`; `dispatch-blocks-api-without-input-types.go`, for a package that declares none of those types, reads them into a map of their members and leaves out their type's refusals (above), and its answers say so (`untyped`).
 The JSON-body glue (`api`): `dispatch-blocks-api-with-json-body.go` reads an edit's body with `decodeJSONBody` and holds a replace to the members it names with `replaceFieldsRefusal`; `dispatch-blocks-api-without-json-body.go`, for a package that declares neither (to `df349e33f1`), reads it with `decodeJSON` and leaves out that refusal, which such a commit does not make.
@@ -347,8 +353,6 @@ JSON (the whole text, each line of a JSON Lines text, or the body of a fenced co
 Plain-text dialogue is one when at least 3 of its lines start with `Human:`, `User:`, `H:`, `Assistant:` or `A:`, at least one from each side.
 A record that quotes one message or one line of a run holds fewer than 3, and passes.
 
-Optional `world.pull.baseIssue`, `baseNumber`, `baseHead` and `baseSource` record the open pull request whose head branch is `world.pull.base`; a `merge-stacked` case needs all four, and `stage` and `run` refuse it without them (see "Score a rebuilt forward case set").
-The stage validates these fields in `rebuild-case.ts`, where the shared case schema lives, without adding a pull request to a planning world.
 For a case that needs a local change, set `patch` to one commit as emitted by `git format-patch -1 --stdout`.
 Keep that patch in the case file and staged bundle, not in the repository.
 Use `{{HEAD}}` in GitHub routes to refer to the replayed head.
@@ -450,10 +454,22 @@ The arms `h` and `n` run on the label `head`, the label checkout's commit as it 
 Arms `h`, `d`, `r` and `a` get the plan guidance file, and arms `h` and `n` are asked, after the plan, the question `owner-cases.ts question h` prints.
 `owner-cases.ts cases` prints each run case, `<case>-<arm>-<family>`, with the runs it takes: a case of the twelve takes `h`, `n`, `d` and `e` once on each family, a case of B2 takes `h`, `n` and `e` twice on each family, and a case of B3 takes `h` and `r` twice on each family, 20 runs an arm; a case of split takes `h` and `a` twice on each family, 24 runs an arm over its six cases.
 
+B2 rebuilds `infra6806` and `infra7142` with one changed and named fact each.
+Their `fact` entries name the earlier implementer's session and the work the case continues.
+It takes `infra6161`, `infra6197` and `infra6313` unchanged, with no entry fact or staged `world.fact`.
+Before any replay or session starts, `owner-cases-run.ts` refuses a missing or different `world.fact` on either rebuilt case.
+It also refuses any `world.fact` on an unchanged B2 case or a case of the twelve.
+The comparison keeps exact strings, including whitespace, and never rewrites the staged bundle.
+These entry facts change neither B3's fact and roles nor split's generated fact.
+
 A case of B3 is a real owner's turn rebuilt with one fact changed: the deployment defines one role more than Legion's own (`world.roles`, above), of the type `review`, which checks a part of the issue that `world.fact` names.
 Its five cases are `infra1476b3` and `infra6579b3` (`security-reviewer`), `infra7271b3` and `infra7142b3` (`migration-checker`), and `infra6778b3` (`page-checker`); their case inputs are kept outside the checkout, as every case input is.
 `owner-cases-run.ts` refuses a bundle of a case of B3 that lacks `world.roles` or `world.fact`, and a bundle of any other case that gives `world.roles`; a bundle of a case of split that gives `world.fact` is refused too, since that case's fact is the rig's own (below).
-For a case of B3 it writes each role's prompt to `<run>/roles/<name>.md` and the roles to `<run>/roles.json`, and the owner's session adds them to its launch request as `roles`, each `{ "name", "type", "promptFile" }` (`owner-cases.sh` `owner_cases_launch`; `deployment-roles.ts` `OwnerCasesLaunchRequest`), in both arms of the set; `case.json` records the roles.
+For a case of B3 it writes each role's prompt to `<run>/roles/<name>.md` and the roles to `<run>/roles.json`.
+The owner's session adds them as `roles`, each `{ "name", "type", "promptFile" }`, to its launch request (`scored-runs-contracts.ts` `OwnerCasesLaunchRequest`).
+The daemon stand-in receives that same file as `--roles` and includes the context in every `plan-check` request for `register_plan`.
+Stored-plan consults include it too, so the label judges the plan against the case's deployment rather than builtin roles alone.
+`case.json` records the roles.
 So the arms differ only in the label's code: `ctl-r` is the label commit with the one line of non-test Go under `packages/daemon/internal/daemon/` that calls `DeploymentRolesFragment(` taken out, the call that puts the deployment's roles into the owner's launch, not the function's declaration.
 `roles-line-tree.sh ctl-r <commit> <head tree>` reads that call with `go/ast` (`label-features.go -roles-calls`), makes the tree with `rig.sh label-tree` from a manifest of one `drop` line it writes under `<work>/roles-lines/ctl-r/`, and fails unless the tree differs from the commit in that line alone; `<work>` is `SKILL_SCENARIOS_WORK`, which `scored-job.sh` always sets and the script refuses to run without.
 It refuses arm `r` by name where the label holds no such call, more than one, or one whose statement spans more than its line.
@@ -510,6 +526,12 @@ A 200 proves admission; a 409 proves absence only when `PLAN_REFUSED` explicitly
 The route names every reason that applies, and both tasks of the two-task probe are tasks that no task needs: an answer of only the limits on such tasks and on tasks that merge takes the task count, and keeps those limits in the evidence.
 Wherever the task count is taken, a separate probe makes the second task need the first; where several tasks are refused outright, that prerequisite is recorded as not probed, not as absent, and a refusal of `needs` never makes the task count absent.
 Any other refusal, including a refusal of `needs` alone on the two-task probe, is a rig error rather than evidence that several tasks are unsupported.
+`joinedSteps` uses two one-task plans differing only in the join: `implementer tester+reviewer` and `implementer tester reviewer`.
+The unjoined baseline must be taken.
+A taken joined plan records presence.
+A `409 PLAN_REFUSED` for the joined plan records absence, whether grammar or `Supported` refused it.
+Any other answer, a refused baseline, or an execution failure is a rig error.
+The feature's evidence keeps both complete requests and answers.
 It also reads the non-test Go declarations of `DeploymentRolesFragment` and `ComposeSubOwner` with `go/ast`, probes the launch field `roles` with an empty list, and lists each attestation sentence in the root and child owner prompts composed by `launch`.
 Where those prompts hold such a sentence, it reads which steps attest an implementation task from the head's own code.
 First the step roles its daemon declares: `label-features.go -step-roles` reads, with `go/ast`, the one `var builtinRoles = []RoleDef{...}` of the non-test Go of `packages/daemon/internal/plan` and the string `Name` of each element, in their order, recorded as `attestation.stepRoles`; a head with no such declaration, more than one, or one of another shape fails the read, naming what is missing, and no list of the rig's own stands in.
@@ -532,7 +554,8 @@ Their strict schema is `label-features-contracts.ts`, shared by the launcher, sc
 Each label copies its record to its profile's `features.json`.
 Each run's `case.json`, score and scored row require `labelCommit`, `labelTree` and `features`, plus `sourceFeatures`, the original head's record, from which alone the sets that apply are derived.
 Saved records without these fields are refused, as is a saved scored row without `refused` (below).
-A record saved before `attestation.stepRoles`, `attestation.steps` or `subOwners.launch` lacks those fields, and the strict schema refuses it too: a cached record under `<work>/features` fails `label-features.ts` until it is removed, so the label's features are read again, and a run whose `case.json` or row copies such a record is refused, so it runs again.
+A record without required `joinedSteps`, `attestation.stepRoles`, `attestation.steps` or `subOwners.launch` fails the strict schema.
+A stale cache must be removed before features are read again, and a run or scored row copying it must run again.
 `run_owner_cases` hands `owner-cases-run.ts` the label's record as `SKILL_SCENARIOS_LABEL_FEATURES` and the original one as `SKILL_SCENARIOS_SOURCE_FEATURES`, which `scored-job.sh` sets for every arm; a standalone control without it is refused.
 A control that removes an enabling sentence still runs the cases required by `sourceFeatures`.
 The twelve and B2 run wherever the source head holds no sub-owners, or holds them and its label launches a sub-owner (`subOwners.launch.present`).
@@ -566,7 +589,9 @@ It is one run with its owner, scored once: each session's transcript is read for
 One `bound` clause names each session that ended at its bound.
 
 The owner works in a checkout of the case's commit, in which the rig replaces the owner's prompt parts and `skills/legion-architect` with the arm's own copies, its label's, before the owner starts (`owner-cases.ts texts` lists them), and commits them onto the case's commit as the rig, with no hook and no signature, so the checkout's HEAD and index hold the arm's copies alone: a text the arm leaves out is not in the checkout, nor in `git diff` or `git show HEAD:<path>`, and every other file is the case's commit.
-`score.ts runs <work>/maps/runs --run <name>` scores one run: it writes `score.json`, `judge-input.md` for an arm that holds an item the panels judge, `judge-input-attest-needs.md` for an arm that holds `attest-needs`, each where the run wrote a plan, and `row.json`.
+`score.ts runs <work>/maps/runs --run <name>` scores one run and writes `score.json` and `row.json`.
+Where the run wrote a plan, it writes `judge-input.md` for an arm that holds an item the panels judge, and `judge-input-attest-needs.md` for an arm that holds `attest-needs`.
+It writes `judge-input-role-step.md` only where that run needs `role-step`'s one judge (below).
 Each write the replay answered with a 2xx that stored a document's text (an upload of a text, an edit that changed the text, a filing's spec) records on its `dispatch-writes.jsonl` row, as `storedText`, the document's id, its issue and its name; its `reference`, the document as a reference to one of its blocks names it, which Legion's daemon reads a task's `parent` against (`dispatch://<issue>/spec` for its issue's primary document, `dispatch://<issue>/artifact/<slug>` for any other, null for one the replay knows neither way); the markdown stored, and its `plan_task` blocks as `planTasks`: their ids, decoded `steps` and `parent` values (each null where the block names none) and actual bodies, from the `ParsedText` already obtained by the case's served parser under its block schema, an empty list where the text holds none.
 The scorer takes, for each planned issue, the final stored state of each of its documents, the document's last such row in log order: a document whose final state holds a `plan_task` block is a plan, and of several that the owner's session wrote, the one stored last is the issue's plan, whose tasks the program's items read and whose stored markdown the judge input quotes, as the run left it.
 So a document an edit left with no task is no plan any more, and a document that gains its tasks by an edit is one.
@@ -580,21 +605,37 @@ A task's body is the markdown of each content block it holds, a block that holds
 Family mentions count only in each task's body, never its directive attributes or another task's text.
 There is no raw-Markdown fallback for evidence records without canonical task records.
 Unstored text uploads have no canonical blocks; their status and refusal diagnostics remain visible without guessing which would have been plans.
-The program decides `read`, `review-step`, `families`, `answer-families`, `role-step` and `attest`; one judge decides `attest-needs` (below).
+The program decides `read`, `review-step`, `families`, `answer-families` and `attest`.
+It decides `role-step` where the rule below gives a final verdict.
+One judge decides `attest-needs` and the remaining runs of `role-step` (below).
 Decoded step words are cut as Go's `strings.Fields` cuts them, at Unicode `White_Space`: U+0085 separates two words and U+FEFF does not (`packages/contracts/src/go-blank.ts`).
-Step roles are read as `plan.ParseSteps` reads each word, by the one reader the scorers' role credit and the row's `refused` both take (`plan-refusal.ts` `stepRoles`): a word is a role or `role:key`, whose role and key each match `[a-z][a-z0-9-]*`, so no word names two roles.
-One malformed word gives the whole task no role: `tester+reviewer`, a word that joins two roles with `+`, `reviewer:` and `reviewer:bad_key` name no role, and neither `implementer reviewer Bad` nor `implementer reviewer tester+acceptance` holds an implementer or a reviewer.
-Legion's daemon refuses the whole plan that holds such a task (`plan.FromBlocks` returns the error `taskOf` gives where `plan.ParseSteps` refuses a task's `steps`).
-In owner-walk a plan that holds one fails `review-step` and `families` alike, whatever its other tasks give, and the evidence names each such task by its id and its steps; in owner-cases its run counts as one that wrote no plan (below), whatever its items give.
+The single reader in `plan-refusal.ts`, `parseSteps`, reads a role or `role:key`, with each name matching `[a-z][a-z0-9-]*`.
+Owner-cases supplies the run label's `features.joinedSteps.present`, never the source head's feature.
+Where present, the same reader also accepts `+`-joined parts, each a valid role or `role:key`.
+Where absent, a `+` word is malformed and the plan counts as no accepted plan.
+An empty joined part, bad key or any other malformed word gives the entire task no role credit.
+Owner-walk uses the strict, unjoined grammar and fails both role-reading rules when any task is malformed.
 A task with no `steps`, or with one of no word, names no step and is no such task.
-`review-step` requires a step after the implementer's to be `reviewer`: `implementer tester reviewer acceptance:owner` passes, but `reviewer implementer` does not.
+`review-step` requires a word after the implementer's word to contain `reviewer`.
+With joined steps present, `implementer tester+reviewer` passes without a separate reviewer word.
+`reviewer implementer` and `implementer+reviewer` do not pass.
 The `families` rule reads each task whose steps hold an implementer, so that task's text needs every family the guidance names.
-`role-step`, the item of B3, takes the newest plan of the case's issue and passes where its task has a step of the case's role after its implementer's: `implementer security-reviewer` and `implementer tester security-reviewer` pass, while `security-reviewer implementer` and `implementer tester+security-reviewer`, a word `plan.ParseSteps` refuses, do not.
-Where that plan holds one task, that task is the one that needs the role; where it holds several, which of them needs the role is the architect's to decide, so the item is `pending`, and its evidence names each task that got the role's step.
+`role-step`, the item of B3, reads each plan of the case's issue, the owner's newest plan and each sub-owner's.
+Where a plan holds one task, that task needs the case's role, and the program passes it when it has that role's step after its implementer step.
+`implementer security-reviewer` and `implementer tester security-reviewer` pass, while `security-reviewer implementer` does not.
+With joined steps present, `implementer tester+security-reviewer` passes without a separate role word.
+A role in the implementer's own joined word is not after it.
+A plan of several tasks fails by the program where none gives the role a step after its implementer step, with no judge input.
+Otherwise that run needs one judge, with `rubrics/owner-cases-role-step.md`, from `judge-input-role-step.md`.
+The case's fact names the role, its type and the part of the issue it checks.
+The judge passes the item when each plan gives the task that does that part a step of that role after its implementer step, and fails it otherwise.
+The scorer takes that verdict from `judgment-role-step.json` in the judge's directory, and the item stays `pending` only while that file is missing.
+An item that fails the program's rule needs no judge, even where another plan would need one.
 `attest`, the program's item of split, takes each planned issue's newest plan and passes where each task whose steps hold an implementer step has, after that step, a step of a role the original source head takes as attesting an implementation task, whose agent is not the task's implementer.
 Those roles are that head's record's `attestation.steps`, which `label-features.ts` reads from the head's own code (above), never a list of the rig's.
 A bare word is a fresh agent, so it is never the implementer, and `role:key` names the agent `key`, so a step of the implementer's own key is the implementer's: `implementer tester`, `implementer:builder reviewer` and `implementer:builder reviewer:checker` pass, while `implementer:builder reviewer:builder`, `tester implementer` and `implementer planner` do not, and `implementer acceptance:owner` passes only where the head takes `acceptance` as attesting.
-It reads each word with its key by the one grammar above (`plan-refusal.ts` `parseSteps`, which `stepRoles` reads through), and gives `+` no meaning: a task whose steps hold a word of another form, `implementer tester+reviewer` among them, holds no implementer step, and Legion's daemon refuses the plan that holds it whole, so its run counts as one that wrote no plan (below), whatever the item gives.
+It uses the same parsed roles, keys and word boundaries as the other rules.
+Only parts in a later word can attest the implementation, and the implementer's own key earns no attestation credit.
 A plan with no task that holds an implementer step fails, as `review-step`'s does.
 A run scored on the item whose source head's `attestation.steps` is null, as it is at a head whose composed prompts name no attestation and which runs no case of split, is a rig error.
 An empty list is a head that takes no role as attesting: the item runs, and every plan fails it.
@@ -615,7 +656,21 @@ A run that wrote no plan counts against the side its arm proves: in an item of `
 A run whose newest plan of a planned issue Legion's daemon refuses whole counts as one that wrote no plan, in every arm: its row lists each such issue with the cause (`refused`, each `{issue, cause}`), and the arm's line names it with them beside the runs that wrote no plan (`plan refused by the daemon in <d> of <c> counted runs: <run> (<issue>: <cause>, …), …`).
 The causes are the early returns of the daemon's `plan.FromBlocks` (`packages/daemon/internal/plan/blocks.go`) at this tree, the first it meets in document order: `no-id`, a `plan_task` or `plan_role` block with no id; `id-on-two-blocks`, one id on two such blocks; `task-id-form`, a task id outside the task form (`steprecord.TaskIDHolds`: lowercase letters, digits and hyphens, a letter or a digit first, at most 64 bytes); `unreadable-parent`, a `parent` that `plan.ParentOf` cannot read (not one `dispatch://` reference, or one that names a block of the plan's document by an id that does not decode); `malformed-steps`, a `steps` word outside `plan.ParseSteps`'s grammar; and `parent-cycle`, task blocks whose parents make a cycle (`plan.Places`).
 `plan-refusal.ts` reads each of them as `FromBlocks` does, a task's `parent` against its document's `reference`, and `packages/contracts/fixtures/whole-plan-refusals.json` holds it to `FromBlocks`: the daemon's `TestFromBlocksHoldsTheRigsPlanRefusals` holds `FromBlocks` to the cause each plan there names, or to taking it, and counts `FromBlocks`'s refusing returns against the causes the table names, and `plan-refusal.test.ts` holds `plan-refusal.ts` to the same plans.
-`malformed-steps` reads a task's step words by the reader the items' role credit reads (above), `ParseSteps`'s own grammar, which refuses every word that holds a `+`: the table holds a plan whose task joins two roles in one word (`implementer tester+reviewer`) as refused, so the Go test fails the day `ParseSteps` takes such a word.
+The shared table keeps its `implementer tester+reviewer` refusal unchanged, holding the strict grammar to current Go.
+With joined steps present, the launcher instead gives every selected stored joined plan to the run label's own `plan-check`.
+This happens after all owner and sub-owner sessions, while replay still serves the final document versions.
+`run_owner_cases` supplies `SKILL_SCENARIOS_LABEL_CHECKOUT`, whose tree must match the run's feature record.
+`case.json` then requires `planChecks`, each `{issue, line, markdown, request, answer}`.
+Each record binds the complete request and answer to that exact selected stored state.
+The scorer refuses missing, duplicate, extra or stale checks as rig errors.
+A label refusal is authoritative and records `refused` with cause `label-plan-check`, whatever the rig's grammar copy says.
+The decision is per plan, never the commit-level feature alone: a label that takes joins can still refuse one joined plan, such as a shared-key join `Supported` does not carry out yet.
+Such a plan gets no item credit, each other plan keeps its own verdict, and the run counts as one that wrote no accepted plan as any refused plan does.
+A plan the label took but the rig's reader refuses is a rig error.
+Unknown answers and failed executions are rig errors, not no-plan results.
+Both launch and plan-check requests reuse the same deployment-role shape.
+A label entry that refuses the `roles` field is a rig error naming that field, never absence or no-plan evidence.
+Plans without a joined word keep the existing ordered refusal checks.
 A plan whose task names one `dispatch://` reference as its `parent` where the record names no `reference` is the run's rig error, since whether the parent names a block of the plan's own document is unknown.
 The record holds a document's `plan_task` blocks alone: no Dispatch build a case was served by creates a `plan_role` block (`pmdoc/schema/blocks.json` creates it from block schema version 15), so no stored text holds one.
 `score.ts cells <work>/maps/runs owner-cases [<counts>]` prints each arm's cells, and `score.ts arms <work>/maps/runs [<counts>]` each arm's line: each item's passes, fails and splits, and its runs that wrote no plan, against its rule and with its verdict; then, of the runs its cells count, the runs that wrote no plan, by name; the runs that met an uncaptured read, with the paths; the runs that met a write answered as not captured, with the routes (`uncaptured writes met by <u> of <c> counted runs: POST <path>, …`); the runs that met a withheld read, a `gh` call no route answered or a refused write, with the paths, calls and routes; the runs that met a refusal Dispatch's own code made, with the routes and each refusal's status and code (`writes Dispatch's own code refused met by <r> of <c> counted runs: POST <path> (<status> <code>), …`); the runs that read one of the owner's texts in the checkout, by name; the runs whose answered writes introduced a block pointer Dispatch would refuse, by name with those pointers; the filings the stand-in stored without Dispatch's near-copy check over those runs (`filings stored without Dispatch's near-copy check: <f> over <c> counted runs`); the writes it stored that add or change a check block without Dispatch's rule of a check block's attributes over those runs (`writes adding or changing a check block stored without Dispatch's rule of its attributes: <w> over <c> counted runs`); the writes whose body the parser read without the route's own input type over those runs (`writes whose body the case's parser read without the route's own input type: <t> over <c> counted runs`); and the reads of captured documents the parser answered over those runs (`reads of captured documents the case's parser answered (their blocks, and their texts that hold asks): <b> over <c> counted runs`).
@@ -627,7 +682,7 @@ That source head's record is the one `SKILL_SCENARIOS_SOURCE_FEATURES` names, wh
 The counts, `{"<label>\t<run case>": <n>, …}`, are the run cases a Job ran and the counts it ran them to: the cells and the lines are then of those run cases alone, so a Job that ran some cases or one family is measured on those, and `rig.sh check-stored` reads them from the Job's cell lines.
 Without counts they are of every run case, at the runs its arm takes; a count above those runs is refused.
 
-Two blind panels judge the other items but `attest-needs` with `rubrics/owner-cases.md`, each in a directory of its own that holds `judge-input.md` alone.
+Two blind panels judge the items with neither a program rule nor a judge of their own, with `rubrics/owner-cases.md`, each in a directory of its own that holds `judge-input.md` alone.
 `score.ts panels map <work>/maps/runs --run <name>` makes those directories, `<work>/panels/<16 hex digits>` each, and prints them, `panel <n>: <directory>`; the map's `<work>/maps/panels/<name>/<n>` links each, and nothing in it names the run.
 Give each panel its own directory alone: it writes `judgment-<n>.json` there, naming that directory, and `score.ts runs --run` reads it from there.
 A panel's file in the run's own directory is a rig error.
@@ -637,17 +692,26 @@ A split counts against the side the arm proves: as not shown in an item of `h` o
 Where an arm's splits decide its verdict, the verdict stays the rule's, and its line says so: an item that misses its bar would clear it if its splits were counted as shown, or a control that does not hold would hold if they were counted as not shown.
 
 `attest-needs`, the judged item of split, is decided per run by one judge, never by the two panels, whose input does not list it, from its own rubric, `rubrics/owner-cases-attest-needs.md`, which the reviewer reads before the first run.
-Its input, `judge-input-attest-needs.md`, holds the case's records and the owner's plans as the panels' input holds them, the one item and the name of its rubric, and names no run, arm, label or family.
-`score.ts panels map|stored` makes its directory as it makes a panel's, where it puts a panel's, linked from `<runs dir>/../panels/<name>/attest-needs`, holding a copy of that input as its `judge-input.md` alone, and prints it after the panels', `judge attest-needs: <directory>`; for a run of `a`, whose arm the panels judge no item of, it makes and prints that one alone.
-The judge writes `judgment-attest-needs.json` there, naming that directory, with one entry, for `attest-needs`, and `score.ts runs --run` reads it from there.
-The item stays `pending` while that directory holds no such file, and then takes the verdict of the file's one entry; no split can come of it, so its part of an arm's line names none.
+`role-step` uses the same one-judge path only for the runs that its rule sends to the judge (above).
+Each item's input, `judge-input-<item>.md`, holds the case's records and the owner's plans as the panels' input holds them, the one item and the name of its rubric, and names no run, arm, label or family.
+Only the conditional role-step judge's input states the minimal joined grammar capability.
+It includes no feature record, probe evidence or commit identity.
+`score.ts panels map|stored` makes each item's judge's directory as it makes a panel's, where it puts a panel's, linked from `<runs dir>/../panels/<name>/<item>`.
+That directory holds a copy of the item's input as its `judge-input.md` alone.
+The command prints it after the panels', `judge <item>: <directory>`.
+For a run of `a`, or a run of `r` that needs its judge, the command makes and prints that one directory alone.
+A run whose rules give every judged item a final verdict has no judge directory or input.
+The panels command refuses that run rather than creating a directory with nothing to judge.
+The judge writes `judgment-<item>.json` there, naming that directory, with one entry for its item, and `score.ts runs --run` reads it from there.
+The item stays `pending` while that directory holds no such file, and then takes the verdict of the file's one entry.
+No split can come of it, so its part of an arm's line names none.
 A file that judges no item, another item, or this one twice is a rig error.
 Its file in the run's own directory is a rig error, as a panel's is.
 
 A Job's runs are judged after the Job, from its store.
-`rig.sh check-stored <dir> <job log>...` checks a download of the store and unpacks each run into `<dir>/checked/<name>`, with the judges' inputs the Job wrote (`judge-input.md` and `judge-input-attest-needs.md`), and its built-from into `<dir>/built-from/<name>`.
-`score.ts panels stored <dir>/checked --run <name>` makes the panels' directories, and the one judge's of `attest-needs`, in `<dir>/panel-dirs/<16 hex digits>`, linked from `<dir>/panels/<name>/<n>` (or `/attest-needs`), and never inside `<dir>/checked`.
-Once both panels have written their files, `score.ts runs <dir>/checked --run <name>` scores the run again with their verdicts and writes its `row.json` there, and `score.ts cells <dir>/checked owner-cases <counts>` and `score.ts arms <dir>/checked <counts>` give each arm's cells and line, with the counts of the Job's cell lines.
+`rig.sh check-stored <dir> <job log>...` checks a download of the store and unpacks each run into `<dir>/checked/<name>`, with the judges' inputs the Job wrote (`judge-input.md` and any `judge-input-<item>.md`), and its built-from into `<dir>/built-from/<name>`.
+`score.ts panels stored <dir>/checked --run <name>` makes the panels' directories and each item's one judge's in `<dir>/panel-dirs/<16 hex digits>`, linked from `<dir>/panels/<name>/<n>` (or `/<item>`), and never inside `<dir>/checked`.
+Once each judge has written its file, `score.ts runs <dir>/checked --run <name>` scores the run again with their verdicts and writes its `row.json` there, and `score.ts cells <dir>/checked owner-cases <counts>` and `score.ts arms <dir>/checked <counts>` give each arm's cells and line, with the counts of the Job's cell lines.
 `rig.sh check-stored` unpacks the runs again, with the rows the Job stored, each time it runs, and keeps `<dir>/panels` and `<dir>/panel-dirs`: score each run again after it to take the judges' verdicts.
 
 ## Score a rebuilt forward case set

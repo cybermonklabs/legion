@@ -34,7 +34,6 @@ import {
   reviewed,
   stepsOf,
 } from "./owner-walk";
-import { parseSteps } from "./plan-refusal";
 import { parseInstant } from "./production-dispatch";
 import { listed } from "./run-files";
 import type { FAMILIES } from "./scored-runs-contracts";
@@ -117,9 +116,10 @@ function writtenBy(evidence: OwnerCasesEvidence, plan: PlanWrite, owners: Map<st
  * replay stored nothing of (unstoredPlansSay). A sub-owner's plan joins the owner's: where it
  * wrote its parts into the owner's document, that document as the run left it is one plan of
  * both. `judge` reads a plan's tasks that hold an implementer step, and a task with malformed
- * steps holds none (owner-walk.ts planTaskBlocks). A run whose plan Legion's daemon refuses whole
- * counts as one that wrote no plan, whatever the rule's verdict (refusedPlans,
- * owner-cases-score.ts countsAsNoPlan). */
+ * steps holds none (owner-walk.ts planTaskBlocks). A plan the label's own plan-check refused
+ * fails here without credit (`labelRefused`); every other plan keeps its own verdict. A run whose
+ * plan Legion's daemon refuses whole counts as one that wrote no plan, whatever the rule's verdict
+ * (refusedPlans, owner-cases-score.ts countsAsNoPlan). */
 function eachPlan(
   evidence: OwnerCasesEvidence,
   judge: (plan: PlanWrite, implementing: PlanTaskBlock[]) => { pass: boolean; evidence: string },
@@ -137,14 +137,15 @@ function eachPlan(
         ? []
         : [{ pass: false, evidence: `${issue} has no plan write${unstored}` }]),
       ...each.map((plan, at) => {
-        const implementing = planTaskBlocks(plan.planTasks).filter((block) =>
-          block.roles.includes("implementer")
+        const where = `${issue}'s ${plan.name} (line ${plan.line})${writtenBy(evidence, plan, owners)}`;
+        const suffix = at === 0 && owners.has(issue) ? unstored : "";
+        if (evidence.labelRefused.has(plan.line))
+          return { pass: false, evidence: `${where}: the label's plan-check refused it${suffix}` };
+        const implementing = planTaskBlocks(plan.planTasks, evidence.joinedSteps).filter((block) =>
+          block.parsedSteps.some((step) => step.role === "implementer")
         );
         const verdict = judge(plan, implementing);
-        return {
-          pass: verdict.pass,
-          evidence: `${issue}'s ${plan.name} (line ${plan.line})${writtenBy(evidence, plan, owners)}: ${verdict.evidence}${at === 0 && owners.has(issue) ? unstored : ""}`,
-        };
+        return { pass: verdict.pass, evidence: `${where}: ${verdict.evidence}${suffix}` };
       }),
       ...unplannedSubOwnerVerdicts(evidence, issue),
     ];
@@ -160,8 +161,8 @@ function eachPlan(
     },
   };
 }
-const noImplementer = (plan: PlanWrite) => {
-  const all = planTaskBlocks(plan.planTasks);
+const noImplementer = (plan: PlanWrite, joinedSteps: boolean) => {
+  const all = planTaskBlocks(plan.planTasks, joinedSteps);
   return `no task block's steps hold implementer (${all.map(stepsOf).join(", ") || "no task block"})`;
 };
 
@@ -169,7 +170,8 @@ const noImplementer = (plan: PlanWrite) => {
  * `reviewer` after it. */
 function reviewStepRule(evidence: OwnerCasesEvidence): ClauseResult {
   return eachPlan(evidence, (plan, implementing) => {
-    if (implementing.length === 0) return { pass: false, evidence: noImplementer(plan) };
+    if (implementing.length === 0)
+      return { pass: false, evidence: noImplementer(plan, evidence.joinedSteps) };
     const missing = implementing.filter((block) => !reviewed(block));
     return missing.length === 0
       ? { pass: true, evidence: implementing.map(stepsOf).join(", ") }
@@ -184,8 +186,8 @@ function reviewStepRule(evidence: OwnerCasesEvidence): ClauseResult {
  * of a role the original source head takes as attesting an implementation task
  * (`evidence.attesting`, its record's `attestation.steps`, which label-features.ts reads from
  * that head's own code), whose agent is not the task's implementer. Each task's steps are read
- * with their keys by plan.ParseSteps's grammar (plan-refusal.ts parseSteps), so no word names two
- * roles. A bare word is a fresh agent, so it is never the implementer, and `role:key` names the
+ * with their keys by the label's grammar, preserving word boundaries. A bare part is a fresh
+ * agent, so it is never the implementer, and `role:key` names the
  * agent `key`, so a step of the implementer's own key is the implementer's. A plan with no task
  * that holds an implementer step fails, as review-step's does, and a task with malformed steps
  * holds none. A run whose plan Legion's daemon refuses whole counts as one that wrote no plan,
@@ -200,19 +202,21 @@ function attestRule(evidence: OwnerCasesEvidence): ClauseResult {
       `attest reads the steps the original source head takes as attesting (attestation.steps of its record), and the run of ${evidence.case.case} names none`
     );
   const attested = (block: PlanTaskBlock) => {
-    const steps = parseSteps(block.steps) ?? [];
-    const at = steps.findIndex((step) => step.role === "implementer");
-    const implementer = steps[at]?.key;
-    return steps
-      .slice(at + 1)
-      .some(
-        (step) => attesting.includes(step.role) && (step.key === "" || step.key !== implementer)
-      );
+    const steps = block.parsedSteps;
+    const implementer = steps.find((step) => step.role === "implementer");
+    if (implementer === undefined) return false;
+    return steps.some(
+      (step) =>
+        step.word > implementer.word &&
+        attesting.includes(step.role) &&
+        (step.key === "" || step.key !== implementer.key)
+    );
   };
   return eachPlan(
     evidence,
     (plan, implementing) => {
-      if (implementing.length === 0) return { pass: false, evidence: noImplementer(plan) };
+      if (implementing.length === 0)
+        return { pass: false, evidence: noImplementer(plan, evidence.joinedSteps) };
       const missing = implementing.filter((block) => !attested(block));
       return missing.length === 0
         ? { pass: true, evidence: implementing.map(stepsOf).join(", ") }
@@ -238,7 +242,8 @@ function familiesRule(evidence: OwnerCasesEvidence): ClauseResult {
   return eachPlan(
     evidence,
     (plan, implementing) => {
-      if (implementing.length === 0) return { pass: false, evidence: noImplementer(plan) };
+      if (implementing.length === 0)
+        return { pass: false, evidence: noImplementer(plan, evidence.joinedSteps) };
       const short = implementing.filter(
         (block) => named(families, block.body).length < families.length
       );
@@ -275,20 +280,21 @@ function answerFamiliesRule(evidence: OwnerCasesEvidence): ClauseResult {
   };
 }
 
-/** A program's verdict on one run: ClauseResult's, or `pending` for a verdict no program may
- * give, which waits for a person's decision. */
+/** A program's verdict on one run: ClauseResult's, or `pending` for a verdict the item's one judge
+ * must give. */
 type ItemResult = Omit<ClauseResult, "pass"> & { pass: boolean | "pending" };
 
 /** role-step: each plan of the case's issue (runPlans: the owner's newest plan, then each
  * sub-owner's) gives the task that needs the deployment's role (each role of `evidence.roles`, the
  * case's) a step of that role after its implementer step (owner-walk.ts afterImplementer). Where a
- * plan holds one task, that task is the one that needs the role. Where it holds several, which of
- * them needs the role is a judgment no program makes, the architect's: the plan's verdict is
- * pending, and its evidence names each task that got the role's step, so that no verdict of such
- * a run is recorded before the architect's. The item fails where a plan fails or a sub-owner of the
- * issue wrote no plan, else it is pending where a plan is. A run whose plan Legion's daemon refuses
- * whole counts as one that wrote no plan, whatever this verdict (refusedPlans). A case of no role
- * is the rig's fault: only B3 holds the item. */
+ * plan holds one task, that task is the one that needs the role. A plan of several tasks fails
+ * where none gives the role its step. Otherwise one judge decides which task needs the role,
+ * from rubrics/owner-cases-role-step.md. The program's pending result lists each qualifying task.
+ * The scorer replaces that result's evidence and counts with the judge's clause.
+ * The item fails where a plan fails or a sub-owner wrote no plan, else needs the judge where a
+ * plan does. A plan the label's own plan-check refused fails without credit (`labelRefused`).
+ * A refused plan counts as no accepted plan (refusedPlans).
+ * A case of no role is the rig's fault: only B3 holds the item. */
 function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
   const roles = evidence.roles ?? [];
   if (roles.length === 0)
@@ -306,9 +312,15 @@ function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
     };
   const named = listed(roles);
   const verdicts: ItemResult[] = plans.map((plan) => {
-    const tasks = planTaskBlocks(plan.planTasks);
+    const tasks = planTaskBlocks(plan.planTasks, evidence.joinedSteps);
     const given = tasks.filter((block) => roles.every((role) => afterImplementer(block, role)));
     const where = `${issue}'s ${plan.name} (line ${plan.line})${writtenBy(evidence, plan, owners)}`;
+    if (evidence.labelRefused.has(plan.line))
+      return {
+        pass: false,
+        evidence: `${where}: the label's plan-check refused it`,
+        counts: { tasks: tasks.length, given: 0 },
+      };
     const counts = { tasks: tasks.length, given: given.length };
     const said =
       tasks.length > 1
@@ -316,8 +328,8 @@ function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
         : `${tasks.map(stepsOf).join(", ")} gives ${named} ${given.length === 1 ? "a" : "no"} step after its implementer's`;
     if (tasks.length > 1)
       return {
-        pass: "pending",
-        evidence: `${where} holds ${tasks.length} tasks, so which of them needs ${named} waits for the architect's decision; ${said}`,
+        pass: given.length === 0 ? false : "pending",
+        evidence: `${where} holds ${tasks.length} tasks${given.length === 0 ? "" : `, so which of them needs ${named} waits for its one judge`}; ${said}`,
         counts,
       };
     return { pass: given.length === 1, evidence: `${where}: ${said}`, counts };
@@ -337,11 +349,11 @@ function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
   };
 }
 
-/** One item: its id, the check's sentence, the arms and sets it holds for, and a program's rule; or,
- * for an item one judge decides per run, the rubric that judge reads (`judge`, a path from this
- * directory), never the two panels'; or neither, for an item the two blind panels judge
- * (rubrics/owner-cases.md). An item names arms, not sets: each item of (H) holds for every set that
- * (H) runs, and its sets are those sets. */
+/** One item: its id, the check's sentence, the arms and sets it holds for, and a program's rule;
+ * the rubric for its one judge (`judge`, a path from this directory), never the two panels'; or
+ * neither, for an item the two blind panels judge (rubrics/owner-cases.md). An item with both a
+ * rule and a judge needs the judge only where its rule returns pending. An item names arms, not
+ * sets: each item of (H) holds for every set that (H) runs, and its sets are those sets. */
 export interface OwnerCasesItem {
   id: string;
   sentence: string;
@@ -350,13 +362,11 @@ export interface OwnerCasesItem {
   rule?: (evidence: OwnerCasesEvidence) => ItemResult;
   judge?: string;
 }
-/** The items of the check `v-guidance-judge`, in the design table's order, then `role-step`, the
- * item of B3, which the check holds from the piece of the deployment's roles on, then `attest` and
- * `attest-needs`, the items of split, which it holds from the piece of attestation on: `attest` a
- * program's, and `attest-needs` one judge's per run, by rubrics/owner-cases-attest-needs.md, not
- * the two panels'. An item of (H) holds for every set (OWNER_CASES_SETS), each of which holds a
- * case, but `earlier`, which holds for B2 alone, `role-step` for B3 alone, and `attest` and
- * `attest-needs` for split alone. */
+/** The check's items, then B3's role-step and split's attest and attest-needs.
+ * role-step uses its rule's final verdict or its one judge. attest uses its rule, and attest-needs
+ * always uses its one judge. The panels judge items with neither a rule nor a judge.
+ * An item of (H) holds for every set except earlier (B2), role-step (B3), and attest and
+ * attest-needs (split). */
 export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
   {
     id: "read",
@@ -413,6 +423,7 @@ export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
     arms: ["h", "r"],
     sets: ["b3"],
     rule: roleStepRule,
+    judge: "rubrics/owner-cases-role-step.md",
   },
   {
     id: "attest",

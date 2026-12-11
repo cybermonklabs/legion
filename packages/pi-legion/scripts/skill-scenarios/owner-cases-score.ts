@@ -119,17 +119,19 @@ function standInWrite(write: RefusedReplayWrite | UncapturedReplayWrite): Refuse
  * OWNER_CASES_ITEMS) that holds for the run's arm and its case's set. A program decides an item
  * with its rule, from the
  * replay's logs under `case/`, the case's records and, for `attest`, the steps the original
- * source head takes as attesting (case.json `sourceFeatures`, `attestation.steps`); an item with a
- * judge of its own (`attest-needs`) is decided by that one judge, from judge-input-<item>.md with
- * its rubric, in a directory of its own (ownerCasesJudges), and is `pending` while its file gives
- * it no verdict, then takes the verdict it gives; the two blind panels judge the others from
+ * source head takes as attesting (case.json `sourceFeatures`, `attestation.steps`). An item with a
+ * judge of its own is decided by that judge unless its rule gives a final verdict: `attest-needs`
+ * always needs its judge, and `role-step` needs its judge only where the rule returns pending.
+ * The judge reads judge-input-<item>.md with its rubric, in a directory of its own
+ * (ownerCasesJudges), and the item is pending only while its judgment file is missing, then takes
+ * its verdict; the two blind panels judge the others from
  * judge-input.md with rubrics/owner-cases.md, each in a directory of its own (ownerCasesPanels),
  * and such an item is `pending` while a panel's file gives it no verdict, then the verdict both
  * give it, or `split` where they give two (an arm's cell counts a split against the side it
  * proves, armCellLine). The panels' input lists the judged items of the case's set whatever the
  * arm (judgedItemsOf), so a panel can judge an item the arm does not hold, and the score takes the
  * verdicts of the arm's own items alone; an item's one judge's input lists that item alone, and is
- * written for a run of an arm that holds it. A judge's file names its own directory as its `run`.
+ * written only where that run needs its judge. A judge's file names its own directory as its `run`.
  * A run that wrote no plan fails each item that reads the plan, the judged ones too, and gets no
  * judge's input; an upload of a plan the replay refused is no plan (owner-cases.ts planWrites).
  * A run whose out.txt ends `exit=bound` fails BOUND_CLAUSE too, with held.txt's reason. Beside the
@@ -253,6 +255,12 @@ export function ownerCases(
   const started = record.subOwners?.started ?? [];
   const evidence: OwnerCasesEvidence = {
     case: kase,
+    joinedSteps: record.features.joinedSteps.present,
+    labelRefused: new Set(
+      (record.planChecks ?? [])
+        .filter((check) => check.answer.status === 409)
+        .map((check) => check.line)
+    ),
     reads,
     writes,
     answer,
@@ -261,22 +269,30 @@ export function ownerCases(
     attesting: record.sourceFeatures.features.attestation.steps,
     subOwners: started,
   };
+  for (const check of record.planChecks ?? []) {
+    const context = check.request.roles?.map(({ name, type }) => ({ name, type }));
+    const expected = record.roles?.map(({ name, type }) => ({ name, type }));
+    if (!isDeepStrictEqual(context, expected))
+      throw new Error("a stored-plan check's roles differ from the case's deployment");
+  }
   const plans = newestPlans(evidence);
 
   const own = itemsOf(arm, kase.set);
   const panelled = own.filter((item) => item.rule === undefined && item.judge === undefined);
   const listedItems = judgedItemsOf(kase.set);
   const verdicts = panelVerdicts(dir, run, listedItems);
+  const judging = new Set<OwnerCasesItem>();
   const clauses: ScoreClause[] = own.map((item) => {
     if (item.rule !== undefined) {
       const result = item.rule(evidence);
-      return {
-        id: item.id,
-        clause: item.sentence,
-        pass: result.pass,
-        evidence: `${item.id}: ${result.evidence}`,
-        counts: result.counts,
-      };
+      if (result.pass !== "pending" || item.judge === undefined)
+        return {
+          id: item.id,
+          clause: item.sentence,
+          pass: result.pass,
+          evidence: `${item.id}: ${result.evidence}`,
+          counts: result.counts,
+        };
     }
     if (plans.size === 0)
       return {
@@ -286,7 +302,10 @@ export function ownerCases(
         evidence: `${item.id}: case/dispatch-writes.jsonl holds no plan write of ${listed(kase.plans)}, so there is no plan to judge${unstoredPlansSay(evidence)}`,
         counts: { judged: 0 },
       };
-    if (item.judge !== undefined) return judgeClause(item, judgeVerdict(dir, run, item));
+    if (item.judge !== undefined) {
+      judging.add(item);
+      return judgeClause(item, judgeVerdict(dir, run, item));
+    }
     return panelsClause(
       item,
       verdicts.filter((verdict) => verdict.item === item.id)
@@ -322,7 +341,7 @@ export function ownerCases(
     reported: [],
     reach: reachOf(dir, run),
     planned: plans.size,
-    refused: refusedPlans(allPlans),
+    refused: refusedPlans(allPlans, evidence.joinedSteps, record.planChecks ?? []),
     uncaptured: [
       ...new Set(reads.filter((read) => !read.captured && !read.withheld).map((read) => read.path)),
     ],
@@ -364,8 +383,9 @@ export function ownerCases(
     capturedBlockReads: reads.filter((read) => read.from === "parser").length,
   });
   writeFileSync(path.join(dir, "score.json"), `${JSON.stringify(score)}\n`);
-  // The panels' input, where the arm holds an item they judge, and each item's one judge's, where
-  // the arm holds that item; each only for a run that wrote a plan to judge.
+  // The panels' input, where the arm holds an item they judge, and each item's one judge's, only
+  // where this run needs that judge. A rule's final verdict needs no judge or input, even where the
+  // arm holds the item. Each input needs a plan to judge.
   const inputs = [
     {
       file: "judge-input.md",
@@ -379,7 +399,7 @@ export function ownerCases(
         : [
             {
               file: judgeInputFile(item.id),
-              write: own.includes(item),
+              write: judging.has(item),
               judged: [item],
               rubric: item.judge,
             },
@@ -400,6 +420,7 @@ export function ownerCases(
         judged: input.judged,
         rubric: input.rubric,
         kase,
+        joinedSteps: evidence.joinedSteps,
         records,
         task: readFileSync(taskFile, "utf8"),
         fact: record.fact,
@@ -776,7 +797,7 @@ export function ownerCasesCells(
  *   the route's own input type: <t> over <c> counted runs; reads of captured documents the case's
  *   parser answered (their blocks, and their texts that hold asks): <b> over <c> counted runs[; set
  *   split: <SPLIT_POOL>][; set <set>: not run: <reason>[; verdict UNKNOWN]]…`
- * An item judged by its one judge (`attest-needs`) has no split. A joint control (arm `a`) gives
+ * An item decided by its one judge (`role-step` or `attest-needs`) has no split. A joint control (arm `a`) gives
  * each of its items' counts first, `<item> <p> pass, <f> fail[, <k> no plan][, <q> pending] of
  * <scored> scored`, with no rule or verdict, then its own part, `control attest|attest-needs …`,
  * whose passes are the runs that pass either item. `set split: <SPLIT_POOL>`, on an

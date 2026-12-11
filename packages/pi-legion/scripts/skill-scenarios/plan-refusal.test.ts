@@ -44,7 +44,7 @@ const table = z
 // controls.
 for (const plan of table.plans) {
   test(`the rig's copy of FromBlocks reads ${plan.name} as FromBlocks does`, () => {
-    expect(planRefusal(plan.blocks, table.document, plan.name) ?? null).toBe(plan.refused);
+    expect(planRefusal(plan.blocks, table.document, plan.name, false) ?? null).toBe(plan.refused);
   });
 }
 
@@ -80,12 +80,33 @@ test("a stored plan whose reference the record lacks is refused by name where a 
   });
   const reference = "dispatch://DEMO-21/artifact/plan-md";
   const cycle = [task("a", `${reference}#b-b`), task("b", `${reference}#b-a`)];
-  expect(() => storedPlanRefusal(stored(null, cycle))).toThrow(
+  expect(() => storedPlanRefusal(stored(null, cycle), false)).toThrow(
     `DEMO-21's plan.md (art-plan) names no reference of its document, so whether task a's parent "${reference}#b-b" names a block of it`
   );
-  expect(storedPlanRefusal(stored(reference, cycle))).toBe("parent-cycle");
-  expect(storedPlanRefusal(stored(null, [task("a", null), task("b", "#b-a")]))).toBe(
+  expect(storedPlanRefusal(stored(reference, cycle), false)).toBe("parent-cycle");
+  expect(storedPlanRefusal(stored(null, [task("a", null), task("b", "#b-a")]), false)).toBe(
     "unreadable-parent"
   );
-  expect(storedPlanRefusal(stored(null, [task("a", null)]))).toBeUndefined();
+  expect(storedPlanRefusal(stored(null, [task("a", null)]), false)).toBeUndefined();
 });
+
+// The same canonical grammar decides role credit and whole-plan refusal, including keyed parts.
+for (const [steps, accepted] of [
+  ["implementer tester+reviewer", true],
+  ["implementer:builder tester:checks+reviewer:review", true],
+  ["implementer+reviewer", true],
+  ["implementer tester++reviewer", false],
+  ["implementer +reviewer", false],
+  ["implementer reviewer+", false],
+  ["implementer tester+reviewer:", false],
+  ["implementer tester+reviewer:bad_key", false],
+  ["implementer tester:two:keys+reviewer", false],
+  ["implementer tester+Reviewer", false],
+  ["implementer tester+reviewer Bad", false],
+] as const) {
+  test(`joined grammar ${accepted ? "takes" : "refuses"} the whole plan with ${steps}`, () => {
+    const plan = stored(null, [{ id: "a", steps, parent: null, body: "Build it." }]);
+    expect(storedPlanRefusal(plan, true)).toBe(accepted ? undefined : "malformed-steps");
+    expect(storedPlanRefusal(plan, false)).toBe("malformed-steps");
+  });
+}

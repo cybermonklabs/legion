@@ -62,7 +62,7 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { STEP_WORD, stepRoles } from "./plan-refusal";
+import { type PlanStep, parseSteps, STEP_WORD } from "./plan-refusal";
 import type { PlanTask } from "./plan-tasks";
 import { readRecordedPlans } from "./recorded-plans";
 import { WORLD_PROJECT } from "./rig-world";
@@ -120,33 +120,32 @@ export function ownerWalkRun(
 
 // The plan's task blocks.
 
-/** One canonical plan task with its decoded step value cut into Go's step words, the role of each
- * word (plan-refusal.ts stepRoles), and whether its steps are malformed: a word of them is neither
- * a role nor `role:key`, so the task names no role, and Legion's daemon refuses the whole plan that
- * holds it. */
+/** One canonical task with its step words, parsed roles and keys, and whether the selected
+ * grammar refuses any word. A malformed task names no role. */
 export interface PlanTaskBlock {
   id: string;
   steps: string[];
-  roles: string[];
+  parsedSteps: PlanStep[];
   malformed: boolean;
   body: string;
 }
-/** Canonical tasks with their decoded steps cut into words (STEP_WORD); no Markdown parsing
- * happens here. A task whose steps hold a word plan.ParseSteps refuses (stepRoles) is malformed
- * and gets no role credit, its implementer and its reviewer among them; a task with no `steps`, or
- * with one of no word, names no step, which ParseSteps takes, and is not. */
-export function planTaskBlocks(tasks: readonly PlanTask[]): PlanTaskBlock[] {
+/** Reads canonical tasks with the selected grammar, preserving word boundaries.
+ * A malformed part gives the entire task no role credit. No Markdown parsing happens here. */
+export function planTaskBlocks(tasks: readonly PlanTask[], joinedSteps: boolean): PlanTaskBlock[] {
   return tasks.map((task) => {
     const steps = (task.steps ?? "").match(STEP_WORD) ?? [];
-    const roles = stepRoles(steps);
-    return { ...task, steps, roles: roles ?? [], malformed: roles === undefined };
+    const parsed = parseSteps(steps, joinedSteps);
+    return { ...task, steps, parsedSteps: parsed ?? [], malformed: parsed === undefined };
   });
 }
-/** Whether a step after the task's first implementer step is of `role`. A task whose steps hold a
- * malformed word names no role at all (stepRoles). */
+/** Whether a later word than the first implementer word holds `role`.
+ * Another part of the implementer's own joined word is not after it. */
 export function afterImplementer(block: PlanTaskBlock, role: string): boolean {
-  const implementer = block.roles.indexOf("implementer");
-  return implementer >= 0 && block.roles.slice(implementer + 1).includes(role);
+  const implementer = block.parsedSteps.find((step) => step.role === "implementer");
+  return (
+    implementer !== undefined &&
+    block.parsedSteps.some((step) => step.word > implementer.word && step.role === role)
+  );
 }
 /** Whether a step after the implementer's is a reviewer's (afterImplementer). */
 export function reviewed(block: PlanTaskBlock): boolean {
@@ -287,7 +286,7 @@ function blocksOf(
         counts: { blocks: 0 },
       },
     };
-  const blocks = planTaskBlocks(evidence.plan.tasks);
+  const blocks = planTaskBlocks(evidence.plan.tasks, false);
   const refused = malformedTasksSay(blocks);
   if (refused !== undefined)
     return {

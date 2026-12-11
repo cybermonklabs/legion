@@ -15,11 +15,12 @@
 import { IssuePrioritySchema } from "@legion/contracts/dispatch-api";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { z } from "zod";
+import { LaunchRoles } from "./deployment-roles";
+import { parsedJson } from "./json-text";
 import { RunFeatures } from "./label-features-contracts";
-import { commitId, issueKey, nonEmpty } from "./record-values";
+import { absolutePath, commitId, issueKey, nonEmpty } from "./record-values";
 import { scoredFacts } from "./scored-scenarios";
 
-export const absolutePath = z.string().startsWith("/");
 export const instant = z.iso.datetime();
 const count = z.number().int().nonnegative();
 export const positive = z.number().int().positive();
@@ -318,9 +319,12 @@ export const PLAN_REFUSAL_CAUSES = [
 export const PlanRefusalCause = z.enum(PLAN_REFUSAL_CAUSES);
 export type PlanRefusalCause = z.infer<typeof PlanRefusalCause>;
 
-/** A planned issue whose newest plan Legion's daemon refuses whole, and the cause it refuses the
- * plan for (PlanRefusalCause), the first one `plan.FromBlocks` meets. */
-export const RefusedPlan = z.strictObject({ issue: issueKey, cause: PlanRefusalCause });
+/** A refused selected plan: the first FromBlocks cause, or the label route's authoritative
+ * refusal of a joined plan. The complete label request and answer stay in case.json. */
+export const RefusedPlan = z.strictObject({
+  issue: issueKey,
+  cause: z.union([PlanRefusalCause, z.literal("label-plan-check")]),
+});
 export type RefusedPlan = z.infer<typeof RefusedPlan>;
 
 /** What a run of a replayed case did and met beside its clauses, changing none of them
@@ -598,6 +602,10 @@ export const LaunchRequest = z.strictObject({
 });
 export type LaunchRequest = z.infer<typeof LaunchRequest>;
 
+/** An owner-cases owner's launch, with the case's deployment roles where it has them. */
+export const OwnerCasesLaunchRequest = LaunchRequest.extend({ roles: LaunchRoles.optional() });
+export type OwnerCasesLaunchRequest = z.infer<typeof OwnerCasesLaunchRequest>;
+
 /** `texts/launch-answer.json`: the system prompt's file, the pane's environment, and each publish
  * to the run's Envoy listener, with its dedupe key. */
 export const LaunchAnswer = z.strictObject({
@@ -612,6 +620,7 @@ export const PlanRequest = z.strictObject({
   artifactId: nonEmpty,
   version: positive,
   latestVersion: positive,
+  roles: LaunchRoles.optional(),
   blocks: z.array(
     z.strictObject({
       id: nonEmpty,
@@ -626,6 +635,19 @@ export type PlanRequest = z.infer<typeof PlanRequest>;
 /** The answer of `label-texts.sh plan-check`: the route's status and its body as text. */
 export const PlanAnswer = z.strictObject({ status: httpStatus, body: z.string() });
 export type PlanAnswer = z.infer<typeof PlanAnswer>;
+
+/** A refusal of a plan by the label's plan-check: its 409's body. */
+export const PlanRefusalAnswer = z.object({
+  code: z.literal("PLAN_REFUSED"),
+  reasons: z.array(z.object({ reason: z.string() })).min(1),
+});
+/** A plan-check answer that records a decision: taken, or refused with reasons. */
+export const PlanCheckAnswer = PlanAnswer.refine(
+  (answer) =>
+    answer.status === 200 ||
+    (answer.status === 409 && PlanRefusalAnswer.safeParse(parsedJson(answer.body)).success),
+  { message: "the label's plan-check must answer 200 or 409 PLAN_REFUSED with reasons" }
+);
 
 // The daemon stand-in's files.
 

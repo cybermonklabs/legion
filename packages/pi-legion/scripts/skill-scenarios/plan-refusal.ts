@@ -21,10 +21,10 @@
  * parentOf, parseSteps and standInCycle. taskOf's own body refuses only what ParseSteps refuses,
  * so it has no copy of its own.
  *
- * The step grammar has its one home here: STEP_WORD and parseSteps read the words of a task's
- * `steps` for `malformed-steps` below, for the role credit of both scorers (stepRoles,
- * owner-walk.ts planTaskBlocks) and for the roles and keys owner-cases-items.ts attestRule reads,
- * so what a scorer credits and what the table holds to ParseSteps are one reading.
+ * The step grammar has its one home here: STEP_WORD and parseSteps read a task's `steps` for
+ * `malformed-steps`, both scorers' role credit (owner-walk.ts planTaskBlocks) and attestRule's
+ * keys. Each caller passes one recorded joinedSteps value to both credit and refusal accounting.
+ * The shared table holds only the unjoined grammar of current Go.
  */
 import { STEP_TASK_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import type { StoredText } from "./plan-tasks";
@@ -54,31 +54,28 @@ export const NAME_WORD = /^[a-z][a-z0-9-]*$/;
 /** The pin `@v<N>` of a reference (plan.pin). */
 const PIN = /^v[1-9][0-9]*$/;
 
-/** One step of a task as plan.ParseSteps reads it (plan.Step): its role, and the key of the agent
- * that works it, "" for a fresh agent. */
+/** One role of a task's step word: its role, its agent key ("" for a fresh agent), and the word's
+ * index. Joined parts keep the same index, so none is a step after another part of its own word. */
 export interface PlanStep {
   readonly role: string;
   readonly key: string;
+  readonly word: number;
 }
-/** Each of `words`, a task's step words (STEP_WORD) in their order, as plan.ParseSteps reads a
- * word: `role` or `role:key`, cut at its first colon, the role and the key each a NAME_WORD, so no
- * word names two roles; undefined where any word is neither, as ParseSteps then refuses the whole
- * `steps`. */
-export function parseSteps(words: readonly string[]): PlanStep[] | undefined {
+/** Reads the label's grammar: a role or role:key, or, where joinedSteps is present, those parts
+ * joined with `+`. Every role and key must be a NAME_WORD. Any malformed part refuses all words.
+ * Callers must supply the label's recorded capability, never infer absence from a missing field. */
+export function parseSteps(words: readonly string[], joinedSteps: boolean): PlanStep[] | undefined {
   const steps: PlanStep[] = [];
-  for (const word of words) {
-    const colon = word.indexOf(":");
-    const role = colon < 0 ? word : word.slice(0, colon);
-    const key = colon < 0 ? "" : word.slice(colon + 1);
-    if (!NAME_WORD.test(role) || (colon >= 0 && !NAME_WORD.test(key))) return undefined;
-    steps.push({ role, key });
+  for (const [at, word] of words.entries()) {
+    for (const part of joinedSteps ? word.split("+") : [word]) {
+      const colon = part.indexOf(":");
+      const role = colon < 0 ? part : part.slice(0, colon);
+      const key = colon < 0 ? "" : part.slice(colon + 1);
+      if (!NAME_WORD.test(role) || (colon >= 0 && !NAME_WORD.test(key))) return undefined;
+      steps.push({ role, key, word: at });
+    }
   }
   return steps;
-}
-/** The role of each of `words` in their order (parseSteps), undefined where ParseSteps refuses
- * them. */
-export function stepRoles(words: readonly string[]): string[] | undefined {
-  return parseSteps(words)?.map((step) => step.role);
 }
 
 /** url.PathUnescape of `encoded`: each percent escape, `%` and two hexadecimal digits, decoded to
@@ -165,7 +162,8 @@ function standInCycle(tasks: readonly string[], parents: ReadonlyMap<string, str
 export function planRefusal(
   blocks: readonly PlanBlock[],
   document: string | null,
-  named: string
+  named: string,
+  joinedSteps: boolean
 ): PlanRefusalCause | undefined {
   const held = new Set<string>();
   const parents = new Map<string, string>();
@@ -184,7 +182,7 @@ export function planRefusal(
     });
     if (parent === undefined) return "unreadable-parent";
     if (parent !== "") parents.set(block.id, parent);
-    if (stepRoles((block.steps ?? "").match(STEP_WORD) ?? []) === undefined)
+    if (parseSteps((block.steps ?? "").match(STEP_WORD) ?? [], joinedSteps) === undefined)
       return "malformed-steps";
     tasks.push(block.id);
   }
@@ -196,7 +194,10 @@ export function planRefusal(
  * takes. The record holds a document's `plan_task` blocks alone: no Dispatch build a case was served
  * by creates a `plan_role` block (pmdoc/schema/blocks.json creates it from block schema version 15,
  * above every such build's), so the case's parser stores no text that holds one. */
-export function storedPlanRefusal(plan: StoredText): PlanRefusalCause | undefined {
+export function storedPlanRefusal(
+  plan: StoredText,
+  joinedSteps: boolean
+): PlanRefusalCause | undefined {
   return planRefusal(
     plan.planTasks.map((task) => ({
       id: task.id,
@@ -205,6 +206,12 @@ export function storedPlanRefusal(plan: StoredText): PlanRefusalCause | undefine
       parent: task.parent,
     })),
     plan.reference,
-    `${plan.issue}'s ${plan.name} (${plan.artifact})`
+    `${plan.issue}'s ${plan.name} (${plan.artifact})`,
+    joinedSteps
   );
+}
+
+/** Whether canonical steps hold a joined word, regardless of whether its parts are valid. */
+export function hasJoinedSteps(plan: StoredText): boolean {
+  return plan.planTasks.some((task) => (task.steps ?? "").includes("+"));
 }

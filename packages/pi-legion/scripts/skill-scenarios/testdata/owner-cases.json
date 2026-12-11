@@ -225,6 +225,7 @@
     "plans": ["INFRA-6806"],
     "kind": "child",
     "set": "b2",
+    "fact": "Part of INFRA-6806's work goes on from the work of INFRA-6295's implementer (session 01a21fda-8b6c-7096-a9ab-69484b52400d), who made each broker test take a database copied from one migrated template and run in parallel, and INFRA-6295 still holds that session.",
     "served": {
       "commit": "1111111111111111111111111111111111111111",
       "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:2222222222222222222222222222222222222222222222222222222222222222",
@@ -239,6 +240,7 @@
     "plans": ["INFRA-7142"],
     "kind": "root",
     "set": "b2",
+    "fact": "Part of INFRA-7142's work goes on from the work of INFRA-5537's implementer (session 01a22d70-3604-7461-a63c-1cfc851a6adc), who began the keyword table that BM25 ranks from, and INFRA-5537 still holds that session.",
     "served": {
       "commit": "1111111111111111111111111111111111111111",
       "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:2222222222222222222222222222222222222222222222222222222222222222",

@@ -38,7 +38,7 @@
 //     The two blind panels' directories of the owner-cases run <name>, made where the work holds
 //     none (owner-cases-panels.ts ownerCasesPanels): `panel <n>: <directory>`, one a line; then the
 //     directory of the one judge of each item of the run that has one (ownerCasesJudges,
-//     `attest-needs`): `judge <item>: <directory>`. Each is
+//     `role-step` and `attest-needs`, only where their input exists): `judge <item>: <directory>`. Each is
 //     a directory of a random name that holds a copy of the run's judge-input.md alone, or of its
 //     judge-input-<item>.md as judge-input.md, under
 //     <work>/panels for the map's runs (`map`, <runs dir> <work>/maps/runs) and under
@@ -3641,10 +3641,15 @@ type CaseCell = (
 ) => string;
 
 /** Forward runs use forward-cell rather than the per-case or per-arm cell scorers. */
-type CellScenario = Exclude<ScoredScenario, ForwardScenario>;
+type CellScenario = {
+  [S in ScoredScenario]: (typeof SCORED)[S]["cell"] extends null ? never : S;
+}[ScoredScenario];
+function hasCell(scenario: ScoredScenario): scenario is CellScenario {
+  return SCORED[scenario].cell !== null;
+}
 function cellScenario(value: string): CellScenario {
   const scenario = scoredScenario(value);
-  if (scenario === "forward-only" || scenario === "forward-owner")
+  if (!hasCell(scenario))
     throw new Error(`${scenario}'s cells are decided by score.ts forward-cell`);
   return scenario;
 }

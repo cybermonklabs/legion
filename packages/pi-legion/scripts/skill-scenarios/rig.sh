@@ -4793,7 +4793,7 @@ cmd_check_stored() {
       jq -R -s 'split("\n") | map(select(length > 0) | split("\t") | {label: .[0], case: .[1]})'
   )
   cells='' status=0
-  if [ "$scenario" != forward-only ] && [ "$scenario" != forward-owner ]; then
+  if [ "$cell_command" != - ]; then
     cells=$(bun "$here/score.ts" cells "$dir/checked" "$scenario" "$counts")
     status=$?
   fi
@@ -4830,7 +4830,7 @@ cmd_check_stored() {
   while IFS=$'\t' read -r run run_scenario kase label form; do
     [ -n "$run_scenario" ] || continue
     # A forward run is in no cell of this check: its cells are decided by forward-cell.
-    case $run_scenario in forward-only | forward-owner) continue ;; esac
+    [ "$cell_command" != - ] || continue
     key=$label$'\t'$kase
     seen[$key]=$((${seen[$key]:-0} + 1))
     # A scenario whose row counts scored outcomes (owner-walk, owner-cases, separate-pod) counts
@@ -5086,15 +5086,10 @@ cmd_score() {
       [ -f "$maps/runs/$dir/rig-error.txt" ] || score_scored_run "$dir"
     done
     cmd_rows "$scored"
-    # A forward scenario's cells are decided by forward-cell.
-    case $scored in
-    forward-only | forward-owner) ;;
-    *)
-      bun "$here/score.ts" cells "$maps/runs" "$scored" || return
-      scored_scenario "$scored"
-      [ "$arms" != yes ] || bun "$here/score.ts" arms "$maps/runs"
-      ;;
-    esac
+    scored_scenario "$scored"
+    [ "$cell_command" != - ] || continue
+    bun "$here/score.ts" cells "$maps/runs" "$scored" || return
+    [ "$arms" != yes ] || bun "$here/score.ts" arms "$maps/runs"
   done
 }
 

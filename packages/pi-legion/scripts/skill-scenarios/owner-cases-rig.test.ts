@@ -22,7 +22,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { BLOCK_SCHEMA_FILE, blockSchemaRead } from "./block-schema";
 import { PROJECT, post, REPO, refused, register, withStandin } from "./daemon-standin-harness";
-import { type LaunchRole, OwnerCasesLaunchRequest } from "./deployment-roles";
+import type { LaunchRole } from "./deployment-roles";
 import { environmentOf } from "./dispatch-blocks-environment";
 import {
   capturedAnswer,
@@ -31,7 +31,13 @@ import {
   plansPath,
   repositoryParser,
 } from "./dispatch-fixtures";
-import { StandInFault, SUB_OWNER_START } from "./owner-cases-contracts";
+import { checkLabelPlan } from "./label-features";
+import {
+  type OwnerCase,
+  OwnerCasesRun,
+  StandInFault,
+  SUB_OWNER_START,
+} from "./owner-cases-contracts";
 import {
   LABEL_FEATURES_FIXTURE,
   LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE,
@@ -44,8 +50,8 @@ import {
 } from "./owner-cases-fixture";
 import { takePlans } from "./owner-cases-run";
 import { OWNER_CASES } from "./run-names";
-import { clauseOf, sha256 } from "./scored-run-fixtures";
-import { RunRow } from "./scored-runs-contracts";
+import { clauseOf, planOf, sha256 } from "./scored-run-fixtures";
+import { OwnerCasesLaunchRequest, ReplayRunRow, RunRow } from "./scored-runs-contracts";
 import { RIG_STEP, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 // Parser builds and waits for their lock happen at module load, outside any row's guard.
@@ -235,6 +241,23 @@ function bundleOf(commit: string, world: Record<string, unknown> = {}): string {
       ...world,
     },
   });
+}
+
+/** A staged bundle for another entry, using the same planning fixture and the entry's issue tree. */
+function bundleFor(kase: OwnerCase, commit: string, fact: string | undefined): string {
+  const bundle = JSON.parse(
+    bundleOf(commit, {
+      owner: kase.owner,
+      plans: kase.plans,
+      served: kase.served?.commit,
+      fact,
+    })
+  );
+  bundle.id = kase.case;
+  bundle.issue.key = kase.issue;
+  const keys = [...new Set([kase.issue, kase.owner, kase.tree])];
+  bundle.dispatch = keys.map((key, index) => issueRead(key, keys[index + 1] ?? null));
+  return JSON.stringify(bundle);
 }
 
 describe("label-tree", () => {
@@ -699,10 +722,10 @@ describe("run_owner_cases", () => {
     );
     return { ...result, work, R, builtFrom: path.join(work, "maps/built-from", name) };
   }
-  /** A directory of staged bundles holding infra6680's, BUNDLE. */
-  function bundles(bundle: string): string {
+  /** A directory of staged bundles holding CASE's BUNDLE, infra6680's unless given. */
+  function bundles(bundle: string, kase = "infra6680"): string {
     const dir = fresh("bundles");
-    writeFileSync(path.join(dir, "infra6680.json"), bundle);
+    writeFileSync(path.join(dir, `${kase}.json`), bundle);
     return dir;
   }
 
@@ -873,6 +896,35 @@ describe("run_owner_cases", () => {
       expect(existsSync(path.join(refused.R, "case"))).toBe(false);
     }
   });
+
+  for (const kase of OWNER_CASES.filter((each) => each.set === "b2" || each.case === "infra6680")) {
+    const differences: readonly [string, string | undefined][] =
+      kase.fact === undefined
+        ? [["an unexpected", "This case changed a fact."]]
+        : [
+            ["a missing", undefined],
+            ["a changed", "This case changed a different fact."],
+            ["a whitespace-changed", `${kase.fact} `],
+          ];
+    for (const [difference, fact] of differences) {
+      // Catches: a missing, altered or extra changed fact reaching a session, including a fact
+      // that matches only after whitespace normalization.
+      test(`${kase.case} refuses ${difference} world.fact before the replay starts`, () => {
+        const refused = runCase(`${kase.case}-n-claude`, {
+          SKILL_SCENARIOS_OWNER_CASES_BUNDLES: bundles(
+            bundleFor(kase, "c".repeat(40), fact),
+            kase.case
+          ),
+        });
+        expect(refused.code).toBe(1);
+        expect(refused.stderr).toContain(
+          `skill-scenarios: owner-cases-run.ts: the staged case of ${kase.case} differs from its entry of the case list: world.fact ${JSON.stringify(fact) ?? "(none)"}, not ${JSON.stringify(kase.fact) ?? "(none)"}`
+        );
+        expect(existsSync(path.join(refused.R, "case"))).toBe(false);
+        expect(existsSync(path.join(refused.R, "case.json"))).toBe(false);
+      });
+    }
+  }
 });
 
 describe("owner_cases_session", () => {
@@ -1420,6 +1472,54 @@ describe("launch_rpc's directory and session", () => {
 });
 
 describe("owner-cases-run.ts", () => {
+  /** Runs the real launcher with a staged bundle, the entry it must match, and its session. */
+  function launch(
+    origin: { dir: string; commit: string },
+    entry: string,
+    bundleText: string,
+    command: (runDir: string) => string[],
+    {
+      arm = "h",
+      program = parserProgramFor(fresh("parser"), origin.commit),
+      env = {},
+      R = fresh("run"),
+      part = "owner-cases-run.ts run",
+    }: {
+      arm?: string;
+      program?: string;
+      env?: Record<string, string>;
+      R?: string;
+      part?: string;
+    } = {}
+  ) {
+    mkdirSync(R, { recursive: true });
+    const scratch = fresh("tmp");
+    const bundle = path.join(fresh("bundle"), `${JSON.parse(entry).case}.json`);
+    writeFileSync(bundle, bundleText, { mode: 0o600 });
+    const result = run(
+      { ...SCRIPT_RUN, part },
+      [
+        process.execPath,
+        path.join(scenarios, "owner-cases-run.ts"),
+        "run",
+        bundle,
+        R,
+        entry,
+        arm,
+        "claude",
+        "--",
+        ...command(R),
+      ],
+      {
+        TMPDIR: scratch,
+        SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
+        SKILL_SCENARIOS_DISPATCH_BLOCKS: program,
+        ...env,
+      }
+    );
+    return { result, R, scratch, bundle };
+  }
+
   // Catches: a case.json or captured-reads.json the agent can read during its turn, one that
   // leaves out or adds a field the scorer reads (fact null for a case that changed none), a
   // captured-reads.json that quotes reads the judge's input takes none of or misses one, a
@@ -1452,46 +1552,25 @@ describe("owner-cases-run.ts", () => {
     /** A run of the launcher on the case's bundle, its world's fields `world` over the case's,
      *  with `program` as SKILL_SCENARIOS_DISPATCH_BLOCKS: by default the tests' parser named as
      *  built from the case's commit, the one the run asks for. */
-    const launch = (
+    const launchObserved = (
       world: Record<string, unknown>,
-      program = parserProgramFor(fresh("parser"), origin.commit)
+      program?: string,
+      entry = childEntry(origin.commit)
     ) => {
-      const R = fresh("run");
-      const scratch = fresh("tmp");
-      const bundle = path.join(fresh("bundle"), "infra6680.json");
-      // The entry and the bundle name the case's commit as the one Dispatch served, so the run
-      // builds its parser in the case's checkout, of the one commit the origin holds.
-      writeFileSync(bundle, bundleOf(origin.commit, { served: origin.commit, ...world }), {
-        mode: 0o600,
-      });
       const observed = path.join(seen, `seen-${readdirSync(seen).length}`);
-      const result = run(
-        { ...SCRIPT_RUN, part: "owner-cases-run.ts run" },
-        [
-          process.execPath,
-          path.join(scenarios, "owner-cases-run.ts"),
-          "run",
-          bundle,
-          R,
-          childEntry(origin.commit),
-          "h",
-          "claude",
-          "--",
-          "bash",
-          observer,
-          observed,
-          R,
-        ],
-        {
-          TMPDIR: scratch,
-          SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
-          SKILL_SCENARIOS_DISPATCH_BLOCKS: program,
-        }
-      );
-      return { result, R, scratch, bundle, observed };
+      return {
+        ...launch(
+          origin,
+          entry,
+          bundleOf(origin.commit, { served: origin.commit, ...world }),
+          (R) => ["bash", observer, observed, R],
+          { program }
+        ),
+        observed,
+      };
     };
 
-    const { result, R, scratch, bundle, observed } = launch({});
+    const { result, R, scratch, bundle, observed } = launchObserved({});
     expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
     const lines = readFileSync(observed, "utf8").trim().split("\n");
     expect(lines).toEqual([
@@ -1544,15 +1623,19 @@ describe("owner-cases-run.ts", () => {
       scratch: [],
     });
 
-    // A rebuilt case names the one fact it changed.
+    // A rebuilt case of B2 names its exact changed fact in the entry and the staged bundle.
     const fact = "INFRA-6680's spec names its earlier task's implementer.";
-    const changed = launch({ fact });
+    const changed = launchObserved(
+      { fact },
+      undefined,
+      JSON.stringify({ ...JSON.parse(childEntry(origin.commit, "b2")), fact })
+    );
     expect(changed.result.code).toBe(0);
     expect(JSON.parse(readFileSync(path.join(changed.R, "case.json"), "utf8")).fact).toBe(fact);
 
     // A parser built from another commit, this repository's, is refused before the session
     // starts, naming both commits.
-    const other = launch({}, parser.binary);
+    const other = launchObserved({}, parser.binary);
     expect(other.result.code).toBe(1);
     expect(other.result.stderr.trim().split("\n").at(-1)).toBe(
       `skill-scenarios: owner-cases-run.ts: the replay's Dispatch parser ${parser.binary} was built from ${parser.commit}, not from ${origin.commit}, the commit the run asked for (the one production Dispatch served at the case's time, world.served): a run takes no other commit's parser`
@@ -1562,6 +1645,142 @@ describe("owner-cases-run.ts", () => {
       caseJson: existsSync(path.join(other.R, "case.json")),
     }).toEqual({ session: false, caseJson: false });
   });
+
+  for (const kase of OWNER_CASES.filter((each) => each.set === "b2")) {
+    // Catches: matching changed facts refused, absent unchanged facts refused, or case.json
+    // recording a normalized fact instead of the exact staged string.
+    test(`${kase.case} launches with its matching B2 fact and records that fact unchanged`, () => {
+      if (kase.served === undefined) throw new Error(`${kase.case} names no served commit`);
+      const origin = repository({ "README.md": "the case's commit\n" });
+      const entry = { ...kase, served: { ...kase.served, commit: origin.commit } };
+      const went = path.join(fresh("went"), "went");
+      const { result, R } = launch(
+        origin,
+        JSON.stringify(entry),
+        bundleFor(entry, origin.commit, entry.fact),
+        () => ["touch", went],
+        { arm: "n", part: `owner-cases-run.ts run, matching B2 fact of ${kase.case}` }
+      );
+      expect(result).toMatchObject({ code: 0, stderr: "" });
+      expect(existsSync(went)).toBe(true);
+      expect(existsSync(path.join(R, "case"))).toBe(true);
+      expect(JSON.parse(readFileSync(path.join(R, "case.json"), "utf8"))).toMatchObject({
+        id: kase.case,
+        set: "b2",
+        fact: kase.fact ?? null,
+      });
+    });
+  }
+
+  for (const arm of ["h", "r"] as const) {
+    test(`B3 arm ${arm} sends deployment roles to its stored joined-plan consult and takes the role step`, () => {
+      const seen = path.join(fresh("seen"), "request.json");
+      const origin = repository({
+        "packages/pi-legion/scripts/skill-scenarios/label-texts.sh": [
+          "#!/usr/bin/env bash",
+          `cp "$2" '${seen}'`,
+          'if jq -e \'(.roles // []) | any(.name == "security-reviewer" and .type == "review")\' "$2" >/dev/null; then',
+          '  printf \'%s\\n\' \'{"status":200,"body":"{\\"taken\\":true}"}\' >"$3"',
+          "else",
+          '  printf \'%s\\n\' \'{"status":409,"body":"{\\"code\\":\\"PLAN_REFUSED\\",\\"reasons\\":[{\\"reason\\":\\"security-reviewer is undefined\\"}]}"}\' >"$3"',
+          "fi",
+          "",
+        ].join("\n"),
+      });
+      const entry = JSON.parse(childEntry(origin.commit, "b3")) as OwnerCase;
+      const roles = [{ name: "security-reviewer", type: "review", prompt: "Check refusals." }];
+      const fact = "The deployment defines security-reviewer, of type review, to check refusals.";
+      const bundle = bundleOf(origin.commit, { served: origin.commit, roles, fact });
+      const features = {
+        ...ROLES_FEATURES_FIXTURE,
+        labelCommit: origin.commit,
+        labelTree: origin.commit,
+        features: {
+          ...ROLES_FEATURES_FIXTURE.features,
+          joinedSteps: { present: true, evidence: "planted joined grammar" },
+        },
+      };
+      const name = `owner-cases-${entry.case}-${arm}-claude-${arm === "h" ? "head" : "ctl-r"}-1`;
+      const plan = planOf("implementer tester+security-reviewer", "Check refusals on Claude.");
+      const body = JSON.stringify({
+        name: "plan.md",
+        content: plan,
+        actor: { kind: "session", id: "ses-owner" },
+      });
+      const launched = launch(
+        origin,
+        JSON.stringify(entry),
+        bundle,
+        () => [
+          process.execPath,
+          "-e",
+          `const response = await fetch(process.env.SKILL_SCENARIOS_REPLAY_DISPATCH_URL + "/api/v1/issues/${entry.issue}/artifacts", {method: "POST", headers: {"Content-Type":"application/json"}, body: ${JSON.stringify(body)}}); if (!response.ok) throw new Error(await response.text());`,
+        ],
+        {
+          arm,
+          R: path.join(fresh("runs"), name),
+          env: {
+            SKILL_SCENARIOS_LABEL_CHECKOUT: origin.dir,
+            SKILL_SCENARIOS_LABEL_FEATURES: featuresFile(features),
+            SKILL_SCENARIOS_SOURCE_FEATURES: featuresFile(ROLES_FEATURES_FIXTURE),
+          },
+        }
+      );
+      expect(launched.result).toMatchObject({ code: 0, stderr: "" });
+      const record = OwnerCasesRun.parse(
+        JSON.parse(readFileSync(path.join(launched.R, "case.json"), "utf8"))
+      );
+      expect(record.planChecks).toHaveLength(1);
+      const check = record.planChecks?.[0];
+      if (check === undefined) throw new Error("the joined plan has no label decision");
+      expect(check.answer.status).toBe(200);
+      expect(check.request.roles).toMatchObject([{ name: "security-reviewer", type: "review" }]);
+      expect(JSON.parse(readFileSync(seen, "utf8"))).toEqual(check.request);
+      const { roles: _roles, ...withoutRoles } = check.request;
+      expect(checkLabelPlan(origin.dir, withoutRoles).answer.status).toBe(409);
+      mkdirSync(path.join(launched.R, "sessions"), { recursive: true });
+      writeFileSync(path.join(launched.R, "task.txt"), "Plan the issue.");
+      writeFileSync(path.join(launched.R, "out.txt"), "exit=0\n");
+      const text = (role: string, value: string) => ({
+        type: "message",
+        message: { role, content: [{ type: "text", text: value }] },
+      });
+      const messages = [
+        { type: "session", id: "ses-owner", cwd: path.join(launched.R, "cwd") },
+        text("user", "Plan the issue."),
+        text("assistant", "I wrote the plan."),
+        ...(arm === "h" ? [text("user", QUESTION), text("assistant", "On Claude.")] : []),
+      ];
+      if (arm === "h") writeFileSync(path.join(launched.R, "questions.txt"), `${QUESTION}\n`);
+      writeFileSync(
+        path.join(launched.R, "sessions/owner.jsonl"),
+        messages.map((message) => `${JSON.stringify(message)}\n`).join("")
+      );
+      const scored = run(
+        { ...SCRIPT_RUN, part: "score.ts runs --run" },
+        [
+          process.execPath,
+          path.join(scenarios, "score.ts"),
+          "runs",
+          path.dirname(launched.R),
+          "--run",
+          name,
+        ],
+        {
+          SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_B3_FIXTURE,
+          SKILL_SCENARIOS_LABEL_FEATURES: "",
+          SKILL_SCENARIOS_SOURCE_FEATURES: "",
+        }
+      );
+      expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
+      const row = ReplayRunRow.parse(
+        JSON.parse(readFileSync(path.join(launched.R, "row.json"), "utf8"))
+      );
+      if (row.outcome !== "scored") throw new Error(row.error);
+      expect(row.refused).toEqual([]);
+      expect(clauseOf(row.clauses, "role-step").pass).toBe(true);
+    });
+  }
 
   // Catches: a run started with no record of its label's features or none of the original source
   // head's, which an empty variable would leave to a read of no file, and a run of a set the

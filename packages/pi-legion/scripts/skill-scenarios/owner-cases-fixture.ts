@@ -30,6 +30,7 @@ export const LABEL_FEATURES_FIXTURE = {
   labelTree: "a".repeat(40),
   features: {
     stepAgents: { present: false, evidence: "planted plan-check: 409 keyed step" },
+    joinedSteps: { present: false, evidence: "planted plan-check: 409 joined step" },
     manyTasks: {
       present: false,
       evidence: "planted plan-check: 409 two tasks",

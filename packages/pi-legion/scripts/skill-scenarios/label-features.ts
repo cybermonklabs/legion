@@ -28,6 +28,7 @@ import {
   LaunchAnswer,
   LaunchRequest,
   PlanAnswer,
+  PlanRefusalAnswer,
   PlanRequest,
   positive,
 } from "./scored-runs-contracts";
@@ -58,6 +59,18 @@ export const FEATURE_PLANS = {
     version: 2,
     latestVersion: 2,
     blocks: [task("rig-a", { steps: "implementer reviewer:rig-agent" })],
+  }),
+  joinedSteps: PlanRequest.parse({
+    artifactId: ARTIFACT,
+    version: 2,
+    latestVersion: 2,
+    blocks: [task("rig-a", { steps: "implementer tester+reviewer" })],
+  }),
+  unjoinedSteps: PlanRequest.parse({
+    artifactId: ARTIFACT,
+    version: 2,
+    latestVersion: 2,
+    blocks: [task("rig-a", { steps: "implementer tester reviewer" })],
   }),
   manyTasks: PlanRequest.parse({
     artifactId: ARTIFACT,
@@ -101,15 +114,9 @@ const StepRoles = z.strictObject({
   line: positive,
   names: z.array(stepRole).min(1),
 });
-/** A refusal of a plan by the head's plan-check: its 409's body. */
-const PlanRefusal = z.object({
-  code: z.literal("PLAN_REFUSED"),
-  reasons: z.array(z.object({ reason: z.string() })).min(1),
-});
 
-/** The reason with which plan.Supported refuses each probed capability, as packages/daemon's
- * plan/validate.go writes it (stepReasons' stepKey, Supported's manyTasks, taskReasons' taskNeeds
- * and taskOwner); quoted() writes a short key as the bare word. Only such a reason proves absence. */
+/** Supported's capability-specific absence reasons for the probes other than joinedSteps.
+ * The joined grammar uses a paired plan-check probe, not a reason-specific gate. */
 const CAPABILITY_REFUSALS = {
   stepAgents: /^step 2 of task rig-a names the key rig-agent\./,
   manyTasks:
@@ -124,6 +131,38 @@ const INDEPENDENT_TASK_LIMITS = [
   /^the plan has 2 tasks that no task needs \(rig-a, rig-b\), and this release allows only one such task\./,
   /^the plan has 2 tasks that merge \(rig-a, rig-b\), and this release merges one task of an issue\./,
 ];
+/** Runs the label's register_plan entry and keeps its complete request and answer.
+ * Execution and unreadable answers are rig errors, never refused plans. */
+export function checkLabelPlan(
+  label: string,
+  request: PlanRequest,
+  env: Environment = process.env
+): { request: PlanRequest; answer: PlanAnswer } {
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "label-plan-check-"));
+  try {
+    const input = path.join(scratch, "request.json");
+    const output = path.join(scratch, "answer.json");
+    writeFileSync(input, JSON.stringify(request));
+    const result = Bun.spawnSync(["bash", path.join(label, ENTRY), "plan-check", input, output], {
+      cwd: label,
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (result.exitCode !== 0) {
+      const printed = `${result.stdout.toString()}${result.stderr.toString()}`;
+      const roles = printed.split("\n").find((line) => line.includes('unknown field "roles"'));
+      throw new Error(
+        roles === undefined
+          ? `label-texts.sh plan-check exited ${result.exitCode}: ${printed}`
+          : `label-texts.sh plan-check refuses the request field roles: ${roles.trim()}`
+      );
+    }
+    return { request, answer: PlanAnswer.parse(JSON.parse(readFileSync(output, "utf8"))) };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
 
 function command(label: string, argv: string[], env: Environment) {
   const result = Bun.spawnSync(argv, { cwd: label, env, stdout: "pipe", stderr: "pipe" });
@@ -146,7 +185,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
   const scratch = mkdtempSync(path.join(os.tmpdir(), "label-features-"));
   try {
     let serial = 0;
-    const entry = (verb: "launch" | "plan-check", request: unknown) => {
+    const entry = (verb: "launch", request: unknown) => {
       const prefix = path.join(scratch, String(serial++));
       const input = `${prefix}-request.json`,
         answer = `${prefix}-answer.json`;
@@ -167,18 +206,17 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
      * where it answers anything but a 409 PLAN_REFUSED), and the evidence, the request and the
      * answer. */
     const planCheck = (request: PlanRequest) => {
-      const got = entry("plan-check", request);
-      if (got.status !== 0)
-        throw new Error(`label-texts.sh plan-check exited ${got.status}: ${got.log}`);
-      const answer = PlanAnswer.parse(JSON.parse(readFileSync(got.answer, "utf8")));
-      const refusal = PlanRefusal.safeParse(answer.status === 409 ? parsedJson(answer.body) : null);
+      const { answer } = checkLabelPlan(label, request, env);
+      const refusal = PlanRefusalAnswer.safeParse(
+        answer.status === 409 ? parsedJson(answer.body) : null
+      );
       return {
         taken: answer.status === 200,
         reasons: refusal.success ? refusal.data.reasons.map(({ reason }) => reason) : [],
         evidence: `plan-check ${JSON.stringify(request)} -> ${answer.status} ${answer.body}`,
       };
     };
-    const plan = (feature: keyof typeof FEATURE_PLANS) => {
+    const plan = (feature: keyof typeof CAPABILITY_REFUSALS) => {
       const { taken, reasons, evidence } = planCheck(FEATURE_PLANS[feature]);
       if (taken) return { present: true, evidence };
       if (reasons.some((reason) => CAPABILITY_REFUSALS[feature].test(reason)))
@@ -194,6 +232,24 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
           evidence: `${evidence}; the task count is taken: only the limits on independent tasks refuse this probe`,
         };
       throw new Error(`the label did not answer the ${feature} capability probe: ${evidence}`);
+    };
+    /** The paired grammar probe: a taken joined plan proves presence. A 409 PLAN_REFUSED for it,
+     * beside a taken unjoined baseline, proves absence whatever reason the label gives. */
+    const joinedSteps = () => {
+      const joined = checkLabelPlan(label, FEATURE_PLANS.joinedSteps, env);
+      const baseline = checkLabelPlan(label, FEATURE_PLANS.unjoinedSteps, env);
+      const evidence = [joined, baseline]
+        .map(
+          ({ request, answer }) =>
+            `plan-check ${JSON.stringify(request)} -> ${answer.status} ${answer.body}`
+        )
+        .join("; ");
+      const refused =
+        joined.answer.status === 409 &&
+        PlanRefusalAnswer.safeParse(parsedJson(joined.answer.body)).success;
+      if (baseline.answer.status !== 200 || (joined.answer.status !== 200 && !refused))
+        throw new Error(`the label did not answer the joinedSteps capability probe: ${evidence}`);
+      return { present: joined.answer.status === 200, evidence };
     };
     /** Whether the head's plan-check takes ROLE's step after an implementer's as attesting it
      * (attestPlan): a 200 says it does, and a refusal one of whose reasons names attestation says
@@ -408,6 +464,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       labelTree: tree,
       features: {
         stepAgents: plan("stepAgents"),
+        joinedSteps: joinedSteps(),
         manyTasks: { ...manyTasks, needs },
         subOwners: {
           present: subPlan.present,

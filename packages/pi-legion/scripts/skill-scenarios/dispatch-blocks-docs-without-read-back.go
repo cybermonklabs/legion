@@ -1,11 +1,6 @@
-// This file is the skill-scenario rig's, not Dispatch's: one of the two forms of the read-back glue
-// through which dispatch-blocks.go answers what an edit wrote as Dispatch's edit route answers it,
-// the form for a commit whose docs package declares no editBatch.readBack and an EditOutcome that
-// holds no Written: such a commit's ApplyOps reads nothing back of a batch, and its edit route
-// answers no `written` member. dispatch-blocks-glue.ts readBackGlue selects this form from those
-// declarations, and dispatch-blocks.ts buildDispatchBlocks adds it to the docs package
-// (`go build -overlay`); dispatch-blocks-docs-with-read-back.go is the other form. It leaves out the
-// step such a commit does not take, the read-back, and calls nothing.
+// This file is the skill-scenario rig's, not Dispatch's: the read-back glue for
+// a docs package declaring neither editBatch.readBack nor EditOutcome.Written.
+// It omits the step and response member that such a commit does not provide.
 
 package docs
 

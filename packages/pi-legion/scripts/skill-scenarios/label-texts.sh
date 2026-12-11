@@ -26,7 +26,7 @@
 #       Prints the key tree_key gives the label checkout <checkout>, any label tree, which build
 #       keys a tree's binaries by: the rig's feature reader keys its records with its own
 #       checkout's script (label-features.ts labelTree), so a label whose own script has no such
-#       verb still gets the same key. It needs neither the three test files nor RIG_TEXTS_BIN.
+#       verb still gets the same key. It needs neither the test files nor RIG_TEXTS_BIN.
 #   label-texts.sh daemon <request> <ready> <status> <record>
 #       Runs TestRigDaemonLive (internal/daemon) the same way, with the four absolute paths in
 #       RIG_TEXTS_REQUEST, RIG_TEXTS_READY, RIG_TEXTS_STATUS and RIG_TEXTS_RECORD. It needs the

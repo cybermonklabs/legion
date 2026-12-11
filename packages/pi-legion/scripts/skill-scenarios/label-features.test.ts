@@ -56,8 +56,15 @@ const INDEPENDENT_LIMITS: PlanReason[] = [
   },
 ];
 const NEEDS: PlanReason = { task: "rig-b", reason: `task rig-b needs rig-a.${YET}` };
-const REFUSALS: Record<keyof typeof FEATURE_PLANS, PlanReason[]> = {
+const REFUSALS: Record<Exclude<keyof typeof FEATURE_PLANS, "unjoinedSteps">, PlanReason[]> = {
   stepAgents: [{ task: "rig-a", reason: `step 2 of task rig-a names the key rig-agent.${YET}` }],
+  joinedSteps: [
+    {
+      task: "",
+      reason:
+        'task rig-a: the step "tester+reviewer" is neither a role nor a role:key, where each matches [a-z][a-z0-9-]*.',
+    },
+  ],
   manyTasks: [TASK_COUNT, ...INDEPENDENT_LIMITS],
   needs: [NEEDS],
   subOwners: [{ task: "rig-a", reason: `task rig-a names owner.${YET}` }],
@@ -172,12 +179,13 @@ function planted({
     JSON.stringify({
       plans: [
         ...Object.entries(FEATURE_PLANS).map(([name, request]) => {
+          if (name === "unjoinedSteps") return { request, answer: TAKEN };
           const enabled =
             on &&
             (only === undefined || name === only || (only === "manyTasks" && name === "needs"));
           return {
             request,
-            answer: enabled ? TAKEN : refused(REFUSALS[name as keyof typeof FEATURE_PLANS]),
+            answer: enabled ? TAKEN : refused(REFUSALS[name as keyof typeof REFUSALS]),
           };
         }),
         ...(stepRoles ?? [])
@@ -244,7 +252,14 @@ function requestsSeen(entryDir: string): unknown[] {
     .map((line) => JSON.parse(line));
 }
 
-for (const feature of ["stepAgents", "manyTasks", "subOwners", "roles", "attestation"] as const) {
+for (const feature of [
+  "stepAgents",
+  "joinedSteps",
+  "manyTasks",
+  "subOwners",
+  "roles",
+  "attestation",
+] as const) {
   test(`feature ${feature} reads the planted answer, not a cause name`, () => {
     for (const on of [true, false]) {
       const fixture = planted({
@@ -255,13 +270,19 @@ for (const feature of ["stepAgents", "manyTasks", "subOwners", "roles", "attesta
       expect(record.features[feature].present).toBe(on);
       expect(record.features[feature].evidence.length).toBeGreaterThan(0);
       const seen = requestsSeen(fixture.entryDir);
-      if (feature === "stepAgents" || feature === "manyTasks") {
+      if (feature === "stepAgents" || feature === "joinedSteps" || feature === "manyTasks") {
         expect(seen).toContainEqual(FEATURE_PLANS[feature]);
         expect(record.features[feature].evidence).toContain(on ? "200" : "409");
         if (!on) {
           expect(record.features[feature].evidence).toContain("planted feature refusal");
           expect(record.features[feature].evidence).toContain(REFUSALS[feature][0]?.reason);
         }
+      }
+      if (feature === "joinedSteps") {
+        expect(seen).toContainEqual(FEATURE_PLANS.unjoinedSteps);
+        expect(record.features.joinedSteps.evidence).toContain(
+          `plan-check ${JSON.stringify(FEATURE_PLANS.unjoinedSteps)} -> 200 ${TAKEN.body}`
+        );
       }
       if (feature === "subOwners") {
         expect(seen).toContainEqual(FEATURE_PLANS.subOwners);
@@ -304,6 +325,48 @@ test("subOwners preserves admission with a missing composer; declarations in com
     });
     if (route && !composer)
       expect(subOwners.evidence).toContain("incomplete: missing ComposeSubOwner");
+  }
+});
+
+test("joinedSteps records absence for grammar and Supported refusals when the unjoined baseline is taken", () => {
+  for (const reasons of [
+    REFUSALS.joinedSteps,
+    [{ task: "rig-a", reason: "the joined step is not carried out by this release" }],
+  ]) {
+    const fixture = planted({ on: false });
+    plantAnswer(fixture.entryDir, "joinedSteps", refused(reasons));
+    const feature = readLabelFeatures(fixture.label, fixture.env).features.joinedSteps;
+    expect(feature.present).toBe(false);
+    expect(feature.evidence).toContain(JSON.stringify(FEATURE_PLANS.joinedSteps));
+    expect(feature.evidence).toContain(JSON.stringify(FEATURE_PLANS.unjoinedSteps));
+    expect(feature.evidence).toContain(reasons[0]?.reason);
+  }
+});
+
+test("joinedSteps treats an unknown answer or a refused unjoined baseline as a rig error", () => {
+  for (const [feature, answer] of [
+    ["joinedSteps", { status: 400, body: '{"code":"BAD_REQUEST"}' }],
+    ["joinedSteps", { status: 500, body: refused(REFUSALS.joinedSteps).body }],
+    ["joinedSteps", { status: 409, body: '{"code":"PLAN_REFUSED","reasons":[]}' }],
+    ["unjoinedSteps", refused(REFUSALS.joinedSteps)],
+  ] as const) {
+    const fixture = planted({ on: true });
+    plantAnswer(fixture.entryDir, feature, answer);
+    expect(() => readLabelFeatures(fixture.label, fixture.env)).toThrow(
+      "the label did not answer the joinedSteps capability probe"
+    );
+  }
+});
+
+test("a cached feature record without joinedSteps, or with an unrecognized feature, fails explicitly", () => {
+  const fixture = planted({ on: false });
+  const cache = fresh("cache");
+  const target = keptLabelFeatures(fixture.label, cache, fixture.env);
+  const record = JSON.parse(readFileSync(target, "utf8"));
+  const { joinedSteps: _joinedSteps, ...old } = record.features;
+  for (const features of [old, { ...record.features, unrecognized: true }]) {
+    writeFileSync(target, JSON.stringify({ ...record, features }));
+    expect(() => keptLabelFeatures(fixture.label, cache, fixture.env)).toThrow();
   }
 });
 

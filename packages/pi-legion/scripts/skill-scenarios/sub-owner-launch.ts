@@ -8,9 +8,8 @@
  * it to the label for each sub-owner a run starts (owner-cases-run.ts).
  */
 import { z } from "zod";
-import { OwnerCasesLaunchRequest } from "./deployment-roles";
 import { nonEmpty, taskId } from "./record-values";
-import { LaunchAnswer, PlanRequest } from "./scored-runs-contracts";
+import { LaunchAnswer, OwnerCasesLaunchRequest, PlanRequest } from "./scored-runs-contracts";
 
 /** The claim of a task's sub-owner: the tree, the issue whose plan holds the task, the role
  * `sub-owner` (`claim.RoleSubOwner`), and the task's id. The label makes the claim's own token

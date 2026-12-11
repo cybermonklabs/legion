@@ -9,9 +9,8 @@ import { z } from "zod";
 import { DeploymentRoles } from "./deployment-roles";
 import { RunFeatures } from "./label-features-contracts";
 import { StoredText } from "./plan-tasks";
-import { commitId, issueKey, nonEmpty, taskId } from "./record-values";
+import { absolutePath, commitId, issueKey, nonEmpty, taskId } from "./record-values";
 import {
-  absolutePath,
   approvalPath,
   DispatchCodeRefusal,
   family,
@@ -19,6 +18,8 @@ import {
   instant,
   OWNER_WALK_KINDS,
   ParserBuilt,
+  PlanCheckAnswer,
+  PlanRequest,
   positive,
 } from "./scored-runs-contracts";
 
@@ -39,9 +40,9 @@ const ownerCaseName = (key: string, set: OwnerCasesSet) =>
 /** One case of `worlds/owner-cases/cases.json`: its name, its first planned issue, the issue the
  * owner is the architect of (the one its session's title names, "Legion architect · <key>"), the
  * root of the owner's tree, every planned issue (the first planned issue first), the kind of owner,
- * the set, what production Dispatch served at the turn's start
- * (`served`), and for a case of split the turn's own links (`links`). A root owner's tree is its
- * own issue.
+ * the set, what production Dispatch served at the turn's start (`served`), the exact changed fact
+ * of a rebuilt case of B2 (`fact`, absent where it changes none), and for a case of split the
+ * turn's own links (`links`). A root owner's tree is its own issue.
  *
  * `served` is the deployment's last successful apply of Dispatch's server image that ended before
  * the turn's start: `image`, the image that apply ran, by its digest; `commit`, the
@@ -66,6 +67,7 @@ export const OwnerCase = z
     plans: z.array(issueKey).min(1),
     kind: z.enum(OWNER_WALK_KINDS),
     set: z.enum(OWNER_CASES_SETS),
+    fact: nonEmpty.optional(),
     served: z
       .strictObject({
         commit: commitId,
@@ -86,6 +88,8 @@ export const OwnerCase = z
     if (new Set(kase.plans).size !== kase.plans.length) fault("plans", "an issue is planned twice");
     if (kase.kind === "root" && kase.tree !== kase.owner)
       fault("tree", `a root owner's tree is its own issue, ${kase.owner}, not ${kase.tree}`);
+    if (kase.set !== "b2" && kase.fact !== undefined)
+      fault("fact", `a case of ${kase.set} names no entry fact`);
     if (kase.set !== "split") {
       if (kase.served === undefined)
         fault(
@@ -197,6 +201,17 @@ const SubOwners = z
       });
   });
 
+/** The label's decision on a selected stored joined plan. Its line and exact markdown bind the
+ * request and answer to that final stored state, including a sub-owner's plan. */
+export const JoinedPlanCheck = z.strictObject({
+  issue: issueKey,
+  line: positive,
+  markdown: z.string(),
+  request: PlanRequest,
+  answer: PlanCheckAnswer,
+});
+export type JoinedPlanCheck = z.infer<typeof JoinedPlanCheck>;
+
 /** `case.json` of an owner-cases run, which its launcher writes: the case's name (`id`), its first
  * planned issue, its kind and set, the run's arm and family, the turn's start (`at`), the commit
  * the case is rebuilt at, the commit the replay's Dispatch parser was built from (`parser`,
@@ -215,7 +230,8 @@ const SubOwners = z
  * where every end stood at the turn's start), which a case of split alone gives and must give, with
  * its fact, so a case that turned no issue into a task says why: its turn filed every end; and the
  * run's sub-owners (SubOwners), which a run names exactly where the original source head holds
- * sub-owners. */
+ * sub-owners; and, exactly where the run label takes joined steps, each selected stored joined
+ * plan's label decision (`planChecks`). */
 export const OwnerCasesRun = z
   .strictObject({
     id: nonEmpty,
@@ -233,8 +249,17 @@ export const OwnerCasesRun = z
     tasks: z.array(TurnedTask).optional(),
     filed: z.array(issueKey).optional(),
     subOwners: SubOwners.optional(),
+    planChecks: z.array(JoinedPlanCheck).optional(),
   })
   .superRefine((run, context) => {
+    // A malformed feature record has its own issue; this check reads only a parsed feature.
+    if ((run.planChecks !== undefined) !== (run.features.joinedSteps?.present === true))
+      context.addIssue({
+        code: "custom",
+        path: ["planChecks"],
+        message:
+          "joinedSteps present requires the label's stored-plan checks, and absence names none",
+      });
     const faults = rolesAndFactFaults(run.set, {
       roles: run.roles !== undefined,
       fact: run.fact !== null,

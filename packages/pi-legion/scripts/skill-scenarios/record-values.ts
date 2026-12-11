@@ -2,6 +2,8 @@ import { STEP_TASK_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { z } from "zod";
 
 export const nonEmpty = z.string().min(1);
+/** An absolute filesystem path or API route. */
+export const absolutePath = z.string().startsWith("/");
 /** A whole git commit id, as `git rev-parse` prints it. */
 export const commitId = z.string().regex(/^[0-9a-f]{40}$/);
 /** A Dispatch issue key, `<PROJECT>-<n>`. */

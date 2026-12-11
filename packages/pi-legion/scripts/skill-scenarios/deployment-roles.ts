@@ -7,8 +7,7 @@
  */
 import { isLegionRole, isStepRole } from "@legion/contracts/legion-roles";
 import { z } from "zod";
-import { nonEmpty } from "./record-values";
-import { absolutePath, LaunchRequest } from "./scored-runs-contracts";
+import { absolutePath, nonEmpty } from "./record-values";
 
 /** Legion's five types of a step, one of which each role of a deployment has (packages/daemon's
  * config/roles.go builtinTypes). */
@@ -52,14 +51,8 @@ export const LaunchRole = z.strictObject({
 });
 export type LaunchRole = z.infer<typeof LaunchRole>;
 
-/** The launch request of an owner-cases owner (owner-cases.sh owner_cases_launch): the rig's
- * LaunchRequest, and for a case of B3 `roles`, the roles its deployment defines, each named once,
- * which owner-cases-run.ts writes to `<run>/roles.json` (rolesFile). */
-export const OwnerCasesLaunchRequest = LaunchRequest.extend({
-  roles: z
-    .array(LaunchRole)
-    .min(1)
-    .refine(eachNamedOnce, { message: "roles must name each role once" })
-    .optional(),
-});
-export type OwnerCasesLaunchRequest = z.infer<typeof OwnerCasesLaunchRequest>;
+/** The deployment context shared by owner launches and plan-check requests. */
+export const LaunchRoles = z
+  .array(LaunchRole)
+  .min(1)
+  .refine(eachNamedOnce, { message: "roles must name each role once" });

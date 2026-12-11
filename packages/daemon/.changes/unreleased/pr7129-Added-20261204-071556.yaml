@@ -22,6 +22,10 @@ body: |-
     matched, never the matched text or its line. The rebuild tool's stage
     (`packages/pi-legion/scripts/skill-scenarios/rebuild.ts`) runs it for a planning case that sets
     `world.scan: "credentials"`.
+    `TestRigPlanCheck`, the label's entry of the rig's `label-texts.sh plan-check`, takes an
+    optional `roles` list, each `{name, type, promptFile}` as the rig's launch request names a
+    deployment's role, and judges the plan through `register_plan` against Legion's roles and
+    those. A request with no `roles` is judged against Legion's roles alone, as before.
 time: 2026-12-04T07:15:56Z
 custom:
     Issue: pr7129
