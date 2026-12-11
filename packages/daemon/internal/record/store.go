@@ -5636,8 +5636,7 @@ func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchPro
 	if err != nil {
 		return nil, err
 	}
-	return storetext.LiveRead(ctx, tx, func() ([]string, error) {
-		rows, err := tx.Query(ctx, `with roots as materialized (select distinct key from (`+storetext.ShownRoots+`) selected_roots),
+	rows, err := tx.Query(ctx, `with roots as materialized (select distinct key from (`+storetext.ShownRoots+`) selected_roots),
 			live_issues as materialized (
 				select c.issue from claims c
 				where not c.retired and strpos(c.issue, '-') > 0 and c.issue collate "C" >= ($2 || '-') collate "C"
@@ -5660,15 +5659,14 @@ func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchPro
 				) c where l.project = $1 and l.authority = 'operator' and l.cleanup_confirmed_at is null
 					and starts_with(c.issue, $2 || '-') and c.updated_at >= $4
 			) shown order by issue`, project, dispatchProject, now, since, roleHoldingStates, roleHoldingSources)
-		if err != nil {
-			return nil, fmt.Errorf("read the issues of %s with a recent claim: %w", dispatchProject, err)
-		}
-		issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return nil, fmt.Errorf("read the issues of %s with a recent claim: %w", dispatchProject, err)
-		}
-		return issues, nil
-	})
+	if err != nil {
+		return nil, fmt.Errorf("read the issues of %s with a recent claim: %w", dispatchProject, err)
+	}
+	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the issues of %s with a recent claim: %w", dispatchProject, err)
+	}
+	return issues, nil
 }
 
 // QueuedMergeForwardAsk is Store.QueuedMergeForwardAsk: a delivered or ended row has left the
