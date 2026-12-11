@@ -84,8 +84,8 @@ func TestTheLaunchsBootTokenReportsTheSameClaimsTurns(t *testing.T) {
 // A pane left running from a launch the claim has replaced still holds that launch's boot token,
 // and its provider's refusals are not the current pane's: the route refuses the token a relaunch
 // left behind, exactly as the shim's hello on that token is refused, and refuses a report for any
-// generation but the one its launch was minted for. Either would otherwise walk a working claim
-// to the launch failure limit and abandon the session it is working in.
+// generation but the one its launch was minted for. Neither report belongs to the current
+// launch, so neither may change its recorded outcomes.
 func TestATurnOutcomeFromAReplacedLaunchIsRefusedAndRecordsNothing(t *testing.T) {
 	h := newHarness(t)
 	token, first := h.launch("LEGION-209", claim.RoleImplementer)

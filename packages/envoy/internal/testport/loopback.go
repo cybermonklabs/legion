@@ -32,9 +32,9 @@ func ListenLoopback() (net.Listener, error) {
 // LoopbackPorts answers an address LoopbackIP picks and n ports on it the kernel chose, for a
 // process other than this one to bind, such as the host side of a port Docker publishes. Docker,
 // asked for port 0 on an address, picks the port from its own record of what it has published
-// there, so it can pick one already held and refuse the start with
-// "failed to listen on TCP socket: address already in use". The kernel, asked for port 0, never
-// hands out a port that is held.
+// there, not every port another process holds. A collision reports
+// "failed to listen on TCP socket: address already in use". The kernel, asked for port 0,
+// never hands out a port that is held.
 // The probes are closed before LoopbackPorts returns, so another program can take one of the
 // ports before the caller's process binds it: a caller retries a bind refused for that
 // (AddressInUse) on a fresh address and fresh ports. That freed-port race is the class Refused

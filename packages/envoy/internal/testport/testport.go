@@ -1,7 +1,6 @@
 // Package testport is a loopback address that refuses every dial for as long as the test that
 // asked for it runs. A test that needs a peer that is not there takes one rather than the address
-// of a server or listener it closed: another process can bind a freed port and answer a dial meant
-// for the closed server, HTTP included.
+// of a server or listener it closed: a freed port is any process's to take.
 //
 // The daemon module keeps the same file at packages/daemon/internal/testport/testport.go. The two
 // are copies, not one package imported twice, for the reason packages/envoy/internal/testtmp gives:
