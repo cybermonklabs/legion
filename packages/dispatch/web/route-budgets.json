@@ -1,0 +1,23 @@
+{
+  "inbox": 20000,
+  "answers": 25184,
+  "replies": 20000,
+  "agents": 55543,
+  "broadcasts": 21801,
+  "broadcast": 29153,
+  "agent-live": 20000,
+  "agent-artifact": 26072,
+  "machines": 24057,
+  "machine": 34562,
+  "issue": 335411,
+  "priorities": 124140,
+  "priority": 132365,
+  "project": 163369,
+  "project-document": 28940,
+  "machine-login": 20000,
+  "settings": 74350,
+  "delivery": 100014,
+  "pipeline": 39148,
+  "person": 22543,
+  "not-found": 20000
+}
