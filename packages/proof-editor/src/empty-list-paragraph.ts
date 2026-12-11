@@ -58,7 +58,7 @@ function withoutEmptyParagraph(item: ProseMirrorNode): ProseMirrorNode {
  *  item into such a task. `isEmptyParagraph` accounts for the last break Milkdown drops and the
  *  final run of hard breaks the writer omits. */
 function isEmptiedTaskBeforeBlock(item: ProseMirrorNode): boolean {
-  return item.attrs.checked != null && item.childCount >= 2 && isEmptyParagraph(item.firstChild);
+  return item.attrs.checked != null && item.childCount >= 2 && opensWithEmptyParagraph(item);
 }
 
 /**

@@ -181,6 +181,9 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		// The writing differs from the first only where that one wrote underscores.
 		if r.err == nil && string(r.b.Bytes()[from:]) != written {
 			starredNeeds := runNeedsOf(nodes, context, starredFused, r.misflanked(from))
+			// This search reads each writing whole, as a run's with no cut: segments.read records
+			// what each group read back as for spellBySegment, which has run, and nothing after
+			// this writes the run by segments.
 			segments = nil
 			starredSpellings := starSpaces(runSpellings(starredNeeds))
 			if keepsDeeper(append([]runSpelling{starred}, starredSpellings...)) ||

@@ -139,18 +139,19 @@ func TestAnUploadOfAnItalicSpaceThenABoldXStoresBothMarks(t *testing.T) {
 	}
 }
 
-// A tab under bold whose stored bold also holds the word before it keeps main's writing, and a tab
-// whose bold holds the tab alone keeps the underscores R6 writes, in a paragraph, a quote and a list
-// item. The first tree is input 534 of the review's generated sweep: bold x (`*`), bold-italic `!`
-// (bold `_`, italic `*`), bold-italic `d` (bold `*`, italic `_`) and the tab under bold (`*`).
-// Render merges `!` and `d`, whose marks differ only in their markers, into one text that carries
-// the marks of `!`, and that text's end keeps the bold of `d` (runEnds), which the tab's bold
-// continues, so the tab is a space inside a mark that also holds words. The control stores `!!` as
-// one run under the marks of `!`, so the tree Render writes is the first one's but for that end,
-// and the tab's bold holds the tab alone. Each writing reads back in Go's reader as the tree, and
-// the layout's splice of the block and the exchange write it as Render does. Only Go's writer is
-// asked: how the browser writers write a space at the edge of a mark is not part of this rule.
-func TestATabUnderABoldThatAlsoHoldsAMergedWordKeepsMainsWriting(t *testing.T) {
+// A tab under bold whose stored bold also holds the word before it is written with `*`, as a space
+// inside a mark that also holds words is (spaceOnlyMark), and a tab whose bold holds the tab alone
+// keeps the underscores chooseDelimiters writes, in a paragraph, a quote and a list item. The first
+// tree is bold x (`*`), bold-italic `!` (bold `_`, italic `*`), bold-italic `d` (bold `*`, italic
+// `_`) and the tab under bold (`*`). Render merges `!` and `d`, whose marks differ only in their
+// markers, into one text that carries the marks of `!`, and that text's end keeps the bold of `d`
+// (runEnds), which the tab's bold continues, so the tab is a space inside a mark that also holds
+// words. The control stores `!!` as one run under the marks of `!`, so the tree Render writes is
+// the first one's but for that end, and the tab's bold holds the tab alone. Each writing reads back
+// in Go's reader as the tree, and the layout's splice of the block and the exchange write it as
+// Render does. Only Go's writer is asked: how the browser writers write a space at the edge of a
+// mark is not part of this rule.
+func TestATabUnderABoldThatAlsoHoldsAMergedWordIsWrittenWithAsterisks(t *testing.T) {
 	t.Parallel()
 	for _, tree := range []struct {
 		name  string
@@ -160,10 +161,10 @@ func TestATabUnderABoldThatAlsoHoldsAMergedWordKeepsMainsWriting(t *testing.T) {
 	}{
 		{"the tab's bold also holds d", func() []*Node { return mergedTailThenTab("d") }, "**&#120;*****!&#100;*****&#9;**"},
 		{"the tab's bold holds the tab alone", func() []*Node {
-			return []*Node{textNode("!!", []Mark{storedMark("strong", "_"), storedMark("emphasis", "*")}), textNode("\t", []Mark{storedMark("strong", "*")})}
+			return []*Node{textNode("!!", []Mark{strongMark("_"), emphasisMark("*")}), textNode("\t", []Mark{strongMark("*")})}
 		}, "***!!***__&#9;__"},
 	} {
-		for _, container := range []struct{ name, seed, markers string }{{"a paragraph", "X\n", ""}, {"a quote", "> X\n", "> "}, {"a list item", "- X\n", "- "}} {
+		for _, container := range inlineContainers {
 			t.Run(tree.name+", in "+container.name, func(t *testing.T) {
 				t.Parallel()
 				doc := holdingInline(t, container.seed, tree.nodes())
@@ -193,11 +194,11 @@ func TestATabUnderABoldThatAlsoHoldsAMergedWordKeepsMainsWriting(t *testing.T) {
 // asWritten and the heading writer make of that text: a U+0000 in it, written as U+FFFD in a copy
 // (nulsWrittenTree); a line feed in it, after which it is written in pieces around a hard break
 // (writtenLineBreaks); and a heading that holds a hard break, whose lines are written setext at
-// level 2 and whose break is written as a space at level 3 (hardBreaksAsSpaces). Each tree is input
-// 534's, the tab's bold holding `d`, so the tab is a space inside a mark that also holds words and
-// no writing of it holds an underscore. The layout's splice writes each block as Render does, the
-// exchange writes no underscore either, and the U+0000 is written as the same tree holding U+FFFD in
-// its place is, which asWritten copies nothing of.
+// level 2 and whose break is written as a space at level 3 (hardBreaksAsSpaces). Each tree is built
+// on mergedTailThenTab, the tab's bold holding `d`, so the tab is a space inside a mark that also
+// holds words and no writing of it holds an underscore. The layout's splice writes each block as
+// Render does, the exchange writes no underscore either, and the U+0000 is written as the same tree
+// holding U+FFFD in its place is, which asWritten copies nothing of.
 func TestTheEndOfAMergedTextOutlivesEachCopyOfIt(t *testing.T) {
 	t.Parallel()
 	hardBreak := func() *Node {
@@ -270,9 +271,9 @@ func TestTheEndOfAMergedCodeTextOutlivesItsSplitInATableCell(t *testing.T) {
 		t.Run(cell.name, func(t *testing.T) {
 			t.Parallel()
 			cellNodes := []*Node{
-				textNode(cell.first, []Mark{storedMark("strong", "_"), code}),
-				textNode(cell.last, []Mark{storedMark("strong", "*"), code}),
-				textNode(" ", []Mark{storedMark("strong", "*")}),
+				textNode(cell.first, []Mark{strongMark("_"), code}),
+				textNode(cell.last, []Mark{strongMark("*"), code}),
+				textNode(" ", []Mark{strongMark("*")}),
 			}
 			doc := holdingInline(t, "| X |\n| - |\n| c |\n", cellNodes)
 			got, err := Render(doc)
@@ -306,37 +307,55 @@ func spliceBeforeAParagraph(t *testing.T, seed string, nodes []*Node) {
 	spliceCase(t, "the block written again", holdingInline(t, seed, []*Node{textNode("X", nil)}), map[int]*Node{0: holdingInline(t, seed, nodes).Children[0]}, true)
 }
 
-// storedMark is a strong or an emphasis mark storing marker, as a transaction can set it.
-func storedMark(kind, marker string) Mark {
-	if kind == "strong" {
-		return Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some(marker)}}}
-	}
+// strongMark is a strong mark storing marker, as a transaction can set it.
+func strongMark(marker string) Mark {
+	return Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some(marker)}}}
+}
+
+// emphasisMark is an emphasis mark storing marker, as a transaction can set it.
+func emphasisMark(marker string) Mark {
 	return Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some(marker)}}}
 }
 
-// mergedTailThenTab is input 534 of the review's generated sweep with d its fourth text's: bold
-// x (`*`), bold-italic `!` (bold `_`, italic `*`), bold-italic d (bold `*`, italic `_`) and a tab
-// under bold (`*`), the tab's bold continuing d's.
+// mergedTailThenTab is bold x (`*`), bold-italic `!` (bold `_`, italic `*`), bold-italic d (bold
+// `*`, italic `_`) and a tab under bold (`*`), the tab's bold continuing d's.
 func mergedTailThenTab(d string) []*Node {
 	return []*Node{
-		textNode("x", []Mark{storedMark("strong", "*")}),
-		textNode("!", []Mark{storedMark("strong", "_"), storedMark("emphasis", "*")}),
-		textNode(d, []Mark{storedMark("strong", "*"), storedMark("emphasis", "_")}),
-		textNode("\t", []Mark{storedMark("strong", "*")}),
+		textNode("x", []Mark{strongMark("*")}),
+		textNode("!", []Mark{strongMark("_"), emphasisMark("*")}),
+		textNode(d, []Mark{strongMark("*"), emphasisMark("_")}),
+		textNode("\t", []Mark{strongMark("*")}),
 	}
 }
 
 // holdingInline is seed, read with block ids, with the children of the textblock that holds its X
-// set to nodes.
+// set to nodes (setInline).
 func holdingInline(t *testing.T, seed string, nodes []*Node) *Node {
 	t.Helper()
 	doc, err := ParseWithBlockIDs(seed, counterBlockIDs())
 	if err != nil {
 		t.Fatalf("ParseWithBlockIDs(%q): %v", seed, err)
 	}
-	path := wordPath(t, doc, "X")
-	path[len(path)-2].Children = nodes
+	setInline(nodes)(t, doc)
 	return doc
+}
+
+// setInline is the edit that sets the children of the textblock that holds the document's X to
+// nodes.
+func setInline(nodes []*Node) treeEdit {
+	return func(t *testing.T, doc *Node) {
+		t.Helper()
+		path := wordPath(t, doc, "X")
+		path[len(path)-2].Children = nodes
+	}
+}
+
+// inlineContainers is the containers a paragraph set with setInline stands in: each with its seed,
+// whose X is that paragraph's, and the markers Go writes before the paragraph's line.
+var inlineContainers = []struct{ name, seed, markers string }{
+	{"a paragraph", "X\n", ""},
+	{"a quote", "> X\n", "> "},
+	{"a list item", "- X\n", "- "},
 }
 
 // spreadWant is what a test asserts of the spread one item reads back with
@@ -1076,12 +1095,6 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 
 	// A transaction can set an attention mark's marker to `_`, which Parse normalizes to `*`.
 	// Build these runs directly so each writer receives the marker attributes the editor holds.
-	strongMark := func(marker string) Mark {
-		return Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some(marker)}}}
-	}
-	emphasisMark := func(marker string) Mark {
-		return Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some(marker)}}}
-	}
 	bold := func(value, marker string) *Node {
 		return textNode(value, []Mark{strongMark(marker)})
 	}
@@ -1102,103 +1115,80 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		{"Ze, italic d (`_`), a bold space (`*`) and More", []*Node{textNode("Ze", nil), italic("d", "_"), bold(" ", "*"), textNode("More", nil)}},
 		{"snake, bold case (`_`), an italic space (`*`) and x", []*Node{textNode("snake", nil), bold("case", "_"), italic(" ", "*"), textNode("x", nil)}},
 	} {
-		add(writerTreeRow{name: input.name}, "X\n", func(t *testing.T, doc *Node) {
-			t.Helper()
-			path := wordPath(t, doc, "X")
-			path[len(path)-2].Children = input.nodes
-		})
+		add(writerTreeRow{name: input.name}, "X\n", setInline(input.nodes))
 	}
 
-	// An emoji, a flag or a ZWJ sequence at the edge of a word mark beside a mark of only a space, in
-	// a paragraph, a quote and a list item. Go's reader counts the character as punctuation, and the
-	// engine reads one UTF-16 unit of it, which is neither whitespace nor punctuation to it, so each
-	// writer writes each delimiter beside it to open or close in both readers. In the last input the
-	// italic covers the space and the emoji, so Milkdown moves the space out of that mark, and both
-	// browser writers write the space unmarked (proofRead); Go keeps the italic on the space and
-	// writes the emoji after the fused run `****` as a character reference
-	// (closesBeforeAstralPunctuation). The live editor writes the `x` after `***😀***` unencoded,
-	// which Go's reader reads as text: a delimiter at a punctuation boundary between a mark that
-	// holds words and the text outside it, which the repair of the inline writers fixes, so for those
-	// three rows the engine alone reads that writing back (liveUnreadInGo). Each row also gives the
-	// exact line Go writes.
-	setInline := func(nodes []*Node) treeEdit {
-		return func(t *testing.T, doc *Node) {
-			t.Helper()
-			path := wordPath(t, doc, "X")
-			path[len(path)-2].Children = nodes
-		}
-	}
 	// A bold or italic mark whose stored marker differs from the one beside it is closed and opened
-	// again, beside a mark of only spaces or tabs: the review's input of bold Zed (`_`), a bold-italic
-	// space (`*`) and bold More (`*`) in a paragraph, a quote and a list item, and the inputs its
-	// generated sweep found that this renderer read back wrong where the one before it did not, each
-	// in its own container. Every writer's Markdown reads back in both readers with every mark, and
-	// no delimiter as text; goWrites is the paragraph's line as Go writes it, after the container's
-	// markers. Both readers read every marker as `*`, so the two Zed texts of sweep 11, whose marks
-	// differ only in their markers, read back as one text (asMarkdownHoldsIt).
-	boldItalic := func(value, strongMarker, emphasisMarker string) *Node {
-		return textNode(value, []Mark{strongMark(strongMarker), emphasisMark(emphasisMarker)})
+	// again, beside a mark of only spaces or tabs: bold Zed (`_`), a bold-italic space (`*`) and bold
+	// More (`*`) in a paragraph, a quote and a list item, and the inputs of a generated sweep over
+	// mixed markers (mixed-marker sweep), each in its own container. Every writer's Markdown reads
+	// back in both readers with every mark, and no delimiter as text; goWrites is the paragraph's line
+	// as Go writes it, after the container's markers. Both readers read every marker as `*`, so the
+	// two Zed texts of sweep 11, whose marks differ only in their markers, read back as one text
+	// (asMarkdownHoldsIt).
+	boldItalic := func(value, marker string) *Node {
+		return textNode(value, []Mark{strongMark(marker), emphasisMark(marker)})
 	}
 	for _, input := range []struct {
 		name, container, goWrites string
 		nodes                     []*Node
 	}{
 		{"bold Zed marked _, a bold-italic space marked *, bold More marked *", "", "**Ze&#100;*****&#32;*&#77;ore**", []*Node{
-			bold("Zed", "_"), boldItalic(" ", "*", "*"), bold("More", "*"),
+			bold("Zed", "_"), boldItalic(" ", "*"), bold("More", "*"),
 		}},
 		{"mixed-marker sweep 1: an italic double space, bold-italic x and an italic flag", "a list item", "*&#32;&#32;****x****🇺🇸*", []*Node{
-			italic("  ", "*"), boldItalic("x", "_", "_"), italic("🇺🇸", "*"),
+			italic("  ", "*"), boldItalic("x", "_"), italic("🇺🇸", "*"),
 		}},
 		{"mixed-marker sweep 2: bold-italic punctuation, a bold flag, a bold-italic tab and a bold emoji", "a list item", "***!*&#127482;&#127480;*****&#9;*&#128512;**", []*Node{
-			boldItalic("!", "_", "_"), bold("🇺🇸", "_"), boldItalic("\t", "*", "*"), bold("😀", "*"),
+			boldItalic("!", "_"), bold("🇺🇸", "_"), boldItalic("\t", "*"), bold("😀", "*"),
 		}},
 		{"mixed-marker sweep 3: bold d, a bold-italic double space and bold words", "a list item", "**&#100;*****&#32;&#32;*&#97; b**", []*Node{
-			bold("d", "_"), boldItalic("  ", "*", "*"), bold("a b", "*"),
+			bold("d", "_"), boldItalic("  ", "*"), bold("a b", "*"),
 		}},
 		{"mixed-marker sweep 4: italic x, a bold emoji, a bold-italic double space and bold punctuation", "a list item", "*&#120;***&#128512;*****&#32;&#32;*!**", []*Node{
-			italic("x", "*"), bold("😀", "_"), boldItalic("  ", "*", "*"), bold("!", "*"),
+			italic("x", "*"), bold("😀", "_"), boldItalic("  ", "*"), bold("!", "*"),
 		}},
 		{"mixed-marker sweep 5: a bold emoji, a bold-italic space and a bold emoji", "a list item", "**&#128512;*****&#32;*&#128512;**", []*Node{
-			bold("😀", "_"), boldItalic(" ", "*", "*"), bold("😀", "*"),
+			bold("😀", "_"), boldItalic(" ", "*"), bold("😀", "*"),
 		}},
 		{"mixed-marker sweep 6: bold Zed and a flag, a bold-italic space and a bold flag", "a quote", "**Zed\U0001F1FA&#127480;*****&#32;*&#127482;\U0001F1F8**", []*Node{
-			bold("Zed🇺🇸", "*"), boldItalic(" ", "_", "_"), bold("🇺🇸", "_"),
+			bold("Zed🇺🇸", "*"), boldItalic(" ", "_"), bold("🇺🇸", "_"),
 		}},
 		{"mixed-marker sweep 7: bold words, a bold-italic double space, a bold flag and strikethrough x", "a quote", "**a &#98;*****&#32;&#32;*&#127482;\U0001F1F8**~~x~~", []*Node{
-			bold("a b", "_"), boldItalic("  ", "*", "*"), bold("🇺🇸", "*"), textNode("x", []Mark{{Type: "strike_through"}}),
+			bold("a b", "_"), boldItalic("  ", "*"), bold("🇺🇸", "*"), textNode("x", []Mark{{Type: "strike_through"}}),
 		}},
 		{"mixed-marker sweep 8: bold words, a bold-italic tab and bold punctuation", "a quote", "**a &#98;*****&#9;*!**", []*Node{
-			bold("a b", "_"), boldItalic("\t", "*", "*"), bold("!", "*"),
+			bold("a b", "_"), boldItalic("\t", "*"), bold("!", "*"),
 		}},
 		{"mixed-marker sweep 9: bold-italic d, italic x, a bold-italic tab and italic punctuation", "a quote", "***d**&#120;****&#9;**!*", []*Node{
-			boldItalic("d", "*", "*"), italic("x", "*"), boldItalic("\t", "_", "_"), italic("!", "_"),
+			boldItalic("d", "*"), italic("x", "*"), boldItalic("\t", "_"), italic("!", "_"),
 		}},
 		{"mixed-marker sweep 10: a bold emoji, a bold-italic space and bold punctuation", "a quote", "**&#128512;*****&#32;*!**", []*Node{
-			bold("😀", "_"), boldItalic(" ", "*", "*"), bold("!", "*"),
+			bold("😀", "_"), boldItalic(" ", "*"), bold("!", "*"),
 		}},
 		{"mixed-marker sweep 11: an italic double space, bold-italic words with different markers and italic words", "a paragraph", "*&#32;&#32;****ZedZed****Zed*", []*Node{
-			italic("  ", "*"), boldItalic("Zed", "_", "_"), boldItalic("Zed", "*", "*"), italic("Zed", "*"),
+			italic("  ", "*"), boldItalic("Zed", "_"), boldItalic("Zed", "*"), italic("Zed", "*"),
 		}},
 		{"mixed-marker sweep 12: an italic double space, bold-italic x, italic d and bold x", "a paragraph", "*&#32;&#32;****x****d***x**", []*Node{
-			italic("  ", "*"), boldItalic("x", "_", "_"), italic("d", "*"), bold("x", "_"),
+			italic("  ", "*"), boldItalic("x", "_"), italic("d", "*"), bold("x", "_"),
 		}},
 		{"mixed-marker sweep 13: an italic double space, bold-italic Zed and an italic emoji", "a paragraph", "*&#32;&#32;****Zed****😀*", []*Node{
-			italic("  ", "_"), boldItalic("Zed", "*", "*"), italic("😀", "_"),
+			italic("  ", "_"), boldItalic("Zed", "*"), italic("😀", "_"),
 		}},
 		{"mixed-marker sweep 14: an italic space, bold-italic d and italic punctuation", "a paragraph", "*&#32;****d****!*", []*Node{
-			italic(" ", "*"), boldItalic("d", "_", "_"), italic("!", "*"),
+			italic(" ", "*"), boldItalic("d", "_"), italic("!", "*"),
 		}},
 		{"mixed-marker sweep 15: bold words, a bold-italic space and bold x", "a paragraph", "**a &#98;*****&#32;*&#120;**", []*Node{
-			bold("a b", "_"), boldItalic(" ", "*", "*"), bold("x", "*"),
+			bold("a b", "_"), boldItalic(" ", "*"), bold("x", "*"),
 		}},
 		{"mixed-marker sweep 16: italic d, bold Zed, a bold-italic double space and a bold flag", "a paragraph", "*d***Ze&#100;*****&#32;&#32;*&#127482;\U0001F1F8**", []*Node{
-			italic("d", "*"), bold("Zed", "_"), boldItalic("  ", "*", "*"), bold("🇺🇸", "*"),
+			italic("d", "*"), bold("Zed", "_"), boldItalic("  ", "*"), bold("🇺🇸", "*"),
 		}},
 		{"mixed-marker sweep 17: bold-italic x, bold punctuation, a bold-italic double space and bold punctuation", "a paragraph", "***&#120;*****!*****&#32;&#32;*!**", []*Node{
-			boldItalic("x", "*", "*"), bold("!", "_"), boldItalic("  ", "*", "*"), bold("!", "*"),
+			boldItalic("x", "*"), bold("!", "_"), boldItalic("  ", "*"), bold("!", "*"),
 		}},
 	} {
-		for _, container := range []struct{ name, seed, markers string }{{"a paragraph", "X\n", ""}, {"a quote", "> X\n", "> "}, {"a list item", "- X\n", "- "}} {
+		for _, container := range inlineContainers {
 			if input.container != "" && input.container != container.name {
 				continue
 			}
@@ -1213,6 +1203,18 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		}
 	}
 
+	// An emoji, a flag or a ZWJ sequence at the edge of a word mark beside a mark of only a space, in
+	// a paragraph, a quote and a list item. Go's reader counts the character as punctuation, and the
+	// engine reads one UTF-16 unit of it, which is neither whitespace nor punctuation to it, so each
+	// writer writes each delimiter beside it to open or close in both readers. In the last input the
+	// italic covers the space and the emoji, so Milkdown moves the space out of that mark, and both
+	// browser writers write the space unmarked (proofRead); Go keeps the italic on the space and
+	// writes the emoji after the fused run `****` as a character reference
+	// (closesBeforeAstralPunctuation). The live editor writes the `x` after `***😀***` unencoded,
+	// which Go's reader reads as text: a delimiter at a punctuation boundary between a mark that
+	// holds words and the text outside it, which the repair of the inline writers fixes, so for those
+	// three rows the engine alone reads that writing back (liveUnreadInGo). Each row also gives the
+	// exact line Go writes.
 	type emojiEdge struct {
 		name  string
 		nodes func() []*Node
@@ -1233,7 +1235,6 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 			goWrites: "&#65;*" + character.value + "Mid*__&#32;__&#120;",
 		})
 	}
-	boldItalicEmoji := func() *Node { return textNode("😀", []Mark{strongMark("*"), emphasisMark("*")}) }
 	edges = append(edges, emojiEdge{
 		name: "A, an italic space, a bold emoji and x",
 		nodes: func() []*Node {
@@ -1243,15 +1244,15 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	}, emojiEdge{
 		name: "A, an italic space, a bold-italic emoji and x",
 		nodes: func() []*Node {
-			return []*Node{textNode("A", nil), italic(" ", "*"), boldItalicEmoji(), textNode("x", nil)}
+			return []*Node{textNode("A", nil), italic(" ", "*"), boldItalic("😀", "*"), textNode("x", nil)}
 		},
-		browserNodes: func() []*Node { return []*Node{textNode("A ", nil), boldItalicEmoji(), textNode("x", nil)} },
+		browserNodes: func() []*Node { return []*Node{textNode("A ", nil), boldItalic("😀", "*"), textNode("x", nil)} },
 		goWrites:     "&#65;*&#32;****&#128512;***&#120;",
 		liveUnreadInGo: "the live editor writes the x after the bold-italic emoji unencoded, a delimiter at a punctuation " +
 			"boundary between a mark that holds words and the text outside it, which the repair of the inline writers fixes",
 	})
 	for _, edge := range edges {
-		for _, container := range []struct{ name, seed, markers string }{{"a paragraph", "X\n", ""}, {"a quote", "> X\n", "> "}, {"a list item", "- X\n", "- "}} {
+		for _, container := range inlineContainers {
 			add(writerTreeRow{
 				name:           "emoji edge: " + edge.name + ", in " + container.name,
 				goWrites:       container.markers + edge.goWrites + "\n",

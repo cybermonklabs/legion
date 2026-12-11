@@ -572,11 +572,15 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				after = sharedMarks(next.marks, following.marks)
 				// The marks the next text shares with this one keep their delimiters, and a mark
 				// it opens is chosen as that text will choose it, for the flanking checks of the run
-				// between the two (fusesBeforePunctuation, delimiterRunAfter).
-				copy(following.written[:min(after, len(following.written))], next.written[:])
-				if !spelling.starredSpaces && index+1 < len(nodes) && r.hasSpaceOnlyDelimiter(nodes, index+1) {
-					_, afterFollowing := orderMarks(next.marks, orderedFollowing, nodes, index+1, escapePipes, wwwBare, spelling)
-					r.chooseDelimiters(&following, next, nodes, index+1, afterFollowing, true)
+				// between the two (opensBeforePunctuation, fusesBeforePunctuation, delimiterRunAfter),
+				// which only a spelling with flanking, flankingFused or flankingAll makes.
+				if spelling.flanking || spelling.flankingFused || spelling.flankingAll {
+					spaced := !spelling.starredSpaces && index+1 < len(nodes) && after < len(following.marks) && r.hasSpaceOnlyDelimiter(nodes, index+1)
+					var afterFollowing []Mark
+					if spaced {
+						_, afterFollowing = orderMarks(next.marks, orderedFollowing, nodes, index+1, escapePipes, wwwBare, spelling)
+					}
+					r.chooseDelimiters(&following, next, nodes, index+1, afterFollowing, spaced)
 				}
 				marksFrom := r.b.Len()
 				closedUnderscore := false

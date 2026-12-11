@@ -11,8 +11,9 @@ body: |-
   keeps the quote's `>`, so the quote no longer splits in two. A paragraph's or a heading's final
   hard breaks are written as nothing, where a backslash was written that read back as text, and a
   heading of level 1 or 2 that ended in a hard break read back as two paragraphs. A final run of
-  breaks that holds a soft line break is written as nothing too, as the browser writers write it,
-  where its soft break was written as a space that ended the block. Inside a list
+  breaks that holds a soft line break is written as nothing too, where its soft break was written
+  as a space that ended the block; the browser writers write such a run as nothing where the soft
+  break ends it. Inside a list
   item, a sublist whose first item is empty, written right after a table, now takes a blank line
   where its marker alone would read as one more row of the table or as an underline of the words
   before it. A bold or italic mark that holds only spaces or tabs keeps its text and its mark right

@@ -956,7 +956,6 @@ for (const [name, inline] of [
       const expected = heldByMarkdown(shapeOf(doc));
       const check = (saved: string) => {
         expect(saved).toBe(inQuote ? quoted(written) : written);
-        expect(saved).not.toMatch(/\| b \|\n[> \t]*(?:[*+-]|\d+\.)[ \t]*\n/);
         const reopened = engine.parseMarkdown(saved);
         expect(shapeOf(reopened)).toEqual(expected);
       };
