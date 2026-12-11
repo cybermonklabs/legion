@@ -58,6 +58,7 @@ import (
 // settlement deliberately uses postContext instead: the request's deadline must not prevent the
 // record of a confirmed delivery or a failed send from being written.
 const defineBound = 150 * time.Second
+
 // The states of a definition's side question (definitionAgent.State).
 const (
 	// definitionAgentNone is a definition that keeps no side question: words in a document,
