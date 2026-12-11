@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the worker image of an e2e.yaml run's head before a kind proof reads it, or waits on a
-# build of that head already started: reads worker-image.yaml's dispatched runs of SHA, every
-# page, and waits on one completed with success, else on the oldest queued or in progress; when
+# build of that head already started: reads worker-image.yaml's dispatched runs of SHA, validates
+# every page against total_count, and waits on a success, else the oldest queued or in progress; when
 # there is none, dispatches .github/workflows/worker-image.yaml on REF. Its build job builds,
 # probes and pushes REF's head, or keeps the image its ghcr.io/cybermonklabs/legion-worker:sha-<12 hex>
 # tag already names. It prints which run it took, the reused or the dispatched one, with its id
@@ -43,7 +43,8 @@
 #                      gh-read.sh's wait for the dispatch and for each read stays within.
 #
 # It prints one ::error:: line of its own, on stderr, and exits 1 when:
-#   * every read of worker-image.yaml's runs of SHA is refused (it then dispatches nothing),
+#   * every read of worker-image.yaml's initial runs of SHA is refused, or their list is incomplete,
+#     capped or otherwise invalid (it then dispatches nothing),
 #   * the dispatch call fails,
 #   * GitHub's answer to the dispatch names no run (no workflow_run_id),
 #   * the run builds a commit other than SHA, at its first read,
@@ -55,6 +56,7 @@
 #     MOVE_READS reads of the list after it hold no other run to wait on,
 #   * GitHub refuses every read of that list read again after a cancelled build job, or while the
 #     build job has not started, or every read of the holder's jobs,
+#   * a later list of runs is incomplete, capped or otherwise invalid (it stops without retrying),
 #   * the build jobs of MOVES_MAX + 1 runs it waited on each complete cancelled,
 #   * or the run completes while its jobs list no build job, so with no result of that job.
 # A read refused at every attempt has the ladder's own ::error:: of exhaustion above that line,
@@ -117,19 +119,25 @@ followed=()
 # kept its image.
 holder=''
 
-# find_run [<note>]: reads worker-image.yaml's dispatched runs of SHA, every page, and prints each
-# run listed, newest first as GitHub lists them, with its status and conclusion, <note> naming the
-# read. Of the runs this script has not waited on yet, sets success_run to one completed with
-# success and live_run to the oldest queued or in progress, each as "<id> <html_url>" or nothing
-# when there is none; returns the composed call's status when GitHub refuses that list.
+# find_run [<note>]: reads worker-image.yaml's dispatched runs of SHA, validates every page against
+# total_count, and prints each run listed, newest first as GitHub lists them, with its status and
+# conclusion, <note> naming the read. Of the runs this script has not waited on yet, sets success_run
+# to one completed with success and live_run to the oldest queued or in progress, each as
+# "<id> <html_url>" or nothing when there is none. An invalid list exits 1 without retrying;
+# when GitHub refuses that list, returns the composed call's status.
 # Every read uses retry_fetch at 30 s an attempt, run through gh_wait_reset.
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
 find_run() {
-  local runs id status conclusion html_url listed=''
+  local pages runs id status conclusion html_url listed=''
   success_run='' live_run=''
-  runs=$(gh_wait_reset retry_fetch "worker-image.yaml's dispatched runs of $SHA" 30 -- gh api --paginate \
-    "repos/$GITHUB_REPOSITORY/actions/workflows/worker-image.yaml/runs?event=workflow_dispatch&head_sha=$SHA&per_page=100" \
-    --jq '.workflow_runs[] | "\(.id) \(.status) \(.conclusion) \(.html_url)"') || return
+  pages=$(gh_wait_reset retry_fetch "worker-image.yaml's dispatched runs of $SHA" 30 -- gh api --paginate \
+    "repos/$GITHUB_REPOSITORY/actions/workflows/worker-image.yaml/runs?event=workflow_dispatch&head_sha=$SHA&per_page=100") || return
+  if ! runs=$(jq -sr -L "$script_dir" '
+    include "workflow-run-pages";
+    complete_workflow_runs | "\(.id) \(.status) \(.conclusion) \(.html_url)"' <<<"$pages"); then
+    echo "::error::Cannot use worker-image.yaml's dispatched runs of $SHA: the workflow-run list is incomplete or invalid (see the completeness error above). This job dispatches no further build." >&2
+    exit 1
+  fi
   # GitHub lists the newest run first, so this walks the list from its oldest run.
   while read -r id status conclusion html_url; do
     if [ -z "$id" ]; then

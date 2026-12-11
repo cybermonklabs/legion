@@ -218,11 +218,8 @@ jobs:
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # The four targets of the unit before its _steps target port four plain steps below: "Pack
-      # envoy binaries", "Check Go formatting" (its scope, packages/envoy, holds the scope of
-      # envoy-infra-build's format check), "Check the OpenAPI document is generated from the route
-      # table" and "Check that no CI file of this repository compares the spec files"
-      # (.github/ci-notes/ci-job-envoy-go-build.md#the-bazel-targets-of-four-plain-steps).
+      # openapi_check and guard_repository repeat the OpenAPI and spec-file guard steps below;
+      # packing and Go formatting run only in the harness pool.
       BAZEL_UNIT: envoy-go-build/envoy-go-build
       BAZEL_TARGETS: >-
         //packages/envoy/internal/dispatch/architecture/notes:notes_test
@@ -240,8 +237,6 @@ jobs:
         //packages/envoy/internal/dispatch/pmdoc/gen:check
         //packages/envoy/internal/dispatch/pmdoc/gen:typecheck
         //packages/envoy/internal/dispatch/pmdoc/gen:differential_test
-        //packages/envoy:pack_envoy_binaries
-        //packages/envoy:gofmt
         //packages/envoy/cmd/dispatch:openapi_check
         //packages/envoy/cmd/spec-check:guard_repository
         //.github/ci/jobs:envoy-go-build_steps
@@ -259,17 +254,45 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The composite action other repositories call, over this repository's own
-      # .dispatch/architecture, before this job's own setup-go; a refused note set fails the job
-      # before its other checks run.
+      # why: .github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks
+      - id: setup-go
+        name: Install Go for the paired Dispatch checks
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
+      # The two composite actions' commands, built once into the binaries the two steps after it
+      # pass the actions; the script fetches their modules first, retried.
       # why: .github/ci-notes/ci-job-envoy-go-checks.md#the-two-composite-actions-that-check-the-notes-and-the-spec-files
-      # Its own retry arithmetic, which is the action's: 13 + 1075 = 1088 s -> 19 min.
+      - name: Build the architecture-check and spec-check commands together
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 + 13 + 47 = 1135 s -> 19 min.
+        # Cut to fit: other work 468 s (run 47450933848) leaves 7 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 7
+        run: |
+          bash .github/scripts/build-envoy-command.sh \
+            "$RUNNER_TEMP/dispatch-checks/bin" \
+            "$HOME/go/pkg/mod" "$HOME/.cache/go-build" \
+            ./cmd/architecture-check ./cmd/spec-check
+      # The composite action other repositories call, over this repository's own
+      # .dispatch/architecture, given the binary built above, before this job's later setup-go;
+      # a refused note set fails the job before its other checks run.
+      # why: .github/ci-notes/ci-job-envoy-go-checks.md#the-two-composite-actions-that-check-the-notes-and-the-spec-files
       - id: architecture-notes
         name: Check this repository's architecture notes with the composite action
         uses: ./.github/actions/architecture-check
-        # Cut to fit: other work 457 s (run 47450933848) leaves 7 min (floor rule:
-        # .github/ci-budgets.md#the-budgets-note).
-        timeout-minutes: 7
+        with:
+          binary: ${{ runner.temp }}/dispatch-checks/bin/architecture-check
       # A caller reads the count through env, never inside run:, and so does this step. It runs
       # only when the action succeeded, which without allow-empty means a valid set of one note or
       # more, so a count that is missing or not a positive whole number is the action's fault.
@@ -285,14 +308,11 @@ jobs:
       # The spec-file action over .dispatch/spec, for the same reasons and in the same place;
       # allow-empty reads that directory, which main does not hold yet, as the empty tree.
       # why: .github/ci-notes/ci-job-envoy-go-checks.md#the-two-composite-actions-that-check-the-notes-and-the-spec-files
-      # Its own retry arithmetic, which is the action's: 47 + 1075 = 1122 s -> 19 min.
       - id: spec-files
         name: Check this repository's spec files with the composite action
         uses: ./.github/actions/spec-check
-        # Cut to fit: other work 463 s (run 47450933848) leaves 7 min (floor rule:
-        # .github/ci-budgets.md#the-budgets-note).
-        timeout-minutes: 7
         with:
+          binary: ${{ runner.temp }}/dispatch-checks/bin/spec-check
           allow-empty: 'true'
       # It runs only when the action succeeded: a valid tree, or with allow-empty the empty one, so
       # 0 is a count, and a count that is missing or not a whole number is the action's fault.
@@ -320,21 +340,12 @@ jobs:
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
       # Every package of the module, its tests included, as macOS compiles it, once per tag set
       # .github/scripts/go_build_tags.py reads, into a build cache of its own (go-envoy-darwin-vet).
       # why: .github/ci-notes/ci-job-envoy-go-checks.md#the-darwin-vet-and-its-build-cache
@@ -373,7 +384,9 @@ jobs:
         # .github/ci-budgets.md#the-budgets-note).
         run: |
           pooled_pack_envoy_binaries() {
-            for arch in $(jq -r '.envoy[]' ../../.github/go-release-targets.json); do
+            archs=$(jq -r '.envoy[]' ../../.github/go-release-targets.json)
+            [ -n "$archs" ] || { echo "::error::.github/go-release-targets.json lists no envoy target"; exit 1; }
+            for arch in $archs; do
               out="../../out/pr-artifacts/envoy-$arch"
               mkdir -p "$out"
               GOOS=linux GOARCH=$arch go build -buildvcs=false -o "$out/envoy-listener" ./cmd/listener

@@ -21,10 +21,11 @@ Where a hosted script retries downloads of its own, its full step retry arithmet
   one retried `go install` of `nats-server` at the 180 s module bound (`5 x (180 + 5) + 150 = 1075 s`)
   beside the script's own work (`dispatch-session-settings.sh` retries the same install and is not
   a hosted row).
-- shared-clone-kind.sh runs scripts/e2e/lib/kind-sandbox.sh, which retries three 60 s downloads
-  (kind, Agent Sandbox's `sandbox.yaml`, and gVisor's tarball), `3 x (5 x (60 + 5) + 150) = 1425 s`,
-  beside its work. Its ghcr.io reads of `ghcr.io/cybermonklabs/legion-worker` stay bare so a fault
-  in this repository's own package is seen rather than retried over.
+- shared-clone-kind.sh and shared-review-kind.sh run scripts/e2e/lib/kind-sandbox.sh, which retries
+  three 60 s downloads (kind, Agent Sandbox's `sandbox.yaml`, and gVisor's tarball),
+  `3 x (5 x (60 + 5) + 150) = 1425 s`, beside their work. Their ghcr.io reads of
+  `ghcr.io/cybermonklabs/legion-worker` stay bare so a fault in this repository's own package is
+  seen rather than retried over.
 - issue-pod-start-kind.sh, issue-pod-start-small-kind.sh, and cache-remake-kind.sh run
   scripts/e2e/lib/kind-sandbox.sh and make five 60 s downloads (kind once plus Agent Sandbox's
   manifest and gVisor's tarball in each of two arms), `5 x (5 x (60 + 5) + 150) = 2375 s`, beside

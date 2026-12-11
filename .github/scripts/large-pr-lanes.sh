@@ -34,12 +34,22 @@
 #          The CI image builds key on image and commit, and GitHub keeps one pending run per
 #          group, cancelling it when a third arrives. Exhausted transient reads run the suites
 #          with a warning. A known permanent refusal fails without a decision or another read.
-#          If the run list cannot be sorted, `lead` fails without writing a decision.
+#          An incomplete, capped or otherwise invalid run list, or a sort failure, leaves no
+#          lead decision. A completed unsuccessful current lead makes hold fail with that
+#          job's conclusion and URL. A genuine follower after a successful lead propagates
+#          structural and sort refusals without retrying that list. A transport refusal
+#          instead keeps its readable-list wait.
 #
 #   hold   large-pr-lanes.yaml's job named ci-ok. It has no needs, so GitHub creates its check run,
 #          queued, the moment it creates the run, and that pending ci-ok holds the pull request out
 #          of the queue: a required check that exists and is pending makes GitHub refuse the
-#          enqueue. Then:
+#          enqueue.
+#          A failed lead of this attempt fails the hold before any caller or follower decision.
+#          While lead is pending, older caller work and skips cannot decide this attempt.
+#          A successful lead admits caller work or a skip at its attempt or later; an older
+#          successful lead therefore preserves a hold-only rerun's decision. With no lead,
+#          only current-attempt called work proves the dependency's successful run decision.
+#          Then:
 #          * when this run's CALLER runs (a job `<CALLER> / …` is listed), it waits for
 #            `<CALLER> / ci-ok`, ci.yaml's own verdict, which GitHub creates only once every job
 #            it needs has ended, and concludes as it did: success exits 0, anything else exits 1.
@@ -50,19 +60,29 @@
 #          * when CALLER is skipped (`lead` chose to follow), it chooses again by to_follow, waits
 #            for that run's ci-ok and concludes as it did. When no run is open or passed any more,
 #            it fails;
-#          * when neither is listed LARGE_PR_HOLD_START_SECONDS after `lead` ended (or after this
-#            job began, with no `lead` listed), it fails, naming why: the caller was cancelled, or
-#            it waits behind another approval-time run of this merge commit, which starts it once
-#            it ends.
+#          * when the rules above admit neither caller nor follower, it uses this invocation's
+#            metadata-wait clock. The first readable unresolved jobs response starts it.
+#            A pending lead clears it. A refused read neither starts nor clears it.
+#            One clock can span a missing lead, an older unsuccessful lead, and a successful
+#            lead whose eligible caller work or skip is not listed. On a readable unresolved
+#            response once that clock reaches LARGE_PR_HOLD_START_SECONDS, the hold fails.
+#            With no lead, it names the missing decision. With an older unsuccessful lead,
+#            it names that attempt, conclusion and URL. With a successful lead but no eligible
+#            caller metadata, it reports cancellation or concurrency waiting as possible causes.
+#            A completed unsuccessful lead of this attempt fails immediately, naming its
+#            conclusion and URL, without waiting for this limit.
+#            The default limit is 300 seconds. It is not measured from an older lead's end
+#            or from the beginning of the job's checkout.
 #          The whole wait has a deadline, LARGE_PR_HOLD_WAIT_SECONDS after it began: past it the
 #          hold starts no read and no sleep, and fails, naming the wait and the deadline.
-#          Every failure, and `lead`'s transient-read warning, prints one remedy (remedy).
-#          Ordinarily it reads failed approval-time runs for diagnostic rerun commands.
+#          Failures and lead's transient-read warning print remedy's oldest-first rerun order.
+#          Ordinarily remedy reads failed approval-time runs for diagnostic rerun commands.
 #          A permanent refusal uses `remedy -`, which makes no request.
-#          A run that followed another does not take that run's next verdict on its own.
-#          GitHub refuses a re-run of a run that is still running. The one failure whose remedy
-#          is another is a head that holds more than EARLIER_LIMIT (32) earlier runs (lead,
-#          below).
+#          Rerun each only after it ends: GitHub refuses a rerun of a run still running.
+#          A follower does not adopt its source's next verdict automatically.
+#          The one failure whose remedy is another is a head that holds more than EARLIER_LIMIT
+#          (32) earlier runs (lead, below).
+#          Missing-input and usage errors name the missing input or accepted mode.
 #
 # Its inputs, from the step's env:
 #   label: GH_TOKEN, and GITHUB_EVENT_PATH and GITHUB_REPOSITORY as Actions sets them.
@@ -91,12 +111,13 @@
 #          that head started one, whoever sent it, so nothing else bounds their number: a head
 #          that holds more than 32 fails the step with an `::error::` naming the count, before
 #          any job list is read. 325 + 32 x 325 = 10725 s. That failure fails `lead`, so GitHub
-#          skips the caller, and the hold, reading the same runs, fails with the same line.
+#          skips the caller, and the hold fails for that lead, its remedy reading the same runs
+#          and printing the same line.
 #   hold   a wait for a verdict, with a deadline (HOLD_WAIT, 10800 s by default): each read of
 #          the wait is one call, checked against the deadline before it starts, and a refused one
 #          is read again after the poll. So the last read starts before the deadline, and the
-#          step can wait 10800 + 325 = 11125 s. A failing verdict reads earlier_runs once more,
-#          for the remedy, each of its reads checked the same way.
+#          step can wait 10800 + 325 = 11125 s. A failing verdict, or a failed lead, reads
+#          earlier_runs once more, for the remedy, each of its reads checked the same way.
 # Each `::error::` and `::warning::` goes to standard error. retry_fetch writes each attempt's
 # stop-commands block there, and the runner reads the two streams on two threads, so it can drop
 # a workflow command written on standard output beside a call (the third limit ci-retry.sh's
@@ -125,12 +146,12 @@ WORKFLOW_PATH='.github/workflows/large-pr-lanes.yaml'
 # that holds more is refused by name before any of their jobs is read, so the step fails there
 # rather than at its limit.
 EARLIER_LIMIT=32
-# The hold's four settings, read once: how long it sleeps between reads, how many reads in a row
-# of a run with every job ended and no verdict of this attempt listed fail it, how long after
-# `lead` ended it waits for the caller to list a job, and how long its whole wait may last (its
-# deadline, 180 minutes as main's #5935 gave the job; the hold step's retry arithmetic is this
-# and one read's ladder, and the workflow's step limit, which is smaller, can end the step
-# first). `lead`'s warning quotes the third.
+# The hold's four settings, read once: the polling interval, the ended-without-verdict read
+# limit, the metadata-wait limit, and how long its whole wait may last (its deadline, 180 minutes
+# as main's #5935 gave the job; the hold step's retry arithmetic is this and one read's ladder,
+# and the workflow's step limit, which is smaller, can end the step first). The header defines
+# when the metadata-wait clock starts and clears. The lead transport warning quotes the
+# metadata-wait limit.
 HOLD_POLL=${LARGE_PR_HOLD_POLL_SECONDS:-60}
 HOLD_ENDED_READS=${LARGE_PR_HOLD_ENDED_READS:-3}
 HOLD_START_LIMIT=${LARGE_PR_HOLD_START_SECONDS:-300}
@@ -223,29 +244,38 @@ label() {
 # HEAD_SHA older than this one, oldest first, read off its job named ci-ok (a review that ran no
 # ci-ok, its job skipped under another name, has neither field). Returns 77 when GitHub gave a
 # read a known permanent answer, and 1 when it refused one at every attempt otherwise, each at
-# the first read so refused: the reads after it are not made. Returns 2 when the run IDs could
-# not be sorted, after one `::error::` naming the runs, and before any of their jobs is read.
-# Returns 3 where the hold's wait has reached its deadline before a read, which is then not made.
-# Returns 4 where the head holds more than EARLIER_LIMIT earlier runs, after one `::error::`
-# naming the count, the bound and its reason, and before any of their jobs is read.
+# the first read so refused: the reads after it are not made. Returns 3 for an incomplete,
+# capped or otherwise invalid run list, after workflow-run-pages.jq's error and one `::error::`,
+# and before any of their jobs is read. Returns 4 where the head holds more than EARLIER_LIMIT
+# earlier runs, after one `::error::` naming the count, the bound and its reason, and before any
+# of their jobs is read. Returns 2 when the run IDs could not be sorted, after one `::error::`
+# naming the runs, and before any of their jobs is read. Returns 5 where the hold's wait has
+# reached its deadline before a read, which is then not made.
 #
 # Each read is a ladder of its own at 30 s an attempt, the bound the Retries note of
 # .github/ci-budgets.md gives a `gh` read of the API; both captures are safe, since retry_fetch
 # prints the successful attempt's output alone. Both reads are paginated, and the bound is on
 # the whole read, every page of it: the runs come 100 to a page and a run's jobs 30 (read_jobs
-# says why 30). gh-read.sh traces every page. It reads a page-1 refusal directly, and a later
-# refusal when each preceding page has a recognized SDK JSON trace shape. Otherwise it asks
-# GitHub's rate_limit route for a spent budget. A readable 403 or 429 with retry-after is a
-# secondary limit, waited out only when the wait and one more ladder fit the step's and job's
-# limits.
+# says why 30). The read of the runs keeps every page whole, with no --jq, so that
+# .github/scripts/workflow-run-pages.jq checks the list complete against each page's total_count
+# before this script picks its own runs out of it. gh-read.sh traces every page. It reads a
+# page-1 refusal directly, and a later refusal when each preceding page has a recognized SDK
+# JSON trace shape. Otherwise it asks GitHub's rate_limit route for a spent budget. A readable
+# 403 or 429 with retry-after is a secondary limit, waited out only when the wait and one more
+# ladder fit the step's and job's limits.
 # The loop is over the earlier runs, one ladder for each, EARLIER_LIMIT at most.
 earlier_runs() {
-  local runs ordered id state count
-  if wait_over; then return 3; fi
-  runs=$(gh_wait_reset retry_fetch "the approval-time runs at $HEAD_SHA" 30 -- gh api --paginate \
-    "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request_review&head_sha=$HEAD_SHA&per_page=100" \
-    --jq ".workflow_runs[] | select(.path == \"$WORKFLOW_PATH\" and .id < $GITHUB_RUN_ID) | .id") ||
+  local pages runs ordered id state count
+  if wait_over; then return 5; fi
+  pages=$(gh_wait_reset retry_fetch "the approval-time runs at $HEAD_SHA" 30 -- gh api --paginate \
+    "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request_review&head_sha=$HEAD_SHA&per_page=100") ||
     return $(( $? == 77 ? 77 : 1 ))
+  if ! runs=$(jq -sr -L "$script_dir" --arg path "$WORKFLOW_PATH" --argjson current "$GITHUB_RUN_ID" '
+    include "workflow-run-pages";
+    complete_workflow_runs | select(.path == $path and .id < $current) | .id' <<<"$pages"); then
+    echo "::error::cannot use the approval-time runs at $HEAD_SHA: the workflow-run list is incomplete or invalid (see the completeness error above)" >&2
+    return 3
+  fi
   count=$(grep -c . <<<"$runs" || true)
   if [ "$count" -gt "$EARLIER_LIMIT" ]; then
     echo "::error::$HEAD_SHA holds $count earlier runs of this workflow, more than the $EARLIER_LIMIT whose jobs this script reads: the lead step's limit is priced at $EARLIER_LIMIT such reads, the most measured over 660 heads (.github/ci-notes/ci.md#the-limits-of-the-large-pull-requests-label-lead-and-hold-steps), so none of them is read and this step fails here rather than at its limit. Every review of a head starts a run there, and a re-run counts the same runs again, so approve a new head: a push starts one that holds none." >&2
@@ -257,7 +287,7 @@ earlier_runs() {
   }
   while read -r id; do
     [ -n "$id" ] || continue
-    if wait_over; then return 3; fi
+    if wait_over; then return 5; fi
     state=$(gh_wait_reset retry_fetch "run $id's ci-ok" 30 -- gh api --paginate \
       "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=30" \
       --jq '.jobs[] | select(.name == "ci-ok") | "\(.status) \(.conclusion // "-")"') ||
@@ -286,8 +316,7 @@ rerun_lines() {
 # order, once this run's ci-ok has failed or may: every approval-time run at this head whose ci-ok
 # failed, oldest first, this one among them, then each later one. Without rows it reads them again,
 # since by the time a run fails the runs before it may have failed too (a follower of a follower).
-# The one text every failure of this script prints, but the stop at EARLIER_LIMIT, whose remedy is
-# a new head (earlier_runs).
+# The stop at EARLIER_LIMIT prints none of it: its remedy is a new head (earlier_runs).
 remedy() {
   local rows earlier outcome=0 why
   if [ $# -gt 0 ]; then
@@ -298,8 +327,8 @@ remedy() {
   fi
   case $outcome in
     0) earlier=$(rerun_lines "$rows") ;;
-    1 | 2 | 77) why="the runs at this head could not be read or sorted" ;;
-    3) why="this hold's wait has reached its deadline, after which it reads nothing" ;;
+    1 | 2 | 3 | 77) why="the runs at this head could not be read, sorted or listed whole" ;;
+    5) why="this hold's wait has reached its deadline, after which it reads nothing" ;;
     *) why="this head holds more than $EARLIER_LIMIT, whose jobs this script does not read" ;;
   esac
   [ "$outcome" -eq 0 ] || earlier="first each earlier one whose ci-ok failed ($why, so they are not named here), then "
@@ -322,10 +351,11 @@ lead() {
     permanent_refusal "the approval-time runs at $HEAD_SHA"
     return 1
   fi
-  # earlier_runs could not sort the runs it read: the step fails without writing a decision.
-  if [ "$outcome" -eq 2 ]; then
+  # earlier_runs could not sort the runs it read, or found their list incomplete, capped or
+  # otherwise invalid: the step fails without writing a decision.
+  if [ "$outcome" -eq 2 ] || [ "$outcome" -eq 3 ]; then
     printf '%s\n' "$(remedy -)" >&2
-    return 2
+    return "$outcome"
   fi
   if [ "$outcome" -ne 0 ]; then
     echo "::warning::GitHub refused the approval-time runs at $HEAD_SHA at every attempt retry_fetch made, so this approval runs the suites itself. If another approval-time run is testing this head, this run's call of ci.yaml waits behind it in ci.yaml's concurrency group (ci-<merge commit>), which keeps it waiting rather than cancelling it (cancel-in-progress is false), lists no job meanwhile, and runs every suite once that run ends; this run's ci-ok then fails $HOLD_START_LIMIT s after this job ends. $(remedy -)" >&2
@@ -409,13 +439,16 @@ caller_rows() {
     "index(\$1, caller) == 1 && \$1 != want && ($2)" <<<"$1" | wc -l
 }
 
-# hold_caller <jobs>: this approval runs the suites, so the verdict is ci.yaml's own ci-ok under
-# CALLER. Its first pass reads <jobs>, the read hold made. A verdict of this attempt decides. One
-# of an earlier attempt decides only when no job of CALLER ran in this attempt (a re-run of this
-# job alone): when its jobs re-ran, ci.yaml's ci-ok re-runs after them, and until GitHub creates
-# it the newest one listed is the earlier attempt's.
+# hold_caller <jobs> <attempt floor>: this approval runs the suites, so the verdict is
+# ci.yaml's own ci-ok under CALLER. Its first pass reads the eligible <jobs> hold handed it.
+# A verdict of this attempt decides. One of an earlier attempt decides only when no job of
+# CALLER ran in this attempt (a re-run of this job alone), and never below the supplied attempt
+# floor: when its jobs re-ran, ci.yaml's ci-ok re-runs after them, and until GitHub creates it
+# the newest one listed is the earlier attempt's.
+# The floor is the successful lead's attempt, or the current attempt when no lead is listed.
+# It applies to the initial rows and every later read.
 hold_caller() {
-  local want="$CALLER / ci-ok" ended=0 jobs=$1 verdict status conclusion attempt url read_status
+  local want="$CALLER / ci-ok" ended=0 jobs=$1 floor=$2 verdict status conclusion attempt url read_status
   while true; do
     verdict=$(awk -F'\t' -v want="$want" '$1 == want' <<<"$jobs")
     attempt=''
@@ -455,6 +488,7 @@ hold_caller() {
       poll "$want"
       in_time "$want"
     done
+    jobs=$(awk -F'\t' -v floor="$floor" '$4 >= floor' <<<"$jobs")
   done
 }
 
@@ -467,13 +501,14 @@ hold_follow() {
     rows=$(earlier_runs) || outcome=$?
     case $outcome in
       0) break ;;
-      # earlier_runs could not sort the runs it read, which a read after the poll would not
-      # change: the hold fails, with the remedy.
-      2)
+      # earlier_runs could not sort the runs it read, or found their list incomplete, capped or
+      # otherwise invalid, which a read after the poll would not change: the hold fails, with
+      # the remedy.
+      2 | 3)
         printf '%s\n' "$(remedy -)" >&2
-        return 2
+        return "$outcome"
         ;;
-      3) in_time "the approval-time runs at $HEAD_SHA" ;;
+      5) in_time "the approval-time runs at $HEAD_SHA" ;;
       # earlier_runs named the stop at EARLIER_LIMIT, and its remedy.
       4) return 1 ;;
       # GitHub permanently refused a read of the runs: no other request and no pause.
@@ -510,33 +545,51 @@ hold_follow() {
   done
 }
 
-# hold: the three cases of the header. It reads this run's jobs until CALLER has listed a job of
-# the workflow it calls, and hands that read to hold_caller, or until CALLER is skipped (`lead`
-# chose to follow), and hands on to hold_follow. Each of the two waits for its one verdict, and
-# the whole wait ends at its deadline, HOLD_WAIT seconds after it began (in_time).
+# hold judges lead before caller rows: a new decision cannot borrow old work, while an older
+# successful lead proves a hold-only rerun may keep its caller or follower decision. The whole
+# wait ends at its deadline, HOLD_WAIT seconds after it began (in_time).
 hold() {
   need GH_TOKEN GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_RUN_ATTEMPT CALLER HEAD_SHA
-  local started='' jobs read_status
+  local started='' jobs lead status conclusion attempt url floor read_status
   hold_deadline=$(($(now) + HOLD_WAIT))
   echo "waiting for this approval's verdict at $HEAD_SHA (attempt $GITHUB_RUN_ATTEMPT), $HOLD_WAIT s at most"
   while true; do
     in_time "a job of $CALLER"
     if jobs=$(read_jobs "$GITHUB_RUN_ID"); then
-      if [ -n "$(awk -F'\t' -v caller="$CALLER / " 'index($1, caller) == 1' <<<"$jobs")" ]; then
-        hold_caller "$jobs"
-        return
+      lead=$(awk -F'\t' '$1 == "lead"' <<<"$jobs")
+      status='' conclusion='' attempt='' url=''
+      if [ -n "$lead" ]; then
+        IFS=$'\t' read -r _ status conclusion attempt url <<<"$lead"
       fi
-      if [ -n "$(awk -F'\t' -v caller="$CALLER" '$1 == caller && $3 == "skipped"' <<<"$jobs")" ]; then
-        hold_follow
-        return
-      fi
-      # Nothing of CALLER yet: `lead` has not ended, or the caller has not started.
-      if [ -n "$(awk -F'\t' '$1 == "lead" && $2 != "completed"' <<<"$jobs")" ]; then
+      if [ -n "$lead" ] && [ "$status" != completed ]; then
         started=''
       else
+        if [ "$attempt" = "$GITHUB_RUN_ATTEMPT" ] && [ "$conclusion" != success ]; then
+          echo "::error::lead concluded $conclusion: $url, so this ci-ok fails without a run decision. $(remedy)" >&2
+          return 1
+        fi
+        if [ -z "$lead" ] || [ "$conclusion" = success ]; then
+          floor=${attempt:-$GITHUB_RUN_ATTEMPT}
+          jobs=$(awk -F'\t' -v floor="$floor" '$4 >= floor' <<<"$jobs")
+          if [ -n "$(awk -F'\t' -v caller="$CALLER / " 'index($1, caller) == 1' <<<"$jobs")" ]; then
+            hold_caller "$jobs" "$floor"
+            return
+          fi
+          if [ -n "$lead" ] &&
+            [ -n "$(awk -F'\t' -v caller="$CALLER" '$1 == caller && $3 == "skipped"' <<<"$jobs")" ]; then
+            hold_follow
+            return
+          fi
+        fi
         [ -n "$started" ] || started=$(now)
         if [ $(($(now) - started)) -ge "$HOLD_START_LIMIT" ]; then
-          echo "::error::no job of $CALLER is listed $HOLD_START_LIMIT s after lead ended, neither its jobs nor its skip, so this ci-ok fails: the caller was cancelled, or it waits behind another approval-time run of this merge commit in ci.yaml's concurrency group, which keeps it waiting rather than cancelling it and starts it, running every suite, once that run ends. $(remedy)" >&2
+          if [ -z "$lead" ]; then
+            echo "::error::lead is not listed and no current-attempt job of $CALLER proves its run decision after $HOLD_START_LIMIT s, so this ci-ok fails for the missing lead decision. $(remedy)" >&2
+          elif [ "$conclusion" != success ]; then
+            echo "::error::lead from attempt $attempt concluded $conclusion: $url, and no current lead decision is listed after $HOLD_START_LIMIT s, so this ci-ok fails. $(remedy)" >&2
+          else
+            echo "::error::no job of $CALLER is listed $HOLD_START_LIMIT s after lead ended, neither its jobs nor its skip, so this ci-ok fails: the caller was cancelled, or it waits behind another approval-time run of this merge commit in ci.yaml's concurrency group, which keeps it waiting rather than cancelling it and starts it, running every suite, once that run ends. $(remedy)" >&2
+          fi
           return 1
         fi
       fi

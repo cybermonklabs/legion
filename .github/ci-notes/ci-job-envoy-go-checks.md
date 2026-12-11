@@ -151,44 +151,47 @@ static arm64 one. On ubuntu-24.04-arm the same step built the reverse pair (meas
 fail the release after the merge. The job therefore stays on the x86_64 pool, which changes
 nothing a release ships.
 
-The builds download the envoy module's dependencies and compile ./cmd/listener for each release
-architecture, so the job restores go-envoy, the family whose entry holds that same listener build
-(.github/workflows/ci-caches.yaml fills it on a push to main). Without it the pack step would
-recompile the set per architecture from nothing on every push, which is the runner time this
-change exists to cut. The steps of envoy-go-checks but its script tests took 5.9 min at the
-median, 6.8 at p90 and 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again
-is 15. That still leaves room for the pmdoc differential's 3-minute limit after the longest run.
+The paired checks and release builds share go-envoy's module and build stores, and
+.github/workflows/ci-caches.yaml fills their build inputs on main. The job restores go-envoy once,
+before the paired build (.github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks):
+restoring later would overwrite its work and unpack over read-only module sources. The steps of
+envoy-go-checks but its script tests took 5.9 min at the median, 6.8 at p90 and 9.6 at most over
+695 successful pull-request runs of 2026-11-22; half again is 15. That still leaves room for the
+pmdoc differential's 3-minute limit after the longest run.
 
 ## The two composite actions that check the notes and the spec files
 
 envoy-go-build's step "Check this repository's architecture notes with the composite action" runs
 the composite action other repositories call over this repository's own .dispatch/architecture
-(its default path), so every part of it is exercised here before another repository relies on it:
-its setup-go, its removal of setup-go's `go` problem matcher, its path resolved against the
-workspace, its cache restore, and its count output, which the next step reads. In a pull request
-and a merge group it restores its cache and saves nothing
-(.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs, "Caches").
-It runs right after the checkout, before the job's own setup-go, which adds setup-go's `go`
-problem matcher back for every later step of the job: the placement "before the Go setup of the
-job" of the action's README.md, "The Go toolchain". The checkout removes the problem matcher it
-adds before it ends, so no matcher of an earlier step reads the check's lines (README.md, "What
-the runner reads from the check's lines"). A refused note set fails the job before its other
-checks run. Its own retry arithmetic, which is the action's: the Go modules at the module bound,
-5 x (180 + 5) + 150 = 1075 s, beside the 13 s it measured on a cache miss in run 43553309875, before its
-fetch was split out of its build; the split fetch is `go list -deps` of the command, which fetches
-only the two modules that build fetched itself, so that 13 s holds the same work (the fetch alone
-took 6 s on an empty cache in a pod).
+(its default path), given the binary the step "Build the architecture-check and spec-check
+commands together" made (`binary`), so the action skips its own Go setup, cache restore and save,
+and build (.github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks).
+What it still runs is exercised here before another repository relies on it: its removal of
+setup-go's `go` problem matcher, its path resolved against the workspace, and its count output,
+which the next step reads. It runs before the job's later setup-go, which adds setup-go's `go`
+problem matcher back for every later step of the job. The checkout removes the problem matcher it
+adds before it ends, and the action removes the one the early setup-go added, so no matcher reads
+the check's lines (README.md, "What the runner reads from the check's lines"). A refused note set
+fails the job before its other checks run.
 
 The step "Check this repository's spec files with the composite action" runs the spec-file action
 over this repository's own .dispatch/spec (its default path) for the same reasons and in the same
-place: every part of it is exercised here, and it runs before the job's own setup-go. Its own
-setup-go adds the `go` matcher again and it removes it again. Main holds no spec file yet, so the
-directory does not exist and allow-empty reads it as the empty tree; a pull request that adds a
-spec file is judged by every rule. A refused tree fails the job before its other checks run. Its
-own retry arithmetic, which is the action's, through the build script both actions run
-(.github/scripts/build-envoy-command.sh): the Go modules at the module bound,
-5 x (180 + 5) + 150 = 1075 s, beside the 47 s the fetch and the build took on empty caches in a 2-CPU pod
-(9 s and 38 s, that script's header), since no CI run has measured this step yet.
+place, with the spec-check binary of the same build. Main holds no spec file yet, so the directory
+does not exist and allow-empty reads it as the empty tree; a pull request that adds a spec file is
+judged by every rule. A refused tree fails the job before its other checks run.
+
+Given a binary, neither action fetches anything, so neither step has a retry budget. The paired
+build step makes the one fetch: `.github/scripts/build-envoy-command.sh` fetches the modules both
+commands load through `.github/scripts/ci-retry.sh` at the module bound,
+5 x (180 + 5) + 150 = 1075 s, before one go build of both. Beside it the step's own retry
+arithmetic counts the two commands' fetches and builds as they were measured apart: the 13 s the
+architecture-check action took with its own Go download on a cache miss in run 43553309875, and the
+47 s the fetch and the build of spec-check took on empty caches in a 2-CPU pod (9 s and 38 s, that
+script's header), so 1075 + 13 + 47 = 1135 s -> 19 min. The step is cut to 7 minutes, the most that
+fits inside envoy-go-build's 15 minutes less the job's other measured work (468 s in run
+47450933848, which built both commands inside the two actions' steps). Its floor is under that:
+the step took 3 s in job 149951304892, on the pull request that added it, and that run with the
+188.9 s ladder of a Go module download gives 4 minutes.
 
 ## The checks of envoy-go-build that need no database
 

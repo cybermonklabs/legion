@@ -9,35 +9,39 @@
 #          when GitHub refuses the label a large pull request needs.
 #   lead   runs the suites unless an older run of the workflow at the same head has a ci-ok
 #          still open or passed, which it follows; a run of another workflow, a newer run and a
-#          failed one are no reason to follow, and a read refused at every attempt runs the
-#          suites, while a permanent refusal fails the step with no decision and no other read.
-#          A head that holds more than 32 earlier runs fails the step, naming the count, before
-#          any of their jobs is read; one of 32 is read whole.
-#   hold   the job named ci-ok of large-pr-lanes.yaml concludes exactly as `approval / ci-ok`
-#          does, waits while that job is absent, and while it is queued or running through any
-#          number of reads with every other job ended, reads an earlier attempt's verdict only
-#          when nothing else re-ran, and fails a run that ends with no verdict; when `approval` is
-#          skipped it concludes as the ci-ok of the run it follows, or fails when no run is left
-#          to follow; it fails when the caller never starts; and it fails, naming the wait, once
-#          its wait reaches its deadline, wherever that falls among its reads.
+#          failed one are no reason to follow. Exhausted transient reads run the suites;
+#          permanent refusals and incomplete, capped or invalid history leave no decision, and a
+#          permanent refusal makes no other read. A head that holds more than 32 earlier runs
+#          fails the step, naming the count, before any of their jobs is read; one of 32 is read
+#          whole.
+#   hold   covers unsuccessful lead conclusions, attempt-scoped caller and follower verdicts,
+#          missing metadata and the separate wait limits. The cases retain older proven
+#          decisions in hold-only reruns and reject rows below the applicable attempt floor.
+#          Permanent read refusals end every retry boundary without diagnostic requests;
+#          exhausted transient reads keep the outer observation. The hold fails, naming the
+#          wait, once its wait reaches its deadline, wherever that falls among its reads.
 #
-# Each case runs the real script with a stand-in `gh` first on PATH, which answers each read of
-# the jobs and runs routes from a JSON answer through the script's own `--jq`, as gh does, the
-# jobs a page at a time, and records each call and each write it is sent. Every call of the script
-# is retry_fetch's ladder (.github/scripts/ci-retry.sh) run through gh-read.sh's gh_wait_reset,
-# so a `sleep` and a `timeout` stand beside that gh: the sleep returns at once and records the
-# seconds it was asked for, and the timeout records the bound of each gh attempt and runs the
-# real one. A case reads the ladder off the three: five calls, each bounded at 30 s, with waits
-# of 10, 20, 40 and 80 s between them. The waits themselves are ci-retry.test.sh's to prove, by
-# measuring them; here they would add 150 s to each case whose read or write GitHub refuses. A
-# stand-in `date` is the hold's clock in the cases that set one (clock, below).
+# Each case runs the script with a stand-in `gh` first on PATH.
+# The run-list read passes no --jq. The stand-in returns raw pages under --paginate and page one without it.
+# It applies --jq to other reads, pages the jobs, and records each call and each write.
+# Every call of the script is retry_fetch's ladder (.github/scripts/ci-retry.sh) run through
+# gh-read.sh's gh_wait_reset, so a `sleep` and a `timeout` stand beside that gh: the sleep returns
+# at once and records the seconds it was asked for, and the timeout records the bound of each gh
+# attempt and runs the real one. A case reads the ladder off the three: five calls, each bounded
+# at 30 s, with waits of 10, 20, 40 and 80 s between them. The waits themselves are
+# ci-retry.test.sh's to prove, by measuring them; here they would add 150 s to each case whose
+# read or write GitHub refuses. A stand-in `date` is the hold's clock in the cases that set one
+# (clock, below).
 #
 # Run from anywhere: .github/scripts/large-pr-lanes.test.sh
+# Set LARGE_PR_LANES_SCRIPT to test a copy instead of the script beside this file.
+# The copy must sit beside ci-retry.sh, gh-read.sh, ci-log-guard.sh and workflow-run-pages.jq.
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+lanes_script=${LARGE_PR_LANES_SCRIPT:-"$script_dir/large-pr-lanes.sh"}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -52,7 +56,7 @@ cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "\$*" >> "$work/calls"
-filter=.
+filter=. paginate=false
 # Route-pairing variant: replay verbatim SDK stderr for the consumer resource counted here.
 # The captured public resource in those bytes is not rewritten.
 refusal() {
@@ -61,7 +65,10 @@ refusal() {
   exit 1
 }
 args=("\$@")
-for ((i = 0; i < \${#args[@]}; i++)); do [ "\${args[i]}" = --jq ] && filter=\${args[i + 1]}; done
+for ((i = 0; i < \${#args[@]}; i++)); do
+  [ "\${args[i]}" != --jq ] || filter=\${args[i + 1]}
+  [ "\${args[i]}" != --paginate ] || paginate=true
+done
 case "\$*" in
   *"--method POST repos/o/r/issues/7/labels -f labels[]=large-pr"*)
     if [ -e "$work/write-fails" ]; then refusal "$script_dir/testdata/gh-read/label-post.stderr"; fi
@@ -77,7 +84,8 @@ case "\$*" in
   *"repos/o/r/actions/runs?event=pull_request_review&head_sha=abc&per_page=100"*)
     # runs-fail refuses this read: every call when it is empty, and when it holds a number that
     # many calls, the next being answered. runs-permanent answers the first call with GitHub's
-    # captured 404, an answer no retry changes.
+    # captured 404, an answer no retry changes. runs-partial-fail writes every page and then
+    # fails, as a transport error after part of the answer does, at every call.
     n=\$(( \$(cat "$work/runs-count" 2>/dev/null || echo 0) + 1 ))
     echo "\$n" > "$work/runs-count"
     if [ "\$n" -eq 1 ] && [ -e "$work/runs-permanent" ]; then refusal "$script_dir/testdata/gh-read/api-404.stderr"; fi
@@ -85,7 +93,13 @@ case "\$*" in
       echo "HTTP 502" >&2
       exit 1
     fi
-    jq -r "\$filter" "$work/head-runs.json" ;;
+    if [ -e "$work/runs-partial-fail" ]; then
+      cat "$work/head-runs.json"
+      echo "HTTP 502 after partial workflow-run stdout" >&2
+      exit 1
+    fi
+    jq -cs --argjson all "\$paginate" 'if \$all then .[] else .[0] end' "$work/head-runs.json" |
+      jq -r "\$filter" ;;
   *"repos/o/r/actions/runs/"*"/jobs?filter=latest&per_page="*)
     # One answer per read of each run, reads-<run>/1, /2, ...; past the last, the last again.
     # Each answer is paged as GitHub pages it, per_page jobs to a page, and the script's --jq
@@ -110,8 +124,6 @@ case "\$*" in
       echo "gh: Server Error (HTTP 502)" >&2
       exit 1
     fi
-    paginate=false
-    case " \$* " in *" --paginate "*) paginate=true ;; esac
     jq -c --argjson per "\$per_page" --argjson all "\$paginate" \
       '[.jobs as \$j | range(0; [\$j | length, 1] | max; \$per) as \$at | {jobs: \$j[\$at:\$at + \$per]}]
        | if \$all then . else .[:1] end | .[]' "$work/reads-\$run/\$n" |
@@ -172,9 +184,10 @@ chmod +x "$work/bin/date"
 
 reset() {
   rm -rf "$work/calls" "$work/writes" "$work/write-fails" "$work/pull-size" "$work"/reads-* \
-    "$work"/read-count-* "$work/runs-fail" "$work/runs-count" "$work/output" "$work/slept" "$work/bounds" \
-    "$work/clock" "$work/write-transient" "$work/runs-permanent"
-  printf '{"workflow_runs": []}\n' > "$work/head-runs.json"
+    "$work"/read-count-* "$work/runs-fail" "$work/runs-partial-fail" "$work/runs-count" \
+    "$work/output" "$work/slept" "$work/bounds" "$work/clock" "$work/write-transient" \
+    "$work/runs-permanent"
+  printf '{"total_count": 0, "workflow_runs": []}\n' > "$work/head-runs.json"
 }
 # clock <start> <step>: the hold's clock for the case: `date +%s` reads <start> first, and <step>
 # seconds more at each reading after. The hold reads it once as it begins, to set its deadline,
@@ -220,7 +233,7 @@ event() {
 run_label() {
   set +e
   PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_EVENT_PATH="$work/event.json" \
-    "$script_dir/large-pr-lanes.sh" label > "$work/stdout" 2> "$work/stderr"
+    "$lanes_script" label > "$work/stdout" 2> "$work/stderr"
   status=$?
   set -e
   streams label
@@ -365,7 +378,32 @@ head_runs() {
   for spec in "$@"; do
     if [ "$spec" = "${spec%%=*}" ]; then spec="$spec=.github/workflows/large-pr-lanes.yaml"; fi
     jq -n --arg id "${spec%%=*}" --arg path "${spec#*=}" '{id: ($id | tonumber), path: $path}'
-  done | jq -s '{workflow_runs: .}' > "$work/head-runs.json"
+  done | jq -s '{total_count: length, workflow_runs: .}' > "$work/head-runs.json"
+}
+
+# Synthetic pages use GitHub's list envelope with the count or ID defect each case specifies.
+head_run_pages() {
+  jq -nc --arg shape "$1" '
+    def page($total; $runs): {total_count: $total, workflow_runs: $runs};
+    def run($id): {id: $id, path: ".github/workflows/ci.yaml"};
+    if $shape == "short" then page(2; [run(42)])
+    elif $shape == "duplicates" then page(2; [run(42), run(42)])
+    elif $shape == "duplicates-complete" then page(1; [run(42), run(42)])
+    elif $shape == "duplicates-complete-pages" then page(1; [run(42)]), page(1; [run(42)])
+    elif $shape == "disagreeing" then page(2; [run(42)]), page(1; [run(43)])
+    elif $shape == "missing" then page(2; [run(42)]), (page(2; [run(43)]) | del(.total_count))
+    elif $shape == "negative" then page(-1; [])
+    elif $shape == "fractional" then page(0.5; [])
+    elif $shape == "string" then page("0"; [])
+    elif $shape == "null" then page(null; [])
+    elif $shape == "complete" then
+      page(101; [range(100; 200) | run(.)]),
+      page(101; [{id: 40, path: ".github/workflows/large-pr-lanes.yaml"}])
+    else
+      (if $shape == "exactly-1000" then 1000 else 1001 end) as $total
+      | range(0; 1000; 100) as $at
+      | page($total; [range($at; $at + 100) | run(. + 100)])
+    end' > "$work/head-runs.json"
 }
 # many_runs <count>: that many earlier runs at the head, ids 1 to <count>, each with a ci-ok that
 # failed.
@@ -383,7 +421,7 @@ run_hold() {
   PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 HEAD_SHA=abc \
     GITHUB_RUN_ATTEMPT=${1:-1} CALLER=approval LARGE_PR_HOLD_POLL_SECONDS=0 \
     LARGE_PR_HOLD_START_SECONDS=${START:-3600} LARGE_PR_HOLD_WAIT_SECONDS=${WAIT:-10800} \
-    timeout 30 "$script_dir/large-pr-lanes.sh" hold \
+    timeout 30 "$lanes_script" hold \
     > "$work/stdout" 2> "$work/stderr"
   status=$?
   set -e
@@ -393,7 +431,7 @@ run_lead() {
   set +e
   : > "$work/output"
   PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 HEAD_SHA=abc \
-    GITHUB_OUTPUT="$work/output" "$script_dir/large-pr-lanes.sh" lead > "$work/stdout" 2> "$work/stderr"
+    GITHUB_OUTPUT="$work/output" "$lanes_script" lead > "$work/stdout" 2> "$work/stderr"
   status=$?
   set -e
   streams lead
@@ -426,7 +464,8 @@ check "fails without run=true or run=false (got $status|$(output))" "$(is "$stat
 check "names the run list it could not sort" "$(contains "$out" 'could not sort the approval-time runs at abc')"
 check "gives the rerun remedy" "$(contains "$out" 'gh run rerun 41 --failed')"
 check "does not blame GitHub for the sort failure" "$(is "$(contains "$out" 'GitHub refused the runs')" false)"
-reads "approval|completed|skipped|1"
+echo "case: a genuine follower could not sort the earlier approval-time runs"
+reads "lead|completed|success|1;approval|completed|skipped|1"
 run_hold
 rm "$work/bin/sort"
 check "hold also fails rather than retrying an unsorted list" "$(is "$status" 2)"
@@ -479,7 +518,66 @@ check "after the ladder's five attempts at the runs of the head" "$(is "$(calls_
 check "each bounded at 30 s" "$(bounded 5)"
 check "and warns" "$(contains "$out" '^::warning::GitHub refused the approval-time runs at abc at every attempt retry_fetch made, so this approval runs the suites itself')"
 check "with the remedy, naming this run and that the earlier ones it could not read come first" \
-  "$(contains "$out" 'first each earlier one whose ci-ok failed (the runs at this head could not be read or sorted, so they are not named here), then gh run rerun 41 --failed (this run), and then each later one')"
+  "$(contains "$out" 'first each earlier one whose ci-ok failed (the runs at this head could not be read, sorted or listed whole, so they are not named here), then gh run rerun 41 --failed (this run), and then each later one')"
+
+echo "case: lead discards partial stdout after a transport error"
+reset
+head_runs 40
+reads_of 40 "ci-ok|completed|success|1"
+touch "$work/runs-partial-fail"
+run_lead
+check "keeps the run-the-work fallback" "$(is "$status|$(output)" '0|run=true ')"
+check "warns with the transport cause" "$(contains "$out" 'HTTP 502 after partial workflow-run stdout')"
+check "warns that the history could not be read" "$(contains "$out" '::warning::GitHub refused the approval-time runs at abc')"
+check "does not follow the successful partial row" "$(is "$(contains "$out" 'this approval follows it')" false)"
+check "never reads the partial row's jobs" "$(is "$(grep -c 'actions/runs/40/jobs' "$work/calls")" 0)"
+
+for shape in short duplicates duplicates-complete duplicates-complete-pages disagreeing missing negative fractional string null exactly-1000 capped; do
+  echo "case: lead and follower refuse a $shape run history without treating omission as failure"
+  case $shape in
+    missing|negative|fractional|string|null) cause='nonnegative integer total_count' ;;
+    disagreeing) cause='disagree on total_count' ;;
+    short) cause='incomplete workflow-run list' ;;
+    exactly-1000|capped) cause="reaches GitHub's filtered" ;;
+    duplicates*) cause='duplicate workflow-run IDs' ;;
+  esac
+  reset
+  head_run_pages "$shape"
+  run_lead
+  check "lead refuses without a decision (got $status|$(output))" "$(is "$status|$(output)" '3|')"
+  check "lead gives the completeness cause" "$(contains "$out" "$cause")"
+  check "lead gives the rerun remedy" "$(contains "$out" 'gh run rerun 41 --failed')"
+  echo "case: failed lead for a $shape history does not become a follower"
+  reads "lead|completed|failure|1;approval|completed|skipped|1"
+  run_hold
+  check "failed lead fails hold" "$(is "$status" 1)"
+  check "failed lead is the cause" "$(contains "$out" '::error::.*lead.*failure')"
+  check "failed lead is not a chosen-run failure" "$(is "$(contains "$out" 'the one it followed failed or was cancelled')" false)"
+  check "failed lead stops on the first jobs read" "$(is "$(reads_made)" 1)"
+  check "only the lead and failure remedy read history" \
+    "$(is "$(grep -c 'actions/runs?event=pull_request_review' "$work/calls")" 2)"
+  echo "case: a genuine follower refuses a $shape history"
+  reset
+  head_run_pages "$shape"
+  reads "lead|completed|success|1;approval|completed|skipped|1"
+  run_hold
+  check "follower refuses instead of retrying permanently incomplete history (got $status)" "$(is "$status" 3)"
+  check "follower gives the completeness cause" "$(contains "$out" "$cause")"
+  check "follower does not conclude the omitted run failed" "$(is "$(contains "$out" 'the one it followed failed or was cancelled')" false)"
+  check "one history read by the follower, with no retry loop" \
+    "$(is "$(grep -c 'actions/runs?event=pull_request_review' "$work/calls")" 1)"
+done
+
+echo "case: lead and follower use a complete history whose reusable run is on page two"
+reset
+head_run_pages complete
+reads_of 40 "ci-ok|completed|success|1"
+run_lead
+check "lead follows the run on page two" "$(is "$status|$(output)" '0|run=false ')"
+reads "lead|completed|success|1;approval|completed|skipped|1"
+run_hold
+check "follower concludes success from that run" "$(is "$status" 0)"
+check "follower names that run" "$(contains "$out" '^the ci-ok of run 40 concluded success:')"
 
 echo "case: lead whose read of an earlier run's jobs GitHub refuses four times"
 # The fifth attempt of that read's ladder answers, so the run is read and followed: a read that
@@ -614,7 +712,7 @@ check "and concludes as it did" "$(is "$status" 0)"
 
 echo "case: attempt 2 that re-ran this job alone"
 reset
-reads "ci-ok|in_progress|-|2;approval / pi-legion / pi-legion-share|completed|success|1;approval / ci-ok|completed|success|1"
+reads "ci-ok|in_progress|-|2;$lead_done;approval / pi-legion / pi-legion-share|completed|success|1;approval / ci-ok|completed|success|1"
 run_hold 2
 check "reads attempt 1's verdict, which nothing re-ran" "$(is "$status" 0)"
 check "at once" "$(is "$(reads_made)" 1)"
@@ -756,7 +854,8 @@ check "then follows the run and concludes as its ci-ok" "$(contains "$out" '^the
 check "exits 0" "$(is "$status" 0)"
 
 echo "case: the caller is skipped at a head that holds 33 earlier runs"
-# Its lead failed at the stop, so GitHub skipped the caller, and the hold reads the same runs.
+# The hold's own read of the runs at the head reaches the stop: it fails with lead's line and
+# reads no job list of those runs.
 reset
 many_runs 33
 reads "$follower"
@@ -900,11 +999,212 @@ for boundary in own-jobs caller-refresh earlier-list earlier-job followed-jobs; 
   check "selection-list count" "$(is "$(cat "$work/runs-count" 2>/dev/null || echo 0)" "$expected_lists")"
 done
 
+# Synthetic mixed-attempt event sequences. Each argument to reads is one successful jobs read.
+echo "case: failed lead does not follow recovered empty history"
+reset
+head_run_pages short
+run_lead
+check "lead refuses without a decision" "$(is "$status|$(output)" '3|')"
+head_runs 41 40=.github/workflows/ci.yaml
+reads "$self;lead|completed|failure|1;approval|completed|skipped|1"
+run_hold
+check "fails for the lead" "$(is "$status" 1)"
+check "names the failed lead and its URL" "$(contains "$out" '::error::.*lead.*failure.*https://github.com/o/r/actions/runs/41/job/1')"
+check "does not invent a chosen-run failure" "$(is "$(contains "$out" 'the one it followed failed or was cancelled')" false)"
+check "follows no run" "$(is "$(contains "$out" '^following run ')" false)"
+check "decides on the first jobs read" "$(is "$(reads_made)" 1)"
+
+echo "case: failed lead does not adopt recovered successful history"
+for refusal in incomplete sort; do
+  reset
+  head_run_pages short
+  if [ "$refusal" = sort ]; then
+    head_runs 40
+    printf '#!/usr/bin/env bash\nexit 42\n' > "$work/bin/sort"
+    chmod +x "$work/bin/sort"
+  fi
+  run_lead
+  if [ "$refusal" = sort ]; then
+    rm "$work/bin/sort"
+    check "sort refusal writes no decision" "$(is "$status|$(output)" '2|')"
+  else
+    check "incomplete refusal writes no decision" "$(is "$status|$(output)" '3|')"
+  fi
+  head_runs 40
+  reads_of 40 "ci-ok|completed|success|1"
+  reads "$self;lead|completed|failure|1;approval|completed|skipped|1"
+  run_hold
+  check "$refusal cannot adopt the recovered success" "$(is "$status" 1)"
+  check "$refusal names the failed lead" "$(contains "$out" '::error::.*lead.*failure')"
+  check "$refusal follows no run" "$(is "$(contains "$out" '^following run ')" false)"
+  check "$refusal never concludes as run 40" "$(is "$(contains "$out" 'the ci-ok of run 40 concluded success')" false)"
+  check "$refusal stops on the first jobs read" "$(is "$(reads_made)" 1)"
+done
+
+echo "case: failed or cancelled lead is the cause before caller visibility"
+for conclusion in failure cancelled; do
+  for caller in absent skipped; do
+    reset
+    row=''
+    [ "$caller" = absent ] || row=';approval|completed|skipped|1'
+    reads "$self;lead|completed|$conclusion|1$row"
+    START=0 run_hold
+    check "$conclusion with caller $caller fails" "$(is "$status" 1)"
+    check "$conclusion with caller $caller names lead's conclusion" "$(contains "$out" "::error::.*lead.*$conclusion")"
+    check "$conclusion with caller $caller names lead's URL" "$(contains "$out" 'https://github.com/o/r/actions/runs/41/job/1')"
+    check "$conclusion with caller $caller stops on the first jobs read" "$(is "$(reads_made)" 1)"
+    check "$conclusion with caller $caller follows nothing" "$(is "$(contains "$out" '^following run ')" false)"
+    check "$conclusion with caller $caller is not a chosen-run failure" "$(is "$(contains "$out" 'the one it followed failed or was cancelled')" false)"
+  done
+done
+
+echo "case: new lead waits past an old skipped caller"
+for decision in caller follow; do
+  reset
+  head_runs 40
+  reads_of 40 "ci-ok|completed|success|1"
+  pending='ci-ok|in_progress|-|2;lead|in_progress|-|2;approval|completed|skipped|1'
+  decided='ci-ok|in_progress|-|2;lead|completed|success|2;approval|completed|skipped|1'
+  if [ "$decision" = caller ]; then
+    reads "$pending" "$decided" \
+      "$decided;approval / changes|in_progress|-|2" \
+      "$decided;approval / changes|completed|failure|2;approval / ci-ok|completed|failure|2"
+    run_hold 2
+    check "current called work fails instead of old skip following" "$(is "$status" 1)"
+    check "waits for all current called-work reads" "$(is "$(reads_made)" 4)"
+    check "names the current verdict" "$(contains "$out" '::error::approval / ci-ok concluded failure')"
+    check "called branch follows nothing" "$(is "$(contains "$out" '^following run ')" false)"
+  else
+    reads "$pending" "$decided" "ci-ok|in_progress|-|2;lead|completed|success|2;approval|completed|skipped|2"
+    run_hold 2
+    check "a current skip legitimately follows" "$(is "$status" 0)"
+    check "waits for the current skip" "$(is "$(reads_made)" 3)"
+    check "follows run 40" "$(contains "$out" '^following run 40, the approval-time run at abc$')"
+  fi
+done
+
+echo "case: new lead failure overrides old caller success"
+reset
+old_success='approval / changes|completed|success|1;approval / ci-ok|completed|success|1'
+reads "ci-ok|in_progress|-|2;lead|in_progress|-|2;$old_success" \
+  "ci-ok|in_progress|-|2;lead|completed|failure|2;$old_success;approval|completed|skipped|2"
+run_hold 2
+check "fails rather than borrow old success" "$(is "$status" 1)"
+check "waits for the new lead" "$(is "$(reads_made)" 2)"
+check "names the failed new lead" "$(contains "$out" '::error::.*lead.*failure')"
+check "follows nothing" "$(is "$(contains "$out" '^following run ')" false)"
+
+echo "case: new caller failure overrides old caller success"
+reset
+reads "ci-ok|in_progress|-|2;lead|in_progress|-|2;$old_success" \
+  "ci-ok|in_progress|-|2;lead|completed|success|2;$old_success" \
+  "ci-ok|in_progress|-|2;lead|completed|success|2;approval / changes|in_progress|-|2;approval / ci-ok|completed|success|1" \
+  "ci-ok|in_progress|-|2;lead|completed|success|2;$old_success" \
+  "ci-ok|in_progress|-|2;lead|completed|success|2;approval / changes|completed|failure|2;approval / ci-ok|completed|failure|2"
+run_hold 2
+check "fails rather than borrow an older verdict on a later read" "$(is "$status" 1)"
+check "keeps the lead-attempt floor through every caller read" "$(is "$(reads_made)" 5)"
+check "names the new caller's failure" "$(contains "$out" '::error::approval / ci-ok concluded failure')"
+check "uses the current verdict's URL" "$(contains "$out" 'https://github.com/o/r/actions/runs/41/job/5')"
+
+echo "case: new follow decision ignores old called work"
+reset
+head_runs 40
+reads_of 40 "ci-ok|completed|success|1"
+reads "ci-ok|in_progress|-|2;lead|completed|success|2;approval|completed|skipped|2;approval / changes|completed|failure|1;approval / ci-ok|completed|failure|1"
+run_hold 2
+check "new follow succeeds instead of borrowing old failure" "$(is "$status" 0)"
+check "follows the chosen run" "$(contains "$out" '^following run 40, the approval-time run at abc$')"
+check "concludes as run 40" "$(contains "$out" '^the ci-ok of run 40 concluded success:')"
+check "reads this decision once" "$(is "$(reads_made)" 1)"
+check "reads the chosen run for selection and verdict" "$(is "$(reads_made 40)" 2)"
+
+echo "case: hold-only rerun retains proven caller and follower decisions"
+for decision in caller follow; do
+  reset
+  if [ "$decision" = caller ]; then
+    reads "ci-ok|in_progress|-|2;$lead_done;$old_success"
+    run_hold 2
+    check "hold-only caller borrows the proven success" "$(is "$status" 0)"
+    check "caller names its old verdict" "$(contains "$out" '^approval / ci-ok concluded success:')"
+    check "caller follows nothing" "$(is "$(contains "$out" '^following run ')" false)"
+  else
+    head_runs 40
+    reads_of 40 "ci-ok|completed|success|1"
+    reads "ci-ok|in_progress|-|2;$lead_done;approval|completed|skipped|1"
+    run_hold 2
+    check "hold-only follower keeps its proven decision" "$(is "$status" 0)"
+    check "follower names run 40" "$(contains "$out" '^following run 40, the approval-time run at abc$')"
+  fi
+  check "hold-only $decision decides on one jobs read" "$(is "$(reads_made)" 1)"
+done
+
+echo "case: missing lead does not certify older work"
+for caller in older-work skipped current-work; do
+  reset
+  head_runs 40
+  reads_of 40 "ci-ok|completed|success|1"
+  case $caller in
+    older-work) reads "ci-ok|in_progress|-|2;$old_success" ;;
+    skipped) reads "ci-ok|in_progress|-|2;approval|completed|skipped|2" ;;
+    current-work)
+      reads "ci-ok|in_progress|-|2;approval / changes|in_progress|-|2;approval / ci-ok|completed|success|1" \
+        "ci-ok|in_progress|-|2;approval / changes|completed|success|2;approval / ci-ok|completed|success|2"
+      ;;
+  esac
+  START=0 run_hold 2
+  if [ "$caller" = current-work ]; then
+    check "current work proves the run decision" "$(is "$status" 0)"
+    check "current work waits for its own verdict" "$(is "$(reads_made)" 2)"
+    check "current work names its verdict" "$(contains "$out" '^approval / ci-ok concluded success: https://github.com/o/r/actions/runs/41/job/2$')"
+  else
+    check "$caller fails at the existing start bound" "$(is "$status" 1)"
+    check "$caller names the missing lead decision" "$(contains "$out" '::error::lead is not listed')"
+    check "$caller cannot follow without a decision" "$(is "$(contains "$out" '^following run ')" false)"
+    check "$caller reaches the bound in one read" "$(is "$(reads_made)" 1)"
+  fi
+done
+
+echo "case: older failed lead waits for current metadata without following"
+for next in caller follow deadline; do
+  reset
+  head_runs 40
+  reads_of 40 "ci-ok|completed|success|1"
+  stale="ci-ok|in_progress|-|2;lead|completed|failure|1;approval|completed|skipped|1;$old_success"
+  case $next in
+    caller)
+      reads "$stale" "ci-ok|in_progress|-|2;lead|in_progress|-|2;$old_success" \
+        "ci-ok|in_progress|-|2;lead|completed|success|2;approval / ci-ok|completed|failure|2"
+      run_hold 2
+      check "waits for current caller metadata" "$(is "$(reads_made)" 3)"
+      check "concludes the current caller's failure" "$(is "$status" 1)"
+      check "names the current caller" "$(contains "$out" '::error::approval / ci-ok concluded failure')"
+      ;;
+    follow)
+      reads "$stale" "ci-ok|in_progress|-|2;lead|completed|success|2;approval|completed|skipped|2"
+      run_hold 2
+      check "waits for the current follow decision" "$(is "$(reads_made)" 2)"
+      check "current follow succeeds" "$(is "$status" 0)"
+      check "only the new decision follows run 40" "$(contains "$out" '^following run 40, the approval-time run at abc$')"
+      ;;
+    deadline)
+      reads "$stale"
+      START=0 run_hold 2
+      check "fails at the existing metadata bound" "$(is "$status" 1)"
+      check "names the older failed lead's attempt, failure and URL" \
+        "$(contains "$out" '::error::lead from attempt 1 concluded failure: https://github.com/o/r/actions/runs/41/job/1,')"
+      check "follows no stale decision" "$(is "$(contains "$out" '^following run ')" false)"
+      check "does not borrow old success" "$(is "$(contains "$out" '^approval / ci-ok concluded success:')" false)"
+      check "reaches the bound in one read" "$(is "$(reads_made)" 1)"
+      ;;
+  esac
+done
+
 echo "case: an input the step did not set"
 reset
 set +e
 PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GITHUB_RUN_ATTEMPT=1 HEAD_SHA=abc \
-  "$script_dir/large-pr-lanes.sh" hold > "$work/stdout" 2> "$work/stderr"
+  "$lanes_script" hold > "$work/stdout" 2> "$work/stderr"
 status=$?
 set -e
 streams hold
@@ -913,7 +1213,7 @@ check "names the input" "$(contains "$out" '^::error::large-pr-lanes.sh hold nee
 
 echo "case: no mode"
 set +e
-"$script_dir/large-pr-lanes.sh" > "$work/stdout" 2> "$work/stderr"
+"$lanes_script" > "$work/stdout" 2> "$work/stderr"
 status=$?
 set -e
 streams usage

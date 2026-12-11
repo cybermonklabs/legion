@@ -232,6 +232,18 @@ jobs:
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
         working-directory: packages/envoy
 
+      # Module-mode checker inputs, through the reader's helper so its build settings match.
+      # Keep them inside begin/end so the saved working set retains what this build uses.
+      - name: Warm the paired architecture-check and spec-check build
+        if: runner.arch == 'X64'
+        # 5 x (180 + 5) + 150 + 13 + 47 = 1135 s -> 19 min.
+        timeout-minutes: 8 # cut: other 83 s (run 47437117542); floor rule: .github/ci-budgets.md#the-budgets-note
+        run: |
+          bash .github/scripts/build-envoy-command.sh \
+            "$RUNNER_TEMP/dispatch-checks/bin" \
+            "$HOME/go/pkg/mod" "$HOME/.cache/go-build" \
+            ./cmd/architecture-check ./cmd/spec-check
+
       # x64 only: the darwin vet's tagged-test module sources; this step's GOCACHE is saved nowhere.
       - name: Extract the module sources of every darwin tag set's tests
         if: runner.arch == 'X64'
@@ -764,36 +776,6 @@ jobs:
           REF: ${{ github.ref }}
           STEP_TIMEOUT_MINUTES: 4 # equals timeout-minutes
         run: .github/scripts/cache-superseded.sh commit "$FAMILY"
-
-  # why: .github/ci-notes/ci-caches.md#the-architecture-check-and-spec-check-families
-  architecture-check:
-    if: (inputs.only || 'all') == 'all'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Fill the architecture-check action's cache and check main's notes
-        uses: ./.github/actions/architecture-check
-        timeout-minutes: 14 # cut: other 27 s (run 47470383253); floor rule: .github/ci-budgets.md#the-budgets-note
-
-  # why: .github/ci-notes/ci-caches.md#the-architecture-check-and-spec-check-families
-  spec-check:
-    if: (inputs.only || 'all') == 'all'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Fill the spec-check action's cache and check main's spec files
-        uses: ./.github/actions/spec-check
-        timeout-minutes: 14 # cut: other 25 s (run 47472447812); floor rule: .github/ci-budgets.md#the-budgets-note
-        with:
-          allow-empty: 'true'
 
   # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
   envoy-infra:

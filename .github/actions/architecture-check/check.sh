@@ -16,7 +16,8 @@
 #            caller's job out of it. It fetches the modules the command loads first, retried,
 #            and exits with the retry's status when every attempt failed, and with go build's
 #            otherwise.
-#   run      Runs that binary over ARCHITECTURE_CHECK_PATH, resolved against GITHUB_WORKSPACE (an
+#   run      Runs that binary, or ARCHITECTURE_CHECK_BINARY when set to an absolute executable
+#            path, over ARCHITECTURE_CHECK_PATH, resolved against GITHUB_WORKSPACE (an
 #            absolute path stays as it is), with --allow-empty when ARCHITECTURE_CHECK_ALLOW_EMPTY
 #            is `true`. The binary's standard error goes to the log, and its standard output to
 #            $RUNNER_TEMP/architecture-check/stdout, which this script then prints. When that
@@ -65,7 +66,7 @@ require GITHUB_ACTION_PATH
 
 build() {
   bash "$GITHUB_ACTION_PATH/../../scripts/build-envoy-command.sh" \
-    ./cmd/architecture-check "$binary" "$work/mod" "$work/build"
+    "$work/bin" "$work/mod" "$work/build" ./cmd/architecture-check
 }
 
 run() {
@@ -79,7 +80,12 @@ run() {
     false) set -- "$dir" ;;
     *) refuse "the input allow-empty must be 'true' or 'false'" ;;
   esac
-  [ -x "$binary" ] || refuse "no command at $binary: run check.sh build first"
+  if [ -n "${ARCHITECTURE_CHECK_BINARY:-}" ]; then
+    [ -f "$binary" ] && [ -x "$binary" ] || refuse "the input binary is not an executable file: $binary"
+  else
+    [ -x "$binary" ] || refuse "no command at $binary: run check.sh build first"
+  fi
+  mkdir -p "$work"
 
   local stdout="$work/stdout" status=0 line
   "$binary" "$@" > "$stdout" || status=$?
@@ -145,7 +151,7 @@ case "$mode" in
   *)
     require RUNNER_TEMP
     work="$RUNNER_TEMP/architecture-check"
-    binary="$work/bin/architecture-check"
+    binary=${ARCHITECTURE_CHECK_BINARY:-"$work/bin/architecture-check"}
     "$mode"
     ;;
 esac
