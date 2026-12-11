@@ -5703,22 +5703,30 @@ pressure the measured window must read that index under; the refusal names the l
    test on the copy: a head build migrates the baseline's schema here. The preflight
    (`preflight.json`) checks the `/healthz` commit, signs the fixture's person in at the dev sign-in
    route, and reads search, coverage, the Inbox and two editable documents, writing nothing; any
-   failure stops the drive before the window, but one: a search the server answers `503
-   SEARCH_TIMEOUT`, its meaning statement ended by the 15 s bound on the fixture's cold cache, is
-   tried again, up to 3 tries. A search that answers so at every try is a slow cache, not a broken
-   server, so the same for every build: its check holds, with a `note`, its `tries` (status, code
-   and length of each) and the server's log lines of them (`log_lines`), and the analysis lists
-   that note among its notes. Any other answer but 200 fails at once.
-2. The first boot keeps serving until every leased fill pass it started has run, for at most
-   `--fill-limit` seconds (3600 by default): `short-transactions.ts fills` reads its log for
-   duty's line of each fill lease (`FILL_LEASES`: `embeddings-project-key-fill`,
-   `search-items-fill` and `text-tree-fill`, the same leases at the base and at the head), `leased
-   pass ran` or `leased pass skipped` with the period it found served, and fails the drive, with
-   the reason in `fills.json`, on a pass `cut short by shutdown`, on the server's exit, or at the
-   bound. A first boot stopped in the middle of a fill leaves that period unserved, and the measured
-   boot then runs the whole fill inside the window: the head raises the display parser version, so
-   its text-tree fill reads every stored text again (811,729 texts in 1,690 s on the fixture). Then
-   the server stops.
+   failure stops the drive before the window, but two: a search the server answers `503
+   SEARCH_TIMEOUT`, its meaning statement ended by the 15 s bound on the fixture's cold cache, and
+   a coverage read it answers `503 SEARCH_COVERAGE_TIMEOUT`, its statement ended by its 10 s bound
+   (`embedqueue.CoverageStatementTimeout`), are each tried again, up to 3 tries. A read that answers
+   so at every try is a slow cache, not a broken server, so the same for every build, and a smaller
+   `shared_buffers` makes it more likely: its check holds, with a `note`, its `tries` (status, code
+   and length of each) and the server's log lines of them (`log_lines`), and the analysis lists that
+   note among its notes. Any other answer but 200 fails at once.
+2. The first boot keeps serving until every leased fill pass it started has run, and until a
+   background build of the search indexes it started has ended, for at most `--fill-limit` seconds
+   (3600 by default): `short-transactions.ts fills` reads its log for duty's line of each fill lease
+   (`FILL_LEASES`: `embeddings-project-key-fill`, `search-items-fill` and `text-tree-fill`, the same
+   leases at the base and at the head), `leased pass ran` or `leased pass skipped` with the period it
+   found served, and fails the drive, with the reason in `fills.json`, on a pass `cut short by
+   shutdown`, on the server's exit, or at the bound. A first boot stopped in the middle of a fill
+   leaves that period unserved, and the measured boot then runs the whole fill inside the window:
+   the head raises the display parser version, so its text-tree fill reads every stored text again
+   (811,729 texts in 1,690 s on the fixture). A build whose `search_items` is past the boot's limit
+   writes the line that hands its search index build to the background (or that its own read or
+   build failed, "in the background"); `fills` then also waits for the line that the build ended,
+   by this process or another (`searchIndexBuildState`, recorded as `search_index_build` in
+   `fills.json`), or the measured boot would run the eleven `CREATE INDEX CONCURRENTLY` inside the
+   window. A build without the search index build, as the base is, writes neither line. Then the
+   server stops.
 3. The sampler starts, `pg_stat_statements` is reset, `cache-state-cold-start.json` is read, and
    the window starts: the server boots again through the harness's own boot, with the same bearer
    and signing key. That boot recounts the coverage counts at once and runs the object pass at its

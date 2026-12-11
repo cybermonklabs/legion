@@ -1863,17 +1863,21 @@ st_drive() {
   st_log_names["baseline-server"]=boot1.log
   baseline_start
   st_check_commit "$commit"
-  # A search the server answers 503 SEARCH_TIMEOUT at each of the preflight's tries is a slow
-  # fixture cache, not a broken server: preflight.json and the analysis note it, with this boot's
-  # log lines of it ($baseline_log, the harness's log of the server it booted last), and the drive
-  # goes on. Every other failure stops it.
+  # A search the server answers 503 SEARCH_TIMEOUT, or a coverage read it answers 503
+  # SEARCH_COVERAGE_TIMEOUT, at each of the preflight's tries is a slow fixture cache, not a broken
+  # server: preflight.json and the analysis note it, with this boot's log lines of it
+  # ($baseline_log, the harness's log of the server it booted last), and the drive goes on. Every
+  # other failure stops it.
   ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" preflight --url "$baseline_url" --token-env ST_AGENT_TOKEN \
     --fixture "$fixture_json" --commit "$commit" --out "$st_out/preflight.json" --server-log "$baseline_log" ||
     st_die "the preflight failed (preflight.json): no route may fail before the window starts"
   # The first boot serves until every leased fill pass it started has run (short-transactions.ts
-  # FILL_LEASES), for at most --fill-limit seconds, so the measured boot owes none of them: a fill
-  # this boot's stop cut short would leave its period unserved and run whole inside the window.
-  st_log "the first boot runs its fills to their end, within ${fill_limit} s (fills.json)"
+  # FILL_LEASES), and until a background build of the search indexes it started has ended
+  # (searchIndexBuildState), for at most --fill-limit seconds, so the measured boot owes none of
+  # them: a fill this boot's stop cut short would leave its period unserved and run whole inside the
+  # window, and an unfinished build would start again there, eleven CREATE INDEX CONCURRENTLY over
+  # search_items.
+  st_log "the first boot runs its fills and any background search index build to their end, within ${fill_limit} s (fills.json)"
   bun "$st_ts" fills --log "$baseline_log" --pid "$baseline_pid" --limit-s "$fill_limit" \
     --out "$st_out/fills.json" ||
     st_die "the first boot's fills did not all run (fills.json): $(bun "$st_ts" get --file "$st_out/fills.json" --key verdict 2>/dev/null || printf 'no record')"

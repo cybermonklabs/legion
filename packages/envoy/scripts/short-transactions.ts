@@ -109,9 +109,10 @@ const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
 
 Kinds of load: ${KINDS.join(", ")}.
 Exit status: 0 done (analyze: the expectation holds; lock-waits: every wait was reached and
-completed; fills: every fill pass ran), 1 failed (analyze: it does not, the evidence cannot
-judge it, or its only long transactions waited on I/O on storage slower than production's;
-fills: a pass was cut short, the server exited or the bound passed), 2 a bad or missing input.`;
+completed; fills: every fill pass ran, and a background search index build the boot started
+ended), 1 failed (analyze: it does not, the evidence cannot judge it, or its only long
+transactions waited on I/O on storage slower than production's; fills: a pass was cut short, the
+server exited or the bound passed), 2 a bad or missing input.`;
 
 /** A refusal of the caller's input: printed with the usage, exit status 2. */
 class InputError extends Error {}
@@ -860,57 +861,103 @@ function responseSummary(kind: string, answer: Answer): Record<string, unknown> 
 // --- preflight ------------------------------------------------------------------------------------
 
 /**
- * The tries the preflight gives its search. A freshly booted fixture reads its vectors from a cold
- * cache, where the meaning statement can run out its bound (the server's 15 s statement timeout)
- * and the server answers 503 SEARCH_TIMEOUT; a try after it reads what that one cached.
+ * The tries the preflight gives each read whose statement a cold cache can run out of its bound. A
+ * freshly booted fixture reads its vectors and its items from a cold cache, where the meaning
+ * statement can run out its bound (the server's 15 s statement timeout), and the server answers
+ * 503 SEARCH_TIMEOUT, and the coverage statement can run out its own
+ * (embedqueue.CoverageStatementTimeout, 10 s), answered 503 SEARCH_COVERAGE_TIMEOUT; a try after it
+ * reads what that one cached. A smaller shared_buffers, which the drive takes to keep production's
+ * out-of-cache share, makes each run longer.
  */
-const SEARCH_PREFLIGHT_TRIES = 3;
+const SLOW_PREFLIGHT_TRIES = 3;
 
-/** SearchTry is one answer of the preflight's search: its status, error code and length. */
-interface SearchTry {
+/** PreflightTry is one answer of a preflight read that is tried again: its status, error code and length. */
+interface PreflightTry {
   status: number;
   code: string;
   elapsed_ms: number;
 }
 
-/** SearchVerdict is what searchPreflightVerdict answers of the preflight's search. */
-type SearchVerdict = "ok" | "again" | "slow" | "failed";
+/** SlowVerdict is what slowPreflightVerdict answers of such a read. */
+type SlowVerdict = "ok" | "again" | "slow" | "failed";
 
 /**
- * searchPreflightVerdict judges the preflight's search by its tries so far: `ok` once one answered
- * 200; `again` while every try answered 503 SEARCH_TIMEOUT, its meaning statement ended by its
- * bound, and tries are left; `slow` once all `limit` tries did, which the preflight records as a
- * note and fails nothing on, since the bound of a meaning search is a census path's and the same
- * for every build; `failed` on any other answer, a server that does not serve the search.
+ * slowPreflightVerdict judges a preflight read by its tries so far: `ok` once one answered 200;
+ * `again` while every try answered 503 with `timeout`, the code of its statement ended by its bound,
+ * and tries are left; `slow` once all `limit` tries did, which the preflight records as a note and
+ * fails nothing on, since that bound is the route's own and the same for every build, and the load's
+ * reads meet it too; `failed` on any other answer, a server that does not serve the read.
  */
-function searchPreflightVerdict(tries: SearchTry[], limit: number): SearchVerdict {
+function slowPreflightVerdict(tries: PreflightTry[], limit: number, timeout: string): SlowVerdict {
   if (tries.some((tried) => tried.status === 200)) return "ok";
-  if (!tries.every((tried) => tried.status === 503 && tried.code === "SEARCH_TIMEOUT")) {
+  if (!tries.every((tried) => tried.status === 503 && tried.code === timeout)) {
     return "failed";
   }
   return tries.length < limit ? "again" : "slow";
 }
 
 /**
- * searchLogLines is what the server's log says of the preflight's searches: each request line of
- * GET /api/v1/search and each meaning or keyword statement the search ended, at most `most`.
+ * SlowRead is a preflight read slowPreflightVerdict judges: its check's name, its path and
+ * credential, the code of its statement's timeout, and what of the server's log speaks of it.
  */
-function searchLogLines(log: string, most: number): string[] {
-  return log
-    .split("\n")
-    .filter(
-      (line) =>
-        line.includes("route=/api/v1/search ") ||
-        line.includes('msg="dispatch search: meaning statement ended"') ||
-        line.includes('msg="dispatch search: keyword statement ended"')
-    )
-    .slice(-most);
+interface SlowRead {
+  name: string;
+  path: string;
+  credential: Credential;
+  timeout: string;
+  logged: (line: string) => boolean;
+}
+
+/** SLOW_READ_LOG_LINES is how many of the server's log lines a slow read's note carries per try. */
+const SLOW_READ_LOG_LINES = 4;
+
+/**
+ * slowRead runs a preflight read, tried again while its statement runs out its bound
+ * (slowPreflightVerdict), and answers its check: judged slow, it carries the note the analysis
+ * reads and the server's log lines of it.
+ */
+async function slowRead(
+  url: string,
+  read: SlowRead,
+  serverLog: string | undefined
+): Promise<PreflightCheck> {
+  const tries: PreflightTry[] = [];
+  let answer: Answer;
+  let verdict: SlowVerdict;
+  do {
+    answer = await call(url, "GET", read.path, read.credential);
+    tries.push({
+      status: answer.status,
+      code: stringMember(parseJSON(answer.text), "code") ?? "",
+      elapsed_ms: Math.round((answer.endUs - answer.startUs) / 1000),
+    });
+    verdict = slowPreflightVerdict(tries, SLOW_PREFLIGHT_TRIES, read.timeout);
+  } while (verdict === "again");
+  const check: PreflightCheck = {
+    name: read.name,
+    status: answer.status,
+    ok: verdict !== "failed",
+    detail: JSON.stringify(responseSummary(read.name, answer)),
+    tries,
+  };
+  if (verdict === "slow") {
+    check.note = `the preflight's ${read.name} answered 503 ${read.timeout} at each of its ${tries.length} tries (${tries.map((tried) => `${tried.elapsed_ms} ms`).join(", ")}): its statement ran out its bound on this fixture's cache, which the load's reads meet too`;
+    const log = serverLog === undefined ? undefined : readIfPresent(serverLog);
+    check.log_lines =
+      log === undefined
+        ? []
+        : log
+            .split("\n")
+            .filter(read.logged)
+            .slice(-SLOW_READ_LOG_LINES * tries.length);
+  }
+  return check;
 }
 
 /**
  * PreflightCheck is one check of preflight.json: what it asked, its answer's status, whether it
- * holds, and for the search its tries and, where it was judged slow, the note the analysis carries
- * and the server's log lines of it.
+ * holds, and for a read tried again (slowRead) its tries and, where it was judged slow, the note
+ * the analysis carries and the server's log lines of it.
  */
 interface PreflightCheck {
   name: string;
@@ -918,7 +965,7 @@ interface PreflightCheck {
   ok: boolean;
   detail: string;
   note?: string;
-  tries?: SearchTry[];
+  tries?: PreflightTry[];
   log_lines?: string[];
 }
 
@@ -942,50 +989,42 @@ async function runPreflight(flags: Flags): Promise<number> {
   });
   const person = { cookie: await signIn(url, fixture.person) };
   const query = fixture.search_queries[0] ?? "";
-  // The search, tried again while its meaning statement runs out its bound (searchPreflightVerdict).
-  const tries: SearchTry[] = [];
-  let searched: Answer;
-  let verdict: SearchVerdict;
-  do {
-    searched = await call(
+  checks.push(
+    await slowRead(
       url,
-      "GET",
-      `/api/v1/search?q=${encodeURIComponent(query)}&limit=20`,
-      bearer
-    );
-    tries.push({
-      status: searched.status,
-      code: stringMember(parseJSON(searched.text), "code") ?? "",
-      elapsed_ms: Math.round((searched.endUs - searched.startUs) / 1000),
-    });
-    verdict = searchPreflightVerdict(tries, SEARCH_PREFLIGHT_TRIES);
-  } while (verdict === "again");
-  const search: PreflightCheck = {
-    name: "search",
-    status: searched.status,
-    ok: verdict !== "failed",
-    detail: JSON.stringify(responseSummary("search", searched)),
-    tries,
-  };
-  if (verdict === "slow") {
-    search.note = `the preflight's search answered 503 SEARCH_TIMEOUT at each of its ${tries.length} tries (${tries.map((tried) => `${tried.elapsed_ms} ms`).join(", ")}): the meaning statement ran out its bound on this fixture's cache, which the load's searches meet too`;
-    const log = serverLog === undefined ? undefined : readIfPresent(serverLog);
-    search.log_lines = log === undefined ? [] : searchLogLines(log, 4 * tries.length);
-  }
-  checks.push(search);
-  const reads: [string, string, Credential][] = [
-    ["coverage", "/api/v1/search/coverage", person],
-    ["inbox", "/api/v1/inbox?assignee=me", person],
-  ];
-  for (const [name, path, credential] of reads) {
-    const answer = await call(url, "GET", path, credential);
-    checks.push({
-      name,
-      status: answer.status,
-      ok: answer.status === 200,
-      detail: JSON.stringify(responseSummary(name, answer)),
-    });
-  }
+      {
+        name: "search",
+        path: `/api/v1/search?q=${encodeURIComponent(query)}&limit=20`,
+        credential: bearer,
+        timeout: "SEARCH_TIMEOUT",
+        logged: (line) =>
+          line.includes("route=/api/v1/search ") ||
+          line.includes('msg="dispatch search: meaning statement ended"') ||
+          line.includes('msg="dispatch search: keyword statement ended"'),
+      },
+      serverLog
+    )
+  );
+  checks.push(
+    await slowRead(
+      url,
+      {
+        name: "coverage",
+        path: "/api/v1/search/coverage",
+        credential: person,
+        timeout: "SEARCH_COVERAGE_TIMEOUT",
+        logged: (line) => line.includes("route=/api/v1/search/coverage "),
+      },
+      serverLog
+    )
+  );
+  const inbox = await call(url, "GET", "/api/v1/inbox?assignee=me", person);
+  checks.push({
+    name: "inbox",
+    status: inbox.status,
+    ok: inbox.status === 200,
+    detail: JSON.stringify(responseSummary("inbox", inbox)),
+  });
   for (const doc of [fixture.docs[0], fixture.docs[fixture.docs.length - 1]]) {
     if (doc === undefined) continue;
     const answer = await call(url, "GET", `/api/v1/artifacts/${doc.artifact_id}/text`, bearer);
@@ -1064,10 +1103,53 @@ export function fillsSettled(log: string): { settled: FillLine[]; cut: string[] 
 }
 
 /**
+ * SEARCH_INDEX_BUILD is the name fills gives the server's background build of the search indexes
+ * on search_items, in its record and its verdicts.
+ */
+const SEARCH_INDEX_BUILD = "the background search index build";
+
+/**
+ * searchIndexBuildState reads a server's log for its background build of the search indexes
+ * (cmd/dispatch's buildSearchIndexesAtBoot, api.RunSearchIndexBuild): started is the boot's line
+ * that hands the build to the background, a search_items past the boot's limit or a boot whose
+ * own read or build failed, each of which says it builds them "in the background"; built is the
+ * line that the build ended, by this process or by another. A tree without the build writes
+ * neither, and a boot that built them before serving starts none. The measured boot of a drive
+ * finds them built and starts none, so a first boot serves until a build it started has ended:
+ * otherwise the measured boot would start it again inside the window, eleven CREATE INDEX
+ * CONCURRENTLY over the fixture's search_items.
+ */
+export function searchIndexBuildState(log: string): {
+  started: string | null;
+  built: string | null;
+} {
+  let started: string | null = null;
+  let built: string | null = null;
+  for (const line of log.split("\n")) {
+    if (
+      started === null &&
+      /msg="dispatch: [^"]*building (them|the search indexes) in the background/.test(line)
+    ) {
+      started = line;
+    } else if (
+      started !== null &&
+      built === null &&
+      /msg="dispatch: (built the search indexes in the background|another process built the search indexes)/.test(
+        line
+      )
+    ) {
+      built = line;
+    }
+  }
+  return { started, built };
+}
+
+/**
  * runFills keeps the drive's first boot serving until every fill lease's pass has run there
- * (fillsSettled), reading its log each second, for at most --limit-s seconds. It writes what it
- * found and its verdict to --out and exits 0 once every one has, and 1, naming the leases, on a
- * pass cut short, on the server's exit (--pid) or at the bound.
+ * (fillsSettled), and a background search index build it started has ended (searchIndexBuildState),
+ * reading its log each second, for at most --limit-s seconds. It writes what it found and its
+ * verdict to --out and exits 0 once every one has, and 1, naming what it still owed, on a pass cut
+ * short, on the server's exit (--pid) or at the bound.
  */
 async function runFills(flags: Flags): Promise<number> {
   refuseUnknown(flags, ["--log", "--pid", "--limit-s", "--out"]);
@@ -1086,18 +1168,29 @@ async function runFills(flags: Flags): Promise<number> {
     }
   };
   for (;;) {
-    const { settled, cut } = fillsSettled(readIfPresent(log) ?? "");
+    const text = readIfPresent(log) ?? "";
+    const { settled, cut } = fillsSettled(text);
+    const build = searchIndexBuildState(text);
     const owed = FILL_LEASES.filter((lease) => !settled.some((entry) => entry.lease === lease));
+    const building = build.started !== null && build.built === null;
+    const pending = (passes: string, buildText: string) =>
+      [
+        owed.length > 0 ? `the pass of ${owed.join(", ")} ${passes}` : null,
+        building ? `${SEARCH_INDEX_BUILD} ${buildText}` : null,
+      ]
+        .filter((part) => part !== null)
+        .join(" and ");
     let reason: string | null = null;
     if (cut.length > 0) {
       reason = `the first boot cut short the pass of ${cut.join(", ")}`;
-    } else if (owed.length > 0 && !alive()) {
-      reason = `the server exited before the pass of ${owed.join(", ")} ran`;
-    } else if (owed.length > 0 && performance.now() >= deadline) {
-      reason = `the pass of ${owed.join(", ")} had not run within the ${limitS} s bound`;
+    } else if ((owed.length > 0 || building) && !alive()) {
+      reason = `the server exited before ${pending("ran", "ended")}`;
+    } else if ((owed.length > 0 || building) && performance.now() >= deadline) {
+      reason = `${pending("had not run", "had not ended")} within the ${limitS} s bound`;
     }
-    if (reason !== null || owed.length === 0) {
+    if (reason !== null || (owed.length === 0 && !building)) {
       const endedUs = nowMicros();
+      const built = build.built === null ? "" : ` and ${SEARCH_INDEX_BUILD} ended`;
       writeFileSync(
         out,
         canonical({
@@ -1109,12 +1202,17 @@ async function runFills(flags: Flags): Promise<number> {
           settled,
           owed,
           cut,
-          verdict: reason === null ? "every fill pass ran" : reason,
+          search_index_build: build,
+          verdict: reason === null ? `every fill pass ran${built}` : reason,
         })
       );
+      const builtAt =
+        build.built === null
+          ? ""
+          : `; ${SEARCH_INDEX_BUILD} ended at ${/^time=(\S+)/.exec(build.built)?.[1] ?? ""}`;
       console.log(
         reason === null
-          ? `fills: ${settled.map((entry) => `${entry.lease} ${entry.outcome} at ${entry.at}`).join("; ")}`
+          ? `fills: ${settled.map((entry) => `${entry.lease} ${entry.outcome} at ${entry.at}`).join("; ")}${builtAt}`
           : `fills: ${reason}`
       );
       return reason === null ? 0 : 1;
@@ -15614,7 +15712,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     shared_buffers: settings?.shared_buffers ?? null,
     shared_buffers_bytes: settings?.shared_buffers_bytes ?? null,
   };
-  // The preflight's notes: a check it judged slow rather than broken (searchPreflightVerdict),
+  // The preflight's notes: a check it judged slow rather than broken (slowPreflightVerdict),
   // with the server's log lines of it. A run directory with no preflight.json holds none.
   const preflightText = readIfPresent(`${dir}/preflight.json`);
   const preflight: { checks?: { name: string; note?: string; log_lines?: string[] }[] } =
@@ -17039,7 +17137,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       coldStart === undefined ? null : coldStart.postmaster_start_us > run.boot1_start_us,
     before_it: [
       "the fixture's copy (create database ... strategy file_copy), which writes every file of the run's database through the operating system's page cache",
-      "the first boot: its migrations, its pre-serving fills, the leased fill passes it ran to their end (fills.json) and the preflight's reads",
+      "the first boot: its migrations, its pre-serving fills, the leased fill passes it ran to their end and a background search index build it started, run to its end (fills.json), and the preflight's reads",
       "pg_stat_statements_reset, and pg_buffercache's read of shared_buffers' buffer headers (cache-state-cold-start.json), which moves no page",
     ],
     page_cache:

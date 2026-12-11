@@ -38,6 +38,7 @@ import {
   type RecoverySnapshot,
   runSiteCleanups,
   SampleOutput,
+  searchIndexBuildState,
   siteBounds,
   type WaitRecord,
   withinBound,
@@ -2103,7 +2104,7 @@ test("the reverted-fix control reproduces each group --historical-fixes names, o
   expect(none.exitCode).toBe(2);
 });
 
-/** A search's answer the preflight's stub server gives, one per try. */
+/** A search's or a coverage read's answer the preflight's stub server gives, one per try. */
 interface StubSearch {
   status: number;
   code?: string;
@@ -2111,17 +2112,23 @@ interface StubSearch {
 
 /**
  * preflight runs `short-transactions.ts preflight` against a stub of the server whose searches
- * answer `searches` in turn (the last again once they run out), and answers its exit status, the
- * search check of preflight.json, and preflight.json's path. The run is a process of its own, as
- * the drive runs it, so the stub serves it from this one.
+ * answer `searches` in turn and whose coverage reads answer `coverages` in turn (the last again once
+ * they run out), and answers its exit status, the search and coverage checks of preflight.json, and
+ * preflight.json's path. The run is a process of its own, as the drive runs it, so the stub serves
+ * it from this one.
  */
-async function preflight(searches: StubSearch[]): Promise<{
+async function preflight(
+  searches: StubSearch[],
+  coverages: StubSearch[] = [{ status: 200 }]
+): Promise<{
   exit: number;
   search: Record<string, unknown>;
+  coverage: Record<string, unknown>;
   path: string;
 }> {
   const commit = "c".repeat(40);
   let tried = 0;
+  let covered = 0;
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -2140,7 +2147,12 @@ async function preflight(searches: StubSearch[]): Promise<{
           ? Response.json({ results: [], total: 0 })
           : Response.json({ code: answer.code, error: "stub refusal" }, { status: answer.status });
       }
-      if (path === "/api/v1/search/coverage") return Response.json({ total: 0 });
+      if (path === "/api/v1/search/coverage") {
+        const answer = coverages[Math.min(covered++, coverages.length - 1)] ?? { status: 200 };
+        return answer.status === 200
+          ? Response.json({ total: 0 })
+          : Response.json({ code: answer.code, error: "stub refusal" }, { status: answer.status });
+      }
       if (path === "/api/v1/inbox") return Response.json([]);
       if (path === "/api/v1/artifacts/a1/text") {
         return Response.json({ markdown: "# Stub\n\nRevision token r0.\n" });
@@ -2166,7 +2178,7 @@ async function preflight(searches: StubSearch[]): Promise<{
       [
         'time=2026-12-09T17:06:05.643Z level=WARN msg="dispatch search: meaning statement ended" error="ERROR: canceling statement due to statement timeout (SQLSTATE 57014)"',
         'time=2026-12-09T17:06:06.644Z level=INFO msg="dispatch: request" method=GET route=/api/v1/search path=/api/v1/search status=503 elapsed_ms=16072',
-        'time=2026-12-09T17:06:06.781Z level=INFO msg="dispatch: request" method=GET route=/api/v1/search/coverage status=200',
+        'time=2026-12-09T17:06:06.781Z level=INFO msg="dispatch: request" method=GET route=/api/v1/search/coverage path=/api/v1/search/coverage status=503 elapsed_ms=10036',
       ].join("\n")
     );
     const out = join(dir, "preflight.json");
@@ -2193,7 +2205,8 @@ async function preflight(searches: StubSearch[]): Promise<{
     const exit = await run.exited;
     const written = JSON.parse(readFileSync(out, "utf8"));
     const search = written.checks.find((check: { name: string }) => check.name === "search");
-    return { exit, search, path: out };
+    const coverage = written.checks.find((check: { name: string }) => check.name === "coverage");
+    return { exit, search, coverage, path: out };
   } finally {
     server.stop(true);
   }
@@ -2239,6 +2252,36 @@ test("the preflight notes a search that runs out its bound at every try, and fai
   const note = analysis.notes.find((line) => line.startsWith("preflight search: "));
   expect(note).toContain("503 SEARCH_TIMEOUT at each of its 3 tries");
   expect(note).toContain("meaning statement ended");
+});
+
+test("the preflight notes a coverage read that runs out its bound at every try, and fails any other refusal", async () => {
+  const timeout = { status: 503, code: "SEARCH_COVERAGE_TIMEOUT" };
+  const searched = [{ status: 200 }];
+  const slow = await preflight(searched, [timeout]);
+  expect(slow.exit).toBe(0);
+  expect(slow.coverage.ok).toBe(true);
+  expect((slow.coverage.tries as unknown[]).length).toBe(3);
+  expect(String(slow.coverage.note)).toContain(
+    "503 SEARCH_COVERAGE_TIMEOUT at each of its 3 tries"
+  );
+  expect(slow.coverage.log_lines).toEqual([
+    'time=2026-12-09T17:06:06.781Z level=INFO msg="dispatch: request" method=GET route=/api/v1/search/coverage path=/api/v1/search/coverage status=503 elapsed_ms=10036',
+  ]);
+  // The search's own timeout is no coverage timeout, and counts were not filled is no slow cache.
+  for (const refused of [
+    [{ status: 503, code: "SEARCH_TIMEOUT" }],
+    [{ status: 503, code: "SEARCH_COVERAGE_NOT_FILLED" }],
+  ]) {
+    const failed = await preflight(searched, refused);
+    expect(failed.exit).toBe(1);
+    expect(failed.coverage.ok).toBe(false);
+    expect((failed.coverage.tries as unknown[]).length).toBe(1);
+    expect(failed.coverage.note).toBeUndefined();
+  }
+  const warmed = await preflight(searched, [timeout, { status: 200 }]);
+  expect(warmed.exit).toBe(0);
+  expect((warmed.coverage.tries as unknown[]).length).toBe(2);
+  expect(warmed.coverage.note).toBeUndefined();
 });
 
 test("get --keys prints each member on a line of its own, and refuses one it does not hold", () => {
@@ -3666,6 +3709,61 @@ test("fills waits for every fill pass, and fails on a pass cut short, a server g
   const bound = await fills(ran.slice(0, 2), process.pid, 1);
   expect(bound.exit).toBe(1);
   expect(bound.record.verdict).toBe("the pass of text-tree-fill had not run within the 1 s bound");
+  // A boot that handed the search index build to the background owes its end too, and only then.
+  const background = searchIndexLine(
+    "search_items is too large to build the search indexes before serving; building them in the background while this process serves"
+  );
+  const builtThere = searchIndexLine(
+    "built the search indexes in the background; a search of the present now reads them"
+  );
+  const built = await fills([...ran, background, builtThere], process.pid, 5);
+  expect(built.exit).toBe(0);
+  expect(built.record.verdict).toBe(
+    "every fill pass ran and the background search index build ended"
+  );
+  expect(built.record.search_index_build).toEqual({ started: background, built: builtThere });
+  const building = await fills([...ran, background], process.pid, 1);
+  expect(building.exit).toBe(1);
+  expect(building.record.verdict).toBe(
+    "the background search index build had not ended within the 1 s bound"
+  );
+  const both = await fills([...ran.slice(0, 2), background], 2 ** 31 - 2, 5);
+  expect(both.exit).toBe(1);
+  expect(both.record.verdict).toBe(
+    "the server exited before the pass of text-tree-fill ran and the background search index build ended"
+  );
+});
+
+/** searchIndexLine is one of the server's lines about its search index build, as its log writes it. */
+function searchIndexLine(message: string): string {
+  return `time=2026-12-11T22:30:01.204Z level=INFO msg="dispatch: ${message}" search_items_bytes=3840000000`;
+}
+
+test("a background search index build is owed from the line that starts it to the line that ends it", () => {
+  const failedRead = searchIndexLine(
+    "reading whether the search indexes are built failed; building them in the background"
+  );
+  const elsewhere = searchIndexLine(
+    "another process built the search indexes; this one builds none"
+  );
+  // A boot that built them before serving, and the end of a build no line started, owe nothing.
+  expect(
+    searchIndexBuildState(
+      [searchIndexLine("built the search indexes before serving"), elsewhere].join("\n")
+    )
+  ).toEqual({ started: null, built: null });
+  // A failed try is not the end: the build tries again, and another process's build ends it.
+  const failed = searchIndexLine(
+    "the background build of the search indexes failed; trying again later"
+  );
+  expect(searchIndexBuildState([failedRead, failed].join("\n"))).toEqual({
+    started: failedRead,
+    built: null,
+  });
+  expect(searchIndexBuildState([failedRead, failed, elsewhere].join("\n"))).toEqual({
+    started: failedRead,
+    built: elsewhere,
+  });
 });
 
 /** An embedding commit open past 5 s from just after a cold case's start, which the control must show. */
