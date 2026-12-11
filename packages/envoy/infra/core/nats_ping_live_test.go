@@ -83,8 +83,8 @@ type hangOutcome struct {
 // (through a testnats.Proxy) and B in the callout's queue group as rig's service user, freezes A
 // for good, waits up to hungReplicaDeadline for the server to close A, and then connects
 // clientsAfterTheHang clients presenting the admitted token, one at a time. Before it returns it
-// waits for an answer counted for each client the server admitted (calloutRig.answer), so replica
-// B's handler has passed its last report for each of them before the test can end.
+// waits for an answer counted for each client the server admitted (calloutRig.answer). The
+// answering cleanup keeps the service connection open until each held callback has returned.
 func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 	t.Helper()
 	uri, monitor := startHubOn(t, config)

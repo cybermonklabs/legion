@@ -454,7 +454,7 @@ func requireAgentStreamRelayed(t *testing.T, session *natsgo.Conn, port int) {
 
 	ctx := testwait.Context(t)
 	dialer := websocket.Dialer{Jar: jar}
-	socket, _, err := dialer.DialContext(ctx, "ws://127.0.0.1:"+strconv.Itoa(port)+"/ws/live", nil)
+	socket, _, err := dialer.DialContext(ctx, "ws://127.0.0.1:"+strconv.Itoa(port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = socket.Close() })
 	if deadline, ok := testwait.GiveUpAt(t); ok {

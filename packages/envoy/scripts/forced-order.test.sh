@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: twelve cases for refusals, events, verdicts and
+# packages/envoy/scripts/forced-order.test.sh: thirteen cases for refusals, events, verdicts and
 # the -run mode. Each refusal case requires a non-zero exit and its own message, with nothing
 # printed past the refusal. A stand-in that fails earlier must fail each refusal case. The summary
 # and interleaved cases use a temporary Go module; the -run case reuses its mixed package.
@@ -70,6 +70,9 @@ refused drop-not-a-point 'forced-order.sh: -drop stream: no hook of nats-server 
 # -server with an empty value is no version, not the default.
 refused server-empty "forced-order.sh: -server '' names no version" \
   '^=== RUN' -server '' ./internal/testnats/hooktest/
+# -timeout with an empty value is no duration, not go test's 10 minutes.
+refused timeout-empty "forced-order.sh: -timeout '' names no duration" \
+  '^=== RUN' -timeout '' ./internal/testnats/hooktest/
 # -C with an empty value names no module, not the caller's directory.
 refused c-empty "forced-order.sh: -C '' names no module directory" \
   '^=== RUN' -C '' ./internal/testnats/hooktest/
@@ -265,5 +268,5 @@ fi
 refused run-names-no-test 'forced-order.sh: no test matching -run ^TestNoSuchTest$ in: github.com/sjawhar/envoy/internal/testnats/hooktest/skiponly' \
   '^=== RUN' -run '^TestNoSuchTest$' ./internal/testnats/hooktest/skiponly/
 
-echo "forced-order.test.sh: $failed failed of 12"
+echo "forced-order.test.sh: $failed failed of 13"
 [ "$failed" -eq 0 ]

@@ -46,11 +46,12 @@ func renderedTimeout(t *testing.T, text string) int {
 // connection initialization (`nats.go:2942-3306`). So the block renders no timeout, the server's
 // default of 2 s stands, and the service's budget is 1.5 s.
 //
-// Each row's answer comes inside both: 0.5 s before the rendered timeout (1.5 s at the default),
-// and at the stated budget. The first row is the guard against a longer timeout: a block that
-// rendered `timeout: 3` or more would put that answer at 2.5 s or later, past the first PING, and
-// the row fails. The in-process rig turns the short first PING off on a server with a callout, so
-// this test keeps it on (testnats.KeepShortFirstPing) to preserve the race it checks.
+// The rig includes response preparation in each row's callback-to-publish target: 0.5 s before
+// the rendered timeout, and at the stated 1.5 s budget. A rendered timeout of 3 s or more moves the
+// first row's target to 2.5 s or later, beyond the first-PING boundary. The rig logs its local
+// phases; only the successful client connection establishes that the server admitted the client.
+// The in-process rig turns the short first PING off on a server with a callout, so this test keeps
+// it on (testnats.KeepShortFirstPing) to preserve the race it checks.
 func TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient(t *testing.T) {
 	// Not parallel: the 1.5 s answer must arrive inside nats-server's 2 s auth timeout under CPU load.
 	rig := newCalloutRig(t, false)
@@ -68,7 +69,7 @@ func TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient(t *testing.T) {
 			before := rig.requests.Load()
 			start := time.Now()
 			conn, err := testnats.ConnectSeed(t, uri, "", natsgo.Token(sessionToken), natsgo.Timeout(time.Duration(timeout+5)*time.Second))
-			require.NoError(t, err, "the auth service answered after %s, inside the rendered timeout of %d s, and the client was refused after %s",
+			require.NoError(t, err, "the auth service's configured callback-to-publish target was %s against the rendered timeout of %d s, and the client was refused after %s",
 				row.delay, timeout, time.Since(start).Round(100*time.Millisecond))
 			conn.Close()
 			rig.requireRequests(t, before+1, "the client was sent to the callout")

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-tags <tags>] [-run <regexp>] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-tags <tags>] [-run <regexp>] [-timeout <duration>] <package>...
 #
 # By default, runs the forced-order tests of each package on the hooked nats-server: every test
 # named TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
@@ -14,9 +14,10 @@
 # where the hooked version requires a later one: 2.10.29 adds go.uber.org/automaxprocs, and 2.15.3
 # raises github.com/antithesishq/antithesis-sdk-go, github.com/klauspost/compress,
 # github.com/nats-io/jwt/v2 and github.com/nats-io/nkeys to the releases its go.mod requires;
-# neither changes any other version. A workspace that does not use the module, or that holds a
-# replace, is refused, since the build would then link other module versions than CI's, and so is
-# a module whose go.mod replaces nats-server, whose hooked copy would take the replacement's place.
+# neither changes any other version. A workspace that does not use the module, or that replaces a
+# module with a directory, is refused. Replacements whose targets are module versions remain in
+# the copied workspace. A module whose go.mod replaces nats-server is refused because the hooked
+# copy would take the replacement's place.
 # A module with no workspace builds on a copy of its go.mod with the replace added (go test
 # -modfile, which go refuses in a workspace).
 # The script reads go's JSON (go work edit -json, go list -m -json, go mod download -json) with jq. Nothing else of
@@ -42,12 +43,16 @@
 #                    them: the mode that runs a package's tests of another release in the test
 #                    process. Its top-level part (up to the first /) is what the list step checks
 #                    each package for.
+#   -timeout <d>     go test's -timeout, in place of its 10 minutes (go's duration syntax: 25m).
+#                    An empty value is refused, so a step written `-timeout "$T"` with T unset does
+#                    not take the default.
 #
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test (no
 # test the -run selection names), or runs none (every one it declares skipped), so a step that
 # names a package whose tests were renamed, moved or skipped goes red rather than green with
-# nothing held; such a package's `ok` line is printed as a FAIL line. GO_TEST_TIMEOUT replaces go
-# test's 10-minute -timeout, which the CI jobs that run this script count in their time budgets.
+# nothing held; such a package's `ok` line is printed as a FAIL line. The -timeout flag takes
+# precedence over GO_TEST_TIMEOUT. Without the flag, GO_TEST_TIMEOUT sets the timeout, defaulting
+# to 10m if unset or empty. The CI jobs count that timeout in their time budgets.
 # The copies of go.mod and go.sum, or of go.work and go.work.sum, may gain the checksums the build
 # needs; the repository's own files are never written. scripts/forced-order.test.sh holds it to
 # these refusals.
@@ -67,7 +72,7 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-tags <tags>] [-run <regexp>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-tags <tags>] [-run <regexp>] [-timeout <duration>] <package>..." >&2
   exit 2
 }
 
@@ -105,6 +110,12 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || usage
       [ -n "$2" ] || die "-run '' names no test: it would run every test of the package"
       run="$2"
+      shift 2
+      ;;
+    -timeout)
+      [ $# -ge 2 ] || usage
+      [ -n "$2" ] || die "-timeout '' names no duration: give one in go's syntax, such as 25m, or leave -timeout out for go test's 10 minutes"
+      GO_TEST_TIMEOUT="$2"
       shift 2
       ;;
     -h | --help) usage ;;
