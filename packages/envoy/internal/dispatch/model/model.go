@@ -1139,10 +1139,12 @@ type SearchIssue struct {
 // SearchQueryReading is how GET /api/v1/search and GET /api/v2/search-results read the words they
 // were given: Operators names the operator forms the query was read as using
 // (contracts.SearchOperatorPhrase, SearchOperatorOr, SearchOperatorExclude), empty for a query that
-// wrote none, and Broadened is whether the answer came from the fallback search over the query's
-// rarest words, which runs for a query the words as typed match nothing at all for (api.runSearch,
-// api.searchRarestWords). A caller showing a person what was done with their words reads it rather
-// than parsing them again. Mirrors contracts' SearchQueryReading.
+// wrote none. A caller showing a person what was done with their words reads it rather than
+// parsing them again. Mirrors contracts' SearchQueryReading.
+//
+// Broadened is false in every answer: search runs no second, broadened statement. The answer
+// still carries it because a client that requires it can still be running when the server deploys
+// (api's TestAClientBuiltBeforeTheRecordReadsTheAnswer holds it).
 type SearchQueryReading struct {
 	Operators []string `json:"operators"`
 	Broadened bool     `json:"broadened"`
