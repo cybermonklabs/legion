@@ -181,6 +181,9 @@ func runObservedGraphMigrations(ctx context.Context, db *Store, set fs.FS) (map[
 				create event trigger graph_migration_observe_drop on sql_drop when tag in ('DROP INDEX') execute function pg_temp.graph_migration_observe_drop()`)
 			return err
 		}
+		if priorBefore != nil {
+			return priorBefore(ctx, m, conn)
+		}
 		return nil
 	}
 	db.afterMigrationStatement = func(ctx context.Context, m pgmigrate.Migration, conn *pgx.Conn) error {
@@ -240,6 +243,9 @@ func runObservedGraphMigrations(ctx context.Context, db *Store, set fs.FS) (map[
 			}
 		}
 		observed[m.Name] = next
+		if priorAfter != nil {
+			return priorAfter(ctx, m, conn)
+		}
 		return nil
 	}
 	err := db.MigrateSet(ctx, set)
