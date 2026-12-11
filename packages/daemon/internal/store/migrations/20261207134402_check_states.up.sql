@@ -11,17 +11,11 @@
 -- behind a newer one, never takes a state back. Nothing deletes a row of either table.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
--- .down.sql file exists. The release before this one names neither table, so a rollback to it
--- needs no step. The way back below, run with this release's daemon stopped and before the
--- release before starts, drops both tables and deletes this migration's version row:
---
---   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
---   begin;
---   drop table if exists check_states;
---   drop table if exists check_state_sets;
---   delete from schema_version where version = 20261207134402;
---   commit;
---   SQL
+-- .down.sql file exists. The release before names neither table, so it runs with them in place.
+-- Run the way back that closes this header, its last paragraph (migrations.WayBack), with every
+-- daemon of the database stopped and before the earlier release starts, in its place among the
+-- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes.md).
+-- It drops both tables and deletes this migration's version row.
 --
 -- The drops and the delete of this migration's row go together, and are owed to the roll-forward
 -- rather than to the release before, which needs none of them. With the tables gone and the row
@@ -31,6 +25,12 @@
 -- after its cursor. With it, and with the way back of 20261207134403_check_states_seq, which runs
 -- with it, the roll-forward's first boot reads from the start the event log of each issue that is
 -- not done and does not linger, and holds that issue's states again.
+--
+--   begin;
+--   drop table if exists check_states;
+--   drop table if exists check_state_sets;
+--   delete from schema_version where version = 20261207134402;
+--   commit;
 create table check_states (
   issue text not null,
   repo text not null,

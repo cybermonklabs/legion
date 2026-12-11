@@ -35,14 +35,9 @@
 -- (split_part(issue, '-', 1)), so one project can roll back while another stays on this release:
 -- the statement names the project, <PROJECT>, which the operator replaces with its key, and runs
 -- with that project's daemon stopped, before its earlier image is pinned. The way back is the last
--- paragraph of this header (migrations.WayBack). docs/rollbacks/20261207052802_status_write_ids.md
--- carries the same block under "Rolling back the release that keeps the identities of a next
--- change's writes", as the step an operator runs. internal/textcheck's
--- TestTheStatusWriteIDsWayBackIsOneTextInTheHeaderAndTheRollbackFile holds the two to one text,
--- and internal/store's TestTheStatusWriteIDsMigrationAndItsWayBack runs this one. It runs again
--- with no error. Run the ways back of any release that reached main after
--- 20261208143936_step_commits, then 20261208143936_step_commits, where the rollback runs those
--- newer releases' ways back, then this one.
+-- paragraph of this header (migrations.WayBack), in its place among the ways back of the rollback
+-- ("The ways back a rollback runs" in docs/kubernetes.md). internal/store's
+-- TestTheStatusWriteIDsMigrationAndItsWayBack runs this block. It runs again with no error.
 --
 -- update outbox set payload = jsonb_set(payload, '{kind}', '"ordinary"')
 -- where kind = 'dispatch_status' and payload->>'kind' = 'next-change-todo'

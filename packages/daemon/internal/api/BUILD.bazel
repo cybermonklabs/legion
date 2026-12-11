@@ -60,6 +60,7 @@ go_library(
         "contract_20261206051627_launch-due-and-failure-hour.go",
         "contract_20261207043452_workspace-release-confirmation.go",
         "contract_20261207092854_plan-stored-file.go",
+        "contract_20261207105549_completion-phase.go",
         "contract_20261207143754_reviewer-no-auto-maintenance.go",
         "contract_20261208050656_unread-merger-completion.go",
         "contract_20261209150614_retired-merger-retries.go",
@@ -182,6 +183,8 @@ go_test(
         "compact_step_test.go",
         "compact_test.go",
         "comparison_rows_test.go",
+        "completion_retro_report_test.go",
+        "completion_standing_test.go",
         "contract_20261125181047_p-0-bound_test.go",
         "contract_20261125181104_repository-correction_test.go",
         "contract_20261125182642_agent-actions_test.go",
@@ -194,6 +197,7 @@ go_test(
         "contract_20261204221307_pull-requests_test.go",
         "contract_20261205161145_production-checks_test.go",
         "contract_20261207043452_workspace-release-confirmation_test.go",
+        "contract_20261207105549_completion-phase_test.go",
         "contract_comparisons_test.go",
         "contract_shapes_test.go",
         "contracts_test.go",
@@ -352,6 +356,9 @@ go_test(
         "//packages/daemon/internal/workflow:all_files",  # keep
     ],
     embed = [":api"],
+    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
+    # the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/apifixture",
@@ -421,6 +428,9 @@ go_test_part(
             "TestTheRecordSetIsOneRecordPerAnswerPerContract",
         ]),
     ],
+    # Its two tests read the contract entries and fixture files and open no database, so it takes
+    # none of api_test's tags, and a pass of it may be reused.
+    tags = [],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 

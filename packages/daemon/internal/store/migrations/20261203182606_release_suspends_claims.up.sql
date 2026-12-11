@@ -28,29 +28,13 @@
 -- the tokens of its own mark, and would append roles to it, which this release then reads as no
 -- claim. So every daemon on the database upgrades, and rolls back, together (docs/kubernetes.md).
 --
--- At a rollback, run the ways back of any release that reached main after
--- 20261206031656_next_change_follows_repo, newest arrival first, including the check states'
--- two ways back (docs/rollbacks/20261207134402_check_states.md), whose release reaches main
--- after every release listed here. Leave 20261209121943_production_close_notice in place:
--- it carries no way back. Next run 20261206031656_next_change_follows_repo, then
--- 20261204192929_pull_requests_by_repository_and_number, then 20261208143936_step_commits, where
--- the rollback runs each recorded migration's way back.
--- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
--- where recorded and absent from the destination release.
--- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped
--- and its key substituted for <PROJECT>, before pinning its earlier image.
--- Then run 20261206053940_sign_off_wake only when the rollback runs that recorded migration's way back.
--- Next run this way back, then 20261203182604_pod_resume_claim, then
--- 20261203131223_step_suspension_and_delivery_agent, where the rollback runs them.
--- Next run 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
--- 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since,
--- 20261204085751_cap_prompt, then the older releases, in that order.
--- Newest means the newest to reach main, not the largest migration stamp.
+-- At a rollback, run this way back in its place among the ways back the store's recorded
+-- application order determines ("The ways back a rollback runs" in docs/kubernetes.md).
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon on that database stopped and before the
--- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. It writes each mark
+-- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1. It writes each mark
 -- in flight back as the role each of its tokens names, the token's last part (claim.Token.Cut),
 -- each once, in the order the stops recorded them, since the release before reads the set as roles.
 -- The way back then drops pod_releases.claims and deletes this migration's
