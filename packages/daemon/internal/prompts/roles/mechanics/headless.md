@@ -114,7 +114,8 @@ Where you wait for a Kubernetes Job, a run or a check, wait for it to finish whi
 a wait for success alone sits out its whole timeout after a failure.
 Before you end a turn with a `WAITING` line that an earlier turn of yours also ended with, read again what no event brings you:
 the replies to your request, or the state of a Job you started; act in this turn on what has already arrived.
-A CI run's settlement wakes you by itself, so its checks are read again only on that wake.
+The checks of your own issue's pull request are read again only when their settlement wakes you, since the daemon delivers it;
+a run it does not deliver, such as another issue's, is read again like anything else no event brings you.
 
 Under `runtime: kubernetes` a quiet wait lets the daemon release your issue's pod, and your wake brings it back (below).
 Background work of yours keeps the pod, because your session reports that work to the daemon.

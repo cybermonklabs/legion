@@ -7,14 +7,17 @@ body: |-
   its whole timeout after a failure. Before a turn ends with a `WAITING` line that an earlier turn
   also ended with, the agent reads again what no event brings it (the replies to its request, the
   state of a Job it started, and for an architect a pull request outside its tree) and acts in
-  that turn on what has already arrived; a CI run's checks are read again only when its
-  settlement wakes the agent, as before. The phase workers' common core (`core/common.md`) says
+  that turn on what has already arrived. A worker reads the checks of its own issue's pull request
+  again only when their settlement wakes it, since the daemon delivers that settlement, and reads
+  a run the daemon does not deliver, such as another issue's, like anything else no event brings;
+  an architect reads the checks of a pull request of its tree again only when CI's settlement
+  message or a wake's task says it settled. The phase workers' common core (`core/common.md`) says
   that before a command expected to run longer than half an hour, the agent makes sure the head,
   the base and the data it reads have settled and first runs the cheapest check that could make
   the result useless, and writes the command's whole output to a file rather than cutting it with
   `tail` or `head`. The same core tells a planner, implementer, tester or reviewer whose work
-  waits for another issue's
-  change to merge to tell its architect, and the owners' part tells the architect to add that
+  waits for another issue's change to merge to tell its architect, and the owners' part tells the
+  architect to add that
   issue to the `blocked_by` of the worker's issue (`dispatch issue-update --blocked-by`, which
   replaces the whole list, or `--clear-blocked-by` for the last link): in planning, implementing,
   testing or reviewing the issue then gives its admission slot back until that issue is done, and
