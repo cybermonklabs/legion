@@ -1,10 +1,10 @@
 kind: Fixed
 body: |-
   A `dispatch message --in-reply-to` reply whose text holds a CR LF, a lone CR or a lone UTF-16
-  surrogate now says it posted, whether Dispatch stores the body in its stored form or raw. The
-  command compares the reply Dispatch answers with the sent text, both in the form Dispatch
-  stores: line feeds alone, with each lone surrogate replaced by U+FFFD. Before, it could report
-  such a posted reply as an earlier answer that Dispatch kept.
+  surrogate now reads as posted, or as text Dispatch already has when sent again, whether Dispatch
+  stores its line endings as line feeds or as sent. The command compares Dispatch's answer and the
+  sent text with each CR LF and lone CR as a line feed and each lone surrogate as U+FFFD. Before,
+  it could report such a posted reply as an earlier answer that Dispatch kept.
 time: 2026-12-11T22:26:40Z
 custom:
   Issue: pr7226
