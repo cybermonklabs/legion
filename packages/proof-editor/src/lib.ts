@@ -99,6 +99,7 @@ import type * as Y from "yjs";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
+import { autolinkHandlers } from "./autolink-address";
 import {
   assertCreatable,
   type BlockSchema,
@@ -950,6 +951,8 @@ async function theConstruction(
           // A hard break keeps its line ending before inline HTML, and after a backslash is two
           // spaces and a line ending, as the Go renderer writes it (./hard-break-before-html.ts).
           ...hardBreakHandlers,
+          // An autolink's address is written without escapes (./autolink-address.ts).
+          ...autolinkHandlers,
         },
         // A blank line goes between an item's paragraph holding text and a sublist right after it
         // that cannot interrupt it (./empty-list-paragraph.ts).
