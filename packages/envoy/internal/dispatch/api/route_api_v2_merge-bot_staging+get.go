@@ -6,12 +6,10 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/merge-bot/staging", Auth: authAny, Versions: onlyV2,
 		Resource: "staging", Kind: kindReport, Read: readNoHistory,
-		Description: "The merge bot's stagings started on the UTC day, oldest first, with members, pushes, cancellations and departures. " +
-			"Unsent pushes have no sent_at or run URL. Issue tests and comment links are empty for unseen projects. " +
-			"A day with no staging returns an empty list. A Dispatch with no merge bot records returns 404 FEATURE_OFF.",
-		Handler:  s.getMergeBotStaging,
-		Query:    mergeBotDayQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: mergeBotStagingsV2{}, Also: []routeAnswer{{Status: http.StatusNotFound}}},
-		Refusals: mergeBotDayRefusals,
+		Description: "Reads stagings started for one repository on one UTC day, oldest first. Repo is required as owner/name. Day is required as a real YYYY-MM-DD date. The response includes later updates: ordered historical members, verdicts, intended and sent pushes, workflow runs, cancellation counts, departures, failed-test evidence, retry deadlines and comment links. Unsent pushes have no sent_at or run URL. No staging that day returns an empty stagings list. Members do not assert current readiness, and readiness exclusions do not become historical departures. Rank, test identifiers and comment links are redacted when the viewer cannot see the linked issue project. An instance without the merge-bot record reader returns 404 FEATURE_OFF. This read writes nothing to GitHub.",
+		Handler:     s.getMergeBotStaging,
+		Query:       mergeBotDayQuery{},
+		Shape:       routeShape{Status: http.StatusOK, Response: mergeBotStagingsV2{}, Also: []routeAnswer{{Status: http.StatusNotFound}}},
+		Refusals:    mergeBotDayRefusals,
 	}
 })
