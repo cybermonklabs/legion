@@ -227,10 +227,17 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 	}
 	// These Markdown-readable spans hold no run of one backtick. A boundary slot uses that
 	// short fence instead of Go's ordinary three-backtick fence, which would start a block.
-	for _, row := range []struct{ name, markdown string }{
-		{"short boundary fence before a last-line dash", "$\\text{a$\n`}\n``\n-`\n"},
-		{"short boundary fence before a list-like value", "$\\text{a$\n`- }\n``z`\n"},
-		{"short boundary fence before indented meta", "$\\text{a$\n`  <meta x>}\n``z`\n"},
+	// A line four columns in opens no HTML block in either reader, so padding keeps the source.
+	// A bare www link bounded off the text after it is an explicit link to the scan too, whose
+	// label and destination braces are escaped as prose above the ordinary `{` is.
+	for _, row := range []struct{ name, markdown, written string }{
+		{"short boundary fence before a last-line dash", "$\\text{a$\n`}\n``\n-`\n", ""},
+		{"short boundary fence before a list-like value", "$\\text{a$\n`- }\n``z`\n", ""},
+		{"short boundary fence before indented meta", "$\\text{a$\n`  <meta x>}\n``z`\n", ""},
+		{"code padding before meta four columns in", "$\\text{a$`\n    <meta x>} `\n", ""},
+		{"code padding before a div line four columns in", "$\\text{a$`\n}\n    <div y> `\n", ""},
+		{"bounded www link after a prose brace", "$\\text{a$ { [www.a.b/x}](http://www.a.b/x\\})x\n",
+			"$\\text{a$ { [www.a.b/x\\}](http://www.a.b/x\\})x\n"},
 	} {
 		tree, err := ParseRendered(row.markdown, true)
 		if err != nil {
@@ -243,7 +250,11 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 			node.Attrs = node.Attrs.withoutID()
 			return true
 		})
-		keep(row.name, tree, row.markdown)
+		written := row.written
+		if written == "" {
+			written = row.markdown
+		}
+		keep(row.name, tree, written)
 	}
 	// A CR that no line feed follows ends a display formula's line for micromark, and so for Go's
 	// reader there (lastLineColumns): both writers write the container's prefix after it, and each

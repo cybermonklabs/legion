@@ -545,7 +545,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	escapePipes := context.boundaries.cell
 	r.bareLinks = r.bareLinks[:0]
 	r.htmlLine = 0
-	writing := formulaBoundaries(nodes, context.boundaries)
+	writing := formulaBoundaries(nodes, context.boundaries, bounded)
 	r.escapedBraces, r.explicitWWW = writing.escaped, writing.explicitWWW
 	r.lineSlots, r.lineCode, r.slotLineAt = writing.lines, writing.padded, 0
 	r.codeFences = writing.fences
@@ -572,7 +572,8 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			// Every delimiter a mark closes or opens with ends in punctuation, a symbol or a space,
 			// which a www URL may follow, so the link is written again only where no mark closed or
 			// opened before it: the first writing wrote nothing and changed no state to take back.
-			bareHere := wwwBare && !r.explicitWWW[n] && !bounded[n]
+			// A bounded www link is among explicitWWW (formulaBoundaries).
+			bareHere := wwwBare && !r.explicitWWW[n]
 			var next, following []Mark
 			var common int
 			var flankFirst bool

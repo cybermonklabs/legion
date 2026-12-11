@@ -168,9 +168,21 @@ type boundaryScan struct {
 
 // formulaBoundaries is how the line scan writes nodes, a textblock's inline nodes whose formulas
 // hold their canonical sources and whose empty formulas are left out, as block says they are
-// written.
-func formulaBoundaries(nodes []*Node, block boundaryBlock) formulaWriting {
+// written. bounded is each bare URL the writer writes with an explicit boundary (writeInlineRun):
+// a www link among them is written as an explicit link, so the scan reads its label and
+// destination as such, beside the www links boundaryWWWNodes selects. A protocol URL among them
+// is written between angle brackets, which hold the same braces as its bare text.
+func formulaBoundaries(nodes []*Node, block boundaryBlock, bounded map[*Node]bool) formulaWriting {
 	explicit := boundaryWWWNodes(nodes, block)
+	for node := range bounded {
+		if !isBareWWWLink(node, node.Marks, block.cell) {
+			continue
+		}
+		if explicit == nil {
+			explicit = make(map[*Node]bool)
+		}
+		explicit[node] = true
+	}
 	s := scanFormulaBoundaries(nodes, block, explicit, false)
 	writing := formulaWriting{apart: s.apart, lines: s.lines, padded: s.padded, fences: s.fences, explicitWWW: explicit}
 	for _, brace := range s.braces {
@@ -316,7 +328,7 @@ func scanFormulaBoundaries(nodes []*Node, block boundaryBlock, explicitWWW map[*
 // groups that formulaBoundaries writes apart written so (writtenApart), and whether any is; nodes
 // itself where none is.
 func withFormulaBoundaries(nodes []*Node, block boundaryBlock) ([]*Node, bool) {
-	apart := formulaBoundaries(nodes, block).apart
+	apart := formulaBoundaries(nodes, block, nil).apart
 	if len(apart) == 0 {
 		return nodes, false
 	}
@@ -556,9 +568,10 @@ func codeStartsLine(value string) bool {
 }
 
 // codeLineKeeps is the common line-start judgement for a code value written after a line ending.
+// htmlBlockStart reads the line with its indentation, so four columns open no block; the
+// browser's reading refuses on the trimmed line.
 func codeLineKeeps(line string) bool {
-	bare := strings.TrimLeft(line, " \t")
-	if _, refused := browserLineReason(strings.TrimSpace(bare)); refused || htmlBlockStart(bare, true) {
+	if _, refused := browserLineReason(strings.TrimSpace(line)); refused || htmlBlockStart(line, true) {
 		return false
 	}
 	return lineReadsAsText("|\nx`\n", line, "x"+line, "", "")

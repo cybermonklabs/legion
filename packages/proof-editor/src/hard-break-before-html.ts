@@ -109,9 +109,11 @@ const META_COMPLETE_TAG = new RegExp(`^<meta(?=\\t)${GOLDMARK_ATTRIBUTE}+ *\\/?>
  *  `alone` is whether nothing follows its first line on that line, which only goldmark's type 7
  *  asks. */
 function opensGoldmarkOnlyBlock(html: string, alone: boolean): boolean {
-  // Goldmark's block patterns are matched after the line's indentation, as Go's codeLineKeeps
-  // matches them against `bare`. Micromark's parse below already handles that indentation.
-  html = html.replace(/^[ \t]+/, "");
+  // Goldmark matches its block patterns after at most three columns of spaces, as Go's
+  // htmlBlockStart does; four columns, or a tab, which reaches the fourth, open no block.
+  const indent = /^[ \t]*/.exec(html)?.[0] ?? "";
+  if (indent.length > 3 || indent.includes("\t")) return false;
+  html = html.slice(indent.length);
   return (
     SELF_CLOSING_RAW_TAG.test(html) ||
     META_BLOCK_START.test(html) ||
