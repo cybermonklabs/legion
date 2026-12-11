@@ -1,7 +1,7 @@
 ---
 title: Release engineering
 parent: legion
-paths: [.github/workflows, .github/scripts, .github/ci, .github/ci-images.yaml, .github/actions/install-crane, .github/actions/bazel-test, .github/actions/ci-unit-result, bazel, tools/bazelci/cmd/bazel-shards, tools/bazelci/configurations]
+paths: [.github/workflows, .github/scripts, .github/ci, .github/ci-images.yaml, .github/actions/install-crane, .github/actions/bazel-test, .github/actions/ci-unit-result, bazel, bazel/ci_tools.bzl, tools/bazelci/cmd/bazel-shards, tools/bazelci/configurations]
 ---
 
 ## Configured work and native evidence
@@ -10,7 +10,7 @@ paths: [.github/workflows, .github/scripts, .github/ci, .github/ci-images.yaml, 
 `bazel-shards plan` expands populations and freezes each source leg before graph reach or measured PR placement; withheld labels do not move into fast siblings.
 The `configured-plan` artifact contains the immutable plan and digest-bound requested-label files. List-only and execution use the same plan digest.
 Missing, malformed, wrong-head, wrong-run or missing-group manifests cannot become empty successful selections. Selected work requires its own terminal native evidence.
-Merge groups, schedules and ordinary `workflow_dispatch` trains request the full eligible population. Actual comparison bases still reach history-reading checks.
+Merge groups, schedules and ordinary `workflow_dispatch` trains request the full eligible population. Comparison bases remain in plan metadata; native history readers retain their explicit base arguments.
 The planner invokes the actual measured placement reader in `ci_ok_classes.pull_request_held_back`; it does not duplicate that policy.
 
 A valid manifest and a passing planning verdict are different facts. A placement refusal publishes `selection_complete=true`, `placement_error` and `planner_failed=true`, with full/raw admission metadata and no fabricated held-work projection.
