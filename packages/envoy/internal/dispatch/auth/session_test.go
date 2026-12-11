@@ -113,7 +113,7 @@ func TestAVerifiedSessionNamesItsCookiesExpiry(t *testing.T) {
 	}
 	before := time.Now()
 	issued, ok := VerifySession(cookieValue(t, IssueSessionCookie("sami@example.com", 2, testKeys, false)), testKeys)
-	thirtyDays := time.Duration(sessionMaxAgeSeconds) * time.Second
+	thirtyDays := time.Duration(SessionMaxAgeSeconds) * time.Second
 	if !ok || issued.Expires.Before(before.Add(thirtyDays).Truncate(time.Millisecond)) || issued.Expires.After(time.Now().Add(thirtyDays)) {
 		t.Fatalf("an issued cookie's session expires %s, want 30 days after %s", issued.Expires, before)
 	}

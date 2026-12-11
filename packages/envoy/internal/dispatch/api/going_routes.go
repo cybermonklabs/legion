@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -180,7 +181,7 @@ func (goingBlocks) JSONSchema() (jsonschema.Schema, error) {
 // that access.CredentialCovers covers. A missing or uncovered private project gets the same
 // 404 PROJECT_NOT_FOUND before anything is recorded.
 func (s *server) createGoingRequest(w http.ResponseWriter, r *http.Request) {
-	actor, credential, ok := s.goingAsker(w, r)
+	caller, credential, ok := s.goingAsker(w, r)
 	if !ok {
 		return
 	}
@@ -189,12 +190,14 @@ func (s *server) createGoingRequest(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.createGoingRequestFrom(w, r, actor, credential, input)
+	s.createGoingRequestFrom(w, r, caller, credential, input)
 }
 
-// goingAsker is who asks a question of either version of the route, recorded as a row holds an
-// actor, and the credential that asked, which decides what the run may offer (goingCredential),
-// or false once it has written the refusal of a caller that may not ask.
+// goingAsker is who asks a question of either version of the route, as optionalActor resolved
+// them, credential and all, and the credential that asked, which decides what the run may offer
+// (goingCredential), or false once it has written the refusal of a caller that may not ask. The
+// record holds the asker as a row holds an actor (model.Actor.Recorded), and the run keeps the
+// credential for its searches (createGoingRequestFrom).
 func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor, goingCredential, bool) {
 	// The caller's own credential names the writer: this route takes no `actor`, so a question
 	// is recorded for whoever asked it - the person at the browser, the session a broker-issued
@@ -205,35 +208,39 @@ func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, goingCredential{}, false
 	}
-	actor := caller.Recorded()
 	// A credential that names nobody asks nothing: see apicode.GoingAskerNamesNobody. The rule is
 	// graphstore.ProvesAuthor, which lives beside the store that records an author, and which
 	// every author-private read of the graph asks too, in Go and in SQL
 	// (graphstore.AuthorIsSQL): a credential this route calls nobody is the credential those
 	// reads call nobody. Refused here, before the record, so no run is stored and no quota is
 	// spent on an answer no reader of it would ever be served.
-	if !graphstore.ProvesAuthor(actor) {
+	if !graphstore.ProvesAuthor(caller.Recorded()) {
 		writeError(w, r, apicode.GoingAskerNamesNobody,
 			"this credential names nobody, so the run it asked for would be nobody's to read: ask under a credential that names a session, a person or a workload")
 		return model.Actor{}, goingCredential{}, false
 	}
 	// What the run may offer is the caller's to decide, and the caller is this request's: the
 	// run is detached from it, and the row keeps no credential (model.Actor.Recorded).
-	return actor, goingCredentialOf(r, caller, cookie), true
+	return caller, goingCredentialOf(r, caller, cookie), true
 }
 
-// createGoingRequestFrom records the question input asks for actor and starts its answer, the
+// createGoingRequestFrom records the question input asks for caller and starts its answer, the
 // write both versions of the route make once each has read its body; credential is the asker's
 // (goingAsker), which decides the actions and the reads the run may offer. It answers the stored
 // run, whose id addresses the stream, as soon as the row is committed, and the answer itself runs
 // behind it on s.detached, which shutdown waits for (server.detached): a run may take its
 // window (goingQuickTime), which is far too long to hold an answer for.
 //
+// The record holds caller as a row holds an actor, which carries no credential; the run keeps
+// caller's own, the credential that asked, and each of its searches reads what that credential
+// may read at that search (goingSearch), so a run answers no item of a project its asker's
+// credential does not read, nor one its asker lost while the run went on.
+//
 // A deployment with no model configured records the question exactly the same way and stores the
 // run's error frame instead of answering it (startGoingRun), so a caller learns that from the
 // stream, where every other failure of a run is reported, rather than from a status of the
 // route's own.
-func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, credential goingCredential, input createGoingRequestInput) {
+func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, caller model.Actor, credential goingCredential, input createGoingRequestInput) {
 	words := strings.TrimSpace(input.Words)
 	if words == "" {
 		writeError(w, r, apicode.GoingInput, "words is required: the question to answer")
@@ -306,15 +313,18 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	// are read off the request's line while this request is served (searchorigin.ForAnswerRun):
 	// the run's own context masks that line (detachedFrom).
 	origin := searchorigin.ForAnswerRun(r)
-	request, err := s.recordGoingRequest(r.Context(), actor, project, words)
+	request, err := s.recordGoingRequest(r.Context(), caller.Recorded(), project, words)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	// Taken here, in the order the POSTs land, so the newest question of a person is the one in
 	// flight whichever detached run starts first (going_quick.go).
-	turn := s.quick.take(goingQuickPerson(actor))
-	s.goDetached(func() { s.startGoingRun(answering, origin, request, start, turn) })
+	turn := s.quick.take(goingQuickPerson(caller.Recorded()))
+	s.detached.Go(func() {
+		defer recoverDetachedPanic()
+		s.startGoingRun(answering, origin, request, caller, start, turn)
+	})
 	// The answer is a copy the run does not read, so shaping it races nothing. It reads the words
 	// where they stand, as a write's own answer does, before the write stores their tree behind its
 	// commit, so for a caller that asked for the tree the store finds that reading in the process's
@@ -358,7 +368,8 @@ func goingContextFrom(input *goingContextInput) (*goingContext, error) {
 // too; the writes are bounded by that window and goingStreamGrace, because the terminal frame of
 // a run reaching its deadline is stored at the moment the deadline passes and a context that
 // ended with the run could not store it. origin is the run's searches' (goingSearch): the
-// answerer, for the request that asked the question.
+// answerer, for the request that asked the question, and caller that request's live caller,
+// whose credential the searches read access by.
 //
 // The run is bounded as going_quick.go says: it is its person's one question in flight until a
 // newer one of theirs takes its turn, which ends it with ANSWER_SUPERSEDED as its author's cancel
@@ -381,7 +392,7 @@ func goingContextFrom(input *goingContextInput) (*goingContext, error) {
 // of the bar, before the answer is asked anything; the answer only reads and changes nothing.
 // A pause's answer is no run of the bar's agent: it writes no going_runs row, so History, the
 // claim and the sweep of runs never read it (going_runs.go).
-func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, request goingRequest, start goingRunStart, turn *goingQuickTurn) {
+func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, request goingRequest, caller model.Actor, start goingRunStart, turn *goingQuickTurn) {
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
 	// The run's own cancel, which a cancel landing on this process calls (cancelGoingRequest):
@@ -416,7 +427,7 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 		return
 	}
 
-	run := &goingRunning{s: s, origin: origin, request: request, start: start, storing: storing, running: running}
+	run := &goingRunning{s: s, origin: origin, request: request, caller: caller, start: start, storing: storing, running: running}
 	answering, endAnswering := s.clock().WithDeadline(running, request.EndsAt)
 	defer endAnswering()
 	if answered, err := run.fastTier(answering); answered {
@@ -458,6 +469,7 @@ type goingRunning struct {
 	s       *server
 	origin  searchorigin.Origin
 	request goingRequest
+	caller  model.Actor
 	start   goingRunStart
 	storing context.Context
 	running context.Context
@@ -491,7 +503,7 @@ func (g *goingRunning) emit(event going.Event) error {
 // them, with an error where a frame could not be stored. A search that fails answers false, and
 // the run asks the models as it would of any other words.
 func (g *goingRunning) fastTier(ctx context.Context) (bool, error) {
-	hit, named, err := g.s.goingNamedHit(ctx, g.origin, g.request.Words, g.request.Project, g.request.Author)
+	hit, named, err := g.s.goingNamedHit(ctx, g.origin, g.request.Words, g.request.Project, g.request.Author, g.caller)
 	if err != nil {
 		slog.Warn("dispatch going: the fast tier's search failed, so the run asks the models", "request", g.request.ID, "error", err)
 		return false, nil
@@ -535,7 +547,7 @@ func (g *goingRunning) answer(ctx context.Context) error {
 	return g.s.deps.Answerer.Run(ctx, going.Request{
 		Words:  g.request.Words,
 		Page:   page,
-		Search: g.s.goingSearch(g.origin, g.request.Project, g.request.Author),
+		Search: g.s.goingSearch(g.origin, g.request.Project, g.request.Author, g.caller),
 		Bodies: g.s.goingBodies(g.request),
 		Reads:  reads.funcs,
 		OnOutcome: func(outcome going.Outcome) error {
@@ -587,14 +599,17 @@ func goingRunStopped(requestID string, err error) {
 // goingSearch is the one search the answerer makes, within the project the question was asked
 // of. It reads every kind the index holds, as the question is of all of them. It searches as the
 // run's author, the credential that asked the question and the only one the stream serves, so
-// the answer is drawn from what that credential may read and no more. Each search is one record of
-// the answerer's, for origin, the asking request's caller and client (searchorigin.ForAnswerRun),
-// which runSearch stores when it returns, with its time and status: a statement its bound ended is
-// the bare errSearchTimedOut here, and the record names it timed_out, the status a route's search
-// records with its 503 SEARCH_TIMEOUT.
-func (s *server) goingSearch(origin searchorigin.Origin, project string, author model.Actor) func(context.Context, string) ([]going.Hit, error) {
+// the answer is drawn from what that credential may read and no more: author is that credential as
+// the record holds it, which the author rule compares, and caller the credential itself, which
+// each search resolves again (access.Resolve), so the projects it reads are the ones that
+// credential reads when the search runs. Each search is one record of the answerer's, for origin,
+// the asking request's caller and client (searchorigin.ForAnswerRun), which runSearch stores when
+// it returns, with its time and status: a statement its bound ended is the bare errSearchTimedOut
+// here, and the record names it timed_out, the status a route's search records with its 503
+// SEARCH_TIMEOUT.
+func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) ([]going.Hit, error) {
 	return func(ctx context.Context, q string) ([]going.Hit, error) {
-		found, err := s.runGoingSearch(ctx, origin, q, project, author, false)
+		found, err := s.runGoingSearch(ctx, origin, q, project, author, caller, false)
 		if err != nil {
 			return nil, err
 		}
@@ -613,18 +628,22 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author 
 // the caller asked of. The answerer's search runs inside its run's own deadline, so it waits for
 // a meaning slot rather than being refused busy; the exact-name tier reads keywords alone and
 // takes no slot.
-func (s *server) runGoingSearch(ctx context.Context, origin searchorigin.Origin, words, project string, author model.Actor, keywordsOnly bool) (displaymodel.SearchResponse, error) {
+func (s *server) runGoingSearch(ctx context.Context, origin searchorigin.Origin, words, project string, author, caller model.Actor, keywordsOnly bool) (displaymodel.SearchResponse, error) {
 	scope := deref(author.Project)
 	if scope != "" && project != "" {
 		if err := goingAllowProject(ctx, s.deps.Store.Pool, scope, project); err != nil {
 			return displaymodel.SearchResponse{}, goingReadError(err)
 		}
 	}
+	viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
 	// No display tree: the answerer and the exact-name tier read a hit's names and its href, never
 	// its markdown, so reading each hit for display would be work no reader of their answers ever
 	// sees, which is what these parameters leaving trees unset says.
 	return s.runSearch(ctx, origin, searchParameters{text: words, project: project, limit: searchDefaultLimit,
-		keywordsOnly: keywordsOnly, waitForMeaning: !keywordsOnly, who: author, goingScope: scope})
+		keywordsOnly: keywordsOnly, waitForMeaning: !keywordsOnly, who: author, viewer: viewer, goingScope: scope})
 }
 
 // goingHitTitle names one hit to the model and to the reader: an issue's own title for a hit the

@@ -977,7 +977,7 @@ func (s *server) waitBackground() {
 // the cross-site origin check.
 type inProcessTable struct{ http.Handler }
 
-// detachedFrom is ctx for work a request hands to the server's background work (goDetached),
+// detachedFrom is ctx for work a request hands to the server's background work (s.detached.Go),
 // which runs on past the request: the request's values without its cancellation
 // (context.WithoutCancel), and without its access-log line (accesslog.Detached), so the work's
 // statements and waits for a connection add nothing to the request's db_ms, db_calls and
@@ -988,19 +988,15 @@ func detachedFrom(ctx context.Context) context.Context {
 	return accesslog.Detached(context.WithoutCancel(ctx))
 }
 
-// goDetached runs work on a goroutine of its own, counted in the server's background work
-// (detached, duty.Work) until it returns, and answers false, running nothing, once that work is
-// stopped. A panic in work is recovered and logged with its stack: a delivery, a run of the
-// command bar or any other work a request leaves running stops alone, and the process serves on.
-func (s *server) goDetached(work func()) bool {
-	return s.detached.Go(func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.Error("dispatch: detached work panicked", "panic", recovered, "stack", string(debug.Stack()))
-			}
-		}()
-		work()
-	})
+// recoverDetachedPanic recovers and logs a panic inside a goroutine started through s.detached.Go,
+// so a delivery, a run of the command bar or any other work a request leaves running stops alone,
+// and the process serves on. Callers defer it directly inside the function passed to s.detached.Go
+// rather than wrapping s.detached.Go in a helper, so the keyed-write guard recognizes the detached
+// boundary directly.
+func recoverDetachedPanic() {
+	if recovered := recover(); recovered != nil {
+		slog.Error("dispatch: detached work panicked", "panic", recovered, "stack", string(debug.Stack()))
+	}
 }
 
 // goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil

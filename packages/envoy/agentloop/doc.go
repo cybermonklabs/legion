@@ -101,10 +101,11 @@
 // a reply. Both are read off the SDK's stream of raw provider chunks, which the run asks for on
 // those two protocols and no other. The HTTP transport keeps no response body of its own: it is
 // the token, the endpoint's query parameters, the Final schema's place and order (see "The
-// structured reply"), the retry, the last refused status, whether the first 64 KiB of that
-// refusal's body name the provider's content filter (FaultContentFilter), and the few hundred
-// bytes of that body that say the filter's verdict - each error's code and message and the
-// labels it flagged (ContentFilterRefusal), which Result.Detail names - and nothing else.
+// structured reply"), the retry, the error status of each call's final attempt (Result.Status),
+// whether the first 64 KiB of that refusal's body name the provider's content filter
+// (FaultContentFilter), and the few hundred bytes of that body that say the filter's verdict -
+// each error's code and message and the labels it flagged (ContentFilterRefusal), which
+// Result.Detail names - and nothing else.
 //
 // # Cache marks
 //

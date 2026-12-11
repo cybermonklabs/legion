@@ -212,7 +212,7 @@ The broker's proxy replaces the placeholder with the token, which is bound to th
 The proxy never releases the token to the box.
 It holds the OAuth scope `approve` alone and the project scope `person`, and names a person and a session and no service and no project.
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesApproveOnly` set, so Dispatch accepts such a token as its person with the scopes `person` and `approve`, never `p0`, and marks its credential approve-only (`model.Credential.ApproveOnly`).
-Dispatch serves it on the routes its approve list names, the routes whose declaration states `ApproveOnly` (`routeDecl.ApproveOnly`, in each route's file under `internal/dispatch/api`, which `approveList` in `approve_policy.go` reads): every route that needs `approve` less the mint and the change of a personal token (`POST /api/v1/me/agent-tokens`, `PATCH /api/v1/me/agent-tokens/{id}`), whose token would be an approve credential on the box, and less the approval of a command-bar run's plan (`POST /api/v1/going/runs/{id}/plan/approve`), and with the answer of an approval request.
+Dispatch serves it on the routes its approve list names, the routes whose declaration states `ApproveOnly` (`routeDecl.ApproveOnly`, in each route's file under `internal/dispatch/api`, which `approveList` in `approve_policy.go` reads): every route that needs `approve` less the mint and the change of a personal token (`POST /api/v1/me/agent-tokens`, `PATCH /api/v1/me/agent-tokens/{id}`), whose token would be an approve credential on the box, and with the answer of an approval request.
 Each route on the list is an `/api/v1` route.
 On `/api/v2`, the token may call the caller-introspection routes (below) and the successor of each listed route, so the list is written once and the two versions cannot drift.
 A successor that takes several operations by the body's `state` takes the token for the states the list's entries name: `PUT /api/v2/credential-requests/{id}/state` for `approved` and `denied` and not `dismissed`, `PUT /api/v2/asks/{id}/state` for `answered` and not `resolved`, `retracted` or `declined`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` for `kept`.
@@ -301,7 +301,7 @@ a credential that names one project may not create another or change a setting t
 The checks before it read no project, so a credential that names one project gets one answer for a private project that it does not name and for a project that does not exist, whatever else the body holds: at that check, `404 NOT_FOUND`, and a create with no title gets it too.
 A project key that is empty or is not a project key keeps its `400`, and a credential that names no project is answered as before.
 `POST /api/v1/going/requests` takes its project from the body too, and its handler makes the same check before it records the question.
-A credential that names one project may ask of its own project, a public project, or no project.
+A credential that names one project may ask of any project, and of every project at once.
 Such a credential gets `404 PROJECT_NOT_FOUND` for a private project that it does not name and for a project that does not exist, with one body for both.
 A credential that names no project is answered as before: its question of a project that does not exist is recorded.
 A `blocked_by` target and a parent may each be an issue of any project.
@@ -1668,7 +1668,7 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
   Only an assertion IAP signed counts as expired: one past its `exp` whose ES256 signature IAP's key set verifies, for this audience, with an `exp` and an `iat` that hold, and whose person the rule admits (`oidc.IAPExpiredError`, `identity.ErrCredentialExpired`).
   An expired assertion that is wrong in any other way (a signature IAP's keys do not verify, another key id, RS256, an account the rule refuses, no `iat`) is refused for that, with its WARN line, as a fresh one is: the verifier checks the algorithm, signature, issuer and audience first, with go-oidc's own expiry check off, and reads `exp`, `iat` and `nbf` itself only from a payload that passed them.
   A key set that cannot be read reaches no verdict, and the request is `503 SIGNIN_UNAVAILABLE`.
-  An unsafe request that carries an assertion is held to the origin of the address its `Host` names as one with a session cookie is (`api.EnforceCookieOrigin`, `403 ORIGIN_REFUSED`), since a browser sends IAP's cookie with another site's request and IAP adds an assertion to it.
+  An unsafe request that carries an assertion is held to the origin of the address its `Host` names as one with a session cookie is (`enforceCookieOrigin`, `403 ORIGIN_REFUSED`), since a browser sends IAP's cookie with another site's request and IAP adds an assertion to it.
   Dispatch runs no sign-in of its own, so `/auth/start` answers `503 SIGNIN_UNCONFIGURED`, and `POST /auth/logout` signs nobody out of IAP: the next request carries IAP's next assertion.
 
 - Under `iap`, a websocket is the one request whose assertion ages: the live socket and the document socket re-check the assertion their upgrade carried on every heartbeat (15 seconds, `api.whileCallerResolves`), and Google gives an assertion at most ten minutes and the skew.
@@ -2510,8 +2510,20 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
   settlement writes no version of it and leaves an approval to carry over to a build that reads it; and the excerpt reconciliation leaves its mentions owed.
+
+- **Stored documents: renderings.**
   A renderer change (the markdown a tree renders as) and a reference-grammar change (what a body's references parse as) are reader-first too:
   a build whose renderer writes an unchanged document differently writes no new version of it, and a rewrite of a body keeps the reference edges to node kinds this build does not know.
+  The writer preserves a carriage return as `&#13;` in a text node outside code, in a link or image title and in an image alt.
+  It doubles a literal backslash right before a character it writes as a reference, in text, in a link or image destination and in a footnote label.
+  Paragraph and heading bodies in `dispatch-exchange-v1` use the same spelling.
+  A current-text read serves a stored rendering only when its renderer version is this build's (`pmdoc.RendererVersion`); otherwise it answers this build's rendering of the room.
+  The room may already cache that rendering.
+  Numbered historical versions retain their stored bytes.
+
+  `ParseForWrite` and `ParseInline` normalize CR LF and lone carriage returns with `pmdoc.LineFeeds` before decoding character references.
+  A carriage return decoded from a reference stays in the text.
+  An exchange's code and front matter bodies keep their bytes, carriage returns included.
 
 - **Stored documents: the document socket, and ygo's encoding.**
   A page's document socket is writable by the whole fleet's numbers (`internal/dispatch/docs/socket_admission.go`, `authorize`):
@@ -2954,15 +2966,8 @@ A process that finds it held tries again
   Sampled usage and limits are never caller charges or caller budgets, and old reading-only inputs remain UNKNOWN.
   `packages/envoy/githubrate/native-cost.md` and its adjacent JSON schemas publish the full contract, result fields and shared behavioral fixtures.
 
-- The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) runs once a minute across the processes.
-  It deletes `Idempotency-Key` rows past their 24 hours and ends the answer runs that the going routes leave behind.
-  It states gone each run asked more than an hour ago and removes its rows (Answering a question, below).
-  It deletes command-bar conversations whose newest turn is older than seven days.
-  It stops working command-bar runs without live leases once their working budget expires.
-  On an unavailable process, it recovers at most 32 queued runs when no live process can work their saved shape.
-  It deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below).
-  It then sends every delivery that a process which died left owed (Keyed writes, below).
-  Its pass records its period in `duty_passes`, so another process's tick inside a period already served skips.
+- The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, ends the answer runs the going routes leave behind, states gone each run asked more than an hour ago and removes its rows (Answering a question, below), deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), and then sends every delivery a process that died left owed (Keyed writes, below), once a minute across the processes:
+  its pass records its period in `duty_passes` like the timers above, so the other process's tick inside a period already served skips.
   Once it has ended the overdue runs, it reads the runs whose `going_requests` row is more than an hour old (`goingRunsPastTheHour`), and the `interaction` nodes of the source `going_requests`, not gone and more than an hour old, whose row a process of the release before deleted (`goingRowlessRuns`, through `graph_nodes_interaction_live`, migration `20261122230407`), each read at most 200 runs a pass (`goingGoneBatch`), and states each run's node gone and removes its rows in a transaction of its own (`goRunGone`).
   It logs `dispatch: the going sweep stated the runs past the hour gone` where it did anything, with how many runs of the first read it stated gone (`runs_stated_gone`), how many runs' rows it removed (`rows_removed`) and how many nodes of the second read it stated gone (`rowless_nodes_stated_gone`).
   `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` replaces the minute for an end-to-end test, and a deployment never sets it.
@@ -6138,6 +6143,25 @@ A search carrying `number_project`, `status`, `author`, `updated_since` or `keyw
 It has a path of its own because a build released before those members answers it `404 no route`, where it answers `GET /api/v1/search` with the members dropped: unnarrowed rows under the filters a person chose, which is the wrong answer rather than a refusal, and the two builds of a rolling release serve at once.
 `GET /api/v1/search` still reads all nine, so a page served by an earlier release that sends a filter there is still answered narrowed; what moved is the declared contract, and so every generated client, which offers the five on the results route alone.
 
+**A search answers only items of the projects its caller may read.**
+Every arm of every search statement, the keyword arms and the meaning arms, of the present and at a past time alike, holds its rows to the projects the caller's credential may read now: `access.Resolve` over the request's live credential, bound once as the statement's `q.viewer` and tested by `access.ProjectClause` (`searchReadable`, `internal/dispatch/api/search.go`).
+A search or related check without a resolved viewer fails before it reads, rather than silently answering no project results (`requireSearchViewer`).
+The author rule (`refs.VisibleEnd`) compares a node reserved for its author with the actor a write records, which carries no credential and holds no project, so the two are read apart: the recorded actor for the author rule, the live credential for the projects.
+Each arm tests its own row's project inside its own select, beside its project scope and before its candidate limit, so an item of a project the caller may not read takes no place in a meaning arm's candidates, in a page, in `total` or in `reachable`, and the caller reads what it would read were that project never written.
+The issue arm's walk tests the project label each vector carries, and takes labelled vectors alone; the vectors the label fill has not reached are a branch of their own that reads each one's issue and tests its project before that branch's own limit (`meaning_issue_unlabelled`), so the answer is the same whatever the fill has labelled.
+That branch reads only while the label fill has not recorded itself done or the walk came back short, so a full walk of a labelled corpus reads no other vector.
+The ask and message arms drop a window whose label names a project the caller may not read before they read its owner (`searchLabelReadable`), so a reader of fewer projects does not read every owner twice when a walk its projects no longer fill falls back to its exact read.
+Each test is written as a null test of its value (`searchPlanNeutral`), which the planner prices as passing nearly every row, and a meaning arm that joins its owner tests it on the joined row (`searchJoinedReadable`), not on the owner's scan, so a statement keeps the plan, and the index reads, it has without the tests (`TestTheProjectAccessTestsKeepEachStatementsPlan` holds each statement to them on a corpus of a few thousand rows a table).
+The issue arm also tests, over the issues it reads by key above its limit, each issue's own project, so no answer rests on a vector's label alone.
+A search naming several projects binds only those of them the caller may read (`projectArgument`), so it reads none of the rows of the others; one naming none the caller may read binds them as named, and every arm answers nothing.
+A search at a past time reads the caller's access as it stands today, never the access tables at the cut.
+The rarest-words fallback counts the statistics of those projects alone, so the words it broadens by are the ones it would choose were that project never written.
+A row of no project, a comment or an ask on an agent conversation's file, passes by its owner's rule (`access.OwnedRowClause`, the rule `access.ItemOwnerClause` states, over the owner the arm has joined: `searchOwnedReadable`): to the conversation's own session whatever project is private, and to the readers the session and content rules admit (`access.PartyClause`).
+A search at a past time reads that rule over the document as the cut gives it, and the rule's own reads, of the session's ties and projects, as they stand today.
+The present's meaning ask arm tests that rule above its candidate limit, over its candidates alone (`searchMeaningAskOwnerRule`), and inside its walk lets an ask of no project through: the rule's reads are no walk of an index, and inside the walk they kept it off `embeddings_cosine_ask_part`.
+So an ask of no project the caller may not read can take a place among the arm's candidates, though it is never answered.
+A personal token reads what its own list lets it read, and that list names no project at this release, so it reads no private project, its own person's among them.
+
 Search covers issue titles, the latest settled document text, comments, asks (questions, option labels and descriptions, free-text answers and the options an answer chose), and messages.
 An issue's own vector carries its key and its title at weight `A`, as `0088` left them, and the markdown of the latest version of its primary document at weight `C` (`20261105145242`), so an issue whose title holds none of its spec's words is still found by them, and below every issue whose key or title holds them:
 `ts_rank_cd`, which ranks every keyword arm, scores `A` at 1.0 and `C` at 0.2.
@@ -6249,6 +6273,8 @@ Each step is a statement of at most 500 rows in its own short transaction, repea
 the identity, its place and model (all three null with no embedder), and in total and per kind the searchable items, how many carry a current vector of that identity, how many lack one, how many failed for good, and how long the oldest lacking item has waited.
 The same report names, under `not_indexed`, every kind of node neither leg of search holds a row of — a component, a session, a document version, a result and a handoff — each with how many of it the database holds, read from the table that holds it.
 A kind nothing indexes is named rather than left out, so a reader cannot read it as a kind that is covered with nothing left to embed; it carries no current, lacking or failed count, and it is in no total.
+The report counts the items of every project, so it answers only a caller that may read every project, and `404 NOT_FOUND` to any other, before reading any count.
+This includes a restricted member or a login with no `people` row that cannot see every public project, even while no project is private.
 The report reads counts the writes keep, never the rows it counts, so what one call reads does not grow with the corpus (migration `20261124011834_search_coverage_counts`, `embedqueue`'s `coverageRead`).
 A count is kept for each class, a kind with a model, whether its items are matched (embedded at their current text) and whether they are dead.
 `search_coverage_counts` holds the base, and each write statement on `embeddings`, `issues`, `artifacts`, `artifact_versions`, `components`, `check_results` or `handoffs` inserts, through its table's triggers and in its own transaction, one row into `search_coverage_deltas` for each class it moved, never a counter row that every write would update.
@@ -6516,6 +6542,11 @@ The search leaves out everything the write's owner holds
 — so nothing is ever suggested that the writer already has.
 Up to three open issues take the places before any item of another kind, and everything a `done` issue owns comes last, since an issue is what a filer can act on and keyword search otherwise puts an issue already closed as a duplicate above the open issue it was closed into.
 `GET` and `POST /api/v1/projects/{key}/related` (`dispatch related`) both run the check on a title and a text and write nothing; the `POST` form answers `other_projects` and the `GET` form does not.
+The check offers only items of the projects its caller may read now, every statement of it binding that caller's viewer as search's statements do (A search answers only items of the projects its caller may read, above):
+the writer's for a write's check, read as the check's first read under its allowance and inside its time (`relatedCheckOf`, `relatedInput.viewer`; once for all of an edit's blocks), and the reader's for the related routes.
+So `other_projects` offers no answered question of a project the caller may not read, and, as the check's other statements, none reserved for its author (`refs.VisibleKind`, bound as a credential that proves no author).
+`GET` and `POST /api/v1/projects/{key}/related` and `POST /api/v2/projects/{key}/related-searches` answer a private project the caller may not read `404 PROJECT_NOT_FOUND`, with the body a project nobody holds answers, before they read anything of it.
+A write's check whose caller's access cannot be read is not made: it says the search behind it failed, or, where the read did not answer within the allowance, that the read of the caller's access did not answer within it.
 
 Every check of a write is recorded in `related_checks` (`0139`):
 its outcome, how it searched, the reason, the words, and its keyword, meaning and total milliseconds.
@@ -6541,10 +6572,10 @@ A ranking or latency change is measured on a restored copy of the production cor
 
 ## Answering a question
 
-Where the server generates text is one setting, `DISPATCH_ANSWERER` (see the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)), and `GET /api/v1/going/capability` answers `{"model_configured": <bool>}` beside the command bar's parts and their models, so any caller Dispatch admits learns whether a deployment can answer without learning its endpoint or its credential.
+Where the server generates text is one setting, `DISPATCH_ANSWERER` (see the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)), and `GET /api/v1/going/capability` answers `{"model_configured": <bool>}` and nothing else, so any caller Dispatch admits learns whether a deployment can answer without learning its endpoint, its deployment name or its credential.
 
 `POST /api/v1/going/requests` takes a question and the project to ask it of, records the run and answers `201` with it;
-the answer itself arrives on `GET /api/v1/going/requests/{id}/stream` as server-sent events, each frame carrying `id:` its sequence, `event:` its name (`decision`, `text`, `item`, `cut`, `changed`, `none`, `replace`, `wait`, `block`, `roster`, `end`, `error`) and `data:` that frame's own JSON (`packages/contracts/src/going.ts` declares the vocabulary once, for this server and for the page that reads it).
+the answer itself arrives on `GET /api/v1/going/requests/{id}/stream` as server-sent events, each frame carrying `id:` its sequence, `event:` its name (`text`, `item`, `cut`, `changed`, `none`, `end`, `error`) and `data:` that frame's own JSON (`packages/contracts/src/going.ts` declares the vocabulary once, for this server and for the page that reads it).
 The two are separate requests because the server wraps this keyed `POST` in its idempotency layer and that layer holds a whole answer rather than streaming it (Keyed writes, below), and because a deployment of more than one pod spreads two requests across pods:
 the run's frames are rows of `going_events`, so any pod serves any reader, and a reader that drops resumes with `Last-Event-ID` after the last sequence it saw.
 A repeat of the `POST` under one `Idempotency-Key` answers the first run's id, and its stream replays the same stored frames.
@@ -6554,24 +6585,25 @@ no reader of such a run could ever be served it.
 
 What the model is given is what the caller may already read:
 the hits of the server's own search of that project, and each hit's own stored text, at most 2,000 runes a hit and 30,000 in one run, after which a hit is still named to the model with no body and stays something the answer may cite.
+The run's searches read as the credential that asked: the record holds the asker as a row holds an actor, with no credential, so the run keeps the asking request's own credential and reads what it may read again at each of its searches (`goingSearch`, `access.Resolve`), and a run answers no item of a project that credential does not read, nor one its person lost while the run went on.
 The model may search twice more through one tool, the server supplying the project, the limit and the offset so it cannot widen the search, and a fourth search is refused back to the model.
 The citation rule is the server's and not the model's:
-a text frame carries plain text and time links alone, every ASCII punctuation byte of the model's words escaped, which closes markdown's own constructs, and every word a renderer would link on its own
+a text frame carries plain text alone, every ASCII punctuation byte of it escaped, which closes markdown's own constructs, and every word a renderer would link on its own
 — a `www.` host, a scheme's `://`, a `mailto:` or `xmpp:`, an address
 — dropped from the answer whole, since a renderer decodes an escape before it looks for such a link;
-so an answer's links to items are its `item` frames and nothing else
-— a link to something the model was given raises `item` once for that thing, every image and every other link but a time link is counted in `changed`, and either way no byte of the target reaches the reader, who is written the link's own visible text unless that text joins a word a renderer would link on its own, which is dropped whole as every such word is.
+so an answer's links are its `item` frames and nothing else
+— a link to something the model was given raises `item` once for that thing, every other link and every image is counted in `changed`, and either way no byte of the target reaches the reader, who is written the link's own visible text unless that text joins a word a renderer would link on its own, which is dropped whole as every such word is.
 An answer is cut at 120 words with `cut`, one the model wrote no text for at all ends `none`, and either way `end` closes the stream.
 
-A run has 20 minutes, or the shorter window `DISPATCH_GOING_RUN_WINDOW` sets, and that window belongs to the record:
+A run has 30 seconds, and that window belongs to the record:
 `going_requests.ends_at` is written by the `POST`, never held as a timer in the process running the answer.
-A pod that dies mid-run therefore stores no terminal frame, and the next reader on any pod ends the stream itself with `error` `SERVER_RESTARTED` once the run is past its `ends_at` and 5 seconds, as the maintenance sweep does for a run nobody reads (Background loops, above).
+A pod that dies mid-run therefore stores no terminal frame, and the next reader on any pod ends the stream itself with `error` `ANSWER_DID_NOT_ARRIVE`, as the maintenance sweep does for a run nobody reads (Background loops, above).
 A run is readable for one hour, by its `going_requests` row's `created_at` (`contracts.GoingRequestTTL`), as in the release before;
 then the maintenance sweep states its `interaction` node `gone` and removes its `going_requests` and `going_events` rows, and the node, its `words`, its `frame` values and every tuple into it, a `changed_by_run` among them, stay in the store, read by nobody: its address and its stream answer it as a run nobody holds, and no edge names it (`sweepGoingRequests`).
 The sweep takes a run's interaction node row first and then its `going_requests` row, the order every frame takes them in, and deletes no row of `graph_nodes` or `graph_tuples`;
 a run with no node yet gets its node from its row first and is stated `gone` with it, and the sweep states `gone` too the node of a run whose rows a process of the release before deleted an hour old during a roll or after a rollback, as `envoy-dispatch backfill-graph-store` does.
 A frame of a run the sweep removed finds no run and stores nothing.
-Past its `ends_at` the running answer, a reader and the sweep may each try to end one run, so the table settles which of them does rather than whichever is first:
+At that moment the running answer, a reader and the sweep may each try to end one run, so the table settles which of them does rather than whichever is first:
 `going_events` carries a partial unique index over the run for a terminal frame name, every terminal write is an insert that does nothing on a conflict, and the writer that loses reads the stored frame and reports that one.
 So a reader sees exactly one ending, never two and never none.
 
@@ -6601,7 +6633,6 @@ A document's settlement carries no run either (`docs.Service.settleRoomWithin`),
 
 The delete of a comment or an issue message whose text a run gave its model ends that run's stream for every reader after it, as the stream route's description in `GET /api/v1` says (`goingWithdrawal`, `internal/dispatch/api/going.go`).
 A read of the run's own address answers the same as the node's `frames`: the one withdrawal frame the stream writes, `error` with `ANSWER_WITHDRAWN`, at the sequence of the run's ending, or at the sequence its ending would take where the run has stored none, and none of the frames the run stored; the read writes nothing, and the two read one test of the delete (`graphstore.RunWithdrawnSQL`, `interactionFrames` in `internal/dispatch/refs/interaction_nodes.go`).
-The command bar's runs, plans, Undo and grant are in `.dispatch/architecture/dispatch-api.md`, and its agent process in `.dispatch/architecture/dispatch-server.md`.
 
 ## Rewrite and Define
 
@@ -6627,67 +6658,45 @@ where started_at >= current_date and started_at < current_date + interval '1 day
 order by started_at;
 ```
 
+### Define completion and recovery
+
+A Define ends in the web app's popover within 150 s of the press, with its definition or with its failure and the failure's reason in the popover's text.
+The page's own bound is 145 s, leaving time to draw that end, and it sends nothing more for the Define after its answer or bound.
+A second press of the same words in the same place and document version joins the Define still pending instead of sending another write.
+
+A `5xx` carrying Dispatch's `INTERNAL` or `DEFINE_NO_MODEL` code ends the Define with that refusal, so the page does not repeat its model call.
+An unknown or uncoded proxy `5xx` does not establish that Dispatch refused the Define: its process may have committed the definition before its answer was lost.
+After such an answer, a send that got no answer, a `408`, a `429` or a `409 KEY_IN_FLIGHT`, the page sends the Define again under the same `Idempotency-Key`, within the original page bound.
+
+The server gives Define a 150 s request context (`defineBound`, on the server's clock), instead of the keyed layer's ten minutes (Keyed writes, below).
+Its reads, model call, transaction, listener send and answer read use that context.
+An expired uncommitted transaction rolls back and answers `500`, and `statement_timeout` ends a transaction statement that exceeds the time left when the transaction began.
+Post-commit side-question settlement uses the server's lifetime instead, so a request timeout cannot prevent the record of a confirmed delivery or failed send.
+
+A keyed Define commits its definition's id as its key's recovery point, in the transaction that commits the definition and its Define use.
+A repeat under the same key whose first answer was lost, its process stopped after the commit or its answer never delivered, is answered `201` with that definition, read now: no second model call, no second definition and no second Define use.
+A repeat of a Define whose answer the key kept is answered that answer.
+Once Define has called its model, a `5xx` it answers is its key's answer: a repeat under the key is answered that `5xx`, replayed (`Idempotency-Replayed: ?1`), or the definition where it committed before the `5xx`, and the model is not called again.
+
+A model call that ends with a provider error status gives the failure `the model gave no definition: the model's provider answered <status> <words>`, such as `429 Too Many Requests` or `500 Internal Server Error`: the final status's number and its HTTP words, and never the provider's own text, which can hold its address or a credential.
+Any other failed call gives `the model gave no definition: ` and the reason a failed rewrite gives (`modelFailure`), such as `provider_error` for a provider failure that came with no error status: a transport error, or a stream that broke after the provider answered.
+
 ### One pacer per deployment
 
 Every caller of a model deployment in one process charges one token limiter (`internal/dispatch/modelpace`), keyed by the caller's kind, the endpoint's host and the deployment's name or model id.
-The limiter chooses a caller's positive stated quota for its exact key, else the quota in `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` (`name=tokens_per_minute,…`), else its callers' largest ceiling.
-The chat deployment has one quota Q: `DISPATCH_CHAT_TOKENS_PER_MINUTE` for `endpoint`, or `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` for `azure`.
-The Azure form requires Q to be a positive integer.
-The endpoint form boots without a valid Q and warns once, naming the setting and the change: set it to the chat model's tokens a minute.
-Its short answer then uses the named deployment quota, else the largest caller ceiling, else no pacing.
-Its agent does not start because it cannot reserve 75% of an unknown quota.
-A positive Q governs the exact chat key even if `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names a different number.
-A mismatch warns once at boot, naming both settings and numbers and the change: remove the chat entry or set it to Q.
-Another key with the same deployment name keeps the entry's quota.
-After resolving the answerer and all writing callers, boot decides whether the chat quota can serve the agent and the server together.
-The server starts an available agent with `agentEnvironment(boot.Answerer,…)`.
-The agent receives Q unchanged and paces itself at floor(3Q/4) in its separate process (`going.AgentTokensPerMinute`).
-The server shares floor(Q/4) between the short answer and every model group with the exact chat key (`going.ServerTokensPerMinute`).
-It reserves Q minus that server allowance outside modelpace's limiter, so any indivisible remainder stays unused rather than increasing either share.
-A group of another kind, on another endpoint host, or with another deployment name keeps its full quota, even if just its name matches chat.
-When the agent has no model or is unavailable, there is no reservation, so the server keeps the full quota.
-Positive integer shares never round down to unlimited.
-If Q exceeds the largest least charge L of a server caller on the exact chat key, but floor(Q/4) does not, the server boots with no agent and keeps all of Q.
-It warns once, naming the setting, Q, the quarter, the caller and L, and the change: set Q to at least 4·(L+1).
-`GET /api/v1/going/capability` includes optional `agent_unavailable` with the reason for an unknown quota or an unusable split.
-That member is absent when the agent is available or no answering model is configured.
-`GET /api/v2/settings/text-model` still answers only `model_configured`.
-`POST /api/v1/going/runs` still answers 201 when the agent is unavailable, with an already-failed run and its terminal frame committed together.
-Its reason is the same `AGENT_UNAVAILABLE` reason as the capability.
-With no answering model, it instead fails with `NO_MODEL_CONFIGURED`.
-Neither case records a worker grant or sends a worker notification, and the read and stream show the terminal outcome.
-Every worker hand-off uses the same transaction-bound function, including follow-ups, Continue, plan approvals and revisions, and agent recovery.
-With an unavailable agent, that transaction records the failed run and terminal frame without notifying a worker.
-An answered plan keeps its normal answer, rows and person step, with its plan frame before the failure frame.
-Rejecting a plan ends the run on the server as before, without a worker hand-off.
-The maintenance pass stops working runs without live leases once their working budget expires.
-It also recovers at most 32 queued runs whose saved shape this build reads.
-An unavailable process registers NULL for `server_processes.going_run_shape`.
-An available process registers the highest shape its agent reads.
-With no model configured, the process still starts an agent, advertises its shape and leaves that agent to end runs.
-Recovery leaves a queued run alone while any live process can serve its shape, including a newer build.
-It locks the queued rows and reads live capability under the registry lock shared with registration and heartbeats.
-It then calls the same worker hand-off and commits once.
-If no live process can serve them, their failed state, reason and end frames commit together.
-Recovery preserves saved steps, grants, plans and accepted answers.
-It never touches an unapproved waiting plan, a working run's lease or a shape newer than this build.
-It runs no recovery on a healthy process, including before that process joins the registry.
-Each pass considers one bounded batch and retries failures on the existing maintenance timer.
+The limiter's rate is the deployment's quota in `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` (`name=tokens_per_minute,…`), else the answerer's `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` for the answerer's deployment, else the largest ceiling any caller sets for it.
 Each caller's own tokens-per-minute setting is a ceiling on its share inside that limiter, and each limiter holds a minute's tokens as its burst.
 So a caller whose ceiling is under the deployment's rate leaves the rest to the others, and where no quota is set, the caller with the largest ceiling can take the whole rate; a quota above each caller's ceiling leaves each of them a part.
-The answerer joins this one pacer at boot; a call it cannot pace inside the run's time left is never sent and ends the run `SERVER_BUSY`, while a window ending with a model reply outstanding ends it `ANSWER_DID_NOT_ARRIVE`.
+The answerer joins the process's pacer at boot; a call the limiters cannot serve inside the run's time left ends the run as its deadline does.
 
-Each model-group call reserves its prompt's estimate at four characters a token and its whole reply bound before it is sent (`modelpace.Charge`).
-The answerer reserves its prompt estimate before every HTTP attempt, including retries, in agentloop's Token closure: system prompt, messages and tool schemas included.
-After each answerer model call, actual usage past what its attempts drew becomes debt on both its caller ceiling and the shared deployment limiter; later calls of any same-key caller wait out that debt.
+Each call is charged before it is sent: its prompt's estimated tokens, the system prompt and the user message at four characters a token, and its whole reply bound (`modelpace.Charge`; the answerer's request names no reply bound, so it is charged its request alone).
 The pacer refuses for good a call that costs more than a minute's whole quota.
 The reply bound of Rewrite and Define's calls is `reviewer.DefaultOutputTokens`, 32768 tokens, and no call's prompt is shorter than the shortest system prompt of a rewrite or a definition under `DISPATCH_REVIEWER_RULES` (`reviewer.LeastSystemPromptRunes`).
 So a minute's quota not more than that prompt and the reply bound could serve no call, and each Rewrite and each Define would fail.
 The boot is refused, naming the setting, its value and that least charge (`refuseQuotaNoCallFits`), when the group's `_TOKENS_PER_MINUTE` is not more than it, and when the quota that paces the group's deployment is not more than it.
-The effective rate is the quota selected above, less the external reservation for the exact chat key, regardless of whether Q was also named in `DISPATCH_MODEL_DEPLOYMENT_QUOTAS`.
-Boot refuses Q itself when it cannot serve a caller's least charge, and refuses a group's own ceiling on the same basis.
-The server-share check instead decides agent availability, leaving the whole Q to the server when the quarter cannot serve a call.
-The answerer's least charge uses its actual rules and mandatory search tool, including the argument schema (`going.LeastCallChars`); optional reads, the question and its results add to it.
+That quota is the one `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the group's deployment.
+Where it names none, it is the answerer's `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` if the group's deployment is the answerer's under the limiter's key: an `azure` group whose endpoint has the host of `DISPATCH_AZURE_CHAT_ENDPOINT` and whose deployment is `DISPATCH_AZURE_CHAT_DEPLOYMENT`.
+The answerer's own calls have a least charge too: every call of a run sends the rules' system prompt and the search tool (`going.LeastCallRunes`), with no reply bound, so the boot is refused the same way when `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, or the quota `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the answerer's deployment, is not more than that charge.
 A quota for a deployment that no set group, no test model and not the answerer names is not held to one.
 Set well more, since each call also carries its text: the group serves at most about ceiling / (bound + prompt) calls a minute.
 
@@ -6739,7 +6748,7 @@ its body is read off the connection and discarded, hashed on the way, and once i
 The first still running is `KEY_IN_FLIGHT`;
 a different body is `KEY_REUSED`, whether the first has answered or not;
 a first that answered meanwhile is replayed;
-one that committed and lost its answer is `KEY_COMMITTED` unless the route kept a recovery point, as the upload routes do;
+one that committed and lost its answer is `KEY_COMMITTED` unless the route kept a recovery point, as the upload routes and Define do;
 and one that gave the key up meanwhile is `KEY_IN_FLIGHT` with `Retry-After: 1`, whose retry runs the request.
 An `Expect: 100-continue` repeat is `KEY_IN_FLIGHT` at once, with nothing read.
 The key is claimed, and its answer recorded, on a context the client's leaving does not end, bounded at 10 s.
@@ -6800,6 +6809,7 @@ Each item below names a status and code, then its meaning.
 
 A 5xx, a 401, a 408 and a 429 are not stored:
 the key is released and the next attempt runs the request again, unless the request had already committed a write.
+Define is the one exception, for a 5xx it answers once it has called its model: that 5xx is stored as its key's answer and replayed, so a repeat does not call the model again (Define completion and recovery, above).
 A repeat of a write that committed can answer from its recovery point; if the key holds neither a recovery point nor an answer, the repeat answers `409 KEY_COMMITTED`.
 Four kinds of write that deliver to sessions keep their own recovery point beside the key, so a repeat of `POST /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST /api/v1/issues/{key}/messages`, or a comment (`POST /api/v1/issues/{key}/comments`, `POST /api/v1/artifacts/{id}/comments`), and of the same paths under `/api/v2`, answers what it made as it stands now, under the first's `201`, however the first request ended, and puts on its way whatever delivery a dead process left owed;
 a broadcast's repeat answers at once and sends what it owes behind the answer.
@@ -6809,6 +6819,9 @@ Neither send route takes a body `idempotency_key` any more.
 The issue, project and agent upload routes (`POST /api/v1/issues/{key}/artifacts`, `/projects/{key}/artifacts` and `/agents/{session_id}/artifacts`, and the same paths under `/api/v2`) keep the artifact id and version number in their recovery point.
 A repeat answers `201` with `Idempotency-Replayed: ?1` and the kept body byte for byte, or reads the stored artifact and version without write advice if the answer is unavailable.
 A key committed before these routes kept recovery points still answers `409 KEY_COMMITTED` if its answer was lost and the key is within its 24-hour window.
+
+Define (`POST /api/v1/definitions`, and the same path under `/api/v2`) keeps the definition's id in its recovery point, in the transaction that commits the definition (Rewrite and Define, above).
+A repeat answers `201` with `Idempotency-Replayed: ?1` and the kept body byte for byte, or reads the definition if the answer was lost, with no second model call and no second definition.
 
 A status change (`POST /api/v1/issues/{key}/status-change`) keeps a recovery point beside its key as well (see the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 A repeat of one that finished answers its `200` from the point, with each entry's `issue`, and the answer's `issue`, as its step's write answered it.

@@ -151,6 +151,9 @@ func Run(ctx context.Context, req Request) (Result, error) {
 				result.Detail += ": " + transport.failure(err).Error()
 			}
 		case stream.Err() != nil:
+			// The status is the transport's record of the call's final attempt, not the SDK's
+			// error: the Anthropic provider gives an error event in a stream the endpoint
+			// answered 200 a status of its own (a rate_limit_error reads 429).
 			result.Fault, result.Detail = FaultProviderError, transport.failure(stream.Err()).Error()
 			result.Status, result.RetryAfter = transport.failedStatus(), transport.namedWait()
 		case len(result.Steps) == r.before:

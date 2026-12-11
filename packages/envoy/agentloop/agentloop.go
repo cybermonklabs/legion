@@ -452,12 +452,14 @@ type Result struct {
 	// Detail says what happened, for a log rather than for a wire.
 	Fault  Fault
 	Detail string
-	// Status is the HTTP status the provider refused the last call with, on a
-	// FaultProviderError or a FaultContentFilter whose call drew an answer that was not a 2xx,
-	// after the retry where one was made. It is zero on every other outcome, and on a provider
-	// error that came with no such status: a transport error, a token that could not be read,
-	// or a stream that broke after a 2xx. A caller tells a request the provider will not serve
-	// (a 400) from one it could not serve now by it.
+	// Status is the HTTP error status, a 4xx or a 5xx, that the provider answered the final
+	// attempt of the run's last model call with, on a FaultProviderError or a
+	// FaultContentFilter: the status the one retry did not clear (doc.go, "The retry"). It is a
+	// number and nothing of the provider's body or the endpoint's URL, so a caller may show it
+	// where it shows no Detail, and tell a request the provider will not serve (a 400) from one
+	// it could not serve now. It is zero on every other outcome: a final attempt that got no
+	// answer (a transport error or a token that could not be read), a redirect, one the provider
+	// answered with a success whose stream then broke or carried an error, and every other fault.
 	Status int
 	// RetryAfter is the wait the provider named before the call is made again, in Retry-After
 	// or X-RateLimit-Reset (serverwait.Read), on the outage (a 408, a 429 or a 5xx) whose

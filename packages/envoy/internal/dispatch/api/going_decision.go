@@ -181,9 +181,9 @@ func (s *server) goingDecide(ctx context.Context, words string, start goingRunSt
 // it asks no embedding of the words either. It searches as author, the run's author, as the
 // answer's own search does (goingSearch), so the hit is one that credential may read, and records
 // its search under origin, the run's, as that search does.
-func (s *server) goingNamedHit(ctx context.Context, origin searchorigin.Origin, words, project string, author model.Actor) (*going.Hit, bool, error) {
+func (s *server) goingNamedHit(ctx context.Context, origin searchorigin.Origin, words, project string, author, caller model.Actor) (*going.Hit, bool, error) {
 	key := issueKeyPattern.MatchString(strings.ToUpper(words))
-	found, err := s.runGoingSearch(ctx, origin, words, project, author, true)
+	found, err := s.runGoingSearch(ctx, origin, words, project, author, caller, true)
 	if err != nil {
 		return nil, key, err
 	}

@@ -476,7 +476,9 @@ func TestGoingUnassignedProjectReadsRespectTheAuthorScope(t *testing.T) {
 		}
 	})
 	t.Run("searches and body read", func(t *testing.T) {
-		hits, err := rig.served.goingSearch(goingTestOrigin(), request.Project, request.Author)(ctx, query)
+		scopedCaller := model.Actor{Kind: "session", ID: "ses-scoped", Owner: new("alice"), Project: new("DEMO"), Proven: true,
+			Credential: &model.Credential{Session: "ses-scoped", Projects: []string{"DEMO"}}}
+		hits, err := rig.served.goingSearch(goingTestOrigin(), request.Project, request.Author, scopedCaller)(ctx, query)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -489,7 +491,7 @@ func TestGoingUnassignedProjectReadsRespectTheAuthorScope(t *testing.T) {
 			t.Errorf("search matched %v, want the home and public issues only", ids)
 		}
 		for _, key := range []string{"DEMO-1", "OTHER-1", "HIDDEN-1", "MISSING-1"} {
-			hit, named, err := rig.served.goingNamedHit(ctx, goingTestOrigin(), key, request.Project, request.Author)
+			hit, named, err := rig.served.goingNamedHit(ctx, goingTestOrigin(), key, request.Project, request.Author, scopedCaller)
 			visible := key == "DEMO-1" || key == "OTHER-1"
 			if err != nil || !named || (hit != nil) != visible || (hit != nil && hit.ID != key) {
 				t.Errorf("fast tier for %s = %v, %t, %v; want a key, visible=%t", key, hit, named, err, visible)
@@ -537,13 +539,13 @@ func goingTestOrigin() searchorigin.Origin {
 	return searchorigin.ForAnswerRun(httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil))
 }
 
-// goingSearchIDs is the ids of what the run's search finds for query as author, asked of no
+// goingSearchIDs is the ids of what the run's search finds for query as caller, asked of no
 // project, sorted.
-func goingSearchIDs(t *testing.T, rig blockRig, author model.Actor, query string) []string {
+func goingSearchIDs(t *testing.T, rig blockRig, caller model.Actor, query string) []string {
 	t.Helper()
-	hits, err := rig.served.goingSearch(goingTestOrigin(), "", author)(t.Context(), query)
+	hits, err := rig.served.goingSearch(goingTestOrigin(), "", caller.Recorded(), caller)(t.Context(), query)
 	if err != nil {
-		t.Fatalf("search %q as %s: %v", query, author.ID, err)
+		t.Fatalf("search %q as %s: %v", query, caller.ID, err)
 	}
 	ids := make([]string, 0, len(hits))
 	for _, hit := range hits {
@@ -578,11 +580,12 @@ func TestAScopedRunsMeaningSearchFindsAPublicIssuePastAHiddenCrowd(t *testing.T)
 	)
 	processAllPending(t, rig.database, embedder)
 
-	scoped := model.Actor{Kind: "session", ID: "ses-scoped", Project: new("DEMO"), Proven: true}
-	if keywords, err := rig.served.runGoingSearch(t.Context(), goingTestOrigin(), query, "", scoped, true); err != nil || len(keywords.Results) != 0 {
+	scoped := model.Actor{Kind: "session", ID: "ses-scoped", Owner: new("alice"), Project: new("DEMO"), Proven: true,
+		Credential: &model.Credential{Session: "ses-scoped", Projects: []string{"DEMO"}}}
+	if keywords, err := rig.served.runGoingSearch(t.Context(), goingTestOrigin(), query, "", scoped.Recorded(), scoped, true); err != nil || len(keywords.Results) != 0 {
 		t.Fatalf("the keyword leg alone found %+v, %v; want nothing, so every hit below is the meaning leg's", keywords.Results, err)
 	}
-	unscoped := model.Actor{Kind: "session", ID: "ses-unscoped", Proven: true}
+	unscoped := model.BrowserActor("alice")
 	if ids := goingSearchIDs(t, rig, unscoped, query); slices.Contains(ids, "OTHER-2") {
 		t.Fatalf("the unscoped search found OTHER-2 among %v, so the crowd of %d does not fill the issue arm's %d candidates and this test proves nothing",
 			ids, contracts.SearchKindDepth+1, contracts.SearchKindDepth)
@@ -617,11 +620,12 @@ func TestAScopedRunsFallbackPicksTheRarestWordsWhereItsScopeReaches(t *testing.T
 	)
 	RefreshEverySearchTermStats(t.Context(), rig.database.Pool)
 
-	unscoped := model.Actor{Kind: "session", ID: "ses-unscoped", Proven: true}
+	unscoped := model.BrowserActor("alice")
 	if ids := goingSearchIDs(t, rig, unscoped, query); !slices.Equal(ids, []string{"DEMO-3", "DEMO-4"}) {
 		t.Fatalf("the unscoped search matched %v, want DEMO-3 and DEMO-4 alone: HIDDEN's counts are to make gnomon the word the fallback drops, or this test proves nothing", ids)
 	}
-	scoped := model.Actor{Kind: "session", ID: "ses-scoped", Project: new("DEMO"), Proven: true}
+	scoped := model.Actor{Kind: "session", ID: "ses-scoped", Owner: new("alice"), Project: new("DEMO"), Proven: true,
+		Credential: &model.Credential{Session: "ses-scoped", Projects: []string{"DEMO"}}}
 	if ids := goingSearchIDs(t, rig, scoped, query); !slices.Equal(ids, []string{"DEMO-3", "DEMO-4", "OTHER-2"}) {
 		t.Errorf("the scoped search matched %v, want DEMO-3, DEMO-4 and OTHER-2: HIDDEN's counts, which the scope does not cover, pushed gnomon out of the fallback's words", ids)
 	}

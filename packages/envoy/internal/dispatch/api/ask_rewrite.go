@@ -193,7 +193,10 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 		return askRewriteAnswer{}, project, true, err
 	}
 	s.publish(ctx, event)
-	s.goDetached(func() { s.runAskRewrite(s.postContext(), run) })
+	s.detached.Go(func() {
+		defer recoverDetachedPanic()
+		s.runAskRewrite(s.postContext(), run)
+	})
 	return accepted(), project, true, nil
 }
 

@@ -94,6 +94,7 @@ const apiTestParallelism = 8
 // 10 s, so it outlives a connection a test closed in the run's last seconds and then ends. A
 // connection a test never closes still keeps nats.go's own goroutines, which the check reads.
 func TestMain(m *testing.M) {
+	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}

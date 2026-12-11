@@ -57,8 +57,8 @@ type modelTransport struct {
 	// tooLarge.
 	streamLimit int64
 	tooLarge    atomic.Bool
-	// status is the last attempt's response status where it was not a 2xx, and zero where
-	// it was, or where the attempt drew no response at all.
+	// status is the final attempt's error status, a 4xx or a 5xx, and zero where it was a
+	// success or a redirect, or where the attempt drew no response at all.
 	status atomic.Int32
 	// named is the wait, in nanoseconds, the last attempt's response named before the call is
 	// made again (serverwait.Read), where the response was an outage (httpoutage.Is) the
@@ -115,7 +115,7 @@ func (t *modelTransport) overLimit() bool {
 }
 
 // failedStatus is the status the last attempt was refused with, or zero where the last attempt
-// was answered with a 2xx or drew no response.
+// was answered with a success or a redirect, or drew no response.
 func (t *modelTransport) failedStatus() int {
 	return int(t.status.Load())
 }
@@ -245,6 +245,8 @@ func shownFailure(base string, err error) error {
 // defaultRetryWait is how long the retry waits when the response names no wait (retryable).
 const defaultRetryWait = time.Second
 
+// RoundTrip makes one model call: its first attempt, and the one resend or retry the response or
+// the transport error of that attempt calls for.
 func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// The URL net/http's *url.Error names if this request fails: the request as the SDK or
 	// Decide built it, before an attempt's copy takes the endpoint's query parameters.
@@ -319,7 +321,7 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			unauthorized = true
 			continue
 		}
-		if err == nil && resp.StatusCode/100 != 2 {
+		if err == nil && resp.StatusCode >= http.StatusBadRequest {
 			t.status.Store(int32(resp.StatusCode))
 		}
 		wait, retry := retryable(resp, err, t.clock)

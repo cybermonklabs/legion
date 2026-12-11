@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,10 +49,16 @@ import (
 // hit's snippet is cut and marked into beside its text (scanSearchRows); the answerer's own
 // search reads a hit's title and href alone and asks for none.
 //
-// who is the credential the search acts for, which every statement binds last
-// (searchQueryArguments) so that no read answers a node that credential may not see
-// (refs.VisibilityArg). The zero actor proves no author, which is what the answerer's own
-// search and the package's tests read as.
+// who is the credential the search acts for as the record of a write stores it
+// (model.Actor.Recorded), which every statement binds after its own values
+// (searchQueryArguments) so that no read answers a node reserved for an author who is not that
+// credential's (refs.VisibilityArg). The zero actor proves no author. viewer is what the live
+// caller may read now (access.Resolve over the request's credential, which who no longer
+// carries): every statement binds it after who (access.VisibilityArgument), as q's viewer, and
+// every arm holds its rows to the projects it sees before any candidate limit, count or rank
+// (searchReadable). A search at a cut reads it as it stands now too. Its zero value is not a
+// resolved viewer, so each search entry point refuses it (requireSearchViewer) rather than silently
+// returning no project results.
 //
 // reading is text read as the words a person wrote and the operators around them
 // (readSearchQuery), taken once by whoever builds the parameters and handed to every reader of
@@ -90,6 +97,7 @@ type searchParameters struct {
 	reading        *searchReading
 	versions       *store.TextVersions
 	who            model.Actor
+	viewer         model.Viewer
 	logKey         string
 	// goingScope is set only for a project-scoped short answer. It searches all indexed
 	// kinds, but only in projects that the author may read.
@@ -106,10 +114,24 @@ func (p searchParameters) projectScope() searchProjectScope {
 }
 
 // projectArgument is what $2 binds: the list of projects a search of several names, and
-// otherwise the one project, empty for every project.
+// otherwise the one project, empty for every project. A list is cut to the projects the caller may
+// read (viewer.Sees, which names every project a viewer that does not see every project may read),
+// where any of them is one: a project the caller may not read answers no row of any arm (the arms'
+// own access tests), so its rows are not read at all - a walk the readable projects alone fill
+// does not come back short and sort them all again. A list naming no project the caller may read
+// is kept as it is, and the arms answer nothing.
 func (p searchParameters) projectArgument() any {
 	if p.projectScope() == searchSeveralProjects {
-		return p.projects
+		if p.viewer.All {
+			return p.projects
+		}
+		readable := slices.DeleteFunc(slices.Clone(p.projects), func(project string) bool {
+			return !slices.Contains(p.viewer.Sees, project)
+		})
+		if len(readable) == 0 {
+			return p.projects
+		}
+		return readable
 	}
 	return p.project
 }
@@ -353,23 +375,23 @@ func searchQOpenerArguments(parameters searchParameters) []any {
 
 // searchQueryArguments binds searchQuery's parameters, in the order its own comment names them:
 // the base eight, then searchQOpener's own from $9, then the acting credential at
-// searchSeenParam. searchQueryMeaning takes the same values with the meaning leg's three between
-// them (searchMeaningQueryArguments), so this pair is the one place that knows what a search
-// binds.
+// searchSeenParam and the caller's viewer after it (q.viewer). searchQueryMeaning takes the same
+// values with the meaning leg's three between them (searchMeaningQueryArguments), so this pair is
+// the one place that knows what a search binds.
 func searchQueryArguments(parameters searchParameters) []any {
 	arguments := append(searchQueryBase(parameters), searchQOpenerArguments(parameters)...)
-	return append(arguments, refs.VisibilityArg(parameters.who))
+	return append(arguments, refs.VisibilityArg(parameters.who), access.VisibilityArgument(parameters.viewer))
 }
 
 // searchMeaningQueryArguments binds searchQueryMeaning's: the base eight, the meaning leg's
 // three at $9-$11, the opener's own from $12, then the acting credential at
-// searchMeaningSeenParam, each appended to the one before it as relatedSearch appends the
-// check's own, so that a parameter added to the base moves the opener's own along with them
-// rather than being bound in their place.
+// searchMeaningSeenParam and the caller's viewer after it, each appended to the one before it as
+// relatedSearch appends the check's own, so that a parameter added to the base moves the opener's
+// own along with them rather than being bound in their place.
 func searchMeaningQueryArguments(parameters searchParameters, vector []float32, identity string) []any {
 	arguments := append(searchQueryBase(parameters), embed.Literal(vector), searchMeaningFloor, identity)
 	arguments = append(arguments, searchQOpenerArguments(parameters)...)
-	return append(arguments, refs.VisibilityArg(parameters.who))
+	return append(arguments, refs.VisibilityArg(parameters.who), access.VisibilityArgument(parameters.viewer))
 }
 
 // searchRarestWordsSQL is the fallback's choice of words: the words of $1 ordered rarest first,
@@ -378,9 +400,11 @@ func searchMeaningQueryArguments(parameters searchParameters, vector []float32, 
 // the lexeme the statistics count are the same thing; the lexemes of one query are matched once
 // each (distinct on), and the df is summed over the projects in scope - one when the search names
 // a project ($2), every project when it names none, and the several of
-// searchRarestWordsSeveralSQL, the same statement over the list a search of several names ($2).
-// A short answer's search (goingCoveredRarestWordsSQL) sums it over those of them its author may
-// read ($4) alone.
+// searchRarestWordsSeveralSQL, the same statement over the list a search of several names ($2) -
+// that the caller may read now ($4, its viewer, access.ProjectClause): a project it may not read
+// counts for no word, so the words it broadens by are the words it would broaden by were that
+// project never written. A short answer's search (goingCoveredRarestWordsSQL) also sums it over
+// those of them its author's scope covers ($5) alone.
 //
 // The statistics are search_term_stats, the per-project document frequencies the related-terms
 // refresh keeps up to date through search_term_queue and the snapshot beside its totals
@@ -400,7 +424,7 @@ func searchMeaningQueryArguments(parameters searchParameters, vector []float32, 
 var (
 	searchRarestWordsSQL        = searchRarestWordsIn(searchOneProject, "")
 	searchRarestWordsSeveralSQL = searchRarestWordsIn(searchSeveralProjects, "")
-	goingCoveredRarestWordsSQL  = searchRarestWordsIn(searchOneProject, " and "+access.ScopeCoversSQL("s.project_key", "$4"))
+	goingCoveredRarestWordsSQL  = searchRarestWordsIn(searchOneProject, " and "+access.ScopeCoversSQL("s.project_key", "$5"))
 )
 
 // searchRarestWordsIn is searchRarestWordsSQL with its statistics narrowed by projects, and by
@@ -418,7 +442,8 @@ with words as (
 df as (
   select s.lexeme, sum(s.ndoc) as ndoc
     from search_term_stats s
-   where s.lexeme in (select lexeme from words) and ` + projects.of("s.project_key") + coverage + `
+   where s.lexeme in (select lexeme from words) and ` + projects.of("s.project_key") + `
+     and ` + access.ProjectClause("s.project_key", "$4") + coverage + `
    group by s.lexeme
 )
 select w.word from words w left join df on df.lexeme = w.lexeme
@@ -438,7 +463,7 @@ func (s *server) searchRarestWords(ctx context.Context, parameters searchParamet
 		return nil, nil
 	}
 	statement := searchRarestWordsSQL
-	arguments := []any{words, parameters.projectArgument(), searchBroadenWords}
+	arguments := []any{words, parameters.projectArgument(), searchBroadenWords, access.VisibilityArgument(parameters.viewer)}
 	switch {
 	case parameters.goingScope != "":
 		statement = goingCoveredRarestWordsSQL

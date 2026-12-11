@@ -458,7 +458,8 @@ func (r *displayTreeReader) storeOf(missing []int) {
 		return
 	}
 	storing := store.ForConcurrentWorker(detachedFrom(r.ctx))
-	r.server.goDetached(func() {
+	r.server.detached.Go(func() {
+		defer recoverDetachedPanic()
 		ctx, cancel := context.WithTimeout(storing, storeTreesTimeout)
 		defer cancel()
 		if err := texttrees.For(r.server.deps.Store).StoreModeTrees(ctx, built); err != nil {
