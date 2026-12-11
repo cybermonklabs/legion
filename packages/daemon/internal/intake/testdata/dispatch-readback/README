@@ -3,8 +3,9 @@ Dispatch's outbox published it on the bus (<variant>.envelope.json) and Dispatch
 /api/v1/issues/<KEY>/events?ids=<id> for the same event (<variant>.ids.json), the read the daemon
 makes before it applies a Dispatch fact. Every event was written and published by a real scratch
 Dispatch: on 2026-12-01, but for the four of a check's result, its retraction, a pull request's
-attribution and a deploy, on 2026-12-06 (the d1066d6d run below), and for the four rank-cue
-captures, on 2026-12-08 (the rank-cue run at the end).
+attribution and a deploy, on 2026-12-06 (the d1066d6d run below), for the four rank-cue
+captures, on 2026-12-08 (the rank-cue run), and for a landed GitHub read, on 2026-12-10 (the
+landed-read run at the end).
 No file is written by hand but the synthetic pair named below. internal/dispatch's
 testdata/reviews holds the reviews lists and the artifact reads captured in the 2026-12-01 runs;
 its README names them.
@@ -150,7 +151,7 @@ The key each divergent stored row changes: the stored event is the captured feed
                                                delivered copy whose `claim` names a holder
   result.recorded                              payload.verdict        DispatchResultChanged.Verdict
   result.retracted                             payload.result_id      DispatchResultChanged.ResultID
-  issue.pull_request_attribution_changed, deploy.recorded
+  issue.pull_request_attribution_changed, deploy.recorded, issue.github_read_landed
                                                none but `seq`         DispatchResultChanged holds
                                                                       the event's issue and Seq
                                                                       alone
@@ -491,3 +492,66 @@ page served for requested id 6 (a lower event id), or for project OTHER (the wro
 event body to capture, to prove failed reads.
 The nonce-challenge answer is the signing transport's synthetic protocol control; its retry
 serves the captured hit, as TestTheClientReadsOneStoredEventByItsIssueAndID does.
+
+The landed-read run, 2026-12-10. One capture from a real scratch Dispatch built from this checkout
+at 83398350463e70208ad3764f7ee2178fafbabb90, whose delivery reconcile reads the GitHub reads the
+results read owes (delivery/comparison_reads_owed.go). go1.27.3 built the binary:
+  cd packages/envoy && go build -p 1 -o "$CAP/dispatch" ./cmd/dispatch
+CAP was made with mktemp -d "$TMPDIR/infra7394-landed-capture.XXXXXX". The server's environment was
+startScratchDispatchOn's above with the three App settings of the d1066d6d run's restart, its own
+HOME and no inherited DISPATCH_, ENVOY_, NATS_ or XDG_CONFIG_HOME; it bound 127.0.0.1:15733 itself,
+its GitHub was the stand-in below on 127.0.0.1:15734, and its App key was made for the run with
+`openssl genrsa -traditional 2048`, kept under $CAP and never written down. No test hook was set:
+the reconcile ran at its own interval of five minutes. Its database was lcapture_0151ddc1, created
+with `createdb --maintenance-db="$LEGION_TEST_PG_DSN"` on the test Postgres, not the sessions
+database. Its own nats-server v2.15.3 ran as:
+  nats-server -js -a 127.0.0.1 -p 15731 -m 15732 -sd "$CAP/nats"
+The driver was `python3 "$CAP/capture.py"`, with Python's urllib.request for HTTP as the rank-cue
+run's, and its subscriber the rank-cue run's socket client with the name landed-capture and SUB
+notifications.dispatch.issue.> 1, before the first write. It saved each MSG frame's body
+unchanged, one a line.
+The stand-in, in the driver's process (Python's http.server), held acme/widgets with main at
+7777777777777777777777777777777777777777, no pull request and no check run, checked no
+signature and logged each request:
+  GET /app -> 200 the App; GET /app/installations -> 200 []
+  GET /repos/acme/widgets/installation -> 200 installation 77
+  POST /app/installations/77/access_tokens -> 201 a token
+  GET /repos/acme/widgets -> 200 its name, and its default branch main
+  GET /repos/acme/widgets/commits/{ref} -> 200 main's commit for main or that commit, else 422
+  GET /repos/acme/widgets/commits/{sha}/pulls -> 200 []
+  GET /installation/repositories -> 200 acme/widgets alone; GET /repos/acme/widgets/pulls -> 200 [];
+  GET .../commits/{sha}/check-runs -> 200 none; GET .../compare/{basehead} -> 200 identical
+  (no request of the run reached these four)
+  anything else -> 404 {"message":"Not Found"} (the run's three GET /app/hook/deliveries)
+
+The writes, with ACTOR {"kind":"session","id":"00000000-0000-7000-8000-000000000001"}:
+  1 person POST /api/v1/projects {"key":"ACME","name":"Capture"} -> 201
+  2 person PUT /api/v1/projects/ACME/default-repository {"repo":"acme/widgets"} -> 200
+  3 agent POST /api/v1/issues {"project":"ACME","title":"A result on the default branch","spec":
+      "# Default branch\n\nAn issue whose check reads whether the default branch carries a
+      commit.\n","actor":ACTOR} -> 201, ACME-1, issue.created, event 3
+  4 agent POST /api/v1/issues/ACME-1/artifacts {"name":"verification.md","content":":::check{#d1
+      when=\"default_branch\"}\nThe trunk carries the commit.\n:::\n","actor":ACTOR} -> 201,
+      artifact.created, event 4
+  5 agent POST /api/v1/issues/ACME-1/results {"check":"d1","verdict":"pass","commit":"7777777777777777777777777777777777777777",
+      "surface":"cli","run":"git merge-base --is-ancestor","observed":"main holds the commit.",
+      "negative_control":"A commit off main fails the same run.","actor":ACTOR} -> 201,
+      result.recorded, event 5. Its read-through asked the stand-in for the installation, a token,
+      the commit and the commit's pull requests.
+  6 agent GET /api/v1/issues/ACME-1/results -> 200, d1 unknown (read_failed): no default branch of
+      acme/widgets was stored, so the read owed one, and comparison_reads_owed held the row
+      default_branch acme/widgets owed by ACME-1, missing for it.
+  The reconcile's first leased pass, 23:58:52Z, asked the stand-in for GET /repos/acme/widgets,
+  stored main, logged `owed comparison reads` read=1 landed=1 failed=0 left=0, and appended
+  issue.github_read_landed on ACME-1, event 6, seq 4, by the system actor delivery-github-reads,
+  payload {"kind":"default_branch","repo":"acme/widgets"}.
+
+The reads and the two files:
+  issue-github-read-landed.ids.json       GET /api/v1/issues/ACME-1/events?ids=6 -> 200, event 6
+  issue-github-read-landed.envelope.json  MSG on notifications.dispatch.issue.ACME-1.issue.github_read_landed:
+                                          event_id dispatch-6, the one envelope of that type
+Each went through the walk filter recorded above, with /usr/bin/jq (jaq 3.1.1), which changed
+none of their JSON values: the system actor carries no origin, act or owner. Nothing was
+anonymised. The checkout's node_modules/.bin/biome (2.5.15) ran `format --write` on the two
+files and changed nothing. The driver interrupted and waited for the exact Dispatch and NATS PIDs
+it started (both exited 0), then dropped its database with dropdb.
