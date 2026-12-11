@@ -385,7 +385,7 @@ The selector reading validates `postgres_selector` before the one-service rule o
 A key is proven dependent when a `selector_servers` entry names it, even if that entry's pin binding is absent, or when the key is emitted as a resolved Go string expression in a package whose pinned code has a resolved selector-name environment read.
 The lexical string reader decodes Go escapes, constant aliases and concatenations and scans initializers and closures as well as function bodies (`.github/scripts/database_cost.py#selector_source`).
 It builds no call graph, follows no connection carriers and infers no independence from an unresolved expression or an absent match.
-Every other serverless span keeps item 4's legacy one-service/ambiguous rules.
+Every other serverless span keeps the one-service rule (`row_service`) and the `variable_servers` fallback.
 In particular, unbound cross-package caller-supplied spans such as `apitest.SeedRoleDocumentAsFile`, `testdb.DatabaseOn` and callback work keep the one-service rule but remain unresolved on multi-service rows; hashing a generic external emitter cannot grant positive selector attribution.
 Exact legacy direct-variable entries keep their reading, while an unreadable pin fails closed.
 For a proven-dependent span, missing, malformed, unsupported, contradicted or unmatched `postgres_selector` remains ambiguous even on a one-service row (`.github/scripts/database_cost.py#selector_choice`).
@@ -395,7 +395,7 @@ Unset, empty and non-contradicted named-empty records select the default variabl
 Explicit server identity and established own-server windows keep precedence.
 Positive selector attribution requires the exact hash-bound chooser, reader, constants, connection path, producer, joins, consumer and helper package files (`.github/scripts/database_cost.py#selector_holds`).
 Key literal sites across the whole pin must lie inside bound bodies in the chooser's package, and callers must be bound except listed hash-bound exported entrypoints with testing/context plumbing parameters only, never pools, connections, stores, URLs, strings or callbacks (`.github/scripts/database_cost.py#selector_held`).
-Every bound directory checks connection-field writes and chooser/reader mentions; every bound directory or selector-mention file refuses dot and blank imports.
+Every bound directory checks connection-field writes and chooser/reader mentions; every bound directory or selector-mention file refuses dot and blank imports except `_ "embed"`, which only embeds files and runs no code.
 The repository-wide setter search covers the default variable, selector, admitted selected variables and unresolved setters/function values (`.github/scripts/database_cost.py#setter_hits`).
 Only source/grep validity facts are cached, never an execution's selector choice or service.
 Fourth, a Go target of a listed package that a job runs with no test database and no wrapper, in a job that keeps no go test events, reads its package's row of that job from its Bazel result's `test.xml` ("unset job"), when an `unset_jobs` entry naming the job and the target shows three things at the run's pin.
@@ -575,7 +575,7 @@ Its case names and commands describe that source's captured and constructed inpu
 #       gh api repos/cybermonklabs/legion/actions/runs/<id> | jq -c '{id, name, head_sha,
 #       head_branch, event, status, conclusion, run_attempt, created_at, run_started_at,
 #       updated_at}'
-#     for INFRA-5794's six runs 46040397906, 46040403701, 46040410283, 46040421210, 46040426159
+#     for six same-head runs 46040397906, 46040403701, 46040410283, 46040421210, 46040426159
 #     and 46040431439 (head 09bf0bc6aa0a, attempt 1); for run 46084080784, a merge-group run of
 #     main's 91e57a4886cb; and for run 46131638614, this pull request's first CI run (head
 #     3f0944fad455, attempt 1), whose Go jobs kept the first CPU record.
@@ -632,7 +632,7 @@ Its case names and commands describe that source's captured and constructed inpu
 #       alone          3218 (run) and the test rows of cmd/cipher (3508), internal/cistore (4571),
 #                      internal/cipher/natscallout (6072) and internal/dispatch/docs (7153)
 #     Run 46131638614 kept no events, so beside cpu/ each holds the events of the same job of
-#     INFRA-6313's run 46131305951, whose jobs ran the same packages:
+#     run 46131305951, whose jobs ran the same packages:
 #       gh run download 46131305951 -R cybermonklabs/legion -n go-test-events-<job id> -D <dir>
 #     for leg 5 (140937008585), leg 2 (140937008517), the skip counter (140937008472) and alone
 #     (140937008441), each file under its own name, cut to the packages of the rows kept: of each,
@@ -651,7 +651,7 @@ Its case names and commands describe that source's captured and constructed inpu
 # run 46040403701 and the hand-made one as that of leg 2 of run 46040410283, so that one set of
 # runs holds all three, and answers every other job's log as gh answers a log GitHub does not
 # hold, `gh: Not Found (HTTP 404)`. It serves run 46131638614's excerpts as their own jobs' logs,
-# and its artifacts as their own; INFRA-5794's runs have none.
+# and its artifacts as their own; the six same-head runs have none.
 #
 # The cases of `cpu` (P1-P4) and `coverage` (C1-C4) read run 46131638614 with its jobs page cut to
 # the four Go jobs whose artifacts are kept, so that every Go job it holds has one, and P2 reads

@@ -365,7 +365,7 @@ SKIP_COUNTER_STEP = "Test the database skip counter"
 # events it writes for api_pg_stat_test in the race-impossible unit, which runs the job's four
 # targets in one bazel test: `.github/scripts/bazel-go-test-events.py#event_filename` gives a
 # one-configuration, unsharded, one-run, one-attempt result that name. Between #8235 and the
-# merge of INFRA-7830, bazel-test named that file after its first run, shard and attempt
+# unsuffixed result-name convention, bazel-test named that file after its first run, shard and attempt
 # (-1-0-1). The older names stay for the runs that wrote them.
 PG_STAT_INVOCATIONS = (
     "race-impossible-internal-dispatch-api-pg-stat",

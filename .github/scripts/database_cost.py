@@ -225,10 +225,12 @@ missing), or the key is emitted, as a resolved Go string expression, inside a pa
 code has a resolved read of DISPATCH_TEST_DATABASE_URL_FROM. The small lexical string reader handles
 Go escapes, constant aliases and concatenations, including var initializers and closures, but does
 not build a call graph, evaluate callbacks or prove independence by absence. An unreadable pin fails
-closed. Every other span keeps item 4's legacy one-service/ambiguous rules. In particular, unbound
+closed. Every other span keeps the one-service rule (row_service) and the variable_servers fallback.
+In particular, unbound
 cross-package caller-supplied spans such as apitest seeds, testdb.DatabaseOn and callback work stay
 unresolved on multi-service rows and receive no positive selector attribution; on one-service rows
-they keep item 4 unless an entry names the key. Exact historical direct-variable proofs are unchanged.
+they keep the one-service rule (row_service) unless an entry names the key.
+Exact historical direct-variable proofs are unchanged.
 A proven selector-dependent span reads a service only when its record is valid and its entry holds.
 Missing is unrecorded, never unset; malformed, unsupported, contradicted and unmatched records stay
 ambiguous even on one-service rows. The chosen variable is the default for unset/empty/named-empty,
@@ -238,7 +240,8 @@ complete connection path, producer, joins, consumer and bound helper package fil
 the entire pin must lie in bound chooser-package bodies. Callers must also be bound, except listed,
 hash-bound exported entrypoints taking only testing/context plumbing, not connections, strings or
 callbacks. Every bound directory checks connection-field writes and chooser/reader mentions, and
-every bound directory or selector-mention file refuses dot/blank imports. The setter search includes
+every bound directory or selector-mention file refuses dot and blank imports except `_ "embed"`,
+which only embeds files and runs no code. The setter search includes
 the default variable, selector, admitted selected variables and unresolved setters/function values.
 Explicit server identity and established own-server windows keep precedence; only source facts are
 cached, never an execution's choice or service. Fourth, "unset job": a Go target of a package of
@@ -1460,7 +1463,7 @@ def pi_legion_packages(repo: Repo) -> list[str]:
     helper = "packages/pi-legion/scripts/skill-scenarios/label-texts.sh"
     text = repo.text(helper)
     if text is not None:
-        found = re.search(r"(?m)^\s*go test -c -o \S+ (.+)$", text)
+        found = re.search(r"(?m)^\s*go test -c(?: -tags \S+)? -o \S+ (.+)$", text)
         if found:
             return [path for package in package_args(words(found[1])) or []
                     if (path := repo.import_path(posixpath.normpath(posixpath.join("packages/daemon", package))))]
@@ -3272,20 +3275,27 @@ GO_KEYWORDS = frozenset({"break", "case", "chan", "const", "continue", "default"
                          "package", "range", "return", "select", "struct", "switch", "type", "var"})
 
 
-def go_imports(text: str, code: str | None = None) -> dict[str, str]:
-    """Each import of a Go file, by the name its code calls it by, to its path: its alias, else its path's
-    last element, or the one before it where that is a major version (`pgx` of github.com/jackc/pgx/v5)."""
-    code, imports = (go_code(text) if code is None else code), {}
+def go_import_specs(text: str, code: str | None = None) -> list[tuple[str, str]]:
+    """Each import's code name and decoded Go string path, preserving repeated aliases; invalid literals refuse."""
+    code, imports = (go_code(text) if code is None else code), []
     for found in re.finditer(r"(?m)^import\b[ \t]*(\()?", code):
         stop = code.find(")" if found[1] else "\n", found.end())
         stop = len(code) if stop < 0 else stop
-        for spec in re.finditer(r'(?:([\w.]+)[ \t]+)?("[^"\n]*")', code[found.end():stop]):
+        for spec in re.finditer(r'(?:([\w.]+)[ \t]+)?("[^"\n]*"|`[^`]*`)', code[found.end():stop]):
             start, end = (found.end() + index for index in spec.span(2))
-            path = text[start + 1:end - 1]
+            path = go_string_literal(text[start:end])
+            if path is None:
+                raise Failure("not read: unresolved Go import path")
             parts = path.split("/")
             name = spec[1] or (parts[-2] if len(parts) > 1 and re.fullmatch(r"v\d+", parts[-1]) else parts[-1])
-            imports[name] = path
+            imports.append((name, path))
     return imports
+
+
+def go_imports(text: str, code: str | None = None) -> dict[str, str]:
+    """Each import of a Go file, by the name its code calls it by, to its path: its alias, else its path's
+    last element, or the one before it where that is a major version (`pgx` of github.com/jackc/pgx/v5)."""
+    return dict(go_import_specs(text, code))
 
 
 def inventory_scope(repo: Repo) -> list[str]:
@@ -4115,7 +4125,8 @@ def selector_source(repo: Repo, head: str) -> set[str] | None:
     """Packages with a resolved selector-name environment read, including initializers and closures.
 
     This is positive discovery only. Failure to resolve another expression is not an independence proof.
-    Other spans retain item 4 rather than acquiring a connection inferred by this scanner.
+    Other spans retain the one-service rule (row_service) and the variable_servers fallback rather than
+    acquiring a connection inferred by this scanner.
     """
     if head not in repo.selector_source:
         found = pin_grep(repo, head, ["-E", "-e", r"\b(Getenv|LookupEnv|Environ)\b"])
@@ -4245,7 +4256,8 @@ def pin_string_sites(repo: Repo, head: str, value: str) -> list[tuple[str, int, 
 
 
 def span_selector_dependence(repo: Repo, head: object, bin_pkg: str, span_key: object) -> str:
-    """Known selector keys validate first; other spans retain item 4 without an independence-by-absence claim."""
+    """Known selector keys validate first; other spans retain the one-service rule (row_service) and the
+    variable_servers fallback without an independence-by-absence claim."""
     if not isinstance(head, str) or pin_go_sources(repo, head) is None:
         return "unreadable"
     if any(span_key in entry["keys"] for entry in NO_SERVER["selector_servers"]):
@@ -4368,13 +4380,17 @@ def selector_held(repo: Repo, head: str, entry: dict, bodies: dict) -> bool:
 
     Every resolved key site across the pin must lie in a bound body in the chooser package. Bound function
     references must be bound too, except plumbing-only entrypoints. All bound directories and selector
-    mention files reject dot/blank imports; all bound directories check connection writes.
+    mention files reject dot and blank imports except `_ "embed"`, which only embeds files and runs no code;
+    all bound directories check connection writes.
     """
     paths = pin_go_sources(repo, head)
-    if paths is None or not selector_entrypoints(entry, bodies):
+    try:
+        if paths is None or not selector_entrypoints(entry, bodies):
+            return False
+        mentions = pin_string_sites(repo, head, SELECTOR_VARIABLE)
+    except Failure:
         return False
     directories = {entry["package"], *(posixpath.dirname(rel) or "." for rel in bodies)}
-    mentions = pin_string_sites(repo, head, SELECTOR_VARIABLE)
     if mentions is None:
         return False
     mention_files = {rel for rel, _, _ in mentions}
@@ -4383,7 +4399,10 @@ def selector_held(repo: Repo, head: str, entry: dict, bodies: dict) -> bool:
         return rel in bodies and any(start <= begin and finish <= end for start, end, _ in bodies[rel][1])
 
     for key in entry["keys"]:
-        sites = pin_string_sites(repo, head, key)
+        try:
+            sites = pin_string_sites(repo, head, key)
+        except Failure:
+            return False
         if not sites or any((posixpath.dirname(rel) or ".") != entry["package"] or not contained(rel, start, end)
                             for rel, start, end in sites):
             return False
@@ -4411,8 +4430,14 @@ def selector_held(repo: Repo, head: str, entry: dict, bodies: dict) -> bool:
             text = None
         if text is None:
             return False
-        code, imports = go_code(text), go_imports(text)
-        if (directory in directories or rel in mention_files) and ({".", "_"} & set(imports)):
+        code = go_code(text)
+        try:
+            specs = go_import_specs(text, code)
+        except Failure:
+            return False
+        imports = dict(specs)
+        if (directory in directories or rel in mention_files) and any(
+                alias == "." or (alias == "_" and path != "embed") for alias, path in specs):
             return False
         if directory in directories and not rel.endswith("_test.go"):
             patterns = [re.compile(rf"\b(?:{re.escape(entry['chooser'])}|{re.escape(entry['reader'])})\b"), *writes]
@@ -4424,6 +4449,8 @@ def selector_held(repo: Repo, head: str, entry: dict, bodies: dict) -> bool:
             if home == directory:
                 pattern = rf"\b{re.escape(bare)}\b"
             elif "." in name:
+                if not bare[:1].isupper():
+                    continue
                 # Without type inference, any same-named method reference is potentially this method.
                 pattern = rf"\.\s*{re.escape(bare)}\b"
             else:
@@ -6433,7 +6460,8 @@ class Document:
             "by a selector entry (even without its pin binding) or emitted in a package whose pinned code has a "
             "resolved selector-name read. Go string escapes, aliases and concatenations are read lexically, "
             "including initializers and closures; no call graph or independence-by-absence proof is inferred. "
-            "An unreadable pin fails closed. Every other span keeps item 4. Cross-package caller-supplied keys "
+            "An unreadable pin fails closed. Every other span keeps the one-service rule (`row_service`) and the "
+            "`variable_servers` fallback. Cross-package caller-supplied keys "
             "without an entry keep the one-service rule and remain unresolved on multi-service rows; hashing a "
             "generic external emitter never grants positive selector attribution. Proven-dependent keys need a "
             "valid runtime record and an exact hash-bound chooser/connection/source/setter entry, with whole-pin "
