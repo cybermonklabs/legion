@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -784,4 +785,54 @@ func TestAConversionCutsByTheStampAndWritesEachCutInTheInputGrammar(t *testing.T
 		defer pmdoc.CreateStagedForTest()()
 		refused(t, document, "code block", "math", "verdict")
 	})
+}
+
+// A panic of pmdoc's while a conversion reads a version (pmdoc.ErrPanic) is pmdoc's bug and no
+// refusal of the document, so the route answers it 500 INTERNAL_ERROR, as writeHandlerError
+// answers a fault, from each stage that can meet one: the outline's read, wrapped as
+// parsePremortem wraps it, and a cut's read or write in the input grammar, wrapped as
+// premortem.inInputGrammar wraps it. A refusal of the document, here the reader's of a cut, is
+// still 400 ARTIFACT_INPUT, saying what is wrong.
+func TestAPanicOfPmdocInAConversionIsAnInternalErrorNotARefusal(t *testing.T) {
+	t.Parallel()
+	source := premortemSource{address: "dispatch://ACME-1/artifact/premortem", version: 3}
+	// unclosed is the reader's own refusal of a base-stamped cut whose typed block no line closes.
+	_, unclosed := pmdoc.ParseRendered(":::decision{#d1}\nCosts $5.", false)
+	if !errors.Is(unclosed, pmdoc.ErrSchema) {
+		t.Fatalf("ParseRendered of an unclosed decision = %v, want the reader's refusal", unclosed)
+	}
+	for _, test := range []struct {
+		name string
+		err  error
+		// status and code are the answer, and says is what its error text holds.
+		status int
+		code   apicode.Code
+		says   string
+	}{
+		{
+			name:   "a panic reading the outline",
+			err:    premortemRefusal(source, fmt.Errorf("its version's grammar cannot read it: %w", fmt.Errorf("%w: reading markdown: boom", pmdoc.ErrPanic)), "is no pre-mortem this conversion reads"),
+			status: http.StatusInternalServerError, code: apicode.InternalError, says: "internal server error",
+		},
+		{
+			name:   "a panic writing a cut in the input grammar",
+			err:    premortemRefusal(source, fmt.Errorf("%s: %w", "the verdict", fmt.Errorf("%w: rendering a document: boom", pmdoc.ErrPanic)), "cannot be converted on this build"),
+			status: http.StatusInternalServerError, code: apicode.InternalError, says: "internal server error",
+		},
+		{
+			name:   "a cut the reader refuses",
+			err:    premortemRefusal(source, fmt.Errorf("%s cannot be read on its own in its version's grammar: %w", "the verdict", unclosed), "cannot be converted on this build"),
+			status: http.StatusBadRequest, code: apicode.ArtifactInput, says: "the verdict cannot be read on its own in its version's grammar",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/ACME-1/artifacts/premortem/premortem-convert", nil)
+			(&server{}).writePremortemConvertError(response, request, test.err)
+			code, text := refusalOf(t, response)
+			if response.Code != test.status || code != test.code.V1Name() || !strings.Contains(text, test.says) {
+				t.Errorf("the route answers %v with %d %s %q, want %d %s saying %q", test.err, response.Code, code, text, test.status, test.code.V1Name(), test.says)
+			}
+		})
+	}
 }

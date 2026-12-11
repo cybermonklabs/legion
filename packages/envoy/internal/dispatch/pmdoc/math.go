@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"sync"
 	"unicode"
@@ -215,9 +216,14 @@ type UnheldError struct{ Holds string }
 func (e *UnheldError) Error() string { return "it holds " + e.Holds }
 
 // UnwrittenError is InputGrammarText's refusal of a text its stamp's grammar read that the writer
-// (RenderWritingMath) then refused to write, or panicked on (ErrPanic): Err is the writer's error,
-// which errors.Is and errors.As reach through it. The text was read, so the refusal is the
-// writer's and not the reader's, and a caller says so.
+// (RenderWritingMath) then refused to write: Err is the writer's refusal, which errors.Is and
+// errors.As reach through it. The text was read, so the refusal is the writer's and not the
+// reader's, and a caller says so. A panic of the writer (ErrPanic) is no refusal and never this
+// error: InputGrammarText answers it as it is, and a caller answers it as an internal error. No
+// input reaches this error today: ParseRendered answers only a tree that passes the schema's
+// validation (Node.Validate), and the writer refuses a tree only by that validation, which it runs
+// first, or by ErrSchema checks that validation makes too, so the writer refuses a tree the reader
+// answered only where the two come to disagree about the schema.
 type UnwrittenError struct{ Err error }
 
 func (e *UnwrittenError) Error() string { return "this build's writer refuses it: " + e.Err.Error() }
@@ -241,7 +247,8 @@ func (e *UnwrittenError) Unwrap() error { return e.Err }
 // reads as a formula is fenceFormula's rule (DisplayGrammar.fenceFormula), and text is read for
 // such a fence only where it may hold one (mayHoldMathFence). A refusal of the reader is answered
 // as it is, and one of the writer, which comes after the text was read, as an *UnwrittenError
-// wrapping it.
+// wrapping it. A panic of either (ErrPanic) is this package's bug and no refusal of text: it is
+// answered as it is, and a caller answers it as an internal error.
 func InputGrammarText(text string, stampMath bool) (string, error) {
 	now := DisplayGrammarNow()
 	apart := ReadsApart(text, stampMath, now.math)
@@ -261,6 +268,9 @@ func InputGrammarText(text string, stampMath bool) (string, error) {
 		return text, nil
 	}
 	written, wroteMath, err := RenderWritingMath(tree)
+	if errors.Is(err, ErrPanic) {
+		return "", err
+	}
 	if err != nil {
 		return "", &UnwrittenError{Err: err}
 	}

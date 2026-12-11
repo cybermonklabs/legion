@@ -159,8 +159,10 @@ func (e *PremortemMapError) Unwrap() error { return e.refusal }
 // PremortemDocumentError is a document the conversion cannot read as a pre-mortem: no document of
 // the issue at that slug (Missing), a file that holds no markdown, a document something other than
 // a conversion retired, a version parsePremortem refuses, or one a cut of which
-// premortem.inInputGrammar refuses; each of those two lists its refusals. The route answers a
-// missing one 404 ARTIFACT_NOT_FOUND and any other 400 ARTIFACT_INPUT.
+// premortem.inInputGrammar refuses; each of those two lists its refusals. A panic of pmdoc's in
+// either (pmdoc.ErrPanic) is pmdoc's bug and none of these: the conversion answers it as an
+// internal error (premortemRefusal). The route answers a missing one 404 ARTIFACT_NOT_FOUND and
+// any other 400 ARTIFACT_INPUT.
 type PremortemDocumentError struct {
 	Missing bool
 	Problem string
@@ -324,6 +326,10 @@ func markdownHeading(line string) (int, string) {
 //     `## Risk 999999999999999999999999999999999999, the price`;
 //   - a risk numbered twice;
 //   - a risk without its early warning or its prevention.
+//
+// A panic reading the outline (pmdoc.ErrPanic) is pmdoc's bug and none of these refusals, though it
+// is wrapped as the outline refusal is: ConvertPremortem answers it as an internal error
+// (premortemRefusal).
 func parsePremortem(markdown string, math bool) (premortem, error) {
 	normalized := strings.ReplaceAll(markdown, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
@@ -501,6 +507,10 @@ func listItemText(lines []string, label string) (string, bool) {
 //   - a cut its version's grammar reads that this build's writer then refuses, saying the cut was
 //     read and wrapping the writer's refusal (pmdoc.UnwrittenError).
 //
+// A panic of pmdoc's reader or writer (pmdoc.ErrPanic) is pmdoc's bug and none of these: it is
+// answered first, naming the section alone, and ConvertPremortem answers it as an internal error
+// (premortemRefusal).
+//
 // p is left part written where it answers an error, which refuses the whole conversion.
 func (p *premortem) inInputGrammar(stampMath bool) error {
 	type section struct {
@@ -523,6 +533,8 @@ func (p *premortem) inInputGrammar(stampMath bool) error {
 		var unheld *pmdoc.UnheldError
 		var unwritten *pmdoc.UnwrittenError
 		switch {
+		case errors.Is(err, pmdoc.ErrPanic):
+			return fmt.Errorf("%s: %w", at.name, err)
 		case errors.As(err, &unheld):
 			return fmt.Errorf("%s holds %s", at.name, unheld.Holds)
 		case errors.As(err, &unwritten):
@@ -787,13 +799,15 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 // A map the document refuses is a PremortemMapError, and a document that is none or retired by
 // anything but a conversion is a PremortemDocumentError, as is a version parsePremortem refuses
 // and one a cut of which premortem.inInputGrammar refuses, each naming what those two functions
-// list. Each is refused before anything is written. An entry naming a check of another project
-// than the issue's, a check of a retired document, or a check of the document the conversion
-// retires, is refused by the store's rule as the write runs, in a dry run as in a real one, and
-// answered as the PremortemMapError of that entry, wrapping the store's
-// graphstore.ErrInvalidPointer (refusedPrevention); the write it refused is the savepoint's,
-// rolled back, or tx's, which the caller rolls back on that error, so nothing of it remains and the
-// document stays unretired.
+// list. Each is refused before anything is written. A panic of pmdoc's in either of those two
+// functions (pmdoc.ErrPanic) is pmdoc's bug and no refusal of the document: it is answered, also
+// before anything is written, as an internal error naming the version (premortemRefusal). An
+// entry naming a check of another project than the issue's, a check of a retired document, or a
+// check of the document the conversion retires, is refused by the store's rule as the write runs,
+// in a dry run as in a real one, and answered as the PremortemMapError of that entry, wrapping the
+// store's graphstore.ErrInvalidPointer (refusedPrevention); the write it refused is the
+// savepoint's, rolled back, or tx's, which the caller rolls back on that error, so nothing of it
+// remains and the document stays unretired.
 func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
 	var checks []string
 	for _, entry := range entries {
@@ -837,12 +851,10 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	}
 	document, err := parsePremortem(source.markdown, source.math)
 	if err != nil {
-		return PremortemReport{}, nil, &PremortemDocumentError{Problem: fmt.Sprintf(
-			"%s (version %d) is no pre-mortem this conversion reads: %v", source.address, source.version, err)}
+		return PremortemReport{}, nil, premortemRefusal(source, err, "is no pre-mortem this conversion reads")
 	}
 	if err := document.inInputGrammar(source.math); err != nil {
-		return PremortemReport{}, nil, &PremortemDocumentError{Problem: fmt.Sprintf(
-			"%s (version %d) cannot be converted on this build: %v", source.address, source.version, err)}
+		return PremortemReport{}, nil, premortemRefusal(source, err, "cannot be converted on this build")
 	}
 	reader := proving.Recorded()
 	preventions, err := checkPremortemMap(ctx, tx, reader, document, entries)
@@ -920,6 +932,18 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	report.Summary = fmt.Sprintf("Converted %s (version %d) into the pre-mortem lens %s under %s, with %d risks; "+
 		"the document is retired and its address moves to the lens.", source.address, source.version, lens, key, len(report.Risks))
 	return report, []model.Event{retired}, nil
+}
+
+// premortemRefusal is what ConvertPremortem answers for err, an error parsePremortem or
+// premortem.inInputGrammar answered for source's version. A panic of pmdoc's (pmdoc.ErrPanic) is
+// pmdoc's bug and no refusal of the document, so it is err wrapped naming the version, which the
+// route answers 500 INTERNAL_ERROR. Any other error is a refusal: the PremortemDocumentError that
+// names the version, then says words and err, which the route answers 400 ARTIFACT_INPUT.
+func premortemRefusal(source premortemSource, err error, words string) error {
+	if errors.Is(err, pmdoc.ErrPanic) {
+		return fmt.Errorf("convert %s (version %d): %w", source.address, source.version, err)
+	}
+	return &PremortemDocumentError{Problem: fmt.Sprintf("%s (version %d) %s: %v", source.address, source.version, words, err)}
 }
 
 // retireConvertedDocument retires source, the document of the issue key the conversion writes the
@@ -1079,27 +1103,8 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 	report, events, err := ConvertPremortem(ctx, tx, caller.proving, caller.recorded, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
-	var refusedMap *PremortemMapError
-	var refusedDocument *PremortemDocumentError
-	var owed *apiError
-	switch {
-	case errors.As(err, &refusedMap) && errors.Is(err, graphstore.ErrInvalidPointer):
-		writeError(w, r, apicode.InvalidPointer, refusedMap.Error())
-		return
-	case errors.As(err, &refusedMap) && errors.As(err, &owed) && owed.code == apicode.BlockIndexOwed:
-		s.writeHandlerError(w, r, &apiError{code: owed.code, retryAfter: owed.retryAfter, message: refusedMap.Error()})
-		return
-	case errors.As(err, &refusedMap):
-		writeError(w, r, apicode.ArtifactInput, refusedMap.Error())
-		return
-	case errors.As(err, &refusedDocument) && refusedDocument.Missing:
-		writeError(w, r, apicode.ArtifactNotFound, refusedDocument.Error())
-		return
-	case errors.As(err, &refusedDocument):
-		writeError(w, r, apicode.ArtifactInput, refusedDocument.Error())
-		return
-	case err != nil:
-		s.writeHandlerError(w, r, err)
+	if err != nil {
+		s.writePremortemConvertError(w, r, err)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1117,4 +1122,27 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		s.storeDisplayTrees(ctx, r.PathValue("key"), walkedTexts(report.texts)...)
 	}
 	WriteJSON(w, http.StatusOK, report)
+}
+
+// writePremortemConvertError answers err, an error of ConvertPremortem, as convertPremortemRoute
+// says: a refused map or document by its refusal's code, and any other error, a panic of pmdoc's
+// among them (premortemRefusal), as writeHandlerError answers it.
+func (s *server) writePremortemConvertError(w http.ResponseWriter, r *http.Request, err error) {
+	var refusedMap *PremortemMapError
+	var refusedDocument *PremortemDocumentError
+	var owed *apiError
+	switch {
+	case errors.As(err, &refusedMap) && errors.Is(err, graphstore.ErrInvalidPointer):
+		writeError(w, r, apicode.InvalidPointer, refusedMap.Error())
+	case errors.As(err, &refusedMap) && errors.As(err, &owed) && owed.code == apicode.BlockIndexOwed:
+		s.writeHandlerError(w, r, &apiError{code: owed.code, retryAfter: owed.retryAfter, message: refusedMap.Error()})
+	case errors.As(err, &refusedMap):
+		writeError(w, r, apicode.ArtifactInput, refusedMap.Error())
+	case errors.As(err, &refusedDocument) && refusedDocument.Missing:
+		writeError(w, r, apicode.ArtifactNotFound, refusedDocument.Error())
+	case errors.As(err, &refusedDocument):
+		writeError(w, r, apicode.ArtifactInput, refusedDocument.Error())
+	default:
+		s.writeHandlerError(w, r, err)
+	}
 }
