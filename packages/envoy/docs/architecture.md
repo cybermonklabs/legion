@@ -450,12 +450,15 @@ No other line of the listener carries that field.
 `POST /v1/interests/subscribe`, `POST /v1/interests/unsubscribe`, `POST /v1/roles/set`,
 `DELETE /v1/interests/{session_id}` and `DELETE /v1/sessions/{session_id}` do every store read and
 write inside the same 3.5 s budget taken from the request's own context, where a silent bus held
-each for the 10 s JetStream wait: nats.go's KV reads, writes and deletes take no context, so each
-bucket call waits through `bus.BoundedOn` (`internal/bus/kv.go`), which stops waiting when the
-context ends, and ends the call at the reconnect of the connection it went out on, with
-`bus.ErrRequestLostWithConnection`. While NATS reconnects, `bus.BoundedOn` first waits for the
-bucket's connection within the same context, since with the reconnect buffer off nats.go refuses
-every send at once then. Store work that did not answer, whatever it names, is
+each for the 10 s JetStream wait: each bucket call waits through `bus.BoundedOn`
+(`internal/bus/kv.go`), which stops waiting when the context ends, and ends the call at the
+reconnect of the connection it went out on, with `bus.ErrRequestLostWithConnection`. A call
+through nats.go's legacy KV handle takes no context, so that wait is all that bounds it; a call
+sent under the context, as the interest and session deletes send their read and delete
+(`bus.KeyValue.DeleteAtRead`, `DeleteWithin`), is also not sent once the context has ended.
+While NATS reconnects, `bus.BoundedOn` first waits for the bucket's connection within the same
+context, since with the reconnect buffer off nats.go refuses every send at once then. Store work
+that did not answer, whatever it names, is
 `503 {"error":"envoy: the message bus did not answer: <reason>"}` with `Retry-After: 1`
 (`writeStoreError`, `cmd/listener/api.go`). The reason of a call whose context ended in that
 wait, or had ended before the call started while NATS reconnects, or that the connection dropped
@@ -560,9 +563,11 @@ what changed is how long a silent bus can hold them.
 | `/healthz`, the KV watch rebuild | none: the stall the bus client recorded for its reconnect hooks (`bus.Client.HookStall`) | a minute of hooks due with no run that succeeded (`bus.RepairGrace`) | `200 degraded`, `KV watch rebuild unavailable: <last rewatch error> (no rebuild has succeeded for 1m0s)`, the stall alone when no run has failed behind it; when the last failure is the fixed naming mode's read of the cutover marker (`bus.ErrMarkerRead`), whose hook runs after the rebuild, `cutover marker read unavailable: <the read's error> (no read has succeeded for 1m0s)` with `"bucket": "envoy_session_consumers"` and `"key": "envoy.bucket"`; deliberately not a refusal, since the ECS container health check and GKE's readiness probe both read `/healthz` on a single task, so refusing would replace or unroute the only listener and its replacement would rebuild into the same failing rewatch with caches that warm up empty, losing the fanout messages the running task's stale caches still place, and the state pages through the `<N>-reconnect-hooks-stalled` alarm on the bus's ERROR `envoy nats reconnect hooks have not succeeded` instead; a shorter stall keeps the answer the checks above gave, since the bus runs the hooks again within seconds of a failed run |
 | `/healthz`, the role claim repair | none: the time the role claim watcher's last whole read of the role bucket completed (`store.Registry.RoleClaimRepair`), a read it makes again one minute after each that completed (`roleClaimRepairInterval`) | 2 minutes since that read completed (`store.RoleClaimRepairBound`, a constant and no setting: the default 5-minute live window less two 90-second heartbeats) | `200 degraded`, `role claim repair unavailable: the last whole read of the role claims completed <age> ago, past the 2m0s bound`, with every field of the healthy answer kept, and judged only while the role claim view answers, since a view that cannot answer is reported as itself; before the first whole read completes the view cannot answer, so the answer then is the role claim view's `200 degraded`, `role claim view unavailable: ...`; deliberately not a refusal, since a readiness probe that runs `curl -f` against `/healthz` would take the listener out of service on a `503`, and `POST /v1/roles/set` refuses meanwhile to take a role held under the claimant's own session id |
 
-nats.go's KV calls take no context and wait out the JetStream MaxWait (10 s), so a CI write's KV
-calls and `/healthz`'s pings are waited for through a context (`kvCall`, `bus.Bounded`) that
-stops waiting when the bound ends. A CI write given up on may still land after the 503: it is a
+A call through nats.go's legacy KV handle takes no context and waits out the JetStream MaxWait
+(10 s), so a CI write's KV calls and `/healthz`'s pings are waited for through a context
+(`kvCall`, `bus.Bounded`) that stops waiting when the bound ends; a CI write's create or update
+is also sent under that context (`bus.KeyValue.CreateWithin`, `UpdateWithin`), whose sends end
+100 ms before its deadline. A CI write given up on may still land after the 503: it is a
 compare-and-swap at the revision it read (a create when it read none), so it never overwrites a
 write since, and a redelivery of its observations writes nothing. A ping given up on runs on to its
 own end and changes nothing a later ping would not.
