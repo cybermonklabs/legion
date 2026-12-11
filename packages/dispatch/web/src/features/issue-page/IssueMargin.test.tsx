@@ -8742,9 +8742,11 @@ test("Details' Files row draws the version count the brief issue read gives, wit
         <MarginProvider>
           <ReferenceNamesProvider>
             <MarginSlotProvider drawer={OPEN_DRAWER}>
-              <NoTooltips>
-                <Details issue={brief} state={undefined} />
-              </NoTooltips>
+              <FollowingReaderActsProvider>
+                <NoTooltips>
+                  <Details issue={brief} state={undefined} />
+                </NoTooltips>
+              </FollowingReaderActsProvider>
             </MarginSlotProvider>
           </ReferenceNamesProvider>
         </MarginProvider>

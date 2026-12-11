@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -144,11 +145,15 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 // who is the reader the read answers for, whose visibility predicates both the short ids and the
 // names are read under. trees is the request's own reader, nil for a caller that asked for no
 // tree, which then reads no block's text at all.
+//
+// Each reference names its target itself, so a recorded result one names is resolved as one
+// (refs.WithResultNodes): a reference to a result the reader may see answers it, not gone.
 func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) ([]displaymodel.ReferenceTarget, error) {
 	parsed, err := s.requestedReferences(raw)
 	if err != nil {
 		return nil, err
 	}
+	ctx = refs.WithResultNodes(ctx)
 	spent := newReferenceTreeBudget()
 	read, err := s.resolveReferenceTargets(ctx, who, raw, parsed, trees, spent)
 	spent.documents.warnUnread(referenceTargetsReads)
@@ -318,11 +323,15 @@ func (s *server) getCitedReferenceTargets(w http.ResponseWriter, r *http.Request
 // one level of citation, so what it answers is bounded by what its request's blocks write. Both
 // passes spend from one referenceTreeBudget and register their trees with trees, which the caller
 // resolves once both have run.
+//
+// Both passes resolve recorded results as nodes too (refs.WithResultNodes), using one context
+// for the request and the same reader.
 func (s *server) citedReferenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) (requested, cited []displaymodel.ReferenceTarget, err error) {
 	parsed, err := s.requestedReferences(raw)
 	if err != nil {
 		return nil, nil, err
 	}
+	ctx = refs.WithResultNodes(ctx)
 	spent := newReferenceTreeBudget()
 	defer spent.documents.warnUnread(referenceTargetsReads)
 	read, err := s.resolveReferenceTargets(ctx, who, raw, parsed, trees, spent)
@@ -348,7 +357,7 @@ func (s *server) citedReferenceTargets(ctx context.Context, who model.Actor, raw
 // citedAddresses is what cited=include adds to read, the pass over the request's references raw:
 // for each member of read whose kind is block and that is not gone, in the members' order, each
 // reference that the text its text_tree is read from writes (read.texts), in the text's order, as
-// text.Mentions reads it with everyKeyNamed - a dispatch:// address or a dashboard address of
+// mentions.Mentions reads it with everyKeyNamed - a dispatch:// address or a dashboard address of
 // origins, echoed as the text writes it (text.ReferenceAt), and an issue key written bare, as its
 // issue's address dispatch://<KEY>. A reference the graph holds no node for, an external URL or a
 // party, cites nothing, as a ?ref= naming one is refused; neither does a `#id`. An issue's spec
@@ -373,8 +382,8 @@ func citedAddresses(raw []string, read resolvedReferences, origins text.Origins)
 			continue
 		}
 		content := read.texts[read.named[index]]
-		// everyKeyNamed answers no error, so Mentions answers none.
-		located, _ := text.Mentions(content, origins, everyKeyNamed{})
+		// everyKeyNamed answers no error, so mentions.Mentions answers none.
+		located, _ := mentions.Mentions(content, origins, everyKeyNamed{})
 		for _, reference := range located {
 			if _, stored := refs.TargetOf(reference.Ref); !stored {
 				continue
@@ -396,7 +405,7 @@ func citedAddresses(raw []string, read resolvedReferences, origins text.Origins)
 	return written, parsed
 }
 
-// everyKeyNamed is the text.Resolver citedAddresses reads a block's text with. It answers that
+// everyKeyNamed is the mentions.Resolver citedAddresses reads a block's text with. It answers that
 // every key the text writes bare names an issue, so each is cited as its issue's address, which
 // the read answers as it answers a ?ref= of an issue, gone where no issue holds the key, with no
 // statement of its own. It reads no question map, so a `#id` cites nothing, and resolves no short
@@ -414,7 +423,7 @@ func (everyKeyNamed) Issues(keys []string) (map[string]bool, error) {
 
 func (everyKeyNamed) Questions() (map[string]text.Ref, error) { return nil, nil }
 
-func (everyKeyNamed) Items([]text.Prefix) (map[int]string, error) { return nil, nil }
+func (everyKeyNamed) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
 
 // referenceTargetsCitedOf is the answer under cited=include: each member of requested unmarked,
 // then each of cited marked. It copies the members, so it runs once their trees are resolved.
@@ -469,7 +478,7 @@ func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool
 // wholeReferences writes, in place, the whole id into each of references whose item id or block
 // id is written short, by the rules that GET /api/v1/references and GET /api/v2/references read
 // one ?to= by (wholeReference). The owner that the prefix is resolved within is read from the
-// reference (refs.PrefixScope), and only an id that text.IsIDPrefix accepts is resolved. The one
+// reference (refs.PrefixScope), and only an id that mentions.IsIDPrefix accepts is resolved. The one
 // item that carries the prefix gives the reference its whole id, and a prefix that nothing
 // carries leaves the reference as written. A prefix that two items or more carry leaves the
 // reference as written too, and ambiguous is true at that reference's index, so that the caller
@@ -486,8 +495,8 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 	var asked []refs.ShortID
 	for index, ref := range references {
 		block := ref.Kind == "block" && ref.Item == ""
-		kind, scope, written, ok := refs.PrefixScope(text.Prefix{Ref: ref, Block: block})
-		if ok && text.IsIDPrefix(written) {
+		kind, scope, written, ok := refs.PrefixScope(mentions.Prefix{Ref: ref, Block: block})
+		if ok && mentions.IsIDPrefix(written) {
 			short[index] = refs.ShortID{Kind: kind, Scope: scope, Prefix: written}
 			asked = append(asked, short[index])
 		}

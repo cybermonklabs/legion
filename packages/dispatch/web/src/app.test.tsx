@@ -1,6 +1,6 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
@@ -29,6 +29,7 @@ import "./features/project/ProjectPage";
 import { issueDetails } from "./features/issue-page/decisions-filter/decisions-fixtures";
 import { readComment } from "./features/issue-page/outline-fixtures";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
+import { briefIssue } from "./features/issue-page/view-reads-fixtures";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { buildIssuePath } from "./features/refs/page-routes";
 import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
@@ -1003,6 +1004,7 @@ test("a page identity change at an unchanged location leaves the focus on the bo
     }) as MediaQueryList) as typeof window.matchMedia;
   window.localStorage.setItem(storageKey, "outline");
   const sockets = installFakeLiveSockets();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({
       event_head: "0",
@@ -1016,17 +1018,18 @@ test("a page identity change at an unchanged location leaves the focus on the bo
     spyOn(api, "getIssue").mockRejectedValue(new ApiError(404, { error: "not_found" })),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
+    spyOn(api, "getIssueBrief").mockRejectedValue(new ApiError(404, { error: "not_found" })),
   ];
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <MemoryRouter initialEntries={["/issues/CORE-1/threads"]}>
-      <QueryClientProvider client={queryClient}>
-        <AuthGate />
-        <RouterAddress />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+  let view: RenderResult | undefined;
   try {
+    view = render(
+      <MemoryRouter initialEntries={["/issues/CORE-1/threads"]}>
+        <QueryClientProvider client={queryClient}>
+          <AuthGate />
+          <RouterAddress />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
     await screen.findByRole("heading", { name: "Issue not found" });
     expect(screen.getByTestId("main-content")).not.toHaveFocus();
     const navigation = within(screen.getByRole("navigation", { name: "App" })).getByRole("button", {
@@ -1054,12 +1057,27 @@ test("a page identity change at an unchanged location leaves the focus on the bo
     await waitFor(() => expect(routerAddress.pathname).toBe("/"));
     expect(screen.getByTestId("main-content")).toHaveFocus();
   } finally {
-    view.unmount();
-    liveSocketFor(queryClient).close();
-    sockets.restore();
-    for (const read of reads) read.mockRestore();
-    window.localStorage.removeItem(storageKey);
-    window.matchMedia = originalMatchMedia;
+    try {
+      try {
+        view?.unmount();
+      } finally {
+        try {
+          liveSocketFor(queryClient).close();
+        } finally {
+          sockets.restore();
+        }
+      }
+    } finally {
+      try {
+        for (const read of reads) read.mockRestore();
+      } finally {
+        try {
+          window.localStorage.removeItem(storageKey);
+        } finally {
+          window.matchMedia = originalMatchMedia;
+        }
+      }
+    }
   }
 });
 
@@ -1130,6 +1148,7 @@ function loadOwnedCommentUnderAnotherKey() {
   const sockets = installFakeLiveSockets();
   const comment = Promise.withResolvers<void>();
   const owner = Promise.withResolvers<void>();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const reads = [
     ...stubReads(),
     spyOn(api, "listIssues").mockResolvedValue([]),
@@ -1152,38 +1171,65 @@ function loadOwnedCommentUnderAnotherKey() {
       people: [],
     }),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "getIssueEventMarks").mockResolvedValue([]),
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
     spyOn(api, "listSteps").mockResolvedValue({ issue: OWNER_ISSUE.key, tasks: [] }),
+    spyOn(api, "getIssueBrief").mockImplementation(async (key) => {
+      if (key !== OWNER_ISSUE.key) return briefIssue(ADDRESSED_ISSUE);
+      await owner.promise;
+      return briefIssue(OWNER_ISSUE);
+    }),
   ];
-  (api.listComments as Mock<typeof api.listComments>).mockImplementation(async (key) =>
-    key === OWNER_ISSUE.key ? [OWNED_COMMENT] : []
-  );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <MemoryRouter initialEntries={[`/issues/${ADDRESSED_ISSUE.key}`, MISADDRESSED]}>
-      <QueryClientProvider client={queryClient}>
-        <AuthGate />
-        <RouterAddress />
-        <RouterNavigate />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  return {
+  let view: RenderResult | undefined;
+  const page = {
     /** Answers the comment's own read, held until now. */
     answerComment: () => act(async () => comment.resolve()),
     /** Answers the owner issue's read, held until now. */
     answerOwner: () => act(async () => owner.resolve()),
     done(): void {
-      view.unmount();
-      liveSocketFor(queryClient).close();
-      sockets.restore();
-      for (const read of reads) read.mockRestore();
-      window.localStorage.removeItem(storageKey);
-      window.matchMedia = originalMatchMedia;
+      try {
+        try {
+          view?.unmount();
+        } finally {
+          try {
+            liveSocketFor(queryClient).close();
+          } finally {
+            sockets.restore();
+          }
+        }
+      } finally {
+        try {
+          for (const read of reads) read.mockRestore();
+        } finally {
+          try {
+            window.localStorage.removeItem(storageKey);
+          } finally {
+            window.matchMedia = originalMatchMedia;
+          }
+        }
+      }
     },
   };
+  try {
+    (api.listComments as Mock<typeof api.listComments>).mockImplementation(async (key) =>
+      key === OWNER_ISSUE.key ? [OWNED_COMMENT] : []
+    );
+    view = render(
+      <MemoryRouter initialEntries={[`/issues/${ADDRESSED_ISSUE.key}`, MISADDRESSED]}>
+        <QueryClientProvider client={queryClient}>
+          <AuthGate />
+          <RouterAddress />
+          <RouterNavigate />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    return page;
+  } catch (error) {
+    page.done();
+    throw error;
+  }
 }
 
 // The owner issue read stays out while the shell's landing is checked, then answers for the

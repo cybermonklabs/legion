@@ -10,7 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -579,6 +582,48 @@ func TestReferenceTargetsMarkAnEditedPostAndGiveNoWordOfADeletedOne(t *testing.T
 		}
 		deleteMarked("the blocks alone", blocks[index], member, editedAt[2*index+1], deletedAt[2*index+1])
 	}
+}
+
+// A read under cited=include resolves recorded results in both passes: a result a ref names,
+// then one a requested block cites, followed by a result nobody recorded, answered gone. The
+// requested members stay unmarked, the cited ones are marked, and an unchanged read is 304.
+func TestReferenceTargetsCitedResolveRequestedAndCitedRecordedResults(t *testing.T) {
+	t.Parallel()
+	rig := newReasoningRig(t)
+	var results [2]string
+	for index, check := range []string{rig.check, rig.secondCheck} {
+		recorded := recordResult(t, rig.handler, rig.issue, resultBody(check, "pass", headCommit, nil))
+		if recorded.Code != http.StatusCreated {
+			t.Fatalf("record a result for %s: status=%d body=%s", check, recorded.Code, recorded.Body.String())
+		}
+		results[index] = refs.StoreRef(refs.ResultNodeKind, decodeBody[recordedResult](t, recorded).Result.ID)
+	}
+	missing := refs.StoreRef(refs.ResultNodeKind, uuid.NewString())
+	comment := createReferenceAPIComment(t, rig.handler, rig.issue, results[1]+" "+missing)
+	block := "dispatch://" + rig.issue + "/comment/" + comment.ID + "#b-b1"
+	target := referenceTargetsOf(results[0], block) + "&cited=include"
+	response := listRead(t, rig.handler, target, listReadOptions{trees: true})
+	etag := listETagOf(t, response, "requested and cited recorded results")
+	members := decodeBody[referenceTargetsCited](t, response).Targets
+	if len(members) != 4 {
+		t.Fatalf("the read answered %+v, want the requested result and block, then the cited result and missing result", members)
+	}
+	for index, want := range []struct {
+		ref   string
+		kind  string
+		cited bool
+		gone  bool
+	}{
+		{results[0], refs.ResultNodeKind, false, false},
+		{block, "block", false, false},
+		{results[1], refs.ResultNodeKind, true, false},
+		{missing, refs.ResultNodeKind, true, true},
+	} {
+		if got := members[index]; got.Ref != want.ref || got.Kind != want.kind || got.Cited != want.cited || got.Gone != want.gone {
+			t.Errorf("member %d is %+v, want ref=%s kind=%s cited=%t gone=%t", index, got, want.ref, want.kind, want.cited, want.gone)
+		}
+	}
+	requireNotModified(t, listRead(t, rig.handler, target, listReadOptions{trees: true, etag: etag}), etag, "unchanged requested and cited recorded results")
 }
 
 // Under cited=include an answer carries at most referenceTargetsCitedMax members that its blocks
