@@ -66,13 +66,15 @@ dispatch_driver_playwright() {
 }
 
 # dispatch_driver_keep_results DIR DEST copies the JSON results, error contexts and traces under
-# DIR/e2e/test-results, DIR being the dispatch package, into DEST with their paths.
+# DIR/e2e/test-results, DIR being the dispatch package, into DEST with their paths. It returns
+# nonzero when DEST cannot be created or a file cannot be copied: its caller runs it on the left
+# of ||, where set -e does not act, so the steps are chained with &&, and find's -exec ... + exits
+# with cp's failure where -exec ... \; reads it as a false test and exits 0.
 dispatch_driver_keep_results() {
   local dir=$1 dest=$2
-  mkdir -p "$dest"
-  (cd -- "$dir" && find e2e/test-results \
+  mkdir -p "$dest" && (cd -- "$dir" && find e2e/test-results \
     \( -name '*.json' -o -name error-context.md -o -name trace.zip \) \
-    -exec cp --parents -- {} "$dest/" \;)
+    -exec cp --parents -t "$dest/" -- {} +)
 }
 
 dispatch_driver_fetch_history() {

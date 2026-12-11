@@ -36,8 +36,10 @@ A nonempty pattern becomes `--grep PATTERN`; an empty one adds no narrowing argu
 The task-form caller intersects its fixed row pattern with the user's pattern before this call, and the witness caller passes the user's pattern directly.
 
 `dispatch_driver_keep_results DIR DEST` creates `DEST` and copies JSON files, `error-context.md` and `trace.zip` from `DIR/e2e/test-results` with `cp --parents`.
+A failed creation of `DEST` or a failed copy returns nonzero, which the caller records.
 The task-form driver chooses `results/<name>/`; the witness driver chooses `results/`.
-The caller records the copy's status and runs it before another Playwright run can replace the results.
+Each caller runs it before another Playwright run can replace the results.
+`dispatch-driver.test.ts` runs it as the drivers' check function does, on the left of `||`, over a temporary package's results, a `DEST` path through a regular file and a `DEST/e2e` that is a regular file.
 
 Every function has a driver-specific or helper-specific prefix so the settings reader's single shell namespace does not combine it with another proof's function.
 The settings reader's exception at `scripts/e2e/lib/start-settings.test.ts` describes the check runner's literal programs and the absence of secret-named settings in their arguments.

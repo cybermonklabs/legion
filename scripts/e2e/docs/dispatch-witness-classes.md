@@ -32,7 +32,7 @@ The driver fetches an explicit source or harness commit when the checkout does n
 A missing required path is refused with exit `2`, naming that path in `source.log`.
 A reconstruction failure stops before building anything that could be labelled as the requested source.
 
-Before installing or building, the `overlay-closure` step invokes [`lib/witness-closure.ts`](lib/witness-closure.md) with the reconstructed source, `harness-files.txt`, `overlay-files.txt` and the output directory.
+Before installing or building, the `overlay-closure` step invokes [`lib/witness-closure.ts`](lib/witness-closure.md) with the reconstructed source, `harness-files.txt`, `overlay-files.txt`, the output directory and `packages/dispatch`, the directory `dispatch_driver_playwright` runs the spec in.
 The driver supplies the harness revision through `DISPATCH_E2E_WITNESS_HARNESS_COMMIT`.
 The module takes its entry points from the overlay list: every `packages/dispatch/e2e/concurrent-witness*.e2e.ts` and `packages/dispatch/e2e/__tests__/witness-*.test.ts`, plus every overlaid `/testdata/` file.
 It uses the existing harness tree listing rather than running a second `git ls-tree`.
@@ -40,9 +40,12 @@ It uses Bun's TypeScript or TSX import scanner for static imports, re-exports, s
 Package imports are not followed.
 A relative specifier resolves to the path itself, then `.ts`, `.tsx`, `.js`, `.mjs` or `/index.ts`.
 The check includes each code file the harness runs by a literal relative `new URL(..., import.meta.url)`, ending in `.ts`, `.tsx`, `.js`, `.mjs`, `.sh` or `.py`, literal relative testdata reads through `readFileSync` or such a URL, and every overlaid corpus document and fixture table.
-A URL that names a directory, a data file outside testdata or a template literal's path is not followed.
+A `readFileSync` path resolves against `packages/dispatch`, as Node resolves a relative file path against the working directory, and a URL against its file's directory.
+A URL that names a testdata directory or a directory inside one fails the step, since the check cannot compare the files the harness reads there.
+It names a directory when its specifier ends in `/`, its target is a directory in the reconstructed source, or a harness-list path starts with the target plus `/`.
+A URL that names a directory outside testdata, a data file outside testdata or a template literal's path is not followed.
 It compares each closure file's bytes with the harness commit's file and writes the sorted paths to `harness-closure.txt`.
-An unresolved import or followed URL, a missing harness file, a missing reconstructed file or any byte difference fails the step and stops before `install`.
+An unresolved import, followed URL or read, a URL that names a testdata directory or a directory inside one, a missing harness file, a missing reconstructed file or any byte difference fails the step and stops before `install`.
 A file outside the overlay set that differs is named with the reason `differs from the harness commit and is not in the overlay list`.
 Success prints the closure's size and confirms that every file of the witness specs' import closure is the harness commit's.
 The step also runs when both commits select the checkout, so `--allow-dirty` does not hide a changed closure file.

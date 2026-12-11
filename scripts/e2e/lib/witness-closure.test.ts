@@ -7,6 +7,8 @@ import { witnessClosure } from "./witness-closure";
 const directories = temporaryDirectories("witness-closure");
 const entry = "packages/dispatch/e2e/concurrent-witness.future.e2e.ts";
 const helper = "packages/dispatch/e2e/witness/main.ts";
+/** The directory the driver runs the harness in. */
+const run = "packages/dispatch";
 
 function checkTrees(
   source: Record<string, string>,
@@ -24,8 +26,12 @@ function checkTrees(
       writeFileSync(join(root, file), bytes);
     }
   }
-  return witnessClosure(src, Object.keys(harness), overlay, (file) =>
-    readFileSync(join(expected, file))
+  return witnessClosure(
+    src,
+    Object.keys(harness),
+    overlay,
+    (file) => readFileSync(join(expected, file)),
+    run
   );
 }
 
@@ -39,7 +45,7 @@ test("the overlay seeds every matching spec, unit test and testdata file, then f
       'export * from "./dep";',
       'void import("./late");',
       'new URL("../testdata/url.json", import.meta.url);',
-      'readFileSync("../testdata/read.json");',
+      'readFileSync("./e2e/testdata/read.json");',
       'new URL("../not-testdata", import.meta.url);',
     ].join("\n"),
     "packages/dispatch/e2e/witness/dep.tsx": 'import "./folder"; export const node = <div />;',
@@ -94,6 +100,22 @@ test("an unresolved literal relative testdata URL fails like an unresolved impor
   });
 });
 
+test("a relative readFileSync path resolves against the directory the harness runs in, not the module's", () => {
+  const read = "packages/testdata/read.json";
+  const besideModule = "packages/dispatch/e2e/testdata/read.json";
+  const harness = {
+    [entry]: 'import "./witness/main";',
+    [helper]: 'readFileSync("../testdata/read.json");',
+    [read]: '{"read":"harness"}',
+    [besideModule]: '{"read":"beside the module"}',
+  };
+  const result = checkTrees({ ...harness, [read]: '{"read":"source"}' }, harness);
+  expect(result).toEqual({
+    closure: [entry, helper, read].sort(),
+    failures: [`${read}: differs from the harness commit and is not in the overlay list`],
+  });
+});
+
 test("a script a closure file names by URL is walked, so its changed import outside the overlay fails", () => {
   const script = "packages/dispatch/e2e/witness/script.ts";
   const shared = "packages/dispatch/e2e/shared.ts";
@@ -140,6 +162,53 @@ test("a URL naming a directory, data outside testdata or a template literal's pa
     ].join("\n"),
   });
   expect(result).toEqual({ closure: [entry], failures: [] });
+});
+
+test("a testdata URL naming a directory fails, since the check cannot compare the files read there", () => {
+  const corpus = "../../envoy/internal/dispatch/pmdoc/testdata/corpus/";
+  const result = checkTrees({
+    [entry]: `new URL("${corpus}", import.meta.url);`,
+    "packages/envoy/internal/dispatch/pmdoc/testdata/corpus/one.md": "# One\n",
+  });
+  expect(result).toEqual({
+    closure: [entry],
+    failures: [
+      `${entry}: names the testdata directory ${corpus}, whose files the check cannot compare`,
+    ],
+  });
+});
+
+test("a testdata URL with no trailing slash names a directory the source tree or harness list holds", () => {
+  const testdata = "packages/envoy/internal/dispatch/pmdoc/testdata";
+  const inSource = "../../envoy/internal/dispatch/pmdoc/testdata/corpus";
+  const inHarness = "../../envoy/internal/dispatch/pmdoc/testdata/golden";
+  const urls = [
+    `new URL("${inSource}", import.meta.url);`,
+    `new URL("${inHarness}", import.meta.url);`,
+  ].join("\n");
+  const source = { [entry]: urls, [`${testdata}/corpus/one.md`]: "# One\n" };
+  const harness = { [entry]: urls, [`${testdata}/golden/two.md`]: "# Two\n" };
+  const reason = "whose files the check cannot compare";
+  expect(checkTrees(source, harness)).toEqual({
+    closure: [entry],
+    failures: [
+      `${entry}: names the testdata directory ${inSource}, ${reason}`,
+      `${entry}: names the testdata directory ${inHarness}, ${reason}`,
+    ],
+  });
+});
+
+test("a URL naming the testdata directory itself fails like one naming a directory inside it", () => {
+  const result = checkTrees({
+    [entry]: 'new URL("./testdata/", import.meta.url);',
+    "packages/dispatch/e2e/testdata/one.json": '{"one":true}',
+  });
+  expect(result).toEqual({
+    closure: [entry],
+    failures: [
+      `${entry}: names the testdata directory ./testdata/, whose files the check cannot compare`,
+    ],
+  });
 });
 
 test("a source file missing from the closure still exposes its harness dependencies", () => {
