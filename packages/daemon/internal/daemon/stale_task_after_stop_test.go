@@ -107,6 +107,7 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 	applyFact(t, pool, "api", "plan-v2", intake.PlanGiven{Issue: issue.Key, Generation: issue.Generation, GivenBy: owner,
 		Plan: planmodel.Plan{ArtifactID: document, Version: 2, Tasks: []planmodel.Task{{ID: "a", Text: newText,
 			Steps: []planmodel.Step{{Role: "implementer"}, {Role: "reviewer"}, {Role: "acceptance", Key: "owner"}}}}},
+		Held: intake.HeldPlan{ArtifactID: document, Version: 1},
 	}, engine)
 	var stored *record.StoredPlan
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
