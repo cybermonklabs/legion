@@ -1596,6 +1596,17 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A read that fails is read again after the verify loop's own backoff; one no later read mends deletes the request and logs `ci verify gave up a read request`.
   The GitHub calls of a read request count under the CI reconcile's caller kind, `ci_reconcile`, as the pass's own do, in the rate reading (`githubrate`), and each answer logs them on its own INFO line, `ci verify read a held head from GitHub`, with `requests`; the verify loop's answers to verify requests count as `other`, as they did before.
 
+- **A head a reader of the CI evidence contract asks to read.**
+  A reader asks for a head's whole read by writing a read request of the contract, the key `ci.ask.<owner>.<repository>.<head SHA>` of `envoy_ci_state` (`cievidence.AskKey`): the listener's fold writes one while the head's evidence record owes a whole read, and any other reader through `kvask.Ask`, which writes one where none waits.
+  The verify loop (below) lists them beside the read requests, at most once a minute, and answers them after the verify requests and the read requests; a writer whose CI evidence bucket is not ready lists none (CI reconcile, above).
+  Such a request may name a head of any age, open, closed or merged, or one GitHub alone knows, and nothing Dispatch's rows say gates it, where a read request is answered only while its pull request may still be open at that head.
+  The answer reads the sequence of the head's evidence record, then the head from GitHub whole as a verify answer does (below), and then the head's state, and writes them as one read answer at that sequence (`cistore.Writer.RecordAnswer`).
+  The state is that of the newest pull request Dispatch's rows hold the commit as the head of, else of the newest one GitHub names for the commit (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`, every page): `merged`, `open` or `closed`, and `none` where neither names one.
+  A read that did not list the head's statuses or its workflow runs is written not complete, naming each list it lacks (below), and so is an answer that leaves a run or a status of the record held.
+  A failure no later read mends, as the verify loop counts one (below), is answered by a change of the head's record as it stands, not complete, naming the failure (`cistore.Writer.RecordUnreadable`), so no reader waits on the head for ever.
+  Each answer logs one INFO line, `ci read answered`, with `repo`, `sha`, `state`, `record_seq`, the sequence its write committed, `complete`, `cause` where it is not complete, and `requests`, the GitHub requests it sent, which count under `ci_reconcile`.
+  The request is then deleted where the key still holds it at the revision listed (`cistore.Writer.DoneAsking`); any other failure leaves it for a later pass after a wait that doubles from 1 minute up to 8 minutes, named at WARN, `ci verify did not answer a read request of the contract: <what failed>`.
+
 - **A fork's workflow run waiting for approval.**
   A suite that holds its head is one of GitHub Actions' that has not completed, or one of GitHub Actions' completed with the conclusion `action_required` on which GitHub lists no pull request: a workflow run waiting for a person to approve it, as GitHub holds the runs of a fork's pull request from a first-time contributor and lists no pull request on a fork's suite (`suiteHolds`, `packages/envoy/internal/cistore/cistore.go`; the record keeps that fact as the suite's `no_pull_request`, from the `pull_requests` list of the webhook body or of Dispatch's read).
   Such a suite has no check run yet, and the workflows that need no approval run beside it; held, the head publishes no settlement until the approved runs are read, where before it settled green on CI GitHub had not run.
@@ -1634,7 +1645,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A sweep keeps the pass's pace, its bound and its cap of 100 reads, and a run whose latest attempt has a read recorded costs no read.
   The watermark, the sweep's position and the time of the last sweep are the process's memory alone, so a process's first pass, a new holder's of the lease among them, sweeps the 72 days: a restart costs a listing of 72 days of runs, and no read of a run whose read is recorded.
 
-- A read of one head is every page of its check runs (`filter=all`) and its check suites, and of its commit statuses where the App's token holds Commit statuses (below), read unconditionally, one request after another with `cireconcile.RequestPace` (500ms) between two of them.
+- A read of one head is every page of its check runs (`filter=all`) and its check suites, of its commit statuses where the App's token holds Commit statuses, and of its workflow runs where it holds Actions (below), read unconditionally, one request after another with `cireconcile.RequestPace` (500ms) between two of them.
 
 - Each run and each completed suite is recorded through the mapping a webhook's own body goes through, so a read over a run the listener already recorded changes no record, except to restore `app_id` metadata an earlier writer dropped.
   Restoring only that metadata writes the record without re-arming the head or changing its quiet period.
@@ -1720,7 +1731,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A failed status read costs the head its statuses alone, named at WARN, `ci reconcile read no commit status of a head`, and a rate limit stops the read, as at any request.
   With `ENVOY_CI_VERIFY=on`, the verify read before each announcement is what takes a settled head's statuses: a required status that lands before the head's last check run completes, as a GitHub Actions `ci` status can land seconds before the job's last check run, is written by that read, which moves the record's snapshot, so the listener asks again and the settlement it publishes names the status.
   With `ENVOY_CI_VERIFY` off, the listener's default, a head that settles from its webhooks gets no extra GitHub read.
-  Dispatch reads commit statuses only when the reconcile pass reads an unread head or the listener asks it to read a head that is still waiting for a check.
+  Dispatch reads commit statuses only when the reconcile pass reads an unread head, the listener asks it to read a head that is still waiting for a check, or a reader of the CI evidence contract asks for a head's whole read (above).
   Use `ENVOY_CI_VERIFY=on` wherever the daemon or merge window must see required commit statuses before settlement.
   A status that changes after its head has settled reaches no record of a head webhooks write, whatever the setting: the listener drops `status` events, and no read follows a settled head; the Legion daemon's `classify.ClassifySettlement` would merge such a status as `SettlementStatusesOnly` if a settlement carried it, and the merge window's failed checks keep the status the settlement named.
   Deploy the listener first, then each Legion daemon, then Dispatch.

@@ -19,12 +19,21 @@ The Legion daemon's implementation is the reference: `CompareAttemptSets`, `Clas
   A `skipped` run ran nothing on the commit, and a `neutral` run ran and proved nothing: read the word to tell them apart.
   A listener of an earlier release puts a `neutral` run in `passed`.
 
+- Two GitHub Apps can each run a check of one name.
+  `check_runs` then names the run of highest id among them, whole: its id and its word are that one run's.
+  The name is in `failed` where any App's newest run of it failed, else in `cancelled` where any App's newest run of it was cancelled, else in the group of the run `check_runs` names.
+  A listener of an earlier release groups a name by its run of highest id alone; where it last settled a head that the current listener groups otherwise, the current listener settles it again with the same `check_runs` at a higher `generation`.
+
 - A head publishes only when at least one check has a positive run id.
   A legacy check without one is in the status groups and `failing_checks`, never in `check_runs`.
 
 - `statuses`: each commit status the record holds, as `{context, state, created_at}`.
   Dispatch's CI reconcile records them from GitHub, where its App token holds the Commit statuses permission; the listener drops GitHub's `status` event.
   A status alone never makes a head publish.
+
+- `all_statuses`: each context's newest commit status in any state, `pending` included, as `{context, state, created_at, target_url, description, creator_login, creator_id}`.
+  `statuses` keeps each context's newest `success`, `failure` or `error` alone: decide the head by it, since a context that stays `pending` holds no head back.
+  Each of the two fields is left out where the record holds no such status, and a listener of an earlier release sends no `all_statuses`.
 
 ## Order settlements of one commit
 

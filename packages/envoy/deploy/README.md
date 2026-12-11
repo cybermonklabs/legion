@@ -343,6 +343,37 @@ Evidence leader reads, write acknowledgements and watch deliveries stay on that 
 Revision publishes also use it; their publish acknowledgements carry no evidence payload.
 The listener's other connections still use `_INBOX.`, except an edge listener's machine-specific prefix.
 
+The revision loop of the GitHub webhook listener logs these lines (`internal/cistore/revision_loop.go`, `internal/cistore/revision_accounting.go`, `internal/cistore/revision_setting.go`):
+
+- `ci revisions setting recorded` at INFO, with `setting`, `epoch` and `new_epoch`, at a start that writes the publishing state (the evidence bucket's `ci.publishing` key): the first start, and each start whose setting is not the one the state records; each start that turns the setting on starts a new publishing epoch.
+
+- `ci revision loop holds the lease` and `ci revision loop let the lease go` at INFO, with `holder`, the process's own id.
+  One loop sends at a time: the holder of the evidence bucket's `ci.loop` key, which it renews every 10 seconds and another loop whose setting is on takes once 30 seconds have passed since the last renewal.
+  A loop whose setting is off takes no lease.
+
+- `ci revision acknowledged` at INFO, once for each revision the loop marks acknowledged, with `repo`, `sha`, `seq`, `lowest_seq`, `stream_seq`, `at`, `settled`, `complete`, `checks` and `answers_read`.
+
+- `ci revision send failed` at WARN, with `repo`, `sha`, `seq`, `lowest_seq`, `reason` (`no stream`, `no grant`, `full stream`, `timeout` or `error`), `error`, `failures` and `retry_in`.
+  The revision stays owed, its next send waits 1 second after its first failure and twice as long after each further one, up to 5 minutes, and that send carries the same sequence, text and message id.
+
+- `ci revisions refused` at WARN, with `refusing_since`, once a send fails for `no stream` or `no grant` where the publishing state records no refusal yet: the loop then sends one probe a minute and nothing else until a send is acknowledged.
+  `ci revisions eligible` at INFO, with `eligible_from`, follows the first acknowledgement after a refusal or after the setting turned on.
+
+- `ci revisions hour` at INFO, one line for each repository at each hour of the clock, at each checkpoint a loop that joins writes (the evidence bucket's `ci.cut` key), at a bucket made again and at a clean stop.
+  Every loop logs it, whatever its setting, from its watch of the evidence bucket alone, and none logs it before its first complete read of the bucket.
+  Its fields are `repo`, `process`, `setting`, `epoch`, `from` and `to` (the loop's clock), `from_seq` and `to_seq` (the bucket's stream), `baseline_seq`, `checkpoint`, `complete` and `incomplete`, then the counts.
+  `changes` counts the source changes, `joined` the changes joined into a revision already owed, `published` the revisions acknowledged for the first time by their flags (`settled_complete`, `settled`, `complete`, `neither`), `failed` the failed sends by reason (`no_stream`, `no_grant`, `full_stream`, `timeout`, `error`), `expired` the revisions expired while owed, and `slots_full` the source changes this process refused because the head owed two revisions and no slot freed by the change's deadline.
+  `owed_start` and `owed_end` are the revisions owed at the two ends, `oldest_owed_seconds` the age of the oldest owed revision, `oldest_eligible_seconds` its age counted from no earlier than `eligible_from`, 0 unless the setting is on and the stream takes revisions, and `most_owed_joining` and `most_owed_sending` the most revisions one head owed while its changes joined one revision and while each change made its own.
+  A line is complete where `owed_start + changes - joined - expired = published + owed_end` and nothing else makes it incomplete; `incomplete` names each reason it is not: `skipped transition`, `expiry outcome missing`, `bucket reset`, `behind at its end`, `eligibility boundary unknown`, `counts do not balance` or `counter went back`.
+
+- `ci revision expired` at INFO, once for each expiry receipt the watch applies after that first complete read, with `repo`, `sha`, `series`, `expiry_transition`, `source_seq`, `revisions`, the owed ranges it expired, `count`, `last_change_at`, `expired_at` and `recorded_at`.
+  Every loop, whatever its setting, looks each minute for the heads whose source series is due, seven days after the head's last source change, and writes each one's expiry receipt under the head fence.
+  A receipt not written logs `ci revision expiry not written`, after `ci revision expiry refused` where the bucket refused it, at WARN, and is tried again at the next look.
+  A series the bucket's MaxAge removed with no receipt logs `ci revision expiry outcome missing` at WARN, with `repo`, `sha`, `series` and `owed`, the revisions it owed, which leave the owed count uncounted and make that hour's line incomplete.
+
+Each other line of the loop is a WARN that names one step that failed: `ci revision send not started`, `ci revision acknowledgement not marked`, `ci revision acknowledged after the lease moved`, `ci revision failure not recorded`, `ci revision lease not kept`, `ci revision lease not let go`, `ci publishing state not read`, `ci publishing state does not decode`, `ci publishing state not written`, `ci publishing state not refreshed`, `ci revisions checkpoint not written` and `ci revisions index passed over a value`.
+`ci revision does not decode` is an ERROR, and the loop sends that head again 5 minutes later at the soonest.
+
 When the fold seeds a head's legacy CI guard, it logs one INFO line `ci legacy guard seeded` with `repo`, `sha`, `reason` and `series` (`internal/cistore/evidence_guard.go`, `logGuardSeeded`).
 It logs once per guard episode, after the winning write commits.
 A crash between that commit and the log can lose the line, but the guard's timestamp and unreadable flag remain in the evidence bucket.
