@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -26,6 +25,7 @@ type bootHeldDiagnosticSink struct {
 	release chan struct{}
 	once    sync.Once
 	calls   atomic.Int64
+	mu      sync.Mutex
 	output  bytes.Buffer
 }
 
@@ -33,6 +33,8 @@ func (w *bootHeldDiagnosticSink) Write(data []byte) (int, error) {
 	w.calls.Add(1)
 	w.once.Do(func() { close(w.entered) })
 	<-w.release
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	return w.output.Write(data)
 }
 
@@ -41,20 +43,30 @@ func TestBootDiagnosticsHeldSinkDoesNotBlockTLSOrCapture(t *testing.T) {
 	sink := &bootHeldDiagnosticSink{entered: make(chan struct{}), release: make(chan struct{})}
 	var release sync.Once
 	defer release.Do(func() { close(sink.release) })
+	heldWrite := make(chan struct{})
+	go func() {
+		_, _ = sink.Write(nil)
+		close(heldWrite)
+	}()
+	testwait.Receive(t, "a writer to block in the diagnostic sink", sink.entered)
 	d := newBootDiagnostics(sink, "candidate", "all")
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
+	guard := bootTestOriginGuard(t, d)
+	dialer := &bootSidecarDialer{origin: guard.front.Addr().String(),
+		sidecars: []string{server.Listener.Addr().String()}, diagnostics: d}
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
 	transport := &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
-		DialContext: d.dialContext, DisableKeepAlives: true, TLSHandshakeTimeout: 5 * time.Second}
+		DialContext: dialer.DialContext, DisableKeepAlives: true, TLSHandshakeTimeout: 5 * time.Second}
 	defer transport.CloseIdleConnections()
+	d.registerTransport(transport)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	ctx = context.WithValue(ctx, bootDiagnosticCallKey{}, bootDiagnosticCall{requestID: 7, caller: "fixture"})
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+dialer.origin, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,12 +85,15 @@ func TestBootDiagnosticsHeldSinkDoesNotBlockTLSOrCapture(t *testing.T) {
 	if err := testwait.Receive(t, "the healthy TLS call's result", result); err != nil {
 		t.Fatalf("the healthy TLS call did not answer HTTP 200 within its 5 s request deadline beside the held diagnostic sink: %v", err)
 	}
-	if sink.calls.Load() != 0 {
+	if sink.calls.Load() != 1 {
 		t.Fatal("a network callback invoked the diagnostic sink")
+	}
+	if !d.waitConnections(testwait.Context(t)) || !guard.closeAndWait(testwait.Context(t)) {
+		t.Fatal("the healthy call or origin guard did not drain")
 	}
 	finished := make(chan bootDiagnosticIntegrity, 1)
 	go func() { finished <- d.finish(false) }()
-	testwait.Receive(t, "the final flush to reach the held sink", sink.entered)
+	testwait.Eventually(t, "the final flush to reach the held sink", func() bool { return sink.calls.Load() == 2 })
 	captured := make(chan struct{})
 	go func() {
 		d.record(bootDiagnostic{Component: "transport", Operation: "round-trip"}, context.DeadlineExceeded)
@@ -87,14 +102,18 @@ func TestBootDiagnosticsHeldSinkDoesNotBlockTLSOrCapture(t *testing.T) {
 	testwait.Receive(t, "a post-seal capture to return while the sink is held", captured)
 	release.Do(func() { close(sink.release) })
 	account := testwait.Receive(t, "the final flush to end once the sink is released", finished)
+	testwait.Receive(t, "the initial held writer to return", heldWrite)
 	if account.LostLines != 1 || account.LateLines != 1 || account.LostBytes == 0 || account.complete() {
 		t.Fatalf("post-seal loss was not accounted: %+v", account)
 	}
 	var mapping bootDiagnostic
-	if err := json.Unmarshal(sink.output.Bytes(), &mapping); err != nil {
-		t.Fatal(err)
+	for _, event := range bootReadDiagnostics(t, sink.output.Bytes()) {
+		if event.Operation == "dial-connected" {
+			mapping = event
+		}
 	}
-	if mapping.RequestID != 7 || mapping.LocalTCPPort == 0 || mapping.Operation != "dial-connected" {
+	if mapping.RequestID != 7 || mapping.LocalTCPPort == 0 || mapping.Operation != "dial-connected" ||
+		mapping.Sidecar == nil || *mapping.Sidecar != 0 || mapping.ConnectionID != 1 {
 		t.Fatalf("the healthy call lost its mapping: %+v", mapping)
 	}
 }
@@ -230,73 +249,71 @@ func TestBootDiagnosticsCountsFlushFailures(t *testing.T) {
 	}
 }
 
-func TestBootDiagnosticsHeldSinkDoesNotBlockForwarderShutdown(t *testing.T) {
+func TestBootDiagnosticsHeldSinkDoesNotBlockOriginGuardShutdown(t *testing.T) {
 	t.Parallel()
-	socket := testtmp.Socket(t, "refused.sock")
-	sidecar, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sidecar.SetUnlinkOnClose(false)
-	if err := sidecar.Close(); err != nil {
-		t.Fatal(err)
-	}
-	front, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer front.Close()
 	sink := &bootHeldDiagnosticSink{entered: make(chan struct{}), release: make(chan struct{})}
-	defer close(sink.release)
+	var release sync.Once
+	defer release.Do(func() { close(sink.release) })
+	heldWrite := make(chan struct{})
+	go func() {
+		_, _ = sink.Write(nil)
+		close(heldWrite)
+	}()
+	testwait.Receive(t, "a writer to block in the diagnostic sink", sink.entered)
 	d := newBootDiagnostics(sink, "candidate", "all")
-	forwarder := bootRoundRobin(front, []string{socket}, d)
-	client, err := net.Dial("tcp4", front.Addr().String())
+	guard := bootTestOriginGuard(t, d)
+	client, err := net.Dial("tcp4", guard.front.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	ctx := testwait.Context(t)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 5*time.Second)
+	defer cancel()
 	if deadline, bounded := ctx.Deadline(); bounded {
 		if err := client.SetDeadline(deadline); err != nil {
 			t.Fatal(err)
 		}
 	}
+	port := bootTCPPort(client.LocalAddr())
 	if _, err := io.Copy(io.Discard, client); err != nil {
 		t.Fatal(err)
 	}
-	if !forwarder.closeAndWait(ctx) {
-		t.Fatal("forwarder shutdown waited on the held diagnostic sink")
+	if !guard.closeAndWait(ctx) {
+		t.Fatal("origin guard shutdown waited on the held diagnostic sink")
 	}
-	if sink.calls.Load() != 0 {
-		t.Fatal("a forwarder callback invoked the held diagnostic sink")
+	testwait.Receive(t, "the origin guard to join its accept loop", guard.drained)
+	if sink.calls.Load() != 1 {
+		t.Fatal("an origin guard callback invoked the held diagnostic sink")
 	}
-	var output bytes.Buffer
-	d.writer = &output
-	account := d.finish(true)
-	if !account.complete() {
-		t.Fatalf("forwarder shutdown lost evidence: %+v", account)
+	finished := make(chan bootDiagnosticIntegrity, 1)
+	go func() { finished <- d.finish(true) }()
+	testwait.Eventually(t, "the guard's final flush to reach the held sink", func() bool { return sink.calls.Load() == 2 })
+	if !guard.closeAndWait(ctx) {
+		t.Fatal("a repeated origin guard shutdown waited on diagnostic I/O")
 	}
-	decoder := json.NewDecoder(&output)
-	mapping, refusal, shutdown := false, false, false
-	for {
-		var event bootDiagnostic
-		if err := decoder.Decode(&event); err == io.EOF {
-			break
-		} else if err != nil {
-			t.Fatal(err)
-		}
-		if event.Operation == "accept-connected" {
-			mapping = event.ConnectionID == 1 && event.Sidecar != nil && *event.Sidecar == 0 && event.RemoteTCPPort != 0
-		}
-		if event.Operation == "dial" {
-			refusal = event.Error != nil && event.Error.Class == "refused" && event.Side == "sidecar"
-		}
-		if event.Operation == "accept" {
-			shutdown = event.Intentional
-		}
+	release.Do(func() { close(sink.release) })
+	account := testwait.Receive(t, "the guard's final flush", finished)
+	testwait.Receive(t, "the initial held writer to return", heldWrite)
+	if account.complete() || account.Bypassed != 1 || account.DrainErrors != 0 || account.LostLines != 0 {
+		t.Fatalf("the origin bypass was not accounted: %+v", account)
 	}
-	if !mapping || !refusal || !shutdown {
-		t.Fatalf("missing final captures: mapping=%t refusal=%t shutdown=%t", mapping, refusal, shutdown)
+	events := bootReadDiagnostics(t, sink.output.Bytes())
+	if len(events) != 2 || events[0].Component != "origin-guard" || events[0].Operation != "bypass" ||
+		events[0].Side != "harness" || events[0].Direction != "caller-to-origin" || events[0].RemoteTCPPort != port ||
+		events[1].Operation != "accept" || !events[1].Intentional {
+		t.Fatalf("missing origin guard captures: %+v", events)
+	}
+}
+
+func TestBootDiagnosticsOriginGuardWithoutBypassIsComplete(t *testing.T) {
+	t.Parallel()
+	d := newBootDiagnostics(io.Discard, "candidate", "all")
+	guard := bootTestOriginGuard(t, d)
+	if !guard.closeAndWait(testwait.Context(t)) {
+		t.Fatal("the unused origin guard did not drain")
+	}
+	if account := d.finish(true); !account.complete() || account.Bypassed != 0 {
+		t.Fatalf("unused origin guard accounting = %+v", account)
 	}
 }
 
@@ -309,13 +326,15 @@ func TestBootDiagnosticsFinalAccountFollowsTheClose(t *testing.T) {
 		t.Fatalf("the flush lost evidence: %+v", early)
 	}
 	// The account finish returns is taken before the sink closes. A capture after the flush, a
-	// failed close and a dial still active reach only the account taken after the close.
+	// failed close, a dial still active and an open connection reach only the final account.
 	d.record(bootDiagnostic{Component: "transport", Operation: "round-trip"}, io.EOF)
 	d.mu.Lock()
 	d.activeDials = 1
+	d.openConns = 1
 	d.mu.Unlock()
 	account := d.finalAccount(io.ErrClosedPipe)
-	if account.complete() || account.LateLines != 1 || account.LostLines != 1 || account.WriteErrors != 1 || account.ActiveDials != 1 {
+	if account.complete() || account.LateLines != 1 || account.LostLines != 1 || account.WriteErrors != 1 ||
+		account.ActiveDials != 1 || account.OpenConns != 1 {
 		t.Fatalf("the final account missed what followed the flush: %+v", account)
 	}
 	clean := newBootDiagnostics(&bytes.Buffer{}, "candidate", "all")
@@ -326,21 +345,71 @@ func TestBootDiagnosticsFinalAccountFollowsTheClose(t *testing.T) {
 	}
 }
 
-func TestBootDiagnosticsWaitDialsCountsADialThatDoesNotEnd(t *testing.T) {
+func TestBootDiagnosticsWaitConnectionsCountsADialThatDoesNotEnd(t *testing.T) {
 	t.Parallel()
 	d := newBootDiagnostics(io.Discard, "candidate", "all")
-	if !d.waitDials(testwait.Context(t)) {
-		t.Fatal("waitDials failed with no dial active")
+	if !d.waitConnections(testwait.Context(t)) {
+		t.Fatal("waitConnections failed with no dial or connection active")
 	}
 	d.mu.Lock()
 	d.activeDials = 1
 	d.mu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if d.waitDials(ctx) {
-		t.Fatal("waitDials reported a dial that never ended as stopped")
+	if d.waitConnections(ctx) {
+		t.Fatal("waitConnections reported a dial that never ended as stopped")
 	}
-	if account := d.finalAccount(nil); account.DrainErrors != 1 || account.ActiveDials != 1 || account.complete() {
+	if account := d.finalAccount(nil); account.DrainErrors != 1 || account.ActiveDials != 1 || account.OpenConns != 0 || account.complete() {
 		t.Fatalf("the unfinished dial was not accounted: %+v", account)
+	}
+}
+
+func TestBootDiagnosticsWaitConnectionsOwnsAnOpenConnection(t *testing.T) {
+	t.Parallel()
+	d := newBootDiagnostics(io.Discard, "candidate", "all")
+	front, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer front.Close()
+	connection, err := d.dialSidecar(testwait.Context(t), "tcp4", front.Addr().String(), 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	peer, err := front.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if account := d.finalAccount(nil); account.ActiveDials != 0 || account.OpenConns != 1 {
+		t.Fatalf("the open TCP connection was not owned: %+v", account)
+	}
+	waited := make(chan bool, 1)
+	go func() { waited <- d.waitConnections(testwait.Context(t)) }()
+	testwait.Eventually(t, "the connection waiter to subscribe", func() bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.dialChanged != nil
+	})
+	select {
+	case <-waited:
+		t.Fatal("an open connection let the wait return")
+	default:
+	}
+	if account := d.finish(true); account.OpenConns != 1 || account.complete() {
+		t.Fatalf("finish did not account for the open connection: %+v", account)
+	}
+	if err := connection.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := connection.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !testwait.Receive(t, "the closed connection to release its waiter", waited) {
+		t.Fatal("a closed connection kept the wait active")
+	}
+	if account := d.finalAccount(nil); account.OpenConns != 0 || account.ActiveDials != 0 || !account.complete() {
+		t.Fatalf("the closed connection remained owned: %+v", account)
 	}
 }

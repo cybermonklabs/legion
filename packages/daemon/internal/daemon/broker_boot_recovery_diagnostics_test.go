@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"os/exec"
@@ -24,7 +26,7 @@ import (
 
 // bootDiagnostics captures sanitized JSONL in bounded memory. Only finish touches the sink,
 // after the driver has stopped its producers. The phase and timeline zero are read at capture,
-// not persistence, so late dial callbacks keep their original socket joins.
+// not persistence, so late dial callbacks keep their original call and connection IDs.
 type bootDiagnostics struct {
 	mu          sync.Mutex
 	writer      io.Writer
@@ -33,6 +35,9 @@ type bootDiagnostics struct {
 	sealed      bool
 	activeDials int64
 	dialChanged chan struct{}
+	openConns   int64
+	transports  []*http.Transport
+	canceling   bool
 	dialer      net.Dialer
 	arm, name   string
 	phase       atomic.Value
@@ -61,11 +66,14 @@ type bootDiagnosticIntegrity struct {
 	DrainErrors       int64 `json:"drain_errors"`
 	LateLines         int64 `json:"late_lines"`
 	ActiveDials       int64 `json:"active_dials"`
+	OpenConns         int64 `json:"open_conns"`
+	Bypassed          int64 `json:"bypassed"`
+	LateDials         int64 `json:"late_dials"`
 	ProducersQuiesced bool  `json:"producers_quiesced"`
 }
 
 func (a bootDiagnosticIntegrity) complete() bool {
-	return a.ProducersQuiesced && a.ActiveDials == 0 && a.DrainErrors == 0 &&
+	return a.ProducersQuiesced && a.ActiveDials == 0 && a.OpenConns == 0 && a.Bypassed == 0 && a.DrainErrors == 0 &&
 		a.KeptLines > 0 && a.LostLines == 0 && a.LostBytes == 0 && a.LateLines == 0 && a.Unencodable == 0 && a.WriteErrors == 0 &&
 		a.Unwritten == 0 && a.FlushedLines == a.KeptLines && a.FlushedBytes == a.KeptBytes
 }
@@ -80,6 +88,7 @@ type bootDiagnosticCallKey struct{}
 type bootDiagnosticCall struct {
 	requestID       int64
 	caller, process string
+	returned        *atomic.Bool
 }
 
 // bootNetOperation is one net.OpError's operation and network, each kept only when it is one of
@@ -124,6 +133,10 @@ type bootDiagnostic struct {
 	ConnectionID     int64           `json:"connection_id,omitempty"`
 	RequestID        int64           `json:"request_id,omitempty"`
 	LocalTCPPort     int             `json:"local_tcp_port,omitempty"`
+	UsedLocalTCPPort int             `json:"used_local_tcp_port,omitempty"`
+	ConnectSeconds   *float64        `json:"connect_seconds,omitempty"`
+	Late             bool            `json:"late,omitempty"`
+	Stage            string          `json:"stage,omitempty"`
 	RemoteTCPPort    int             `json:"remote_tcp_port,omitempty"`
 	Caller           string          `json:"caller,omitempty"`
 	Process          string          `json:"process,omitempty"`
@@ -236,6 +249,7 @@ func (d *bootDiagnostics) finish(producersQuiesced bool) bootDiagnosticIntegrity
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.integrity.FlushedLines, d.integrity.FlushedBytes = lines, written
+	d.integrity.OpenConns = d.openConns
 	d.integrity.Unwritten = d.integrity.KeptLines - lines
 	d.integrity.WriteErrors += failures
 	d.integrity.ActiveDials = d.activeDials
@@ -243,13 +257,13 @@ func (d *bootDiagnostics) finish(producersQuiesced bool) bootDiagnosticIntegrity
 	return d.integrity
 }
 
-// waitDials runs only after client roots stop and the origin listener closes. A callback
-// already in DialContext is counted through its final capture. A callback starting later
-// cannot connect to that closed origin, so it cannot produce another dial-connected mapping.
-func (d *bootDiagnostics) waitDials(ctx context.Context) bool {
+// waitConnections runs after caller roots stop and cancelOrphanDials cancels their abandoned
+// transport work. Counts own each dial through its final capture and each connection through
+// Close; closing the origin guard alone cannot stop a direct sidecar dial.
+func (d *bootDiagnostics) waitConnections(ctx context.Context) bool {
 	for {
 		d.mu.Lock()
-		if d.activeDials == 0 {
+		if d.activeDials == 0 && d.openConns == 0 {
 			d.mu.Unlock()
 			return true
 		}
@@ -267,6 +281,41 @@ func (d *bootDiagnostics) waitDials(ctx context.Context) bool {
 	}
 }
 
+func (d *bootDiagnostics) registerTransport(transport *http.Transport) {
+	d.mu.Lock()
+	d.transports = append(d.transports, transport)
+	canceling := d.canceling
+	d.mu.Unlock()
+	if canceling {
+		transport.CloseIdleConnections()
+	}
+}
+
+// cancelOrphanDials ends transport dials whose request has already stopped waiting. Transport
+// retains the dial's context after RoundTrip returns, including while TLS is still in progress.
+func (d *bootDiagnostics) cancelOrphanDials() {
+	d.mu.Lock()
+	d.canceling = true
+	transports := slices.Clone(d.transports)
+	d.mu.Unlock()
+	for _, transport := range transports {
+		transport.CloseIdleConnections()
+	}
+}
+
+func (d *bootDiagnostics) connectionChangedLocked() {
+	if d.dialChanged != nil {
+		close(d.dialChanged)
+		d.dialChanged = nil
+	}
+}
+
+func (d *bootDiagnostics) bypassed() {
+	d.mu.Lock()
+	d.integrity.Bypassed++
+	d.mu.Unlock()
+}
+
 // drainFailed counts a cleanup join that did not finish, or a component that closed with an
 // error. It never touches the sink, and the account stays incomplete.
 func (d *bootDiagnostics) drainFailed() {
@@ -276,8 +325,8 @@ func (d *bootDiagnostics) drainFailed() {
 }
 
 // finalAccount is the account taken after the sink is closed, so it holds a close failure, any
-// capture lost after finish and the dials still active now. The account finish returns is taken
-// before that close and is not the final one.
+// capture lost after finish and the dials and connections still active now. The account finish
+// returns is taken before that close and is not the final one.
 func (d *bootDiagnostics) finalAccount(closeError error) bootDiagnosticIntegrity {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -286,6 +335,7 @@ func (d *bootDiagnostics) finalAccount(closeError error) bootDiagnosticIntegrity
 	}
 	account := d.integrity
 	account.ActiveDials = d.activeDials
+	account.OpenConns = d.openConns
 	return account
 }
 
@@ -304,32 +354,114 @@ func bootTCPPort(address net.Addr) int {
 	return 0
 }
 
-// dialContext preserves Transport's nil-hook fallback: an unconfigured net.Dialer, not the
-// defaults of http.DefaultTransport. Record before TLS starts, returning the exact connection and
-// error. Transport retains context values while dialing even if RoundTrip has already returned.
-func (d *bootDiagnostics) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
+// dialSidecar preserves Transport's nil-hook fallback: an unconfigured net.Dialer, not the
+// defaults of http.DefaultTransport. Its TCP connection stays counted through Close, including
+// TLS handshakes and connections Transport opens after their request has already returned.
+func (d *bootDiagnostics) dialSidecar(ctx context.Context, network, address string, sidecar int, connectionID int64) (net.Conn, error) {
 	d.mu.Lock()
 	d.activeDials++
 	d.mu.Unlock()
 	defer func() {
 		d.mu.Lock()
 		d.activeDials--
-		if d.activeDials == 0 && d.dialChanged != nil {
-			close(d.dialChanged)
-			d.dialChanged = nil
-		}
+		d.connectionChangedLocked()
 		d.mu.Unlock()
 	}()
+	call, _ := ctx.Value(bootDiagnosticCallKey{}).(bootDiagnosticCall)
+	start := time.Now()
 	connection, err := d.dialer.DialContext(ctx, network, address)
-	if err == nil && connection != nil {
-		if call, ok := ctx.Value(bootDiagnosticCallKey{}).(bootDiagnosticCall); ok {
-			d.record(bootDiagnostic{Component: "transport", Operation: "dial-connected", Side: "unknown",
-				Direction: "caller-to-broker", RequestID: call.requestID, Caller: call.caller, Process: call.process,
-				LocalTCPPort: bootTCPPort(connection.LocalAddr())}, nil)
-		}
+	seconds := time.Since(start).Seconds()
+	late := call.returned != nil && call.returned.Load()
+	d.mu.Lock()
+	intentional := d.canceling && errors.Is(err, context.Canceled)
+	if late {
+		d.integrity.LateDials++
 	}
-	return connection, err
+	if err == nil {
+		d.openConns++
+	}
+	d.mu.Unlock()
+	event := bootDiagnostic{Component: "transport", Operation: "dial", Side: bootTCPDialSide(err),
+		Direction: "caller-to-sidecar", RequestID: call.requestID, Caller: call.caller, Process: call.process,
+		Sidecar: &sidecar, ConnectionID: connectionID, ConnectSeconds: &seconds, Late: late,
+		Intentional: intentional, CleanupRequested: intentional}
+	if err != nil {
+		if intentional {
+			event.Side = "harness"
+		}
+		d.record(event, err)
+		return connection, err
+	}
+	event.Operation, event.Side = "dial-connected", "unknown"
+	event.LocalTCPPort, event.RemoteTCPPort = bootTCPPort(connection.LocalAddr()), bootTCPPort(connection.RemoteAddr())
+	d.record(event, nil)
+	return &bootDiagnosticConn{Conn: connection, diagnostics: d}, nil
 }
+
+type bootDiagnosticConn struct {
+	net.Conn
+	diagnostics *bootDiagnostics
+	once        sync.Once
+	err         error
+}
+
+func (c *bootDiagnosticConn) Close() error {
+	c.once.Do(func() {
+		c.err = c.Conn.Close()
+		c.diagnostics.mu.Lock()
+		c.diagnostics.openConns--
+		c.diagnostics.connectionChangedLocked()
+		c.diagnostics.mu.Unlock()
+	})
+	return c.err
+}
+
+// Hooks can outlive RoundTrip. They keep only atomic state, never a request or its payload.
+type bootCallTrace struct {
+	connected, handshaken, written, firstByte atomic.Bool
+	localTCPPort                              atomic.Int64
+}
+
+func (c *bootCallTrace) withContext(ctx context.Context) context.Context {
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		ConnectDone: func(_, _ string, err error) {
+			if err == nil {
+				c.connected.Store(true)
+			}
+		},
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			if err == nil {
+				c.handshaken.Store(true)
+			}
+		},
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				c.written.Store(true)
+			}
+		},
+		GotFirstResponseByte: func() { c.firstByte.Store(true) },
+		GotConn: func(info httptrace.GotConnInfo) {
+			c.localTCPPort.Store(int64(bootTCPPort(info.Conn.LocalAddr())))
+		},
+	})
+}
+
+func (c *bootCallTrace) stage() string {
+	switch {
+	case c.firstByte.Load():
+		return ""
+	case c.written.Load():
+		return "response"
+	case c.handshaken.Load():
+		return "request"
+	case c.connected.Load():
+		return "tls"
+	default:
+		return "connect"
+	}
+}
+
+func (c *bootCallTrace) usedLocalTCPPort() int { return int(c.localTCPPort.Load()) }
 
 // bootDiagnosticContext is the state of a request's own context once its call failed.
 func bootDiagnosticContext(ctx context.Context) string {
@@ -346,6 +478,17 @@ func bootDiagnosticContext(ctx context.Context) string {
 func bootDiagnosticErrorSide(ctx context.Context, err error, caller string) string {
 	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 		return caller
+	}
+	var alert tls.AlertError
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.As(err, &alert) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return "sidecar"
+	}
+	for _, operation := range bootDescribeError(err).NetOps {
+		if (operation.Operation == "read" || operation.Operation == "write") &&
+			(operation.Network == "tcp" || operation.Network == "tcp4" || operation.Network == "tcp6") {
+			return "sidecar"
+		}
 	}
 	return "unknown"
 }
@@ -365,9 +508,9 @@ func bootDiagnosticProcessState(state *os.ProcessState) *bootErrorFacts {
 
 // bootDescribeError reads err's tree with errors.Is, errors.As and its Unwrap methods, never its
 // text. Its class is the first of these that holds: deadline (a context's or a socket's), canceled,
-// timeout, refused (ECONNREFUSED, or EAGAIN on a unix dial, a full listen queue), would-block (any
-// other EAGAIN), reset, aborted, broken-pipe, closed (this process's own closed socket), tls,
-// unexpected-eof, eof, process-exit and errno; an error that matches none stays unknown.
+// timeout, refused (ECONNREFUSED), would-block (EAGAIN), reset, aborted, broken-pipe, closed
+// (this process's own closed socket), tls, unexpected-eof, eof, process-exit and errno; an
+// error that matches none stays unknown.
 func bootDescribeError(err error) bootErrorFacts {
 	facts := bootErrorFacts{Class: "unknown", Canceled: errors.Is(err, context.Canceled),
 		Deadline: errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)}
@@ -382,7 +525,7 @@ func bootDescribeError(err error) bootErrorFacts {
 		if current == nil {
 			return
 		}
-		// A TLS alert and net/http's handshake timeout have unexported concrete types. Match
+		// TLS errors and net/http's handshake timeout include unexported concrete types. Match
 		// only their compiled-in type identity; never serialize a type name or inspect text.
 		kind := reflect.TypeOf(current)
 		if kind.Kind() == reflect.Pointer {
@@ -396,8 +539,7 @@ func bootDescribeError(err error) bootErrorFacts {
 			if !slices.Contains(facts.Errnos, int(current)) {
 				facts.Errnos = append(facts.Errnos, int(current))
 			}
-			// Errno.Timeout also answers true for EAGAIN, which a unix dial returns for a full
-			// listen queue: only ETIMEDOUT is a timeout here.
+			// Errno.Timeout also answers true for EAGAIN: only ETIMEDOUT is a timeout here.
 			facts.Timeout = facts.Timeout || current == syscall.ETIMEDOUT
 		case *net.OpError:
 			facts.NetOps = append(facts.NetOps, bootNetOperation{
@@ -436,9 +578,6 @@ func bootDescribeError(err error) bootErrorFacts {
 		facts.Class = "refused"
 	case errors.Is(err, syscall.EAGAIN):
 		facts.Class = "would-block"
-		if slices.Contains(facts.NetOps, bootNetOperation{Operation: "dial", Network: "unix"}) {
-			facts.Class = "refused"
-		}
 	case errors.Is(err, syscall.ECONNRESET):
 		facts.Class = "reset"
 	case errors.Is(err, syscall.ECONNABORTED):
@@ -461,40 +600,16 @@ func bootDescribeError(err error) bootErrorFacts {
 	return facts
 }
 
-func bootUnixDialSide(err error) string {
+func bootTCPDialSide(err error) string {
 	switch {
-	case errors.Is(err, syscall.EAGAIN), errors.Is(err, syscall.ECONNREFUSED),
-		errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.ECONNABORTED):
+	case errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.ECONNABORTED):
 		return "sidecar"
 	case errors.Is(err, syscall.EMFILE), errors.Is(err, syscall.ENFILE),
-		errors.Is(err, syscall.ENOBUFS), errors.Is(err, syscall.ENOMEM):
-		return "forwarder"
+		errors.Is(err, syscall.ENOBUFS), errors.Is(err, syscall.ENOMEM), errors.Is(err, syscall.EADDRNOTAVAIL):
+		return "harness"
 	default:
 		return "unknown"
 	}
-}
-
-// bootForwardSide uses actual read/write endpoints, not readfrom/writeto wrappers. A bare
-// splice error names neither endpoint; conflicting endpoints also remain unknown.
-func bootForwardSide(operations []bootNetOperation) string {
-	side := "unknown"
-	for _, op := range operations {
-		if op.Operation != "read" && op.Operation != "write" {
-			continue
-		}
-		next := "unknown"
-		switch op.Network {
-		case "unix":
-			next = "sidecar"
-		case "tcp", "tcp4", "tcp6":
-			next = "client"
-		}
-		if next == "unknown" || side != "unknown" && side != next {
-			return "unknown"
-		}
-		side = next
-	}
-	return side
 }
 
 func TestBootDiagnosticsDoesNotRecordErrorPayloads(t *testing.T) {
@@ -570,46 +685,62 @@ func TestBootDiagnosticsPreservesWrappedErrno(t *testing.T) {
 		errnos                      []int
 		deadline, canceled, timeout bool
 	}{
-		{name: "a unix dial's EAGAIN is a refusal", err: wrap("dial", "unix", "connect", syscall.EAGAIN), class: "refused", side: "unknown",
-			errnos: []int{int(syscall.EAGAIN)}, dialSide: "sidecar"},
-		{name: "a unix dial's ECONNREFUSED is a refusal", err: wrap("dial", "unix", "connect", syscall.ECONNREFUSED), class: "refused",
-			side: "unknown", errnos: []int{int(syscall.ECONNREFUSED)}, dialSide: "sidecar"},
-		{name: "deep wrappers retain the errno", err: wrap("dial", "unix", "connect", deep), class: "refused", side: "unknown",
-			errnos: []int{int(syscall.EAGAIN)}, dialSide: "sidecar"},
-		{name: "a path wrapper cannot turn a refusal into a timeout",
+		{name: "a unix dial's EAGAIN would block", err: wrap("dial", "unix", "connect", syscall.EAGAIN), class: "would-block", side: "unknown",
+			errnos: []int{int(syscall.EAGAIN)}, dialSide: "unknown"},
+		{name: "ECONNREFUSED is a sidecar refusal", err: wrap("dial", "tcp", "connect", syscall.ECONNREFUSED), class: "refused",
+			side: "sidecar", errnos: []int{int(syscall.ECONNREFUSED)}, dialSide: "sidecar"},
+		{name: "deep wrappers retain EAGAIN", err: wrap("dial", "unix", "connect", deep), class: "would-block", side: "unknown",
+			errnos: []int{int(syscall.EAGAIN)}, dialSide: "unknown"},
+		{name: "a path wrapper cannot turn EAGAIN into a timeout",
 			err:   &os.PathError{Op: "header-sentinel", Path: "credential-sentinel", Err: wrap("dial", "unix", "connect", syscall.EAGAIN)},
-			class: "refused", side: "unknown", errnos: []int{int(syscall.EAGAIN)}, dialSide: "sidecar"},
-		{name: "a local descriptor shortage is not a sidecar refusal", err: wrap("dial", "unix", "socket", syscall.EMFILE), class: "errno",
-			side: "unknown", errnos: []int{int(syscall.EMFILE)}, dialSide: "forwarder"},
-		{name: "EAGAIN outside a unix dial is no refusal", err: wrap("read", "tcp", "read", syscall.EAGAIN), class: "would-block",
-			side: "client", errnos: []int{int(syscall.EAGAIN)}},
-		{name: "a sidecar's reset inside the client's readfrom is the sidecar's",
-			err:   &net.OpError{Op: "readfrom", Net: "tcp4", Err: wrap("read", "unix", "read", syscall.ECONNRESET)},
-			class: "reset", side: "sidecar", errnos: []int{int(syscall.ECONNRESET)}},
-		{name: "a client's write inside the sidecar's writeto is the client's",
+			class: "would-block", side: "unknown", errnos: []int{int(syscall.EAGAIN)}, dialSide: "unknown"},
+		{name: "EMFILE is the harness's", err: wrap("dial", "tcp", "socket", syscall.EMFILE), class: "errno",
+			side: "unknown", errnos: []int{int(syscall.EMFILE)}, dialSide: "harness"},
+		{name: "ENFILE is the harness's", err: wrap("dial", "tcp", "socket", syscall.ENFILE), class: "errno",
+			side: "unknown", errnos: []int{int(syscall.ENFILE)}, dialSide: "harness"},
+		{name: "ENOBUFS is the harness's", err: wrap("dial", "tcp", "socket", syscall.ENOBUFS), class: "errno",
+			side: "unknown", errnos: []int{int(syscall.ENOBUFS)}, dialSide: "harness"},
+		{name: "ENOMEM is the harness's", err: wrap("dial", "tcp", "socket", syscall.ENOMEM), class: "errno",
+			side: "unknown", errnos: []int{int(syscall.ENOMEM)}, dialSide: "harness"},
+		{name: "EADDRNOTAVAIL is the harness's", err: wrap("dial", "tcp", "connect", syscall.EADDRNOTAVAIL), class: "errno",
+			side: "unknown", errnos: []int{int(syscall.EADDRNOTAVAIL)}, dialSide: "harness"},
+		{name: "EHOSTUNREACH names no side", err: wrap("dial", "tcp", "connect", syscall.EHOSTUNREACH), class: "errno",
+			side: "unknown", errnos: []int{int(syscall.EHOSTUNREACH)}, dialSide: "unknown"},
+		{name: "ENETUNREACH names no side", err: wrap("dial", "tcp", "connect", syscall.ENETUNREACH), class: "errno",
+			side: "unknown", errnos: []int{int(syscall.ENETUNREACH)}, dialSide: "unknown"},
+		{name: "a TCP read is the sidecar's", err: wrap("read", "tcp", "read", syscall.EAGAIN), class: "would-block",
+			side: "sidecar", errnos: []int{int(syscall.EAGAIN)}, dialSide: "unknown"},
+		{name: "ECONNRESET is the sidecar's", err: wrap("dial", "tcp4", "connect", syscall.ECONNRESET), class: "reset",
+			side: "sidecar", errnos: []int{int(syscall.ECONNRESET)}, dialSide: "sidecar"},
+		{name: "ECONNABORTED is a sidecar dial failure", err: wrap("dial", "tcp", "connect", syscall.ECONNABORTED), class: "aborted",
+			side: "unknown", errnos: []int{int(syscall.ECONNABORTED)}, dialSide: "sidecar"},
+		{name: "a nested TCP write is the sidecar's",
 			err:   &net.OpError{Op: "writeto", Net: "unix", Err: wrap("write", "tcp4", "write", syscall.EPIPE)},
-			class: "broken-pipe", side: "client", errnos: []int{int(syscall.EPIPE)}},
-		{name: "a bare splice names no end", err: wrap("readfrom", "tcp4", "splice", syscall.ECONNRESET), class: "reset", side: "unknown",
-			errnos: []int{int(syscall.ECONNRESET)}},
+			class: "broken-pipe", side: "sidecar", errnos: []int{int(syscall.EPIPE)}},
+		{name: "a bare splice names no TCP peer", err: wrap("readfrom", "tcp4", "splice", syscall.EPIPE), class: "broken-pipe", side: "unknown",
+			errnos: []int{int(syscall.EPIPE)}},
 		{name: "joined errors keep each errno",
-			err:   errors.Join(wrap("dial", "unix", "connect", syscall.ECONNREFUSED), wrap("write", "tcp", "write", syscall.EPIPE)),
-			class: "refused", side: "client", errnos: []int{int(syscall.ECONNREFUSED), int(syscall.EPIPE)}},
-		{name: "joined reads of both ends name no end",
-			err:   errors.Join(wrap("read", "unix", "read", syscall.ECONNRESET), wrap("write", "tcp", "write", syscall.EPIPE)),
-			class: "reset", side: "unknown", errnos: []int{int(syscall.ECONNRESET), int(syscall.EPIPE)}},
-		{name: "a context deadline outranks a refusal beside it",
-			err:   errors.Join(wrap("dial", "unix", "connect", syscall.ECONNREFUSED), fmt.Errorf("secret: %w", context.DeadlineExceeded)),
-			class: "deadline", side: "unknown", errnos: []int{int(syscall.ECONNREFUSED)}, deadline: true, timeout: true},
+			err:   errors.Join(wrap("dial", "tcp", "connect", syscall.ECONNREFUSED), wrap("write", "tcp", "write", syscall.EPIPE)),
+			class: "refused", side: "sidecar", errnos: []int{int(syscall.ECONNREFUSED), int(syscall.EPIPE)}},
+		{name: "a joined TCP read still names the sidecar",
+			err:   errors.Join(wrap("read", "unix", "read", syscall.EAGAIN), wrap("write", "tcp6", "write", syscall.EPIPE)),
+			class: "would-block", side: "sidecar", errnos: []int{int(syscall.EAGAIN), int(syscall.EPIPE)}},
+		{name: "a context deadline outranks a refusal's class",
+			err:   errors.Join(wrap("dial", "tcp", "connect", syscall.ECONNREFUSED), fmt.Errorf("secret: %w", context.DeadlineExceeded)),
+			class: "deadline", side: "sidecar", errnos: []int{int(syscall.ECONNREFUSED)}, deadline: true, timeout: true},
 		{name: "a cancellation stays apart from a deadline", err: errors.Join(wrap("read", "tcp", "read", syscall.ECONNRESET), context.Canceled),
-			class: "canceled", side: "client", errnos: []int{int(syscall.ECONNRESET)}, canceled: true},
-		{name: "a socket deadline", err: wrap("read", "unix", "read", os.ErrDeadlineExceeded), class: "deadline", side: "sidecar",
+			class: "canceled", side: "sidecar", errnos: []int{int(syscall.ECONNRESET)}, canceled: true},
+		{name: "a TCP socket deadline", err: wrap("read", "tcp6", "read", os.ErrDeadlineExceeded), class: "deadline", side: "sidecar",
 			deadline: true, timeout: true},
-		{name: "ETIMEDOUT is a timeout", err: wrap("dial", "unix", "connect", syscall.ETIMEDOUT), class: "timeout", side: "unknown",
-			errnos: []int{int(syscall.ETIMEDOUT)}, timeout: true},
-		{name: "eof", err: fmt.Errorf("secret: %w", io.EOF), class: "eof", side: "unknown"},
-		{name: "unexpected eof", err: io.ErrUnexpectedEOF, class: "unexpected-eof", side: "unknown"},
-		{name: "this process's own close", err: &net.OpError{Op: "read", Net: "tcp4", Err: net.ErrClosed}, class: "closed", side: "client"},
-		{name: "tls", err: tls.RecordHeaderError{Msg: "private TLS payload"}, class: "tls", side: "unknown"},
+		{name: "a unix read no longer names a sidecar", err: wrap("read", "unix", "read", syscall.EPIPE), class: "broken-pipe",
+			side: "unknown", errnos: []int{int(syscall.EPIPE)}},
+		{name: "ETIMEDOUT is a timeout", err: wrap("dial", "tcp", "connect", syscall.ETIMEDOUT), class: "timeout", side: "unknown",
+			errnos: []int{int(syscall.ETIMEDOUT)}, timeout: true, dialSide: "unknown"},
+		{name: "eof", err: fmt.Errorf("secret: %w", io.EOF), class: "eof", side: "sidecar"},
+		{name: "unexpected eof", err: io.ErrUnexpectedEOF, class: "unexpected-eof", side: "sidecar"},
+		{name: "this process's own TCP close", err: &net.OpError{Op: "read", Net: "tcp4", Err: net.ErrClosed}, class: "closed", side: "sidecar"},
+		{name: "tls record header", err: tls.RecordHeaderError{Msg: "private TLS payload"}, class: "tls", side: "unknown"},
+		{name: "a wrapped peer TLS alert", err: fmt.Errorf("private: %w", tls.AlertError(40)), class: "tls", side: "sidecar"},
 		{name: "an unknown error stays unknown", err: errors.New("overload: Authorization: Bearer private"), class: "unknown", side: "unknown"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -620,13 +751,31 @@ func TestBootDiagnosticsPreservesWrappedErrno(t *testing.T) {
 				t.Errorf("facts = %+v, want class %s, errnos %v, deadline %t, canceled %t, timeout %t",
 					facts, row.class, row.errnos, row.deadline, row.canceled, row.timeout)
 			}
-			if side := bootForwardSide(facts.NetOps); side != row.side {
+			if side := bootDiagnosticErrorSide(context.Background(), row.err, "caller"); side != row.side {
 				t.Errorf("side = %s, want %s", side, row.side)
 			}
 			if row.dialSide != "" {
-				if side := bootUnixDialSide(row.err); side != row.dialSide {
+				if side := bootTCPDialSide(row.err); side != row.dialSide {
 					t.Errorf("dial side = %s, want %s", side, row.dialSide)
 				}
+			}
+		})
+	}
+}
+
+func TestBootDiagnosticsRequestContextOwnsItsEnd(t *testing.T) {
+	t.Parallel()
+	for _, caller := range []string{"caller", "dispatch"} {
+		t.Run(caller, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			err := errors.Join(context.Canceled, &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET})
+			if side := bootDiagnosticErrorSide(ctx, err, caller); side != caller {
+				t.Fatalf("the request's cancellation belongs to %s, got %s", caller, side)
+			}
+			if side := bootDiagnosticErrorSide(ctx, io.EOF, caller); side != "sidecar" {
+				t.Fatalf("an independent EOF was charged to %s", side)
 			}
 		})
 	}
