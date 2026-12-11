@@ -532,7 +532,9 @@ var imageDigestRef = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
 // (`cipher`) and the lifetime to 3600 s, the most the cluster's admission policy admits for a
 // Legion worker token; the API server issues none under 600. ExchangeAudience is the audience of a
 // second projected token every enrolled pod carries, the identity the broker's exchange trades for
-// a broker token (`BROKER_EXCHANGE_K8S_AUDIENCE`); empty, no pod carries one.
+// a broker token (`BROKER_EXCHANGE_K8S_AUDIENCE`); empty, no pod carries one. Under
+// controller_only_exchange the daemon-launched controller's pod alone carries it
+// (Config.ExchangeControllerOnly).
 type AgentSecretsConfig struct {
 	URL                string
 	TokenFile          string
@@ -2303,7 +2305,7 @@ func readPodMounts(value *yaml.Node, volumes []corev1.Volume) ([]corev1.VolumeMo
 // exceed). The file's own block (file.Kubernetes) keeps only what the file set, which
 // resolveControllerLaunch reads to tell a controller the operator sized from one the default sized.
 func resolveKubernetes(file fileConfig, configDir string, cfg *Config) error {
-	if err := checkKubernetesKeys(file); err != nil {
+	if err := checkKubernetesKeys(file, *cfg); err != nil {
 		return err
 	}
 	block := *file.Kubernetes
@@ -2739,10 +2741,16 @@ func readReservation(fields map[string]*yaml.Node, field string) (Reservation, e
 // fall back to a loopback default; the host's Oh My Pi has no counterpart in a pod. The Envoy
 // bearer's file is required unless the block's agent_secrets sets exchange_audience: then every
 // enrolled pod carries an identity its sessions trade for broker tokens of their own, and the
-// daemon presents its own broker token to the listener (ListenerPresentsBrokerToken).
-func checkKubernetesKeys(file fileConfig) error {
+// daemon presents its own broker token to the listener (ListenerPresentsBrokerToken). Where
+// controller_only_exchange gives that identity to the controller's pod alone
+// (cfg.ExchangeControllerOnly), no issue pod carries one, so the file is required again.
+func checkKubernetesKeys(file fileConfig, cfg Config) error {
 	secrets := file.Kubernetes.AgentSecrets
 	exchange := secrets != nil && secrets.ExchangeAudience != ""
+	envoy := "every pod receives the Envoy bearer unless " + agentSecretsKey + ".exchange_audience is set, under which each pod's sessions trade their own broker token and the daemon presents its own"
+	if cfg.ExchangeControllerOnly() {
+		exchange, envoy = false, "controller_only_exchange gives "+agentSecretsKey+".exchange_audience's identity to the controller's pod alone, so every issue pod receives the Envoy bearer"
+	}
 	for _, rule := range []struct {
 		key    string
 		absent bool
@@ -2751,8 +2759,7 @@ func checkKubernetesKeys(file fileConfig) error {
 		{"daemon_url", file.DaemonURL == nil, "a pod cannot reach the daemon's loopback address"},
 		{"envoy_url", file.EnvoyURL == nil, "a pod cannot reach the loopback listener it defaults to"},
 		{"nats_urls", len(file.NatsURLs) == 0, "every pod's Envoy client connects to NATS"},
-		{"envoy_token_file", file.EnvoyTokenFile == nil && !exchange, "every pod receives the Envoy bearer unless " +
-			agentSecretsKey + ".exchange_audience is set, under which each pod's sessions trade their own broker token and the daemon presents its own"},
+		{"envoy_token_file", file.EnvoyTokenFile == nil && !exchange, envoy},
 		{"operator_token_file", file.OperatorTokenFile == nil, "legion claims presents this token, as legion controller start does under controller: operator"},
 		{"dispatch_url", file.DispatchURL == nil, "the workflow is what launches every pod"},
 		{"github_apps", file.GitHubApps == nil, "every pod's workspace is cloned with the implement App's token"},
@@ -2780,8 +2787,9 @@ func checkKubernetesKeys(file fileConfig) error {
 // ListenerPresentsBrokerToken reports whether the daemon's own calls to the Envoy listener present
 // its broker token, `Authorization: DPoP` beside a proof of each request's URL, rather than the
 // bearer envoy_token_file holds: under runtime: kubernetes with no envoy_token_file, which the
-// loader takes only where agent_secrets sets exchange_audience (checkKubernetesKeys). The token is
-// the daemon's own pod identity traded at the secrets broker, as its Dispatch credential is under
+// loader takes only where agent_secrets sets exchange_audience and controller_only_exchange does
+// not give its identity to the controller's pod alone (checkKubernetesKeys). The token is the
+// daemon's own pod identity traded at the secrets broker, as its Dispatch credential is under
 // dispatch_token_broker. Everywhere else the daemon sends the bearer, or no credential where it
 // has none.
 func (c Config) ListenerPresentsBrokerToken() bool {

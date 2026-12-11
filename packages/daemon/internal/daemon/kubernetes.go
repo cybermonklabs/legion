@@ -357,7 +357,9 @@ func kubeClient(k config.Kubernetes) (*rest.Config, error) {
 // lookup is the daemon's environment, which can name the NATS nkey seed (launchSecrets).
 // credential is the launch's Dispatch credential (readBoot): the bearer dispatch_token_file holds,
 // or under dispatch_token_broker the role's own trade (sandbox.DispatchCredential.Broker) and the
-// transition token.
+// transition token. Under controller_only_exchange, where it applies
+// (config.Config.ExchangeControllerOnly), credential is still the bearer, which the runtime hands
+// every launch but the controller's (sandbox.Options.ControllerOnlyExchange).
 func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, credential sandbox.DispatchCredential, lookup func(string) (string, bool), log *slog.Logger) (sandbox.Options, error) {
 	issueVolume, err := resource.ParseQuantity(k.IssueVolume)
 	if err != nil {
@@ -418,6 +420,9 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		Resources:  sandbox.PodResources{Issue: issue, Controller: controller},
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
 		Dispatch: credential,
+		// Where controller_only_exchange applies, the exchange identity is the controller's pod's
+		// alone, and the controller trades it for its own Dispatch credential in the bearer's place.
+		ControllerOnlyExchange: cfg.ExchangeControllerOnly(),
 		// With no envoy_token_file, a role's listener credential is its pod's exchange identity,
 		// and a launch into a kept pod built before it waits for the pod's round.
 		ListenerBroker: cfg.ListenerPresentsBrokerToken(),
@@ -544,8 +549,9 @@ func providersSecrets(cfg config.Config, lookup func(string) (string, bool)) []s
 // before each credential expires; no person approves any of it, a restart included. Every login
 // logs its own outcome (cipher.Client.Login); one that fails is retried by the client, and
 // pod enrollment waits for it. With the block's exchange_audience set, the same client is the
-// machines' Registrar too (newRegistrar), which registers each role's session for its pod; unset,
-// the Registrar is nil and no registration is ever made. The client itself is returned too,
+// machines' Registrar too (newRegistrar), which registers each role's session for its pod, or the
+// controller's alone where controller_only_exchange applies (config.Config.ExchangeControllerOnly);
+// unset, the Registrar is nil and no registration is ever made. The client itself is returned too,
 // read-only, so the state route can show the login's current status (source.State,
 // cipher.Client.LoginStatus). Never part of launchSecrets, so no pod is ever handed the
 // daemon's key, token or credential. Nil, nil, nil without the block.
@@ -556,7 +562,7 @@ func newSecretsLogin(cfg config.Config, log *slog.Logger) (supervise.Enroller, s
 	}
 	client := &cipher.Client{URL: k.AgentSecrets.URL, HTTP: secretsBrokerClient(), TokenFile: k.AgentSecrets.TokenFile, Log: log}
 	go func() { _ = client.Start(context.Background()) }()
-	return brokerEnroller{client: client}, newRegistrar(*k.AgentSecrets, client), client
+	return brokerEnroller{client: client}, newRegistrar(*k.AgentSecrets, cfg.ExchangeControllerOnly(), client), client
 }
 
 // secretsBrokerClient is the HTTP client of the daemon's agent-secrets login (newSecretsLogin):

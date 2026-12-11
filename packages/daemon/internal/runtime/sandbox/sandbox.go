@@ -92,6 +92,7 @@ type Runtime struct {
 	dispatchURL                    string
 	dispatch                       DispatchCredential
 	listenerBroker                 bool
+	controllerOnlyExchange         bool
 	natsURLs                       []string
 	tools                          Tools
 	pod                            Pod
@@ -465,6 +466,14 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("ListenerBroker is set but AgentSecrets names no exchange audience: with no Envoy bearer a role reaches the listener only by trading its pod's exchange identity, which no pod carries without one")
 	case opts.ListenerBroker && slices.Contains(opts.LaunchSecrets, envoyTokenKey):
 		return refuse("ListenerBroker is set but LaunchSecrets names %s: a daemon that holds no Envoy bearer hands no launch one", envoyTokenKey)
+	case opts.ControllerOnlyExchange && (opts.AgentSecrets == nil || opts.AgentSecrets.ExchangeAudience == ""):
+		return refuse("ControllerOnlyExchange is set but AgentSecrets names no exchange audience: the setting gives that audience's identity to the controller's pod alone and names none of its own")
+	case opts.ControllerOnlyExchange && opts.Dispatch.Broker:
+		return refuse("ControllerOnlyExchange is set beside Dispatch.Broker: under the broker every pod carries the exchange identity and every role trades it already")
+	case opts.ControllerOnlyExchange && opts.Dispatch.Bearer == "":
+		return refuse("ControllerOnlyExchange is set with no Dispatch.Bearer: under the setting every launch but the controller's carries the shared bearer")
+	case opts.ControllerOnlyExchange && opts.ListenerBroker:
+		return refuse("ControllerOnlyExchange is set beside ListenerBroker: with no Envoy bearer every role reaches the listener by trading its pod's exchange identity, which no issue pod carries under the setting")
 	case poolSet:
 		return refuse("scheduling node selector sets %s=%q: Legion's pods share the cluster's general nodes, and the retired Legion pool's label would set them apart on nodes of their own",
 			poolKey, pool)
@@ -517,7 +526,7 @@ func configureProber(opts Options) (*Runtime, error) {
 	}
 	issueRoles := issueRolesOf(opts.DeploymentApps)
 	if err := CheckPod(opts.Pod, issueRoles, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
-		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker)); err != nil {
+		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker, opts.ControllerOnlyExchange)); err != nil {
 		return refuse("%v", err)
 	}
 	for _, name := range opts.ProvidersSecrets {
@@ -556,7 +565,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		namespace: opts.Namespace, project: opts.Project, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
-		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
+		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, controllerOnlyExchange: opts.ControllerOnlyExchange, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
 		pod: opts.Pod, issueRoles: issueRoles, deploymentApps: opts.DeploymentApps,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),

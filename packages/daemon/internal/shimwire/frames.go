@@ -749,7 +749,8 @@ func GenerationDir(generation uint64) string { return "g" + strconv.FormatUint(g
 // for at the secrets broker, and nothing else: under it the client reads no bearer from any source
 // (packages/envoy-client's dispatch-config.ts, brokerRouteForced), and the role's worker shim
 // refuses a providers-Secret key that would hand it the shared one (shim.ReadProviderEnv). The
-// Sandbox runtime tells it, as 1, under dispatch_token_broker alone.
+// Sandbox runtime tells it, as 1, to every role that trades under dispatch_token_broker, and to the
+// controller alone under controller_only_exchange.
 const DispatchTokenBrokerVariable = "DISPATCH_TOKEN_BROKER"
 
 // SessionRefusal is why a launcher refused a start over the session it was asked to resume. It is

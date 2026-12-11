@@ -986,6 +986,12 @@ func armOverlaysField(variant runtime.Variant) string {
 // waits out before it removes dispatch_token_transition_file, and a launch that fails before its
 // start never handed its role the token.
 //
+// Under ControllerOnlyExchange the controller's launch takes the same route without the
+// transition token (dispatchBrokered): prepare gave it no bearer, a launch that trades carries
+// none, and one that trades nothing carries the bearer every other launch carries, so its role
+// always holds one Dispatch credential. Its pod is never kept without the identity either, for
+// the reason above, and no launch of it waits for a round.
+//
 // pod is read only for a launch that keeps it, which is a launch that found it live: a launch
 // that replaces its pod, or finds none, trades the identity the pod it builds carries.
 func (r *Runtime) dispatchCredential(l *launch, pod *corev1.Pod) error {
@@ -993,8 +999,12 @@ func (r *Runtime) dispatchCredential(l *launch, pod *corev1.Pod) error {
 	if r.dispatchAwaitsPodRound(trades) {
 		return r.awaitingPodRound(l, pod, "dispatch_token_transition_file is not set")
 	}
-	if r.dispatch.Broker && !trades {
+	switch {
+	case trades || !r.dispatchBrokered(l.spec.Role):
+	case r.dispatch.Broker:
 		l.secrets[dispatchTokenKey] = r.dispatch.Transition
+	default:
+		l.secrets[dispatchTokenKey] = r.dispatch.Bearer
 	}
 	return nil
 }

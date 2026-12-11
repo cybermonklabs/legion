@@ -215,7 +215,7 @@ func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 	if exchange {
 		secrets.ExchangeAudience = "legion-broker-exchange"
 	}
-	registrar := newRegistrar(secrets, &cipher.Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile, Log: quietLogger()})
+	registrar := newRegistrar(secrets, false, &cipher.Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile, Log: quietLogger()})
 	if (registrar != nil) != exchange {
 		t.Fatalf("newRegistrar with exchange_audience %q answered %v", secrets.ExchangeAudience, registrar)
 	}

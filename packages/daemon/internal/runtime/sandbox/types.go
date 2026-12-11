@@ -256,6 +256,18 @@ type Options struct {
 	// that identity has neither, and waits for the pod's update round (relaunch's
 	// listenerCredential).
 	ListenerBroker bool
+	// ControllerOnlyExchange is controller_only_exchange where it applies
+	// (config.Config.ExchangeControllerOnly): the exchange identity of
+	// AgentSecrets.ExchangeAudience is the controller's pod's alone (Runtime.exchangeIn), so no
+	// issue pod carries it and no role of one is told of it, and the controller's launch carries
+	// no Dispatch.Bearer but tells its role DISPATCH_TOKEN_BROKER=1, under which its Dispatch
+	// client trades that identity for a token of the controller's own session, as every role's
+	// does under Dispatch.Broker (Runtime.dispatchBrokered). Every other launch carries
+	// Dispatch.Bearer, as without it. configure refuses it without an exchange audience or a
+	// Dispatch.Bearer, beside Dispatch.Broker, under which every pod carries the identity and every
+	// role trades already, and beside ListenerBroker, under which every issue pod would need the
+	// identity to reach the listener.
+	ControllerOnlyExchange bool
 	// NATSURLs are ENVOY_NATS_URL, comma-joined; none leaves it unset.
 	NATSURLs []string
 	Tools    Tools
@@ -617,6 +629,11 @@ type PodResources struct {
 // carries it as a launch carries Bearer, since a role of such a pod has no identity to trade until
 // its update round replaces the pod; with no Transition such a launch is refused, nothing of the
 // pod touched, and waits for that round (runtime.ErrAwaitingPodRound).
+//
+// Under Options.ControllerOnlyExchange, beside Bearer, only the controller's launch takes Broker's
+// route: it carries no Bearer, and its role trades its pod's exchange identity for a token of the
+// controller's own session (Runtime.dispatchBrokered). A controller's launch that kept a pod without
+// the identity would carry Bearer, as every other launch does (dispatchCredential).
 type DispatchCredential struct {
 	Bearer     string
 	Broker     bool
@@ -644,7 +661,8 @@ type DispatchTokens struct {
 // pod carries for it. Nil enrolls none, and no pod carries the token, the key volume, the
 // variables, or the shim flags. ExchangeAudience, when set, is the audience of a second projected
 // token every enrolled pod carries, the identity the broker's exchange trades for a broker token
-// (runtime.kubernetes.agent_secrets.exchange_audience); empty, no pod carries one.
+// (runtime.kubernetes.agent_secrets.exchange_audience); empty, no pod carries one. Under
+// Options.ControllerOnlyExchange the controller's pod alone carries it (Runtime.exchangeIn).
 type AgentSecrets struct {
 	URL, Audience    string
 	TokenExpiry      time.Duration

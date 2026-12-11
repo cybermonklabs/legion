@@ -1046,6 +1046,43 @@ func resolveDispatchTokenBroker(file fileConfig, configDir string, cfg *Config) 
 	return nil
 }
 
+// resolveControllerOnlyExchange settles `controller_only_exchange`, refusing each misuse with a
+// message that names the setting and the key it lacks. resolve runs it beside
+// resolveDispatchTokenBroker, before the runtime's own required keys (checkKubernetesKeys), which
+// read what it settles. The setting gives the exchange identity of
+// runtime.kubernetes.agent_secrets.exchange_audience to the daemon-launched controller's pod
+// alone, so only `runtime: kubernetes`, which launches that pod, takes it; it names no audience of
+// its own, so it needs that one; and the broker tells the controller's trade from an issue pod's by
+// the ServiceAccount each pod runs as, which differ only where
+// runtime.kubernetes.pod.controller_service_account names the controller's own. That key is taken
+// only under `controller: daemon` (resolveControllerLaunch), so the setting is too. A
+// `controller_only_exchange: false` is the setting off, which every runtime runs.
+func resolveControllerOnlyExchange(file fileConfig, cfg *Config) error {
+	if file.ControllerOnlyExchange == nil || !*file.ControllerOnlyExchange {
+		return nil
+	}
+	switch k := file.Kubernetes; {
+	case k == nil:
+		return errors.New("controller_only_exchange is not used when runtime is tmux: a tmux daemon launches no controller pod to carry the exchange identity; remove controller_only_exchange")
+	case k.Pod.ControllerServiceAccount == "":
+		return errors.New("controller_only_exchange needs runtime.kubernetes.pod.controller_service_account: the broker tells the controller's trade from an issue pod's by the ServiceAccount each pod runs as, and without that key the controller's pod runs as the issue pods' own")
+	case k.AgentSecrets == nil || k.AgentSecrets.ExchangeAudience == "":
+		return errors.New("controller_only_exchange needs runtime.kubernetes.agent_secrets.exchange_audience: the setting gives that audience's projected token to the controller's pod alone and names no audience of its own")
+	}
+	cfg.ControllerOnlyExchange = true
+	return nil
+}
+
+// ExchangeControllerOnly reports whether the exchange identity is the daemon-launched controller's
+// pod's alone: controller_only_exchange beside no dispatch_token_broker. Under dispatch_token_broker
+// every pod carries the identity and every role, the controller among them, trades it for a
+// Dispatch credential of its own session already, so there the setting changes nothing. Every
+// reader of the setting outside the loader reads it through this: the Sandbox runtime's options,
+// the operator pod's check and the pod-session registrar.
+func (c Config) ExchangeControllerOnly() bool {
+	return c.ControllerOnlyExchange && !c.DispatchTokenBroker
+}
+
 func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 	if file.DispatchURL != nil {
 		url, err := dispatchBase(*file.DispatchURL, "dispatch_url")

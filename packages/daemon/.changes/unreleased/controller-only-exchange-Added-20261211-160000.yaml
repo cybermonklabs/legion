@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+    `controller_only_exchange: true` in `legion.yaml` gives the exchange identity of
+    `runtime.kubernetes.agent_secrets.exchange_audience` to the daemon-launched controller's pod
+    alone. The controller then trades that identity at the secrets broker for a Dispatch token of
+    its own session, again after each resume and each fresh session, while every issue pod and the
+    daemon keep the Dispatch credential they have without the setting, and every pod keeps its
+    broker enrollment. The loader takes it only under `runtime: kubernetes`, beside
+    `runtime.kubernetes.pod.controller_service_account` and `exchange_audience`, and keeps
+    `envoy_token_file` required beside it. Beside `dispatch_token_broker: true` it changes nothing.
+    A release before the key refuses it, so a rollback to such a release takes it out of
+    `legion.yaml` first.
+time: 2026-12-11T16:00:00Z
+custom:
+    Issue: controller-only-exchange

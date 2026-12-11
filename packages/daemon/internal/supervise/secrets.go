@@ -110,9 +110,12 @@ type Registrar interface {
 // waiting on it (stopRegistration). Token answers the pod's own projected token for the broker's
 // audience, which is what names the pod to the broker; it is asked once per write, and the first
 // time inside the decision that starts the registration. After is the machine's clock, and Bound
-// the longest one write may take.
+// the longest one write may take. Role is the role of the claim whose process it registers, by
+// which a registrar of a deployment whose exchange identity is the controller's pod's alone
+// (controller_only_exchange) keeps every other role's registration from the broker.
 type PodSession struct {
 	PodUID, Session, Thumbprint string
+	Role                        claim.Role
 	Generation                  uint64
 	Latest                      func() uint64
 	Token                       func(ctx context.Context) (string, error)
@@ -396,7 +399,7 @@ func (m *Machine) ensureRegistered(ctx context.Context) {
 	// the session in ending does not end it, the process's let-go (its stop) or the machine's end
 	// does. The first write's outcome is the registrar's to log; nothing here decides on it.
 	stop, _ := m.deps.Registrar.KeepPodSession(m.ctx, PodSession{
-		PodUID: loc.Sandbox.PodUID, Session: session, Thumbprint: thumbprint, Generation: loc.Sandbox.Generation, Bound: m.deps.Timeouts.RPC,
+		PodUID: loc.Sandbox.PodUID, Session: session, Thumbprint: thumbprint, Role: m.claim.Role, Generation: loc.Sandbox.Generation, Bound: m.deps.Timeouts.RPC,
 		Latest: m.latestGeneration(loc.Sandbox.Generation),
 		Token:  m.podToken(m.identity.PodToken),
 		After:  func(d time.Duration, f func()) func() bool { return m.deps.Clock.AfterFunc(d, f).Stop },
