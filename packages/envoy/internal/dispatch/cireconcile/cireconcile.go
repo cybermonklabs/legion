@@ -268,10 +268,10 @@ type Reconciler struct {
 	// forgotten verifyForget after its last failure.
 	verifyFailed map[string]verifyFailure
 	readFailed   map[string]verifyFailure
-	// headWaits is the heads the pass left to read again on purpose: a head whose read
-	// failed, and a head whose record carries nothing after its read -- no webhook has marked it,
-	// or it holds no check run and no suite that holds it -- and, beside the older listener, a head
-	// it stamped, which its round reads again in turn (waits.go). markedAt is the newest time a
+	// headWaits is the heads the pass left to read again on purpose: a head whose read failed,
+	// one whose records do not carry it after its read (CarriesHead's effective answer), and,
+	// beside the older listener, one it stamped, which its round reads again in turn (waits.go).
+	// markedAt is the newest time a
 	// listener's webhook wrote the mark of a record the bucket holds (cistore's State.WebhookAt),
 	// as this process's reads of the bucket's marks found it (readMarks), which keeps the pass
 	// beside a listener that marks records for MarkWindow (besideMarks); markCursor is where the

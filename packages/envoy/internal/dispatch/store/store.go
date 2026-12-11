@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -55,6 +56,9 @@ type Store struct {
 	// bounds the close of a connection the runner ends (closeBounded). Its IndexBuildTimeout is the
 	// lock_timeout each lock wait of a concurrent build or drop, and of the drop of a build's
 	// leftover, runs under. Its RetryBudget is what a run's timed-out attempts and pauses may spend.
+	// Its Deadline is the end that the bound on the restore of a concurrent build's or drop's
+	// session settings and the bounds of a holder's diagnosis take in place of their durations
+	// (pgmigrate.Locking.Deadline).
 	// Its Clock is the clock of the runner's pause between two attempts, of what the run's budget
 	// spends and of the attempt's cut, its lock watch, the bounds of a holder's diagnosis and the
 	// bound on the restore of a concurrent build's or drop's session settings, which pgmigrate reads
@@ -475,22 +479,27 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 const migrationLockKey int64 = 8150001
 
 // migrationLockFirstPause and migrationLockMaxPause bound the sleep lockMigrations takes between
-// two tries for the key. The first is short enough that a boot queued behind a migration of a few
-// hundred milliseconds starts within a tick of it, and the backoff keeps a boot queued behind a
-// concurrent index build, which runs for minutes, from asking the database twenty times a second
-// for all of them.
+// two tries for the key, the pause doubling from the first to the longest (migrationLockBackoff).
+// The first is short enough that a boot queued behind a migration of a few hundred milliseconds
+// starts within a tick of it, and the backoff keeps a boot queued behind a concurrent index build,
+// which runs for minutes, from asking the database twenty times a second for all of them.
 const (
 	migrationLockFirstPause = 50 * time.Millisecond
 	migrationLockMaxPause   = time.Second
 )
 
+// migrationLockBackoff is lockMigrations' schedule of pauses between two tries for the key, read
+// by the pause it last took (Next): migrationLockFirstPause doubling to migrationLockMaxPause.
+var migrationLockBackoff = retry.Backoff{Base: migrationLockFirstPause, Cap: migrationLockMaxPause}
+
 // lockMigrations takes migrationLockKey on conn, session-level, by polling: one
 // pg_try_advisory_lock statement, and, while another runner holds the key, a sleep on the store's
-// clock (clk) with nothing open on the connection before the next try. The wait is unbounded, as
-// a boot's wait for a migration it must not run twice has to be; it ends when the key is granted
-// or when ctx does, and a boot that waits at all says so in the log, because a silent unbounded
-// wait tells an operator nothing. The span the log gives is read on the wall clock: it is the
-// boot's own, for an operator, and no test reads it.
+// clock (clk) with nothing open on the connection before the next try, the pause doubling from
+// the first to the longest (migrationLockBackoff). The wait is unbounded, as a boot's wait for a
+// migration it must not run twice has to be; it ends when the key is granted or when ctx does,
+// and a boot that waits at all says so in the log, because a silent unbounded wait tells an
+// operator nothing. The span the log gives is read on the wall clock: it is the boot's own, for an
+// operator, and no test reads it.
 //
 // The try goes with pgx.QueryExecModeExec, one round trip with no named statement: the reset
 // that ends each locked transaction (unlockMigrations, pgmigrate.ResetSession) empties the pooled
@@ -508,7 +517,7 @@ const (
 // holder's build sees it out at once.
 func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 	started := time.Now()
-	pause := migrationLockFirstPause
+	pause := migrationLockBackoff.Next(0)
 	waited := false
 	for {
 		var granted bool
@@ -527,12 +536,10 @@ func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 			slog.Info("dispatch: another runner holds the migration advisory lock; waiting for it",
 				"key", migrationLockKey)
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-s.clk().After(pause):
+		if err := s.clk().Sleep(ctx, pause); err != nil {
+			return err
 		}
-		pause = min(2*pause, migrationLockMaxPause)
+		pause = migrationLockBackoff.Next(pause)
 	}
 }
 

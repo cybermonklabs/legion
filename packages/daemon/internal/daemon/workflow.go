@@ -1218,7 +1218,7 @@ func (w *workflowRuntime) queueRecordedGatesPublish(ctx context.Context) error {
 		for key, issue := range issues {
 			generations[key] = issue.Generation
 		}
-		if queued, err = w.queueBasisSeeds(ctx, tx, pending, generations, now); err != nil {
+		if queued, err = queueBasisSeeds(ctx, w.records, tx, pending, generations, now); err != nil {
 			return err
 		}
 		seeded, err = record.EnqueueGateSeeds(ctx, tx, w.records, w.gatedSteps, closed, issues, now)
@@ -1235,18 +1235,20 @@ func (w *workflowRuntime) queueRecordedGatesPublish(ctx context.Context) error {
 	return nil
 }
 
-// queueBasisSeeds queues, in tx, the seed that reads Dispatch again for each of gates that rests
-// on an ancestor's document: a pending-basis seed (record.PendingBasisSeedOf) for a step that waits,
-// closed, on the ancestor's open approval request, which the person's approval opens and a changes
-// request, a newer version or the request's close ends; and a gate seed (record.GateSeed) at the
-// step's latest version for a step that stands open on the ancestor's approval, which reads the
-// root's own document as ever and the ancestor's reviews of the version the basis names, so a
-// changes request on it reaches the root's architect and the step stays open. Each seed carries
-// its root's generation (generations); a gate whose issue has none
+// queueBasisSeeds queues, in tx through records, the seed that reads Dispatch again for each of
+// gates that rests on an ancestor's document: a pending-basis seed (record.PendingBasisSeedOf) for a
+// step that waits, closed, on the ancestor's open approval request, which the person's approval
+// opens and a changes request, a newer version, the request's close or the ancestor's leave ends;
+// and a gate seed (record.GateSeed) at the step's latest version for a step that stands open on the
+// ancestor's approval, which reads the root's own document as ever and the ancestor's reviews of
+// the version the basis names, so a changes request on it reaches the root's architect and the step
+// stays open. Each seed carries its root's generation (generations); a gate whose issue has none
 // there, or that rests on nothing, is left out. It answers how many seeds it queued. The boot
-// hands it the steps that wait on a request (queueRecordedGatesPublish), and the controller tick
-// every step that rests on an issue of another project (queueBasisSeedsOfOtherProjects).
-func (w *workflowRuntime) queueBasisSeeds(ctx context.Context, tx pgx.Tx, gates []record.DesignGate, generations map[string]uint64, now time.Time) (int, error) {
+// hands it the steps that wait on a request (queueRecordedGatesPublish), the controller tick every
+// step that rests on an issue of another project (queueBasisSeedsOfOtherProjects), and the outbox
+// the steps waiting on the issue of a set-back it finishes without writing under a person's
+// accepting move (the outbox's finishUnwritten).
+func queueBasisSeeds(ctx context.Context, records record.Store, tx pgx.Tx, gates []record.DesignGate, generations map[string]uint64, now time.Time) (int, error) {
 	queued := 0
 	for _, gate := range gates {
 		generation, recorded := generations[gate.Issue]
@@ -1261,7 +1263,7 @@ func (w *workflowRuntime) queueBasisSeeds(ctx context.Context, tx pgx.Tx, gates 
 		if err != nil {
 			return queued, err
 		}
-		if err := w.records.Enqueue(ctx, tx, row); err != nil {
+		if err := records.Enqueue(ctx, tx, row); err != nil {
 			return queued, err
 		}
 		queued++
@@ -1330,7 +1332,7 @@ func (w *workflowRuntime) queueBasisSeedsOfOtherProjects(ctx context.Context) {
 			_, seeded := seeding[record.SeedStep{Issue: gate.Issue, Kind: seed.OutboxKind(), Step: gate.Step.OrSpec()}]
 			return seeded
 		})
-		queued, err = w.queueBasisSeeds(ctx, tx, gates, generations, now)
+		queued, err = queueBasisSeeds(ctx, w.records, tx, gates, generations, now)
 		return err
 	}); err != nil {
 		w.log.Warn("the controller tick could not queue the seeds of the steps resting on an issue of another project; the next tick reads them again", "error", err)

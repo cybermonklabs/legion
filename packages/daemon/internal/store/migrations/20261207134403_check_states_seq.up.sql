@@ -11,16 +11,11 @@
 -- a null, and its read of the cursor takes one as 0 (record.Postgres.CheckStatesSeqs).
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
--- .down.sql file exists. A rollback to the release before needs no step. The way back below, run
--- with this release's daemon stopped and before the release before starts, drops the column and
--- deletes this migration's version row:
---
---   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
---   begin;
---   alter table issues drop column if exists check_states_seq;
---   delete from schema_version where version = 20261207134403;
---   commit;
---   SQL
+-- .down.sql file exists. The release before runs with this column in place. Run the way back that
+-- closes this header, its last paragraph (migrations.WayBack), with every daemon of the database
+-- stopped and before the earlier release starts, in its place among the ways back of the rollback
+-- ("The ways back a rollback runs" in docs/kubernetes.md). It drops the column and deletes this
+-- migration's version row.
 --
 -- The drop and the delete of this migration's row go together, and are owed to the roll-forward
 -- rather than to the release before, which needs neither. With the column gone and the row
@@ -30,4 +25,9 @@
 -- back runs with this one: with the cursor kept, the roll-forward's catch-up would read each log
 -- only after it, and the states the drop took would be held again only when each check's next
 -- event arrives.
+--
+--   begin;
+--   alter table issues drop column if exists check_states_seq;
+--   delete from schema_version where version = 20261207134403;
+--   commit;
 alter table issues add column check_states_seq bigint default 0 check (check_states_seq >= 0);

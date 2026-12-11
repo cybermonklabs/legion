@@ -563,24 +563,30 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // The pass takes up the open heads an event left unread for CI (unreadHeads), the newest event
 // first, and beside the older listener, where this process knows which listener ran in the last
 // MarkWindow, every open head, stamped or not (below). For each it asks the CI bucket whether the
-// head's record carries it on by itself (cistore's CarriesHead, which reads it under every
-// spelling of the repository's name that differs in case alone): a record a webhook marked
-// (cistore's State.Webhook) that holds a check run, whose head settles or whose unfinished run the
-// listener asks Dispatch to read, or GitHub Actions' suite waiting for a person to approve its run,
-// which holds the head and has the listener ask for reads too. Such a head is stamped read with no
-// GitHub call. One with no record, or whose record carries nothing, is read from GitHub whole
-// (readWhole) and recorded by the record's own rules (record), under the name GitHub gives the
-// repository. So a pass costs GitHub the heads whose record no webhook has marked and nothing for
-// the rest, and a process's first pass the queries and reads of its start besides. A read whose
-// writes made the head's record where the bucket held none, or moved the record's snapshot, is
-// named at INFO (noteRepair). A process's first pass that reads the heads it takes up first reads
+// head's records carry it on by itself (cistore's CarriesHead, which reads them under every
+// spelling of the repository's name that differs in case alone and, in the process's writer, under
+// each old name a rename pair gives it): a record a webhook marked (cistore's State.Webhook) that
+// holds a check run, whose head settles or whose unfinished run the listener asks Dispatch to
+// read, or GitHub Actions' suite waiting for a person to approve its run, which holds the head and
+// has the listener ask for reads too. Even such a record leaves the head uncarried where the
+// head's records, folded as the check states settler folds them, wait on an end and none of them
+// is a marked record that itself waits on one, so no listener asks Dispatch to read that end. A
+// carried head is stamped read with no GitHub call. One with no record, or whose records carry
+// nothing, is read from GitHub whole (readWhole) and recorded by the record's own rules (record),
+// under the name GitHub gives the repository. So a pass costs GitHub the heads whose record no
+// webhook has marked or whose records' fold waits so, and nothing for the rest, and a process's
+// first pass the queries and reads of its start besides. A read whose writes made the head's
+// record where the bucket held none, or moved the record's snapshot, is named at INFO
+// (noteRepair). A process's first pass that reads the heads it takes up first reads
 // their records alone, before it takes up any, names at INFO what the bucket holds of them, and
 // asks GitHub for the CI rollups of those heads, by which it orders them and reads the carried
 // heads whose record lacks an end GitHub's rollup has: readStart states that order and which heads
 // it reads.
 //
-// A head whose record a webhook marked is stamped after its read. A head whose record no webhook
-// has marked is stamped while that lasts only where its record overflowed, which no read mends, or
+// A head whose record a webhook marked is stamped after its read, unless its records' fold waits
+// on an end and no webhook-marked record itself waits on one. That head waits as the heads below
+// do. A head whose record no webhook has marked is stamped while that lasts only where its record
+// overflowed, which no read mends, or
 // where the pass gives the head up (below): a fork's head, whose webhooks name no pull request, a
 // head whose every delivery was lost, and a head whose record a listener that does not mark records
 // wrote last, until a webhook of the head marks it. The pass cannot tell such a record from one
@@ -597,9 +603,10 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // has not read, the newest event first, then those it read longest ago. A process that does not
 // know which listener ran in the last MarkWindow (knowsTheLastHour) reads the unread heads by that
 // listener's rule and no stamped head. No pass clears the stamps of other heads: a head is stamped
-// only where its record carries it or the pass gives it up, and a stamped head whose read leaves a
-// record that carries nothing, or whose record the bucket expired (checkExpired), ends unread
-// (leaveUnread, leaveExpired). That round costs what the listing pass spent, bound by the pass's
+// only where its records carry it (CarriesHead) or the pass gives it up, and a stamped head whose
+// read leaves records that carry nothing, or whose records are gone or no longer carry it when its
+// deadline comes (checkExpired), ends unread (leaveUnread, leaveExpired). That round costs what
+// the listing pass spent, bound by the pass's
 // own bound and RequestPace: some 200 heads a pass. A head whose read failed waits the verify
 // loop's wait, 1 minute doubled to 8, before it is read again: beside a listener that marks
 // records at the first pass after that wait, and beside the older listener in the round, after
@@ -813,13 +820,13 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 	return nil, nil, ""
 }
 
-// takeUpHead takes up one head: it stamps a head whose record carries it on by itself, and reads
-// and records one whose record does not, or that has none (Pass), each by the listener the pass
+// takeUpHead takes up one head: it stamps a head whose records carry it on by itself, and reads
+// and records one whose records do not, or that has none (Pass), each by the listener the pass
 // runs beside as it began (carriesHead). A head the start order marked (unreadHead.readCarried) is
 // read and recorded as one whose record does not carry it, whatever its record says, and then
 // stamped or left by the record after the read, as every head read is. A read whose writes all
-// landed and repaired the head's record is named at INFO (noteRepair). A head whose record still
-// carries nothing after its read is left unread to read again, a stamped one among them
+// landed and repaired the head's record is named at INFO (noteRepair). A head whose records still
+// carry nothing after its read is left unread to read again, a stamped one among them
 // (leaveUnread): after a wait, named at INFO, beside a listener that marks records, and in the
 // round, named by no line of its own, beside the older listener, where such heads are some
 // hundreds a pass. It answers the rate limit that ended the pass at this head, which leaves the
@@ -926,8 +933,9 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	// before is the record the read's writes are judged against (noteRepair): the record under the
 	// key the writes go to, GitHub's name for the repository, as the bucket held it before them
 	// (cistore's ReadHead). It is read here, before the writes, under that key alone: the look that
-	// took the head up (carriesHead) reads every spelling of the repository's name and answers no
-	// one key's record, and GitHub may spell the repository otherwise than the head was looked up
+	// took the head up (carriesHead) reads every spelling of the repository's name, and each old
+	// name a rename pair gives it, and answers no one key's record, and GitHub may spell the
+	// repository otherwise than the head was looked up
 	// under, as it does a row lower-cased by a rename pair until a read teaches the pass GitHub's
 	// name. A read that fails leaves the writes unjudged, and they name no repair.
 	before, err := writer.ReadHead(pull.owner, pull.repo, number, head.sha)
@@ -966,11 +974,10 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		r.leftUnstamped(ctx, writer, head)
 		return nil
 	}
-	// The head is stamped once its record carries it on by itself (cistore's CarriesHead), which
-	// the record decides and keeps across a restart. A head whose record no webhook has marked, or
-	// that holds no check run at all, is left unread for the pass to read again (waits.go), and a
-	// stamp a pass wrote before, at a read whose record carried the head, is cleared: nothing else
-	// reads such a head again beside a listener that marks records.
+	// The head is stamped once its records carry it on by itself (cistore's CarriesHead), which
+	// the bucket decides and keeps across a restart. Otherwise it is left unread for the pass to
+	// read again (waits.go), and a stamp a pass wrote before, at a read whose records carried the
+	// head, is cleared: nothing else reads such a head again beside a listener that marks records.
 	carried, created, ok = r.carriesHead(writer, pull.owner, pull.repo, number, head, c)
 	if !ok {
 		return nil
@@ -1040,8 +1047,9 @@ func (r *Reconciler) dueHeads(ctx context.Context, limit int) ([]unreadHead, err
 // checkExpired checks the heads whose record is due to have left the CI bucket (dueHeads), at most
 // UnreadPerPass of them, before the pass takes up any head, and answers those whose record is gone
 // for the pass to read from GitHub (reading). It asks the bucket of each (probeRecord): a stamped
-// head whether its record still carries it (CarriesHead), and any other head, or every head of a
-// pass that reads nothing (not reading), whether it holds a record of it at all (HasRecord).
+// head whether its records still carry it (CarriesHead), records that no longer do counting as
+// gone, and any other head, or every head of a pass that reads nothing (not reading), whether it
+// holds a record of it at all (HasRecord).
 //
 //   - A record still there moves the deadline on to its expiry, and at least Interval on (advance),
 //     with no mark: a record a webhook wrote again lives on, and its settlement is the listener's.
@@ -1096,9 +1104,10 @@ func (r *Reconciler) checkExpired(ctx context.Context, writer Writer, c *counts,
 }
 
 // probeRecord asks the bucket whether it still holds head's record (checkExpired): with reading,
-// a stamped head's whether that record still carries it (CarriesHead), with when its newest
-// carrying key was put; otherwise whether it holds any record of the head (HasRecord), with when
-// its newest key was put. A repository name that can name no record holds none.
+// a stamped head's whether its records still carry it (CarriesHead's effective answer), with when
+// its newest carrying key under the repository's case spellings was put; otherwise whether it
+// holds any record of the head (HasRecord), with when its newest key was put. A repository name
+// that can name no record holds none.
 func (r *Reconciler) probeRecord(ctx context.Context, writer Writer, head unreadHead, reading bool) (bool, time.Time, error) {
 	owner, name, ok := r.recordName(head)
 	if !ok {
@@ -1231,15 +1240,17 @@ func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) bu
 	return marks
 }
 
-// carriesHead asks the CI bucket whether head's record, keyed by owner, repo and number, carries
-// the head on by itself (cistore's CarriesHead, under every spelling of the repository's name that
-// differs in case alone), and answers it with ok, and with created, when the newest record that
-// carries it was put, from which the row's deadline is kept (stampRead).
+// carriesHead asks the CI bucket whether head's records, keyed by owner, repo and number, carry
+// the head on by itself (cistore's CarriesHead: under every spelling of the repository's name
+// that differs in case alone, and under each alias the writer was opened with for its fold alone),
+// and answers it with ok, and with created, when the newest record that carries it was put, from
+// which the row's deadline is kept (stampRead).
 //
-// Beside a listener that marks records (counts.marks), the record carries the head as cistore
-// decides it. Beside one that writes no mark, only an overflowed record does, which no read mends:
-// that listener asks Dispatch for no read of a head it holds, so a marked record it left in place
-// carries nothing, and the pass reads the head as the listing pass read every open head.
+// Beside a listener that marks records (counts.marks), the head is carried as cistore's effective
+// answer decides. Beside one that writes no mark, only an overflowed record carries it, which no
+// read mends: that listener asks Dispatch for no read of a head it holds, so a marked record it
+// left in place carries nothing, and the pass reads the head as the listing pass read every open
+// head.
 // A read that fails is counted failed, read again after the verify loop's wait and named at
 // WARN, and answers ok false.
 func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head unreadHead, c *counts) (carried bool, created time.Time, ok bool) {

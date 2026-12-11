@@ -12,6 +12,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -730,6 +732,62 @@ func TestATestHandoffTimesOutWhenAFenceReadExceedsTheDeadline(t *testing.T) {
 			t.Fatalf("the refused handoff left %d test handoffs and %d handoff.recorded events, want none", records, events)
 		}
 	})
+}
+
+// TestATestHandoffWhoseCallerIsCancelledWhileItWaitsRecordsNothing: with the settler stopped, a
+// test handoff written straight through recordHandoff waits for the due mark of the tester's pass,
+// and is held at its fenceWaits hook, which comes after the ask that found the mark owed and
+// before the wait's timer is made. Its caller is cancelled there and the hook released; the poll is
+// an hour, so the timer cannot deliver first and the wait ends only through its context. The
+// handoff answers an error that is context.Canceled, never 503 CHECK_STATES_UNSETTLED; its wait
+// does not end as settled (afterFence stays unreached, so a nil from the wait is not hidden by the
+// cancelled transaction's own error); no test handoff or handoff.recorded is written; and the mark
+// is still held. It fails at main, where a test handoff waits for nothing and records at once, and
+// against a wait that answers its caller's cancellation with nil, with 503, or by waiting on.
+func TestATestHandoffWhoseCallerIsCancelledWhileItWaitsRecordsNothing(t *testing.T) {
+	t.Parallel()
+	rig := newSettledFenceRig(t, checkStatesTwoChecks)
+	rig.writer.checkStatesSchedule.fencePoll = time.Hour
+	hold := newHoldOnce(t)
+	rig.writer.checkStatesHooks.fenceWaits = hold.hook
+	var fenced atomic.Bool
+	rig.writer.checkStatesHooks.afterFence = func(string) { fenced.Store(true) }
+	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH1)
+	due := markIDs(marksHeld(t, rig.database, rig.issue))
+	if len(due) == 0 {
+		t.Fatal("the tester's pass left no mark of the issue")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	actor := model.Actor{Kind: "session", ID: sessionActor()["id"].(string)}
+	ended := make(chan error, 1)
+	go func() {
+		_, err := rig.writer.recordHandoff(ctx, rig.issue, "test", `{"tested":"H1"}`, actor)
+		ended <- err
+	}()
+	select {
+	case <-hold.reached:
+	case err := <-ended:
+		t.Fatalf("the test handoff ended (%v) without waiting for the mark it must wait for", err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the test handoff neither waited for its mark nor ended by the test's deadline")
+	}
+	cancel()
+	hold.release()
+
+	if err := testwait.Receive(t, "the test handoff to end once its caller is cancelled", ended); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the cancelled test handoff answered %v, want an error that is context.Canceled", err)
+	}
+	if fenced.Load() {
+		t.Fatal("the wait of the cancelled test handoff ended as though its marks had settled (afterFence)")
+	}
+	if records, events := handoffsOf(t, rig.database, rig.issue, "test"); records != 0 || events != 0 {
+		t.Fatalf("the cancelled handoff left %d test handoffs and %d handoff.recorded events, want none", records, events)
+	}
+	if left := markIDs(marksHeld(t, rig.database, rig.issue)); !slices.Equal(left, due) {
+		t.Fatalf("the marks of %s are %v after the cancellation, want the due marks %v, which nothing settled", rig.issue, left, due)
+	}
 }
 
 // TestATestHandoffCarriesASerialCommittedAfterItsWait: the serial is read in the handoff's own
