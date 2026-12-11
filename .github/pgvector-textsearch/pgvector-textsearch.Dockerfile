@@ -1,8 +1,9 @@
 # The pinned pgvector image with pg_textsearch 1.5.1 preloaded: the Postgres of every CI service
-# and test container (.github/ci-images.yaml's pgvector-textsearch row). The
-# pgvector-textsearch-image job in ci.yaml calls ci-image-build.yaml to publish it, for linux/amd64
-# and linux/arm64, since CI's jobs run on runners of both. The base is a multi-platform index,
-# so each FROM below resolves to the base of the platform the leg builds.
+# and test container (.github/ci-images.yaml's pgvector-textsearch row).
+# ci.yaml's pgvector-textsearch-image job builds and probes candidates without publishing.
+# pgvector-textsearch-image-publish.yaml calls ci-image-build.yaml to publish only from main,
+# for linux/amd64 and linux/arm64 on native runners. The base is a multi-platform index,
+# so each FROM resolves to the base of the platform the leg builds.
 #
 # The builder contains the toolchain. The final image keeps only the base, the extension
 # files, their license and the preload setting. initdb copies postgresql.conf.sample into each

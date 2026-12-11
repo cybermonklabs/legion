@@ -507,11 +507,10 @@ existing pending job or workflow run in the same group is canceled"). It is keye
 not the commit, because main can stay at one commit for a day and a re-run of an older scheduled
 run keeps that run's id, so no two scheduled runs share a group either. No run of another event
 can have such a group: a pull request keys on its number, a merge group and a dispatch of main on
-a commit, and a dispatch of any other ref on that ref. ci-image-build.yaml's group keys a
-scheduled run on its run id the same way (`ci-image-build-<Dockerfile>-schedule-<run id>`), since a called
-workflow's `github` context is its caller's. ci-router-outputs.test.sh holds the group of a
-scheduled run, two scheduled runs at one commit, and a copy of this file whose group has no
-schedule arm, which keys a scheduled run on its commit.
+a commit, and a dispatch of any other ref on that ref.
+The browser candidate's group includes event and head SHA and never cancels the current head.
+The two main-only publication routes use separate per-commit groups with cancellation disabled.
+ci-router-outputs.test.sh holds the router's scheduled groups to this policy.
 A `formal-models-deep` dispatch is the exception to the dispatch rule above: of main or of another
 branch, it uses `ci-formal-models-deep-<run id>`.
 
@@ -1542,21 +1541,12 @@ Two workflows make it:
     a time tests a head, unless transient refusals exhaust `lead`'s read ladder, and later
     approvals of it, a third as much as a second, conclude as that run does. A known permanent
     refusal fails `lead` without writing either decision or making a diagnostic re-read.
-    Two runs at once would meet in ci.yaml's
-    concurrency group, which on this event is the merge commit (`ci-<sha>`), and in
-    ci-image-build.yaml's workflow-level group for each image, keyed the same way: GitHub keeps one running
-    and one pending run per group, and a third arrival cancels the pending one, whatever
-    cancel-in-progress says, which would leave a failed ci-ok with nothing failed. A second call
-    that does start, after a refused read, lists no job while it waits in that group, so its own
-    ci-ok fails 300 s after its `lead` ended. The group keeps that call waiting rather than
-    cancelling it (`cancel-in-progress` is false; only a third call would cancel it), so it starts
-    once the first run ends and runs every suite again. Its failed ci-ok stays until that run
-    has ended and its failed jobs are re-run (`gh run rerun <run> --failed`, which GitHub refuses with HTTP 403 while
-    the run is still running); the new attempt concludes as the suites that ran did. Its `lead`'s
-    warning and its hold's error say so. Keying those two groups per run on this event instead was
-    weighed and not taken: ci-image-build.yaml is part of every built image's build recipe
-    (ci_images.py's recipe_sha256), so any edit of it rebuilds those images and moves their rows, and
-    following does the same work with no second run of the suites at all.
+    Two approval-time runs at once would meet in ci.yaml's concurrency group.
+    GitHub keeps one running and one pending run per group.
+    A third arrival can cancel the pending one even when `cancel-in-progress` is false.
+    Following the existing run avoids a second run of the suites and conflicting ci-ok results.
+    The browser candidate has its own noncancelling event/head group.
+    Registered image publication never runs on this event.
   - `approval` calls this file, through its `workflow_call` trigger, when `lead` says to run. A
     called workflow runs under its caller's event, and on pull_request_review the lane term
     of every held-back output (`!steps.event.outputs.pull_request || …`) is true, so each takes its
@@ -1590,11 +1580,14 @@ re-run attempt of a merge-group run" and "Hold a failing verdict until this grou
 the queue", and every ci-ok-report post are merge-group mechanics; ci-ok's step "Set every other
 ci-ok on this head to this job's conclusion" runs on an approval's run, as on a pull request's;
 and two payload reads take the pull request's values on an approval's run, where a merge group's
-take the group's: ci-image-build.yaml's BUILT_SHA
-(`github.event.pull_request.head.sha || github.sha`) builds the pull request's head, and
-ci-job-tool-fallback.yaml's checkout of the base checks out the pull request's `base.sha`. The
-tree an approval's run tests is the head merged with its base as GitHub last merged it, not with
-the entries ahead of it in the queue.
+take the group's.
+The browser and PostgreSQL candidate builders use `github.event.pull_request.head.sha || github.sha`.
+ci-job-tool-fallback.yaml's checkout of the base checks out the pull request's `base.sha`.
+The browser builder stages the run revision's metadata reader outside its build context.
+The reader validates six outputs over the built checkout before exposing any output.
+A registered image without a row has an empty digest for first publication.
+The later report checkout is not a recipe input.
+The other suites test the head merged with its base as GitHub last merged it, not with entries ahead in the queue.
 
 What keeps the pull request out of the queue while the run is going, and what is not known. A
 required check of the pull request's own event that exists and is pending makes GitHub refuse
@@ -2201,9 +2194,11 @@ names the open pull requests whose own lines the new formatter rewrites.
 
 ## What the ci-images job copies, and why the order is the point
 
-Copies every row .github/ci-images.yaml names into ghcr.io/cybermonklabs/legion/ci, then reads the
-package to check that it holds every row. The order is the point: the read fails a row the
-package does not hold, so the copy for this change runs first. Bazel selects this job when a change
+Copies every upstream row .github/ci-images.yaml names into ghcr.io/cybermonklabs/legion/ci, then reads the
+package to check that it holds every row, including the registered built images.
+Built rows publish only through their main-only per-image routes.
+The package read follows the copy so a new upstream row exists before the check reads it.
+Bazel selects this job when a change
 reaches its unit's targets, whose step files (`//.github/ci/jobs:ci-images_steps`) hold the files
 that decide what its steps do: the rows, the scripts, the module every reader of an image row goes
 through and the actions; a change to its workflow file runs it whole. The gate's
@@ -2215,6 +2210,16 @@ The copy of every tool asset is filled here too, in the step after the image hal
 (.github/scripts/mirror-ci-tools.sh): it is the same package, under the same login, and the
 tool-fallback and tool-fallback-arm jobs read what this step filled, so that copy must
 land before them.
+
+For a recipe change, this job selects and fetches the immutable base with `edited-migrations-base.sh`.
+It passes that full SHA as both `CI_BASE_SHA` and `RECIPE_BASE` through Bazel's test environment.
+Bazel keys both values through `--test_env=CI_BASE_SHA` and `--test_env=RECIPE_BASE`; rule 10 reads `RECIPE_BASE`.
+`check_ci_images_package` runs in the checkout with `no-sandbox` and `requires-network` tags.
+It can therefore read the base Git objects, and its undeclared registry/history reads cannot reuse a cached pass.
+Rule 10 accepts old labels only for an edited recipe retaining the base's exact digest.
+Every native child must carry the base's own recipe hash.
+Current labels need no exception.
+Unreadable children, stale labels, unedited recipes and substituted digests still fail.
 
 The tree-mode image check accepts `${{ matrix.model.postgres && '<pinned image>' || '' }}`
 in a workflow service. An empty image starts no service. The checker accepts only this
@@ -3790,61 +3795,98 @@ passing no `attest_digest`, leaves it empty, so the build job runs.
 
 ## Why the browser image's build runs on a merge group too
 
-The browser-image caller runs the complete native ci-image-build.yaml workflow on every admitted non-draft run, including every merge group, without a path filter or Bazel reached-target gate.
+The browser-image caller runs `browser-image.yaml` on every admitted non-draft run, including every merge group.
+It has no path filter or Bazel reached-target gate.
 The `browser_image` output reads only scope policy: it is false on specialized two-build-only and deep-model-only dispatches and true otherwise.
 A cancelled run and a merge-group re-run attempt do not start it.
 A failed `changes` job does not suppress it.
 ci-ok reads the caller's policy output through the shared selected-job classification, so an admitted caller must succeed and an alone-dispatch skip is accepted.
-The shared workflow builds .github/docker/browser.Dockerfile and pushes it when the recorded
-digest does not carry this tree's recipe label.
-When the label matches, the native workflow skips the build and reports the existing row.
-This preserves the recipe check for the image pinned by the shard and alone jobs of
-.github/workflows/dispatch-browser.yaml.
+The workflow builds and probes a real local candidate without registry login, push or attestation.
+The browser jobs continue to consume their pinned image until a later pin-only change.
 
 ## Why the browser-image job grants every scope the called workflow declares
 
-GitHub refuses a run whose calling job grants less than the called workflow declares,
-even if a job that needs the scope would skip.
-The browser-image and pgvector-textsearch-image callers grant `contents: read` for checkout
-and `packages: write` for the build and publish jobs.
-The `prepare`, `build` and `publish` jobs need `actions: read` and `checks: write` for the ci-ok
-report step that ends each job.
-The `attest` job needs `id-token: write` and `attestations: write`.
-It runs after a successful publish even on a pull request, because a later push pins the digest
-from that run in .github/ci-images.yaml.
+GitHub refuses a caller that grants less than the called workflow declares, even if a job using that scope would skip.
+The browser and PostgreSQL candidate jobs grant only `contents: read`, `actions: read` and `checks: write`.
+Checkout needs contents read.
+Their ci-ok reports need actions read and checks write.
+Neither candidate route receives package publication, OIDC signing or attestation-write rights.
+The separate worker-image caller retains its existing permission union, including attestations write.
+Remote-cache OIDC grants remain unchanged.
 
 ## Why the pgvector-textsearch image build runs on every change
 
-This caller, like browser-image, runs the complete native image workflow on every admitted non-draft run, including every merge group.
-Neither changed paths nor Bazel reach selects it, and it has no Bazel unit.
+The inline `ci.yaml#pgvector-textsearch-image` matrix job runs on every admitted non-draft run, including every merge group.
+Neither changed paths nor Bazel reach selects it, and it has no Bazel execution unit.
 Its policy-only `pgvector_textsearch_image` output excludes specialized two-build-only and deep-model-only dispatches.
 The caller still runs if `changes` fails.
-ci-ok reads that policy output through the shared selected-job classification, so a skipped, cancelled or absent admitted caller cannot pass the verdict, while an alone-dispatch skip can.
-Its context is separate from .github/docker so its files do not change the browser image's recipe hash.
-`.github/scripts/ci_images.py` supplies the registered platforms and the recipe hash every build leg writes as a label.
-The `prepare` job reads the row once and compares the amd64 image config's label with that hash.
-A matching row skips the native build; the publish job reports the existing row's digest.
-A different or missing label runs the complete native build and publication sequence.
-The ci-images job checks that the row's digest exists and that each registered platform
-carries the correct recipe hash.
-
-Both image jobs call the same workflow to stay inside the reusable-workflow limit.
-Each call passes its own Dockerfile, context and job ID. The concurrency key includes
-the Dockerfile so one call cannot cancel the other.
+ci-ok requires an admitted caller to succeed while accepting an alone-dispatch skip.
+Each native leg builds and loads the fixed PostgreSQL candidate.
+The probe starts its actual server and queries vector and pg_textsearch.
+It never logs into a registry, pushes an image or signs an attestation.
+Its build and probe steps live in `.github/actions/pgvector-textsearch-image`.
+The job checks out the run revision to load that action, which checks out the pull request's head or the run's SHA for the candidate.
+The action always restores the run revision's `.github` before the job's final top-level ci-ok report, including after a failed probe.
 
 ## Why the CI images build on native runners
 
-Each pgvector-textsearch build leg uses a runner of its own architecture: `ubuntu-24.04` for
-`linux/amd64` and `ubuntu-24.04-arm` for `linux/arm64`.
-Each leg pushes its manifest by digest and uploads the digest as an artifact.
-The publish job reads both artifacts and creates one index. It reads the index digest from
-Buildx's metadata, not from the mutable staging tag. It gives that digest the row's tag and
-reports it for the next push to record. The attestation covers that index digest.
+Each PostgreSQL candidate and publisher leg runs on its own architecture.
+`linux/amd64` uses `ubuntu-24.04` and `linux/arm64` uses `ubuntu-24.04-arm`.
+The main-only publisher calls the PostgreSQL-only `ci-image-build.yaml`.
+Its legs push manifests by digest and upload one digest artifact each.
+The publish job verifies both native configs carry this publication's recipe before assembling their index.
+It reads the index digest from Buildx metadata, not a mutable staging tag.
+It verifies both configs through that immutable index and writes the digest-derived and recipe-derived tags.
+The `attest` job inside `ci-image-build.yaml` signs the index digest.
+It never treats a previous recipe label as a new publication.
 
-The browser build still uses one amd64 runner. Its row keeps the manifest digest, with no
-index. Jobs that run the browser image all use amd64 today, while some jobs that run the
-pgvector-textsearch service use arm64.
+The browser builder uses one amd64 runner.
+Its publisher copies the exported OCI archive with `skopeo copy --preserve-digests`.
+It hashes each registry-served raw manifest and requires the exported digest before attestation.
+The browser row keeps a manifest digest, not a multi-platform index.
 Standard hosted runners are not billed for this public repository.
+
+## Publishing and pinning registered CI images
+
+`ci_images.py` holds one registration per Dockerfile.
+Each registration fixes its build workflow, helper, entry, signer, label and native platforms.
+The browser entry and signer are `browser-image-publish.yaml`.
+The PostgreSQL entry is `pgvector-textsearch-image-publish.yaml`, but its signer is `ci-image-build.yaml`.
+Both entries run only on pushes to main and use noncancelling per-commit publication groups.
+The PostgreSQL caller grants exactly contents read, packages write, id-token write and attestations write.
+
+`recipe_inputs(dockerfile)` enumerates context files, the registered build workflow and its helper.
+`recipe_sha256` also hashes the Dockerfile path and native platform list.
+The module's bytes and entry workflow's bytes are not hashed inputs.
+Both entry trigger lists still include `ci_images.py`, the entry and every recipe input.
+`publisher_identity` and `attestation_verify_args` derive trust only from the registration.
+Verification requires the exact main-only certificate identity, repository and source ref, on a GitHub-hosted runner.
+
+1. Merge the recipe change without changing existing digests.
+   Rule 10 can retain only the immutable base pin for the recipe that change edits.
+   It executes the base's own hash implementation over the base's files, including older two-argument hash functions.
+2. Wait for both main-only publisher runs at that merge to succeed.
+   Confirm every PostgreSQL native child carries the new recipe label.
+3. From a main checkout with those recipes, run both commands:
+
+   ```sh
+   .github/scripts/mirror-ci-images.sh pin-built .github/docker/browser.Dockerfile
+   .github/scripts/mirror-ci-images.sh pin-built .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+   .github/scripts/check-ci-images.sh tree
+   ```
+
+   Each mover resolves the recipe tag, reads every native config at the immutable digest, then verifies that digest's registered main-only attestation.
+   An already-pinned digest still requires verification.
+   Any validation, platform or verification failure changes no files.
+   A missing recipe tag makes no attestation call.
+   After verification, the mover prepares all edits in memory.
+   It updates exactly the selected row's tag and digest.
+   It also replaces the complete old digest in tracked regular UTF-8 files throughout the repository.
+   This includes `.bazelrc`, configurations, Go strings and bare-digest tests.
+   It leaves other manifest rows, untracked files, binary files and symlinks unchanged.
+   It prints sorted `changed <path>` lines.
+4. Merge ONE combined pin-only pull request containing both verified moves.
+5. Add consumer package-attestation enforcement in a separate change after the pin-only pull request merges.
 
 ## The merge window worker's image is built on every change to what it builds from
 

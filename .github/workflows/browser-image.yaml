@@ -1,0 +1,192 @@
+name: Browser Image
+
+# Build and probe the candidate without publication credentials. The main-only publisher
+# requests the same build's OCI archive and publishes it in a separate job.
+on:
+  workflow_call:
+    inputs:
+      ci-ok-changes:
+        description: ci.yaml's toJSON(needs.changes); empty for the publisher
+        type: string
+        required: false
+        default: ""
+      export:
+        description: Export browser-image-oci for the main-only publisher
+        type: boolean
+        required: false
+        default: false
+    outputs:
+      digest:
+        description: Exported manifest digest
+        value: ${{ jobs.build.outputs.digest }}
+      tag:
+        description: Digest-derived row tag
+        value: ${{ jobs.build.outputs.tag }}
+      recipe-tag:
+        description: Recipe-derived lookup tag
+        value: ${{ jobs.build.outputs.recipe-tag }}
+      registry:
+        description: Package from .github/ci-images.yaml
+        value: ${{ jobs.build.outputs.registry }}
+      source:
+        description: Recipe SHA-256
+        value: ${{ jobs.build.outputs.source }}
+
+permissions:
+  contents: read
+  actions: read
+  checks: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: browser-image-${{ github.event_name }}-${{ github.event.pull_request.head.sha || github.sha }}
+      cancel-in-progress: false
+    env:
+      BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      BROWSER_CANDIDATE: browser-candidate:${{ github.sha }}
+    outputs:
+      digest: ${{ steps.export.outputs.digest }}
+      tag: ${{ steps.export.outputs.tag }}
+      recipe-tag: ${{ steps.export.outputs.recipe-tag }}
+      registry: ${{ steps.row.outputs.registry }}
+      source: ${{ steps.row.outputs.source }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILT_SHA }}
+          persist-credentials: false
+      - name: Stage the run revision's image reader
+        timeout-minutes: 1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-image-run-reader
+          sparse-checkout: .github/scripts/ci_images.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Read the package and recipe
+        id: row
+        env:
+          DOCKERFILE: .github/docker/browser.Dockerfile
+          CONTEXT: .github/docker
+        run: |
+          output=$(python3 "$GITHUB_WORKSPACE/.ci-image-run-reader/.github/scripts/ci_images.py" "$DOCKERFILE" "$CONTEXT")
+          ROW_OUTPUT="$output" python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          required = ("registry", "digest", "label", "platforms", "image-key", "source")
+          values, invalid = {}, []
+          for line in os.environ["ROW_OUTPUT"].splitlines():
+              key, separator, value = line.partition("=")
+              if not separator or key not in required or key in values:
+                  invalid.append(key or "<blank line>")
+              values[key] = value
+          missing = [key for key in required if key not in values]
+          parts = values.get("registry", "").split("/")
+          host_valid = True
+          if len(parts) > 1 and ("." in parts[0] or ":" in parts[0] or parts[0] == "localhost"):
+              host_valid = re.fullmatch(
+                  r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]+)?", parts.pop(0)
+              ) is not None
+          try:
+              platforms = json.loads(values.get("platforms", ""))
+          except json.JSONDecodeError:
+              platforms = None
+          checks = {
+              "registry": host_valid and bool(parts) and all(
+                  re.fullmatch(r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*", part) for part in parts
+              ),
+              "digest": values.get("digest", "") == "" or re.fullmatch(
+                  r"sha256:[0-9a-f]{64}", values["digest"]
+              ) is not None,
+              "label": values.get("label") == "legion.browser-image.source-sha256",
+              "platforms": platforms == ["linux/amd64"],
+              "image-key": values.get("image-key") == "browser",
+              "source": re.fullmatch(r"[0-9a-f]{64}", values.get("source", "")) is not None,
+          }
+          invalid.extend(key for key, valid in checks.items() if key in values and not valid)
+          problems = []
+          if missing:
+              problems.append("missing keys: " + ", ".join(missing))
+          if invalid:
+              problems.append("invalid keys: " + ", ".join(dict.fromkeys(invalid)))
+          if problems:
+              sys.exit("::error::Image row output has " + "; ".join(problems))
+          PY
+          printf '%s\n' "$output" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$output"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - name: Build
+        timeout-minutes: 5
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .github/docker
+          file: .github/docker/browser.Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          labels: ${{ steps.row.outputs.label }}=${{ steps.row.outputs.source }}
+          outputs: |
+            type=docker,name=${{ env.BROWSER_CANDIDATE }}
+            ${{ inputs.export && format('type=oci,dest={0}/browser-image.oci.tar', runner.temp) || '' }}
+          # No cross-run layer cache: untrusted candidates must not supply main's layers.
+      - name: Probe the image
+        timeout-minutes: 2
+        run: bash .github/scripts/browser-image.sh "$BROWSER_CANDIDATE"
+      - name: Record the exported image
+        id: export
+        if: inputs.export
+        timeout-minutes: 2
+        env:
+          ARCHIVE: ${{ runner.temp }}/browser-image.oci.tar
+          SOURCE: ${{ steps.row.outputs.source }}
+        run: |
+          digest=$(tar -xOf "$ARCHIVE" index.json | jq -r 'if (.manifests | length) == 1 then .manifests[0].digest else error("expected one manifest") end')
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo '::error::The archive has no valid manifest digest.' >&2
+            exit 1
+          fi
+          tags=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts DIGEST="$digest" python3 -c '
+          import os
+          from ci_images import BUILT, recipe_tag, row_tag
+          dockerfile = ".github/docker/browser.Dockerfile"
+          print(row_tag(BUILT, dockerfile, os.environ["DIGEST"]), recipe_tag(dockerfile, os.environ["SOURCE"]))
+          ')
+          read -r tag recipe_tag <<<"$tags"
+          printf 'digest=%s\ntag=%s\nrecipe-tag=%s\n' "$digest" "$tag" "$recipe_tag" >> "$GITHUB_OUTPUT"
+      - if: inputs.export
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: browser-image-oci
+          path: ${{ runner.temp }}/browser-image.oci.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - if: always() && inputs.ci-ok-changes != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Report ci-ok when this is the run's last job
+        if: always() && inputs.ci-ok-changes != ''
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: browser-image
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}

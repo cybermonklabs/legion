@@ -614,33 +614,6 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
     # (workflow file, job id, the gate term's exact text, the argument for it)
     (
-        ".github/workflows/ci-image-build.yaml",
-        "build",
-        "needs.prepare.outputs.publish == 'true'",
-        "the prepare job reads the amd64 config at the digest .github/ci-images.yaml's row "
-        "for the called Dockerfile pins and compares the label .github/scripts/ci_images.py's "
-        "BUILT_IMAGES registers for it with the sha256 of this build's whole recipe as this "
-        "tree holds it — the Dockerfile's path, every file of its build context directory, "
-        ".github/workflows/ci-image-build.yaml and the registered platforms, hashed by "
-        ".github/scripts/ci_images.py's recipe_sha256 — and the term is false only where the "
-        "two are equal, that is, only where the package already serves, under the digest every "
-        "consumer pins, an image built from this very recipe. The callers in "
-        ".github/workflows/ci.yaml run the complete native job on every change, with no path "
-        "filter or reached-target gate, so every change to a recipe input reaches this comparison. "
-        "The caller supplies the Dockerfile, context and job name; the shared workflow holds "
-        "the build step, its labels, outputs, platforms, provenance, build arguments and the "
-        "pins of the action and BuildKit image. The recipe hash includes that workflow and "
-        "every file of the registered context, so the comparison covers those build inputs. "
-        "What the trigger exists to guarantee, that a change "
-        "to a build input produces the image the row pins, is therefore already true wherever "
-        "the build is skipped, and this gate cannot hide a changed input, because the hash of "
-        "every input is the thing it reads. The other half of the argument is rule 10 of "
-        ".github/scripts/check-ci-images.sh: it refuses a `built:` row if any registered "
-        "platform is missing or carries any other sha256 than the tree's recipe. A head "
-        "whose recipe moved while its build was skipped is refused rather than merging quietly. "
-        "Any failure of the prepare job's registry read leaves the term true and the build runs.",
-    ),
-    (
         ".github/workflows/worker-image.yaml",
         "build",
         "steps.kept.outputs.digest == ''",
@@ -689,9 +662,27 @@ COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
         ".github/workflows/ci-image-build.yaml",
         "build",
         ".github/scripts/ci_images.py",
-        "the prepare job runs this file to choose the matrix platforms and compute the "
-        "label name and recipe hash every leg writes. The platform list is also part "
-        "of the recipe hash, so changing it cannot make the publish gate reuse an old digest.",
+        "prepare runs the staged run-revision reader over this commit's PostgreSQL recipe "
+        "to compute the label and native platforms written by every build leg.",
+    ),
+    (
+        ".github/workflows/ci-image-build.yaml",
+        "build",
+        ".github/scripts/pgvector-textsearch-image.sh",
+        "the registered helper is hashed into the recipe label written by every native leg.",
+    ),
+    (
+        ".github/workflows/browser-image.yaml",
+        "build",
+        ".github/scripts/ci_images.py",
+        "the staged run-revision reader computes the candidate's registered recipe label.",
+    ),
+    (
+        ".github/workflows/browser-image.yaml",
+        "build",
+        ".github/scripts/browser-image.sh",
+        "the build probes the candidate with this registered helper, whose bytes are hashed "
+        "into the recipe label.",
     ),
     (
         ".github/workflows/worker-image.yaml",

@@ -1,0 +1,25 @@
+name: PostgreSQL Image Publish
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/pgvector-textsearch/**
+      - .github/workflows/ci-image-build.yaml
+      - .github/scripts/pgvector-textsearch-image.sh
+      - .github/workflows/pgvector-textsearch-image-publish.yaml
+      - .github/scripts/ci_images.py
+
+permissions: {}
+concurrency:
+  group: pgvector-textsearch-image-publish-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    uses: ./.github/workflows/ci-image-build.yaml
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write

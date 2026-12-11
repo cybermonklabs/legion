@@ -374,6 +374,7 @@ jobs:
     uses: ./.github/workflows/ci-job-ci-images.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      migration-base: ${{ inputs.migration-base }}
 
   # why: .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
   tool-fallback:
@@ -982,33 +983,37 @@ jobs:
   browser-image:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.browser_image == 'true') }}
-    uses: ./.github/workflows/ci-image-build.yaml
+    uses: ./.github/workflows/browser-image.yaml
     # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
-    permissions: &image-build
+    permissions: &image-probe
       contents: read
-      packages: write
       actions: read
       checks: write
-      id-token: write
-      attestations: write
     with:
-      dockerfile: .github/docker/browser.Dockerfile
-      context: .github/docker
-      job: browser-image
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#why-the-pgvector-textsearch-image-build-runs-on-every-change
   pgvector-textsearch-image:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.pgvector_textsearch_image == 'true') }}
-    uses: ./.github/workflows/ci-image-build.yaml
-    # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
-    permissions: *image-build
-    with:
-      dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-      context: .github/pgvector-textsearch
-      job: pgvector-textsearch-image
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
+    permissions: *image-probe
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux/amd64, linux/arm64]
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pgvector-textsearch-image
+      - if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: pgvector-textsearch-image
+          changes: ${{ toJSON(needs.changes) }}
+          job-status: ${{ job.status }}
 
   # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
   merge-window-image:
