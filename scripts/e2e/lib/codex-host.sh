@@ -11,43 +11,58 @@
 # The caller sets root, work, scratch, evidence, drivers, hosts, heartbeat_ms, broker_env,
 # ENVOY_URL, NATS_URLS, codex_labels, codex_session, codex_tmux_sockets, transcripts and
 # scenario_pids, and with --real-hosts codex_bin, codex_base_url and codex_model; and defines
-# refuse, note, wait_for, isolated, close_held_fifos, register_session, told, withholds and
+# refuse, fail, note, wait_for, isolated, close_held_fifos, register_session, told, withholds and
 # clients.sh's client_fifo, client_ready and send.
+#
+# The steps of one real session's life are functions of their own, which ask less of their
+# caller: codex_build_market, codex_config, codex_install_plugin, codex_composer,
+# codex_first_prompt, codex_home_record, codex_interrupt and codex_reap. They read work (holding a
+# logs/ directory), codex_bin, codex_base_url, codex_model, codex_market_name and tmux_bin where
+# they use them, and call the caller's fail, which exits. envoy-session-delivery.sh --serve starts
+# its one Codex session with them, from a tree and a Codex home of its own.
 
 declare -A codex_transcript=()
 
-# codex_pack: release.yaml's claude_envoy_build, scripts/build.ts --codex-out then `bun pm pack`
-# of that directory, unpacked into a marketplace of the run's own: the repository's
-# (.agents/plugins/marketplace.json) with the package's npm source swapped for the unpacked
-# tarball, so each session installs the plugin under a release's name and keeps a release's state
-# directory. The control's manifest_drops leave the installed manifest's env_vars. In the default
-# mode it also compiles the stand-in `codex`, a binary of that name: the plugin's hooks find their
-# codex process by its name, and the plugin runs `codex queue` with that process's own binary.
-codex_pack() {
-  local marketplace=$root/.agents/plugins/marketplace.json tarballs drop
+# codex_build_market TREE: release.yaml's claude_envoy_build of TREE's packages/claude-envoy,
+# scripts/build.ts --codex-out then `bun pm pack` of that directory, unpacked into a marketplace of
+# the run's own, $work/codex-market: TREE's (.agents/plugins/marketplace.json) with the package's
+# npm source swapped for the unpacked tarball, so each session installs the plugin under a
+# release's name and keeps a release's state directory. Sets codex_plugin, codex_manifest,
+# codex_market_name and codex_plugin_version.
+codex_build_market() {
+  local tree=$1 marketplace=$1/.agents/plugins/marketplace.json tarballs
   jq -e 'any(.plugins[]?; .name == "codex-envoy")' "$marketplace" >/dev/null ||
-    refuse "$marketplace names no codex-envoy plugin"
+    fail "$marketplace names no codex-envoy plugin"
   mkdir -p "$work/codex-pack" "$work/codex-market/.agents/plugins" "$work/codex-market/plugins/codex-envoy"
-  (cd "$root/packages/claude-envoy" && bun scripts/build.ts --codex-out "$work/codex-envoy") \
-    >"$work/logs/build-codex-envoy.log" 2>&1 || refuse "codex-envoy did not build; see $work/logs/build-codex-envoy.log"
+  (cd "$tree/packages/claude-envoy" && bun scripts/build.ts --codex-out "$work/codex-envoy") \
+    >"$work/logs/build-codex-envoy.log" 2>&1 || fail "codex-envoy did not build; see $work/logs/build-codex-envoy.log"
   (cd "$work/codex-envoy" && bun pm pack --destination "$work/codex-pack") >"$work/logs/pack-codex-envoy.log" 2>&1 ||
-    refuse "codex-envoy did not pack; see $work/logs/pack-codex-envoy.log"
+    fail "codex-envoy did not pack; see $work/logs/pack-codex-envoy.log"
   tarballs=("$work"/codex-pack/*.tgz)
   { [ "${#tarballs[@]}" = 1 ] && [ -f "${tarballs[0]}" ]; } ||
-    refuse "packing codex-envoy left no one tarball in $work/codex-pack"
+    fail "packing codex-envoy left no one tarball in $work/codex-pack"
   codex_plugin=$work/codex-market/plugins/codex-envoy
   tar xzf "${tarballs[0]}" -C "$codex_plugin" --strip-components=1
   codex_manifest=$codex_plugin/.codex-plugin/plugin.json
   { [ -r "$codex_manifest" ] && [ -r "$codex_plugin/dist/envoy-channel.js" ]; } ||
-    refuse "the packed codex-envoy holds no .codex-plugin/plugin.json and dist/envoy-channel.js"
-  for drop in "${manifest_drops[@]}"; do
-    jq --arg v "$drop" '.mcpServers.envoy.env_vars -= [$v]' "$codex_manifest" >"$work/codex-manifest.json"
-    mv "$work/codex-manifest.json" "$codex_manifest"
-  done
+    fail "the packed codex-envoy holds no .codex-plugin/plugin.json and dist/envoy-channel.js"
   codex_market_name=$(jq -r .name "$marketplace")
   jq '.plugins |= map(if .name == "codex-envoy" then .source = {source: "local", path: "./plugins/codex-envoy"} else . end)' \
     "$marketplace" >"$work/codex-market/.agents/plugins/marketplace.json"
   codex_plugin_version=$(jq -r .version "$codex_manifest")
+}
+
+# codex_pack: codex_build_market of this checkout. The control's manifest_drops leave the
+# installed manifest's env_vars. In the default mode it also compiles the stand-in `codex`, a
+# binary of that name: the plugin's hooks find their codex process by its name, and the plugin runs
+# `codex queue` with that process's own binary.
+codex_pack() {
+  local drop
+  codex_build_market "$root"
+  for drop in "${manifest_drops[@]}"; do
+    jq --arg v "$drop" '.mcpServers.envoy.env_vars -= [$v]' "$codex_manifest" >"$work/codex-manifest.json"
+    mv "$work/codex-manifest.json" "$codex_manifest"
+  done
   if jq -e '.mcpServers.envoy.env_vars | index("NATS_AUTH")' "$codex_manifest" >/dev/null; then
     codex_names_nats_auth=true
   else
@@ -118,7 +133,7 @@ codex_start_standins() {
 # Codex's environment and never in an argv or a file of Codex's. Each session's id is the one Codex
 # mints, read from the record its SessionStart hook writes, and the pod is registered for it then.
 codex_start_real() {
-  local label base installed sock record codex_cache
+  local label base sock record codex_cache
   tmux_bin=$(command -v tmux)
   codex_cache=${XDG_CACHE_HOME:-$HOME/.cache}
   mkdir -p "$codex_cache"
@@ -135,28 +150,8 @@ codex_start_real() {
     base=$codex_root/$label
     mkdir -p "$base/codex-home" "$base/home" "$base/cwd" "$base/tmp"
     codex_envoy "$label" "$base/home"
-    jq -rn --arg model "$codex_model" --arg url "$codex_base_url" --arg cwd "$base/cwd" '
-      "model = \($model | tojson)",
-      "model_provider = \"ncs\"",
-      "approval_policy = \"never\"",
-      "sandbox_mode = \"read-only\"",
-      "[model_providers.ncs]",
-      "name = \"ncs\"",
-      "base_url = \($url | tojson)",
-      "wire_api = \"responses\"",
-      "env_key = \"NCS_CODEX_MODEL_KEY\"",
-      "requires_openai_auth = false",
-      "[projects.\($cwd | tojson)]",
-      "trust_level = \"trusted\""' >"$base/codex-home/config.toml"
-    (isolated PATH="$PATH" HOME="$base/home" CODEX_HOME="$base/codex-home" TMPDIR="$base/tmp" -- \
-      "$codex_bin" plugin marketplace add "$work/codex-market") >>"$work/logs/$label-install.log" 2>&1 ||
-      refuse "codex plugin marketplace add failed for $label; see $work/logs/$label-install.log"
-    (isolated PATH="$PATH" HOME="$base/home" CODEX_HOME="$base/codex-home" TMPDIR="$base/tmp" -- \
-      "$codex_bin" plugin add "codex-envoy@$codex_market_name") >>"$work/logs/$label-install.log" 2>&1 ||
-      refuse "codex plugin add failed for $label; see $work/logs/$label-install.log"
-    installed=$base/codex-home/plugins/cache/$codex_market_name/codex-envoy/$codex_plugin_version
-    cmp -s "$codex_manifest" "$installed/.codex-plugin/plugin.json" ||
-      refuse "codex plugin add installed no copy of the packed manifest at $installed; see $work/logs/$label-install.log"
+    codex_config "$base/codex-home" "$base/cwd" ncs NCS_CODEX_MODEL_KEY
+    codex_install_plugin "$label" "$base/codex-home" "$base/home" "$base/tmp" "$work/logs/$label-install.log"
     sock=$codex_tmux_dir/$label
     (isolated PATH="$PATH" HOME="$base/home" CODEX_HOME="$base/codex-home" TMPDIR="$base/tmp" \
       TERM=xterm-256color LANG=C.UTF-8 NCS_CODEX_MODEL_KEY="$(<"$work/codex-model-key")" \
@@ -172,10 +167,7 @@ codex_start_real() {
       refuse "Codex showed no prompt for $label: $("$tmux_bin" -S "$sock" capture-pane -p -t codex 2>&1 | tail -n 15)"
     # Codex has started the plugin's server, which waits for the record the first prompt writes.
     codex_keep_server_env "$label"
-    # One turn of its own first: Codex runs SessionStart at a session's first prompt.
-    "$tmux_bin" -S "$sock" send-keys -t codex -l 'Reply with the one word: ready.'
-    sleep 0.5
-    "$tmux_bin" -S "$sock" send-keys -t codex Enter
+    codex_first_prompt "$sock"
   done
   for label in "${codex_labels[@]}"; do
     wait_for 120 codex_record "$label" >/dev/null ||
@@ -190,6 +182,42 @@ codex_start_real() {
   done
 }
 
+# codex_config CODEX_HOME CWD PROVIDER ENV_KEY: CODEX_HOME's config.toml. Codex runs codex_model
+# on the route codex_base_url names through a provider of its own, PROVIDER (a bare TOML key),
+# whose key is in the variable ENV_KEY names, so the key is in Codex's environment and never in an
+# argv or a file of Codex's. It asks no approval, runs commands read-only and trusts CWD, so no
+# screen of its start waits for an answer about them.
+codex_config() {
+  jq -rn --arg model "$codex_model" --arg url "$codex_base_url" --arg cwd "$2" --arg provider "$3" --arg env_key "$4" '
+    "model = \($model | tojson)",
+    "model_provider = \($provider | tojson)",
+    "approval_policy = \"never\"",
+    "sandbox_mode = \"read-only\"",
+    "[model_providers.\($provider)]",
+    "name = \($provider | tojson)",
+    "base_url = \($url | tojson)",
+    "wire_api = \"responses\"",
+    "env_key = \($env_key | tojson)",
+    "requires_openai_auth = false",
+    "[projects.\($cwd | tojson)]",
+    "trust_level = \"trusted\""' >"$1/config.toml"
+}
+
+# codex_install_plugin LABEL CODEX_HOME HOME TMP LOG: the plugin installed into CODEX_HOME from the
+# run's marketplace with Codex's own commands, run with HOME, TMP as TMPDIR (Codex refuses its
+# helper binaries in a Codex home under TMPDIR) and nothing else of this shell's but PATH, their
+# output appended to LOG; it fails, naming the session LABEL, unless Codex installed a copy of the
+# packed manifest.
+codex_install_plugin() {
+  local installed=$2/plugins/cache/$codex_market_name/codex-envoy/$codex_plugin_version
+  (env -i PATH="$PATH" HOME="$3" CODEX_HOME="$2" TMPDIR="$4" "$codex_bin" plugin marketplace add "$work/codex-market") \
+    >>"$5" 2>&1 || fail "codex plugin marketplace add failed for $1; see $5"
+  (env -i PATH="$PATH" HOME="$3" CODEX_HOME="$2" TMPDIR="$4" "$codex_bin" plugin add "codex-envoy@$codex_market_name") \
+    >>"$5" 2>&1 || fail "codex plugin add failed for $1; see $5"
+  cmp -s "$codex_manifest" "$installed/.codex-plugin/plugin.json" ||
+    fail "codex plugin add installed no copy of the packed manifest at $installed; see $5"
+}
+
 # codex_composer SOCKET: Codex's terminal shows its prompt and has loaded its model, so it takes
 # what is typed: a prompt typed while the header still says `model: loading` is lost (measured on
 # 0.154.0).
@@ -199,9 +227,23 @@ codex_composer() {
   grep -q 'Ask Codex' <<<"$pane" && ! grep -qE 'model: +loading' <<<"$pane"
 }
 
+# codex_first_prompt SOCKET: one turn of its own typed into that Codex's terminal, which the
+# session needs first: Codex runs SessionStart at a session's first prompt.
+codex_first_prompt() {
+  "$tmux_bin" -S "$1" send-keys -t codex -l 'Reply with the one word: ready.'
+  sleep 0.5
+  "$tmux_bin" -S "$1" send-keys -t codex Enter
+}
+
+# codex_home_record CODEX_HOME: the record the plugin's SessionStart hook wrote for the real session
+# of that Codex home.
+codex_home_record() {
+  compgen -G "$1/plugins/data/codex-envoy-$codex_market_name/codex-sessions/*.json"
+}
+
 # codex_record LABEL: the record the plugin's SessionStart hook wrote for that real session.
 codex_record() {
-  compgen -G "$codex_root/$1/codex-home/plugins/data/codex-envoy-$codex_market_name/codex-sessions/*.json"
+  codex_home_record "$codex_root/$1/codex-home"
 }
 
 # codex_received LABEL MARKER: a real Codex session's own transcript names MARKER: the turn
@@ -290,27 +332,39 @@ codex_transcripts_in_evidence() {
   done
 }
 
-# codex_stop: at the teardown, each real Codex's terminal kept whole for the evidence (Codex keeps
-# no log of its own unless asked), then two ^Cs, which quit Codex and close its plugin's MCP
-# server's stdin, so the server deregisters its session; a Codex still up 15 s later goes with its
-# tmux server. A stand-in session stops with the other clients, when its input ends.
+# codex_stop: at the teardown, each real Codex's terminal kept whole for the evidence and quit
+# (codex_interrupt), every one before any is waited for (codex_reap). A stand-in session stops with
+# the other clients, when its input ends.
 codex_stop() {
   local sock
   [ "${#codex_tmux_sockets[@]}" = 0 ] && return 0
   mkdir -p "$evidence/sessions"
   for sock in "${codex_tmux_sockets[@]}"; do
-    "$tmux_bin" -S "$sock" capture-pane -p -S - -t codex >"$evidence/sessions/${sock##*/}-pane.txt" 2>&1
-    "$tmux_bin" -S "$sock" send-keys -t codex C-c 2>/dev/null
-    sleep 0.5
-    "$tmux_bin" -S "$sock" send-keys -t codex C-c 2>/dev/null
+    codex_interrupt "$sock" "$evidence/sessions/${sock##*/}-pane.txt"
   done
   for sock in "${codex_tmux_sockets[@]}"; do
-    for _ in $(seq 1 75); do
-      "$tmux_bin" -S "$sock" has-session -t codex 2>/dev/null || break
-      sleep 0.2
-    done
-    "$tmux_bin" -S "$sock" kill-server 2>/dev/null
+    codex_reap "$sock"
   done
+}
+
+# codex_interrupt SOCKET PANE: that Codex's terminal kept whole in the file PANE (Codex keeps no log
+# of its own unless asked), then two ^Cs, which quit Codex and close its plugin's MCP server's
+# stdin, so the server deregisters its session.
+codex_interrupt() {
+  "$tmux_bin" -S "$1" capture-pane -p -S - -t codex >"$2" 2>&1
+  "$tmux_bin" -S "$1" send-keys -t codex C-c 2>/dev/null
+  sleep 0.5
+  "$tmux_bin" -S "$1" send-keys -t codex C-c 2>/dev/null
+}
+
+# codex_reap SOCKET: up to 15 s for that Codex to quit, then its tmux server killed, the Codex still
+# up with it.
+codex_reap() {
+  for _ in $(seq 1 75); do
+    "$tmux_bin" -S "$1" has-session -t codex 2>/dev/null || break
+    sleep 0.2
+  done
+  "$tmux_bin" -S "$1" kill-server 2>/dev/null
 }
 
 # codex_clean: the stand-in sessions' transcripts, which the plugin read, kept in the evidence, and

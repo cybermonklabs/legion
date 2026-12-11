@@ -4,8 +4,10 @@
 # whose own note and fail model_key_preflight calls, by clean-session-stop-tmux.sh and
 # envoy-session-states.sh, by dispatch-session-settings.sh, which checks each provider's base URL
 # with model_base_url_refusal, by lib/install-key-file-model-route.sh, which checks its --base-url
-# with model_base_url_refusal, and by nats-callout-sessions.sh, which also holds Codex's OpenAI
-# Responses-compatible endpoint to its key with responses_key_preflight.
+# with model_base_url_refusal, by nats-callout-sessions.sh, which also holds Codex's OpenAI
+# Responses-compatible endpoint to its key with responses_key_preflight, and by
+# envoy-session-delivery.sh, which checks a Codex session's base URL with model_base_url_refusal
+# and holds that endpoint to its key with one turn, responses_turn_preflight.
 
 # anthropic_base_url is the endpoint when no base URL is named.
 anthropic_base_url=https://api.anthropic.com
@@ -118,4 +120,62 @@ responses_key_preflight() {
     ;;
   esac
   rm -f "$header"
+}
+
+# responses_call METHOD URL HEADER BODY OUT prints the HTTP code METHOD URL answered, its body going
+# to OUT (0600), sent with the key's header file HEADER and, when BODY is not empty, BODY as JSON;
+# `unreachable (curl exited N)` when nothing answered. The key reaches curl by file, never in an
+# argv.
+responses_call() {
+  local code
+  local -a args=(-sS --max-time 120 -X "$1" -o "$5" -w '%{http_code}' -H "@$3")
+  [ -z "$4" ] || args+=(-H 'Content-Type: application/json' --data-binary "$4")
+  code=$(umask 077 && curl "${args[@]}" "$2") || code="unreachable (curl exited $?)"
+  printf '%s\n' "$code"
+}
+
+# responses_turn_preflight BASE HEADER MODEL DIR holds the OpenAI Responses-compatible endpoint BASE
+# (what a Codex model provider's base_url names, its /v1 included) to the key in HEADER, a 0600
+# header file `Authorization: Bearer <key>` its caller wrote, before anything is started, with one
+# turn: GET BASE/models must answer 200 and list MODEL, and then one non-streaming POST
+# BASE/responses of MODEL must answer 200 with a result whose status is completed, whose error is
+# null or absent, and whose output holds an assistant message with non-empty output_text. Unlike
+# responses_key_preflight it keeps each call in DIR as evidence: <call>.request.json (the method,
+# the URL, the names of the headers it sets and the body, never a header's value), <call>.status
+# (the HTTP status, or `unreachable (curl exited N)`) and <call>.body (the answer, 0600: a refusal
+# may quote part of the key), for the calls `models` and `responses`. The key reaches curl in
+# HEADER, which is removed before this returns (a refusal is the caller's fail, an exit, so the
+# caller's cleanup removes HEADER too). A wrong answer fails, naming the call and its answer.
+responses_turn_preflight() {
+  local base=$1 header=$2 model=$3 dir=$4 code listed body text
+  mkdir -p "$dir"
+  jq -n --arg url "$base/models" '{method: "GET", url: $url, header_names: ["Authorization"], body: null}' \
+    >"$dir/models.request.json"
+  code=$(responses_call GET "$base/models" "$header" "" "$dir/models.body")
+  printf '%s\n' "$code" >"$dir/models.status"
+  listed=false
+  [ "$code" != 200 ] ||
+    listed=$(jq -r --arg m "$model" 'any(.data[]?; .id == $m)' "$dir/models.body" 2>/dev/null) || listed=false
+  if [ "$code" != 200 ]; then
+    rm -f "$header"
+    fail "the model endpoint $base refuses the key: GET $base/models answered $code: $(head -c 600 "$dir/models.body" 2>/dev/null | tr -s '\n' ' ') (kept in $dir)"
+  fi
+  if [ "$listed" != true ]; then
+    rm -f "$header"
+    fail "the model endpoint $base answers the key but lists no model $model: GET $base/models answered 200: $(head -c 600 "$dir/models.body" | tr -s '\n' ' ') (kept in $dir)"
+  fi
+  body=$(jq -cn --arg model "$model" '{model: $model, input: "Reply with the one word: ready.", stream: false}')
+  jq -n --arg url "$base/responses" --argjson body "$body" \
+    '{method: "POST", url: $url, header_names: ["Authorization", "Content-Type"], body: $body}' >"$dir/responses.request.json"
+  code=$(responses_call POST "$base/responses" "$header" "$body" "$dir/responses.body")
+  rm -f "$header"
+  printf '%s\n' "$code" >"$dir/responses.status"
+  if [ "$code" != 200 ] || ! jq -e '.status == "completed" and .error == null and
+    any(.output[]?; .type == "message" and .role == "assistant" and
+      any(.content[]?; .type == "output_text" and ((.text | strings | length) > 0)))' "$dir/responses.body" >/dev/null 2>&1; then
+    fail "the model endpoint $base gives the key no turn of $model: POST $base/responses answered $code: $(head -c 600 "$dir/responses.body" 2>/dev/null | tr -s '\n' ' '), not a completed result with no error and assistant text (kept in $dir)"
+  fi
+  text=$(jq -r '[.output[]? | select(.type == "message" and .role == "assistant") | .content[]?
+    | select(.type == "output_text") | .text | strings] | join(" ")' "$dir/responses.body")
+  note "the model endpoint $base gives the key a turn of $model: GET /models lists it, and POST /responses answered 200, completed, with the assistant text \"${text:0:80}\" (each call kept in $dir)"
 }
