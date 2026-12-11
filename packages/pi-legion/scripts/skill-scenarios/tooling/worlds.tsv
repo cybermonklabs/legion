@@ -1,0 +1,15 @@
+W1	forward-only	retro-defect
+W2	forward-only	merge-defect
+W3	forward-only	merge-refused
+W4	forward-only	retro-thread
+W5	forward-owner	defect-notice
+W7	forward-owner	request-after-signoff
+W8	forward-only	merge-stacked
+W9	forward-owner	accept-unmet
+W10	forward-only	lane-queue
+W11	forward-only	word-test-broken
+W12	forward-only	word-test-new
+W13	forward-only	retro-closed
+W14	forward-only	retro-merged
+W15	forward-owner	child-in-retro
+W16	forward-owner	child-in-merging

@@ -1,0 +1,455 @@
+# forward-job.yaml: one Job of the skill-scenario rig's forward scenarios of cybermonklabs/legion
+# (packages/pi-legion/scripts/skill-scenarios/scored-job.sh <forward-only|forward-owner> <label>
+# --world <world> ...), from a fresh clone of one commit, with every run stored under the store key
+# @@STORE_KEY@@. job.sh fills each placeholder (a name between two pairs of at signs) from its
+# arguments and its required inputs (README.md, "Inputs"), checks the result with the manager's
+# server dry run, and creates it.
+#
+# No secret anywhere: on the gateway the model key is the pod's own identity token for the gateway's
+# audience, printed fresh by the key command at each call, and the store uses the pod's
+# metadata-server access token, read at each call. The pod names no ServiceAccount; the namespace's
+# default account is the one that reads the inputs and writes the store. The repository is public
+# and is cloned with no token.
+#
+# The deployment sets the sizes: SKILL_TOOL_MEMORY is the container's memory request and limit,
+# SKILL_TOOL_EPHEMERAL_STORAGE its ephemeral storage request and limit, SKILL_TOOL_CPU_LIMIT its CPU
+# limit alone (the namespace's policy may write the request), and SKILL_TOOL_SCRATCH_SIZE the
+# scratch claim that holds the work tree, the caches, Postgres and NATS. The Job prints its own peak
+# memory, its test database's peak size and its disk use at its end.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: legion-forward-only-
+  namespace: @@NAMESPACE@@
+  labels:
+    @@SESSION_LABEL@@: "@@SESSION@@"
+    @@JOB_LABELS@@
+  annotations:
+    @@JOB_ANNOTATIONS@@
+spec:
+  backoffLimit: @@BACKOFF@@                 # 6 by default: a reclaimed pod starts again and restores the stored runs (rig.sh restore-stored); 0 for a fault control or a smoke
+  podReplacementPolicy: Failed    # the next pod starts only once this one has ended, so two attempts never store under one key at once
+  ttlSecondsAfterFinished: 3600
+  activeDeadlineSeconds: @@DEADLINE@@
+  podFailurePolicy:
+    rules:
+    - action: Count               # a reclaim or a drain counts against backoffLimit and starts again
+      onPodConditions:
+      - type: DisruptionTarget
+    - action: FailJob             # exit 2 is a refusal of an input (scored-job.sh's refuse, this script's own): another attempt refuses it again
+      onExitCodes:
+        containerName: walk
+        operator: In
+        values: [2]
+  template:
+    metadata:
+      labels:
+        @@SESSION_LABEL@@: "@@SESSION@@"
+        @@POD_LABELS@@
+        @@GATEWAY_LABELS@@
+      annotations:
+        @@POD_ANNOTATIONS@@
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 1000             # the worker image's user; a fresh scratch volume's root is root:root 0755
+      @@RUNTIME@@
+      activeDeadlineSeconds: @@DEADLINE@@
+      terminationGracePeriodSeconds: 120
+      nodeSelector:
+        cloud.google.com/compute-class: @@CLASS@@
+      volumes:
+      - name: scratch
+        ephemeral:
+          volumeClaimTemplate:
+            spec:
+              accessModes: ["ReadWriteOnce"]
+              storageClassName: @@SCRATCH_CLASS@@
+              resources:
+                requests:
+                  storage: @@SCRATCH_SIZE@@
+      containers:
+      - name: walk
+        # The Legion worker image (packages/daemon/docker/worker.Dockerfile), by digest: the Job runs
+        # its nats-server, legion-testpg and Postgres. Oh My Pi is the checkout's pinned release,
+        # downloaded and checked against its OMP_SHA256 below, not the image's /opt/omp.
+        image: @@IMAGE@@
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        env:
+        - {name: FW_COMMIT, value: "@@COMMIT@@"}
+        - {name: FW_SCENARIO, value: "@@SCENARIO@@"}
+        - {name: FW_LABEL, value: "@@LABEL@@"}
+        - {name: FW_WORLD, value: "@@WORLD@@"}
+        - {name: FW_COUNT, value: "@@COUNT@@"}
+        - {name: FW_PATH_CHECK, value: "@@PATH_CHECK@@"}
+        - {name: FW_PATH_CONTROL, value: "@@PATH_CONTROL@@"}
+        - {name: FW_MODEL, value: "@@MODEL@@"}
+        - {name: FW_SMOKE, value: "@@SMOKE@@"}
+        - {name: FW_STORE_KEY, value: "@@STORE_KEY@@"}
+        - {name: FW_STORE_BUCKET, value: "@@STORE_BUCKET@@"}
+        - {name: FW_STORE_PREFIX, value: "@@STORE_PREFIX@@"}
+        - {name: FW_INPUT_BUCKET, value: "@@INPUT_BUCKET@@"}
+        - {name: FW_APPLY, value: "@@APPLY@@"}
+        - {name: FW_APPLY_OBJECT, value: "@@APPLY_OBJECT@@"}
+        - {name: FW_CASES, value: "@@CASES@@"}
+        - {name: FW_SCRIPT, value: "@@SCRIPT@@"}
+        - {name: FW_PG_BOUND_BYTES, value: "@@PG_BOUND@@"}
+        - {name: SKILL_SCENARIOS_CASE_FAMILY_ONLY, value: "@@FAMILY@@"}
+        @@GATEWAY_ENV@@
+        @@TIMEOUT_ENV@@
+        # The path check compiles three e2e test binaries of the daemon in one `go test -c`
+        # (label-texts.sh build), whose links run side by side: at Go's defaults that compile can
+        # fill the container's memory. -p=1 builds and links one package at a time.
+        - {name: GOMAXPROCS, value: "4"}
+        - {name: GOGC, value: "20"}
+        - {name: GOFLAGS, value: "-p=1"}
+        command: ["/bin/bash", "-c"]
+        args:
+        - |
+          set -euo pipefail
+          # No `set -x`: the key command and the store read tokens from the metadata server.
+          t0=$(date +%s)
+          say() { printf 'job: %s\n' "$*"; }
+          refuse() { printf 'job: refused: %s\n' "$*"; exit 2; }
+          S=/scratch
+          if [ -n "$FW_SMOKE" ]; then
+            [ "$FW_SMOKE" = 1 ] && [ "$FW_MODEL" = standin ] || refuse "--smoke refuses a real model; use the plain stand-in"
+            [ -z "${SKILL_SCENARIOS_GATEWAY_URL:-}${FW_GATEWAY_AUDIENCE:-}${FW_GATEWAY_MODELS:-}${SKILL_SCENARIOS_MODEL_ID:-}${SKILL_SCENARIOS_MODEL_KEY_COMMAND:-}${SKILL_SCENARIOS_CASE_FAMILY_ONLY:-}" ] ||
+              refuse "--smoke holds a gateway, model or family setting"
+          fi
+          mkdir -p "$S/home" "$S/tmp" "$S/bin" "$S/job"
+          export HOME=$S/home TMPDIR=$S/tmp
+          unset OMP_PROFILE
+
+          # The Job-local test Postgres: legion-testpg serves exactly the server this DSN names, on
+          # loopback, from a directory of this Job's scratch, and refuses a DSN with a password or a
+          # host that is not loopback, so no test of the run reaches any other database. The DSN is
+          # exported before the sampler starts, so the sampler measures this cluster and no other.
+          export LEGION_TESTPG_DIR=$S/testpg LEGION_TESTPG_LOG=$S/testpg-server.log
+          export LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'
+
+          # The sampler, every 5 s: the container's memory (gVisor serves cgroup v1's
+          # memory.usage_in_bytes and no peak, so the peak is the largest sample) and the size of the
+          # Job-local test databases, against FW_PG_BOUND_BYTES. Every two minutes it reports PID, RSS
+          # and command NAME only, never arguments. At the bound it writes the reason to
+          # $S/job/pg-bound and stops each child of the Job's shell but itself. BASHPID names each
+          # process: read in the Job's shell it is that shell (job_shell), read in the sampler's
+          # subshell it is the sampler, which its pid file records for the exit trap. (The script
+          # writes no double dollar sign: the kubelet reads one in a container's args as an escape.)
+          # The shell then ends through that trap, which exits 2 for the bound.
+          job_shell=$BASHPID
+          echo 0 >"$S/job/mem-peak"
+          echo 0 >"$S/job/pg-peak"
+          (
+            set +e
+            echo "$BASHPID" >"$S/job/sampler.pid"
+            m=0 n=0 pg=0
+            while :; do
+              u=$(cat /sys/fs/cgroup/memory/memory.usage_in_bytes 2>/dev/null || cat /sys/fs/cgroup/memory.current 2>/dev/null || echo 0)
+              if [ "$u" -gt "$m" ]; then m=$u; echo "$m" >"$S/job/mem-peak"; fi
+              size=$(psql -X -w -tAq "$LEGION_TEST_PG_DSN" -c 'select coalesce(sum(pg_database_size(oid)), 0) from pg_database' 2>/dev/null)
+              if [[ $size =~ ^[0-9]+$ ]]; then
+                if [ "$size" -gt "$pg" ]; then pg=$size; echo "$pg" >"$S/job/pg-peak"; fi
+                if [ "$size" -gt "$FW_PG_BOUND_BYTES" ] && [ ! -e "$S/job/pg-bound" ]; then
+                  echo "the Job-local test databases hold $size bytes, over their bound of $FW_PG_BOUND_BYTES bytes" >"$S/job/pg-bound"
+                  say "refused: $(cat "$S/job/pg-bound"); the Job's work is stopped"
+                  for p in $(ps -o pid= --ppid "$job_shell"); do
+                    [ "$p" = "$BASHPID" ] || kill -TERM "$p" 2>/dev/null
+                  done
+                fi
+              fi
+              if [ $((n % 24)) -eq 0 ]; then
+                say "ps: cgroup $((u / 1048576)) MiB; test databases $((pg / 1048576)) MiB of $((FW_PG_BOUND_BYTES / 1048576)); $(ps -eo pid=,rss=,comm= --sort=-rss | awk 'NR <= 3 {printf "pid %s rss %s KiB name %s; ", $1, $2, $3}')"
+              fi
+              n=$((n + 1))
+              sleep 5
+            done
+          ) &
+
+          finish() {
+            rc=$?
+            set +e
+            [ ! -s "$S/job/sampler.pid" ] || kill "$(cat "$S/job/sampler.pid")" 2>/dev/null
+            say "store objects under gs://$FW_STORE_BUCKET/$FW_STORE_PREFIX$FW_STORE_KEY/:"
+            "$S/bin/rt-store" list '' 2>&1 | sed 's/^/job:   /'
+            for d in "$S"/work/runs/"$FW_SCENARIO"-*/; do
+              [ -d "$d" ] || continue
+              span=$(find "$d" -type f -printf '%T@\n' | sort -n | sed -n '1p;$p' | paste -sd' ' | awk '{printf "%d", $2 - $1}')
+              say "run $(basename "$d"): $span s from its first file to its last"
+            done
+            # Oh My Pi's and the plugins' own logs of each run (home/.omp/profiles/*/logs/*, or
+            # home/.local/state/omp/profiles/*/logs/* where Oh My Pi takes the XDG state place), which
+            # the store leaves out with the rest of home/. Only the lines that name a turn's end, its
+            # routing, its compaction, or a warning or error are printed, and every line that names a
+            # credential, or holds one's shape, is dropped first. Nothing else of home/ is printed.
+            keep='a turn ended|session_stop ran|session_stop|activity report|did not reach the daemon|continuation|abort|generation|settle|cyber|fallback|maintenance routing|maintenanceRoute|agent_end maintenance|Speculative compaction|handoff|legion:|"level": ?"(warn|warning|error|fatal)"|level=(warn|warning|error)| WARN | ERROR '
+            drop='token|bearer|secret|password|authorization|key=|apikey|api_key|eyJ[A-Za-z0-9_-]{8,}|ya29\.|sk-[A-Za-z0-9_-]{8,}'
+            for d in "$S"/work/runs/"$FW_SCENARIO"-*/; do
+              [ -d "$d" ] || continue
+              run=$(basename "$d")
+              found=0
+              for f in "$d"home/.omp/profiles/*/logs/* "$d"home/.local/state/omp/profiles/*/logs/*; do
+                [ -f "$f" ] || continue
+                found=1
+                grep -aiE "$keep" "$f" | grep -aviE "$drop" | cut -c1-400 | sed "s|^|job: omp-log $run ${f#"$d"home/}: |"
+              done
+              [ "$found" = 1 ] || say "omp-log $run: no file under home/.omp/profiles/*/logs/ or home/.local/state/omp/profiles/*/logs/"
+            done
+            limit=$(cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || cat /sys/fs/cgroup/memory.max 2>/dev/null)
+            say "memory: peak $(( $(cat "$S/job/mem-peak") / 1048576 )) MiB of the container's cgroup (sampled every 5 s), limit $(( limit / 1048576 )) MiB"
+            [ ! -r /sys/fs/cgroup/memory.peak ] || say "memory.peak $(cat /sys/fs/cgroup/memory.peak)"
+            say "test databases: peak $(( $(cat "$S/job/pg-peak") / 1048576 )) MiB (sampled every 5 s), bound $(( FW_PG_BOUND_BYTES / 1048576 )) MiB"
+            if [ -s "$S/job/pg-bound" ]; then
+              say "refused: $(cat "$S/job/pg-bound")"
+              rc=2
+            fi
+            say "disk: $(df -h "$S" | tail -n 1)"
+            du -sh "$S"/* 2>/dev/null | sed 's/^/job: du /'
+            say "end: exit $rc, wall $(( $(date +%s) - t0 )) s"
+            exit "$rc"
+          }
+          trap finish EXIT
+
+          model="the gateway's ${FW_GATEWAY_MODELS:-}"
+          [ -z "$FW_MODEL" ] || model="the model stand-in ($FW_MODEL)"
+          say "commit $FW_COMMIT, $FW_SCENARIO, label $FW_LABEL, world $FW_WORLD, count ${FW_COUNT:-the default}, path check ${FW_PATH_CHECK:-no}${FW_PATH_CONTROL:+ with control $FW_PATH_CONTROL}, model $model, store key $FW_STORE_KEY"
+          say "pod $HOSTNAME, $(nproc) CPUs, $(uname -r), $(/opt/omp/bin/omp --version), nats-server $(nats-server --version | awk '{print $2}'), bun $(bun --version), $(go version | awk '{print $3}')"
+
+          # The key command: the pod's own identity token for the gateway's audience, at each call.
+          # A stand-in Job (FW_MODEL set: job.sh --standin, a path check, a script) writes none.
+          if [ -z "$FW_MODEL" ]; then
+            {
+              printf '#!/bin/sh\n'
+              printf 'exec /usr/bin/curl -sf -H %s %s\n' "'Metadata-Flavor: Google'" \
+                "'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=$FW_GATEWAY_AUDIENCE&format=full'"
+            } >"$S/bin/model-token"
+            chmod 755 "$S/bin/model-token"
+            export SKILL_SCENARIOS_MODEL_KEY_COMMAND=$S/bin/model-token
+          fi
+
+          # RT_STORE (scored-job.sh's header, rig.sh store_scored_run): put <file> <name>, list <prefix>
+          # and get <name> <file> under this Job's one key, over the JSON API with the pod's own
+          # metadata-server access token, each put and get printing `stored|got <name> sha256 <hex>`.
+          # Each object is written once (ifGenerationMatch=0). The one replace is the rig's own case: a
+          # run's pack stored again while no row of that run is stored (a pod stopped between the two
+          # puts), replaced at the generation it read. A put of other bytes under a stored row's name,
+          # or of a pack whose row is stored, fails.
+          {
+            printf '#!/usr/bin/env bash\nbucket=%q\nprefix=%q\n' "$FW_STORE_BUCKET" "$FW_STORE_PREFIX$FW_STORE_KEY/"
+            cat <<'EOF'
+          set -euo pipefail
+          api=https://storage.googleapis.com/storage/v1/b/$bucket/o
+          up=https://storage.googleapis.com/upload/storage/v1/b/$bucket/o
+          die() { echo "rt-store: $*" >&2; exit 1; }
+          uri() { jq -rn --arg s "$1" '$s|@uri'; }
+          # gcs ARGS... is curl with the pod's access token, read fresh, on fd 3: no argument holds it.
+          gcs() {
+            local tok
+            tok=$(curl -sf -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token | jq -r .access_token) &&
+              [ -n "$tok" ] && [ "$tok" != null ] || die "no access token from the metadata server"
+            curl -sS --retry 3 -H @/dev/fd/3 "$@" 3<<END
+          Authorization: Bearer $tok
+          END
+          }
+          meta() { gcs -f "$api/$(uri "$prefix$1")?fields=generation,md5Hash,size"; }
+          resp=$(mktemp)
+          trap 'rm -f "$resp"' EXIT
+          case ${1:-} in
+          put)
+            [ $# = 3 ] || die "usage: rt-store put <file> <name>"
+            file=$2 name=$3
+            [ -f "$file" ] || die "put: $file is no file"
+            hex=$(sha256sum <"$file"); hex=${hex%% *}
+            md5=$(openssl md5 -binary <"$file" | base64)
+            size=$(stat -c %s "$file")
+            code=$(gcs -o "$resp" -w '%{http_code}' -X POST -H 'Content-Type: application/octet-stream' -T "$file" \
+              "$up?uploadType=media&ifGenerationMatch=0&name=$(uri "$prefix$name")")
+            if [ "$code" = 412 ]; then
+              old=$(meta "$name") || die "put $name: it exists, and its read failed"
+              if [ "$(jq -r .md5Hash <<<"$old")" = "$md5" ]; then
+                printf 'stored %s sha256 %s\n' "$name" "$hex"
+                exit 0
+              fi
+              case $name in
+              runs/*.tar.gz) row=${name%.tar.gz}.row.json ;;
+              smoke/*.tar.gz) row=${name%.tar.gz}.smoke.json ;;
+              *) die "put $name: stored artifacts are never replaced" ;;
+              esac
+              rcode=$(gcs -o /dev/null -w '%{http_code}' "$api/$(uri "$prefix$row")?fields=name")
+              [ "$rcode" = 404 ] || die "put $name: its run's row $row answers HTTP $rcode, so the pack is not replaced"
+              gen=$(jq -r .generation <<<"$old")
+              code=$(gcs -o "$resp" -w '%{http_code}' -X POST -H 'Content-Type: application/octet-stream' -T "$file" \
+                "$up?uploadType=media&ifGenerationMatch=$gen&name=$(uri "$prefix$name")")
+            fi
+            [ "$code" = 200 ] || die "put $name answered HTTP $code: $(head -c 300 "$resp")"
+            [ "$(jq -r .md5Hash "$resp")" = "$md5" ] && [ "$(jq -r .size "$resp")" = "$size" ] ||
+              die "put $name: the stored object's md5 or size is not the file's"
+            printf 'stored %s sha256 %s\n' "$name" "$hex"
+            ;;
+          list)
+            [ $# = 2 ] || die "usage: rt-store list <prefix>"
+            page=''
+            while :; do
+              body=$(gcs -f "$api?prefix=$(uri "$prefix$2")&fields=items(name),nextPageToken${page:+&pageToken=$(uri "$page")}") ||
+                die "list $2 failed"
+              jq -r '.items[]?.name' <<<"$body" | while IFS= read -r n; do printf '%s\n' "${n#"$prefix"}"; done
+              page=$(jq -r '.nextPageToken // empty' <<<"$body")
+              [ -n "$page" ] || break
+            done | LC_ALL=C sort
+            ;;
+          get)
+            [ $# = 3 ] || die "usage: rt-store get <name> <file>"
+            name=$2 file=$3
+            code=$(gcs -o "$file" -w '%{http_code}' "$api/$(uri "$prefix$name")?alt=media")
+            [ "$code" = 200 ] || { rm -f "$file"; die "get $name answered HTTP $code"; }
+            hex=$(sha256sum <"$file"); hex=${hex%% *}
+            printf 'got %s sha256 %s\n' "$name" "$hex"
+            ;;
+          *) die "usage: rt-store put <file> <name> | list <prefix> | get <name> <file>" ;;
+          esac
+          EOF
+          } >"$S/bin/rt-store"
+          chmod 755 "$S/bin/rt-store"
+          export RT_STORE=$S/bin/rt-store
+          # in_get NAME FILE: one object of the input bucket (job.sh --case, --apply-object), read with
+          # the pod's own metadata-server access token.
+          in_get() {
+            local tok code
+            tok=$(curl -sf -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token | jq -r .access_token) &&
+              [ -n "$tok" ] && [ "$tok" != null ] || refuse "no access token from the metadata server"
+            code=$(curl -sS --retry 3 -o "$2" -w '%{http_code}' -H @/dev/fd/3 \
+              "https://storage.googleapis.com/storage/v1/b/$FW_INPUT_BUCKET/o/$(jq -rn --arg s "$1" '$s|@uri')?alt=media" 3<<END
+          Authorization: Bearer $tok
+          END
+            )
+            [ "$code" = 200 ] || refuse "gs://$FW_INPUT_BUCKET/$1 answered HTTP $code"
+            say "got gs://$FW_INPUT_BUCKET/$1 sha256 $(sha256sum <"$2" | cut -d' ' -f1)"
+          }
+
+          # The gateway, read once with the identity token: each model the Job's families run must be
+          # listed. A stand-in Job reads no gateway, and refuses one that holds a gateway setting.
+          if [ -z "$FW_MODEL" ]; then
+            tok=$("$S/bin/model-token") || refuse "the metadata server gave no identity token"
+            say "identity token for the gateway's audience: ${#tok} characters"
+            code=$(printf 'Authorization: Bearer %s\n' "$tok" | curl -sS -o "$S/job/models.json" -w '%{http_code}' -H @- "$SKILL_SCENARIOS_GATEWAY_URL/v1/models")
+            unset tok
+            [ "$code" = 200 ] || refuse "the gateway's /v1/models answered HTTP $code: $(head -c 300 "$S/job/models.json")"
+            ids=$(jq -r '.data[]?.id' "$S/job/models.json")
+            say "the gateway lists $(grep -c . <<<"$ids") models to this pod"
+            for wanted in $FW_GATEWAY_MODELS; do
+              grep -qxF -- "$wanted" <<<"$ids" || refuse "the gateway does not list $wanted"
+            done
+          else
+            [ -z "${SKILL_SCENARIOS_GATEWAY_URL:-}${FW_GATEWAY_AUDIENCE:-}${FW_GATEWAY_MODELS:-}${SKILL_SCENARIOS_MODEL_ID:-}${SKILL_SCENARIOS_MODEL_KEY_COMMAND:-}" ] ||
+              refuse "a stand-in Job holds a gateway URL, audience, model or key command"
+            say "the model stand-in ($FW_MODEL): no gateway check; no gateway URL, audience, model or key command set"
+            export SKILL_SCENARIOS_MODEL=$FW_MODEL
+          fi
+
+          ts=$(date +%s)
+          say "clone https://github.com/cybermonklabs/legion.git at $FW_COMMIT (no token)"
+          # A clone that cannot reach github.com is the node's network, not an input: five tries, 30 s
+          # apart, then exit 1, which backoffLimit retries in a new pod (exit 2 would end the Job).
+          # The clone is whole (no --filter=blob:none): a later step, such as a label tree's
+          # worktree, would otherwise fetch objects from github.com.
+          for try in 1 2 3 4 5; do
+            rm -rf "$S/legion"
+            git clone -q --no-checkout https://github.com/cybermonklabs/legion.git "$S/legion" && break
+            say "clone try $try of 5 failed"
+            [ "$try" != 5 ] || { say "the clone failed 5 times: exit 1, so a new pod tries again"; exit 1; }
+            sleep 30
+          done
+          git -C "$S/legion" checkout -q --detach "$FW_COMMIT" 2>/dev/null || {
+            git -C "$S/legion" fetch -q origin "$FW_COMMIT" && git -C "$S/legion" checkout -q --detach "$FW_COMMIT"
+          } || refuse "no commit $FW_COMMIT in https://github.com/cybermonklabs/legion.git"
+          [ "$(git -C "$S/legion" rev-parse HEAD)" = "$FW_COMMIT" ] || refuse "the checkout is not at $FW_COMMIT"
+          say "clone done in $(( $(date +%s) - ts )) s; .omp-pin $(cat "$S/legion/.omp-pin")"
+          # A control's change of the head (job.sh --apply): applied to the clone before anything
+          # builds, so a control needs no pushed branch. Its sha256 and numstat go to the log.
+          if [ -n "$FW_APPLY_OBJECT" ]; then
+            in_get "$FW_APPLY_OBJECT" "$S/job/control.patch"
+          elif [ -n "$FW_APPLY" ]; then
+            base64 -d <<<"$FW_APPLY" >"$S/job/control.patch" || refuse "the control patch does not decode"
+          fi
+          if [ -s "$S/job/control.patch" ]; then
+            say "control patch sha256 $(sha256sum <"$S/job/control.patch" | cut -d' ' -f1), numstat: $(git -C "$S/legion" apply --numstat "$S/job/control.patch" | tr '\t\n' ' ;')"
+            git -C "$S/legion" apply "$S/job/control.patch" || refuse "the control patch does not apply at $FW_COMMIT"
+            git -C "$S/legion" -c user.name=control -c user.email=control@invalid commit -q -am "control: the head with job.sh --apply's patch" ||
+              refuse "the control patch could not be committed in the clone"
+            say "the clone stands at $(git -C "$S/legion" rev-parse HEAD), $FW_COMMIT with the control patch"
+          fi
+
+          ts=$(date +%s)
+          legion-testpg ensure || { tail -n 30 "$LEGION_TESTPG_LOG"; refuse "legion-testpg ensure failed"; }
+          say "postgres: $(psql -X -w -tAq "$LEGION_TEST_PG_DSN" -c 'show server_version' 2>&1), max_connections $(psql -X -w -tAq "$LEGION_TEST_PG_DSN" -c 'show max_connections' 2>&1)"
+          mkdir -p "$S/nats"
+          nats-server -js -a 127.0.0.1 -p 4222 -sd "$S/nats/store" >"$S/nats/nats.log" 2>&1 &
+          for _ in $(seq 1 100); do (exec 3<>/dev/tcp/127.0.0.1/4222) 2>/dev/null && break; sleep 0.2; done
+          (exec 3<>/dev/tcp/127.0.0.1/4222) 2>/dev/null || { tail -n 30 "$S/nats/nats.log"; refuse "nats-server did not listen on 127.0.0.1:4222"; }
+          export LEGION_TEST_NATS_URL=nats://127.0.0.1:4222 LEGION_E2E_NATS_BIN=/usr/local/bin/nats-server
+          # Freeze the pin and archive checksum at FW_COMMIT, not a control patch's changed files.
+          omp_pin=$(git -C "$S/legion" show "$FW_COMMIT:.omp-pin") || refuse "the requested commit holds no .omp-pin"
+          omp_rel=v${omp_pin##*@}
+          omp_want=$(git -C "$S/legion" show "$FW_COMMIT:packages/daemon/docker/worker.Dockerfile" | sed -n 's/^ARG OMP_SHA256=\([0-9a-f]\{64\}\)$/\1/p')
+          [[ $omp_want =~ ^[0-9a-f]{64}$ ]] || refuse "worker.Dockerfile holds no single ARG OMP_SHA256"
+          say "omp pin $omp_pin, archive sha256 wanted $omp_want (worker.Dockerfile)"
+          curl -fsSL -o "$S/omp.tgz" "https://github.com/cybermonklabs/oh-my-pi/releases/download/$omp_rel/omp-$omp_rel-linux-x64.tar.gz" ||
+            refuse "the pinned omp archive did not download"
+          echo "$omp_want  $S/omp.tgz" | sha256sum -c - >/dev/null ||
+            refuse "the omp archive's sha256 is not the checkout's OMP_SHA256"
+          mkdir -p "$S/omp" && tar -xzf "$S/omp.tgz" -C "$S/omp" --strip-components=1 || refuse "the omp archive did not unpack"
+          omp_bin=$S/omp/bin/omp
+          [ -x "$omp_bin" ] || refuse "the omp archive holds no bin/omp"
+          omp_sha=$(sha256sum <"$omp_bin" | cut -d' ' -f1)
+          say "omp pinned: $omp_bin sha256 $omp_sha, $("$omp_bin" --version 2>&1 | head -1)"
+          export LEGION_TEST_OMP=$omp_bin
+          export SKILL_SCENARIOS_WORK=$S/work
+          say "services up in $(( $(date +%s) - ts )) s: postgres 127.0.0.1:5433, nats JetStream 127.0.0.1:4222, omp $LEGION_TEST_OMP"
+
+          ts=$(date +%s)
+          cd "$S/legion"
+          # job.sh --script: a check that is no scored run, run with bash from the checkout's root
+          # in place of scored-job.sh. Its sha256 and text go to the log first.
+          if [ -n "$FW_SCRIPT" ]; then
+            base64 -d <<<"$FW_SCRIPT" >"$S/job/script.sh" || refuse "the script does not decode"
+            say "script sha256 $(sha256sum <"$S/job/script.sh" | cut -d' ' -f1):"
+            sed 's/^/job: script| /' "$S/job/script.sh"
+            set +e
+            bash "$S/job/script.sh" 2>&1
+            rc=$?
+            set -e
+            say "the script exited $rc after $(( $(date +%s) - ts )) s"
+            exit "$rc"
+          fi
+          args=("$FW_SCENARIO" "$FW_LABEL" --world "$FW_WORLD")
+          [ -z "$FW_COUNT" ] || args+=(--count "$FW_COUNT")
+          [ -z "$FW_PATH_CHECK" ] || args+=(--path-check)
+          [ -z "$FW_PATH_CONTROL" ] || args+=(--path-control "$FW_PATH_CONTROL")
+          [ -z "$FW_SMOKE" ] || args+=(--smoke)
+          # job.sh --case: each held bundle into the cases directory; scored-job.sh sets each family's model.
+          if [ -n "$FW_CASES" ]; then
+            mkdir -p "$S/cases"
+            for c in $FW_CASES; do
+              f=$S/cases/${c##*/}
+              [ ! -e "$f" ] || refuse "repeated case filename ${c##*/}"
+              in_get "$c" "$f"
+            done
+            args+=(--cases "$S/cases")
+          fi
+          say "scored-job.sh ${args[*]}"
+          set +e
+          bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh "${args[@]}" 2>&1
+          rc=$?
+          set -e
+          say "scored-job.sh exited $rc after $(( $(date +%s) - ts )) s"
+          exit "$rc"
+        volumeMounts:
+        - name: scratch
+          mountPath: /scratch
+        resources:
+          requests: {memory: @@MEMORY@@, ephemeral-storage: @@EPHEMERAL@@}
+          limits: {cpu: "@@CPU@@", memory: @@MEMORY@@, ephemeral-storage: @@EPHEMERAL@@}
