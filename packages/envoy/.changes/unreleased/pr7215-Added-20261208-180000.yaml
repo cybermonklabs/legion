@@ -35,6 +35,8 @@ body: |-
   Its source-positioned graph binds actual variable reads, arguments, factories, transformations, acquisition and cleanup connections; a private `sync.OnceValues` pool needs a complete immutable-lifetime proof rather than a cache exemption.
   Both caller-proof modes refuse unresolved possible recorder keys, kinds, closures, fields, call results and function values unless bound source establishes disjointness.
   Closed-wrapper resolution keeps each occurrence's full recorded test, permits an empty test only for a proved ownerless emitter, and retains execution-row, PID, package, database, request and lifetime checks before resolving that row's uniquely established service; returned-DSN options grant no attribution to later operations, and no source entry is admitted.
+  Selector and caller source proofs inspect complete pinned Go lexical context to exclude setter-like comments and strings, while retaining executable computed setters and function values.
+  Their shared field-mutation scan distinguishes call arguments and returned values from tuple targets, retains explicit and newline-inserted statement boundaries, and preserves compound, indexed, nested and address-taking refusals while treating nested function bodies independently.
 time: 2026-12-08T18:00:00Z
 custom:
   Issue: pr7215

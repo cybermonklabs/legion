@@ -3765,6 +3765,55 @@ def setter_hits(repo: Repo, head: str, names: tuple[str, ...], computed: bool = 
                   or (named.search(line) and setters.search(line)))
 
 
+def source_setter_hits(repo: Repo, head: str, names: tuple[str, ...]) -> list[tuple[str, str]] | None:
+    """Refine the conservative raw search with complete pinned files, only for the new proof routes.
+
+    Keep executable computed calls and function values, even beside comments or literals.
+    Raw hit identities and multiplicity stay unchanged for the executable candidates.
+    """
+    candidates = setter_hits(repo, head, names, computed=True)
+    if candidates is None:
+        return None
+    strings, found, seen = GoStrings(repo, head), [], []
+    wanted = set(candidates)
+    named = re.compile("|".join(rf"\b{re.escape(name)}\b" for name in names))
+    try:
+        for rel in sorted({rel for rel, _ in candidates}):
+            source = strings.file(rel)
+            if source is None:
+                return None
+            text, code = source[:2]
+            # go_code masks incomplete literals too; they cannot establish non-code.
+            for span in GO_CODE_SPAN.finditer(text):
+                value = span[0]
+                if value.startswith("//"):
+                    continue
+                if value.startswith("/*"):
+                    if not value.endswith("*/"):
+                        return None
+                elif (len(value) < 2 or value[-1] != value[0]
+                      or (value[0] != "`" and ("\n" in value or
+                          (len(value[:-1]) - len(value[:-1].rstrip("\\"))) % 2))):
+                    return None
+            offset = 0
+            for line in text.splitlines(keepends=True):
+                hit = rel, line.strip()
+                end = offset + len(line)
+                if hit in wanted:
+                    seen.append(hit)
+                    for setter in GO_SELECTOR_SETTER.finditer(code, offset, end):
+                        literal = GO_LITERAL_SETTER_ARGUMENT.match(text, setter.end())
+                        if (setter[0] == "Clearenv"
+                                or (setter[0] == "Env" and named.search(line))
+                                or (setter[0] != "Env" and (literal is None or named.search(literal[0])))):
+                            found.append(hit)
+                            break
+                offset = end
+    except (UnicodeError, Failure):
+        return None
+    return sorted(found) if sorted(seen) == candidates else None
+
+
 def variable_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
     """Whether a `variable_servers` entry holds at the pin, by what it binds for this pin: each body has its
     SHA-256 there (bound_bodies), among them the one declaration of the constant, which holds the
@@ -4942,13 +4991,112 @@ def selector_origins(entry: dict, binding: dict, bodies: dict, context: dict) ->
     return origins
 
 
-def go_field_writes(field: str) -> re.Pattern:
-    """Match field writes, composite initializers and address-taking, including indirect carriers."""
-    escaped = re.escape(field)
-    return re.compile(rf"\.\s*{escaped}\b(?:\s*(?:\.\s*\w+|\[[^\]\n]*\]))*\s*"
-                      rf"(?:,|=(?!=)|(?:[+*/%&|^\-]|<<|>>|&\^)=|\+\+|--)"
-                      rf"|[{{,]\s*{escaped}\s*:(?!=)"
-                      rf"|&\s*[\w.\[\]()*]*\.\s*{escaped}\b")
+def go_field_writes(field: str, code: str) -> list[tuple[int, int]]:
+    """Field mutations/escapes in complete masked Go source, with conservative unknown comma uses.
+
+    Balanced argument and statement context separates tuple targets from value-list reads.
+    A function literal's body is a boundary: an enclosing call cannot hide its writes.
+    """
+    candidates = list(re.finditer(rf"\.\s*{re.escape(field)}\b|[{{,]\s*{re.escape(field)}\s*:(?!=)", code))
+    if not candidates:
+        return []
+    tokens = [(match[0], match.start(), match.end()) for match in GO_STRING_TOKEN.finditer(code)]
+    words = [token[0] for token in tokens]
+    positions = {token[1]: index for index, token in enumerate(tokens)}
+    groups, parents, stack = {}, {}, []
+    for index, word in enumerate(words):
+        parents[index] = stack[-1] if stack else None
+        if word in ("(", "[", "{"):
+            _, stop = go_type_group(words, index)
+            groups[index] = stop
+            stack.append(index)
+        elif word in (")", "]", "}"):
+            if not stack or groups[stack.pop()] != index + 1:
+                raise Failure("not read: unbalanced Go field context")
+    starts = {stop - 1: opened for opened, stop in groups.items()}
+    writes = []
+
+    def call_group(opened):
+        return (words[opened] == "(" and opened > 0 and
+                (words[opened - 1] in (")", "]") or (
+                    re.fullmatch(r"[A-Za-z_]\w*", words[opened - 1])
+                    and words[opened - 1] not in ("func", "if", "for", "switch", "select", "return"))))
+
+    def target_end(stop):
+        while stop < len(words):
+            if words[stop] == "[":
+                stop = groups[stop]
+            elif (words[stop] == "." and stop + 1 < len(words)
+                  and re.fullmatch(r"[A-Za-z_]\w*", words[stop + 1])):
+                stop += 2
+            else:
+                break
+        return stop
+
+    for match in candidates:
+        if code[match.start()] != ".":
+            writes.append(match.span())
+            continue
+        index = positions[match.start()]
+        if index == 0:
+            writes.append(match.span())
+            continue
+        stop = target_end(index + 2)  # Dot and field identifier.
+        # Find the receiver's primary expression, skipping balanced calls and indexes.
+        begin = index - 1
+        while begin >= 0:
+            if words[begin] in (")", "]"):
+                opened = starts[begin]
+                begin = opened - 1 if words[begin] == "]" or call_group(opened) else opened
+                if begin < opened:
+                    continue
+            if begin >= 2 and words[begin - 1] == ".":
+                begin -= 2
+            else:
+                break
+        if begin < 0 or not (words[begin] == "(" or re.fullmatch(r"[A-Za-z_]\w*", words[begin])):
+            writes.append((match.start(), tokens[stop - 1][2]))
+            continue
+        # Parentheses preserve an assignment target or an address-taking operand.
+        while True:
+            operand = begin
+            while operand and words[operand - 1] == "*":
+                operand -= 1
+            if (not operand or words[operand - 1] != "(" or call_group(operand - 1)
+                    or groups[operand - 1] != stop + 1):
+                break
+            begin = operand - 1
+            stop = target_end(stop + 1)
+        end = tokens[stop - 1][2]
+        if ((operand and words[operand - 1] == "&")
+                or re.match(r"\s*(?:=(?!=)|(?:[+*/%&|^\-]|<<|>>|&\^)=|\+\+|--)", code[end:])):
+            writes.append((match.start(), end))
+            continue
+        if stop >= len(words) or words[stop] != ",":
+            continue
+        parent, argument_read = parents[begin], False
+        while parent is not None and words[parent] != "{":
+            if call_group(parent):
+                arguments, _ = caller_arguments(tokens, parent, words)
+                # Unknown assignment syntax in an argument is not a value-list proof.
+                argument_read = all(len(go_type_split([token[0] for token in argument], operator)) == 1
+                                    for argument in arguments for operator in ("=", ":="))
+                break
+            parent = parents[parent]
+        if argument_read:
+            continue
+        # Only the innermost block supplies statement context, never an outer callback's call.
+        while parent is not None and words[parent] != "{":
+            parent = parents[parent]
+        start = tokens[parent][2] if parent is not None else 0
+        # Include the receiver token so tokenization retains a semicolon inserted just before it.
+        prefix = go_type_tokens(code[start:tokens[begin][2]])[:-1]
+        prefix = go_type_split(prefix, ";")[-1]
+        if (prefix and prefix[0] == "return") or any(
+                len(go_type_split(prefix, operator)) > 1 for operator in ("=", ":=")):
+            continue
+        writes.append((match.start(), end))
+    return writes
 
 
 def selector_held(repo: Repo, head: str, binding: dict, entry: dict, bodies: dict, context: dict) -> bool:
@@ -4991,7 +5139,6 @@ def selector_held(repo: Repo, head: str, binding: dict, entry: dict, bodies: dic
             for field in entry["connection_fields"]):
         return False
     # Tuple targets and address-taking refuse conservatively rather than hiding an indirect write.
-    writes = [go_field_writes(field) for field in entry["connection_fields"]]
     for rel in paths:
         directory = posixpath.dirname(rel) or "."
         if rel.endswith("_test.go") and directory not in context["roots"]:
@@ -5012,9 +5159,10 @@ def selector_held(repo: Repo, head: str, binding: dict, entry: dict, bodies: dic
         if go_source_refused(text, code, specs, bound_imports, directory in directories or rel in mention_files):
             return False
         if directory in directories:
-            patterns = [re.compile(rf"\b(?:{re.escape(entry['chooser'])}|{re.escape(entry['reader'])})\b"), *writes]
-            if any(not contained(rel, match.start(), match.end())
-                   for pattern in patterns for match in pattern.finditer(code)):
+            pattern = rf"\b(?:{re.escape(entry['chooser'])}|{re.escape(entry['reader'])})\b"
+            if (any(not contained(rel, match.start(), match.end()) for match in re.finditer(pattern, code))
+                    or any(not contained(rel, start, end) for field in entry["connection_fields"]
+                           for start, end in go_field_writes(field, code))):
                 return False
         aliases = [alias for alias, path in specs if path == home_import and alias not in ("_", ".")]
         for name in held_declarations:
@@ -5097,8 +5245,8 @@ def selector_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
     Added or changed source, types, inputs or wrappers invalidate the entry.
     The producer, the wrapper's SELECTOR_PRODUCER declarations, has its SHA-256 there too: its SELECTOR is the
     selector, and its PG_VARS holds the default variable and each selected one. The search for a setter
-    (setter_hits) of the default variable, the selector, their constants and each selected variable, computed
-    setters too, finds exactly the hits the entry rules out there, each as many times as it lists it."""
+    (source_setter_hits) of the default variable, the selector, their constants and each selected variable,
+    computed setters too, finds exactly the executable hits the entry rules out, with their multiplicity."""
     bodies = bound_bodies(repo, head, binding["bodies"])
     if bodies is None:
         return False
@@ -5155,7 +5303,7 @@ def selector_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
         return False
     ruled_out = sorted((hit["file"], hit["text"]) for hit in binding["ruled_out"])
     names = (entry["variable"], entry["constant"], entry["selector"], entry["selector_constant"], *entry["selected"])
-    return setter_hits(repo, head, names, computed=True) == ruled_out
+    return source_setter_hits(repo, head, names) == ruled_out
 
 
 def selector_servers(execution: Execution) -> tuple[dict[str, str], str]:
@@ -6360,11 +6508,10 @@ def caller_closed_connections(context: dict, certificate: dict, bodies: dict, en
         if not code.startswith("type", a) or not re.search(rf"\b{re.escape(name)}\s+", code[a:b]):
             raise Failure("missing actual connection field declaration")
         initializers = [nodes[identifier] for identifier in field["initializers"]]
-        writes = go_field_writes(name)
         for rel, (_, code, _) in context["files"].items():
-            for match in writes.finditer(code):
-                if not any(node["file"] == rel and node["offset"] <= match.start()
-                           and match.end() <= node["offset"] + len(node["expression"])
+            for start, end in go_field_writes(name, code):
+                if not any(node["file"] == rel and node["offset"] <= start
+                           and end <= node["offset"] + len(node["expression"])
                            and node["value"] == "return" for node in initializers):
                     raise Failure("mutable or escaping connection carrier")
     pools = certificate.get("pools")
@@ -6540,7 +6687,7 @@ def caller_setters_hold(repo: Repo, head: str, binding: dict, entry: dict, bodie
             or not isinstance(hit.get("reason"), str) or not hit["reason"].strip()
             or not selector_evidence(hit.get("evidence"), bodies) for hit in hits)):
         return False
-    return setter_hits(repo, head, (entry["variable"], entry["constant"]), computed=True) == sorted(
+    return source_setter_hits(repo, head, (entry["variable"], entry["constant"])) == sorted(
         (hit["file"], hit["text"]) for hit in hits)
 
 

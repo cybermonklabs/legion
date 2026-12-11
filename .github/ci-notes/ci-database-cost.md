@@ -413,7 +413,10 @@ Every key's `operations` evidence names its bound span-start body and explains w
 Callback accounts explicitly cover the bound URL supplied to `OpenFrom`'s migrate callback and the separate keys of its own work.
 They do not admit connection replacement through setters or connection-field writes.
 Connection fields must be unexported, and unresolved flow, mutable escape, aliases, getters, constructors and cached connection history remain gaps.
-The repository-wide setter search still covers the default variable, selector, admitted selected variables and unresolved setters/function values (`.github/scripts/database_cost.py#setter_hits`).
+The repository-wide setter search still covers the default variable, selector, admitted selected variables and unresolved setters/function values.
+For selector and caller proofs, `source_setter_hits` checks each conservative raw candidate against its complete pinned Go file, excluding comments and literal contents without hiding executable setters on the same line.
+Multiline block comments and raw strings retain their full lexical context; unreadable source or incomplete lexical context refuses the proof.
+The raw `setter_hits` search and legacy direct-variable predicates are unchanged.
 Only source validity facts are cached, never an execution's selector choice or service.
 
 The third reading also has a separate caller-scoped variant; it does not change the legacy predicates or their entries (`.github/scripts/database_cost.py#caller_variable_holds`).
@@ -477,6 +480,10 @@ An accompanying variable-derived URL cannot establish the origin of an unrelated
 Optional `fields` accounts name the bound carrier type by `file` and `name`, its unexported `field`, permitted returned-construction `initializers` by graph node id, and bound `evidence`.
 They exactly cover dotted connection values.
 The compiled-context scan refuses every field write, composite initializer or address-taking occurrence outside those bound returned constructions.
+The shared `go_field_writes` reader uses balanced tokens to distinguish call-argument and return-value reads from tuple-assignment targets.
+Indexed and nested targets, compound assignments and address-taking still refuse; an enclosing call cannot hide a write inside a nested function literal.
+An unresolved comma context is not a read proof.
+Explicit and newline-inserted semicolons separate statements, so an earlier assignment cannot establish a current right-hand-side read.
 Each `pools` item names its `once` graph `node` and gives bound `evidence` and `lifetime`, `captured` and `no_escape` accounts.
 Only a private package variable actually initialized with the resolved `sync.OnceValues` zero-argument closure can use this lifetime proof.
 Every returned construction alternative must lead to the proved variable, and every compiled reference must invoke that same private closure directly from bound source.
