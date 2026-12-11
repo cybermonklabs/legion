@@ -1976,7 +1976,7 @@ func treeOf(t *testing.T, root string) map[string]string {
 // and it is more than 15 minutes old (internal/launcher's gitLockSweep). The failure names the
 // lock and how long ago it was last written, says what that sweep does and how long it takes,
 // tells the role to run the command again, and says what holds under tmux, whether jj's own git
-// backend reported it (the index jj rewrites as it snapshots the working copy, as in LEGION-731)
+// backend reported it (the index jj rewrites as it snapshots the working copy)
 // or a git command jj ran; and the lock stays.
 func TestAdoptWorkingCopyNamesTheStaleGitLockItFailedOn(t *testing.T) {
 	jj := fixturegit.CompiledJJ(t)

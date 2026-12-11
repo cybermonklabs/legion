@@ -120,10 +120,10 @@ func Socket(t testing.TB, name string) string {
 // agent-secrets-helper install rig of cmd/cipher-helper takes one through WithoutAccepting, since
 // install refuses to write a unit whose ExecStart or Environment= line would need escaping, a space
 // or a quote among them. The directory is made under the first base that holds none of chars,
-// takes a directory and fits longest: os.TempDir(); then its closest ancestor below the root that
-// holds none of chars, which is most often on its filesystem; then the module's own
-// .cache/testtmp, which .gitignore leaves out; then /tmp. With none, the test fails here, naming
-// what each base answered; it never skips.
+// takes a directory and fits longest: os.TempDir(); then, when TMPDIR holds one of chars, its
+// closest ancestor below the root that holds none of chars, which is most often on its filesystem;
+// then the module's own .cache/testtmp, which .gitignore leaves out; then /tmp. With none, the test
+// fails here, naming what each base answered; it never skips.
 func Without(t testing.TB, longest, chars string) string {
 	t.Helper()
 	return WithoutAccepting(t, longest, chars, nil)
