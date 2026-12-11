@@ -134,22 +134,6 @@ does, and drives them with real client processes:
   driven over MCP by `role-takeover/claude-client.ts`, which is also the parent process whose
   handoff file a `/clear` writes, so the server adopts the new session id on its own.
 
-The Claude driver normally writes `{"ready":true,...}` only after tools can answer.
-It initializes MCP, then waits for a successful `envoy_whoami` call.
-It retries only the explicit `Envoy channel server is still starting:` protocol response.
-The driver probes within a 120-second bound of its own.
-Requests time out after 60 seconds, shortened to the remaining startup time for a probe.
-A request timeout or any other protocol or tool error ends startup without reporting readiness.
-Role operations are sent once, never retried.
-JSON-RPC errors and MCP results with `isError:true` both count as tool failures.
-A tool failure returns `{"id":"...","ok":false,"error":"<server text>"}`.
-Successful commands retain `{"id":"...","ok":true,"result":<complete JSON-RPC response>}`.
-
-`--skip-startup-wait true` reports readiness after MCP initialization alone.
-This is for the `seedless` control in `scripts/e2e/nats-callout-sessions.sh`.
-That control gives the server no NATS credential, so it never reaches tool readiness.
-The flag changes readiness only; tool errors and role-operation behavior stay the same.
-
 Every client reaches the listener through a recording proxy of its own
 (`role-takeover/listener-proxy.ts`), so each request and the listener's answer to it is read from
 a log rather than inferred. Each proxy, like natsd and the listener, binds a port the kernel

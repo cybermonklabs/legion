@@ -18,7 +18,6 @@
  *   bun claude-client.ts --server <bin/envoy-channel.ts> --session <id> --state-dir <dir>
  *                        --config-dir <dir> --heartbeat-ms <n> [--stderr <file>]
  *                        [--env-file <file>] [--inbox <socket path>] [--withhold-inbox-answers true]
- *                        [--skip-startup-wait true]
  *
  * `--env-file` names a file of NAME=VALUE lines added to the server's environment, which is
  * otherwise only the variables below: a session that trades for a broker token is given the
@@ -34,11 +33,6 @@
  * does, waits up to 10 s for the server to deregister and exit, and exits.
  *
  * Protocol: one JSON object per line on stdin, one answer per line on stdout, matched by `id`.
- * By default, `{"ready":true,...}` follows initialization and a successful `envoy_whoami` call.
- * `--skip-startup-wait true` reports readiness after initialization alone, for the seedless
- * control whose channel never starts tools. Neither mode retries role operations.
- * Tool success is `{"id":"...","ok":true,"result":<complete JSON-RPC response>}`.
- * JSON-RPC errors and MCP `isError:true` yield `{"id":"...","ok":false,"error":"<server text>"}`.
  *
  *   {"id":"1","op":"tool","name":"envoy_role_set","args":{"role":"reviewer"}}
  *   {"id":"2","op":"clear","session":"<the id Claude Code minted>"}
@@ -51,10 +45,6 @@ import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import type { Subprocess } from "bun";
 
-const REQUEST_TIMEOUT_MS = 60_000;
-const STARTUP_BOUND_MS = 120_000;
-const PROBE_PACE_MS = 100;
-
 interface Options {
   readonly server: string;
   readonly session: string;
@@ -65,7 +55,6 @@ interface Options {
   readonly envFile: string | undefined;
   readonly inbox: string | undefined;
   readonly withholdInboxAnswers: boolean;
-  readonly skipStartupWait: boolean;
 }
 
 interface Command {
@@ -106,7 +95,6 @@ function parseOptions(argv: readonly string[]): Options {
     envFile: values.get("env-file"),
     inbox: values.get("inbox"),
     withholdInboxAnswers: values.get("withhold-inbox-answers") === "true",
-    skipStartupWait: values.get("skip-startup-wait") === "true",
   };
 }
 
@@ -207,26 +195,8 @@ void (async () => {
 
 let nextRequestID = 0;
 
-interface McpResponse {
-  readonly error?: { readonly message: string };
-  readonly result?: {
-    readonly isError?: boolean;
-    readonly content?: readonly { readonly type: string; readonly text?: string }[];
-  };
-}
-
-/** Only a server's protocol error can report that the channel is still starting. */
-class McpProtocolError extends Error {}
-
-/**
- * Resolves with the server's answer, or rejects with McpProtocolError on a JSON-RPC error
- * and Error on a request timeout.
- */
-async function request(
-  method: string,
-  params: unknown,
-  timeoutMs = REQUEST_TIMEOUT_MS
-): Promise<McpResponse> {
+/** Sends one MCP request and resolves with the server's answer to it. */
+async function request(method: string, params: unknown): Promise<unknown> {
   nextRequestID += 1;
   const id = nextRequestID;
   const settled = Promise.withResolvers<void>();
@@ -235,67 +205,16 @@ async function request(
   child.stdin.flush();
   const deadline = setTimeout(() => {
     settled.reject(
-      new Error(
-        `the channel server did not answer ${method} within ${timeoutMs / 1000}s: ${serverStderr}`
-      )
+      new Error(`the channel server did not answer ${method} within 60s: ${serverStderr}`)
     );
-  }, timeoutMs);
+  }, 60_000);
   try {
     await settled.promise;
   } finally {
     clearTimeout(deadline);
     waiters.delete(id);
   }
-  const response = answers.get(id) as McpResponse;
-  answers.delete(id);
-  if (response.error !== undefined) throw new McpProtocolError(response.error.message);
-  return response;
-}
-
-/**
- * Resolves with the complete JSON-RPC response returned as a tool command's `result`.
- * Throws the server's text when the MCP result has `isError: true`.
- */
-async function callTool(
-  name: string | undefined,
-  args: Record<string, unknown>,
-  timeoutMs?: number
-): Promise<McpResponse> {
-  const response = await request("tools/call", { name, arguments: args }, timeoutMs);
-  if (response.result?.isError === true) {
-    throw new Error(
-      response.result.content
-        ?.filter((part) => part.type === "text")
-        .map((part) => part.text)
-        .join("\n") || JSON.stringify(response.result)
-    );
-  }
-  return response;
-}
-
-async function untilStarted(deadline: number): Promise<void> {
-  let starting = "";
-  for (;;) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      throw new Error(
-        `the channel session did not start within ${STARTUP_BOUND_MS / 1000}s: ${starting}; ${serverStderr}`
-      );
-    }
-    try {
-      await callTool("envoy_whoami", {}, Math.min(REQUEST_TIMEOUT_MS, remaining));
-      return;
-    } catch (error) {
-      if (
-        !(error instanceof McpProtocolError) ||
-        !error.message.startsWith("Envoy channel server is still starting: ")
-      ) {
-        throw error;
-      }
-      starting = error.message;
-    }
-    await Bun.sleep(Math.min(PROBE_PACE_MS, Math.max(0, deadline - Date.now())));
-  }
+  return answers.get(id);
 }
 
 /** The handoff file Claude Code's SessionStart hook writes for this process's children. */
@@ -313,7 +232,7 @@ async function run(command: Command): Promise<Record<string, unknown>> {
   switch (command.op) {
     case "tool":
       return {
-        result: await callTool(command.name, command.args ?? {}),
+        result: await request("tools/call", { name: command.name, arguments: command.args ?? {} }),
       };
     case "clear": {
       if (command.session === undefined) throw new Error("clear needs the id Claude Code minted");
@@ -336,7 +255,6 @@ function answer(line: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(line)}\n`);
 }
 
-const startupDeadline = Date.now() + STARTUP_BOUND_MS;
 await request("initialize", {
   protocolVersion: "2025-06-18",
   capabilities: {},
@@ -344,7 +262,6 @@ await request("initialize", {
 });
 child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
 child.stdin.flush();
-if (!options.skipStartupWait) await untilStarted(startupDeadline);
 answer({ ready: true, pid: process.pid, serverPid: child.pid, session: options.session });
 
 for await (const line of console) {
