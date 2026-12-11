@@ -562,6 +562,77 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 				bobsBefore, bobs, lenasBefore, lenas)
 		}
 	})
+	// The listener lists OPEN's and HUSH's sessions, but coverage counts only the sessions its
+	// request-store viewer may read. Bob counts OPEN's alone, while alice counts both, so a
+	// whole-roster count cannot pass for bob.
+	t.Run("search_coverage_counts_only_the_listed_sessions_the_viewer_may_read", func(t *testing.T) {
+		ctx := context.Background()
+		if open.session == hush.session {
+			t.Fatalf("OPEN's session %q equals HUSH's session %q, want distinct sessions, or the row proves nothing", open.session, hush.session)
+		}
+		var answered bool
+		var previous []byte
+		var sentAt, expiresAt time.Time
+		err := w.database.Pool.QueryRow(ctx, `select answered, sessions, sent_at, expires_at from route_roster`).
+			Scan(&answered, &previous, &sentAt, &expiresAt)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("read the previous listener roster: %v", err)
+		}
+		hadRoster := err == nil
+		testcleanup.Add(t, func() {
+			if !hadRoster {
+				if _, err := w.database.Pool.Exec(context.Background(), `delete from route_roster`); err != nil {
+					t.Errorf("delete the session-count row's listener roster: %v", err)
+				}
+				return
+			}
+			if _, err := w.database.Pool.Exec(context.Background(), `
+				update route_roster set answered = $1, sessions = $2::jsonb, sent_at = $3, expires_at = $4`,
+				answered, previous, sentAt, expiresAt); err != nil {
+				t.Errorf("restore the previous listener roster: %v", err)
+			}
+		})
+		sessions, err := json.Marshal([]map[string]any{
+			{"session_id": open.session, "projects": []string{rlsOpen}},
+			{"session_id": hush.session, "projects": []string{rlsHush}},
+		})
+		if err != nil {
+			t.Fatalf("encode OPEN's and HUSH's listener sessions: %v", err)
+		}
+		if _, err := w.database.Pool.Exec(ctx, `
+			insert into route_roster (answered, sessions, sent_at, expires_at)
+			values (true, $1::jsonb, now(), now() + interval '1 hour')
+			on conflict (id) do update
+			set answered = excluded.answered, sessions = excluded.sessions,
+				sent_at = excluded.sent_at, expires_at = excluded.expires_at`, sessions); err != nil {
+			t.Fatalf("record OPEN's and HUSH's listener sessions: %v", err)
+		}
+		var listed int
+		if err := w.database.Pool.QueryRow(ctx, `select jsonb_array_length(sessions) from route_roster`).Scan(&listed); err != nil {
+			t.Fatalf("count the listed sessions as the owner: %v", err)
+		}
+		if listed != 2 {
+			t.Fatalf("the owner counts %d listed sessions, want 2, or the row proves nothing", listed)
+		}
+		fillCoverageCounts(t, w.database)
+		for _, reader := range []struct {
+			login string
+			want  int64
+		}{{rlsMember, 1}, {rlsOwner, 2}} {
+			report := coverageFor(t, reader.login)
+			session := slices.IndexFunc(report.NotIndexed, func(kind model.SearchCoverageNotIndexed) bool {
+				return kind.Kind == "session"
+			})
+			if session < 0 {
+				t.Fatalf("%s's search coverage has no session entry, want %d sessions. Bob must not count HUSH's listed session %s",
+					reader.login, reader.want, hush.session)
+			}
+			if items := report.NotIndexed[session].Items; items != reader.want {
+				t.Errorf("%s's search coverage counts %d sessions, want %d. Bob must not count HUSH's listed session %s",
+					reader.login, items, reader.want, hush.session)
+			}
+		}
+	})
 	t.Run("keyword_search_holds_no_hidden_match", func(t *testing.T) {
 		// The cut is taken first and the keyword index of past text filled after it, so the fill
 		// has reached the cut (textversions.FillToHorizon).
