@@ -222,7 +222,7 @@ export interface NatsdPorts {
   monitorPort: number;
 }
 
-/** The lines natsd logs its two ports with, as lib/rig.sh's report_port reads them. */
+/** The ports from the HOST:PORT lines that lib/rig.sh's report_address reads. */
 export const NATSD_CLIENT = /Listening for client connections on \S*:([0-9]+)/;
 export const NATSD_MONITOR = /Starting http monitor on \S*:([0-9]+)/;
 

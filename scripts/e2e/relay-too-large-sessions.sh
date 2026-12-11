@@ -38,9 +38,9 @@
 #                      line, the one socket listening there read from the kernel (lib/rig.sh's
 #                      listening_holders) and held by the held-port.py keeper that names that file,
 #                      whose command line is kept, and the server behind it answering /healthz
-#   natsd's log        its client and monitor HOST:PORT addresses (lib/rig.sh's report_address,
-#                      with the patterns the harness reads), both exact loopback IPv4 sockets held
-#                      by the one natsd process, its command line, /healthz, and /varz, whose max_payload must be M
+#   natsd's log        its HOST:PORT lines (lib/rig.sh's report_address, as the harness reads),
+#                      both exact loopback IPv4 sockets held by one natsd process whose command
+#                      line is kept, its /healthz, and its /varz, whose max_payload must be M
 # M is 1,048,576 bytes, natsd's default max payload, which the harness's natsd does not change.
 # Then lib/relay-capture-sizes.go, built from this checkout with `go build -overlay` inside
 # packages/envoy, prints for each session the stream, the session's agent subject, its consumer
