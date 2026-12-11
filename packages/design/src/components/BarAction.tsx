@@ -10,7 +10,7 @@ import { ViewPanel, type ViewPanelProps } from "./ViewPanel";
  *  issue: the words, and the id of the line under the bar that shows them, which the action names
  *  as its description. The words are the page's own, never a stored text, so they are `words`
  *  and not `text`, the name of a stored text that the reference census holds to its tree
- *  (`features/refs/surface-lists.test.ts`). */
+ *  (`packages/dispatch/web/src/features/refs/surface-lists.test.ts`). */
 export interface BarActionRefusal {
   readonly id: string;
   readonly words: string;

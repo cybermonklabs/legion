@@ -736,13 +736,14 @@ export async function createTextCheck(app: DesignApp) {
       const bindings = statement.importClause?.namedBindings;
       if (bindings === undefined || !ts.isStringLiteral(statement.moduleSpecifier))
         return undefined;
-      const module = themeModule(statement.moduleSpecifier.text, sourceFile.fileName);
       if (ts.isNamespaceImport(bindings)) {
         if (bindings.name.text !== name) return undefined;
+        const module = themeModule(statement.moduleSpecifier.text, sourceFile.fileName);
         return module === undefined ? UNKNOWN : themeValue(module, name);
       }
       const element = bindings.elements.find((one) => one.name.text === name);
       if (element === undefined) return undefined;
+      const module = themeModule(statement.moduleSpecifier.text, sourceFile.fileName);
       const exported = element.propertyName?.text ?? name;
       return module === undefined ? UNKNOWN : themeValue(module[exported], exported);
     }

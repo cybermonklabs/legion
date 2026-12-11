@@ -1,3 +1,5 @@
+// The host loads the view's own module lazily; loading it with this file keeps that module graph
+// out of the live view row's `findBy` wait (`MountedLiveViews.test.tsx` says the same).
 import "../agent-view/AgentConversationPage";
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import type { AgentStreamFrame } from "@legion/contracts";
@@ -26,9 +28,6 @@ import {
   useQuoteTarget,
   useSelectionBarKeys,
 } from "./quote-reply";
-
-// The host loads the view's own module lazily; loading it with this file keeps that module graph
-// out of the live view row's `findBy` wait (`MountedLiveViews.test.tsx` says the same).
 
 // The live view's turns draw through the shared renderer, whose Markdown engine loads lazily.
 beforeAll(async () => {

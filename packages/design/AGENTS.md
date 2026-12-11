@@ -2,7 +2,8 @@
 
 `@legion/design` holds the design that Dispatch and any other React, Vite and Tailwind app of this repository import: the theme, the Inter font, the shared controls and their support code, and the checks each app runs over its own source and build.
 `README.md` has the public entries, the CSS imports, the host configuration and the check commands.
-`consumer/` is an independent app that imports only the public entries, and its driver proves them in a browser.
+`consumer/` is an independent app whose application source imports only the public entries, and its driver proves them in a browser.
+Its tests intentionally share the package's preloads.
 An app's own guide holds its product rules: Dispatch's are `packages/dispatch/AGENTS.md` and `packages/dispatch/web/src/AGENTS.md`.
 `docs/testing.md` at the repository root has the rules a unit test follows.
 

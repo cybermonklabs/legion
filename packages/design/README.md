@@ -3,7 +3,8 @@
 The design package of this repository's React, Vite and Tailwind apps.
 It holds the palette, the light and dark colour roles, the token stylesheet, the Inter font and its licence, the shared controls of twelve families and their support code, the design checks each app runs, and the layout instruments.
 Dispatch's web app (`packages/dispatch`) imports it.
-`consumer/` is an independent app that imports only the public entries, so that its build, checks and browser run prove the package works without Dispatch.
+`consumer/` is an independent app whose application source imports only the public entries, so that its build, checks and browser run prove the package works without Dispatch.
+Its tests intentionally share the package's preloads.
 `AGENTS.md` has the design rules every app follows.
 
 The package is source only.
@@ -232,7 +233,7 @@ An app runs each in its own tests and commands.
 | `checks/one-definition` | `checkOneDefinition` | A page's own copy of a shared control (`AGENTS.md`). |
 | `checks/classes-in-build-css` | `checkClassesInBuildCss` (async) | A class of a class module with no rule in the built stylesheet, and a `@theme` or dark-scheme token missing from the build. |
 | `checks/font-hash` | `checkFontHash`, `checkFontSourceHash` | A font file, a built app's `"Dispatch Inter"` file, or a stylesheet's face whose SHA-256 is not `SUBSET_SHA256`. |
-| `checks/copy-search` | `findCopies` (async) | A copy of a shared swatch, a token table or a token override, the font's bytes, a definition of a shared export, a re-export of a package entry, and a structural copy of package source (jscpd, 50 tokens and 5 lines). |
+| `checks/copy-search` | `findCopies` (async) | A copy of a shared swatch, a token table or a token override, the font's bytes, an exported definition from `src/components`, `src/shell`, `src/hooks`, `src/theme`, `src/layout` or `src/config.ts`, a re-export of a package entry, and a structural copy of package source (jscpd, 50 tokens and 5 lines). |
 
 `checkThemeTokens` reads the app's current `@theme` declarations on each call and gives them to Tailwind's own class reader, which tells which utilities take a colour.
 The built-class check reads complete class selectors, including CSS escapes, rather than matching names inside other selectors, values or comments.

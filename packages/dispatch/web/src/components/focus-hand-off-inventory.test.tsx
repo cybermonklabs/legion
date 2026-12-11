@@ -202,7 +202,7 @@ test("ControlRow: an item of More - Mark all read, kept there, and an action the
   }
 });
 
-/** A row that is not an issue, as `DataTable.test.tsx` draws one. */
+/** A row that is not an issue, as `packages/design/tests/components/DataTable.test.tsx` draws one. */
 interface Deploy {
   readonly id: string;
   readonly service: string;
@@ -214,7 +214,7 @@ const DEPLOY_COLUMNS: ColumnDef<Deploy>[] = [
 ];
 
 /** A caller of the table core whose every row draws Roll back in its trailing cell, which goes
- *  once it has run while the row stays, as `DataTable.test.tsx`'s deploys do. */
+ *  once it has run while the row stays, as `packages/design/tests/components/DataTable.test.tsx`'s deploys do. */
 function Deploys(): ReactNode {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [grouping, setGrouping] = useState<GroupingState>([]);
@@ -352,7 +352,7 @@ test("DisplayMenu: a choice in its panel, made through PanelTrigger, arms the pa
 });
 
 /** Three rows of a list, each carrying the row marker and its mark, and the bar over them with
- *  Clear selection, as `SelectionBar.test.tsx`'s marked table draws them. */
+ *  Clear selection, as `packages/design/tests/components/SelectionBar.test.tsx`'s marked table draws them. */
 function MarkedRows(): ReactNode {
   return (
     <>

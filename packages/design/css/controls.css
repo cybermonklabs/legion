@@ -1,4 +1,4 @@
-/* The height of the copy control's box (`src/components/copy-button-classes.ts`'s
+/* The height of the copy control's box (`packages/design/src/components/copy-button-classes.ts`'s
    `copyBoxClassName`, `min-h-11` and `md:min-h-8`): 2.75rem, 2rem from `md`, and 44px below
    `xl` when any pointer is coarse. That last query matches the app's touch floor, whose
    unlayered rule replaces the box's layered rem height. Dispatch's ask header

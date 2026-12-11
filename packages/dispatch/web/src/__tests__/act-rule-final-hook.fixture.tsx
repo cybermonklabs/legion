@@ -1,8 +1,8 @@
-// The rows `act-warnings.test.ts` runs in a child `bun test` of its own to prove that the last
+// The rows `act-warnings.final-hook.test.ts` runs in a child `bun test` of its own to prove that the last
 // `afterEach` of `setup.ts` runs the network report and the act check together, after every reset
 // and restore above it: a row that both checks fail fails with one report naming both, and the row
 // after it starts with nothing that row left. The file's name matches no test pattern, so the
-// suite never runs it. Two rows fail on purpose, with the error `act-warnings.test.ts` expects; a
+// suite never runs it. Two rows fail on purpose, with the error `act-warnings.final-hook.test.ts` expects; a
 // hook of this file fails only when a row starts with something an earlier row left, in any row
 // order, with an error that says which row and what it found.
 import { afterAll, describe, jest, test } from "bun:test";

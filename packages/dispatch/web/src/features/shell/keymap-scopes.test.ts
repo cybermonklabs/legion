@@ -14,6 +14,8 @@ const scopes: KeymapScope[] = [
   "document",
   "agents",
   "agent-live",
+  "answers",
+  "ask",
 ];
 // @ts-expect-error Dispatch has not declared this scope.
 const undeclared: KeymapScope = "undeclared-dispatch-scope";

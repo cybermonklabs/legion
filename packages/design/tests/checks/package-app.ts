@@ -10,7 +10,11 @@ export const packageApp: DesignApp = {
   functionBranches: [SHELL_CLASS_FUNCTION_BRANCHES],
   exemptions: {
     controlRoots: [],
+    // checkboxAccent sets accent-color, not text. disclosureButtonText uses TEXT_DISABLED's
+    // WCAG-exempt resting shade for a non-active control (SC 1.4.11).
     textIdentifiers: ["checkboxAccent", "disclosureButtonText"],
+    // The asymmetric error-code-block pair reuses primary text on surface in light and danger
+    // callout text in dark, so it needs no third contrast registration.
     pairs: ["errorCodeBlockText|errorCodeBlockBg"],
   },
   minimums: {},

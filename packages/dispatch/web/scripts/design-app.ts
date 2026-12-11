@@ -58,7 +58,11 @@ export const designApp: DesignApp = {
     rawColorDirectories: [join(source, "theme")],
     literalFiles: [join(source, "theme/palette.ts")],
     tokenExcludeRoots: [join(import.meta.dir, "../../e2e")],
+    // checkboxAccent sets accent-color, not text. disclosureButtonText uses TEXT_DISABLED's
+    // WCAG-exempt resting shade for a non-active control (SC 1.4.11).
     textIdentifiers: ["checkboxAccent", "disclosureButtonText"],
+    // The asymmetric error-code-block pair reuses primary text on surface in light and danger
+    // callout text in dark, so it needs no third contrast registration.
     pairs: ["errorCodeBlockText|errorCodeBlockBg"],
     chip: CHIP_EXCEPTIONS,
     apiQueries: API_QUERY_EXCEPTIONS,

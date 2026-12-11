@@ -89,9 +89,6 @@ const SCAN_EXTENSIONS: ReadonlySet<string> = new Set([".ts", ".mts", ".cts", ".t
 
 const SCAN_IGNORE = ["**/*.test.*", "**/__tests__/**"] as const;
 
-// The shared options keep copy search and the baseline scan on the same token/line thresholds,
-// formats and size bound. The baseline belongs only to this gate.
-
 /** The mark that opens a copy kept on purpose; the closing one is `jscpd:ignore-end`. */
 const MARK_START = "jscpd:ignore-start";
 
@@ -395,9 +392,10 @@ function scanFiles(top: string, fault: Fault): ScanFile[] | null {
   return files;
 }
 
-/** `body` given JSCPD_OPTIONS with `--config` naming an empty configuration file, and the
- *  directory that holds it, removed after `body`. Without `--config`, jscpd merges a `.jscpd.json`
- *  and the `jscpd` key of a `package.json` in packages/dispatch into the options it is given. */
+/** Calls `body` with the shared JSCPD_OPTIONS, `--baseline` naming this gate's BASELINE, and
+ *  `--config` naming an empty file in the run directory. The directory is removed after `body`.
+ *  Without `--config`, jscpd merges a `.jscpd.json` and the `jscpd` key of a `package.json` in
+ *  packages/dispatch into the options it is given. */
 function inRunDirectory(body: (options: readonly string[], dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), "clone-gate-"));
   try {

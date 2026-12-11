@@ -30,8 +30,8 @@ import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 // The armed hand-off. A component's own hand-off (`useFocusPlace`, `SelectionBar`) answers a loss
 // as the reader's only while a press that armed it is still live (`armHandOff`, armed at a
 // component's root by `armOnPress`), and leaves every other loss as the page did before it had any
-// hand-off: the focus on the body, and nothing scrolled. Each case is one row of the state table
-// of INFRA-3135's t31: the state the press left, the event, and where the focus goes.
+// hand-off: the focus on the body, and nothing scrolled. Each case names the state the press left,
+// the event, and where the focus goes.
 
 /** The labels every line below starts with. */
 const LINE = ["One", "Two", "Three"] as const;

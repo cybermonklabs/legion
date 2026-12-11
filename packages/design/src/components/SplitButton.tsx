@@ -96,7 +96,8 @@ export function SplitButton({
   onActionRefusedPress?: () => void;
   onMenuOpenChange: (open: boolean) => void;
   /** The mark of the words each of its controls holds, where its host divides its own words
-   *  from an author's (the ask body's `marks.pageChrome`, `features/ask-body/ask-text.tsx`):
+   *  from an author's (the ask body's `marks.pageChrome`,
+   *  `packages/dispatch/web/src/features/ask-body/ask-text.tsx`):
    *  set on the action, on its own hidden reason, and on each menu item's label and hidden
    *  reason, never on a box that holds two of them - an item with its key among them - so no
    *  two read as one run. */

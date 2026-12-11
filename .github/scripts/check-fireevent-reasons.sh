@@ -43,12 +43,13 @@
 # Both forms of the API count: `fireEvent.click(node)` and the direct `fireEvent(node, event)`.
 #
 # Run from anywhere: .github/scripts/check-fireevent-reasons.sh
-# CI runs it in ci.yaml's lint job.
+# CI runs it in .github/workflows/ci-job-lint.yaml's lint job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
 python3 <<'PY'
+import os
 import re
 import sys
 from pathlib import Path
@@ -64,7 +65,13 @@ sites = 0
 bare: list[tuple[Path, int, str]] = []
 roots = " and ".join(str(root) for root in ROOTS)
 
-for path in sorted(path for root in ROOTS for path in root.rglob("*")):
+paths: list[Path] = []
+for root in ROOTS:
+    for directory, directories, files in os.walk(root, followlinks=False):
+        directories[:] = [name for name in directories if name != "node_modules"]
+        paths.extend(Path(directory) / name for name in files)
+
+for path in sorted(paths):
     if path.suffix not in (".ts", ".tsx") or not path.is_file() or "node_modules" in path.parts:
         continue
     lines = path.read_text().splitlines()

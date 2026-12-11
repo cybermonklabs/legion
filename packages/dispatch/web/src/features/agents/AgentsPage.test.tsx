@@ -1,6 +1,12 @@
+// The live view and the broadcast page are lazy routes of the app, and the margin a lazy part of
+// its shell (`MarginColumn.tsx`). No row here reads the margin or a broadcast page, and a load
+// that a row starts and ends before lands in a later row, where React's report of it is outside
+// `act`. So each module is loaded here, with the test file, and no row starts or waits for it.
 import "../agent-view/AgentConversationPage";
 import "../margin/Margin";
 import "./BroadcastPage";
+
+// The page itself is a lazy route of the app too, loaded here for the same reason.
 import "./AgentsPage";
 import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { AgentConversationRead } from "@legion/contracts";
@@ -70,13 +76,6 @@ import {
   composedBroadcast,
 } from "./broadcast-plan";
 import { messageDeliveryFields } from "./delivery-fixture";
-
-// The live view and the broadcast page are lazy routes of the app, and the margin a lazy part of
-// its shell (`MarginColumn.tsx`). No row here reads the margin or a broadcast page, and a load
-// that a row starts and ends before lands in a later row, where React's report of it is outside
-// `act`. So each module is loaded here, with the test file, and no row starts or waits for it.
-
-// The page itself is a lazy route of the app too, loaded here for the same reason.
 
 // A message, a reply and a held send's words are Markdown (`MarkdownBody`), drawn by the lazy
 // Markdown engine, and several rows read them as soon as their row shows. So the file loads the

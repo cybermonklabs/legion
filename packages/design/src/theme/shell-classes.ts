@@ -1,3 +1,10 @@
+/**
+ * Shared class strings for shell surfaces, navigation and controls: text, backgrounds, borders,
+ * buttons, fields and callouts. `classes.ts` owns their colour pairs and contrast registrations;
+ * importing only this module loads none. Every class string is a static literal for Tailwind's
+ * scanner. Product-specific insets, agent dots and PAGE_* roles stay in Dispatch.
+ */
+
 export const surfaceBg = "bg-surface";
 export const surfaceMutedBg = "bg-surface-muted";
 /** An `animate-pulse` skeleton placeholder: `SURFACE_MUTED`'s shades reused directly (both

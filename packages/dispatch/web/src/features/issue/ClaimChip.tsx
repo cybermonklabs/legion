@@ -1,7 +1,7 @@
 import type { ClaimHolderLiveness, ClaimHolding } from "@legion/contracts";
 import { claimHolds, claimTakeableAt, claimTakeableNow } from "@legion/contracts/claim-holds";
 import { pillClassName, usePillWrapped } from "@legion/design/components/Pill";
-import { useSurface, useTooltips } from "@legion/design/components/surface";
+import { useSurface } from "@legion/design/components/surface";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import type { ReactNode } from "react";
 import { AGENT_LIST_REFILLING } from "../../api/client";
@@ -163,9 +163,9 @@ export function ClaimChip({
   wraps?: boolean;
 }): ReactNode {
   const registry = useAgentRegistry(claim?.actor.kind === "session");
-  const tooltips = useTooltips();
   const page = usePageWords();
   const surface = useSurface();
+  const tooltips = surface === null;
   const text = useAgentText();
   const inDetails = page !== null && inRow;
   // Inside `NoTooltips`, and where the host asks it to (`wraps`), nothing of the claim stops its

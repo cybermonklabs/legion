@@ -21,17 +21,16 @@ import { AskHandOn } from "./AskHandOn";
 import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
 import type { AskTextRenderer } from "./ask-text";
 
-// The ask body (dispatch://INFRA-5702/spec#b-r-ask-body, #b-r-ask-reads) drawn on its own, as a
-// caller with no card around it draws it: with the form `useAskAnswerForm` answers, which reads no
-// thread here (`readThread: false`). A write of the form goes out through the client, so a case
-// that sends one it does not answer itself fails by the network report (`__tests__/network.ts`).
+// The ask body drawn on its own, as a caller with no card around it draws it: with the form
+// `useAskAnswerForm` answers, which reads no thread here (`readThread: false`). A write of the form
+// goes out through the client, so a case that sends one it does not answer itself fails by the
+// network report (`__tests__/network.ts`).
 
 // Every row mounts the form's label of the question (`useQuestionLabel`), which reads the question
 // through the Markdown engine, a module loaded on first use (`markdown-engine.ts`), and the rows
 // run in random order. A row that mounts before the engine has loaded gets the label when the load
-// ends. Where that is between two of the row's waits, React reports the update outside `act`, as
-// "the ask body sends no request" did in its last tick. So the engine is loaded before the rows
-// begin, and each row draws the label in the commit that mounts it.
+// ends. An update between two of the row's waits is outside `act`. The engine loads before the
+// rows begin, so each row draws the label in the commit that mounts it.
 beforeAll(warmMarkdownRenderer);
 
 /** An open approval request for version 12 of `spec.md`, after an approval of version 11. */
@@ -344,10 +343,7 @@ test("an open question names whose turn it is only where it is not the reader's,
   }
 });
 
-// R6 of INFRA-3135, a reader keeps what they can do on main (the red team's check (a) of
-// 2026-11-27 19:0xZ): main's hand-on was a native select, whose open list headed the people with
-// `<option disabled value="">Nobody</option>`, the option it held where the server names nobody.
-// The shared list keeps that row: first, held, marked picked where the ask names nobody, and taken
+// The hand-on list starts with Nobody: held, marked picked where the ask names nobody, and taken
 // by no press. The card's own hand-on is its menu's Hand this question to… (`useAskCardMenu`);
 // this list is `AskHandOn`'s, which a host draws beside the card: an issue's focused node, and an
 // Inbox row whose hand-on is out or refused.
@@ -633,17 +629,21 @@ const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => Reac
   },
   {
     draw: (ask) => (
-      <PageWordsProvider words={NO_TOOLTIPS}>
-        <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
-      </PageWordsProvider>
+      <SurfaceProvider looks={PAGE_SURFACE_LOOKS}>
+        <PageWordsProvider words={NO_TOOLTIPS}>
+          <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
+        </PageWordsProvider>
+      </SurfaceProvider>
     ),
     name: "a Dashboard thread item",
   },
   {
     draw: (ask) => (
-      <PageWordsProvider words={NO_TOOLTIPS}>
-        <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
-      </PageWordsProvider>
+      <SurfaceProvider looks={PAGE_SURFACE_LOOKS}>
+        <PageWordsProvider words={NO_TOOLTIPS}>
+          <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
+        </PageWordsProvider>
+      </SurfaceProvider>
     ),
     name: "the outline page's thread record",
   },

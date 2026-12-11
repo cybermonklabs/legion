@@ -191,9 +191,9 @@ function setScrollY(value: number): void {
   Object.defineProperty(window, "scrollY", { configurable: true, value, writable: true });
 }
 
-/** The geometry `ViewportAnchor` reads, faked as `ViewportAnchor.test.tsx` fakes it: every entry
- *  is `ROW_HEIGHT` tall, stacked from `LIST_TOP` in DOM order, and the page scrolls through them
- *  with `window.scrollY`. Anything that is not an entry measures as the list's own box. */
+/** The geometry `ViewportAnchor` reads, faked as `packages/design/tests/shell/ViewportAnchor.test.tsx`
+ *  fakes it: every entry is `ROW_HEIGHT` tall, stacked from `LIST_TOP` in DOM order, and the page
+ *  scrolls through them with `window.scrollY`. Anything that is not an entry measures as the list's box. */
 function installRowLayout(): { restore: () => void } {
   const rows = () => [...document.querySelectorAll<HTMLElement>("[data-event-seq]")];
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (

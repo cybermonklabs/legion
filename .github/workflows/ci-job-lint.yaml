@@ -329,7 +329,7 @@ jobs:
       # exemption is already in place, which is what a forward merge of main brings: no conflict,
       # no lint error, no type error. This check asks each call, in both trees, for its own reason
       # instead.
-      - name: Check every fireEvent call of the Dispatch suite carries its own reason
+      - name: Check every fireEvent call of the Dispatch and design suites carries its own reason
         run: .github/scripts/harness-pool.sh start check-fireevent-reasons .github/scripts/check-fireevent-reasons.sh
 
       # The other half of the same rule, for where a reader is. A surface that reads

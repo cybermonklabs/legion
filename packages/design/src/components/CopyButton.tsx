@@ -20,9 +20,9 @@ import { useSurface } from "./surface";
  *
  *  `failureIn` is where a host draws the failure's words, which print the whole value: an
  *  element of the host's own, on a line of its own, where its line beside the button has no
- *  room for them (an ask header, `features/ask-body/AskHeader.tsx`). They are drawn there
- *  through a portal, so they stay this button's own status, read by the same live region.
- *  Without it, or before the host's element is on the page, they stand beside the button.
+ *  room for them (Dispatch's ask header, `packages/dispatch/web/src/features/ask-body/AskHeader.tsx`).
+ *  They are drawn there through a portal, so they stay this button's own status, read by the same
+ *  live region. Without it, or before the host's element is on the page, they stand beside the button.
  *
  *  `copiedMark` has the button confirm a copy in its own box, for a host whose line has no room
  *  for the word beside it (an ask header): for the 1.5 s its icon is a check mark, and "Copied"

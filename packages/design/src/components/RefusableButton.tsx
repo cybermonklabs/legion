@@ -69,7 +69,8 @@ export function RefusableButton({
   readonly refusalShownBy?: string;
   readonly type?: "button" | "submit";
   /** The mark of the words the button holds, where its host divides its own words from an
-   *  author's (the ask body's `marks.pageChrome`, `features/ask-body/ask-text.tsx`). */
+   *  author's (the ask body's `marks.pageChrome`,
+   *  `packages/dispatch/web/src/features/ask-body/ask-text.tsx`). */
   readonly wordsMark?: Readonly<Record<string, string>>;
 }): ReactNode {
   const surface = useSurface();

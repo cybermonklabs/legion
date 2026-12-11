@@ -5,7 +5,6 @@ import { DisplayMenu } from "@legion/design/components/DisplayMenu";
 import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
-// biome-ignore lint/style/noRestrictedImports: the outside press below is a pointerdown with no release, which user-event has no form for.
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
@@ -143,10 +142,9 @@ function VersionList() {
   );
 }
 
-// INFRA-3135, round 12: with text selected in a document, the editor's selection bar (fixed, at
-// z-index 190) drew over the options of the Version list opened above it, and a press meant for
-// an option landed on Suggest. An open panel - a list, a menu - is the reader's topmost layer,
-// over every layer the document draws.
+// An open panel - a list, a menu - is the reader's topmost layer, above the document's floating
+// bars. The editor's selection bar is fixed at z-index 190. A panel below it would send a press
+// meant for a Version option to Suggest instead.
 test("an open list or menu stands above every layer a document's own floating bars take", async () => {
   const user = userEvent.setup();
   const view = render(

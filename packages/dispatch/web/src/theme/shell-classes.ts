@@ -1,13 +1,9 @@
 /**
- * Class strings of the shell every page draws first - the rail, the status corner, the page's
- * frame - and of the texts, borders, buttons, fields and callouts they share, with every string
- * one of them is built from. Every other class string of the theme, and every OKLCH pair with its
- * contrast check (`CONTRAST_CHECKS`), is in `classes.ts`: that module builds its pairs and
- * registers its checks as it loads, so any chunk that imports it carries all of them, and a
- * module that imports only this one carries none. A string here is still a static literal for
- * Tailwind's scanner, under the rules `classes.ts` states, and its pair and check are in that
- * module under the role's name. A string the shell comes to draw can move here; every importer
- * reads the module that holds its names.
+ * Dispatch's product class strings: the shell's main and rail insets, the agent workspace's
+ * drop highlight and status dots, and the issue page's PAGE_* colour roles. Shared shell and
+ * control classes live in `packages/design/src/theme/shell-classes.ts`. Dispatch's colour pairs
+ * and contrast registrations live in `classes.ts`; importing only this module loads none.
+ * Every class string remains a static literal for Tailwind's scanner.
  */
 
 // Tailwind scans literal classes. Keep their spacing steps tied to the width calculation.

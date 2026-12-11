@@ -1643,7 +1643,8 @@ test("a live update that takes away, above the row in hand, a row an earlier act
 });
 
 // The List's own case of the selection bar's row under a list's sticky head
-// (`SelectionBar.test.tsx`). The reader marks a row by its checkbox. Then the table's box scrolls
+// (`packages/design/tests/components/SelectionBar.test.tsx`). The reader marks a row by its checkbox.
+// Then the table's box scrolls
 // until that row stands at the box's top, where the table's sticky head covers the top 60 px of
 // the checkbox. Clear selection empties the selection, and the bar goes while it holds the focus.
 // The issue marked last is still listed, so its checkbox takes the focus (`useLastMarkedPlace`)
@@ -2164,7 +2165,7 @@ test("Take out of epic whose issues stay listed keeps the bar held until the lis
   expect(focusedName()).toBe("Select CORE-2");
 });
 
-// INFRA-3135 round 26, the List's twin of `focus-place.test.ts`'s (dr): a Move with only closed
+// The List's twin of `packages/design/tests/components/focus-place.test.ts`'s (dr): a Move with only closed
 // issues marked writes nothing - the List answers "Only open issues can change epic." - and
 // Move's own press leaves it held with no epic staged (`issues-table-page.tsx`). A hold that only
 // says there is nothing to do keeps no press live, so a frame and a task on, a live update that
