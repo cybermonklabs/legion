@@ -60,6 +60,7 @@ func TestMountedPathsPrintsEveryDeclaredPath(t *testing.T) {
 		{routes, "router", "GET", "/auth/start"},
 		{routes, "router", "GET", "/auth/whoami"},
 		{api, "router", "GET", "/ws/doc/{room}"},
+		{api, "router", "GET", "/ws/doc/{room}/follow"},
 		{api, "router", "GET", "/ws/live"},
 	}
 	got := make([]pathKey, 0, len(output.Paths))

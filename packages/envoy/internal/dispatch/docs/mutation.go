@@ -2631,7 +2631,7 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdo
 	if !outcome.Changed {
 		return outcome, written, renderedTree{}, nil
 	}
-	rendered, err := renderValidSources(written, true)
+	rendered, err := renderValidTextSources(written, true)
 	if err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 	}
