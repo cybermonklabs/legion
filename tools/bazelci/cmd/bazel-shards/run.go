@@ -23,16 +23,19 @@ const annotationsOutput = "test.outputs_manifest__ANNOTATIONS"
 const incompleteMarker = "INCOMPLETE:"
 
 type selectionFlags struct {
-	plan, entry, source, root, selection *string
-	leg                                  *int
+	plan, entry, source, root, selection, workflow *string
+	leg                                            *int
 }
 
 type invocationIdentity struct {
-	Head          string `json:"head"`
-	RunID         string `json:"run_id"`
-	Attempt       string `json:"run_attempt"`
-	Entry         string `json:"entry"`
-	Configuration string `json:"configuration"`
+	Head           string `json:"head"`
+	RunID          string `json:"run_id"`
+	PlanRunAttempt string `json:"plan_run_attempt"`
+	Attempt        string `json:"run_attempt"`
+	PlanSHA256     string `json:"plan_sha256"`
+	Workflow       string `json:"workflow"`
+	Entry          string `json:"entry"`
+	Configuration  string `json:"configuration"`
 }
 
 func addSelectionFlags(flags *flag.FlagSet) selectionFlags {
@@ -43,6 +46,7 @@ func addSelectionFlags(flags *flag.FlagSet) selectionFlags {
 		leg:       flags.Int("leg", 1, "literal source leg, from 1"),
 		root:      flags.String("root", defaultRoot(), "checkout root"),
 		selection: flags.String("selection", "", "digest frozen by an earlier list call"),
+		workflow:  flags.String("workflow", "", "executing workflow file path, verified against the planned entry"),
 	}
 }
 
@@ -78,6 +82,16 @@ func selectedEntry(f selectionFlags) (*shardPlan, entry, string, error) {
 	if !found {
 		return nil, entry{}, "", fmt.Errorf("configured plan holds no requested group %s%s leg %d", *f.entry, *f.source, *f.leg)
 	}
+	if p.Event != "" && *f.workflow == "" {
+		return nil, entry{}, "", fmt.Errorf("CI execution requires --workflow matching planned entry %s", chosen.Entry)
+	}
+	if *f.workflow != "" {
+		callerWorkflow := normalizeWorkflow(*f.workflow)
+		plannedWorkflow := normalizeWorkflow(chosen.Workflow)
+		if callerWorkflow == "" || callerWorkflow != plannedWorkflow {
+			return nil, entry{}, "", fmt.Errorf("configured plan entry %s belongs to workflow %s, caller is %s", chosen.Entry, chosen.Workflow, *f.workflow)
+		}
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, entry{}, "", err
@@ -90,12 +104,32 @@ func selectedEntry(f selectionFlags) (*shardPlan, entry, string, error) {
 	return p, chosen, digest, nil
 }
 
+// checkIdentity verifies plan-producer provenance against the executing checkout and run.
+// Failed-only reruns retain a passed plan from an earlier attempt of the same run, so CI plans
+// admit 1 <= planAttempt <= executingAttempt while refusing cross-run, invalid, or future plans.
 func (p *shardPlan) checkIdentity(head, runID, attempt string) error {
 	if head != p.Head {
 		return fmt.Errorf("configured plan belongs to %s, checkout is %s", p.Head, head)
 	}
-	if p.Event != "" && (runID == "" || attempt == "" || p.RunID != runID || p.Attempt != attempt) {
-		return fmt.Errorf("configured plan belongs to another run or attempt")
+	if p.Event == "" {
+		if p.RunID != "" || p.Attempt != "" {
+			return fmt.Errorf("local configured plan carries CI run identity")
+		}
+		return nil
+	}
+	if runID == "" || p.RunID != runID {
+		return fmt.Errorf("configured plan belongs to another run")
+	}
+	planAttempt, ok := parseAttempt(p.Attempt)
+	if !ok {
+		return fmt.Errorf("configured plan has invalid producer attempt %q", p.Attempt)
+	}
+	execAttempt, ok := parseAttempt(attempt)
+	if !ok {
+		return fmt.Errorf("missing or invalid executing run attempt %q", attempt)
+	}
+	if planAttempt > execAttempt {
+		return fmt.Errorf("configured plan producer attempt %d is newer than executing attempt %d", planAttempt, execAttempt)
 	}
 	return nil
 }
@@ -112,7 +146,6 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	_ = p
 	labels := []string{}
 	if e.Selected {
 		for _, g := range e.Groups {
@@ -120,12 +153,14 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if err := json.NewEncoder(stdout).Encode(struct {
-		Entry     string   `json:"entry"`
-		Selected  bool     `json:"selected"`
-		Labels    []string `json:"labels"`
-		Selection string   `json:"selection"`
-		Command   string   `json:"command"`
-	}{e.Entry, e.Selected, labels, digest, e.Groups[0].Command}); err != nil {
+		Entry          string   `json:"entry"`
+		Selected       bool     `json:"selected"`
+		Labels         []string `json:"labels"`
+		Selection      string   `json:"selection"`
+		Command        string   `json:"command"`
+		Workflow       string   `json:"workflow"`
+		PlanRunAttempt string   `json:"plan_run_attempt"`
+	}{e.Entry, e.Selected, labels, digest, e.Groups[0].Command, normalizeWorkflow(e.Workflow), p.Attempt}); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
@@ -147,7 +182,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "run requires --keep, --verdict-reader and no positional arguments")
 		return 2
 	}
-	p, e, _, err := selectedEntry(selection)
+	p, e, digest, err := selectedEntry(selection)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return statusIncomplete
@@ -176,14 +211,33 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 			incomplete = true
 			continue
 		}
-		// Requested labels and source/run/head identity are written before the command starts.
-		// A cancelled command can leave an incomplete invocation, never an earlier pass.
+		// Requested labels and separate plan-producer vs invocation-execution provenance are
+		// written before the command starts. A cancelled command can leave an incomplete
+		// invocation, never an earlier pass.
 		if err := os.WriteFile(filepath.Join(dir, "targets.txt"), []byte(strings.Join(g.Labels, "\n")+"\n"), 0o644); err != nil {
 			fmt.Fprintln(stderr, err)
 			incomplete = true
 			continue
 		}
-		identity, _ := json.Marshal(invocationIdentity{p.Head, p.RunID, p.Attempt, e.Entry, g.Configuration})
+		execAttempt := ""
+		if p.Event != "" {
+			execAttempt = os.Getenv("GITHUB_RUN_ATTEMPT")
+		}
+		identity, err := json.Marshal(invocationIdentity{
+			Head:           p.Head,
+			RunID:          p.RunID,
+			PlanRunAttempt: p.Attempt,
+			Attempt:        execAttempt,
+			PlanSHA256:     digest,
+			Workflow:       normalizeWorkflow(e.Workflow),
+			Entry:          e.Entry,
+			Configuration:  g.Configuration,
+		})
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			incomplete = true
+			continue
+		}
 		if err := os.WriteFile(filepath.Join(dir, "invocation.json"), identity, 0o644); err != nil {
 			fmt.Fprintln(stderr, err)
 			incomplete = true

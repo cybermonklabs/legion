@@ -238,6 +238,7 @@ jobs:
           path: ${{ runner.temp }}/configured-plan
           if-no-files-found: error
           retention-days: 7
+          overwrite: true
       - name: Keep the event identity
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -245,6 +246,7 @@ jobs:
           name: event-fields
           path: ${{ runner.temp }}/event-fields
           retention-days: 7
+          overwrite: true
 
   # why: .github/ci-notes/ci.md#the-jobs-that-run-on-every-change
   lint:

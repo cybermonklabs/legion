@@ -55,7 +55,7 @@ Main's published image comes from `release.yaml`'s call of worker-image.yaml, wh
 The image target `//packages/daemon:worker_image` holds packages/daemon, packages/envoy and packages/pi-legion by their `context_tree` aggregates, and packages/contracts and the tools packages `legion-carry` builds from by their `context_files` filegroups.
 `bazel/tree-aggregates.sh` writes the aggregates, and the Go macros of `bazel/go/defs.bzl` declare each Go package's `context_files`.
 A package's `context_files` is every file of it but its Go test files and its testdata (`CONTEXT_EXCLUDED`: `**/*_test.go`, `**/testdata/**`).
-So a change to only daemon or tools Go test files, or only files under a directory named `testdata`, reaches no target of the job's unit, and its merge group runs no worker-image job.
+So a change to only daemon or tools Go test files, or only files under a directory named `testdata`, reaches no target of the job's unit, though a merge group's first attempt still runs the worker-image job, since a merge group requests the full eligible population.
 The root `.dockerignore` drops the same kinds of file from the build's context.
 Its lines `packages/daemon/**/*_test.go` and `tools/**/*_test.go` stand beside Envoy's `packages/envoy/**/*_test.go`, and its line `**/testdata/**` drops every testdata directory.
 The image target's data then leave out what the context lacks of those two kinds.

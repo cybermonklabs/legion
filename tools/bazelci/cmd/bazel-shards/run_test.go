@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,14 +12,151 @@ import (
 )
 
 func TestRunRefusesWrongHeadRunAndAttempt(t *testing.T) {
-	p := &shardPlan{Head: testHead, Event: "merge_group", RunID: "42", Attempt: "1"}
+	p := &shardPlan{Head: testHead, Event: "pull_request", RunID: "42", Attempt: "1"}
 	if err := p.checkIdentity(testHead, "42", "1"); err != nil {
-		t.Fatal(err)
+		t.Fatalf("same-attempt plan refused: %v", err)
 	}
-	for _, identity := range [][3]string{{testBase, "42", "1"}, {testHead, "41", "1"}, {testHead, "42", "2"}, {testHead, "", ""}} {
+	if err := p.checkIdentity(testHead, "42", "2"); err != nil {
+		t.Fatalf("failed-only rerun attempt 2 consuming attempt 1 plan refused: %v", err)
+	}
+	for _, identity := range [][3]string{
+		{testBase, "42", "1"},
+		{testHead, "41", "1"},
+		{testHead, "", ""},
+		{testHead, "42", ""},
+		{testHead, "42", "0"},
+		{testHead, "42", "01"},
+		{testHead, "42", "abc"},
+	} {
 		if err := p.checkIdentity(identity[0], identity[1], identity[2]); err == nil {
 			t.Fatalf("wrong plan identity passed: %v", identity)
 		}
+	}
+	future := &shardPlan{Head: testHead, Event: "pull_request", RunID: "42", Attempt: "2"}
+	if err := future.checkIdentity(testHead, "42", "1"); err == nil {
+		t.Fatal("attempt 1 consumed plan produced at attempt 2")
+	}
+	for _, badAttempt := range []string{"", "0", "01", "-1", "x"} {
+		bad := &shardPlan{Head: testHead, Event: "pull_request", RunID: "42", Attempt: badAttempt}
+		if err := bad.checkIdentity(testHead, "42", "2"); err == nil {
+			t.Fatalf("invalid plan producer attempt %q passed", badAttempt)
+		}
+	}
+	localWithCI := &shardPlan{Head: testHead, Event: "", RunID: "42", Attempt: "1"}
+	if err := localWithCI.checkIdentity(testHead, "", ""); err == nil {
+		t.Fatal("local plan carrying CI run identity passed")
+	}
+}
+
+func TestRunFailedOnlyRerunRecordsActualAttemptAndProvenance(t *testing.T) {
+	t.Setenv("GITHUB_RUN_ID", "42")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "1")
+	p, _ := planFixture(t, "pull_request")
+	root := t.TempDir()
+	planPath := filepath.Join(root, "plan", "configured-plan.json")
+	if err := writePlan(planPath, p); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitStub := "#!/bin/sh\n[ \"$1\" = -C ] && [ \"$3\" = rev-parse ] || exit 2\nprintf '%s\\n' \"" + testHead + "\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(gitStub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bazelStub := `#!/bin/sh
+bep=""
+for arg in "$@"; do
+  case "$arg" in
+    --build_event_json_file=*) bep=${arg#--build_event_json_file=} ;;
+  esac
+done
+[ -n "$bep" ] || exit 2
+printf '{"id":{"started":{}},"started":{"command":"test"}}\n{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":0}}}\n{"id":{"last":{}},"lastMessage":true}\n' > "$bep"
+`
+	bazelPath := filepath.Join(bin, "bazel")
+	if err := os.WriteFile(bazelPath, []byte(bazelStub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reader := nativeReaderFixture(t, "PASS", true)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// Failed-only rerun: changes passed at attempt 1, failed caller retries at attempt 2.
+	t.Setenv("GITHUB_RUN_ATTEMPT", "2")
+	var listOut, listErr bytes.Buffer
+	if code := runList([]string{"--plan", planPath, "--workflow", ".github/workflows/work.yaml", "--source", "caller/unit", "--leg", "1", "--root", root}, &listOut, &listErr); code != 0 {
+		t.Fatalf("attempt 2 list exited %d: %s", code, listErr.String())
+	}
+	var listed struct {
+		Entry          string   `json:"entry"`
+		Selected       bool     `json:"selected"`
+		Labels         []string `json:"labels"`
+		Selection      string   `json:"selection"`
+		Workflow       string   `json:"workflow"`
+		PlanRunAttempt string   `json:"plan_run_attempt"`
+	}
+	if err := json.Unmarshal(listOut.Bytes(), &listed); err != nil {
+		t.Fatalf("decode list output: %v", err)
+	}
+	if !listed.Selected || listed.Selection == "" || listed.PlanRunAttempt != "1" || listed.Workflow != ".github/workflows/work.yaml" {
+		t.Fatalf("unexpected retry list output: %+v", listed)
+	}
+
+	keepDir := filepath.Join(root, "evidence")
+	var runOut, runErr bytes.Buffer
+	if code := runRun([]string{
+		"--plan", planPath, "--workflow", ".github/workflows/work.yaml", "--source", "caller/unit", "--leg", "1",
+		"--root", root, "--selection", listed.Selection, "--keep", keepDir, "--bazel", bazelPath, "--verdict-reader", reader,
+	}, &runOut, &runErr); code != 0 {
+		t.Fatalf("attempt 2 run exited %d: %s", code, runErr.String())
+	}
+	rawIdentity, err := os.ReadFile(filepath.Join(keepDir, "invocation.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got invocationIdentity
+	if err := json.Unmarshal(rawIdentity, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := invocationIdentity{
+		Head:           testHead,
+		RunID:          "42",
+		PlanRunAttempt: "1",
+		Attempt:        "2",
+		PlanSHA256:     listed.Selection,
+		Workflow:       ".github/workflows/work.yaml",
+		Entry:          "example-1",
+		Configuration:  "example",
+	}
+	if got != want {
+		t.Fatalf("invocation.json = %+v, want %+v", got, want)
+	}
+
+	// Negative controls: missing workflow, wrong workflow, tampered selection, wrong run, future plan.
+	for _, tc := range []struct {
+		name  string
+		runID string
+		att   string
+		args  []string
+	}{
+		{"missing workflow", "42", "2", []string{"--plan", planPath, "--source", "caller/unit", "--leg", "1", "--root", root}},
+		{"wrong workflow", "42", "2", []string{"--plan", planPath, "--workflow", ".github/workflows/other.yaml", "--source", "caller/unit", "--leg", "1", "--root", root}},
+		{"tampered selection", "42", "2", []string{"--plan", planPath, "--workflow", ".github/workflows/work.yaml", "--source", "caller/unit", "--leg", "1", "--root", root, "--selection", strings.Repeat("0", 64)}},
+		{"wrong run", "99", "2", []string{"--plan", planPath, "--workflow", ".github/workflows/work.yaml", "--source", "caller/unit", "--leg", "1", "--root", root}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GITHUB_RUN_ID", tc.runID)
+			t.Setenv("GITHUB_RUN_ATTEMPT", tc.att)
+			var out, errBuf bytes.Buffer
+			if code := runList(tc.args, &out, &errBuf); code == 0 {
+				t.Fatalf("%s: list unexpectedly passed: %s", tc.name, out.String())
+			}
+			runArgs := append(slices.Clone(tc.args), "--keep", filepath.Join(root, "bad-"+strings.ReplaceAll(tc.name, " ", "-")), "--bazel", bazelPath, "--verdict-reader", reader)
+			if code := runRun(runArgs, &out, &errBuf); code != statusIncomplete {
+				t.Fatalf("%s: run exited %d, want %d", tc.name, code, statusIncomplete)
+			}
+		})
 	}
 }
 

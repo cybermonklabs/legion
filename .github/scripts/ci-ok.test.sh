@@ -823,8 +823,40 @@ for result in success skipped failure; do
     "$(contains "$out" "^worker-image: $result (selected: needs.changes.outputs.worker_image is true on a schedule)\$")"
 done
 
+echo "case: PR whole-held matrix jobs resolve full matrices when PR-filtered bazel_units omits the held unit"
+daemon_classes=$("$script_dir/ci-ok-classes.sh" "$script_dir/../workflows/ci.yaml")
+daemon_needs=$(jq -c '
+  . as $classes
+  | {changes: {result: "success",
+               outputs: (reduce ($classes.selected_by[]) as $o ({
+                   planner_failed: "false",
+                   bazel_units: "{\"daemon-go\":{\"legs\":[2]}}",
+                   held_back: "{\"daemon-go\":{\"daemon-go-legs\":[1,3],\"daemon-go-race-legs\":null,\"daemon-go-race-rest\":null}}"
+                 }; .[$o] = "false") | .daemon_go_tests = "true")}}
+  | reduce ($classes.always_run[] | select(. != "changes")) as $j (.; .[$j] = {result: "success", outputs: {}})
+  | reduce ($classes.selected_by | to_entries[]) as $e (.; .[$e.key] = {outputs: {}, result:
+      (if $e.key == "daemon-go" then "success" else "skipped" end)})
+' <<<"$daemon_classes")
+: > "$work/step-summary"
+set +e
+out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
+  GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS=$daemon_needs EVENT=pull_request GITHUB_RUN_ATTEMPT=1 \
+  SELECTED_BY="$(jq -c .selected_by <<<"$daemon_classes")" \
+  PULL_REQUEST_ONLY="$(jq -c .pull_request_only <<<"$daemon_classes")" \
+  PULL_REQUEST_ON_SCHEDULE="$(jq -c .pull_request_on_schedule <<<"$daemon_classes")" \
+  MERGE_GROUP_ONLY="$(jq -c .merge_group_only <<<"$daemon_classes")" \
+  ALWAYS_RUN="$(jq -c .always_run <<<"$daemon_classes")" \
+  GITHUB_STEP_SUMMARY="$work/step-summary" "$script_dir/ci-ok.sh" 2>&1)
+status=$?
+set -e
+check "passes without crashing on omitted held bazel_units" "$(is "$status" 0)"
+check "lists every whole-held race matrix leg" \
+  "$(is "$(contains "$out" 'not run at this head: daemon-go / daemon-go-race (daemon share 1) ')/$(contains "$out" 'not run at this head: daemon-go / daemon-go-race (daemon share 2) ')/$(contains "$out" 'not run at this head: daemon-go / daemon-go-race (daemon share 3) ')" "true/true/true")"
+check "lists the partial held daemon-go legs and whole-held rest job too" \
+  "$(is "$(contains "$out" 'not run at this head: daemon-go / daemon-go (share 1) ')/$(contains "$out" 'not run at this head: daemon-go / daemon-go (share 3) ')/$(contains "$out" 'not run at this head: daemon-go / daemon-go-race (rest and merge-order share) ')" "true/true/true")"
 
-echo "case: ci_unit_results.py refuses missing, malformed, wrong-identity, missing-group and incomplete evidence"
+
+echo "case: ci_unit_results.py separates plan-producer vs invocation-execution provenance and refuses forged evidence"
 unit_results_cases=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$work" <<'PY'
 import hashlib, json, subprocess, sys
 from pathlib import Path
@@ -834,57 +866,79 @@ tool = scripts / "ci_unit_results.py"
 head = "1111111111111111111111111111111111111111"
 base = "2222222222222222222222222222222222222222"
 
-def write_plan(folder, *, head_sha=head, run_id="42", attempt="1", entries=None, requested=None, labels_body="//p:a_test\n"):
+def write_plan(folder, *, head_sha=head, run_id="42", attempt="1", entries=None, requested=None, legs=None):
     folder.mkdir(parents=True, exist_ok=True)
     labels_dir = folder / "configured-plan-labels"
     labels_dir.mkdir(exist_ok=True)
-    labels_file = labels_dir / "example-1-example.txt"
-    labels_file.write_bytes(labels_body.encode())
-    digest = hashlib.sha256(labels_body.encode()).hexdigest()
+    if legs is None:
+        legs = {1: "//p:a_test\n"}
     if entries is None:
-        entries = [{
-            "entry": "example-1", "caller": "example", "unit": "unit", "leg": 1,
-            "architecture": "arm64", "workflow": ".github/workflows/example.yaml",
-            "job": "example", "matrix": {}, "deadline_minutes": 10, "selected": True,
-            "groups": [{
-                "configuration": "example", "execution": "bazel", "command": "test",
-                "startup_flags": [], "flags": [], "labels_file": "configured-plan-labels/example-1-example.txt",
-                "labels_sha256": digest, "count": len(labels_body.split()),
-            }],
-        }]
+        entries = []
+        for leg_num, body in sorted(legs.items()):
+            rel = f"configured-plan-labels/example-{leg_num}-example.txt"
+            (folder / rel).write_bytes(body.encode())
+            digest = hashlib.sha256(body.encode()).hexdigest()
+            entries.append({
+                "entry": f"example-{leg_num}", "caller": "example", "unit": "unit", "leg": leg_num,
+                "architecture": "arm64", "workflow": ".github/workflows/example.yaml",
+                "job": "example", "matrix": {}, "deadline_minutes": 10, "selected": True,
+                "groups": [{
+                    "configuration": "example", "execution": "bazel", "command": "test",
+                    "startup_flags": [], "flags": [], "labels_file": rel,
+                    "labels_sha256": digest, "count": len(body.split()),
+                }],
+            })
     if requested is None:
-        requested = {"example": {"unit": [1]}}
+        requested = {"example": {"unit": sorted(legs)}}
     plan = {
-        "schema": 1, "selection_complete": True, "head": head_sha, "event": "merge_group",
-        "profile": "full", "run_id": run_id, "run_attempt": attempt, "ci_base_sha": base,
-        "registry_mode": "merged-range", "entries": entries,
+        "schema": 1, "selection_complete": True, "head": head_sha, "event": "pull_request",
+        "profile": "pull-request", "run_id": run_id, "run_attempt": attempt, "ci_base_sha": base,
+        "registry_mode": "head", "entries": entries,
         "outputs": {"planner_failed": "false", "held_back": "{}"}, "requested": requested,
     }
     path = folder / "configured-plan.json"
     path.write_text(json.dumps(plan))
     return path
 
-def run_tool(mode, plan_path, evidence=None, producer="success"):
+def plan_digest(plan_path):
+    return hashlib.sha256(plan_path.read_bytes()).hexdigest()
+
+def run_tool(mode, plan_path, evidence=None, producer="success", run_attempt="1"):
     cmd = [sys.executable, str(tool), mode, "--unit", "example/unit", "--plan", str(plan_path),
-           "--head", head, "--run-id", "42", "--run-attempt", "1"]
+           "--head", head, "--run-id", "42", "--run-attempt", run_attempt]
     if mode == "evaluate":
         cmd += ["--evidence", str(evidence), "--result", producer]
     done = subprocess.run(cmd, capture_output=True, text=True)
     return done.returncode, json.loads(done.stdout)
 
-def write_evidence(folder, *, targets="//p:a_test\n", run_id="42", include_summary=True):
-    leg = folder / "bazel-bep-example-unit-1"
+def write_leg(folder, plan_path, *, leg_num=1, targets="//p:a_test\n", run_id="42",
+              plan_run_attempt="1", run_attempt="1", digest=None,
+              workflow=".github/workflows/example.yaml", entry=None, configuration="example",
+              extra_identity=None, include_summary=True):
+    leg = folder / f"bazel-bep-example-unit-{leg_num}"
     leg.mkdir(parents=True, exist_ok=True)
     (leg / "targets.txt").write_text(targets)
-    (leg / "invocation.json").write_text(json.dumps({
-        "head": head, "run_id": run_id, "run_attempt": "1", "entry": "example-1", "configuration": "example",
-    }))
-    events = [{"id": {"started": {}}, "started": {"command": "test"}},
-              {"id": {"testResult": {"label": "//p:a_test", "run": 1, "shard": 1, "attempt": 1}},
-               "testResult": {"status": "PASSED"}}]
-    if include_summary:
-        events.append({"id": {"testSummary": {"label": "//p:a_test"}},
-                       "testSummary": {"overallStatus": "PASSED", "totalRunCount": 1}})
+    identity = {
+        "head": head,
+        "run_id": run_id,
+        "plan_run_attempt": plan_run_attempt,
+        "run_attempt": run_attempt,
+        "plan_sha256": plan_digest(plan_path) if digest is None else digest,
+        "workflow": workflow,
+        "entry": f"example-{leg_num}" if entry is None else entry,
+        "configuration": configuration,
+    }
+    if extra_identity:
+        identity.update(extra_identity)
+    (leg / "invocation.json").write_text(json.dumps(identity))
+    labels_list = targets.split()
+    events = [{"id": {"started": {}}, "started": {"command": "test"}}]
+    for label in labels_list:
+        events.append({"id": {"testResult": {"label": label, "run": 1, "shard": 1, "attempt": 1}},
+                       "testResult": {"status": "PASSED"}})
+        if include_summary:
+            events.append({"id": {"testSummary": {"label": label}},
+                           "testSummary": {"overallStatus": "PASSED", "totalRunCount": 1}})
     events.append({"id": {"buildFinished": {}}, "finished": {"exitCode": {"code": 0}}})
     events.append({"id": {"last": {}}, "lastMessage": True})
     (leg / "bep.json").write_text("\n".join(json.dumps(e) for e in events) + "\n")
@@ -898,21 +952,65 @@ malformed.write_text("{")
 results["malformed_plan"] = run_tool("plan", malformed)
 results["wrong_head"] = run_tool("plan", write_plan(work / "wrong-head", head_sha=base))
 results["wrong_run"] = run_tool("plan", write_plan(work / "wrong-run", run_id="99"))
+results["future_plan_attempt"] = run_tool("plan", write_plan(work / "future-plan", attempt="2"), run_attempt="1")
+results["invalid_plan_attempt"] = run_tool("plan", write_plan(work / "invalid-plan-att", attempt="01"), run_attempt="1")
 results["missing_group"] = run_tool("plan", write_plan(work / "missing-group", entries=[], requested={}))
+
 ok_plan = write_plan(work / "ok")
-results["missing_terminal"] = run_tool("evaluate", ok_plan, write_evidence(work / "ev-missing-summary", include_summary=False))
-results["changed_targets"] = run_tool("evaluate", ok_plan, write_evidence(work / "ev-changed-targets", targets="//p:other_test\n"))
-results["wrong_evidence_run"] = run_tool("evaluate", ok_plan, write_evidence(work / "ev-wrong-run", run_id="99"))
-results["valid_proven"] = run_tool("evaluate", ok_plan, write_evidence(work / "ev-valid"))
-print(json.dumps({k: {"rc": rc, "state": body["state"]} for k, (rc, body) in results.items()}))
+results["missing_terminal"] = run_tool("evaluate", ok_plan, write_leg(work / "ev-missing-summary", ok_plan, include_summary=False))
+results["changed_targets"] = run_tool("evaluate", ok_plan, write_leg(work / "ev-changed-targets", ok_plan, targets="//p:other_test\n"))
+results["wrong_evidence_run"] = run_tool("evaluate", ok_plan, write_leg(work / "ev-wrong-run", ok_plan, run_id="99"))
+results["wrong_workflow"] = run_tool("evaluate", ok_plan, write_leg(work / "ev-wrong-wf", ok_plan, workflow=".github/workflows/other.yaml"))
+results["wrong_configuration"] = run_tool("evaluate", ok_plan, write_leg(work / "ev-wrong-cfg", ok_plan, configuration="other"))
+results["wrong_entry"] = run_tool("evaluate", ok_plan, write_leg(work / "ev-wrong-entry", ok_plan, entry="example-9"))
+results["wrong_plan_digest"] = run_tool("evaluate", ok_plan, write_leg(work / "ev-wrong-digest", ok_plan, digest="0" * 64))
+results["wrong_plan_run_attempt"] = run_tool("evaluate", ok_plan, write_leg(work / "ev-wrong-plan-att", ok_plan, plan_run_attempt="2"), run_attempt="2")
+results["future_evidence_attempt"] = run_tool("evaluate", ok_plan, write_leg(work / "ev-future-att", ok_plan, run_attempt="3"), run_attempt="2")
+results["invalid_evidence_attempt"] = run_tool("evaluate", ok_plan, write_leg(work / "ev-bad-att", ok_plan, run_attempt="0"), run_attempt="2")
+results["extra_identity_field"] = run_tool("evaluate", ok_plan, write_leg(work / "ev-extra-field", ok_plan, extra_identity={"forged": True}))
+
+plan_att2 = write_plan(work / "plan-att2", attempt="2")
+results["stale_plan_evidence"] = run_tool("evaluate", plan_att2, write_leg(work / "ev-stale", ok_plan, plan_run_attempt="1", run_attempt="1"), run_attempt="2")
+results["evidence_before_plan_attempt"] = run_tool("evaluate", plan_att2, write_leg(work / "ev-before-plan", plan_att2, plan_run_attempt="2", run_attempt="1"), run_attempt="2")
+
+results["valid_proven"] = run_tool("evaluate", ok_plan, write_leg(work / "ev-valid", ok_plan))
+results["retained_pass_consumer_retry"] = run_tool("evaluate", ok_plan, write_leg(work / "ev-retained", ok_plan, plan_run_attempt="1", run_attempt="1"), run_attempt="2")
+
+# Real failed-only rerun composition: plan produced at attempt 1, leg 1 retained passing from
+# attempt 1, leg 2 retried and passed at attempt 2, evaluator runs at attempt 2.
+two_leg_plan = write_plan(work / "two-leg", legs={1: "//p:a_test\n", 2: "//p:b_test\n"})
+two_leg_ev = work / "ev-two-leg-retry"
+write_leg(two_leg_ev, two_leg_plan, leg_num=1, targets="//p:a_test\n", plan_run_attempt="1", run_attempt="1")
+write_leg(two_leg_ev, two_leg_plan, leg_num=2, targets="//p:b_test\n", plan_run_attempt="1", run_attempt="2")
+results["retry_plan_att2"] = run_tool("plan", two_leg_plan, run_attempt="2")
+results["retry_compose_proven"] = run_tool("evaluate", two_leg_plan, two_leg_ev, run_attempt="2")
+
+print(json.dumps({
+    k: {
+        "rc": rc,
+        "state": body["state"],
+        "plan_run_attempt": body.get("plan_run_attempt"),
+        "leg_attempts": {leg: row.get("run_attempt") for leg, row in body.get("legs", {}).items()},
+    }
+    for k, (rc, body) in results.items()
+}))
 PY
 )
-for name in missing_plan malformed_plan wrong_head wrong_run missing_group missing_terminal changed_targets wrong_evidence_run; do
+for name in missing_plan malformed_plan wrong_head wrong_run future_plan_attempt invalid_plan_attempt missing_group \
+  missing_terminal changed_targets wrong_evidence_run wrong_workflow wrong_configuration wrong_entry \
+  wrong_plan_digest wrong_plan_run_attempt future_evidence_attempt invalid_evidence_attempt \
+  extra_identity_field stale_plan_evidence evidence_before_plan_attempt; do
   check "ci_unit_results refuses $name" \
     "$(is "$(jq -r --arg k "$name" '.[$k] | "\(.rc != 0)/\(.state)"' <<<"$unit_results_cases")" "true/refused")"
 done
 check "ci_unit_results proves complete matching configured evidence" \
-  "$(is "$(jq -r '.valid_proven | "\(.rc)/\(.state)"' <<<"$unit_results_cases")" "0/proven")"
+  "$(is "$(jq -r '.valid_proven | "\(.rc)/\(.state)/\(.plan_run_attempt)/\(.leg_attempts["1"])"' <<<"$unit_results_cases")" "0/proven/1/1")"
+check "ci_unit_results preserves authentic attempt 1 on retained passing producer during attempt 2 consumer retry" \
+  "$(is "$(jq -r '.retained_pass_consumer_retry | "\(.rc)/\(.state)/\(.plan_run_attempt)/\(.leg_attempts["1"])"' <<<"$unit_results_cases")" "0/proven/1/1")"
+check "ci_unit_results plan mode accepts attempt-1 plan on attempt-2 retry" \
+  "$(is "$(jq -r '.retry_plan_att2 | "\(.rc)/\(.state)/\(.plan_run_attempt)"' <<<"$unit_results_cases")" "0/planned/1")"
+check "ci_unit_results composes attempt-1 retained sibling with attempt-2 retry leg, keeping each leg's authentic attempt" \
+  "$(is "$(jq -r '.retry_compose_proven | "\(.rc)/\(.state)/\(.plan_run_attempt)/\(.leg_attempts["1"])/\(.leg_attempts["2"])"' <<<"$unit_results_cases")" "0/proven/1/1/2")"
 echo "case: GitHub refuses the check runs of this head"
 # The read is tried three times and the verdict is reached without it: a read that did not
 # happen is no evidence that the platform killed anything, so the failure stands as a failure

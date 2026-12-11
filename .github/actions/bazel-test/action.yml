@@ -81,7 +81,7 @@ runs:
         if [ -f "$out/listed.json" ]; then
           selection=(--selection "$(jq -er .selection "$out/listed.json")")
         fi
-        "${command[@]}" list --plan "$plan" --source "$JOB/$UNIT" --leg "$LEG" \
+        "${command[@]}" list --plan "$plan" --workflow "$WORKFLOW_FILE" --source "$JOB/$UNIT" --leg "$LEG" \
           "${selection[@]}" > "$out/selection.json"
         labels=$(jq -c .labels "$out/selection.json")
         echo "labels=$labels" >> "$GITHUB_OUTPUT"
@@ -101,7 +101,7 @@ runs:
         fi
         bazel build --config=ci //tools/bazelci/cmd/bazel-cache
         reader="$(bazel info bazel-bin)/tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
-        "${command[@]}" run --plan "$plan" --source "$JOB/$UNIT" --leg "$LEG" \
+        "${command[@]}" run --plan "$plan" --workflow "$WORKFLOW_FILE" --source "$JOB/$UNIT" --leg "$LEG" \
           --selection "$(jq -er .selection "$out/selection.json")" --keep "$out" --verdict-reader "$reader"
 
     # Each target's testlogs directory, found by the test.log the BEP file names for it, so the

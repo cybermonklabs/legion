@@ -192,6 +192,8 @@ for caller, jobs in held.items():
     workflow = yaml.safe_load((root / call["uses"].removeprefix("./")).read_text())
     inputs = workflow_inputs(workflow, call.get("with") or {}, context)
     matrix_context = dict(context, github={"event_name": "merge_group"}, inputs=inputs)
+    full_matrix_inputs = dict(inputs, **{"ci-ok-changes": "{}"}) if "ci-ok-changes" in inputs else inputs
+    full_matrix_context = dict(context, github={"event_name": "merge_group"}, inputs=full_matrix_inputs)
     rendered = []
     for job_id, legs in jobs.items():
         job = workflow["jobs"][job_id]
@@ -204,7 +206,9 @@ for caller, jobs in held.items():
                 if len(axes) != 1:
                     raise Refused(f"{caller}/{job_id}: held legs need one matrix axis")
                 matrix = dict(matrix, **{axes[0]: legs})
-            rows, unresolved = resolved_matrix(matrix, Evaluator(matrix_context))
+                rows, unresolved = resolved_matrix(matrix, Evaluator(matrix_context))
+            else:
+                rows, unresolved = resolved_matrix(matrix, Evaluator(full_matrix_context))
             if unresolved:
                 raise Refused(f"{caller}/{job_id}: cannot resolve held matrix: {unresolved}")
         for row in rows:

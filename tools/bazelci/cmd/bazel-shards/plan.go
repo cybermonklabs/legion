@@ -25,6 +25,30 @@ const noBaseFlag = "--test_env=CI_COMPARISON_KIND=none"
 
 var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+func parseAttempt(text string) (int, bool) {
+	if text == "" || text[0] < '1' || text[0] > '9' {
+		return 0, false
+	}
+	for i := 1; i < len(text); i++ {
+		if text[i] < '0' || text[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(text)
+	return n, err == nil && n >= 1
+}
+
+func normalizeWorkflow(path string) string {
+	if path == "" || strings.Contains(path, "\\") || filepath.IsAbs(path) {
+		return ""
+	}
+	clean := filepath.ToSlash(filepath.Clean(path))
+	if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+		return ""
+	}
+	return clean
+}
+
 type comparison struct {
 	Kind   string  `json:"kind"`
 	Commit *string `json:"commit"`
@@ -462,7 +486,7 @@ func writePlan(path string, p *shardPlan) error {
 		return err
 	}
 	labelsDir := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)) + "-labels"
-	if err := os.Mkdir(filepath.Join(filepath.Dir(path), labelsDir), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(path), labelsDir), 0o755); err != nil {
 		return err
 	}
 	for i := range p.Entries {
@@ -513,6 +537,14 @@ func readPlan(path string) (*shardPlan, error) {
 	if !slices.Contains([]string{"full", "pull-request"}, p.Profile) || (p.Event == "pull_request" && p.Profile != "pull-request") || (p.Event != "" && p.Event != "pull_request" && p.Profile != "full") {
 		return nil, fmt.Errorf("event and eligible population profile disagree")
 	}
+	if p.Event == "" && (p.RunID != "" || p.Attempt != "") {
+		return nil, fmt.Errorf("local configured plan must not carry CI run identity")
+	}
+	if p.Attempt != "" {
+		if _, ok := parseAttempt(p.Attempt); !ok {
+			return nil, fmt.Errorf("invalid plan producer run_attempt %q", p.Attempt)
+		}
+	}
 	if p.RegistryMode != "head" && p.RegistryMode != "merged-range" {
 		return nil, fmt.Errorf("invalid history mode")
 	}
@@ -535,7 +567,7 @@ func readPlan(path string) (*shardPlan, error) {
 	seen := map[string]bool{}
 	for i := range p.Entries {
 		e := &p.Entries[i]
-		if e.Entry == "" || seen[e.Entry] || e.Leg < 1 || e.Workflow == "" || e.Job == "" || e.DeadlineMinutes < 1 || len(e.Groups) == 0 {
+		if e.Entry == "" || seen[e.Entry] || e.Leg < 1 || normalizeWorkflow(e.Workflow) == "" || e.Job == "" || e.DeadlineMinutes < 1 || len(e.Groups) == 0 {
 			return nil, fmt.Errorf("invalid or duplicate configured entry %q", e.Entry)
 		}
 		seen[e.Entry] = true

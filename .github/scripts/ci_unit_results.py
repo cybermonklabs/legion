@@ -21,7 +21,7 @@ import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bazel"))
-from bazel_patterns import ConfigurationsFailed, read_configured_plan  # noqa: E402
+from bazel_patterns import ConfigurationsFailed, parse_attempt, read_configured_plan  # noqa: E402
 
 
 GCP = "//packages/envoy/infra/gcp:gcp_test"
@@ -187,9 +187,11 @@ def selected_plan(unit, path, head, run_id, attempt):
         if not requested:
             raise Refused(f"{unit}: selected group has no requested targets")
         plan[entry["leg"]] = {"labels": requested, "entry": entry["entry"],
-                             "configuration": entry["groups"][0]["configuration"]}
-    return ((plan, "planned", [], document["profile"]) if plan
-            else ({}, "absent", [f"{unit} was not selected"], document["profile"]))
+                              "workflow": entry["workflow"],
+                              "configuration": entry["groups"][0]["configuration"]}
+    meta = (document["profile"], document["run_attempt"], document["plan_sha256"])
+    return ((plan, "planned", [], *meta) if plan
+            else ({}, "absent", [f"{unit} was not selected"], *meta))
 
 
 def read_bep(path):
@@ -273,13 +275,24 @@ def xml_cases(folder, result):
     return cases
 
 
-def evaluate_leg(folder, planned, head, run_id, attempt):
-    """Require the requested labels and their own run/head/configuration-bound native evidence."""
-    identity = read_json(Path(folder) / "invocation.json")
-    expected = {"head": head, "run_id": run_id, "run_attempt": attempt,
-                "entry": planned["entry"], "configuration": planned["configuration"]}
-    if identity != expected:
-        raise Refused(f"{folder}: native evidence belongs to another run, head or configuration")
+def evaluate_leg(folder, planned, head, run_id, plan_attempt, current_attempt, plan_sha256):
+    """Require the requested labels and separate plan-producer vs invocation-execution provenance."""
+    invocation = read_json(Path(folder) / "invocation.json")
+    expected_keys = {"head", "run_id", "plan_run_attempt", "run_attempt",
+                     "plan_sha256", "workflow", "entry", "configuration"}
+    if not isinstance(invocation, dict) or set(invocation) != expected_keys:
+        raise Refused(f"{folder}: native evidence invocation identity does not match provenance contract")
+    if (invocation["head"] != head
+            or invocation["run_id"] != run_id
+            or invocation["plan_run_attempt"] != plan_attempt
+            or invocation["plan_sha256"] != plan_sha256
+            or invocation["workflow"] != planned["workflow"]
+            or invocation["entry"] != planned["entry"]
+            or invocation["configuration"] != planned["configuration"]):
+        raise Refused(f"{folder}: native evidence belongs to another run, head, plan, workflow or configuration")
+    inv_attempt = parse_attempt(invocation["run_attempt"])
+    if inv_attempt < parse_attempt(plan_attempt) or inv_attempt > parse_attempt(current_attempt):
+        raise Refused(f"{folder}: invocation run_attempt {invocation['run_attempt']} is outside plan attempt {plan_attempt}..{current_attempt}")
     targets = labels(lines(Path(folder) / "targets.txt"), f"{folder}/targets.txt")
     if targets != planned["labels"]:
         raise Refused(f"{folder}: targets.txt differs from the configured requested targets")
@@ -311,7 +324,7 @@ def evaluate_leg(folder, planned, head, run_id, attempt):
             if result.get("status") != "PASSED":
                 raise Refused(f"{label}: a test result is not PASSED")
             rows.append({"id": identity, "status": result["status"], "execution": execution(result)})
-    return rows, events, results
+    return rows, events, results, invocation
 
 
 def component_missing(plan):
@@ -347,14 +360,14 @@ def verdict(name, unit, plan_path, component, evidence, producer, head, run_id, 
     """Judge requested configured groups, their native evidence and required assertions."""
     result = new_result(name, unit)
     try:
-        plan, state, reasons, profile = selected_plan(unit, plan_path, head, run_id, attempt)
+        plan, state, reasons, profile, plan_attempt, plan_sha256 = selected_plan(unit, plan_path, head, run_id, attempt)
         if component and state == "planned":
             missing = component_missing(plan)
             if missing:
                 if profile != "pull-request":
                     raise Refused("full required population omits component assertion targets: " + ", ".join(sorted(missing)))
                 state, reasons = "absent", ["not selected for complete component coverage: " + ", ".join(sorted(missing))]
-        result.update(planned_legs=list(plan), state=state, reasons=reasons)
+        result.update(planned_legs=list(plan), plan_run_attempt=plan_attempt, state=state, reasons=reasons)
         if state == "absent" or evidence is None:
             return result
         if producer != "success":
@@ -364,11 +377,18 @@ def verdict(name, unit, plan_path, component, evidence, producer, head, run_id, 
             folder = Path(evidence) / f"{artifact_prefix(unit)}-{leg}"
             if not folder.is_dir():
                 raise Refused(f"planned leg {leg} has no {folder.name} artifact")
-            rows, events, results = evaluate_leg(folder, planned, head, run_id, attempt)
+            rows, events, results, identity = evaluate_leg(
+                folder, planned, head, run_id, plan_attempt, attempt, plan_sha256)
             if seen & set(results):
                 raise Refused("selected target membership overlaps between legs")
             seen.update(results)
-            result["legs"][str(leg)] = {"targets": sorted(results), "results": rows}
+            result["legs"][str(leg)] = {
+                "run_attempt": identity["run_attempt"],
+                "plan_run_attempt": identity["plan_run_attempt"],
+                "workflow": identity["workflow"],
+                "targets": sorted(results),
+                "results": rows,
+            }
             legs.append((folder, events, results))
         if not seen:
             raise Refused("empty selected work cannot produce a successful proof")

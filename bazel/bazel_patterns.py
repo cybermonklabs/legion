@@ -121,17 +121,41 @@ def configured_units(root):
     return units
 
 
+def parse_attempt(value):
+    """Parse a canonical positive GitHub run attempt string ('1', '2', ...)."""
+    if not isinstance(value, str) or not value or not value.isascii() or not value.isdigit() or value.startswith("0"):
+        raise ValueError(f"invalid run_attempt {value!r}")
+    return int(value)
+
+
+def normalize_workflow(value):
+    """Validate and normalize a repository-relative workflow path."""
+    from pathlib import PurePosixPath
+
+    if not isinstance(value, str) or not value or "\\" in value:
+        raise ValueError(f"invalid workflow path {value!r}")
+    path = PurePosixPath(value)
+    if path.is_absolute() or ".." in path.parts or not path.parts or path == PurePosixPath("."):
+        raise ValueError(f"invalid workflow path {value!r}")
+    return path.as_posix()
+
+
 def read_configured_plan(path, head, run_id, attempt):
-    """Read digest-bound requested groups, refusing absent identity, labels or groups."""
+    """Read digest-bound requested groups, separating plan-producer attempt from current attempt."""
     import hashlib
     from pathlib import Path
 
     path = Path(path)
     try:
-        plan = json.loads(path.read_text())
+        raw = path.read_bytes()
+        plan = json.loads(raw.decode("utf-8"))
+        if not isinstance(plan, dict) or "plan_sha256" in plan:
+            raise ValueError("malformed configured plan")
+        plan_attempt = parse_attempt(plan["run_attempt"])
+        current_attempt = parse_attempt(attempt)
         if (plan["schema"] != 1 or not head or plan["head"] != head
                 or not run_id or plan["run_id"] != run_id
-                or not attempt or plan["run_attempt"] != attempt
+                or plan_attempt > current_attempt
                 or plan["selection_complete"] is not True
                 or not isinstance(plan["entries"], list)
                 or not isinstance(plan["requested"], dict)):
@@ -143,6 +167,8 @@ def read_configured_plan(path, head, run_id, attempt):
         seen, selected = set(), {}
         for entry in plan["entries"]:
             identity = entry["entry"]
+            workflow = normalize_workflow(entry["workflow"])
+            entry["workflow"] = workflow
             if identity in seen or type(entry["selected"]) is not bool or not entry["groups"]:
                 raise ValueError(f"duplicate or incomplete group {identity}")
             seen.add(identity)
@@ -162,6 +188,7 @@ def read_configured_plan(path, head, run_id, attempt):
                 selected.setdefault(entry["caller"], {}).setdefault(entry["unit"], []).append(entry["leg"])
         if selected != plan["requested"]:
             raise ValueError("requested inventory and selected groups differ (missing group)")
+        plan["plan_sha256"] = hashlib.sha256(raw).hexdigest()
         return plan
     except (OSError, KeyError, TypeError, ValueError, UnicodeError) as error:
         raise ConfigurationsFailed(f"{path}: {error}") from error

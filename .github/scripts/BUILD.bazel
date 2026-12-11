@@ -1056,12 +1056,16 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-# The retained expression/matrix reader's interpolation, native values and unresolved controls.
+# Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
+# comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git remote).
 harness_test(
     name = "workflow_expressions_test",
     src = "workflow-expressions.test.sh",
     data = [
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
         "workflow_expressions.py",
+        "//:.github/workflows/ci.yaml",
         "//.github/actions/bazel-test:all_files",
     ],
 )

@@ -19,7 +19,9 @@ No path filter or generated filter table is consulted for selection.
 Modelled tests, checks, builds and harnesses have Bazel targets beside their code.
 Complete native fallbacks remain for `test`, `envoy-go`'s five unit legs, `envoy-go-race-docs`,
 the pull-request lane's `ask-card`, and the browser and pgvector-textsearch image jobs.
-Their prepared graph declarations do not select or execute those native units.
+`ci.yaml` admits `test`, `envoy-go` and `envoy-go-race-docs` by event policy alone.
+The `execution: native` entries of the catalog give the plan the graph admission of `ask-card`
+and of the two image jobs, and their workflow steps run the command.
 Each modelled job's target membership, literal flags, startup flags, runner, matrix coordinates
 and deadline live in `.github/ci/configurations.json`. Each workflow sub-job keeps only
 `CONFIGURED_GROUP[_<n>]` identifying its source `<caller>/<unit>`; no workflow declares
@@ -56,7 +58,8 @@ Each modelled sub-job downloads `configured-plan` and runs `.github/actions/baze
 invokes `bazel-shards list` and `bazel-shards run` using the same plan digest (`--selection`) and
 the existing `bazel-cache verdict` reader, writing `targets.txt`, `invocation.json`, `bep.json`,
 `verdict.json` and `testlogs/` into `bazel-bep-<job>-<unit>-<leg>`. A missing, malformed,
-wrong-head, wrong-run, wrong-attempt or missing-group manifest fails; the action never reconstructs
+wrong-head, wrong-run or missing-group manifest fails, as does an invalid or future plan-producer attempt.
+A failed-only rerun may consume a retained plan from an earlier attempt of the same run; the action never reconstructs
 targets from workflow declarations or treats a missing plan as an empty pass.
 
 `ci_ok_classes.native_fallbacks` identifies native callers whose outputs do not read their own
@@ -404,12 +407,11 @@ the trigger, or to what a scheduled run selects, takes effect once it is on main
 request's run shows it. The trigger is this file's, and no workflow of its own calls this one: the
 deployment reads the scheduled runs by workflow file and event.
 
-What it runs, and why. A merge group runs only the jobs and targets Bazel reaches from the queue's
-base, so a test with a missing Bazel dependency or `data` entry passes a merge group that changed
-that input, and fails later in a group that did not. The scheduled run selects every job a merge
-group can run, whole and with no Bazel selection, so any test selection missed still runs at main's
-tip within a day: it is the audit of Bazel selection, and a job it fails that the merge groups
-before it skipped points at a missing dependency or `data` input in that target's `BUILD.bazel`.
+What it runs, and why. A pull request runs the targets Bazel reaches from its base that the
+measured placement does not hold back. A merge group requests the full eligible configured
+population with no graph selection, and so does the scheduled run, which tests main's own tip with
+it once a day, so a change that landed through a merge group is tested again on main's commit
+within a day.
 What it does not run: cancel-started, which cancels the runs of the groups the queue replaced,
 while a scheduled run replaces none.
 
@@ -971,7 +973,7 @@ either reads `success` for a step that did not run.
 The daemon's Go suite has its own configured populations rather than sharing the native `test`
 caller's admission. A change to a shell harness does not by itself select daemon Go tests.
 `.github/ci/pull-request-held-back.json` holds the slow producers and matrix legs, not their
-fast siblings. The original whole job measured 43.1 minutes at the 90th percentile on 2026-11-22.
+fast siblings.
 
 ## Why the plugin pack has an output of its own
 
@@ -1018,8 +1020,9 @@ that selects any of that job's harness steps.
 
 ## Why the browser image's build carries no label term
 
-The browser image's build has no label or graph-selection gate.
-Its policy-only `browser_image` output admits the whole native image workflow on every non-draft run except a `two-builds-previous` or `formal-models-deep` dispatch.
+The browser image's build has no label gate.
+Its `browser_image` output comes from the plan's native `browser-image` entry, whose targets `//:browser_image` and `//.github/ci/jobs:browser-image_steps` hold the Dockerfile and its recipe context.
+A pull request that edits what they hold reaches the image's build, and a merge group, the daily run or an ordinary dispatch requests it whole; a `two-builds-previous` or `formal-models-deep` dispatch selects no image build.
 The image is what the shard and alone jobs of .github/workflows/dispatch-browser.yaml pin,
 so gating its build behind a label would leave a pull request that edits the Dockerfile
 writing a row whose digest the package does not hold, which the ci-images job then refuses.
@@ -1029,8 +1032,8 @@ writing a row whose digest the package does not hold, which the ci-images job th
 Two outputs, one for each caller of `.github/workflows/dispatch-browser.yaml` that `ci-ok` needs.
 Each modelled lane's targets declare the inputs its Playwright projects read, and its shard
 targets name the same `:e2e_data`.
-`dispatch_browser_pr` admits `dispatch-browser-pr` independently of its own graph reach, because
-that call also owns the native ask-card job.
+`dispatch_browser_pr` is true when the plan selects any unit of the `dispatch-browser-pr` caller,
+and the native ask-card unit, whose target is `//packages/dispatch:e2e_ask_card`, is one of them.
 Its modelled shard and embedder jobs still read their own unit selection.
 On a pull request, `.github/ci/pull-request-held-back.json` holds back `dispatch-browser`'s full
 `shard` producer while preserving fast siblings and `dispatch-browser-pr`'s PR lane.
@@ -1104,9 +1107,10 @@ fast-only matrix fallbacks remain in the workflows so a refused policy cannot st
 `ci-ok.sh` reports every held job or leg in its log, summary and notice from `held_back`.
 ## The changes job's timeout
 
-The changes job's `timeout-minutes` of 40 is above its steps' timeouts, 32 minutes:
-the query's 10 (bazel-diff's bound), 3 each for the cache restore, checkout, base and answer,
-2 for Bazel setup, and 1 for each other step.
+The changes job's `timeout-minutes` of 40 is one minute below the 41 its steps' timeouts add up to:
+the planner step's 30, 3 each for checkout and base, 2 for Bazel setup, and 1 for each of the other
+three steps that set one; the two upload steps set none.
+The job's limit cuts the planner off first only when the steps before it take more than 10 of their 11 minutes.
 
 ## The changes job says what decided each slow suite
 
@@ -1178,7 +1182,7 @@ holds the arm's text once, so the rename of the arm alone fails the citation, wh
 of its usage line would not.
 
 No file outside .github is read for its citations.
-The check runs in the lint job, which every pull request and merge group runs, since a rename can be in any file of the repository, after the job's setup-go and its bun install, which its scanners need.
+The check runs in the lint job, which runs on a merge group and on the daily run and is skipped on a pull request, since a rename can be in any file of the repository, after the job's setup-go and its bun install, which its scanners need.
 The TypeScript scanner's bun run resolves typescript from this repository, where the scanner stands: in CI from the node_modules that the lint job's bun install --frozen-lockfile fills from bun.lock.
 A local run with no node_modules does not fail on that: Bun installs typescript itself into its own cache, at the version the root package.json and bun.lock give.
 
@@ -1229,7 +1233,7 @@ Evidence that is missing, unsuccessful or truncated is refused.
 The result of the unit's producing job must be `success` whenever a leg is planned.
 It is one value for the job's whole matrix, so a leg that failed, was cancelled or was skipped refuses the unit.
 A selector that failed cannot prove a unit either.
-A native receipt from another run or attempt is refused.
+An OpenAPI receipt from another run or attempt is refused; configured-plan evidence follows the separate plan-producer and invocation-execution identities below.
 So are unfinished commands and receipts whose commands do not together check both API versions.
 
 `absent`: the unit was not selected, or the selection omitted a required component target.
@@ -1244,7 +1248,9 @@ digest-bound label files), never from whichever legs finished.
 Each leg's evidence is the `bazel-bep-<job>-<unit>-<leg>` artifact that `.github/actions/bazel-test`
 uploads: its `targets.txt`, `invocation.json`, `bep.json`, `verdict.json` and each target's `test.xml`.
 The evaluator reads each from a directory of that artifact's name, refuses a planned leg that has
-none, and refuses wrong head/run/attempt/entry/configuration identity.
+none, and refuses mismatched head, run, plan digest, plan-producer attempt, workflow, entry or configuration.
+Each invocation's execution attempt must be at least the plan-producer attempt and at most the evaluator's current attempt.
+A retained passing leg keeps its original execution attempt; a retried leg records the attempt that executes it.
 A target's result counts as the same pass whether Bazel executed it or reused it, and the result keeps which.
 
 The component proof's guarantee is its case list: every case of `COMPONENT_CASES` must pass, so a test-name filter can drop only tests outside the list.
