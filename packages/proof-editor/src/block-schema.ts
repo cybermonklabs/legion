@@ -28,7 +28,7 @@ import {
   parseMinutesAttribute,
   validateMinutesAttribute,
 } from "./minutes-attribute.js";
-import { taskContinuationLine } from "./task-continuation-line.js";
+import { paragraphLineReader } from "./paragraph-lines.js";
 import { markdownSource } from "./typed-block-drawing.js";
 
 // The shape the server declares (packages/contracts/schemas/block-schema.schema.json) is the one
@@ -578,31 +578,21 @@ export function unsupportedDirectiveReason(line: string, directives: number): st
 export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
   const ancestors: MarkdownNode[] = [];
   const source = lineFeedText(markdown);
+  const paragraphLineRefusal = paragraphLineReader(source, unsupportedDirectiveReason);
   const { text } = source;
   const reject = (node: MarkdownNode, directives: number, opensWithCheckbox = false): void => {
     if (node.type === "paragraph") {
       const start = node.position?.start;
       const end = node.position?.end;
       if (start?.offset !== undefined && end?.offset !== undefined) {
-        const taskLine = opensWithCheckbox
-          ? taskContinuationLine(source, start.offset, ancestors)
-          : undefined;
-        let lineOffset = source.at(start.offset);
-        for (const [index, line] of text
-          .slice(lineOffset, source.at(end.offset))
-          .split("\n")
-          .entries()) {
-          const offset = lineOffset;
-          lineOffset += line.length + 1;
-          if (index === 0 && opensWithCheckbox && taskLine === undefined) continue;
-          const reason = unsupportedDirectiveReason(line.trimStart(), directives);
-          if (reason !== undefined) throw new Error(`line ${lineNumber(text, offset)}: ${reason}`);
-        }
-        if (taskLine?.line !== undefined) {
-          const reason = unsupportedDirectiveReason(taskLine.line, directives);
-          if (reason !== undefined)
-            throw new Error(`line ${lineNumber(text, taskLine.offset)}: ${reason}`);
-        }
+        const refusal = paragraphLineRefusal({
+          start: start.offset,
+          end: end.offset,
+          ancestors,
+          opensWithCheckbox,
+          directives,
+        });
+        if (refusal) throw new Error(`line ${lineNumber(text, refusal.offset)}: ${refusal.reason}`);
       }
     }
     const inner = node.type === "containerDirective" ? directives + 1 : directives;

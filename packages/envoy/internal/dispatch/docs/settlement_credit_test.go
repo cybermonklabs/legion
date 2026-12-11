@@ -468,13 +468,19 @@ func connectBrowser(t *testing.T, serverURL, artifactID, login string) *docstest
 	if err := browser.AskForDocument(); err != nil {
 		t.Fatalf("ask the room for its document: %v", err)
 	}
-	select {
-	case <-browser.Answers:
-	case <-browser.Ended:
-		t.Fatalf("%s's connection closed before the room sent the document", login)
-	case <-time.After(roomWait(t)):
-		t.Fatalf("the room did not send %s the document within roomWait", login)
-	}
+	testwait.Until(t, "the room's document answer for "+login, func() (string, bool) {
+		select {
+		case <-browser.Answers:
+			return "the browser received the document", true
+		default:
+		}
+		select {
+		case <-browser.Ended:
+			t.Fatalf("%s's connection closed before the room sent the document", login)
+		default:
+		}
+		return "the browser has no document answer", false
+	})
 	return browser
 }
 
@@ -492,11 +498,7 @@ func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 	t.Helper()
 	recorded, unsubscribe := sendAsBrowser(t, service, artifactID, browser, markdown)
 	defer unsubscribe()
-	select {
-	case <-recorded:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room did not record the browser's edit within roomWait")
-	}
+	testwait.Receive(t, "the room to record the browser's edit", recorded)
 }
 
 // sendAsBrowser sends the room the edit editAsBrowser sends and returns at once, with the channel
@@ -539,10 +541,8 @@ func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 	return recorded, unsubscribe
 }
 
-// roomWait bounds a wait on a document room's own work - sending a browser the document,
-// recording an edit, landing an append, finishing an eviction - which takes as long as the loaded
-// machine takes. It is the smaller of roomWaitCap and what the test binary's deadline leaves after
-// roomWaitMargin (testwait.Remaining), so a room that never finishes fails the test by name, and
+// roomWait is the smaller of roomWaitCap and what the binary's deadline leaves after
+// roomWaitMargin (testwait.Remaining), so a room that never finishes fails by name and
 // leaves the binary's timeout to the package's later tests. A deadline that leaves no more than
 // roomWaitMargin to begin with fails once, by name, saying whether the -timeout was too short or
 // the tests before used it up.
