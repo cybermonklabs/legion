@@ -29,6 +29,9 @@ When an inherited absolute `GOCACHE` cannot be written, it creates an owned cach
 The package's `no-sandbox` parts keep their warm writable cache.
 Unset, relative, or `off` settings remain Go's to handle.
 
+`//packages/daemon/internal/textcheck:textcheck_claims_planted_test` runs the planted claims checks in the sandbox, with `data = []` removing only the base target's broad runtime repository data.
+`go_test_part` keeps the complete test sources and dependencies as inputs, along with the package's `all_files` and `//:bazel_pins`.
+
 Whole-tree source inputs (`//:tree`) omit Git administration, which source scanners do not need.
 `REPO.bazel` ignores an ordinary clone's root `.git` directory; root `//:all_files` excludes a linked worktree's root `.git` pointer file.
 That exact file exclusion leaves `.gitignore`, `.gitattributes`, and every tracked source file eligible.

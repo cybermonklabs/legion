@@ -98,6 +98,7 @@ jobs:
         //packages/envoy/internal/textcheck:textcheck_packages_walk_test
         //packages/envoy/infra/internal/textcheck:textcheck_test
         //packages/daemon/internal/textcheck:textcheck_test
+        //packages/daemon/internal/textcheck:textcheck_claims_planted_test
         //packages/daemon/internal/textcheck:textcheck_go_list_test
         //packages/daemon/internal/textcheck:textcheck_claims_walk_test
         //packages/daemon/internal/textcheck:textcheck_repository_walk_test

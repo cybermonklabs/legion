@@ -17,6 +17,12 @@ _CLAIMS_WALK = [
     "TestTheClaimsMatcherNamesEachStatementAsItIsSent",
 ]
 
+_CLAIMS_PLANTED = [
+    "TestTheClaimsWalk.*",
+    "TestTheClaimsRulesReadNoClauseInAnUnreadPart",
+    "TestTheWalkListsAMigrationOfTheEmbeddedList",
+]
+
 go_library(
     name = "textcheck",
     srcs = ["doc.go"],
@@ -59,13 +65,14 @@ go_test(
         "waiting_line_texts_test.go",
         "without_jit_test.go",
     ],
-    # The tests that run the host's go (`go list -deps ./cmd/legion`, packages.Load) are
+    # The planted claims checks run in textcheck_claims_planted_test's sandbox. The module checks
+    # that run the host's go (`go list -deps ./cmd/legion`, packages.Load) are
     # textcheck_go_list_test's, the claims walk of the daemon module's source is
     # textcheck_claims_walk_test's, and the credential check, which reads every text file of the
     # repository, is textcheck_repository_walk_test's (all below).
     args = [
         "-test.skip",
-        anchored(_GO_LIST_TESTS + _CLAIMS_WALK + _REPOSITORY_WALK),
+        anchored(_GO_LIST_TESTS + _CLAIMS_WALK + _CLAIMS_PLANTED + _REPOSITORY_WALK),
     ],  # keep
     data = [
         "//:docs/kubernetes.md",  # keep
@@ -100,6 +107,19 @@ go_test(
         "//packages/envoy/testexec",
         "@org_golang_x_tools//go/packages",
     ],
+)
+
+# The claims checks plant their own modules, so this sandboxed part drops the base's broad
+# runtime repository data, but keeps its complete test sources and dependencies (go_test_part).
+# keep
+go_test_part(
+    name = "textcheck_claims_planted_test",
+    of = "textcheck_test",
+    args = [
+        "-test.run",
+        anchored(_CLAIMS_PLANTED),
+    ],
+    data = [],
 )
 
 # The tests of this package that run the host's go (`go list -deps ./cmd/legion`, and
