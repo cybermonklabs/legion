@@ -1048,8 +1048,10 @@ procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
   - Install the pinned Quint, Java and Apalache and the patched compile, as the install action for model tools does with Java and its patched compile input, since the stock compile of Quint cannot compile the model.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
-  - From the model's directory, run the shared Quint script with the tlc kind and hold, which compiles the deep module with the patched compile, since the family data module binds no setup.
-  - Give it the deep module and a trace file.
+  - Compile the deep module once in the setups part before its checks.
+  - Generate a data module that binds the fault and focus constants to empty strings.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module.
+  - Give it the compile's digest, the data module and a trace file.
   - Keep every setup of the deep module, including all fifteen disposition and composition fixtures at their own bounds, so this one run checks each of them exhaustively.
   - These fixtures are disposition-cancel, disposition-invalid, disposition-check, composition-needs, composition-cycle, composition-missing, composition-handover, composition-subset, composition-views, composition-default-child, composition-readiness and composition-legacy, plus external interruption, interruption scope and labelled child handover.
   - No check before the merge waits for this result.
@@ -1062,6 +1064,264 @@ procedure_text:
   - The check passes only when TLC exits 0 and counts at least one distinct state.
 failing_example:
   - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-refusal-both-author-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-refusal-both-author-approved
+  job: formal-models-deep / plan-workflow-tlc
+claim: TLC breaks at least one of all 33 properties when the tester must use the implementation author's session.
+procedure_text:
+  - Use the setups part's single compiled deep module and its digest.
+  - Generate data that selects the plan whose tester is keyed to its implementer.
+  - Disable only the keyed-attester refusal and substitution.
+  - Keep the rule against attesting one's own work enabled.
+  - Preserve the setup's bounds and reduction.
+  - Run the shared checker in its data-binding mode with violation and all 33 properties in canonical family order.
+  - Require TLC exit 12 and a named break of a listed invariant.
+  - Repeat the same violation command with substitution enabled.
+  - Require checker exit 1 after a completed, error-free TLC search with TLC exit 0.
+  - Require a positive distinct-state total, an empty queue and no invariant break in that control.
+  - Preserve both runs' logs and propagate either run's failure.
+failing_example:
+  - A control that accepts a parser error instead of a completed nonempty hold.
+---
+type: check
+id: plan-workflow-setups-refusal-ineligible-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-refusal-ineligible-approved
+  job: formal-models-deep / plan-workflow-tlc
+claim: TLC breaks at least one of all 33 properties when an ineligible keyed attester must use its written session.
+procedure_text:
+  - Use the setups part's single compiled deep module and its digest.
+  - Generate data that selects the ineligible keyed-attester plan.
+  - Disable only the keyed-attester refusal and substitution.
+  - Keep the rule against attesting one's own work enabled.
+  - Preserve the setup's bounds and reduction.
+  - Run the shared checker in its data-binding mode with violation and all 33 properties in canonical family order.
+  - Require TLC exit 12 and a named break of a listed invariant.
+  - Repeat the same violation command with substitution enabled.
+  - Require checker exit 1 after a completed, error-free TLC search with TLC exit 0.
+  - Require a positive distinct-state total, an empty queue and no invariant break in that control.
+  - Preserve both runs' logs and propagate either run's failure.
+failing_example:
+  - A probe failure that a successful substitution control hides.
+---
+type: check
+id: plan-workflow-setups-refusal-review-by-implementer-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-refusal-review-by-implementer-approved
+  job: formal-models-deep / plan-workflow-tlc
+claim: TLC breaks at least one of all 33 properties when the reviewer must use the implementer's session.
+procedure_text:
+  - Use the setups part's single compiled deep module and its digest.
+  - Generate data that selects the plan whose reviewer is keyed to its implementer.
+  - Disable only the keyed-attester refusal and substitution.
+  - Keep the rule against attesting one's own work enabled.
+  - Preserve the setup's bounds and reduction.
+  - Run the shared checker in its data-binding mode with violation and all 33 properties in canonical family order.
+  - Require TLC exit 12 and a named break of a listed invariant.
+  - Repeat the same violation command with substitution enabled.
+  - Require checker exit 1 after a completed, error-free TLC search with TLC exit 0.
+  - Require a positive distinct-state total, an empty queue and no invariant break in that control.
+  - Preserve both runs' logs and propagate either run's failure.
+failing_example:
+  - A substitution control that passes over no initial state.
+---
+type: check
+id: plan-workflow-setups-refusal-needs-added-part-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-refusal-needs-added-part-approved
+  job: formal-models-deep / plan-workflow-tlc
+claim: TLC breaks at least one of all 33 properties when a task needs an added part that no return adds.
+procedure_text:
+  - Use the setups part's single compiled deep module and its digest.
+  - Generate data that selects the plan whose task needs an added part.
+  - Disable only the refusal of a dependency on a part.
+  - Preserve every runtime rule and the setup's bounds and reduction.
+  - Run the shared checker in its data-binding mode with violation and all 33 properties in canonical family order.
+  - Require TLC exit 12 and a named break of a listed invariant.
+failing_example:
+  - A hold or a tool failure accepted as a property break.
+---
+type: check
+id: plan-workflow-setups-refusal-owner-and-implementation-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-refusal-owner-and-implementation-approved
+  job: formal-models-deep / plan-workflow-tlc
+claim: TLC breaks at least one of all 33 properties when a task has both a sub-owner and an implementation step.
+procedure_text:
+  - Use the setups part's single compiled deep module and its digest.
+  - Generate data that selects the plan with both a sub-owner and an implementation step.
+  - Disable only the refusal of a task with both steps and an owner.
+  - Preserve every runtime rule and the setup's bounds and reduction.
+  - Run the shared checker in its data-binding mode with violation and all 33 properties in canonical family order.
+  - Require TLC exit 12 and a named break of a listed invariant.
+failing_example:
+  - A refusal bypass that also disables a runtime rule.
+---
+type: check
+id: plan-workflow-setups-refusal-steps-and-owner-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-refusal-steps-and-owner-approved
+  job: formal-models-deep / plan-workflow-tlc
+claim: All 33 properties hold for the measured task with steps and an owner, a bounded counterfactual coverage limitation.
+procedure_text:
+  - Use the setups part's single compiled deep module and its digest.
+  - Generate data that selects the measured plan whose task has steps and an owner.
+  - Disable only the refusal of a task with both steps and an owner.
+  - Preserve every runtime rule and the setup's bounds and reduction.
+  - Run the shared checker in its data-binding mode with hold and all 33 properties in canonical family order.
+  - Require TLC exit 0 and at least one distinct state.
+  - Report this bounded Refusals hold as a counterfactual coverage limitation.
+  - The sub-owner branch never runs the declared tester.
+  - Do not infer safe execution of both declarations or that the refusal is unnecessary.
+failing_example:
+  - A property break hidden by changing the expected hold to an expected violation.
+---
+type: check
+id: plan-workflow-setups-refusal-no-attester-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-refusal-no-attester-approved
+  job: formal-models-deep / plan-workflow-tlc
+claim: TLC breaks at least one of all 33 properties when an implementation task has no attester.
+procedure_text:
+  - Use the setups part's single compiled deep module and its digest.
+  - Generate data that selects the plan with an unattested implementation task.
+  - Disable only the unattested-task refusal.
+  - Preserve every runtime rule and the setup's bounds and reduction.
+  - Run the shared checker in its data-binding mode with violation and all 33 properties in canonical family order.
+  - Require TLC exit 12 and a named break of a listed invariant.
+failing_example:
+  - A missing data module accepted as a property break.
+---
+type: check
+id: plan-workflow-setups-refusal-merge-cycle-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-refusal-merge-cycle-approved
+  job: formal-models-deep / plan-workflow-tlc
+claim: TLC breaks at least one of all 33 properties for the measured merge wait cycle.
+procedure_text:
+  - Use the setups part's single compiled deep module and its digest.
+  - Generate data that selects the merge wait-cycle plan.
+  - Disable only the refusal of cyclic waits.
+  - Preserve every runtime rule and the setup's bounds and reduction.
+  - Run the shared checker in its data-binding mode with violation and all 33 properties in canonical family order.
+  - Require TLC exit 12 and a named break of a listed invariant.
+failing_example:
+  - An exit for a deadlock accepted as a listed invariant break.
+---
+type: check
+id: plan-workflow-setups-refusal-early-merge-cycle-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-refusal-early-merge-cycle-approved
+  job: formal-models-deep / plan-workflow-tlc
+claim: TLC breaks at least one of all 33 properties for the measured early merge wait cycle.
+procedure_text:
+  - Use the setups part's single compiled deep module and its digest.
+  - Generate data that selects the early merge wait-cycle plan.
+  - Disable only the refusal of cyclic waits.
+  - Preserve every runtime rule and the setup's bounds and reduction.
+  - Run the shared checker in its data-binding mode with violation and all 33 properties in canonical family order.
+  - Require TLC exit 12 and a named break of a listed invariant.
+failing_example:
+  - An unnamed invariant failure accepted as a break of a listed property.
+---
+type: check
+id: plan-workflow-setups-refusal-plain-cycle-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-refusal-plain-cycle-approved
+  job: formal-models-deep / plan-workflow-tlc
+claim: TLC breaks at least one of all 33 properties for the measured plain dependency cycle.
+procedure_text:
+  - Use the setups part's single compiled deep module and its digest.
+  - Generate data that selects the plain dependency-cycle plan.
+  - Bypass only the refusals for a dependency cycle and a cycle of waits.
+  - Preserve every runtime rule and the setup's bounds and reduction.
+  - Run the shared checker in its data-binding mode with violation and all 33 properties in canonical family order.
+  - Require TLC exit 12 and a named break of a listed invariant, including an initial-state break.
+failing_example:
+  - A bypass that admits additional refusal reasons.
+---
+type: check
+id: plan-workflow-setups-refusal-refused-merge-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-refusal-refused-merge-approved
+  job: formal-models-deep / plan-workflow-tlc
+claim: TLC breaks at least one of all 33 properties for the measured plan with a refused merge.
+procedure_text:
+  - Use the setups part's single compiled deep module and its digest.
+  - Generate data that selects the plan with a refused merge.
+  - Bypass only the refusals for merge waits and a cycle of waits.
+  - Preserve every runtime rule and the setup's bounds and reduction.
+  - Run the shared checker in its data-binding mode with violation and all 33 properties in canonical family order.
+  - Require TLC exit 12 and a named break of a listed invariant.
+failing_example:
+  - A successful hold accepted as a property break.
+---
+type: check
+id: plan-workflow-setups-refusal-needs-part-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-refusal-needs-part-approved
+  job: formal-models-deep / plan-workflow-tlc
+claim: TLC breaks at least one of all 33 properties for the measured dependency on a part with cyclic waits.
+procedure_text:
+  - Use the setups part's single compiled deep module and its digest.
+  - Generate data that selects the cyclic plan with a dependency on a part.
+  - Bypass only the refusals for a dependency on a part and a cycle of waits.
+  - Preserve every runtime rule and the setup's bounds and reduction.
+  - Run the shared checker in its data-binding mode with violation and all 33 properties in canonical family order.
+  - Require TLC exit 12 and a named break of a listed invariant, including an initial-state break.
+failing_example:
+  - An empty initial-state set accepted as an initial-state property break.
 ---
 type: check
 id: plan-workflow-setups-family-hold-approved

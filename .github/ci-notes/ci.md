@@ -3786,10 +3786,14 @@ A change that reaches a target of the unit runs all five jobs, and no unit selec
 The ci-filters job checks workflow structure, not a plan-workflow path filter.
 
 The deep run's schedules, compile, 519 approved-only parts and reporting are described in #what-formal-models-deep-runs.
-Its setups are examples.qnt's FIXTURES and WITNESSES, each at its own bounds, so deep.qnt's one TLC run checks each of the fifteen disposition and composition fixtures exhaustively; no check before the merge waits for it.
+Its setups are examples.qnt's FIXTURES, WITNESSES and REFUSED_EXAMPLES at their own bounds, filtered by the model's existing admission rules.
+The normal hold binds empty fault/focus constants, so refused examples add no initial states.
+The refusal checks below bind one refused setup and only its approved refusal bypass.
 The approved, fixture, setups, family, corpus and simulator holds share one YAML anchor for HOLDS, the 28 hold properties, including noLostWork, externalInterruption and defectNotice, and add the same five formerly violate properties.
 The family, shards and corpus plans have no composition input or later version, so no composition or disposition result rests on them.
-No part checks a property alone as an expected violation, and no expected family-plan violation step is configured.
+The ordinary holds expect no violation.
+Each refusal probe checks all 33 properties and expects its measured verdict, as #what-formal-models-deep-runs describes.
+No expected family-plan violation step is configured.
 Historical variant results do not establish the current lists or limits.
 
 Version 37 runs only in the fixed-action tests of findings 1 to 7.
@@ -3872,10 +3876,30 @@ The called file's `models` input excludes the legs of every model it does not na
   That kind refuses a missing module and one of another SHA-256, so a part whose download or check fails fails and never passes.
   It writes the wrapper and its config with `CONSTANT FAMILY_PLANS <- PlansData`, and runs the tlc kind's TLC command with no Quint, no transpile and no Apalache server.
 - plan-workflow-tlc's legs, each a part named in its matrix (selected by `inputs.deep-scope`: five daily parts on `daily`, shard 0 equality alone on `weekly`, all six on `dispatch` or `all`), 360 minutes each:
-  - `plan-workflow-setups-approved`: two TLC checks.
-    The first holds all 33 properties in deep.qnt, from every setup, each of the fifteen disposition and composition fixtures among them at its own bounds, so it checks each of those fixtures exhaustively; family_data.qnt binds no setup, so this check compiles deep.qnt itself, with the patched compile.
+  - `plan-workflow-setups-approved`: fourteen check results from the two existing holds and twelve separate refusal probes.
+    A non-check step compiles deep.qnt once with the patched compiler after starting Apalache.
+    The normal hold and every refusal probe use that same module through the shared checker's data-binding mode.
+    The normal hold binds DROP and FOCUS to empty strings and checks all 33 properties from every admitted setup at its own bounds.
+    Its result at the refusal measurement head is still uncompleted: it enumerates initial states.
     No check before the merge waits for it.
-    The second holds all 33 on INFRA-1232 normal alone at the family's bounds, on the compiled module with the corpus plan as data, which a compile of family_1232_approved.qnt would check.
+    The family hold remains on the separate compiled family module, with INFRA-1232 normal as data at the family's bounds.
+    The helper .github/scripts/plan-workflow-refusal.sh takes PROBE, generates both bindings through the family generator's probe command, and reads the deep compile's SHA-256 sidecar.
+    It checks every property family_data.qnt declares, in order, with DROP=ProbeDrop and FOCUS=ProbeFocus.
+    The shared checker refuses a missing compiled module or a different digest before TLC starts.
+    Each focus has its own step under `check-plan-workflow-setups-refusal-<focus>` and its own declaration/result with the existing `-approved` suffix.
+    Eleven probes require exit 12 and a named break of a listed invariant.
+    The steps-and-owner check instead expects the measured hold, labelled a bounded Refusals counterfactual coverage limitation in tests/models/plan-workflow/README.md#refusals.
+    The sub-owner branch bypasses step entry, so the declared tester never runs.
+    This hold establishes neither safe execution of both declarations nor that the refusal is unnecessary.
+    That table records all twelve outcomes, bounds, reason sets and measurement identity.
+    Each of the three keyed probes keeps own-pass enabled and disables only the keyed refusal and substitution.
+    Beside its probe, the same check runs the same all-33 violation command with substitution enabled.
+    This control must fail with checker exit 1 after a completed no-error TLC search, TLC exit 0, a positive distinct total and an empty queue, with no invariant break.
+    An arbitrary tool failure, killed checker, empty search or truncated output cannot pass the control.
+    A failed primary probe still fails the check after a valid control.
+    Both logs and any violation traces stay under the existing trace artifact, with distinct probe and substitution-control prefixes.
+    The focused helper test uses the real generator/checker and only a bounded external TLC fake, so it establishes no model verdict.
+    These probes run in daily/dispatch setups only, never in weekly compile/shards/equality runs.
   - `plan-workflow-corpus-INFRA-4681-normal-approved`, `plan-workflow-corpus-INFRA-3193-normal-approved` and
     `plan-workflow-corpus-INFRA-3585-normal-approved`: one TLC check per corpus plan alone, on the compiled module with the plan as data.
   - `plan-workflow-simulator-approved`: one check of sim_deep.qnt at seed 0x6542, 2,000 samples and 60 steps, which holds all 33 properties; it installs no Java and reads no compiled module.

@@ -159,7 +159,7 @@ The bound of 32 shard parts at once is one run's: each of the two shard jobs run
 No pull request or merge group runs it, and no merge waits for it.
 The target `//.github/ci/jobs:formal-models-deep_steps` holds what its legs read; its own job condition, not a changed path, selects the deep run.
 Each part runs one or more checker steps at the model's deep bounds.
-Each step prints the model, commit and bounds, and runs one checker command or one call of `quint-check.sh`:
+Each step prints the model, commit and bounds, and runs its declared check implementation:
 
 - the fixture's simulator part: the `hold` kind with no `--seed`.
   Quint 0.35.0 prints a run's seed only where the run finds a violation.
@@ -169,6 +169,9 @@ Each step prints the model, commit and bounds, and runs one checker command or o
 - a Quint model's TLC part: the `tlc` kind, TLC's own command, `java … tlc2.TLC`, on the module `quint compile --target=tlaplus` writes against the pinned `apalache-mc server` a step before it starts, with `-dumpTrace json` at the path the call names, such as `$RUNNER_TEMP/traces/<id>-hold-tlc.json`, since Quint's TLC path keeps no trace.
 - plan-workflow's compile and its TLC parts on the family's bounds: `plan-workflow-compile` runs the `compile` kind once on `family_data.qnt`, with the patched compile, and keeps the TLA+ module and its SHA-256 as an artifact of the run; each shard part, corpus part and the setups part's run of INFRA-1232 normal then runs the `tlc-data` kind, the data-binding TLC run on that module with the part's own plans as the TLA+ data module that `gen/families.ts` writes, bound by the configuration line `CONSTANT FAMILY_PLANS <- PlansData`, with no Quint, no transpile and no Apalache server.
   The kind refuses a module that is missing or whose SHA-256 is not the compile's, so a part whose compile or download failed fails and never passes.
+- plan-workflow's setups part compiles `deep.qnt` once, then uses that module for the existing empty-binding hold and twelve separate refusal checks.
+  [Refusals](plan-workflow/README.md#refusals) records their bounds, measured expectations and check IDs, including the bounded counterfactual coverage limitation and three substitution-on controls.
+  These checks run daily and on deep dispatches, never in the weekly compile/shards/equality scope.
 - plan-workflow's two equality parts: [`.github/scripts/plan-workflow-equality.sh`](../../.github/scripts/plan-workflow-equality.sh) holds every property twice on one part's plans, with the `tlc` kind on a compile that holds them and with `tlc-data` on the compiled family module.
   Shard 0 uses `run` in one job; INFRA-1232 normal uses its `compile` and `data` modes in two jobs and then `compare` in a third, which reports the check and fails where a route failed, was cancelled or kept no log.
   It passes only where both logs name the same properties, give the exit status 0, end a TLC search with no error and at least one distinct state, and agree in states generated, distinct states and depth.

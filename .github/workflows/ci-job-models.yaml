@@ -1034,16 +1034,80 @@ jobs:
       - if: env.KIND == 'setups' || env.KIND == 'equal'
         name: Start the pinned Apalache server
         run: *apalache-server
+      - name: Compile deep.qnt once for the setups and refusal probes
+        if: &setups ${{ !cancelled() && env.KIND == 'setups' }}
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh compile deep.qnt "$RUNNER_TEMP/compiled/deep.tla"
       - id: check-plan-workflow-setups-deep-hold
         name: Hold HOLDS and DEEP_KEEPS in deep.qnt
-        if: ${{ !cancelled() && env.KIND == 'setups' }}
-        working-directory: tests/models/plan-workflow
-        run: ../../../.github/scripts/quint-check.sh tlc hold deep.qnt "$RUNNER_TEMP/traces/deep-hold-$TEXT.json" ${{ env.HOLDS }} ${{ env.DEEP_KEEPS }}
+        if: *setups
+        env: {PROBE: hold}
+        run: &refusal .github/scripts/plan-workflow-refusal.sh
       - id: check-plan-workflow-setups-family-hold
         name: Hold HOLDS and FAMILY_KEEPS on ${{ env.PLAN }} on the compiled module
         if: ${{ !cancelled() && env.KIND == 'setups' }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh tlc-data hold "$COMPILED" "$SHA256" "$DATA" FAMILY_PLANS=PlansData "$RUNNER_TEMP/traces/family-hold-$TEXT.json" ${{ env.HOLDS }} ${{ env.FAMILY_KEEPS }}
+      - id: check-plan-workflow-setups-refusal-both-author
+        name: Probe both-author
+        if: *setups
+        env: {PROBE: both-author}
+        run: *refusal
+      - id: check-plan-workflow-setups-refusal-ineligible
+        name: Probe ineligible
+        if: *setups
+        env: {PROBE: ineligible}
+        run: *refusal
+      - id: check-plan-workflow-setups-refusal-review-by-implementer
+        name: Probe review-by-implementer
+        if: *setups
+        env: {PROBE: review-by-implementer}
+        run: *refusal
+      - id: check-plan-workflow-setups-refusal-needs-added-part
+        name: Probe needs-added-part
+        if: *setups
+        env: {PROBE: needs-added-part}
+        run: *refusal
+      - id: check-plan-workflow-setups-refusal-owner-and-implementation
+        name: Probe owner-and-implementation
+        if: *setups
+        env: {PROBE: owner-and-implementation}
+        run: *refusal
+      - id: check-plan-workflow-setups-refusal-steps-and-owner
+        name: Hold steps-and-owner (counterfactual coverage limit)
+        if: *setups
+        env: {PROBE: steps-and-owner}
+        run: *refusal
+      - id: check-plan-workflow-setups-refusal-no-attester
+        name: Probe no-attester
+        if: *setups
+        env: {PROBE: no-attester}
+        run: *refusal
+      - id: check-plan-workflow-setups-refusal-merge-cycle
+        name: Probe merge-cycle
+        if: *setups
+        env: {PROBE: merge-cycle}
+        run: *refusal
+      - id: check-plan-workflow-setups-refusal-early-merge-cycle
+        name: Probe early-merge-cycle
+        if: *setups
+        env: {PROBE: early-merge-cycle}
+        run: *refusal
+      - id: check-plan-workflow-setups-refusal-plain-cycle
+        name: Probe plain-cycle
+        if: *setups
+        env: {PROBE: plain-cycle}
+        run: *refusal
+      - id: check-plan-workflow-setups-refusal-refused-merge
+        name: Probe refused-merge
+        if: *setups
+        env: {PROBE: refused-merge}
+        run: *refusal
+      - id: check-plan-workflow-setups-refusal-needs-part
+        name: Probe needs-part
+        if: *setups
+        env: {PROBE: needs-part}
+        run: *refusal
       - id: check-plan-workflow-shard
         name: Hold every property of family_data.qnt on shard ${{ env.SHARD }} of 512
         if: ${{ !cancelled() && env.KIND == 'shard' }}

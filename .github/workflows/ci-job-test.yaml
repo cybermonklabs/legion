@@ -235,6 +235,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/quint-check.test.sh .github/scripts/quint-check.test.sh
       - name: Test the plan-workflow deep run's equality check (saved TLC logs)
         run: .github/scripts/harness-pool.sh start .github/scripts/plan-workflow-equality.test.sh .github/scripts/plan-workflow-equality.test.sh
+      - name: Test refusal probes and substitution controls (synthetic TLC only)
+        run: .github/scripts/harness-pool.sh start .github/scripts/plan-workflow-refusal.test.sh .github/scripts/plan-workflow-refusal.test.sh
       - name: Test the Dispatch census script
         run: .github/scripts/bun_test_run.py scripts-dispatch bun test scripts/dispatch
       - name: Test the approval-eval statistics

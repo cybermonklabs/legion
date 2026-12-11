@@ -403,6 +403,18 @@ harness_test(
     ],
 )
 
+# Job test: refusal checks and their nonempty-hold controls, with the real generator/checker and a bounded TLC fake.
+harness_test(
+    name = "plan_workflow_refusal_test",
+    src = "plan-workflow-refusal.test.sh",
+    data = [
+        "plan-workflow-refusal.sh",
+        "quint-check.sh",
+        "test-lib.sh",
+        "//tests/models:plan-workflow",
+    ],
+)
+
 # Job test: the Postgres service settings and their read-back.
 harness_test(
     name = "postgres_service_settings_test",
@@ -1329,6 +1341,7 @@ exports_files(
         "pg-connection-ceiling.sh",
         "plan-workflow-deep-part.sh",
         "plan-workflow-equality.sh",
+        "plan-workflow-refusal.sh",
         "post-check-run.sh",
         "postgres-roundtrips.sh",
         "postgres-service-address.sh",

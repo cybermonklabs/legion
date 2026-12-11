@@ -166,9 +166,11 @@ The INFRA-1232 normal jobs have check-run names `formal-models-deep / plan-workf
   A part fails where the module is missing or its SHA-256 is not the one the compile gave.
   In a build Job of 4 CPUs, a compile takes about an hour whatever its plans: 3,812 s for this module with none, and 3,822 s and 3,881 s for one and eight plans.
   GitHub's runner is slower: on `ubuntu-24.04-arm` in run 48592901212, the compile step took 8,438 s and the job 8,484 s, 141.4 minutes, so the job's limit is 283 minutes, twice that.
-- The setups procedure checks all 33 properties on `deep.qnt`, including each named fixture at its own bounds.
-  `family_data.qnt` binds no setup, so this check still compiles `deep.qnt` itself, with the patched compile.
-  Its second check holds all 33 on INFRA-1232 normal at the family's bounds, on the compiled module with the corpus plan as data, which a compile of `family_1232_approved.qnt` would check.
+- The setups part compiles `deep.qnt` once in a non-check step, with the patched compile, into `$RUNNER_TEMP/compiled/deep.tla`.
+  The existing normal check holds all 33 properties on that module with `DROP` and `FOCUS` bound to empty strings.
+  Each of the twelve refusal checks below uses the same compile with its own data bindings.
+  `.github/scripts/plan-workflow-refusal.sh` generates each data module and reads every property from `family_data.qnt`, in declaration order.
+  The family hold remains on the separate compiled family module with INFRA-1232 normal as data, at the family's unchanged bounds.
 - `plan-workflow-shard-approved-0` through `plan-workflow-shard-approved-511` hold the family `ci_shape_1232` in 512 shards, 32 plans to shard 504 and 31 from 505.
   Each leg writes its shard's data module first, then checks every property `family_data.qnt` declares once, on the compiled module.
   The shards are two matrices of 256 legs, GitHub's bound on one matrix, at most 16 running at once in each, 32 in all.
@@ -195,7 +197,8 @@ Those methods are not interchangeable evidence.
 # From the model directory, after defining ALL_PROPERTIES above. plan-workflow-compile, once:
 ../../../.github/scripts/quint-check.sh compile family_data.qnt "$RUNNER_TEMP/compiled/family_data.tla"
 # COMPILED is that module, and SHA256 its SHA-256, which the compile writes beside it.
-../../../.github/scripts/quint-check.sh tlc hold deep.qnt "$RUNNER_TEMP/traces/deep-hold-approved.json" $ALL_PROPERTIES
+../../../.github/scripts/quint-check.sh compile deep.qnt "$RUNNER_TEMP/compiled/deep.tla"
+(cd ../../.. && PROBE=hold .github/scripts/plan-workflow-refusal.sh)
 bun gen/families.ts corpus INFRA-1232-normal
 ../../../.github/scripts/quint-check.sh tlc-data hold "$COMPILED" "$SHA256" shards/plans_data_INFRA_1232_normal.tla FAMILY_PLANS=PlansData "$RUNNER_TEMP/traces/family-hold-approved.json" $ALL_PROPERTIES
 # SHARD is 0 through 511.
@@ -237,11 +240,11 @@ Fast fallback's smaller settings remain distinct.
 Counterexamples stay in the log and in `$RUNNER_TEMP/traces`.
 Deep matrix artifacts use `trace-<part>-<attempt>`; the separate INFRA-1232 route artifacts use the stable names above.
 The approved fast artifact uses `trace-plan-workflow-approved-<attempt>`.
-No completed TLC run or runner timing is recorded for the final approved candidate.
+The normal setups hold has no completed verdict at the refusal measurement head below: it still enumerates initial states.
 Four shards of 64 plans of a 256-way split took TLC 1,366 to 14,129 s on GitHub's runner on the compiled module, with the same counts as a compile of each, so the family runs in 512 shards.
 A shard part that passes four hours is a finding that splits the family further, without dropping any family plan.
-The deep run keeps 520 check declarations across its 519 logical parts: two in the setups part, one in each other part.
-The split adds no declaration and changes no property or model bound.
+The deep run keeps 532 check declarations across its 519 logical parts: fourteen in the setups part, one in each other part.
+The equality split adds no declaration, and the refusal wiring changes no property or model bound.
 The family compile has a 283-minute limit; the INFRA-1232 compile route has 360 minutes, the data route 240, and comparison an initial 15 minutes to measure before merge.
 Other parts keep their provisional 360-minute limits.
 The deep simulator installs no Java and has no TLC fallback.
@@ -249,6 +252,7 @@ The deep simulator installs no Java and has no TLC fallback.
 | Part | Result check IDs |
 | --- | --- |
 | Setups | `plan-workflow-setups-deep-hold-approved`, `plan-workflow-setups-family-hold-approved` |
+| Setups refusals | Twelve separate IDs in [Refusals](#refusals) |
 | Shard `<n>`, 0–511 | `plan-workflow-shard-approved-shard<n>` |
 | Corpus INFRA-4681 normal | `plan-workflow-corpus-infra4681-normal-approved` |
 | Corpus INFRA-3193 normal | `plan-workflow-corpus-infra3193-normal-approved` |
@@ -268,6 +272,73 @@ No checker step from another leg becomes an expected result of that leg.
 The three added fixture suffixes are `composition-interruption`, `composition-interruption-scope` and `composition-labelled-handover`.
 `composition-interruption-defect` is in `FIXTURES`, not a sixteenth generated facade or CI fixture leg.
 The new `composition-interruption-defect-route` and `composition-interruption-own-defect` are likewise whole-model/fixed-test setups, not additional generated facades.
+
+### Refusals
+
+All twelve probes below were measured at scratch head `88c4da75bf9b139053c11caef529e355a13cd333`, in build Job `infra6542-probes-zzkjk`.
+Each row checks all 33 properties together on one compile of `deep.qnt`.
+The job for every row is `formal-models-deep / plan-workflow-tlc`, in its daily/dispatch `plan-workflow-setups-approved` leg.
+Weekly runs have no setups leg and run no refusal probe.
+Each row has its own step, declaration and result, with the check ID shown below.
+The existing two hold IDs stay unchanged.
+
+All rows retain their setup's bounds and reduction, with `REDUCE_CHAINS_UNCODED` in the deep module.
+`noBounds` sets every event budget to zero, with no CI tasks, review cap 3 and a hook at each fifth return.
+`both-author` alone sets `k=1` on those bounds.
+Runtime rules remain enabled except that the three keyed-as-written probes disable `v-substitute`.
+Their `own-pass` rule stays enabled.
+Structural probes bypass exactly the listed refusal reason sets, not every refusal.
+
+| Focus | Refusal reason set | Bounds / reduction | Expected verdict | Observed break or hold | Distinct / depth | Check ID |
+| --- | --- | --- | --- | --- | --- | --- |
+| `both-author` | `attester-keyed` | `noBounds`, `k=1` / reduced | violation | `completionOnFixtures` | 17 / 13 | `plan-workflow-setups-refusal-both-author-approved` |
+| `ineligible` | `attester-keyed` | `noBounds` / reduced | violation | `completion` | 11 / 9 | `plan-workflow-setups-refusal-ineligible-approved` |
+| `review-by-implementer` | `attester-keyed` | `noBounds` / reduced | violation | `completion` | 10 / 10 | `plan-workflow-setups-refusal-review-by-implementer-approved` |
+| `needs-added-part` | `needs-part` | `noBounds` / reduced | violation | `completionOnFixtures` | 24 / 17 | `plan-workflow-setups-refusal-needs-added-part-approved` |
+| `owner-and-implementation` | `steps-and-owner` | `noBounds` / reduced | violation | `completionOnFixtures` | 4 / 3 | `plan-workflow-setups-refusal-owner-and-implementation-approved` |
+| `steps-and-owner` | `steps-and-owner` | `noBounds` / reduced | hold | all 33 hold | 16 / 8 | `plan-workflow-setups-refusal-steps-and-owner-approved` |
+| `no-attester` | `unattested` | `noBounds` / reduced | violation | `attestedDone` | 12 / 9 | `plan-workflow-setups-refusal-no-attester-approved` |
+| `merge-cycle` | `wait-cycle` | `noBounds` / reduced | violation | `completionOnFixtures` | 27 / 9 | `plan-workflow-setups-refusal-merge-cycle-approved` |
+| `early-merge-cycle` | `wait-cycle` | `noBounds` / reduced | violation | `completion` | 24 / 12 | `plan-workflow-setups-refusal-early-merge-cycle-approved` |
+| `plain-cycle` | `cycle`, `wait-cycle` | `noBounds` / reduced | violation | `completionOnFixtures`, initial state | not emitted / not emitted | `plan-workflow-setups-refusal-plain-cycle-approved` |
+| `refused-merge` | `merge-wait`, `wait-cycle` | `noBounds` / reduced | violation | `completionOnFixtures` | 6 / 5 | `plan-workflow-setups-refusal-refused-merge-approved` |
+| `needs-part` | `needs-part`, `wait-cycle` | `noBounds` / reduced | violation | `completionOnFixtures`, initial state | not emitted / not emitted | `plan-workflow-setups-refusal-needs-part-approved` |
+
+**Bounded Refusals finding: `steps-and-owner` is a counterfactual coverage limitation.**
+The search held all 33 properties, generated 43 states, found 16 distinct states and exhausted its queue at depth 8.
+Its CI check expects that hold and fails on a property break.
+The sub-owner branch of `startTask` bypasses `enter`, so this plan's declared `Tester` step never runs.
+The hold therefore does not check execution of both declarations or establish that executing both is safe.
+It is a counterfactual coverage limitation, not a definitive Refusals defect or proof that the refusal is unnecessary.
+The measured hold, all rules and bindings remain unchanged.
+
+The three keyed probes break completion, not `noOwnPass`.
+At the same head and bounds, `noOwnPass` alone exhaustively held for each keyed focus with substitution disabled.
+With `DROP=refuse-attester-keyed`, substitution stays enabled.
+Both the `noOwnPass`-only command and the same all-33 violation command then failed after completed nonempty holds: 44 distinct states for `both-author`, 26 for `ineligible` and 23 for `review-by-implementer`.
+These are separate facts, not an own-work violation.
+The root's disposition of the keyed own-work wording remains pending.
+
+Each keyed check runs its all-33 substitution-on control beside the primary probe.
+The helper accepts that expected failure only on checker exit 1, a completed no-error TLC line, TLC's real exit-0 line, a positive distinct total, an empty queue and no invariant break.
+It rejects tool failures, killed runs, missing modules/data, empty searches and incomplete logs.
+A failed primary probe still fails the check after a valid control.
+The already-measured `noOwnPass`-only commands are not repeated in CI.
+Logs and violation traces have distinct prefixes under `$RUNNER_TEMP/traces/refusal-<focus>`, with `-substitution` for a control, and use the existing leg trace artifact.
+
+Run one declared probe from the repository root after the setups compile and tool installation:
+
+```bash
+PROBE=both-author .github/scripts/plan-workflow-refusal.sh
+```
+
+Set `PROBE` to any focus in the table, or to `hold` for the existing normal setups hold.
+The helper generates `probe_data.tla` under a focus-specific runner temporary directory and binds both `DROP=ProbeDrop` and `FOCUS=ProbeFocus`.
+It reads the compile's SHA-256 sidecar, and the shared checker refuses a missing module or a different digest.
+It performs no compile, retry or alternate check.
+An expected violation passes only on TLC exit 12 with one of the listed invariants named as broken.
+The normal hold with empty bindings is still uncompleted at the measurement head, not a pass inferred from these probes.
+
 
 ### The modules of R4's two runs
 
@@ -2344,7 +2415,7 @@ Historical v40/variant results below retain their own source identities and do n
 | Earlier fast ordinary/fixture samplers and forty witness calls | The earlier sampler failures are explicit above. No final-head or complete witness result is claimed. |
 | Earlier deep setups/family/shards/corpus/simulator | The earlier deep simulator has the 16-state counterexample. No current exhaustive result or generic hold is established. |
 | Earlier CI configuration | 80 fast and 22 deep declarations, with eight fast jobs, before the interruption CI additions. These are not new-source timings. |
-| Current CI configuration | 94 fast and 520 deep declarations, five fast jobs, twenty fixture legs and 43 witness calls in eleven legs. No completed full-batch result is recorded. |
+| Current CI configuration | 94 fast and 532 deep declarations, five fast jobs, twenty fixture legs and 43 witness calls in eleven legs. No completed full-batch result is recorded. |
 
 ### Local catalog-migration observations
 
