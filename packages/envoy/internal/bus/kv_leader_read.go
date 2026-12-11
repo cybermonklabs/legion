@@ -91,6 +91,7 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -460,4 +461,63 @@ func (kv KeyValue) entryOf(key string, message *nats.RawStreamMsg) leaderEntry {
 		op:       kvOperation(message.Header),
 		header:   message.Header,
 	}
+}
+
+// NextFromLeader asks the bucket stream's leader for the first message at or after seq whose
+// subject matches the key pattern keys, and answers its sequence, or found false when the stream
+// holds none at or after seq: one stream message get by next subject ($JS.API.STREAM.MSG.GET
+// with next_by_subj, nats-server jetstream_api.go), which the leader alone answers, never a direct
+// get a copy behind the leader can answer. nats.go's legacy GetMsg sends next_by_subj only as a
+// direct get and the jetstream handle's GetMsg sends a direct get for an AllowDirect stream, which
+// every bucket of this module is, so the request is made on kv's connection here. A filtered
+// watcher settles with it a probe's range its own delivery cannot reach (kvwatch's filtered
+// probe). Its bound is ctx, or RequestTimeout where ctx carries no deadline (WithBucketReadTimeout's
+// bound where the owning client set one); a refusal of the get is named after the read's wait, as
+// every read from the leader names it; a stream that is gone is nats.ErrStreamNotFound.
+func (kv KeyValue) NextFromLeader(ctx context.Context, keys string, seq uint64) (next uint64, found bool, err error) {
+	if err := kv.check(keys, getOverhead(kv.Bucket())); err != nil {
+		return 0, false, err
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
+		defer cancel()
+	}
+	subject := jsAPI("STREAM.MSG.GET", "KV_"+kv.Bucket())
+	request, err := json.Marshal(struct {
+		Seq     uint64 `json:"seq"`
+		NextFor string `json:"next_by_subj"`
+	}{Seq: seq, NextFor: "$KV." + kv.Bucket() + "." + keys})
+	if err != nil {
+		return 0, false, err
+	}
+	reply, err := refusedAfter(kv.owner, func() []string { return []string{subject} }, func() (*nats.Msg, error) {
+		return kv.Conn().RequestWithContext(ctx, subject, request)
+	})
+	if err != nil {
+		return 0, false, fmt.Errorf("read the next %s of KV bucket %s from revision %d from its stream's leader: %w", keys, kv.Bucket(), seq, Reconnecting(err))
+	}
+	var answer struct {
+		Error *struct {
+			ErrorCode int    `json:"err_code"`
+			Text      string `json:"description"`
+		} `json:"error"`
+		Message *struct {
+			Sequence uint64 `json:"seq"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(reply.Data, &answer); err != nil {
+		return 0, false, fmt.Errorf("read the next %s of KV bucket %s from its stream's leader: %w", keys, kv.Bucket(), err)
+	}
+	switch {
+	case answer.Error != nil && answer.Error.ErrorCode == int(nats.JSErrCodeMessageNotFound):
+		return 0, false, nil
+	case answer.Error != nil && answer.Error.ErrorCode == int(nats.JSErrCodeStreamNotFound):
+		return 0, false, fmt.Errorf("read the next %s of KV bucket %s from its stream's leader: %w", keys, kv.Bucket(), nats.ErrStreamNotFound)
+	case answer.Error != nil:
+		return 0, false, fmt.Errorf("read the next %s of KV bucket %s from its stream's leader: %s (%d)", keys, kv.Bucket(), answer.Error.Text, answer.Error.ErrorCode)
+	case answer.Message == nil:
+		return 0, false, fmt.Errorf("read the next %s of KV bucket %s from its stream's leader: an answer with no message", keys, kv.Bucket())
+	}
+	return answer.Message.Sequence, true, nil
 }

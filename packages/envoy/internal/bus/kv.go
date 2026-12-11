@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -208,7 +209,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	if err != nil {
 		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), Reconnecting(err))
 	}
-	return KeyValue{legacy: kv, watch: watch, streams: js, owner: owner}, nil
+	return KeyValue{legacy: kv, watch: snapshotWatch{KeyValue: watch, conn: conn, owner: owner, bucket: kv.Bucket()}, streams: js, owner: owner}, nil
 }
 
 // NewKeyValue pairs kv with watch, a jetstream handle of the same bucket, and streams, the jetstream
@@ -309,8 +310,12 @@ func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ..
 // timer that ends that context only while the create is in flight, and the context is shown a
 // deadline (clock.WithShownDeadline), so nats.go adds no five seconds of its own.
 //
-// A watcher the create returns before the wait passes lives until ctx ends. One it returns after
-// ctx ended goes to the caller to retire, as it does with no wait, and a context error is then
+// A watcher the create returns before the wait passes lives until ctx ends. The create's return is
+// recorded before the wait is stopped, and a wait that fires after it ends nothing: a timer whose
+// callback was already running when Stop is called (Stop then reports false) cannot end a watcher
+// the server answered in time, so whatever a caller does after the create (the reads that certify
+// its first delivery among them) is bounded by its own budget, never by this wait. One it returns
+// after ctx ended goes to the caller to retire, as it does with no wait, and a context error is then
 // ctx's own. Once the wait has passed under a live ctx the answer is an error that wraps
 // context.DeadlineExceeded, which unanswered reads as no answer, and a watcher the create still
 // returned is this function's to retire (retireWatcher), on a goroutine of its own. Any other
@@ -319,30 +324,65 @@ func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ..
 // its context. A client with no request wait, as every deployed client is, and a connection no
 // client owns run create under ctx as it is.
 func (kv KeyValue) watchWithin(ctx context.Context, create func(context.Context) (jetstream.KeyWatcher, error)) (jetstream.KeyWatcher, error) {
-	wait := kv.owner.RequestWait()
-	if wait <= 0 {
+	wait, trace := kv.owner.RequestWait(), snapshotTraceOf(ctx)
+	if wait <= 0 && trace == nil {
 		return create(ctx)
 	}
 	life, end := context.WithCancel(ctx)
-	guard := kv.owner.ownClock().AfterFunc(wait, end)
-	shown, _ := clock.WithShownDeadline(life) // the view arms nothing, so its function releases nothing
+	var mu sync.Mutex
+	answered, expired := false, false
+	expire := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !answered {
+			expired = true
+			end()
+		}
+	}
+	ack := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !expired {
+			answered = true
+		}
+	}
+	var guard clock.Timer
+	if wait > 0 {
+		guard = kv.owner.ownClock().AfterFunc(wait, expire)
+		defer guard.Stop()
+	}
+	if trace != nil {
+		trace.mu.Lock()
+		trace.ack = ack
+		trace.mu.Unlock()
+		stop := context.AfterFunc(trace.budget, expire)
+		defer stop()
+	}
+	shown, _ := clock.WithShownDeadline(life)
 	watcher, err := create(shown)
-	answered := guard.Stop()
-	if err == nil && (answered || ctx.Err() != nil) {
+	mu.Lock()
+	late := expired
+	if err == nil && !late {
+		answered = true
+	}
+	mu.Unlock()
+	if err == nil && (!late || ctx.Err() != nil) {
 		return watcher, nil
 	}
 	end()
-	switch {
-	case err == nil:
+	if err == nil {
 		go kv.retireWatcher(watcher)
-	case !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded):
+	} else if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 		return nil, err
-	case ctx.Err() != nil:
+	} else if ctx.Err() != nil {
 		return nil, ctx.Err()
-	case answered:
+	} else if !late {
 		return nil, err
 	}
-	return nil, fmt.Errorf("bus: the create of a watcher of KV bucket %s drew no answer within %s: %w", kv.Bucket(), wait, context.DeadlineExceeded)
+	if wait > 0 {
+		return nil, fmt.Errorf("bus: the create of a watcher of KV bucket %s drew no answer within %s: %w", kv.Bucket(), wait, context.DeadlineExceeded)
+	}
+	return nil, fmt.Errorf("bus: the create of a watcher of KV bucket %s drew no answer: %w", kv.Bucket(), context.DeadlineExceeded)
 }
 
 // The subjects nats.go builds from a key of bucket, each as the bytes it puts around the key. A put
@@ -1184,6 +1224,21 @@ type StreamState struct {
 	// allocates a new group while it can keep Created, so the pair of Created and RaftGroup is the
 	// stream's identity (kvwatch.Watcher). A group keeps its name when its leader changes.
 	RaftGroup string
+	// Replicas is the stream's configured replica count (StreamConfig.Replicas, 0 read as 1).
+	// ClusterName, Leader and LeaderSince are what the answer's cluster information names: the
+	// cluster, the server that answers for the stream as its leader (its owner for a stream of
+	// one replica in a cluster, the server itself in no cluster), and when that leader was elected,
+	// zero where the answer names no election. Peers counts the other replicas it lists, and
+	// Migrating says it names a peer set the stream is moving to (a placement or replica change
+	// under way). They classify the answer for a certificate and a proof (Bracket.Certify,
+	// StreamState.Authoritative); none of them is part of the stream's identity, and a leader
+	// change moves none of Created and RaftGroup.
+	Replicas    int
+	ClusterName string
+	Leader      string
+	LeaderSince time.Time
+	Peers       int
+	Migrating   bool
 }
 
 // ReadStreamState reads the stream behind kv (one STREAM.INFO) through its jetstream context,
@@ -1195,6 +1250,10 @@ type StreamState struct {
 // own reads, however short, so this read bounds itself. A stream that is gone is
 // nats.ErrStreamNotFound, however the jetstream package names it.
 func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
+	var observed func(StreamState)
+	if capture := snapshotObserverOf(ctx); capture != nil {
+		observed = capture()
+	}
 	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
 	defer cancel()
 	stream, err := refusedOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, func() (jetstream.Stream, error) {
@@ -1206,7 +1265,14 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 	if err != nil {
 		return StreamState{}, Reconnecting(err)
 	}
-	info := stream.CachedInfo()
+	state := kvStreamStateOf(stream.CachedInfo())
+	if observed != nil {
+		observed(state)
+	}
+	return state, nil
+}
+
+func kvStreamStateOf(info *jetstream.StreamInfo) StreamState {
 	state := StreamState{
 		Name:              info.Config.Name,
 		FirstSeq:          info.State.FirstSeq,
@@ -1216,11 +1282,19 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		MaxAge:            info.Config.MaxAge,
 		TimeStamp:         info.TimeStamp,
 		MaxMsgsPerSubject: info.Config.MaxMsgsPerSubject,
+		Replicas:          max(info.Config.Replicas, 1),
 	}
-	if info.Cluster != nil {
-		state.RaftGroup = info.Cluster.RaftGroup
+	if cluster := info.Cluster; cluster != nil {
+		state.RaftGroup = cluster.RaftGroup
+		state.ClusterName = cluster.Name
+		state.Leader = cluster.Leader
+		if cluster.LeaderSince != nil {
+			state.LeaderSince = *cluster.LeaderSince
+		}
+		state.Peers = len(cluster.Replicas)
+		state.Migrating = cluster.Desired != nil
 	}
-	return state, nil
+	return state
 }
 
 // ReadHistory reads every revision of key the bucket holds, oldest first, through a watch of the key

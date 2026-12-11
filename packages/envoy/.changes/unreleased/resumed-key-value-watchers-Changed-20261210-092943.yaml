@@ -5,8 +5,8 @@ body: |-
   and known-session watchers, the CI store and Dispatch's CI verify watch read only what changed
   after the revision their copy is complete through. They do so only when the bucket's stream
   shows that nothing they need is gone, and otherwise read the bucket whole as before. A start
-  still reads every bucket in full, and the task relay still reads its bucket in full after every
-  outage. A restore of a watched stream from a snapshot needs every process that watches it
+  still reads every bucket in full. Watchers without a known marker purge age keep reading in full
+  after every outage. A restore of a watched stream from a snapshot needs every watching process
   stopped before the restore and replaced after it (`packages/envoy/infra/README.md`, "Restoring a
   snapshot of a watched stream").
 
@@ -14,7 +14,15 @@ body: |-
   the role bucket's metadata every 65 seconds and at once after a resumed read, and reads the
   bucket whole only where the two differ or the copy stays 30 seconds behind. `/healthz`'s
   `role_claim_repair` and its metrics keep their names and their 2-minute bound, and report when
-  the copy was last shown complete, by a whole read or by an equal comparison.
+  the copy was last shown complete, by a certified whole read or certified equal comparison.
+
+  Each resumable snapshot has its own initial-create certificate, with leader placement and
+  authoritative stream metadata bracketing it. An ordered reset cannot transfer that certificate.
+  Certification attempts share a ten-second budget and twelve-create cap; exhaustion retains a
+  usable uncertified view rather than restarting its scan. An uncertified full read invalidates
+  the current view's anchor before changing the cache, keeping historical continuity time alone
+  until a certified full read completes. Ordinary following self-heal keeps a completed anchor,
+  and replay below it cannot resurrect a key whose delete marker was purged.
 
   Each listener's role claim reaper now purges the role bucket's delete markers once they are 100
   seconds old by the stream's server time, so `envoy_roles` no longer grows with every release.

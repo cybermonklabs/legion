@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // StreamProbeInterval is how often a watcher reads its bucket's stream to find the bucket deleted,
@@ -187,10 +189,13 @@ func (w *Watcher) confirmStream(generation uint64) streamCheck {
 		if sent.After(w.confirmedAt) {
 			w.confirmedAt = sent
 		}
-		if w.following && w.pointHoldsLocked(point) {
-			w.showLocked(generation, state.LastSeq, sentAt)
-		}
+		settle := w.probeAnsweredLocked(generation, point, state, sentAt)
 		w.mu.Unlock()
+		if settle {
+			// One leader request, off the gate and probe that answered, which wait for nothing
+			// more: its answer is applied only while what it was asked at still holds.
+			go w.settleFiltered(generation, kv, point, state, sentAt)
+		}
 		return streamSame
 	}
 	stopped := w.following || w.reading
@@ -209,6 +214,36 @@ func (w *Watcher) confirmStream(generation uint64) streamCheck {
 			slog.String("bucket", w.bucket))
 	}
 	return streamReplaced
+}
+
+// probeAnsweredLocked records, under mu, what an answer of generation's stream read sent at sent
+// from point found of a stream the copy reads, while the copy follows and point, with the lineage
+// it was taken in, still holds; it reports whether a filtered watcher should settle the range the
+// answer left open (settleFiltered). Past the marker window of a valid lineage
+// (windowPassedLocked), only an authoritative answer whose LastSeq is still the certified range,
+// over a range nothing removed or emptied (anchorIntactLocked), renews the proof time, at the
+// answer's send: no record was stored since, and a purge of an applied marker cannot bring its key
+// back. Any other answer there invalidates the proof and arms one whole read, which later answers
+// join (expireAnchorLocked). Inside the window, an authoritative answer shows the copy complete or
+// is kept for the copy to reach (showLocked), and an answer that is not authoritative, a member's
+// that knows no leader among them, moves nothing. With no valid lineage nothing past the window
+// expires: no view is certified to expire.
+func (w *Watcher) probeAnsweredLocked(generation uint64, point ReadPoint, state bus.StreamState, sent instant) (settle bool) {
+	if !w.following || !w.pointHoldsLocked(point) || point.Lineage != w.lineage {
+		return false
+	}
+	switch {
+	case w.lineageValid && w.windowPassedLocked():
+		if w.resumable && state.Authoritative() && state.LastSeq == w.certifiedThrough && w.anchorIntactLocked(state) {
+			w.showAtLocked(sent)
+			return false
+		}
+		w.expireAnchorLocked(generation)
+		return false
+	case state.Authoritative():
+		return w.showLocked(generation, state.LastSeq, sent) && w.filtered() && w.lineageValid
+	}
+	return false
 }
 
 // unread records, under mu, that a read of generation's stream sent at sent got no answer, and

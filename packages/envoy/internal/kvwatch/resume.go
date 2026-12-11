@@ -19,7 +19,7 @@ import (
 // A Rewatch resumes after the revision the copy is complete through (Watcher.through) when the
 // bucket's stream shows that nothing the copy needs is gone (continuityLocked). The proof that the
 // copy is complete through that revision (Watcher.resumable) is set only by a certified whole read
-// (certifiedLocked) that completed in the proof generation it began in, and every observer that
+// (Read.Certified) that completed in the proof generation it began in, and every observer that
 // finds the proof no longer holds invalidates it (invalidateLocked): each moves the proof
 // generation, so a read, probe, check or role comparison that began before that moment proves
 // nothing afterwards.
@@ -94,21 +94,26 @@ func (i instant) notBefore(other instant) bool {
 // cleared, unless WithMissedChangeRead gives it a bound, which keeps up to the bound's worth of
 // them, the oldest of them timing the missed change. Once the copy is complete through lastSeq,
 // the candidate is applied (advanceThroughLocked): a probe's send then shows the copy complete
-// (shows), and an uncertified read's shows nothing, since delivery after a read certifies no read
-// (certifiedLocked).
+// (shows) while the lineage it was kept in (lineage) still holds, and an uncertified read's shows
+// nothing, since delivery after a read certifies no read (certify.go). A probe kept while no
+// lineage held shows nothing either, and still times the missed change.
 type proofCandidate struct {
 	lastSeq uint64
 	sent    instant
 	shows   bool
+	lineage uint64
 }
 
 // ReadPoint is one reading, taken together under the watcher's lock, of what a stream read sent
 // now would be compared with: the current read's generation, the proof generation, the revision
 // space (Epoch), the stream's identity, whether the copy follows its bucket, the revision it is
-// complete through and when it was last shown complete there. A caller takes a point before its
-// request and hands it back with what it found (ObserveRollback, ReadAgain): a point that a new
-// read, an invalidation, a new revision space, a change of following or a disconnect has since
-// overtaken is stale, and changes nothing.
+// complete through and when it was last shown complete there, and the current view's lineage
+// (certify.go): its token, and whether a certified whole read established it and no whole read has
+// installed since, so ShownAt is the current view's freshness rather than continuity history. A
+// caller takes a point before its request and hands it back with what it found (ObserveRollback,
+// ReadAgain, PublishWhileCurrent): a point that a new read, an invalidation, a new revision space,
+// a change of following or a disconnect has since overtaken is stale, and changes nothing, and
+// PublishWhileCurrent also refuses one whose lineage has changed.
 type ReadPoint struct {
 	Generation      uint64
 	ProofGeneration uint64
@@ -118,6 +123,8 @@ type ReadPoint struct {
 	Following       bool
 	Through         uint64
 	ShownAt         time.Time
+	Lineage         uint64
+	LineageValid    bool
 	// disconnects is the watcher's disconnect count at the point. reference is the sequence a
 	// stream read sent at the point proves a rollback against when it finds a lower LastSeq under
 	// the same identity: the higher of the last installed read's LastSeq and the revision the copy is
@@ -148,6 +155,8 @@ func (w *Watcher) pointLocked() ReadPoint {
 		Following:       w.following,
 		Through:         w.through,
 		ShownAt:         w.shownAt.wall,
+		Lineage:         w.lineage,
+		LineageValid:    w.lineageValid,
 		disconnects:     w.disconnects,
 	}
 	if w.resetPending {
@@ -259,15 +268,17 @@ func (w *Watcher) ReadAgain(point ReadPoint, cause string) bool {
 
 // PublishWhileCurrent runs publish, and reports that it ran, only while point still holds as
 // ReadAgain reads it: the same read, proof generation, revision space, identity, disconnect count
-// and following. It runs publish under the watcher's read lock, so no install, invalidation,
-// disconnect or change of following lands between that reading and what publish records: a caller
-// that compared the copy at point records the freshness that comparison proved there, or nothing.
-// The caller holds its cache's own mutex first, the order Cache names, and publish writes only
-// what that mutex guards: it must not call the watcher.
+// and following, and also the same lineage of the current view (certify.go), so a freshness taken
+// from the point's ShownAt is never recorded once the view it dated has been replaced. It runs
+// publish under the watcher's read lock, so no install, invalidation, disconnect or change of
+// following lands between that reading and what publish records: a caller that compared the copy
+// at point records the freshness that comparison proved there, or nothing. The caller holds its
+// cache's own mutex first, the order Cache names, and publish writes only what that mutex guards:
+// it must not call the watcher.
 func (w *Watcher) PublishWhileCurrent(point ReadPoint, publish func()) bool {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
-	if !w.pointHoldsLocked(point) || point.Following != w.following {
+	if !w.pointHoldsLocked(point) || point.Following != w.following || point.Lineage != w.lineage || point.LineageValid != w.lineageValid {
 		return false
 	}
 	publish()
@@ -297,7 +308,10 @@ func (w *Watcher) PublishCompletion(read Read, publish func()) bool {
 // setup is one read of the stream a watch makes before it creates its watcher, and what the watch
 // decided on it (beginSetupRead, decideSetup).
 type setup struct {
-	state bus.StreamState
+	state      bus.StreamState
+	budget     context.Context
+	rolledBack bool
+	deadline   *setupBound
 	// point is the watcher's point when the read was sent (pointLocked), sent when it was sent, on
 	// now, and sentAt the same moment on both clocks; streamRead is its count (Read.StreamRead).
 	point      ReadPoint
@@ -391,7 +405,7 @@ func (w *Watcher) decideSetup(s *setup, attempt int, move bool) (again bool) {
 // was complete through when that read was sent (its ReadPoint.Through): it names the condition
 // that failed, or is empty when the watch may resume after the revision the copy is complete
 // through. It passes only when the resume proof is set, which a certified whole read of the
-// current revision space completed in its proof generation sets (certifiedLocked); the stream is
+// current revision space completed in its proof generation sets (Read.Certified); the stream is
 // the one the copy followed (Created and RaftGroup); its last sequence is not below sentThrough (a
 // lower one took the rollback transition already, decideSetup, unless the point the read was sent
 // at no longer holds); its
@@ -427,51 +441,37 @@ func (w *Watcher) continuityLocked(state bus.StreamState, sentThrough uint64, fr
 
 // proveLocked records, under mu, what generation's read showed by its completion: through is the
 // revision the read leaves the copy complete through, and certified whether the read proved its
-// copy complete through its stream read's LastSeq (certifiedLocked, completeRead). A whole read
+// copy complete through its stream read's LastSeq (Read.Certified, completeRead). A whole read
 // sets the revision the copy is complete through to through, a lower one than before after a
 // rollback included; a resumed read raises it to at least through. A certified whole read also
-// shows the copy complete at its stream read's send and sets the resume proof (it completed in its
-// proof generation: completes), and a certified resumed read raises the proof time to at least its
-// send and keeps the proof it resumed on. An uncertified read moves neither the proof time nor the
-// proof, and the records between through and its LastSeq stay its stream read's open answer
-// (keepLocked): that answer times the missed change (armMissedLocked), the next Rewatch resumes
-// after through, and ordered delivery applies it without showing the copy complete.
+// shows the copy complete at its stream read's send, sets the resume proof (it completed in its
+// proof generation: completes) and establishes a new lineage of the current view certified through
+// the covered setup sequence (certify.go), and a certified resumed read, which completes only under
+// the lineage it resumed in, raises proof time and covered range without claiming its higher prefix,
+// and keeps the proof it resumed on. An uncertified read moves neither the proof time, the proof nor
+// the lineage, which an uncertified whole read's install has already ended, and the records between
+// through and its LastSeq stay its stream read's open answer (keepLocked): that answer times the
+// missed change (armMissedLocked), the next Rewatch resumes after through, and ordered delivery
+// applies it without showing the copy complete.
 func (w *Watcher) proveLocked(generation uint64, read Read, through uint64, certified bool) {
 	switch {
 	case read.Resumed:
 		w.through = max(w.through, through)
 		if certified {
 			w.showAtLocked(w.readSent)
+			w.certifiedThrough = max(w.certifiedThrough, min(read.LastSeq, w.snapshotCertificate.LastSeq))
 		}
 	case certified:
 		w.through, w.throughEpoch = through, read.Epoch
 		w.shownAt = w.readSent
 		w.resumable = true
+		w.establishLineageLocked(min(read.LastSeq, w.snapshotCertificate.LastSeq))
 	default:
 		w.through, w.throughEpoch = through, read.Epoch
 	}
 	if !certified && w.through < read.LastSeq {
-		w.keepLocked(generation, proofCandidate{lastSeq: read.LastSeq, sent: w.readSent})
+		w.keepLocked(generation, proofCandidate{lastSeq: read.LastSeq, sent: w.readSent, lineage: w.lineage})
 	}
-}
-
-// certifiedLocked reports, under mu, whether read, a read of the current generation whose scan has
-// delivered every record its consumer was to deliver, proved its copy complete through its stream
-// read's LastSeq, deletes and purges included, with prefix the highest revision its own consumer
-// delivered (Watcher.applied). Neither that prefix nor the LastSeq proves it by itself. The consumer
-// is the one nats.go creates on the copy of the stream the server picks, which can be behind the
-// stream's leader that answered the read's stream read: nats-server places a consumer of one
-// replica on a peer current in the meta group, not in the stream's own group (v2.15.1
-// jetstream_cluster.go createGroupForConsumer). nats.go ends the scan at a record whose pending
-// count, taken on that peer as it sends the record, is 0 (jetstream/kv.go), so the scan can end
-// before records at or below the read's LastSeq that peer has not stored yet; and a peer that
-// catches up during the scan can store a delete marker and a collector's purge of it before the
-// consumer reaches the marker, so a prefix at or past the LastSeq can still leave a deleted key in
-// the copy. The one read certified is a whole read that delivered nothing of a stream that held no
-// message, its FirstSeq past its LastSeq or its LastSeq 0: its copy holds nothing of it to have
-// missed.
-func (w *Watcher) certifiedLocked(read Read, prefix uint64) bool {
-	return !read.Resumed && prefix == 0 && (read.FirstSeq > read.LastSeq || read.LastSeq == 0)
 }
 
 // readLife is the life of the connection a read is created on: the connection, and nats.go's count
@@ -534,20 +534,35 @@ func (l *readLife) endsNow() bool {
 // would find nothing missing (continuityLocked). The cache still takes such a record; only the
 // revision stays where the break left it, and the Rewatch resumes from there or reads in full. A
 // whole read's scan delivers each key's last record in no such order, and moves nothing. Each kept
-// probe whose last sequence the record reaches shows the copy complete at that probe's send, oldest
-// first, and the missed change's wait moves to the oldest probe left (armMissedLocked).
+// probe whose last sequence the record reaches shows the copy complete at that probe's send, and
+// extends the certified range to its last sequence, oldest first, while the lineage it was kept in
+// holds and the marker window it renews from is still open now (windowPassedLocked): a probe sent
+// inside the window and applied past it renews nothing, and starts the one whole read that
+// replaces the view (expireAnchorLocked). The missed change's wait moves to the oldest probe left
+// (armMissedLocked).
 func (w *Watcher) advanceThroughLocked(generation uint64, read Read, revision uint64) bool {
 	if generation != w.generation || read.Epoch != w.epoch || read.ProofGeneration != w.proofGeneration ||
 		!(w.following || read.Resumed) || w.disconnects != w.readDisconnects || revision <= w.through {
 		return false
 	}
 	w.through, w.throughEpoch = revision, w.epoch
-	applied := 0
+	applied, expired := 0, false
 	for applied < len(w.candidates) && w.through >= w.candidates[applied].lastSeq {
-		if w.candidates[applied].shows {
-			w.showAtLocked(w.candidates[applied].sent)
-		}
+		kept := w.candidates[applied]
 		applied++
+		if !kept.shows || !w.renewsLocked(kept.lineage) {
+			continue
+		}
+		if w.windowPassedLocked() {
+			expired = true
+			break
+		}
+		w.showAtLocked(kept.sent)
+		w.certifiedThrough = max(w.certifiedThrough, kept.lastSeq)
+	}
+	if expired {
+		w.expireAnchorLocked(generation)
+		return true
 	}
 	if applied > 0 {
 		w.candidates = slices.Delete(w.candidates, 0, applied)
@@ -557,18 +572,28 @@ func (w *Watcher) advanceThroughLocked(generation uint64, read Read, revision ui
 }
 
 // showLocked records, under mu, what a probe of generation sent at sent found while the copy
-// follows its bucket: lastSeq, the stream's last sequence. A copy complete through it was complete
-// at the send; one behind keeps the answer (keepLocked) until it applies that sequence
-// (advanceThroughLocked), which then shows the copy complete at the probe's send.
-func (w *Watcher) showLocked(generation, lastSeq uint64, sent instant) {
-	if !w.resumable {
-		return
-	}
+// follows its bucket: lastSeq, the stream's last sequence, in an authoritative answer inside the
+// marker window (probeAnsweredLocked). A copy complete through it was complete at the send: with
+// the resume proof under a valid lineage, the probe shows it so and extends the certified range to
+// it. One behind keeps the answer (keepLocked) until it applies that sequence
+// (advanceThroughLocked), with the right to show the copy complete then only while the lineage it
+// was kept in holds. An answer kept with no such right still times the missed change
+// (WithMissedChangeRead), whose read no missing certificate holds back; a copy with neither a proof
+// nor a missed-change bound keeps nothing. It reports whether it kept the answer.
+func (w *Watcher) showLocked(generation, lastSeq uint64, sent instant) (kept bool) {
+	shows := w.resumable && w.lineageValid
 	if w.through >= lastSeq {
-		w.showAtLocked(sent)
-		return
+		if shows {
+			w.showAtLocked(sent)
+			w.certifiedThrough = max(w.certifiedThrough, lastSeq)
+		}
+		return false
 	}
-	w.keepLocked(generation, proofCandidate{lastSeq: lastSeq, sent: sent, shows: true})
+	if !w.resumable && w.missedChange <= 0 {
+		return false
+	}
+	w.keepLocked(generation, proofCandidate{lastSeq: lastSeq, sent: sent, shows: shows, lineage: w.lineage})
+	return true
 }
 
 // keepLocked keeps kept, an answered stream read of generation whose LastSeq the copy has not
@@ -722,10 +747,11 @@ var (
 // back, once, to the create of a whole read while run lasts. One past its deadline invalidates the
 // proof first, as a resumed read past its deadline does (expireLocked), so the whole read begins in
 // the new proof generation and the next Rewatch reads in full too. A failed create is no evidence
-// of a rollback, and leaves what the stream is known to hold.
-func (w *Watcher) createWatch(ctx, run context.Context, kv bus.KeyValue, s *setup) (jetstream.KeyWatcher, error) {
+// of a rollback, and leaves what the stream is known to hold. Each create is made under a trace of
+// its own (tracedWatch), and the trace of the create whose watcher it returns comes with it.
+func (w *Watcher) createWatch(ctx, run context.Context, kv bus.KeyValue, s *setup) (jetstream.KeyWatcher, *bus.SnapshotTrace, error) {
 	if !s.resume {
-		return kv.WatchKeys(ctx, w.keys)
+		return tracedWatch(w.snapshotContext(ctx, s), s.budget, kv, w.keys)
 	}
 	resumed := ctx
 	cancelResumed := context.CancelFunc(func() {})
@@ -734,10 +760,10 @@ func (w *Watcher) createWatch(ctx, run context.Context, kv bus.KeyValue, s *setu
 		resumed, cancelResumed = context.WithCancel(ctx)
 		bound = w.boundSetup(s.shownAt, cancelResumed)
 	}
-	watcher, err := kv.WatchKeys(resumed, w.keys, jetstream.ResumeFromRevision(s.from+1))
+	watcher, trace, err := tracedWatch(w.snapshotContext(resumed, s), s.budget, kv, w.keys, jetstream.ResumeFromRevision(s.from+1))
 	expired := bound != nil && bound.end(w, s.shownAt)
 	if err == nil && !expired {
-		return watcher, nil
+		return watcher, trace, nil
 	}
 	if err == nil {
 		(&subscription{watcher: watcher, cancel: cancelResumed}).retireWithin(run, w.after)
@@ -745,18 +771,21 @@ func (w *Watcher) createWatch(ctx, run context.Context, kv bus.KeyValue, s *setu
 	}
 	cancelResumed()
 	if run.Err() != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	s.resume = false
+	if s.deadline != nil && !expired {
+		s.deadline.end(w, s.shownAt)
+	}
 	if !expired {
 		w.logger().Info(w.name+" could not create its resumed watch; it reads its bucket in full instead",
 			slog.String("bucket", w.bucket), slog.Uint64("from_revision", s.from+1), slog.String("error", err.Error()))
-		return kv.WatchKeys(ctx, w.keys)
+		return tracedWatch(w.snapshotContext(ctx, s), s.budget, kv, w.keys)
 	}
 	w.mu.Lock()
 	if !w.pointHoldsLocked(s.point) {
 		w.mu.Unlock()
-		return nil, errResumeSetupMoot
+		return nil, nil, errResumeSetupMoot
 	}
 	w.invalidateLocked()
 	w.stopFollowing()
@@ -764,7 +793,7 @@ func (w *Watcher) createWatch(ctx, run context.Context, kv bus.KeyValue, s *setu
 	w.logger().Info(w.name+" could not create its resumed watch before its resume deadline; it reads its bucket in full instead",
 		slog.String("bucket", w.bucket), slog.String("cause", deadlineCause), slog.Uint64("from_revision", s.from+1),
 		slog.Duration("resume_age", w.resumeAge))
-	return nil, errResumeSetupExpired
+	return nil, nil, errResumeSetupExpired
 }
 
 // setupBound is the fixed deadline of one resumed watch's create (createWatch): when it passes
@@ -873,11 +902,9 @@ func (w *Watcher) logLate() {
 		slog.String("bucket", w.bucket), slog.String("cause", deadlineCause), slog.Duration("resume_age", w.resumeAge))
 }
 
-// logSetupLate logs a resumed watch whose setup's read of the bucket's stream had not answered by
-// its resume deadline, before any consumer was created: a line of its own, apart from the one a
-// resumed create past the deadline logs (createWatch).
+// logSetupLate logs a resumed setup whose fixed boundary passed during metadata or certification.
 func (w *Watcher) logSetupLate() {
-	w.logger().Info(w.name+" could not read its bucket's stream before its resume deadline, so it created no resumed watch; it reads its bucket in full instead",
+	w.logger().Info(w.name+" resumed setup did not finish before its resume deadline; it reads its bucket in full instead",
 		slog.String("bucket", w.bucket), slog.String("cause", deadlineCause), slog.Duration("resume_age", w.resumeAge))
 }
 

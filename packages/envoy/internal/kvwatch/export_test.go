@@ -121,3 +121,25 @@ func SetThrough(w *Watcher, revision uint64) {
 func TakenLen[V any](c *Copy[V]) int {
 	return len(c.taken)
 }
+
+// Certification reports the current view's anchor and the selected read's immutable certificate.
+func Certification(w *Watcher) (lineage uint64, valid bool, through uint64, certificate bus.Certificate) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.lineage, w.lineageValid, w.certifiedThrough, w.snapshotCertificate
+}
+
+// BracketRead exercises the same rollback observer used for B1 within a setup.
+func BracketRead(w *Watcher, ctx context.Context, kv bus.KeyValue) (bus.StreamState, error) {
+	return w.bracketRead(ctx, kv)
+}
+
+// Confirm runs the existing stream observer synchronously, without waiting on a probe timer.
+func Confirm(w *Watcher) { w.confirmStream(Generation(w)) }
+
+// SetProbeHandle selects a real metadata fixture without changing the installed snapshot.
+func SetProbeHandle(w *Watcher, kv bus.KeyValue) {
+	w.mu.Lock()
+	w.kv = kv
+	w.mu.Unlock()
+}

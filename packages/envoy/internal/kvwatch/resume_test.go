@@ -72,6 +72,7 @@ type streamStateRoute struct {
 // read of the stream for their key listing, which feeds no copy, and has no route.
 var streamStateRoutes = []streamStateRoute{
 	{row: "setup-reconnect", reader: "Watcher.watch", run: rollbackSeenBySetup},
+	{row: "certification-bracket", reader: "Watcher.bracketRead", run: rollbackSeenByBracket},
 	{row: "check", reader: "Watcher.Check", run: rollbackSeenByCheck},
 	{row: "probe", reader: "Watcher.confirmStream", caller: "Watcher.probe", run: rollbackSeenByTheProbe},
 	{row: "record-gate", reader: "Watcher.confirmStream", caller: "Watcher.applyCurrent", run: rollbackSeenByTheRecordGate},
@@ -503,6 +504,14 @@ type rollbackSetup struct {
 	options    []kvwatch.Option
 	wrap       func(bus.KeyValue) bus.KeyValue
 	startEmpty bool
+}
+
+// certifyingRollback is setup with the rows' resume age added (kvwatch.WithResumeAge), for a row
+// that asserts the repair's resume proof: only a watcher with a resume age certifies its reads,
+// and only a certified whole read sets the proof. The rig's own watcher keeps no resume age.
+func certifyingRollback(setup rollbackSetup) rollbackSetup {
+	setup.options = append([]kvwatch.Option{kvwatch.WithResumeAge(resumeAge)}, setup.options...)
+	return setup
 }
 
 // newRollbackRigWith is newRollbackRig with setup's options and handle.
@@ -1462,8 +1471,9 @@ func (a *apiRequests) take(t *testing.T) []string {
 
 // A rewatch of a copy that follows its bucket resumes after the revision the copy is complete
 // through: the record it applied last, delivered while it followed. The watcher reads the stream
-// once before the create, and the create starts at the next revision; the resumed read delivers
-// nothing the copy already holds, and says so in its warm-up line.
+// (S), its traced handle reads it again directly before the one create (B0), the create starts at
+// the next revision, and the bracket's read (B1) follows it; the resumed read delivers nothing the
+// copy already holds, and says so in its warm-up line.
 func TestARewatchOfAFollowingCopyResumesAfterItsLastAppliedRevision(t *testing.T) {
 	r := newResumeRig(t, []string{"a", "b", "c"}, nil)
 	revision := r.put(t, "d", "d")
@@ -1480,8 +1490,14 @@ func TestARewatchOfAFollowingCopyResumesAfterItsLastAppliedRevision(t *testing.T
 	r.requireResumed(t, "the rewatch of a following copy", creates, revision+1, 0)
 	got := requests.take(t)
 	create := slices.IndexFunc(got, func(request string) bool { return strings.HasPrefix(request, "create ") })
-	if want := fmt.Sprintf("create by_start_sequence %d", revision+1); create != 1 || got[0] != "info" || got[create] != want {
-		t.Fatalf("the rewatch's requests were %v, want one read of the stream and then %q", got, want)
+	created := 0
+	for _, request := range got {
+		if strings.HasPrefix(request, "create ") {
+			created++
+		}
+	}
+	if want := fmt.Sprintf("create by_start_sequence %d", revision+1); create != 2 || created != 1 || got[0] != "info" || got[1] != "info" || got[create] != want || !slices.Contains(got[create+1:], "info") {
+		t.Fatalf("the rewatch's requests were %v, want the setup's read of the stream, the traced handle's read before the create, exactly one %q, and the bracket's read after it", got, want)
 	}
 	for _, key := range []string{"a", "b", "c", "d"} {
 		if value, _ := r.cache.value(key); value != key {
@@ -2135,7 +2151,7 @@ func TestAFailedContinuityCheckClearsTheProofUntilAFullReadCompletes(t *testing.
 // through 40 with its proof set, and no second read began.
 func TestARollbackWithNoLaterWriteIsRepairedByExactlyOneFullRead(t *testing.T) {
 	end := newHeldEnd(t)
-	r := newRollbackRigWith(t, rollbackSetup{}, nil, end.step())
+	r := newRollbackRigWith(t, certifyingRollback(rollbackSetup{}), nil, end.step())
 	eventually(t, "the first read's completion", r.w.Following)
 	r.rollBack(t)
 	r.observing()
@@ -2441,7 +2457,7 @@ func TestAPreInvalidationReadCannotReestablishProof(t *testing.T) {
 // answer, the restored stream below the copy's old reference, changes nothing once it arrives.
 func TestAStaleProbeAnswerCannotInvalidateANewerRepair(t *testing.T) {
 	answers := &heldAnswers{}
-	r := newRollbackRigWith(t, rollbackSetup{wrap: answers.wrap})
+	r := newRollbackRigWith(t, certifyingRollback(rollbackSetup{wrap: answers.wrap}))
 	eventually(t, "the first read's completion", r.w.Following)
 	r.rollBack(t)
 	answered, let := answers.hold(t)
@@ -2464,7 +2480,7 @@ func TestAStaleProbeAnswerCannotInvalidateANewerRepair(t *testing.T) {
 // finds the rollback first and its repair completes before the Check's answer arrives.
 func TestAStaleCheckAnswerCannotInvalidateANewerRepair(t *testing.T) {
 	answers := &heldAnswers{}
-	r := newRollbackRigWith(t, rollbackSetup{wrap: answers.wrap})
+	r := newRollbackRigWith(t, certifyingRollback(rollbackSetup{wrap: answers.wrap}))
 	eventually(t, "the first read's completion", r.w.Following)
 	r.rollBack(t)
 	answered, let := answers.hold(t)
@@ -2519,7 +2535,7 @@ func TestWaitCaughtUpRejectsAnInvalidatedProofGeneration(t *testing.T) {
 // rollback, handed to ObserveRollback with the restored stream once Check's repair completed,
 // leaves the repair's proof, epoch and copy as they were, and arms no read.
 func TestAStaleRollbackObservationCannotInvalidateANewerRepair(t *testing.T) {
-	r := newRollbackRig(t)
+	r := newRollbackRigWith(t, certifyingRollback(rollbackSetup{}))
 	eventually(t, "the first read's completion", r.w.Following)
 	point := r.w.ReadPoint()
 	r.rollBack(t)
@@ -3299,6 +3315,9 @@ func TestARaftGroupChangeWithTheSameCreatedTimeForcesAFullRead(t *testing.T) {
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
+	if _, valid, _, _ := kvwatch.Certification(w); !valid {
+		t.Fatal("the R3 warm-up did not establish a genuine certified anchor")
+	}
 	deleteTestBucket(t, jetStream(t, conn))
 	recreated := wrap(t, conn, cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: testBucketName, Replicas: 3}))
 	for _, key := range []string{"both", "fresh"} {
@@ -3310,7 +3329,7 @@ func TestARaftGroupChangeWithTheSameCreatedTimeForcesAFullRead(t *testing.T) {
 	if err != nil || again.Cluster == nil || again.Cluster.RaftGroup == "" || again.Cluster.RaftGroup == info.Cluster.RaftGroup {
 		t.Fatalf("the recreated stream reads %+v, %v: want a Raft group other than %q", again, err, info.Cluster.RaftGroup)
 	}
-	restored := bus.NewKeyValue(recreated.Legacy(), recreated.WatchHandle(), createdAs{JetStream: recreated.Streams(), created: info.Created})
+	restored := bus.NewKeyValue(recreated.Legacy(), scripted(recreated, disqualifiedWatch).handle().WatchHandle(), createdAs{JetStream: recreated.Streams(), created: info.Created})
 	creates := testnats.FollowConsumerCreates(t, conn, testStream)
 	w.Disconnected()
 	if err := kvwatch.WatchOn(w, restored); err != nil {
@@ -3341,6 +3360,9 @@ func TestAStableRaftGroupResumesAcrossALeaderChange(t *testing.T) {
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
+	if _, valid, _, _ := kvwatch.Certification(w); !valid {
+		t.Fatal("the R3 warm-up did not establish a genuine certified anchor")
+	}
 	info, err := jetStream(t, conn).StreamInfo(testStream)
 	if err != nil || info.Cluster == nil {
 		t.Fatalf("read the stream: %+v, %v", info, err)
@@ -3353,7 +3375,7 @@ func TestAStableRaftGroupResumesAcrossALeaderChange(t *testing.T) {
 	}
 	creates := testnats.FollowConsumerCreates(t, conn, testStream)
 	w.Disconnected()
-	if err := w.Rewatch(testwait.Context(t), conn); err != nil {
+	if err := kvwatch.WatchOn(w, scripted(kv, disqualifiedWatch).handle()); err != nil {
 		t.Fatalf("the rewatch after the leader change: %v", err)
 	}
 	eventually(t, "the rewatch's read to complete", w.Following)
@@ -3786,6 +3808,7 @@ func TestAContinuityCheckComparesItsStreamReadWithTheCopyAtTheSend(t *testing.T)
 // copy has stored, and holds every later one; at its scan's end it hands on first each record the
 // test says that copy still holds of a key whose later record it has not stored (holdsOlder), then
 // the scan's nil. Once caught up it hands on what it held, in order, and every record after.
+// Its wrapper removes certificate eligibility; it never supplies trusted placement evidence.
 type lagging struct {
 	stored uint64
 	caught chan struct{}
@@ -3813,6 +3836,7 @@ func (l *lagging) holdsOlder(entry jetstream.KeyValueEntry) {
 
 func (l *lagging) step() watchStep {
 	return func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+		bus.DisqualifySnapshot(ctx)
 		watcher, err := kv.WatchAll(ctx, opts...)
 		if err != nil {
 			return nil, err

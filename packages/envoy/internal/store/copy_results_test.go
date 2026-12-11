@@ -31,6 +31,7 @@ func TestEveryLocalResultOfACopyIsHeldToTheForgottenKeyRule(t *testing.T) {
 		{Call: kvwatchtest.LocalResult{File: "interest_writes.go", Function: "Registry.recordInterest", Method: "Put"}, Carries: true, Proof: put},
 		{Call: kvwatchtest.LocalResult{File: "interest_writes.go", Function: "Registry.removeInterestTopics", Method: "Put"}, Carries: true, Proof: put},
 		{Call: kvwatchtest.LocalResult{File: "reaper.go", Function: "Registry.reapInterest", Method: "FenceFor"}},
+		{Call: kvwatchtest.LocalResult{File: "role_claim_repair.go", Function: "Registry.checkRoleCopy", Method: "FenceFor"}},
 		{Call: kvwatchtest.LocalResult{File: "role_claim_repair.go", Function: "Registry.roleCopyDiffersLocked", Method: "FenceFor"}},
 		{Call: kvwatchtest.LocalResult{File: "roles.go", Function: "Registry.forgetRoleHolder", Method: "Evict"}, Carries: true,
 			Proof: "TestADelayedReleaseResultBelowAForgottenMarkerSetsNoFence"},

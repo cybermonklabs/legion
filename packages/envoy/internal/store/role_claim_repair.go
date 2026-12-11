@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -204,20 +205,25 @@ func (repair *roleClaimRepair) finish() {
 }
 
 // complete records read, finished, as the last whole read that completed, with what it repaired,
-// which RoleClaimRepair reports, and shows the copy complete at the read's stream-read send
-// (kvwatch.Read.Sent, on the registry's clock: newRoleWatcher), unless a check showed it later
-// already. It runs only while the watcher grants read the right to complete
-// (kvwatch.Watcher.PublishCompletion), so a read that began before an invalidation records
-// nothing. It returns what the read repaired, for the line its completion logs. A resumed read
-// (kvwatch.Read.Resumed) read no whole bucket and repaired nothing: it leaves the count of whole
-// reads, the last one's counts and the time as they were, and returns no counts.
+// which RoleClaimRepair reports, and, when the read is certified (kvwatch.Read.Certified), shows
+// the copy complete at the read's stream-read send (kvwatch.Read.Sent, on the registry's clock:
+// newRoleWatcher), unless a check showed it later already. An uncertified whole read still counts
+// as completed in its epoch, with what it repaired: completion and certification are separate, and
+// only the freshness waits for a certificate. It runs only while the watcher grants read the right
+// to complete (kvwatch.Watcher.PublishCompletion), so a read that began before an invalidation
+// records nothing. It returns what the read repaired, for the line its completion logs. A resumed
+// read (kvwatch.Read.Resumed) read no whole bucket and repaired nothing: it leaves the count of
+// whole reads, the last one's counts and the time as they were, and returns no counts; its
+// completion schedules a check instead (roleReadCompleted).
 func (repair *roleClaimRepair) complete(read kvwatch.Read) roleClaimRepairCounts {
 	if read.Resumed {
 		return roleClaimRepairCounts{}
 	}
 	repair.completed++
 	repair.completedEpoch = read.Epoch
-	repair.showAt(read.Sent)
+	if read.Certified {
+		repair.showAt(read.Sent)
+	}
 	repair.last = repair.read
 	return repair.read
 }
@@ -479,13 +485,24 @@ func (r *Registry) checkRoleCopy(ctx context.Context, clk clock.Clock) (roleChec
 		return roleCheckAbandoned, nil
 	}
 	scanned := map[string]roleRecord{}
-	if _, err := kvwatch.ScanExistingRecords(ctx, kv, jetstream.AllKeys, roleCopyCheckName, kvwatch.ScanIdleTimeout, clk, r.logger(), func(entry kvwatch.Entry) error {
+	ctx = bus.WithSnapshotObserver(ctx, func() func(bus.StreamState) {
+		point := w.ReadPoint()
+		return func(state bus.StreamState) { w.ObserveRollback(point, state) }
+	})
+	scan, err := kvwatch.ScanExistingRecords(ctx, kv, jetstream.AllKeys, roleCopyCheckName, kvwatch.ScanIdleTimeout, clk, r.logger(), func(entry kvwatch.Entry) error {
 		if record, ok := scanned[entry.Key]; !ok || entry.Revision > record.revision {
 			scanned[entry.Key] = roleRecord{revision: entry.Revision, live: entry.Op == kvwatch.OpPut}
 		}
 		return nil
-	}, kvwatch.ScanMetaOnly()); err != nil {
+	}, kvwatch.ScanMetaOnly(), kvwatch.ScanCertified(state))
+	if err != nil {
 		return roleCheckFailed, err
+	}
+	// The scan's consumer can run on a copy of the stream behind its leader, whose first delivery
+	// ends below the stream read's last sequence, or holds a key whose delete marker the leader
+	// purged: only the scan's own certificate, covering that last sequence, makes it the bucket.
+	if !scan.Certified || !scan.Certificate.Covers(state) {
+		return roleCheckFailed, fmt.Errorf("%s: no certificate of the scan covers the role bucket's stream through %d", roleCopyCheckName, state.LastSeq)
 	}
 	if r.roleCheck.scanned != nil {
 		r.roleCheck.scanned()
@@ -539,9 +556,17 @@ func (r *Registry) checkRoleCopy(ctx context.Context, clk clock.Clock) (roleChec
 		// requesting a whole read. A local result can have changed the copy while they ran.
 	}
 	if len(missing) == 0 && len(surplus) == 0 {
-		shown := sent
-		if point.Through < state.LastSeq && point.ShownAt.Before(sent) {
-			shown = point.ShownAt
+		// The copy equals the bucket through the lower of the stream's last sequence and the
+		// revision it is complete through. Complete through the last sequence, it is shown
+		// complete at the stream read's send; behind it, no later than the watcher's own last
+		// showing, and only while the point's lineage is the current view's: continuity history
+		// that a whole read has since replaced is no freshness of this copy.
+		shown, publishes := sent, true
+		if point.Through < state.LastSeq {
+			publishes = point.LineageValid
+			if point.ShownAt.Before(sent) {
+				shown = point.ShownAt
+			}
 		}
 		if r.roleCheck.compared != nil {
 			r.roleCheck.compared()
@@ -550,7 +575,11 @@ func (r *Registry) checkRoleCopy(ctx context.Context, clk clock.Clock) (roleChec
 			r.holdersMu.Unlock()
 			return roleCheckFailed, roleCheckExpired(err)
 		}
-		published := w.PublishWhileCurrent(point, func() { r.roleRepair.showAt(shown) })
+		published := w.PublishWhileCurrent(point, func() {
+			if publishes {
+				r.roleRepair.showAt(shown)
+			}
+		})
 		r.holdersMu.Unlock()
 		if !published {
 			return roleCheckAbandoned, nil

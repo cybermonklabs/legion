@@ -1576,14 +1576,15 @@ func TestALossJustAfterAComparisonIsBackWithinTheRepairBound(t *testing.T) {
 	loseRoleClaim(rig.reg, role)
 	before := rig.reg.RoleClaimRepair()
 
-	// The next check's stream read fails; its retry's goes through, and the whole read's setup
-	// read after it fails once.
+	// The next check's stream read fails; its retry's goes through, as does that check's
+	// certification read after its scan's create (B1), and the whole read's setup read after them
+	// fails once.
 	faults.failStreamReads(0, 1)
 	rig.advance("the next check's wait", roleCopyCheckInterval)
 	if attempt := rig.attempt("the next check"); attempt.outcome != roleCheckFailed {
 		t.Fatalf("the check whose stream read the test refused found %v, want it failed", attempt.outcome)
 	}
-	faults.failStreamReads(1, 1)
+	faults.failStreamReads(2, 1)
 	rig.advance("the failed check's retry", kvwatch.RereadDelay)
 	if attempt := rig.attempt("the retried check"); attempt.outcome != roleCheckDiffers {
 		t.Fatalf("the retried check found %v (%v), want the lost claim a difference", attempt.outcome, attempt.err)

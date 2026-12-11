@@ -78,17 +78,61 @@ A rewatch that cannot be created is logged at WARN.
 
 A watcher's resume age (`kvwatch.WithResumeAge`) is the youngest age at which a program purges its bucket's delete markers: 100 seconds for the interest registry and the role claims (`interestMarkerPurgeAge`, `roleMarkerPurgeAge`), and 5 minutes for the known-session store (`kvchunk.MarkerGrace`).
 No program purges the markers of the session and CI buckets, so the session registry, the CI store and Dispatch's CI verify watch, which watches the verify keys of the CI bucket, take `kvwatch.NoMarkerPurge`: they resume after an outage of any length, and their resumed reads have no deadline.
-A program outside the listener's code purges the task relay's bucket, so the relay's watcher has no resume age and reads in full after every outage.
+Watchers with no resume age always read in full after an outage. They keep the ordinary untraced
+watch: no certification attempt, resume proof or expiry-driven full read.
 
-The resume proof (`Watcher.resumable`) is set only by a whole read that completed in the proof generation it began in.
+Completion and certification are separate. A completed full read sweeps unseen rows even if it
+cannot certify its snapshot; a resumed completion never sweeps. An uncertified read advances only
+to its delivered prefix and keeps the uncovered range as a missed-change candidate.
+
+Each certifiable invocation uses a dedicated traced JetStream handle. Its handle-open INFO (B0),
+initial consumer create (C0), and post-ACK INFO (B1) bracket that snapshot. Only C0 can certify it.
+Every later create request permanently taints an unfinished snapshot, including failed or
+overlapping resets. Nil completion and reset claim the same token mutex through cache completion
+and proof publication. A buffered nil cannot borrow a replacement consumer's certificate.
+
+For replicated streams, B0 and B1 must retain the same identity and nonempty leader tenure, and C0
+must run on that leader. A settled clustered one-replica stream needs its same sole owner, not a
+Raft tenure; standalone needs one store and no cluster metadata. Leaderless or migrating answers
+certify nothing. The immutable certificate covers B0's LastSeq at B0's send, never B1's higher
+sequence or later time. Completion conservatively publishes its original setup's covered sequence
+at that setup's earlier send; a higher delivered prefix does not widen `certifiedThrough`.
+
+Placement attempts share one owning-clock 10-second metadata/create budget and a 12-create cap
+(at most 24 bracket INFO requests). Rejected candidates are stopped, drained and joined at
+shutdown. A usable candidate remains available on exhaustion or a later create/metadata error,
+explicitly uncertified. Proof-budget expiry after its ACK does not cancel its subscription or
+restart its scan. Initial setup failure still waits for external Rewatch; an installed reread
+keeps its existing five-second retry.
+
+The resume proof (`Watcher.resumable`) is set only by a certified full completion in its original
+proof generation. Each full installation invalidates the current-view lineage before BeginRead
+or any record can mutate the copy. Until a certified full completion establishes a new lineage,
+old candidates, probes, delivery and resumed certificates cannot advance proof time or usable
+`certifiedThrough`. Historical proof/time remain only for bounded continuity, even if the full
+read disconnects or times out before nil. They cannot fence replay at the replaced view's anchor.
 Each observer that finds the proof no longer holds invalidates it (`invalidateLocked`) and moves the proof generation, so a read, probe or comparison that began before then shows nothing after it.
 A stream found back at a lower last sequence under the same identity is a rollback (`rollBackLocked`): the proof is invalidated, the next install begins a new revision space, and one whole read is due.
-No rewatch resumes until a whole read of that new revision space completes.
+No rewatch resumes after that invalidation until a certified full read of the new revision space completes.
 Any other invalidation, such as a failed continuity check, a failed setup or an expired resumed read, keeps what the stream is known to hold, so a stream found lower afterwards is still a rollback.
 
-A resumed read has a fixed deadline, the time the copy was last shown complete plus the resume age (`armDeadlineLocked`), which bounds its stream read, the create of its consumer and the replay.
-A setup still in flight at the deadline is discarded, and a replay that has not completed by then completes nothing (`expireLocked`): the proof is invalidated, and the watcher reads the bucket in full.
-A resumed read that completes raises the revision the copy is complete through to the last sequence its stream read found, keeps the proof it resumed on, and removes no row.
+A resumed read has a fixed deadline, the historical proof time plus the resume age
+(`armDeadlineLocked`), bounding setup, B0/B1, placement retries, consumer creation and replay.
+Later records or probes cannot extend it. A setup still in flight at that boundary is discarded;
+a replay that has not completed then completes nothing (`expireLocked`). One full fallback owns
+the repair. A certified resumed completion can advance freshness only under an intact current-view
+lineage; otherwise it advances delivery alone and removes no row.
+
+A completed anchor survives ordinary ordered-consumer self-heal. Following or resumed delivery at
+or below the valid anchor is already represented and is ignored before cache/stored hooks, so a
+lagging replay cannot resurrect a put whose marker was purged. Initial full-scan records are never
+filtered this way. Within the marker window, authoritative probes can extend the anchor as ordered
+delivery catches up, rechecking age at application, without a reset-counter equality check.
+For filtered watchers, one leader-only `STREAM.MSG.GET` with `next_by_subj` per fixed pattern proves
+an unmatched range; it advances covered range, not a fictitious delivery counter. `NoMarkerPurge`
+has no finite-age expiry. After expiry, only an authoritative unchanged `certifiedThrough` with
+intact identity and retained-range/nonempty-stream checks can renew; delivery-only progress,
+removed ranges and leaderless answers request one existing full repair, not one per probe.
 
 A record that a read hands on after a disconnect does not move the revision the copy is complete through (`advanceThroughLocked`): after a break, the consumer can step past records that a purge removed while the connection was down.
 The copy still takes the record, and the read completes nothing.
@@ -112,9 +156,11 @@ seconds (`kvwatch.WithMissedChangeRead`, `roleMissedChangeBound`).
 A check whose attempt fails or runs past its 10-second deadline is tried again 5 seconds later.
 A whole read, by the same
 rules, repairs both directions of its copy: it puts back a claim the copy lost and takes out one
-the bucket no longer holds. The copy is shown complete by every whole read that completes, the
-start's and a rewatch's included, at its stream read's send, and by comparisons that find it equal to the bucket.
-An equal comparison advances the report's time to its own stream-request send only if the copy has applied that snapshot; while behind, it uses at most the watcher's last proved time.
+the bucket no longer holds. Every eligible full completion records its epoch and repair counts,
+but only a certified completion publishes freshness. A comparison uses `ScanCertified` metadata
+and fails without a certificate covering its original S, retrying after five seconds rather than
+recording equality. Equality dates freshness at the original stream-request send, never B0/B1;
+while behind, it uses at most the watcher's last proved time under a still-valid current lineage.
 A resumed read requests an immediate comparison and counts as no whole-read repair.
 A stream probe whose last sequence the copy has applied moves the watcher's proof time, which a rewatch measures the outage from, and not the role report's timestamp.
 The bound on the age of the last showing is 2 minutes (`store.RoleClaimRepairBound`, no setting).
@@ -237,8 +283,8 @@ handoff, not the reap, and shutdown waits for its final cleanup before draining 
 The collector keeps markers younger than `roleMarkerPurgeAge` (100 seconds), measured from their
 stored timestamp to the fresh server timestamp in `STREAM.INFO`, even when the bucket is quiet.
 For a one-message-per-subject stream, it first purges below the lowest live revision, the lowest
-revision among markers younger than the purge age, or the pre-scan last sequence plus one,
-whichever is lowest.
+revision among markers younger than the purge age, or the delivered scan Prefix plus one,
+whichever is lowest. The pre-scan LastSeq is not the delivered-prefix cap.
 It then purges each remaining old marker by subject, only below that marker's revision plus one;
 a skipped floor covers nothing.
 Every destructive request follows a fresh stream-info check of creation time, Raft group and
