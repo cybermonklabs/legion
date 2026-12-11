@@ -1097,7 +1097,8 @@ func cutRoutedPages(t *testing.T, database *store.Store, served *server, stateme
 		}
 		cutRoutedStatement(t, routed, live, offset, label+" "+page.stage)
 		answered := decodeBody[displaymodel.SearchResponse](t, capture.last)
-		cutHitsVisible(t, database, answered.Results, routed.Args[len(routed.Args)-1], label+" "+page.stage)
+		// The acting credential, which the caller's viewer follows (searchMeaningQueryArguments).
+		cutHitsVisible(t, database, answered.Results, routed.Args[len(routed.Args)-2], label+" "+page.stage)
 		page.head = cutReadResponse(t, database, routed, offset)
 		page.main = cutReadResponse(t, database, explaintest.Statement{SQL: main.SQL, Args: routed.Args}, offset)
 		page.absent = capture.last.Header().Get(contracts.DispatchAsOfAbsentHeader)
