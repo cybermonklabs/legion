@@ -34,3 +34,10 @@ func withKnownSessionWatch(options ...kvwatch.Option) KnownSessionsOption {
 		o.watch = append(o.watch, options...)
 	}
 }
+
+// withSessionNativeSettled observes the completion of a bounded native write/delete closure,
+// after accounting, even when its outer caller stopped waiting. The callback must not block.
+// No production package can select this test-only option.
+func withSessionNativeSettled(settled func(error)) SessionRegistryOption {
+	return func(o *sessionRegistryOpts) { o.nativeSettled = settled }
+}

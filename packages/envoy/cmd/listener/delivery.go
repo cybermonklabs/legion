@@ -83,6 +83,7 @@ func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 
 type listenerDeliveryHandlerConfig struct {
 	client *bus.Client
+	census *censusSeries
 	// edge is the edge listener's own grant (edgeGrant, edge_nats.go), nil on every other
 	// listener. The grant publishes no kept role lane (natsgrant.Edge), so an edge listener keeps
 	// no role message for a role's next holder and hands no kept lane over (keepForNextHolder,
@@ -916,6 +917,9 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 	// same topic (roleOfLaneTopic). No caller waits on the lane for an answer to warn.
 	if lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
 		cfg.registry.ReadRole(lane, roles.Valid)
+	}
+	if message.mode == coreDelivery {
+		cfg.census.roleSend(cfg.logger, "core_lane", "core_unverified", item.SourceSession)
 	}
 	if forward, ok := resolveRoleForward(cfg, item); ok {
 		cfg.roleForwards.enqueue(forward)

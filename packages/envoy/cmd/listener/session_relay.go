@@ -916,6 +916,9 @@ func (m *sessionRelays) clk() clock.Clock {
 	return m.clock
 }
 
+// holdsBinding reads the owned boolean without draining the ownership-loss latch.
+func (m *sessionRelays) holdsBinding() bool { return m != nil && m.owned.Load() }
+
 // setOwned records whether this task holds its machine's durable binding. Gaining it starts the
 // relay of every session the cache holds for this machine, each restarted at its ack floor; losing
 // it stops every relay.

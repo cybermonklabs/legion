@@ -88,3 +88,11 @@ func presenceClock() clock.Clock { return clock.Real() }
 
 // censusListClock is the clock the census's schedule of consumer-list reads runs on: the real one.
 func censusListClock() clock.Clock { return clock.Real() }
+
+// bindingMetricClock affects only metric freshness, never delivery or probe deadlines.
+func bindingMetricClock() clock.Clock { return clock.Real() }
+
+func observeBindingReadSettled(observedBindingEvidence, error) {}
+
+// observeBindingProbe installs no control in a normal build.
+func observeBindingProbe(func() error) {}

@@ -44,6 +44,9 @@ import (
 //	GET  /test/clock               {"now", "armed"}: the controlled clock's present and pending deadlines
 //	POST /test/clock               {"advance": D} or {"set": time}: move the controlled clock, then answer as GET does
 //	GET  /test/census              the census record the listener serves now: {"served", "epoch", "bucket", "record"}
+//	GET  /test/metric-clock        {"now"}: the independent metric-freshness clock
+//	POST /test/metric-clock        {"advance": D}: advance metric freshness only
+//	POST /test/binding-probe       run the production durable probe; events report raw reads and its health return
 
 // observationListeningLine is the message of the log line that names the control server's bound
 // address, as its addr field, which internal/listenertest reads.
@@ -420,6 +423,7 @@ func awaitMoveRelease(reach *observationReach, sessionID string) bool {
 func observationRoutes(o *observation) http.Handler {
 	mux := http.NewServeMux()
 	apiObservationRoutes(mux)
+	bindingObservationRoutes(mux)
 	mux.HandleFunc("POST /test/holds", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Barrier string `json:"barrier"`
@@ -534,4 +538,56 @@ func writeObservationJSON(w http.ResponseWriter, status int, body any) {
 
 func writeObservationError(w http.ResponseWriter, status int, err error) {
 	writeObservationJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+// This clock is independent of the presence/list clock and every delivery/probe deadline.
+var observationMetricClock = clocktest.New(time.Now())
+var observationBindingProbe atomic.Pointer[func() error]
+
+func bindingMetricClock() clock.Clock { return observationMetricClock }
+
+func observeBindingReadSettled(report observedBindingEvidence, err error) {
+	if err != nil {
+		report.Error = err.Error()
+	}
+	listenerObservation.record(observationEvent{Kind: observationBindingReadSettled, Binding: &report})
+}
+
+func observeBindingProbe(probe func() error) { observationBindingProbe.Store(&probe) }
+
+func bindingObservationRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /test/metric-clock", func(w http.ResponseWriter, _ *http.Request) {
+		writeObservationJSON(w, http.StatusOK, map[string]any{"now": observationMetricClock.Now()})
+	})
+	mux.HandleFunc("POST /test/metric-clock", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Advance string `json:"advance"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeObservationError(w, http.StatusBadRequest, err)
+			return
+		}
+		d, err := time.ParseDuration(body.Advance)
+		if err != nil || d < 0 {
+			writeObservationError(w, http.StatusBadRequest, errors.New("advance must be a nonnegative duration"))
+			return
+		}
+		observationMetricClock.Advance(d)
+		writeObservationJSON(w, http.StatusOK, map[string]any{"now": observationMetricClock.Now()})
+	})
+	mux.HandleFunc("POST /test/binding-probe", func(w http.ResponseWriter, _ *http.Request) {
+		probe := observationBindingProbe.Load()
+		if probe == nil {
+			writeObservationError(w, http.StatusServiceUnavailable, errors.New("the binding probe is not installed yet"))
+			return
+		}
+		go func() {
+			report := observedBindingEvidence{}
+			if err := (*probe)(); err != nil {
+				report.Error = err.Error()
+			}
+			listenerObservation.record(observationEvent{Kind: observationBindingProbeReturned, Binding: &report})
+		}()
+		w.WriteHeader(http.StatusAccepted)
+	})
 }

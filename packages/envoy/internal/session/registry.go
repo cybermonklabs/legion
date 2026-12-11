@@ -288,7 +288,9 @@ type sessionRegistryOpts struct {
 	now         func() time.Time
 	// clock arms the expiry timer (armExpiryLocked): the wall clock (clock.Real) unless a test
 	// sets a fake (withSessionFakeClock, export_test.go).
-	clock envoyclock.Clock
+	clock         envoyclock.Clock
+	lifecycle     *LifecycleCounts
+	nativeSettled func(error)
 	// bucketWrap wraps the session bucket's legacy handle (WithSessionBucketWrap), nil unless a
 	// test sets it.
 	bucketWrap func(nats.KeyValue) nats.KeyValue
@@ -470,7 +472,11 @@ type SessionRegistry struct {
 	// through. Once a read has completed the cache is consistent with the bucket.
 	watcher *kvwatch.Watcher
 
-	log *slog.Logger
+	log       *slog.Logger
+	lifecycle *LifecycleCounts
+	// nativeSettled is test-only completion instrumentation, nil in production. Its unexported
+	// option exists only in export_test.go; deferred native closures report their raw error.
+	nativeSettled func(error)
 
 	// changeMu guards onChange, the functions OnChange registered, by registration number.
 	changeMu   sync.Mutex
@@ -653,6 +659,8 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 		ttl:               ttl,
 		lastSeen:          map[string]lastSeenSession{},
 		log:               opts.log,
+		lifecycle:         opts.lifecycle,
+		nativeSettled:     opts.nativeSettled,
 	}
 	r.cache = newSessionCopy(r)
 	r.watcher = kvwatch.New("session registry", kv, sessionCache{r}, kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait))
@@ -1119,7 +1127,7 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		if entry.ToldResumeGap == nil && found {
 			entry.ToldResumeGap = cur.ToldResumeGap
 		}
-		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision)
+		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision, !found)
 		if err != nil {
 			return 0, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}
@@ -1224,6 +1232,10 @@ func readLatest(ctx context.Context, kv bus.KeyValue, sessionID string, fromLead
 // first, as bus.IsCASConflict reads it (it reads a replicated bucket's answer too): the entry is
 // left as that writer wrote it, and the error is nil.
 //
+// starts is true only for a registration whose winning prior read found no registration. Other
+// callers pass false. Accounting runs beside the successful native Update, not its caller's
+// bounded wait, so a late native success still counts once without changing that caller's answer.
+//
 // The stop rule of every caller: a conditional write loses to a write that landed, which is
 // another writer's progress, or to a read that a copy of a replicated bucket answered a write
 // behind (a direct get is answered by any copy near enough to current, Refresh), which only the
@@ -1234,12 +1246,21 @@ func readLatest(ctx context.Context, kv bus.KeyValue, sessionID string, fromLead
 // its change. Several processes of one session claiming and heartbeating at once, through any pod
 // of the machine, and a relay marking the session's entry beside them, each land in turn well
 // inside that bound.
-func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, entry SessionEntry, revision uint64) (written uint64, lost bool, err error) {
+func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, entry SessionEntry, revision uint64, starts bool) (written uint64, lost bool, err error) {
 	buf, err := encodeSessionEntry(entry)
 	if err != nil {
 		return 0, false, err
 	}
-	written, _, err = bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.Update(sessionID, buf, revision) })
+	written, _, err = bus.BoundedOn(ctx, kv, func() (at uint64, nativeErr error) {
+		if settled := r.nativeSettled; settled != nil {
+			defer func() { settled(nativeErr) }()
+		}
+		at, nativeErr = kv.Update(sessionID, buf, revision)
+		if nativeErr == nil && starts {
+			r.lifecycle.started()
+		}
+		return at, nativeErr
+	})
 	if err != nil {
 		if bus.IsCASConflict(err) {
 			return 0, true, nil
@@ -1277,7 +1298,7 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 		if !change(&entry) {
 			return nil
 		}
-		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision)
+		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision, false)
 		if err != nil {
 			return fmt.Errorf("write session %s to %s: %w", sessionID, what, err)
 		}
@@ -1361,7 +1382,7 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 		}
 		entry.SessionID = sessionID
 		entry.UpdatedAt = r.now().UnixMilli()
-		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision)
+		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision, false)
 		if err != nil {
 			return SessionEntry{}, false, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}

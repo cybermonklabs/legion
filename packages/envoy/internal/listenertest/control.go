@@ -95,7 +95,11 @@ const (
 	// EventRunExit: a run finished its relay accounting and exit bookkeeping (Reason).
 	EventRunExit = "run-exit"
 	// EventBindHolderRead: an acquisition read found another process holding the binding.
-	EventBindHolderRead = "bind-holder-read"
+	EventBindHolderRead       = "bind-holder-read"
+	EventBindingReadSettled   = "binding-read-settled"
+	EventBindingProbeReturned = "binding-probe-returned"
+	BindingReadFailed         = "failed"
+	BindingReadPositive       = "positive"
 )
 
 // The ends of a batch the census fetched, as an EventCensusBatchSettled event's Census.End names
@@ -216,10 +220,11 @@ type CensusFrontier struct {
 // Event is one event of the listener's control stream, numbered by Seq in the one order of the
 // whole process.
 type Event struct {
-	Seq     uint64 `json:"seq"`
-	Kind    string `json:"kind"`
-	Barrier string `json:"barrier,omitempty"`
-	Hold    string `json:"hold,omitempty"`
+	Seq     uint64         `json:"seq"`
+	Kind    string         `json:"kind"`
+	Barrier string         `json:"barrier,omitempty"`
+	Hold    string         `json:"hold,omitempty"`
+	Binding *BindingReport `json:"binding,omitempty"`
 	Point
 	Boundary *Boundary     `json:"boundary,omitempty"`
 	Request  *PullRequest  `json:"request,omitempty"`
@@ -445,4 +450,39 @@ func (c *Control) callWithin(t testing.TB, ctx context.Context, method, path str
 		}
 	}
 	return true
+}
+
+// BindingReport keeps a raw read's result separate from the probe's health return.
+type BindingReport struct {
+	Result  string    `json:"result,omitempty"`
+	Error   string    `json:"error,omitempty"`
+	Started time.Time `json:"started,omitempty"`
+	Subject string    `json:"subject,omitempty"`
+}
+
+// MetricClock reads only the metric-freshness clock, not the presence or list scheduler's clock.
+func (c *Control) MetricClock(t testing.TB) Clock {
+	t.Helper()
+	var clk Clock
+	c.call(t, http.MethodGet, "/test/metric-clock", nil, http.StatusOK, &clk)
+	return clk
+}
+
+// AdvanceMetricClock moves metric freshness alone, leaving all native deadlines unchanged.
+func (c *Control) AdvanceMetricClock(t testing.TB, d time.Duration) Clock {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{"advance": d.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var clk Clock
+	c.call(t, http.MethodPost, "/test/metric-clock", body, http.StatusOK, &clk)
+	return clk
+}
+
+// ProbeBinding starts the production durable probe with its raw evidence observer, without
+// changing delivery ownership. EventBindingProbeReturned reports its eventual health return.
+func (c *Control) ProbeBinding(t testing.TB) {
+	t.Helper()
+	c.call(t, http.MethodPost, "/test/binding-probe", nil, http.StatusAccepted, nil)
 }
