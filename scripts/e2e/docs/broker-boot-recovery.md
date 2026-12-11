@@ -247,7 +247,8 @@ A refusal or reset supports the measured overload only beside the same sidecar's
 
 Diagnostic evidence does not change behavioral conditions, thresholds or `requests.csv` rows.
 Loss, incomplete persistence or failed producer shutdown instead fails the separate `transport-evidence` harness guard.
-The recorder and its stdlib regressions have no build tag (`broker_boot_recovery_diagnostics_test.go`, `broker_boot_recovery_capture_test.go` and `broker_boot_recovery_forwarder_test.go`), so they also compile in ordinary daemon tests.
+The recorder and its regressions have no build tag (`broker_boot_recovery_diagnostics_test.go`, `broker_boot_recovery_capture_test.go` and `broker_boot_recovery_forwarder_test.go`), so they also compile in ordinary daemon tests.
+`broker_boot_recovery_capture_test.go` also calls `testtmp.Socket`, `testwait.Receive` and `testwait.Context` from the daemon module's `internal/testtmp` and `internal/testwait` packages.
 
 ## Exit status
 
