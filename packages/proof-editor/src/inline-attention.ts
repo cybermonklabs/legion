@@ -87,15 +87,14 @@ const PUNCTUATION_OR_SYMBOL = /\p{P}|\p{S}/u;
 
 /** How goldmark sees the character `code` beside a delimiter run. It reads whole characters, so
  *  one outside the Basic Multilingual Plane is punctuation where it is Unicode punctuation or a
- *  symbol (`util.IsPunctRune`), as U+1F600 is, and a letter otherwise. Its whitespace is Go's
- *  `unicode.IsSpace` (`util.IsSpaceRune`), which holds U+0085 and not the byte-order mark, where
- *  JavaScript's `\s`, the engine's, holds the byte-order mark and not U+0085. Any other character
- *  the rule takes as the engine does. */
+ *  symbol (`util.IsPunctRune`), as U+1F600 is, and a letter otherwise. A byte-order mark is no
+ *  space to it (`util.IsSpaceRune`), so a letter. Any other character the rule takes as the
+ *  engine does, U+0085 among them, though goldmark takes it for whitespace: its numeric
+ *  reference decodes as U+FFFD in both readers, so writing it as one would change the text. */
 function goldmarkKind(code: number): Kind {
   if (code > 0xffff) {
     return PUNCTUATION_OR_SYMBOL.test(String.fromCodePoint(code)) ? "punctuation" : "other";
   }
-  if (code === 0x85) return "whitespace";
   return code === 0xfeff ? "other" : engineKind(code);
 }
 
