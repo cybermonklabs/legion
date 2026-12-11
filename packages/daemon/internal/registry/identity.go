@@ -23,14 +23,14 @@ func identityPath(entry Entry) string {
 	return filepath.Join(entry.StateDir, fmt.Sprintf(".legion-identity-%x.json", key))
 }
 
-func readIdentity(entry *Entry) error {
+func readIdentity(entry *Entry) {
 	if !filepath.IsAbs(entry.StateDir) {
-		return nil
+		return
 	}
 	path := identityPath(*entry)
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil
+		return
 	}
 	var saved struct {
 		Team         *string    `json:"team"`
@@ -41,17 +41,16 @@ func readIdentity(entry *Entry) error {
 		Revision     string     `json:"revision"`
 	}
 	if err := json.Unmarshal(data, &saved); err != nil {
-		return nil
+		return
 	}
 	if saved.Team == nil || saved.PID == nil || saved.StartedAt == nil ||
 		*saved.Team != entry.Team || *saved.PID != entry.PID || !saved.StartedAt.Equal(entry.StartedAt) {
-		return nil
+		return
 	}
 	if saved.ProcessStart == "" || saved.Control == "" {
-		return nil
+		return
 	}
 	entry.ProcessStart, entry.Control, entry.Revision = saved.ProcessStart, saved.Control, saved.Revision
-	return nil
 }
 
 func writeIdentity(entry Entry) error {

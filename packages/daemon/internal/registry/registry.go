@@ -76,9 +76,7 @@ func Read(path string) ([]Entry, error) {
 		return nil, fmt.Errorf("read the legions registry at %s: %w", path, err)
 	}
 	for i := range entries {
-		if err := readIdentity(&entries[i]); err != nil {
-			return nil, err
-		}
+		readIdentity(&entries[i])
 	}
 	return entries, nil
 }
