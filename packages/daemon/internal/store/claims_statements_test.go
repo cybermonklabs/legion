@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -49,6 +51,18 @@ insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, 
 	('legion-legion-legion-7-implementer', 'delivery-kept', 'the task', now(), now());
 analyze claims;
 analyze issues`
+
+// planAgentsSeed is the plan of LEGION-41 that Store.PlanAgents reads beside pgplan.ClaimsFixture:
+// one step, a tester's, named for key a's agent implementer-2, whose fixture claim
+// legion-legion-legion-41-implementer-2 holds the role implementer. Without that claim the read
+// answers the step's own role, tester, so only its read of the claim answers implementer.
+const planAgentsSeed = `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+	values ('LEGION-41', 0, 1, 'owner', 'doc-LEGION-41', 'legion-legion-legion-41-architect', now());
+insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
+	values ('LEGION-41', 0, 'a', 1, 'Test a.', 'waiting');
+insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+	values ('LEGION-41', 0, 'a', 1, 'tester', 'testing', 'a', 'implementer-2');
+analyze issue_plans, plan_tasks, plan_steps`
 
 // The counts of the claims pgplan.ClaimsFixture and planSeed hold.
 const (
@@ -283,7 +297,8 @@ func storeInventory(t *testing.T) []string {
 // each scan's condition, no sequential scan of claims and no lossy bitmap, and reads no more rows
 // of claims than the keys it names hold, in its generic and its custom plan, on the fixture of
 // 10,000 retired claims of other issues and trees. The rows of kind project and project-page run
-// on the project fixture, and the writes of claims on copies of a roomy template; the rows' lines
+// on the project fixture, the plan agents' read on the fixture beside LEGION-41's plan
+// (planAgentsSeed), and the writes of claims on copies of a roomy template; the rows' lines
 // equal the inventory's. A Tx read that a standalone read runs in a read-only transaction of its
 // own (LiveClaims and LiveClaimsTx, for one) has a row of each call, both under the Tx's line,
 // since both send its statement.
@@ -299,6 +314,9 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Run("the writes", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newWriteFixture(t, pgplan.ClaimsFixture, planSeed), writeRows())...)
 	})
+	t.Run("the plan agents", func(t *testing.T) {
+		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planAgentsSeed), []planRow{planAgentsRow()})...)
+	})
 	if t.Failed() {
 		return
 	}
@@ -307,6 +325,19 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	if want := storeInventory(t); !slices.Equal(keys, want) {
 		t.Errorf("the plan rows hold the lines\n%v\nwant the inventory's internal/store lines\n%v", keys, want)
 	}
+}
+
+// planAgentsRow reads the agents of LEGION-41's plan (planAgentsSeed): its one step's agent,
+// implementer-2, by its stored claim's token, one row of claims_pkey for the one plan step, with
+// the role that claim holds, implementer, and not the step's own, tester.
+func planAgentsRow() planRow {
+	return one("internal/store Store.PlanAgents 1", byToken(), func(ctx context.Context, f *planFixture) error {
+		want := map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}
+		if got, err := f.st.PlanAgents(ctx, "legion", "LEGION-41"); err != nil || !maps.Equal(got, want) {
+			return fmt.Errorf("PlanAgents(LEGION-41) = %v, %v; want %v, the role of the step's stored claim", got, err, want)
+		}
+		return nil
+	})
 }
 
 // outOfWorkflow is the workflow's reading of a status out of the workflow, as the fixture writes

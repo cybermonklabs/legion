@@ -19,6 +19,7 @@ internal/record Postgres.ArchitectLaunches 1 changed issues
 internal/record Postgres.ArchitectServed 1 changed issue
 internal/record Postgres.ClaimKeptDecisions 1 same token
 internal/record Postgres.ClaimKeptDecisions 2 same token
+internal/record Postgres.ClaimLaunchedSince 1 changed token
 internal/record Postgres.ClaimSession 1 same token
 internal/record Postgres.HolderClaims 1 changed issues
 internal/record Postgres.HolderClaimsOfIssue 1 changed issues
@@ -70,6 +71,7 @@ internal/store Store.MergedHeads 1 changed issue
 internal/store Store.OwedLaunchesWithNoIssueRecord 1 same token
 internal/store Store.PausePodHoldOf 1 same issue
 internal/store Store.PausePodHoldsSince 1 changed issue-probe
+internal/store Store.PlanAgents 1 changed token
 internal/store Store.PutClaimActivity 1 same token
 internal/store Store.PutClaimStep 1 same token
 internal/store Store.ReadClaim 1 same token

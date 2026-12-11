@@ -134,6 +134,11 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, _, err := s.ClaimSession(ctx, tx, recordToken)
 			return err
 		}),
+		// Generation 0 names no refused launch and sends nothing, so the row asks of generation 1.
+		recordOne("internal/record Postgres.ClaimLaunchedSince 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.ClaimLaunchedSince(ctx, tx, recordToken, 1)
+			return err
+		}),
 		recordOne("internal/record Postgres.StepAgentClaims 1", scansOf(issueAloneScan(5), treeScan(recordTreeClaims)),
 			func(ctx context.Context, tx pgx.Tx) error {
 				_, err := s.StepAgentClaims(ctx, tx, "LEGION-7")
