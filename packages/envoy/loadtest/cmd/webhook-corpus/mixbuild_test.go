@@ -18,6 +18,67 @@ const (
 	withActionRead = "testdata/prometheus/with-action-label.json"
 )
 
+func (m *mixFile) route(name string) mixRoute {
+	for _, r := range m.Routes {
+		if r.Route == name {
+			return r
+		}
+	}
+	return mixRoute{}
+}
+
+// Fractional counts at different magnitudes expose order-dependent floating-point sums.
+// Rebuilding one read must preserve every byte, including shares and original-count prose.
+func TestTheSameFractionalReadingGivesTheSameMix(t *testing.T) {
+	t.Parallel()
+	rows := []struct {
+		event, action, count string
+	}{
+		{"push", "none", "4503599627370496"},
+		{"check_run", "created", "0.5"},
+		{"check_run", "completed", "0.5"},
+		{"issues", "other", "4503599627370496"},
+		{"security_and_analysis", "none", "1"},
+		{"issues", "status_changed", "1"},
+	}
+	var samples []any
+	for _, row := range rows {
+		samples = append(samples, map[string]any{
+			"metric": map[string]string{"route": "github", "event": row.event, "action": row.action, "hook": "1"},
+			"value":  []any{1796601600, row.count},
+		})
+	}
+	for _, le := range []string{"1024", "+Inf"} {
+		samples = append(samples, map[string]any{
+			"metric": map[string]string{"route": "github", "le": le},
+			"value":  []any{1796601600, "9007199254740996"},
+		})
+	}
+	read, err := json.Marshal(map[string]any{
+		"status": "success",
+		"data":   map[string]any{"resultType": "vector", "result": samples},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first []byte
+	for i := range 128 {
+		mix, err := buildMix(read, "fractional.json", "one fractional read")
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := encodeMix(mix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = encoded
+		} else if !bytes.Equal(first, encoded) {
+			t.Fatalf("build %d differs from the first build of the same read:\nfirst:\n%s\ncurrent:\n%s", i+1, first, encoded)
+		}
+	}
+}
+
 // A listener's delivery series must all carry action, even events with no action in their
 // payload. The same read with action labels added builds without changing its route buckets.
 func TestTheMixBuilderRefusesAReadWithNoActionLabel(t *testing.T) {

@@ -14,7 +14,7 @@ var (
 	// The authority of a URL: the scrub keeps the scheme, rewrites the host.
 	urlRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://([^/?#\s"'<>]*)`)
 	// An email address, and the user@host of a git address.
-	emailRE = regexp.MustCompile(`([A-Za-z0-9._%+-]+)@([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)`)
+	emailRE = regexp.MustCompile(`([A-Za-z0-9._%+-]+(?:\[bot\])?)@([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)`)
 	// A host outside a URL or an email: a name ending in a suffix the scrub refuses.
 	bareHostRE = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9.@-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|net|org|io|dev|app|ai|co|cloud|me|us|info|biz|edu|gov|xyz|tech|internal|local))(?:$|[^A-Za-z0-9-])`)
 	ipv4RE     = regexp.MustCompile(`(?:^|[^0-9.])([0-9]{1,3}(?:\.[0-9]{1,3}){3})(?:$|[^0-9.])`)

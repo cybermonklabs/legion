@@ -92,6 +92,7 @@ func TestTheGeneratorRefusesARealHost(t *testing.T) {
 	refuses(t, []plant{
 		{name: "a URL's host", file: "check_run-created.json", old: "https://example.invalid/", new: "https://api.github.com/", names: []string{"api.github.com", ".check_run"}},
 		{name: "an email's host", file: "workflow_run-requested.json", old: "scrubbed-login-3@example.invalid", new: "scrubbed-login-3@github.com", names: []string{"github.com", ".workflow_run.head_commit"}},
+		{name: "a bot noreply email's host", file: "check_run-created.json", old: `"text": null`, new: `"text": "1000001+example[bot]@users.noreply.github.com"`, names: []string{"users.noreply.github.com", "1000001+example[bot]", ".check_run.output.text"}},
 		{name: "a host in a text", file: "issue_comment-created.json", old: "You are totally right!", new: "You are totally right! See github.com/docs.", names: []string{"github.com", ".comment.body"}},
 	})
 }
@@ -115,6 +116,7 @@ func TestTheGeneratorRefusesAnUnscrubbedLogin(t *testing.T) {
 	refuses(t, []plant{
 		{name: "a login", file: "check_run-created.json", old: `"login": "scrubbed-login-1"`, new: `"login": "octocat"`, names: []string{"octocat", ".login"}},
 		{name: "an email's local part", file: "workflow_run-requested.json", old: "scrubbed-login-3@example.invalid", new: "octocat@example.invalid", names: []string{"octocat", ".workflow_run.head_commit"}},
+		{name: "a bot email's local part", file: "check_run-created.json", old: `"text": null`, new: `"text": "1000001+example[bot]@example.invalid"`, names: []string{"1000001+example[bot]", ".check_run.output.text"}},
 		{name: "a mention", file: "issue_comment-created.json", old: "You are totally right!", new: "You are totally right, @octocat!", names: []string{"octocat", ".comment.body"}},
 	})
 }

@@ -13,7 +13,6 @@ The four `workflow_job` source names are the pinned directory's `queued.payload.
 All 26 source URLs were fetched with `curl -fsSL` on 2026-12-11, between 07:44:24Z and 07:44:28Z, and put through `packages/envoy/scripts/scrub-github-fixture` under jq 1.7 (`/usr/bin/jq --version`: `jq-1.7`).
 The scrub command's SHA256 is `8de8a3d919a22f54d595b5ab86b0b4daf755e2e0f2f0cadf70506ce5aab92a84`.
 Every invocation exited 0 with empty standard error.
-The original 22 committed examples matched this reconstruction byte for byte and were left unchanged.
 
 For each entry, fetch its source URL to `raw.json`, then run from the repository root:
 
@@ -52,7 +51,8 @@ A derived pair below is also present in that mix, with this file as its `From` i
 The CI encoded-size use is R20 of the processor's issue, dispatch://INFRA-8421/spec#b-ip-ci-lane, which names its test `TestTheCILaneMeasuresEachKind` in `packages/envoy/internal/intake/processor/cilane_test.go` and these files.
 That test reads the four named `workflow_job` files and every `check_run-*.json` and `workflow_run-*.json` as separate rows, measuring the source bytes and SHA256 and the compact payload and Envelope sizes.
 Those sizes are observed sizes of examples, not a bound on GitHub deliveries.
-The processor and that test belong to that later issue, which lands after this one.
+The processor and its CI measurement and state-table consumer tests are not in this checkout.
+They belong to that later issue.
 
 ## Payloads
 

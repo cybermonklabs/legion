@@ -5,7 +5,7 @@ It has no source-repository commit pin and has not been put through the GitHub s
 No scrub-command hash, jq version or redaction history applies to it.
 
 The source is Slack's page “The Events API”: https://api.slack.com/apis/events-api, which redirects to https://docs.slack.dev/apis/events-api/.
-The original source read was on 2026-12-07 at 11:30:15Z, with `read` and `curl -fsSL -H 'Accept: text/markdown' https://api.slack.com/apis/events-api`.
+The original source read was on 2026-12-07 at 11:30:15Z, with `curl -fsSL -H 'Accept: text/markdown' https://api.slack.com/apis/events-api`.
 The page was fetched again on 2026-12-11 with `curl -fsSL -H 'Accept: text/markdown' https://docs.slack.dev/apis/events-api/`.
 That documentation response has SHA256 `d2a0f2d23cf63cb6c21e2ed2c255469f04c893cae71d0f70b13734b5099d8f6b`.
 Its complete `reaction_added` example, extracted from the JSON code block with one final newline, matches the committed file byte for byte.

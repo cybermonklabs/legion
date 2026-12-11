@@ -74,6 +74,7 @@
       "!packages/daemon/internal/githubtest/testdata/captured/**",
       "!packages/envoy/loadtest/cmd/webhook-corpus/schemas/**",
       "!packages/envoy/scripts/fixtures/github/recorded/**",
+      "!packages/envoy/scripts/fixtures/slack/event_callback.json",
       "!scripts/e2e/testdata/github-compare/**",
       "!packages/envoy-client/test/kind-at-cut/captured/**",
       "!.github/scripts/testdata/dispatch-worker-image/**",

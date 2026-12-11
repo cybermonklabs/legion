@@ -22,13 +22,11 @@ var derivedPairs = []pairKey{
 
 func findDerivation(t *testing.T, event, action string) derivation {
 	t.Helper()
-	for _, d := range derivations {
-		if d.Event == event && d.Action == action {
-			return d
-		}
+	d, ok := findDerivationOf(event, action)
+	if !ok {
+		t.Fatalf("no derivation of %s %s", event, action)
 	}
-	t.Fatalf("no derivation of %s %s", event, action)
-	return derivation{}
+	return d
 }
 
 // A derived payload with a field its schema requires left out is refused, naming the field and

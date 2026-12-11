@@ -78,10 +78,11 @@ For this phase, select `large == true` and `phase == "ci-lane"`, then separate m
 Apply the replay rules above, rather than replay every supplemental entry once as mixed traffic.
 The generator provides the inputs and metadata, not a scheduler or a separate corpus mode.
 
+The seven-day size reading used by the provisional mix measured a maximum one-hour total of 59,469,265 bytes in GitHub bodies larger than 512 KiB.
 The volume is `floor(59,469,265 * 10 * 61 / 60) = 604,604,194` body bytes.
 It uses 288 bodies of 2 MiB and one remainder of 624,418 bytes, each above 512 KiB.
 These bounded sizes are chunk-packing choices, not a measured traffic distribution.
-`PutBytes` receives 4,612 full 128 KiB chunks and one final partial chunk of 100,130 bytes.
+The consumer must pack the volume bodies into 128 KiB chunks: 4,612 full chunks and one final partial chunk of 100,130 bytes.
 Only the final volume body's final chunk is partial.
 Both minute templates also contain whole chunks.
 The 61 template pairs add `61 * (2,097,152 + 26,214,400) = 1,727,004,672` bytes.
@@ -105,7 +106,7 @@ field (a jq path) and what it found:
 
 ## Derived payloads
 
-A mixed pair without a usable recorded payload takes the nearest recorded action of its event.
+Each fixed derivation uses the nearest recorded action of its event.
 The fixed derivation changes `action`, adds required fields with test values, and removes or changes fields that the target schema rejects.
 `derivations` in `derived.go` defines the eight transformations below.
 The generator validates each result against its vendored schema under `schemas/api.github.com/` with `github.com/santhosh-tekuri/jsonschema/v6`.
@@ -145,8 +146,10 @@ A mix file is JSON:
 - `pairs` gives route, event, action and share of retained deliveries, with an optional `basis`.
   A delivery with no action, counted by the listener as `none`, has an empty action.
   Retained shares add up to 1, and each pair receives its share of 10,000 within one delivery.
-- `excluded_pairs` names each pair the generator cannot make, its reason and its share of the **original read**, before normalization.
+- `excluded_pairs` names each pair the mix builder excludes, its reason and its share of the **original read**, before normalization.
   The mix builder excludes GitHub pairs counted as `other`, GitHub pairs without an upstream schema, and Slack kinds without a published body.
+  A GitHub pair with an upstream schema stays in the mix even without a committed source payload or fixed derivation.
+  Generation refuses it until a valid source or derivation is provided.
   The provisional mix explicitly records `issues` / `status_changed` at `(12892939 / 12896602) * 0.09 * (2 / 2338)`.
   Its existing retained shares and size estimates remain provisional.
 
@@ -171,6 +174,10 @@ All three flags are required and have no default:
 | `-read` | The Prometheus HTTP API response file. |
 | `-reading` | The query's source, span and evaluation time, recorded in the mix. |
 | `-out` | The new mix file, which must not exist. |
+
+The metric names and event/action classification below come from the separately pushed listener implementation at [`da67df11d1d53b299ca696c978749a0efdb5b539`](https://github.com/cybermonklabs/legion/tree/da67df11d1d53b299ca696c978749a0efdb5b539/packages/envoy/internal/webhook).
+They do not describe a listener built from this checkout.
+Production must carry that implementation before the production query below is used.
 
 The read is one Prometheus HTTP API answer (`GET /api/v1/query`), of result type `vector`, to this query over the listener's webhook series:
 
@@ -241,26 +248,27 @@ d=$(mktemp -d) && query='sum by (route, event, action, hook) (increase(envoy_web
 ## Staging and reading a corpus
 
 Each corpus version a run uses is staged under the build bucket's `in/`, `<version>` naming the
-mix file and the seed (`provisional-2026-12-07-seed-1`):
+mix file and the seed (`provisional-2026-12-07-seed-1`).
+Generate into `<parent>/corpus`: the recursive copy retains the `corpus` directory name under `<version>/`.
 
 ```bash
-gcloud storage cp -r <dir> gs://<build-io bucket>/in/envoy-intake-corpus/<version>/
-gcloud storage objects describe gs://<build-io bucket>/in/envoy-intake-corpus/<version>/manifest.json --format='value(generation)'
+gcloud storage cp -r <parent>/corpus gs://<build-io bucket>/in/envoy-intake-corpus/<version>/
+gcloud storage objects describe gs://<build-io bucket>/in/envoy-intake-corpus/<version>/corpus/manifest.json --format='value(generation)'
 ```
 
 | Version | Manifest sha256 | Generation of `manifest.json` |
 | --- | --- | --- |
 | `provisional-2026-12-07-seed-1` | `edf45d593ec22dc828cbb27ecf2d50610af2f81b64fc2484e9857e206eabc0e6` | not staged yet |
 
-A build Job reads it with its build account, which reads `in/`, and checks every file before it
-replays, because any build account may replace an object under `in/`: it copies the version,
-checks `manifest.json` against the sha256 of its row above, and then each file against the
-manifest.
+A build Job reads it with its build account, which reads `in/`.
+It checks every file before replay because any build account may replace an object under `in/`.
+It copies `<version>/corpus`, checks `corpus/manifest.json` against the sha256 in the table above, and then checks each file against the manifest.
 
 ```bash
-gcloud storage cp -r gs://<build-io bucket>/in/envoy-intake-corpus/<version> corpus
-echo "<the row's manifest sha256>  corpus/manifest.json" | sha256sum -c --quiet -
-(cd corpus && jq -r '.files[] | "\(.sha256)  \(.path)"' manifest.json | sha256sum -c --quiet -)
+mkdir -p download
+gcloud storage cp -r gs://<build-io bucket>/in/envoy-intake-corpus/<version>/corpus download/
+echo "<the row's manifest sha256>  download/corpus/manifest.json" | sha256sum -c --quiet -
+(cd download/corpus && jq -r '.files[] | "\(.sha256)  \(.path)"' manifest.json | sha256sum -c --quiet -)
 ```
 
 The staged corpus contains scrubbed GitHub examples, Slack's published bodies, schema-checked test-value derivations and padding.
@@ -288,6 +296,7 @@ Whole-package suites run in CI, not an issue pod.
 | `TestTheMixBuilderRefusesAReadWithNoActionLabel` | Refuse missing action labels without writing a mix, and build the same read with action labels added. |
 | `TestTheMixBuilderExcludesPairsWithoutUsablePayloads` | Original-read shares of other-action, schema-less and Slack-kind exclusions, retained normalization, histograms with every delivery, and refusal of a bucket that carries event. |
 | `TestTheMixBuilderRefusesInvalidReadings` | Refusal of bad answers, labels, values and buckets; fractional counts and zero-valued cells. |
+| `TestTheSameFractionalReadingGivesTheSameMix` | Exact encoded mix bytes across repeated builds with fractional counts at disparate magnitudes. |
 | `TestTheSlackPayloadUsesTheListenersKind` | The `message` kind's published body, and refusal of a kind with no body, another outer type, an inner `app_mention` and a Slack action. |
 | `TestThePinnedInventoryDistinguishesMissingAndUnvendoredSchemas` | Complete pinned inventory identity and distinct missing/unvendored schema errors. |
 | `TestTheGeneratorRefusesARealHost` | Refuse unsanitized hosts. |

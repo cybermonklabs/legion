@@ -191,15 +191,21 @@ type payload struct {
 }
 
 // body is the payload at target bytes: as it is when it is that large already, else with its
-// text field padded to the byte.
-func (p *payload) body(target int64, rng *rand.Rand) []byte {
+// text field padded to the byte. Padded bodies borrow scratch until the next call; natural
+// bodies never enter scratch.
+func (p *payload) body(target int64, rng *rand.Rand, scratch *[]byte) []byte {
 	if target <= int64(len(p.natural)) {
 		return p.natural
 	}
-	b := make([]byte, 0, target)
+	b := (*scratch)[:0]
+	if int64(cap(b)) < target {
+		b = make([]byte, 0, target)
+	}
 	b = append(b, p.prefix...)
 	b = appendPad(b, int(target)-len(p.prefix)-len(p.suffix), rng)
-	return append(b, p.suffix...)
+	b = append(b, p.suffix...)
+	*scratch = b
+	return b
 }
 
 func appendPad(b []byte, n int, rng *rand.Rand) []byte {
@@ -350,9 +356,16 @@ func writeCorpus(cfg generateConfig) (string, error) {
 		return "", &refusal{problems}
 	}
 
-	if entries, err := os.ReadDir(cfg.out); err == nil && len(entries) > 0 {
-		return "", fmt.Errorf("%s holds files already: a corpus is written into a new or empty directory", cfg.out)
-	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if dir, err := os.Open(cfg.out); err == nil {
+		entries, readErr := dir.Readdirnames(1)
+		dir.Close()
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return "", readErr
+		}
+		if len(entries) > 0 {
+			return "", fmt.Errorf("%s holds files already: a corpus is written into a new or empty directory", cfg.out)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
 	if err := os.MkdirAll(filepath.Join(cfg.out, "bodies"), 0o755); err != nil {
@@ -391,8 +404,9 @@ func writeCorpus(cfg generateConfig) (string, error) {
 	if err := w.openIndex(); err != nil {
 		return "", err
 	}
+	var padding []byte
 	for j, p := range order {
-		if err := w.delivery(j+1, p, p.body(targets[j], rng), nil, rng); err != nil {
+		if err := w.delivery(j+1, p, p.body(targets[j], rng, &padding), nil, rng); err != nil {
 			return "", err
 		}
 	}
@@ -400,7 +414,7 @@ func writeCorpus(cfg generateConfig) (string, error) {
 	phasePayload := loaded[pairKey{"github", "check_run", "completed"}]
 	writeLarge := func(size int64, template bool) error {
 		n := len(order) + len(large) + 1
-		body := phasePayload.body(size, rng)
+		body := phasePayload.body(size, rng, &padding)
 		if int64(len(body)) != size {
 			return fmt.Errorf("%s: its payload is larger than %d bytes", phasePayload.key, size)
 		}
@@ -431,9 +445,16 @@ func writeCorpus(cfg generateConfig) (string, error) {
 	}
 
 	var payloads []manifestPayload
+	derivedDirReady := false
 	for i, mp := range mix.Pairs {
 		p := loaded[pairKey{mp.Route, mp.Event, mp.Action}]
 		if p.derived != nil {
+			if !derivedDirReady {
+				if err := os.MkdirAll(filepath.Join(cfg.out, "payloads", "derived"), 0o755); err != nil {
+					return "", err
+				}
+				derivedDirReady = true
+			}
 			if err := w.file(p.file, p.derivedBody); err != nil {
 				return "", err
 			}
@@ -489,9 +510,6 @@ type corpusWriter struct {
 
 func (w *corpusWriter) file(rel string, b []byte) error {
 	path := filepath.Join(w.dir, filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
 	if err := os.WriteFile(path, b, 0o644); err != nil {
 		return err
 	}

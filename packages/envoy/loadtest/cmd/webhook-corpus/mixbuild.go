@@ -70,6 +70,8 @@ func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 	hooks := map[string]bool{}
 	var problems []string
 	evaluated := 0.0
+	// Count totals in input order so fractional sums are reproducible.
+	total, originalTotal := 0.0, 0.0
 	for _, sample := range answer.Data.Result {
 		labels := sample.Metric
 		route, event := labels["route"], labels["event"]
@@ -153,21 +155,15 @@ func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 			reasons[key] = reason
 		} else {
 			counts[key] += v
+			total += v
 		}
+		originalTotal += v
 		deliveries[route] += v
 		hooks[route+" "+labels["hook"]] = true
 	}
 	if len(problems) > 0 {
 		slices.Sort(problems)
 		return nil, &refusal{slices.Compact(problems)}
-	}
-	total := 0.0
-	for _, n := range counts {
-		total += n
-	}
-	originalTotal := total
-	for _, n := range excluded {
-		originalTotal += n
 	}
 	if total == 0 {
 		return nil, errors.New("the read counts no retained delivery")

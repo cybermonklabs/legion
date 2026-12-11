@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"slices"
 )
 
@@ -66,14 +65,6 @@ func comparePairs(a, b pairKey) int {
 
 // routes is what the generator makes a delivery of.
 var routes = []string{"github", "slack"}
-
-func readMix(path string) (*mixFile, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	return parseMix(b)
-}
 
 func parseMix(b []byte) (*mixFile, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
@@ -134,15 +125,6 @@ func (m *mixFile) check() error {
 		return fmt.Errorf("the pairs' shares add up to %v, not 1", total)
 	}
 	return nil
-}
-
-func (m *mixFile) route(name string) mixRoute {
-	for _, r := range m.Routes {
-		if r.Route == name {
-			return r
-		}
-	}
-	return mixRoute{}
 }
 
 // quantile is the body size at q of the route's histogram, as histogram_quantile reads it.
