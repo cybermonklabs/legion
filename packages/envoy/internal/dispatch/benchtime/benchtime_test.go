@@ -280,8 +280,8 @@ const sampleExplainJSON = `[
 ]`
 
 // A plan's reading is its top node's: the node's shared buffers, hit and read, the rows it answered
-// and the plan's execution time, with the planning time left out. A child's buffers or rows read
-// instead would be a statement's part and not its answer.
+// and the plan's planning and execution times, each its own. A child's buffers or rows read instead
+// would be a statement's part and not its answer.
 func TestAPlanReadingCarriesTheTopNodesBuffersRowsAndExecutionTime(t *testing.T) {
 	reading := planBuffersOf(t, "readAskTurns", planForValues, []byte(sampleExplainJSON))
 	if reading.Hit != 7 || reading.Read != 3 || reading.Shared() != 10 {
@@ -289,6 +289,9 @@ func TestAPlanReadingCarriesTheTopNodesBuffersRowsAndExecutionTime(t *testing.T)
 	}
 	if reading.Rows != 12 {
 		t.Errorf("the top node's rows are %d, want 12", reading.Rows)
+	}
+	if want := 181 * time.Microsecond; reading.Planning != want {
+		t.Errorf("the planning time is %v, want %v", reading.Planning, want)
 	}
 	if want := 1250 * time.Microsecond; reading.Execution != want {
 		t.Errorf("the execution time is %v, want %v", reading.Execution, want)
@@ -320,5 +323,32 @@ func TestAnExplainAnswerWithNoExecutionTimeIsRefused(t *testing.T) {
 	}
 	if took, err := executionTime([]byte(sampleExplainJSON)); err != nil || took != 1250*time.Microsecond {
 		t.Fatalf("the sample's execution time is %v, %v, want 1.25ms", took, err)
+	}
+}
+
+// An explain answer with no planning time is what EXPLAIN (ANALYZE, SUMMARY off) answers, and a
+// reading of it must be refused for the reason one with no execution time is
+// (TestAnExplainAnswerWithNoExecutionTimeIsRefused): a missing time read as zero would be the
+// fastest there is, and a statement planned on every call pays its planning time on every call.
+func TestAnExplainAnswerWithNoPlanningTimeIsRefused(t *testing.T) {
+	withoutPlanning := strings.Replace(sampleExplainJSON, `
+    "Planning Time": 0.181,`, "", 1)
+	if withoutPlanning == sampleExplainJSON {
+		t.Fatal("the sample still carries its Planning Time, so the refusal below proves nothing")
+	}
+	for _, answer := range []struct{ name, text string }{
+		{"no planning time", withoutPlanning},
+		{"a planning time of null", strings.Replace(sampleExplainJSON, `"Planning Time": 0.181`, `"Planning Time": null`, 1)},
+		{"no plan", `[]`},
+		{"not json", `Seq Scan on events`},
+	} {
+		t.Run(answer.name, func(t *testing.T) {
+			if took, err := planningTime([]byte(answer.text)); err == nil {
+				t.Fatalf("read a planning time of %v from an answer carrying %s", took, answer.name)
+			}
+		})
+	}
+	if took, err := planningTime([]byte(sampleExplainJSON)); err != nil || took != 181*time.Microsecond {
+		t.Fatalf("the sample's planning time is %v, %v, want 181µs", took, err)
 	}
 }

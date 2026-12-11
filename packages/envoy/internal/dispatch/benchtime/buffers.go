@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,9 +42,10 @@ const (
 
 // PlanBuffers is one plan of a statement, run and measured under EXPLAIN (ANALYZE, BUFFERS,
 // FORMAT JSON), with the shared buffers its top node hit and read, the rows that node answered
-// and the execution time EXPLAIN reported. A node's buffers count every node under it, so the top
-// node's are the whole statement's read: what "fewer buffer reads" is judged on, and what the top
-// line of a plan read on production shows. The top node's rows are the statement's answer rows.
+// and the planning and execution times EXPLAIN reported. A node's buffers count every node under
+// it, so the top node's are the whole statement's read: what "fewer buffer reads" is judged on, and
+// what the top line of a plan read on production shows. The top node's rows are the statement's
+// answer rows.
 type PlanBuffers struct {
 	// Mode names the plan: the plan for its values or the generic plan.
 	Mode string
@@ -52,6 +54,9 @@ type PlanBuffers struct {
 	// Rows is the rows the top node answered ("Actual Rows"), which a top node always answers in
 	// one loop.
 	Rows int64
+	// Planning is the plan's own "Planning Time": what a statement planned on every call pays
+	// before it runs, which the execution time leaves out.
+	Planning time.Duration
 	// Execution is the plan's own "Execution Time", which leaves out the planning time.
 	Execution time.Duration
 	// Explained is EXPLAIN's whole answer, with the planning and execution times, as a log
@@ -101,6 +106,15 @@ func (r *Runner) topBuffers(t *testing.T, name string, statement Statement) Buff
 func (r *Runner) ReadBuffers(t *testing.T, name string, statement Statement) Buffers {
 	t.Helper()
 	return r.topBuffers(t, name, statement)
+}
+
+// ReadForValues reads statement as ReadBuffers does under the plan made for its values alone, and
+// logs nothing: for a caller that reads that plan more often than the generic plan, as one that
+// reports the spread of several runs of a statement that runs only plans made for its values does.
+// name says which statement it is, in a failure.
+func (r *Runner) ReadForValues(t *testing.T, name string, statement Statement) PlanBuffers {
+	t.Helper()
+	return r.explainBuffers(t, name, planForValues, "", statement)
 }
 
 // PreparedArguments writes each of arguments as the type a statement is prepared with for it and
@@ -246,38 +260,57 @@ func (r *Runner) explainBuffers(t *testing.T, name, mode, prepared string, state
 }
 
 // planBuffersOf is the reading of raw, one `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` answer, taken
-// as mode: the shared buffers and the rows of its top node and the execution time it reports. A
-// plan that carries no execution time is what EXPLAIN without ANALYZE answers, and a missing time
-// read as zero would pass for the fastest run there is, so it fails t (executionTime).
+// as mode: the shared buffers and the rows of its top node and the planning and execution times it
+// reports. A plan that carries no execution time is what EXPLAIN without ANALYZE answers, one that
+// carries no planning time is what EXPLAIN with SUMMARY off answers, and a missing time read as
+// zero would pass for the fastest run there is, so either fails t (planningTime, executionTime).
 func planBuffersOf(t testing.TB, name, mode string, raw []byte) PlanBuffers {
 	t.Helper()
 	plan := explaintest.OnePlan(t, raw)
 	top := explaintest.Nodes(t, plan)[0]
+	planning, err := planningTime(raw)
+	if err != nil {
+		t.Fatalf("%s: %s: %v:\n%s", name, mode, err, raw)
+	}
 	execution, err := executionTime(raw)
 	if err != nil {
 		t.Fatalf("%s: %s: %v:\n%s", name, mode, err, raw)
 	}
 	return PlanBuffers{
 		Mode: mode, Hit: int64(top.SharedHitBlocks), Read: int64(top.SharedReadBlocks),
-		Rows: int64(top.Rows), Execution: execution,
+		Rows: int64(top.Rows), Planning: planning, Execution: execution,
 		Explained: raw, Plan: plan,
 	}
 }
 
-// executionTime is the "Execution Time" of raw, an `EXPLAIN (ANALYZE, FORMAT JSON)` answer, which
-// EXPLAIN writes in milliseconds beside the plan. An answer without one is an error rather than a
-// zero.
-func executionTime(raw []byte) (time.Duration, error) {
-	var plans []struct {
-		Execution *float64 `json:"Execution Time"`
-	}
+// planningTime is the "Planning Time" of raw, an `EXPLAIN (ANALYZE, FORMAT JSON)` answer
+// (explainTime).
+func planningTime(raw []byte) (time.Duration, error) { return explainTime(raw, "Planning Time") }
+
+// executionTime is the "Execution Time" of raw, an `EXPLAIN (ANALYZE, FORMAT JSON)` answer
+// (explainTime).
+func executionTime(raw []byte) (time.Duration, error) { return explainTime(raw, "Execution Time") }
+
+// explainTime is the time field of raw, an `EXPLAIN (ANALYZE, FORMAT JSON)` answer, which EXPLAIN
+// writes in milliseconds beside the plan, to three decimals. It is rounded to the nanosecond, since
+// a decimal fraction of a millisecond times a million can land a hair below the whole microsecond
+// it stands for. An answer without the field is an error rather than a zero.
+func explainTime(raw []byte, field string) (time.Duration, error) {
+	var plans []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &plans); err != nil {
 		return 0, fmt.Errorf("decode the explain answer: %w", err)
 	}
-	if len(plans) != 1 || plans[0].Execution == nil {
-		return 0, fmt.Errorf("the explain answer carries no Execution Time")
+	if len(plans) != 1 || plans[0][field] == nil {
+		return 0, fmt.Errorf("the explain answer carries no %s", field)
 	}
-	return time.Duration(*plans[0].Execution * float64(time.Millisecond)), nil
+	var milliseconds *float64
+	if err := json.Unmarshal(plans[0][field], &milliseconds); err != nil {
+		return 0, fmt.Errorf("read the explain answer's %s %s: %w", field, plans[0][field], err)
+	}
+	if milliseconds == nil {
+		return 0, fmt.Errorf("the explain answer carries no %s", field)
+	}
+	return time.Duration(math.Round(*milliseconds * float64(time.Millisecond))), nil
 }
 
 // sqlLiteral writes argument as the literal an EXECUTE takes in its place, with the type the

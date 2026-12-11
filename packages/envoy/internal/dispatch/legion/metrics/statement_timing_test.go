@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -57,6 +58,15 @@ type measuredRead struct {
 	mainFile, headSQL string
 	// mainTakesTypes is whether main's text takes askTurnEventTypes as its $2.
 	mainTakesTypes bool
+	// customOnly is whether the read runs only plans made for its values: each of the two reads of
+	// issue_sessions queues headCustomPlanSetting before its statement in its batch. Its comparison
+	// with main's text judges its custom plan alone and records its generic plan (buffersNotBelow),
+	// it is measured at the widest scope and at a narrow call besides the largest tree
+	// (measuredPlace), and its custom plan is held to generation 1's (overGenerationOne).
+	customOnly bool
+	// generationOneSQL is a custom-only read's text at the pull request's base, generation 1's,
+	// which that base sends with no setting.
+	generationOneSQL string
 	// answers runs main's text and the head's with their own arguments and answers the rows of
 	// main's answer and a description of how the head's differs from it, empty where it does not.
 	answers func(t *testing.T, ctx context.Context, q rowsQueryer, mainSQL string, mainArgs []any, headSQL string, headArgs []any) (int, string)
@@ -81,6 +91,7 @@ func measuredReads() []measuredRead {
 	return []measuredRead{
 		{
 			name: "readSessionIssues", mainFile: "read_session_issues.sql", headSQL: headReadSessionIssuesSQL,
+			customOnly: true, generationOneSQL: generationOneReadSessionIssuesSQL,
 			answers: func(t *testing.T, ctx context.Context, q rowsQueryer, mainSQL string, mainArgs []any, headSQL string, headArgs []any) (int, string) {
 				return answerDiff(t, ctx, q, scanSessionIssues, func(got, want []sessionIssueRow) string {
 					return diffMultiset(got, want, compareSessionIssueRow)
@@ -89,6 +100,7 @@ func measuredReads() []measuredRead {
 		},
 		{
 			name: "readRoleEvents", mainFile: "read_role_events.sql", headSQL: headReadRoleEventsSQL,
+			customOnly: true, generationOneSQL: generationOneReadRoleEventsSQL,
 			answers: func(t *testing.T, ctx context.Context, q rowsQueryer, mainSQL string, mainArgs []any, headSQL string, headArgs []any) (int, string) {
 				return answerDiff(t, ctx, q, scanRoleEvents, func(got, want []roleEventRow) string {
 					return diffMultiset(got, want, compareRoleEventRow)
@@ -110,6 +122,118 @@ func measuredReads() []measuredRead {
 	}
 }
 
+// measuredPlace is a set of keys the reads are measured at: ReadIssues' keys, and its scope there,
+// since each set is closed under the tree rule.
+type measuredPlace struct {
+	// name is the place as each line and the summary table print it.
+	name string
+	keys []string
+	// everyRead is whether all four reads are measured at the place; elsewhere only the two that
+	// run custom plans only are (measuredRead.customOnly).
+	everyRead bool
+	// judgedByMain is whether the comparison with main's text judges the reads at the place.
+	judgedByMain bool
+	// timed is whether each read is also timed at the place, as the median of runs 2 to 12 of
+	// planning plus execution (benchtime.Runner.Before and After).
+	timed bool
+}
+
+// measuredPlaces are the places TestStatementTimings measures at, in the order it measures them:
+// the largest tree of project, where all four reads are measured, timed and judged by main's text;
+// every issue of project, the widest scope a caller gives either read of issue_sessions, judged by
+// main's text too; and one issue of project alone in its tree, a narrow call, recorded.
+func measuredPlaces(t *testing.T, ctx context.Context, pool *store.Pool, project string) []measuredPlace {
+	t.Helper()
+	root, tree := largestTree(t, ctx, pool, project)
+	every := projectKeys(t, ctx, pool, project)
+	alone := issueAlone(t, ctx, pool, project)
+	return []measuredPlace{
+		{name: fmt.Sprintf("seed %s, the tree of %s (%d issues)", project, root, len(tree)), keys: tree, everyRead: true, judgedByMain: true, timed: true},
+		{name: fmt.Sprintf("seed %s, every issue (%d)", project, len(every)), keys: every, judgedByMain: true},
+		{name: fmt.Sprintf("seed %s, %s alone in its tree", project, alone), keys: []string{alone}},
+	}
+}
+
+// customRuns is how many times each statement is read under the plan for its values, so a custom
+// row carries the spread of its runs, which the comparison with generation 1 adds to generation
+// 1's median (overGenerationOne).
+const customRuns = 3
+
+// The sides a reading is taken on, as each line names them.
+const (
+	mainSide          = "before (main's text on main's schema)"
+	headSide          = "after (the new text on this head's schema)"
+	generationOneSide = "generation 1 (the text at the pull request's base, on this head's schema)"
+)
+
+// planReadings are one text's readings at one place: customRuns runs under the plan for its
+// values, in the order they ran, one run under its generic plan, and the moment (UTC) the first
+// began. A text a row does not read holds none.
+type planReadings struct {
+	custom  []benchtime.PlanBuffers
+	generic benchtime.PlanBuffers
+	at      time.Time
+}
+
+// buffers are the readings as buffersNotBelow compares them: the median run of the plan for the
+// values, and the generic plan.
+func (r planReadings) buffers() benchtime.Buffers {
+	return benchtime.Buffers{ForValues: medianRun(r.custom), Generic: r.generic}
+}
+
+// measurePlans reads statement customRuns times under the plan for its values and once under its
+// generic plan: the first custom run beside the generic plan (benchtime.Runner.ReadBuffers) and the
+// others alone (ReadForValues). It logs each run as it was measured (logReading), and the custom
+// runs' median, spread and times.
+func measurePlans(t *testing.T, runner *benchtime.Runner, side, read, place, commit string, statement benchtime.Statement) planReadings {
+	t.Helper()
+	name := fmt.Sprintf("%s at %s, %s", read, place, side)
+	readings := planReadings{at: time.Now().UTC()}
+	both := runner.ReadBuffers(t, name, statement)
+	readings.custom, readings.generic = []benchtime.PlanBuffers{both.ForValues}, both.Generic
+	for len(readings.custom) < customRuns {
+		readings.custom = append(readings.custom, runner.ReadForValues(t, name, statement))
+	}
+	for run, plan := range readings.custom {
+		logReading(t, side, read, place, commit, fmt.Sprintf("custom plan, run %d of %d", run+1, customRuns), plan)
+	}
+	logReading(t, side, read, place, commit, "generic plan", readings.generic)
+	t.Logf("%s: %s, custom plan over its %d runs: %d shared buffers at the median run, a spread of %d, planning %s ms, execution %s ms; place %s, commit %s",
+		side, read, customRuns, medianRun(readings.custom).Shared(), bufferSpread(readings.custom),
+		timeRange(readings.custom, planningOf), timeRange(readings.custom, executionOf), place, commit)
+	return readings
+}
+
+// medianRun is the run of runs whose top node read the middle number of shared buffers, the earlier
+// of two that read as many, with its plan.
+func medianRun(runs []benchtime.PlanBuffers) benchtime.PlanBuffers {
+	sorted := slices.Clone(runs)
+	slices.SortStableFunc(sorted, func(a, b benchtime.PlanBuffers) int { return cmp.Compare(a.Shared(), b.Shared()) })
+	return sorted[len(sorted)/2]
+}
+
+// bufferSpread is the most shared buffers a run of runs read at its top node less the fewest.
+func bufferSpread(runs []benchtime.PlanBuffers) int64 {
+	least, most := runs[0].Shared(), runs[0].Shared()
+	for _, run := range runs[1:] {
+		least, most = min(least, run.Shared()), max(most, run.Shared())
+	}
+	return most - least
+}
+
+// planningOf and executionOf are a run's planning time and execution time, for timeRange.
+func planningOf(run benchtime.PlanBuffers) time.Duration  { return run.Planning }
+func executionOf(run benchtime.PlanBuffers) time.Duration { return run.Execution }
+
+// timeRange is the least and the most of a time of runs (of), in milliseconds: "least–most".
+func timeRange(runs []benchtime.PlanBuffers, of func(benchtime.PlanBuffers) time.Duration) string {
+	least, most := of(runs[0]), of(runs[0])
+	for _, run := range runs[1:] {
+		least, most = min(least, of(run)), max(most, of(run))
+	}
+	return fmt.Sprintf("%.3f–%.3f", milliseconds(least), milliseconds(most))
+}
+
 // measuredPlan is one plan of a reading: its name as the summary table prints it and benchtime's
 // reading of it.
 type measuredPlan struct {
@@ -123,12 +247,18 @@ func plansOf(buffers benchtime.Buffers) []measuredPlan {
 }
 
 // buffersNotBelow describes each plan under which the new statement's top node does not read fewer
-// shared buffers than main's text did, one line each, and none where it reads fewer under both:
-// the gate of TestStatementTimings, as benchtime.Runner.PairBuffers holds a pair of texts to it.
-func buffersNotBelow(name string, main, head benchtime.Buffers) []string {
+// shared buffers than main's text did, one line each, and none where it reads fewer under each plan
+// it is judged under: the comparison with main's text of TestStatementTimings, as
+// benchtime.Runner.PairBuffers holds a pair of texts to it. A read that runs custom plans only
+// (customOnly) is judged under its custom plan alone, the one plan it runs, and its generic plan is
+// recorded beside it and not judged; every other read is judged under both plans.
+func buffersNotBelow(name string, main, head benchtime.Buffers, customOnly bool) []string {
 	var failures []string
-	mainPlans := plansOf(main)
-	for number, plan := range plansOf(head) {
+	mainPlans, judged := plansOf(main), plansOf(head)
+	if customOnly {
+		judged = judged[:1]
+	}
+	for number, plan := range judged {
 		if before := mainPlans[number]; plan.Shared() >= before.Shared() {
 			failures = append(failures, fmt.Sprintf("%s: under the %s plan the new statement reads %d shared buffers at its top node, not below main's %d",
 				name, plan.name, plan.Shared(), before.Shared()))
@@ -137,40 +267,243 @@ func buffersNotBelow(name string, main, head benchtime.Buffers) []string {
 	return failures
 }
 
-// logReading prints one plan of one statement as it was measured, with the place, the moment (UTC)
-// and the commit, and the whole plan under it.
-func logReading(t *testing.T, side, statement, place, commit string, plan measuredPlan) {
+// overGenerationOne describes how the new statement's plan for its values fails the comparison
+// with generation 1's text on the same keys, and is empty where it passes. Each side is its
+// customRuns runs, and each is judged by its median run (medianRun). Where generation 1's plan
+// reads more rows of issue_sessions than its answer holds (rowsReadByTable), rows of issues the
+// keys do not select, as a sequential scan or a filter does, the new statement must read fewer
+// shared buffers than generation 1's; otherwise it may read no more than generation 1's plus the
+// spread of generation 1's runs (bufferSpread). A side of fewer than customRuns runs has no
+// measured spread, so its comparison is unproven, and that is described as a failure too.
+func overGenerationOne(t testing.TB, name string, generationOne, head []benchtime.PlanBuffers) string {
 	t.Helper()
-	t.Logf("%s: %s, %s plan, at %s: %d shared buffers at the top node (%d hit, %d read), %d rows, execution %.3f ms; place %s, commit %s; its plan:\n%s",
-		side, statement, plan.name, time.Now().UTC().Format(time.RFC3339), plan.Shared(), plan.Hit, plan.Read, plan.Rows,
-		float64(plan.Execution)/float64(time.Millisecond), place, commit, plan.Explained)
+	if len(generationOne) < customRuns || len(head) < customRuns {
+		return fmt.Sprintf("%s: generation 1's text was read in %d runs under the plan for its values and the new text in %d, not %d each, so the spread is not measured and the comparison with generation 1 is unproven",
+			name, len(generationOne), len(head), customRuns)
+	}
+	before, after := medianRun(generationOne), medianRun(head)
+	answer, read := rowsReadByTable(t, before.Plan)
+	if scanned := read["issue_sessions"]; scanned > answer {
+		if after.Shared() >= before.Shared() {
+			return fmt.Sprintf("%s: generation 1's plan reads %d rows of issue_sessions for its answer's %d, so the new statement must read fewer shared buffers than its %d, and reads %d",
+				name, scanned, answer, before.Shared(), after.Shared())
+		}
+		return ""
+	}
+	if spread := bufferSpread(generationOne); after.Shared() > before.Shared()+spread {
+		return fmt.Sprintf("%s: generation 1's plan reads only its answer's %d rows of issue_sessions, so the new statement may read no more than its %d shared buffers plus the spread of its runs, %d, and reads %d",
+			name, answer, before.Shared(), spread, after.Shared())
+	}
+	return ""
+}
+
+// logReading prints one run of one statement as it was measured, with the place, the moment (UTC)
+// and the commit, and the whole plan under it.
+func logReading(t *testing.T, side, statement, place, commit, run string, plan benchtime.PlanBuffers) {
+	t.Helper()
+	t.Logf("%s: %s, %s, at %s: %d shared buffers at the top node (%d hit, %d read), %d rows, planning %.3f ms, execution %.3f ms; place %s, commit %s; its plan:\n%s",
+		side, statement, run, time.Now().UTC().Format(time.RFC3339), plan.Shared(), plan.Hit, plan.Read, plan.Rows,
+		milliseconds(plan.Planning), milliseconds(plan.Execution), place, commit, plan.Explained)
+}
+
+// measuredRow is one read at one place, with what each text read there: main's on main's schema,
+// and the new text's and, for a read that runs custom plans only, generation 1's on this head's.
+type measuredRow struct {
+	read                      measuredRead
+	place                     measuredPlace
+	main, head, generationOne planReadings
+}
+
+// measureAfter reads row's new statement as ReadIssues sent it at the row's place, as tracer
+// recorded it, with the setting its batch queued before it as its Setup, after holding it to the
+// place's keys, to the custom-plan setting for a read of custom plans only, and to main's answer on
+// the same keys. For a read of custom plans only it then reads generation 1's text on those keys.
+func (row *measuredRow) measureAfter(t *testing.T, ctx context.Context, runner *benchtime.Runner, pool *store.Pool, commit string, tracer *metricsStatementTracer) {
+	t.Helper()
+	read, place := row.read, row.place
+	traced := tracer.find(t, "ReadIssues at "+place.name, read.headSQL)
+	if len(traced.args) != 1 {
+		t.Fatalf("%s at %s: ReadIssues sent %d arguments, want 1", read.name, place.name, len(traced.args))
+	}
+	sent, ok := traced.args[0].([]string)
+	if !ok {
+		t.Fatalf("%s at %s: ReadIssues sent $1 as a %T, want []string", read.name, place.name, traced.args[0])
+	}
+	requireSameKeys(t, read.name+" at "+place.name, sent, place.keys)
+	if read.customOnly && !slices.Equal(traced.settings, []string{headCustomPlanSetting}) {
+		t.Errorf("%s at %s: ReadIssues queued %q before the statement in its batch, want %q alone", read.name, place.name, traced.settings, headCustomPlanSetting)
+	}
+
+	mainArgs := slices.Clone(traced.args)
+	if read.mainTakesTypes {
+		mainArgs = append(mainArgs, askTurnEventTypes)
+	}
+	answered, differs := read.answers(t, ctx, pool, readMainStatement(t, read.mainFile), mainArgs, traced.sql, traced.args)
+	if differs != "" {
+		t.Errorf("%s: the new statement answers other rows than main's text at %s: %s", read.name, place.name, differs)
+	} else {
+		t.Logf("%s: the new statement and main's text answer the same %d rows at %s", read.name, answered, place.name)
+	}
+
+	statement := benchtime.Statement{SQL: traced.sql, Args: traced.args, Setup: traced.settings}
+	if place.timed {
+		runner.After(t, read.name+" on "+place.name+", the new text", statement)
+	}
+	row.head = measurePlans(t, runner, headSide, read.name, place.name, commit, statement)
+	if read.customOnly {
+		row.generationOne = measurePlans(t, runner, generationOneSide, read.name, place.name, commit,
+			benchtime.Statement{SQL: read.generationOneSQL, Args: traced.args})
+	}
+}
+
+// judge fails t where row's new statement fails a comparison it is held to: main's text's where the
+// place is judged by it (buffersNotBelow), and, for a read of custom plans only, generation 1's at
+// every place (overGenerationOne). A generic plan recorded and not judged is logged as such.
+func (row *measuredRow) judge(t *testing.T) {
+	t.Helper()
+	name := row.read.name + " at " + row.place.name
+	if row.place.judgedByMain {
+		for _, failure := range buffersNotBelow(name, row.main.buffers(), row.head.buffers(), row.read.customOnly) {
+			t.Error(failure)
+		}
+		if row.read.customOnly {
+			t.Logf("%s: under the generic plan, which the read never runs, the new statement reads %d shared buffers at its top node and main's text %d: recorded, not judged",
+				name, row.head.generic.Shared(), row.main.generic.Shared())
+		}
+	}
+	if row.read.customOnly {
+		if failure := overGenerationOne(t, name, row.generationOne.custom, row.head.custom); failure != "" {
+			t.Error(failure)
+		}
+	}
+}
+
+// summaryHeader and summaryRule open the summary table TestStatementTimings prints for the pull
+// request body, two lines for each row (measuredRow.summaryLines).
+const (
+	summaryHeader = "| statement | place | plan | main's buffers | main's rows | new buffers | new rows | generation 1's buffers | generation 1's rows | main's planning ms | new planning ms | generation 1's planning ms | main's execution ms | new execution ms | generation 1's execution ms | judged by | measured (UTC) | commit |"
+	summaryRule   = "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |"
+)
+
+// planCells are one plan of one text's cells of the summary table.
+type planCells struct{ buffers, rows, planning, execution string }
+
+// notRead are the cells of a text a row does not read: generation 1's, for a read whose text the
+// pull request's base did not change.
+var notRead = planCells{"-", "-", "-", "-"}
+
+// customCells are the cells of the plan for the values: the median run's buffers with the spread of
+// the runs' buffers, its rows, and the least and the most planning time and execution time of the
+// runs.
+func (r planReadings) customCells() planCells {
+	if len(r.custom) == 0 {
+		return notRead
+	}
+	median := medianRun(r.custom)
+	return planCells{
+		buffers: fmt.Sprintf("%d (spread %d)", median.Shared(), bufferSpread(r.custom)), rows: strconv.FormatInt(median.Rows, 10),
+		planning: timeRange(r.custom, planningOf), execution: timeRange(r.custom, executionOf),
+	}
+}
+
+// genericCells are the cells of the generic plan, its one run's.
+func (r planReadings) genericCells() planCells {
+	if len(r.custom) == 0 {
+		return notRead
+	}
+	return planCells{
+		buffers: strconv.FormatInt(r.generic.Shared(), 10), rows: strconv.FormatInt(r.generic.Rows, 10),
+		planning: fmt.Sprintf("%.3f", milliseconds(r.generic.Planning)), execution: fmt.Sprintf("%.3f", milliseconds(r.generic.Execution)),
+	}
+}
+
+// summaryLines are row's two lines of the summary table, its custom plan's and its generic plan's
+// (customCells, genericCells), each naming what judges it: main's text, generation 1's, both, or
+// nothing ("recorded"). The moment is when the new text's readings began; main's side's is in the
+// line of the physical state it was read in.
+func (row *measuredRow) summaryLines(commit string) []string {
+	var judges []string
+	if row.place.judgedByMain {
+		judges = append(judges, "main")
+	}
+	if row.read.customOnly {
+		judges = append(judges, "generation 1")
+	}
+	customJudged, genericJudged := "recorded", "recorded"
+	if len(judges) > 0 {
+		customJudged = strings.Join(judges, " and ")
+	}
+	if row.place.judgedByMain && !row.read.customOnly {
+		genericJudged = "main"
+	}
+	line := func(plan, judged string, cells func(planReadings) planCells) string {
+		main, head, generationOne := cells(row.main), cells(row.head), cells(row.generationOne)
+		return fmt.Sprintf("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |",
+			row.read.name, row.place.name, plan, main.buffers, main.rows, head.buffers, head.rows, generationOne.buffers, generationOne.rows,
+			main.planning, head.planning, generationOne.planning, main.execution, head.execution, generationOne.execution,
+			judged, row.head.at.Format(time.RFC3339), commit)
+	}
+	return []string{
+		line("custom", customJudged, planReadings.customCells),
+		line("generic", genericJudged, planReadings.genericCells),
+	}
+}
+
+// physicalState is the line the physical state a side is read in is recorded in, beside each
+// comparison: for each of tables its relpages and relallvisible, the planner's figures in pg_class,
+// and the pages of its heap on disk (pg_relation_size / 8192), which a sequential scan reads whole,
+// with the commit and the moment (UTC) it was read. A table the database does not hold fails t.
+func physicalState(t *testing.T, ctx context.Context, pool *store.Pool, commit string, tables ...string) string {
+	t.Helper()
+	at := time.Now().UTC().Format(time.RFC3339)
+	parts := make([]string, 0, len(tables))
+	for _, table := range tables {
+		var pages, visible int32
+		var onDisk int64
+		if err := pool.QueryRow(ctx, `select relpages, relallvisible, pg_relation_size(oid) / 8192 from pg_class where oid = to_regclass($1)`,
+			table).Scan(&pages, &visible, &onDisk); err != nil {
+			t.Fatalf("read the physical state of %s: %v", table, err)
+		}
+		parts = append(parts, fmt.Sprintf("%s: relpages %d, relallvisible %d, %d pages on disk", table, pages, visible, onDisk))
+	}
+	return fmt.Sprintf("%s; commit %s, read at %s", strings.Join(parts, "; "), commit, at)
 }
 
 // TestStatementTimings measures the four statements of ReadIssues this change rewrites on the
 // seeded measurement database that DISPATCH_BENCH_DATABASE_URL names, which CI never sets. The
-// database is one that
-// cmd/dispatch-seed --scale 1 of main (6fe28d84) migrated and seeded, so it starts at main's
-// schema, holds about 1.25 million events and no issue_sessions; the test fails at once on a
-// database that already holds any of this change's tables or indexes. The commit it measures is
-// DISPATCH_BENCH_COMMIT. It runs once, in this order, and logs each line as it is measured:
+// database is one that cmd/dispatch-seed --scale 1 of main (6fe28d84) migrated and seeded, so it
+// starts at main's schema, holds about 1.25 million events and no issue_sessions; the test fails at
+// once on a database that already holds any of this change's tables or indexes. The commit it
+// measures is DISPATCH_BENCH_COMMIT.
 //
-//  1. The before side, on main's schema: the largest tree of the busiest project (the most issues
-//     by the parent chain over issues.parent_key, ties broken by the root's key), and main's four
-//     texts with every key of the tree as `$1`, which makes it both P and Q, and `askTurnEventTypes`
-//     as the ask read's `$2`. Each is timed (benchtime.Runner.Before) and read under EXPLAIN
-//     (ANALYZE, BUFFERS) under its custom plan and its generic plan: the top node's shared
-//     buffers, its rows, the execution time and the whole plan.
+// It measures at three places of the busiest project (measuredPlaces): its largest tree, the most
+// issues by the parent chain over issues.parent_key, ties broken by the root's key, where all four
+// reads are measured; and, for the two reads of issue_sessions, which run only plans made for their
+// values (measuredRead.customOnly), every issue of the project, the widest scope a caller gives
+// them, and a narrow call, for the issue of the project with the lowest number that stands alone in
+// its tree and that a session wrote on (issueAlone). Each statement is read under EXPLAIN (ANALYZE,
+// BUFFERS) customRuns times under the plan for its values and once under its generic plan
+// (measurePlans): each run's top-node shared buffers, rows, planning and execution times and whole
+// plan. It runs once, in this order, and logs each line as it is measured:
+//
+//  1. The before side, on main's schema: the physical state of events (physicalState), then main's
+//     texts with every key of each place as `$1`, and `askTurnEventTypes` as the ask read's `$2`,
+//     each read at each of its places and timed at the tree (benchtime.Runner.Before).
 //  2. This head's migrations, each applied by itself (Store.MigrateThrough in version order) and
 //     timed, and then store.FillIssueSessions at N = 5,000 with its own log lines captured: the
 //     whole fill's wall time, its batches, its rows written and its longest batch. Then `analyze
-//     events, issue_sessions`.
-//  3. The after side: the four new statements as ReadIssues sends them, taken from a traced pool
-//     while a real ReadIssues runs with every key of the tree as both the keys and the scope (the
-//     seed holds no filing), each timed (benchtime.Runner.After) and read as in step 1. The test
-//     fails where a new statement answers other rows than main's text does on the same keys, and
-//     where a new statement's buffers are not below main's under either plan.
+//     events, issue_sessions`, and the physical state of issue_sessions and events.
+//  3. The after side, place by place: the new statements as ReadIssues sends them, taken from a
+//     traced pool while a real ReadIssues runs with every key of the place as both the keys and the
+//     scope (the seed holds no filing), each with the setting its batch queues before it as its
+//     Setup, read as in step 1 and timed at the tree (benchtime.Runner.After); and, for the two reads
+//     of issue_sessions, generation 1's text on the same keys with no setting. The test fails where
+//     a new statement answers other rows than main's text on the same keys; where, at the tree and at
+//     the widest scope, its buffers are not below main's (buffersNotBelow); and where a read of
+//     issue_sessions reads more than generation 1's text allows (overGenerationOne). The physical
+//     state is read again after the last reading.
 //  4. One summary table, in the markdown the pull request body takes, printed without the
-//     indentation the log gives a line.
+//     indentation the log gives a line, and under it the physical states of the two sides.
 func TestStatementTimings(t *testing.T) {
 	// Not parallel: its assertions compare two readings, and one beside another test's work is
 	// that test's reading too.
@@ -182,25 +515,29 @@ func TestStatementTimings(t *testing.T) {
 	project := runner.Subjects().Project
 
 	requireMainSchema(t, ctx, database.Pool)
-	root, keys := largestTree(t, ctx, database.Pool, project)
-	place := fmt.Sprintf("seed %s %s", project, root)
-	reads := measuredReads()
+	places := measuredPlaces(t, ctx, database.Pool, project)
+	var rows []*measuredRow
+	for _, place := range places {
+		for _, read := range measuredReads() {
+			if place.everyRead || read.customOnly {
+				rows = append(rows, &measuredRow{read: read, place: place})
+			}
+		}
+	}
 
 	// 1. The before side, on main's schema.
-	mains := make([]benchtime.Buffers, len(reads))
-	mainTexts := make([]string, len(reads))
-	for i, read := range reads {
-		args := []any{keys}
-		if read.mainTakesTypes {
+	mainState := physicalState(t, ctx, database.Pool, commit, "events")
+	t.Logf("the physical state main's texts are read in: %s", mainState)
+	for _, row := range rows {
+		args := []any{row.place.keys}
+		if row.read.mainTakesTypes {
 			args = append(args, askTurnEventTypes)
 		}
-		mainTexts[i] = readMainStatement(t, read.mainFile)
-		statement := benchtime.Statement{SQL: mainTexts[i], Args: args}
-		runner.Before(t, read.name+" on "+place+", main's text", statement)
-		mains[i] = runner.ReadBuffers(t, read.name+", main's text", statement)
-		for _, plan := range plansOf(mains[i]) {
-			logReading(t, "before (main's text on main's schema)", read.name, place, commit, plan)
+		statement := benchtime.Statement{SQL: readMainStatement(t, row.read.mainFile), Args: args}
+		if row.place.timed {
+			runner.Before(t, row.read.name+" on "+row.place.name+", main's text", statement)
 		}
+		row.main = measurePlans(t, runner, mainSide, row.read.name, row.place.name, commit, statement)
 	}
 
 	// 2. This head's migrations, one by one, and the fill.
@@ -211,61 +548,39 @@ func TestStatementTimings(t *testing.T) {
 		t.Fatalf("analyze events, issue_sessions: %v", err)
 	}
 	t.Logf("analyze events, issue_sessions: %v wall", time.Since(started).Round(time.Millisecond))
+	headState := physicalState(t, ctx, database.Pool, commit, "issue_sessions", "events")
+	t.Logf("the physical state the new texts and generation 1's are read in: %s", headState)
 
-	// 3. The after side.
-	tracer := &metricsStatementTracer{}
-	tracedPool := storetest.Traced(t, database.Pool, tracer, nil)
-	if _, err := ReadIssues(ctx, tracedPool, project, keys, nil, time.Now().UTC()); err != nil {
-		t.Fatalf("ReadIssues over the tree of %s, every key of it as the keys and as the scope: %v", root, err)
-	}
-	news := make([]benchtime.Buffers, len(reads))
-	for i, read := range reads {
-		traced := tracer.find(t, "ReadIssues", read.headSQL)
-		if len(traced.args) != 1 {
-			t.Fatalf("%s: ReadIssues sent %d arguments, want 1", read.name, len(traced.args))
+	// 3. The after side, place by place.
+	for _, place := range places {
+		tracer := &metricsStatementTracer{}
+		if _, err := ReadIssues(ctx, storetest.Traced(t, database.Pool, tracer, nil), project, place.keys, nil, time.Now().UTC()); err != nil {
+			t.Fatalf("ReadIssues at %s, every key of it as the keys and as the scope: %v", place.name, err)
 		}
-		sent, ok := traced.args[0].([]string)
-		if !ok {
-			t.Fatalf("%s: ReadIssues sent $1 as a %T, want []string", read.name, traced.args[0])
-		}
-		requireSameKeys(t, read.name, sent, keys)
-
-		mainArgs := slices.Clone(traced.args)
-		if read.mainTakesTypes {
-			mainArgs = append(mainArgs, askTurnEventTypes)
-		}
-		rows, differs := read.answers(t, ctx, database.Pool, mainTexts[i], mainArgs, traced.sql, traced.args)
-		if differs != "" {
-			t.Errorf("%s: the new statement answers other rows than main's text on the tree of %s: %s", read.name, root, differs)
-		} else {
-			t.Logf("%s: the new statement and main's text answer the same %d rows on the tree of %s", read.name, rows, root)
-		}
-
-		statement := benchtime.Statement{SQL: traced.sql, Args: traced.args}
-		runner.After(t, read.name+" on "+place+", the new text", statement)
-		news[i] = runner.ReadBuffers(t, read.name+", the new text", statement)
-		for _, plan := range plansOf(news[i]) {
-			logReading(t, "after (the new text on this head's schema)", read.name, place, commit, plan)
-		}
-		for _, failure := range buffersNotBelow(read.name, mains[i], news[i]) {
-			t.Error(failure)
+		for _, row := range rows {
+			if row.place.name == place.name {
+				row.measureAfter(t, ctx, runner, database.Pool, commit, tracer)
+				row.judge(t)
+			}
 		}
 	}
+	endState := physicalState(t, ctx, database.Pool, commit, "issue_sessions", "events")
+	t.Logf("the physical state after the last reading: %s", endState)
 
 	// 4. The summary.
 	t.Logf("the summary table follows, unindented, as the pull request body takes it")
 	fmt.Println()
-	fmt.Println("| statement | place | plan | main's buffers | main's rows | new buffers | new rows | main's execution ms | new execution ms | measured (UTC) | commit |")
-	fmt.Println("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |")
-	at := time.Now().UTC().Format(time.RFC3339)
-	for i, read := range reads {
-		for number, plan := range plansOf(news[i]) {
-			before := plansOf(mains[i])[number]
-			fmt.Printf("| %s | %s | %s | %d | %d | %d | %d | %.3f | %.3f | %s | %s |\n",
-				read.name, place, plan.name, before.Shared(), before.Rows, plan.Shared(), plan.Rows,
-				float64(before.Execution)/float64(time.Millisecond), float64(plan.Execution)/float64(time.Millisecond), at, commit)
+	fmt.Println(summaryHeader)
+	fmt.Println(summaryRule)
+	for _, row := range rows {
+		for _, line := range row.summaryLines(commit) {
+			fmt.Println(line)
 		}
 	}
+	fmt.Println()
+	fmt.Printf("Main's texts were read in this physical state: %s.\n", mainState)
+	fmt.Println()
+	fmt.Printf("The new texts and generation 1's were read in this physical state: %s; and after the last reading in this one: %s.\n", headState, endState)
 	fmt.Println()
 }
 
@@ -321,16 +636,59 @@ func largestTree(t *testing.T, ctx context.Context, pool *store.Pool, project st
 	return root, keys
 }
 
+// projectKeys is every issue of project, sorted: the widest scope a caller gives either read of
+// issue_sessions, as ReadProject gives FirstSessionEvents every issue of the project. The count is
+// logged.
+func projectKeys(t *testing.T, ctx context.Context, pool *store.Pool, project string) []string {
+	t.Helper()
+	var keys []string
+	if err := pool.QueryRow(ctx, `select array_agg(key order by key) from issues where project_key = $1`, project).Scan(&keys); err != nil {
+		t.Fatalf("read every issue of %s: %v", project, err)
+	}
+	t.Logf("the widest scope: every issue of %s, %d issues", project, len(keys))
+	return keys
+}
+
+// issueAlone is the issue of a narrow call: the issue of project with the lowest number that
+// stands alone in its tree, with no parent and no child over issues.parent_key, and that a session
+// wrote on, so the call reads a pair of issue_sessions at least. It is logged with the sessions
+// that wrote on it; a project that holds no such issue fails t.
+func issueAlone(t *testing.T, ctx context.Context, pool *store.Pool, project string) string {
+	t.Helper()
+	var key string
+	var sessions int64
+	err := pool.QueryRow(ctx, `
+		select i.key, (select count(distinct e.actor->>'id') from events e where e.issue_key = i.key and `+sessionWroteSQL+`)
+		from issues i
+		where i.project_key = $1 and i.parent_key is null
+			and not exists (select from issues c where c.parent_key = i.key)
+			and exists (select from events e where e.issue_key = i.key and `+sessionWroteSQL+`)
+		order by i.number, i.key
+		limit 1`, project).Scan(&key, &sessions)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		t.Fatalf("%s holds no issue alone in its tree, with no parent and no child, that a session wrote on, so there is no narrow call to measure", project)
+	case err != nil:
+		t.Fatalf("find the issue of %s alone in its tree: %v", project, err)
+	}
+	t.Logf("the narrow call: %s, the issue of %s with the lowest number that has no parent and no child over issues.parent_key and that a session wrote on; %d sessions wrote on it", key, project, sessions)
+	return key
+}
+
+// sessionWroteSQL is the condition an event e a session wrote meets, as main's two reads of the
+// sessions' events test it (testdata/main-6fe28d84).
+const sessionWroteSQL = `e.actor->>'kind' = 'session' and e.actor->>'id' is not null`
+
 // requireSameKeys fails t unless sent holds the keys of want, in any order: the after side reads
-// the keys ReadIssues sent, and the before side read the tree's, so the two compare only where they
-// are the same keys.
+// the keys ReadIssues sent, and the before side read the place's, so the two compare only where
+// they are the same keys.
 func requireSameKeys(t *testing.T, what string, sent, want []string) {
 	t.Helper()
 	got, wanted := slices.Clone(sent), slices.Clone(want)
 	slices.Sort(got)
 	slices.Sort(wanted)
 	if !slices.Equal(got, wanted) {
-		t.Fatalf("%s: ReadIssues sent %d keys, which are not the %d keys of the tree the before side read, so the two sides would read different keys", what, len(got), len(wanted))
+		t.Fatalf("%s: ReadIssues sent %d keys, which are not the %d keys the before side read, so the two sides would read different keys", what, len(got), len(wanted))
 	}
 }
 
@@ -1013,9 +1371,12 @@ func TestInsertCostQuantiles(t *testing.T) {
 
 // TestTheBufferGateFailsWhereTheNewTextReadsNoFewerThanMains holds TestStatementTimings' gate to
 // its words: the new statement must read fewer shared buffers at its top node than main's text
-// under each plan, so a plan where it reads as many, or more, is a failure of its own, and one plan
-// below main's does not cover the other. The controls are those readings: equal, above, and one
-// plan below with the other not, each of which must be reported.
+// under each plan it is judged under, so a plan where it reads as many, or more, is a failure of
+// its own, and one plan below main's does not cover the other. A read that runs custom plans only
+// is judged under its custom plan alone, and its generic plan is recorded and not judged. The
+// controls are those readings: equal, above, and one plan below with the other not, each of which
+// must be reported; and, for a read of custom plans only, as many under the custom plan, which must
+// be reported, and more under the generic plan alone, which must not.
 func TestTheBufferGateFailsWhereTheNewTextReadsNoFewerThanMains(t *testing.T) {
 	t.Parallel()
 	reading := func(shared int64) benchtime.PlanBuffers { return benchtime.PlanBuffers{Hit: shared - 1, Read: 1} }
@@ -1023,21 +1384,28 @@ func TestTheBufferGateFailsWhereTheNewTextReadsNoFewerThanMains(t *testing.T) {
 		return benchtime.Buffers{ForValues: reading(custom), Generic: reading(generic)}
 	}
 	main := buffers(289, 289)
-	if failures := buffersNotBelow("readStatusMarks", main, buffers(140, 145)); len(failures) != 0 {
+	if failures := buffersNotBelow("readStatusMarks", main, buffers(140, 145), false); len(failures) != 0 {
 		t.Errorf("a statement reading 140 and 145 buffers against main's 289 is reported: %v", failures)
 	}
 	for _, control := range []struct {
 		name          string
 		head          benchtime.Buffers
+		customOnly    bool
 		failingPlans  []string
 		readingsBelow string
 	}{
-		{"as many buffers under both plans", buffers(289, 289), []string{"custom", "generic"}, "none"},
-		{"more buffers under both plans", buffers(300, 400), []string{"custom", "generic"}, "none"},
-		{"fewer under the custom plan alone", buffers(100, 289), []string{"generic"}, "the custom plan"},
-		{"fewer under the generic plan alone", buffers(289, 100), []string{"custom"}, "the generic plan"},
+		{"as many buffers under both plans", buffers(289, 289), false, []string{"custom", "generic"}, "none"},
+		{"more buffers under both plans", buffers(300, 400), false, []string{"custom", "generic"}, "none"},
+		{"fewer under the custom plan alone", buffers(100, 289), false, []string{"generic"}, "the custom plan"},
+		{"fewer under the generic plan alone", buffers(289, 100), false, []string{"custom"}, "the generic plan"},
+		{"a read of custom plans only, as many under the custom plan", buffers(289, 100), true, []string{"custom"}, "the generic plan, which is not judged"},
+		{"a read of custom plans only, more under the generic plan alone", buffers(100, 400), true, nil, "the custom plan"},
 	} {
-		failures := buffersNotBelow("readAskTurns", main, control.head)
+		read := "readAskTurns"
+		if control.customOnly {
+			read = "readSessionIssues"
+		}
+		failures := buffersNotBelow(read, main, control.head, control.customOnly)
 		if len(failures) != len(control.failingPlans) {
 			t.Errorf("%s (below main's under %s): %d plans are reported, want %d: %v", control.name, control.readingsBelow, len(failures), len(control.failingPlans), failures)
 			continue
@@ -1046,6 +1414,50 @@ func TestTheBufferGateFailsWhereTheNewTextReadsNoFewerThanMains(t *testing.T) {
 			if !strings.Contains(failures[number], "under the "+plan+" plan") {
 				t.Errorf("%s: failure %d is %q, want one for the %s plan", control.name, number+1, failures[number], plan)
 			}
+		}
+	}
+}
+
+// TestTheGeneration1ComparisonFailsWhereTheNewTextReadsMore holds overGenerationOne to its words.
+// Where generation 1's plan reads more rows of issue_sessions than its answer, as a sequential scan
+// that filters by the keys does, the new statement must read fewer shared buffers: fewer passes and
+// as many fails. Where generation 1's plan reads its answer's rows alone, through an index, the new
+// statement may read generation 1's median run's buffers plus the spread of its runs: with a spread
+// of 0, as many passes and one more fails; with a spread of 2, two more pass and three more fail.
+// A generation 1 side of fewer than three runs has no measured spread, so it is unproven and fails.
+func TestTheGeneration1ComparisonFailsWhereTheNewTextReadsMore(t *testing.T) {
+	t.Parallel()
+	// runs are one run for each of shared of a plan whose one node, node, reads issue_sessions,
+	// answers 120 rows and removes removed rows by its Filter.
+	runs := func(node string, removed int, shared ...int64) []benchtime.PlanBuffers {
+		var all []benchtime.PlanBuffers
+		for _, buffers := range shared {
+			all = append(all, benchtime.PlanBuffers{Hit: buffers, Rows: 120, Plan: []byte(fmt.Sprintf(
+				`{"Node Type": %q, "Relation Name": "issue_sessions", "Actual Rows": 120, "Actual Loops": 1, "Rows Removed by Filter": %d, "Shared Hit Blocks": %d}`,
+				node, removed, buffers))})
+		}
+		return all
+	}
+	sequentialScan := runs("Seq Scan", 180, 100, 100, 100)
+	indexPlan := runs("Index Only Scan", 0, 20, 20, 20)
+	spreadIndexPlan := runs("Index Only Scan", 0, 19, 21, 20)
+	head := func(shared int64) []benchtime.PlanBuffers { return runs("Bitmap Heap Scan", 0, shared, shared, shared) }
+	for _, control := range []struct {
+		name                string
+		generationOne, head []benchtime.PlanBuffers
+		fails               bool
+	}{
+		{"fewer buffers than generation 1's sequential scan", sequentialScan, head(99), false},
+		{"as many buffers as generation 1's sequential scan", sequentialScan, head(100), true},
+		{"one more buffer than generation 1's index plan, whose spread is 0", indexPlan, head(21), true},
+		{"as many buffers as generation 1's index plan, whose spread is 0", indexPlan, head(20), false},
+		{"generation 1's index plan's median plus its spread of 2", spreadIndexPlan, head(22), false},
+		{"one more than generation 1's index plan's median plus its spread of 2", spreadIndexPlan, head(23), true},
+		{"generation 1 read in two runs, so its spread is not measured", indexPlan[:2], head(20), true},
+	} {
+		failure := overGenerationOne(t, "readSessionIssues", control.generationOne, control.head)
+		if fails := failure != ""; fails != control.fails {
+			t.Errorf("%s: the comparison fails %t, want %t (%q)", control.name, fails, control.fails, failure)
 		}
 	}
 }
