@@ -18,6 +18,9 @@ body: |-
   `ForwardMergeAnswer` as a `ForwardMergesResponse` copy. It lists `LensInvoked`, `LensFinding`
   and `ReasoningAuthor` copies for both Dispatch API versions, and v2 lens and reasoning-endpoint
   copies. Matches of `ForwardRead` and `ForwardMergeAnswer` on other schemas remain incidental.
+  The copy inventory lists the targeted-answer test's partial `SessionAnswer` expectations as copies
+  for both Dispatch API versions and keeps incidental matches on ECS container projections and the
+  hook's local refresh results.
 time: 2026-12-11T09:38:33Z
 custom:
   Issue: contracts-command
