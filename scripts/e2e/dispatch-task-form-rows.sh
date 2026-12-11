@@ -66,25 +66,24 @@ dispatch_task_form_check() {
 }
 dispatch_task_form_selected() { [[ $rows == all || $rows == "$1" ]]; }
 dispatch_task_form_keep_results() {
-  local name=$1
-  mkdir -p "$out/results/$name"
-  (cd -- "$root/packages/dispatch" && find e2e/test-results \
-    \( -name '*.json' -o -name error-context.md -o -name trace.zip \) \
-    -exec cp --parents -- {} "$out/results/$name/" \;)
+  dispatch_driver_keep_results "$root/packages/dispatch" "$out/results/$1"
 }
 dispatch_task_form_playwright() {
-  local name=$1 project=$2 file=$3 chosen=$pattern; shift 3
-  local extra=()
-  if (($#)); then
-    if [[ -n $chosen ]]; then chosen="(?=.*(?:$chosen))(?=.*(?:$2))"
-    else chosen=$2; fi
+  local name=$1 project=$2 file=$3 fixed=${4:-} chosen=$pattern
+  if [[ -n $fixed ]]; then
+    if [[ -n $chosen ]]; then chosen="(?=.*(?:$chosen))(?=.*(?:$fixed))"
+    else chosen=$fixed; fi
   fi
-  if [[ -n $chosen ]]; then extra+=(--grep "$chosen"); fi
-  dispatch_driver_in_dir "$root/packages/dispatch" env PLAYWRIGHT_JSON_OUTPUT_NAME="$out/$name-report.json" \
-    bunx playwright test --config=e2e/playwright.config.ts --project="$project" --workers=1 \
-    --max-failures=0 --reporter=list,json "$file" "${extra[@]}"
+  dispatch_driver_playwright "$root/packages/dispatch" "$out/$name-report.json" "$project" "$file" "$chosen"
 }
 dispatch_task_form_no_go_skips() { ! grep -E '^\s*--- SKIP: ' "$1"; }
+dispatch_task_form_go_rows() {
+  local name=$1 package=$2 run_pattern; shift 2
+  run_pattern=$(IFS='|'; printf '%s' "$*")
+  dispatch_task_form_check "$name" dispatch_driver_in_dir "$root/packages/envoy" go test "$package" -count=1 -v -run "^($run_pattern)\$"
+  dispatch_task_form_check "$name-passed" go_tests_passed "$out/$name.log" "$@"
+  dispatch_task_form_check "$name-no-skips" dispatch_task_form_no_go_skips "$out/$name.log"
+}
 pg_started=0
 dispatch_task_form_stop_pg() {
   if ((pg_started)); then
@@ -120,14 +119,14 @@ if dispatch_task_form_selected task-form; then
   dispatch_task_form_check results-task-form dispatch_task_form_keep_results task-form
   dispatch_task_form_check slow-rows-task-form dispatch_driver_in_dir "$root/packages/dispatch" bun e2e/tools/check-slow-rows.ts "$out/task-form-report.json"
   dispatch_task_form_check progress-reset dispatch_task_form_playwright progress-reset chromium e2e/reset.e2e.ts \
-    --grep 'a reset ends the backend of a reset its row gave up on, then empties the database'
+    'a reset ends the backend of a reset its row gave up on, then empties the database'
   dispatch_task_form_check results-progress-reset dispatch_task_form_keep_results progress-reset
 fi
 if dispatch_task_form_selected drawing; then
   dispatch_task_form_check drawing-one dispatch_task_form_playwright drawing-one chromium e2e/task-comment-drawing.e2e.ts
   dispatch_task_form_check results-drawing-one dispatch_task_form_keep_results drawing-one
   dispatch_task_form_check drawing-iphone dispatch_task_form_playwright drawing-iphone iphone e2e/task-comment-drawing.e2e.ts \
-    --grep 'task drawing/inbox-question'
+    'task drawing/inbox-question'
   dispatch_task_form_check results-drawing-iphone dispatch_task_form_keep_results drawing-iphone
 fi
 if dispatch_task_form_selected drawing || dispatch_task_form_selected writers; then dispatch_task_form_check history dispatch_driver_fetch_history; fi
@@ -165,35 +164,27 @@ fi
 if dispatch_task_form_selected task-form || dispatch_task_form_selected go-excerpts; then
   dispatch_task_form_check postgres dispatch_task_form_start_pg
   if dispatch_task_form_selected task-form; then
-    progress=(RecountsAnAlreadyCountedVersion MaintenanceFindsALateOldCount MaintenanceFindsAnEventlessOldCount
-      CountsAndRuleCommitTogether CancellationReleasesItsWait ParsingHoldsNoTransaction
-      DiscardsACountForAChangedVersion TransactionEndsBeforeFiveSeconds LargeVersionsUseBoundedTransactions
-      LockedThroughTheBootPassIsCountedByARetry)
-    progress=("${progress[@]/#/TestTaskProgress}")
-    progress_pattern=$(IFS='|'; printf '%s' "${progress[*]}")
-    dispatch_task_form_check progress-rules dispatch_driver_in_dir "$root/packages/envoy" go test ./internal/dispatch/docs -count=1 -v \
-      -run "^($progress_pattern)\$"
-    dispatch_task_form_check progress-rules-passed go_tests_passed "$out/progress-rules.log" "${progress[@]}"
-    dispatch_task_form_check progress-rules-no-skips dispatch_task_form_no_go_skips "$out/progress-rules.log"
-    cut=(TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays)
-    cut_pattern=$(IFS='|'; printf '%s' "${cut[*]}")
-    dispatch_task_form_check progress-cut dispatch_driver_in_dir "$root/packages/envoy" go test ./internal/dispatch/api -count=1 -v -run "^($cut_pattern)\$"
-    dispatch_task_form_check progress-cut-passed go_tests_passed "$out/progress-cut.log" "${cut[@]}"
-    dispatch_task_form_check progress-cut-no-skips dispatch_task_form_no_go_skips "$out/progress-cut.log"
-    seed=(TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable)
-    seed_pattern=$(IFS='|'; printf '%s' "${seed[*]}")
-    dispatch_task_form_check progress-seed dispatch_driver_in_dir "$root/packages/envoy" go test ./cmd/dispatch-seed -count=1 -v -run "^($seed_pattern)\$"
-    dispatch_task_form_check progress-seed-passed go_tests_passed "$out/progress-seed.log" "${seed[@]}"
-    dispatch_task_form_check progress-seed-no-skips dispatch_task_form_no_go_skips "$out/progress-seed.log"
+    dispatch_task_form_go_rows progress-rules ./internal/dispatch/docs \
+      TestTaskProgressRecountsAnAlreadyCountedVersion \
+      TestTaskProgressMaintenanceFindsALateOldCount \
+      TestTaskProgressMaintenanceFindsAnEventlessOldCount \
+      TestTaskProgressCountsAndRuleCommitTogether \
+      TestTaskProgressCancellationReleasesItsWait \
+      TestTaskProgressParsingHoldsNoTransaction \
+      TestTaskProgressDiscardsACountForAChangedVersion \
+      TestTaskProgressTransactionEndsBeforeFiveSeconds \
+      TestTaskProgressLargeVersionsUseBoundedTransactions \
+      TestTaskProgressLockedThroughTheBootPassIsCountedByARetry
+    dispatch_task_form_go_rows progress-cut ./internal/dispatch/api \
+      TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays
+    dispatch_task_form_go_rows progress-seed ./cmd/dispatch-seed \
+      TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable
   fi
   if dispatch_task_form_selected go-excerpts; then
-    excerpts=(TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut
-      TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText
-      TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides)
-    excerpt_pattern=$(IFS='|'; printf '%s' "${excerpts[*]}")
-    dispatch_task_form_check go-excerpts dispatch_driver_in_dir "$root/packages/envoy" go test ./internal/dispatch/api -count=1 -v -run "^($excerpt_pattern)\$"
-    dispatch_task_form_check go-excerpts-passed go_tests_passed "$out/go-excerpts.log" "${excerpts[@]}"
-    dispatch_task_form_check go-excerpts-no-skips dispatch_task_form_no_go_skips "$out/go-excerpts.log"
+    dispatch_task_form_go_rows go-excerpts ./internal/dispatch/api \
+      TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut \
+      TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText \
+      TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides
   fi
 fi
 # Stop before computing the verdict so teardown failures also fail the run.

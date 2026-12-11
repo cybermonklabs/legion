@@ -78,7 +78,7 @@ dispatch_witness_resolve_overlay() {
   git -C "$root" ls-tree -r --name-only "$harness_commit" > "$work/harness-files.txt" || return
   for path in "${explicit[@]}"; do
     grep -qxF -- "$path" "$work/harness-files.txt" || {
-      (dispatch_witness_refuse "--harness-commit lacks required overlay file $path")
+      printf 'dispatch-witness-classes: %s\n' "--harness-commit lacks required overlay file $path" >&2
       return 2
     }
   done
@@ -110,93 +110,12 @@ dispatch_witness_prepare_source() {
   printf 'source=%s\nharness=%s\nfile=%s\nprocesses=%s\ngrep=%s\nbuild_b=%s\n' \
     "$source_commit" "$harness_commit" "$file" "$processes" "$pattern" "$build_b" > "$out/shard.txt"
 }
-dispatch_witness_overlay_closure() {
-  bun run - "$root" "$src" "$harness_commit" "$out" <<'TS'
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
-
-const [root, src, harness, out] = process.argv.slice(2);
-const git = (...args: string[]) =>
-  Bun.spawnSync(["git", "-C", root, ...args], { stdout: "pipe", stderr: "pipe" });
-const tree = git("ls-tree", "-r", "--name-only", harness);
-if (tree.exitCode !== 0) throw new Error(tree.stderr.toString());
-const harnessFiles = new Set(tree.stdout.toString().trim().split("\n"));
-const isFile = (path: string) => existsSync(path) && statSync(path).isFile();
-const candidates = (path: string) =>
-  [path, `${path}.ts`, `${path}.tsx`, `${path}.js`, `${path}.mjs`, `${path}/index.ts`];
-const pending = [
-  "packages/dispatch/e2e/concurrent-witness.e2e.ts",
-  "packages/dispatch/e2e/concurrent-witness.multiprocess.e2e.ts",
-  ...readdirSync(join(src, "packages/dispatch/e2e/__tests__"))
-    .filter((name) => /^witness-.*\.test\.ts$/.test(name))
-    .map((name) => `packages/dispatch/e2e/__tests__/${name}`),
-  ...readFileSync(join(out, "overlay-files.txt"), "utf8").trim().split("\n")
-    .filter((path) => path.includes("/testdata/")),
-];
-const closure = new Set<string>();
-const failures: string[] = [];
-const transpilers = {
-  ts: new Bun.Transpiler({ loader: "ts" }),
-  tsx: new Bun.Transpiler({ loader: "tsx" }),
-};
-function follow(file: string, specifier: string) {
-  const paths = candidates(relative(src, resolve(src, dirname(file), specifier)));
-  const path = paths.find((candidate) => isFile(join(src, candidate))) ??
-    paths.find((candidate) => harnessFiles.has(candidate));
-  if (path === undefined) {
-    failures.push(`${file}: cannot resolve relative import ${specifier}`);
-  } else {
-    pending.push(path);
-  }
-}
-while (pending.length > 0) {
-  const file = pending.pop()!;
-  if (closure.has(file)) continue;
-  closure.add(file);
-  const expected = git("show", `${harness}:${file}`);
-  const present = isFile(join(src, file));
-  const actual = present ? readFileSync(join(src, file)) : undefined;
-  if (expected.exitCode !== 0) {
-    failures.push(`${file}: the harness commit lacks this file`);
-  } else if (actual === undefined || !actual.equals(expected.stdout)) {
-    failures.push(`${file}: differs from the harness commit and is not in the overlay list`);
-  }
-  // A missing source file can still expose further missing harness dependencies.
-  const bytes = actual ?? (expected.exitCode === 0 ? expected.stdout : undefined);
-  if (bytes === undefined || !/\.(?:tsx?|m?js)$/.test(file)) continue;
-  const code = bytes.toString();
-  const scanner = file.endsWith(".tsx") ? transpilers.tsx : transpilers.ts;
-  for (const { path } of scanner.scanImports(code)) {
-    if (path.startsWith(".")) follow(file, path);
-  }
-  // The fixture loader reads testdata through literal URLs relative to its module.
-  // These are data dependencies, not package imports or URL requests to a server.
-  for (const match of code.matchAll(/new\s+URL\(\s*(["'])([^"']+)\1\s*,\s*import\.meta\.url\s*\)/g)) {
-    const specifier = match[2];
-    if (!specifier.startsWith(".")) continue;
-    const path = relative(src, resolve(src, dirname(file), specifier));
-    if (path.includes("/testdata/") && (isFile(join(src, path)) || harnessFiles.has(path))) {
-      pending.push(path);
-    }
-  }
-  for (const match of code.matchAll(/readFileSync\(\s*(["'])(\.[^"']+)\1/g)) {
-    if (match[2].includes("/testdata/")) follow(file, match[2]);
-  }
-}
-writeFileSync(join(out, "harness-closure.txt"), `${[...closure].sort().join("\n")}\n`);
-console.log(`overlay-closure: ${closure.size} files`);
-if (failures.length > 0) {
-  for (const failure of failures.sort()) console.error(failure);
-  process.exit(1);
-}
-console.log("overlay-closure: every file of the witness specs' import closure is the harness commit's");
-TS
-}
 src=$work/source
 dispatch_witness_check source dispatch_witness_prepare_source
 # A failed source reconstruction cannot produce a correctly labelled build.
 if ((failed != 0)); then exit "$failed"; fi
-dispatch_witness_check overlay-closure dispatch_witness_overlay_closure
+dispatch_witness_check overlay-closure env DISPATCH_E2E_WITNESS_HARNESS_COMMIT="$harness_commit" \
+  bun "$root/scripts/e2e/lib/witness-closure.ts" "$src" "$work/harness-files.txt" "$out/overlay-files.txt" "$out"
 if ((failed != 0)); then exit "$failed"; fi
 export DISPATCH_E2E_WITNESS_SOURCE_COMMIT="$source_commit"
 export DISPATCH_E2E_WITNESS_HARNESS_COMMIT="$harness_commit"
@@ -212,19 +131,9 @@ if [[ -n $build_b ]]; then
   dispatch_witness_check build-b-commit cp -- "$work/build-b/COMMIT" "$out/build-b-commit.txt"
   export DISPATCH_E2E_BINARY_B="$work/build-b/envoy-dispatch" DISPATCH_E2E_WEB_DIST_B="$work/build-b/web"
 fi
-extra=()
-if [[ -n $pattern ]]; then extra+=(--grep "$pattern"); fi
 export DISPATCH_E2E_PROCESSES="$processes" DISPATCH_E2E_WITNESS=1
-dispatch_witness_check witness dispatch_driver_in_dir "$src/packages/dispatch" env PLAYWRIGHT_JSON_OUTPUT_NAME="$out/witness-report.json" \
-  bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 \
-  --max-failures=0 --reporter=list,json "$file" "${extra[@]}"
-dispatch_witness_keep_results() {
-  mkdir -p "$out/results"
-  (cd -- "$src/packages/dispatch" && find e2e/test-results \
-    \( -name '*.json' -o -name error-context.md -o -name trace.zip \) \
-    -exec cp --parents -- {} "$out/results/" \;)
-}
-dispatch_witness_check results dispatch_witness_keep_results
+dispatch_witness_check witness dispatch_driver_playwright "$src/packages/dispatch" "$out/witness-report.json" chromium "$file" "$pattern"
+dispatch_witness_check results dispatch_driver_keep_results "$src/packages/dispatch" "$out/results"
 cat "$out/statuses"
 if ((failed != 0)); then
   printf 'A measured loss fails its row by design; read the attached records and witness.log.\n' >&2

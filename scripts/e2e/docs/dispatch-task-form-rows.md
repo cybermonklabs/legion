@@ -16,7 +16,8 @@ The deployment supplies the Job's image, resources and result storage; this scri
 
 - For `task-form`, the ten named `TestTaskProgress` fixtures in `internal/dispatch/docs`, including recount, late counts, cancellation, changed versions and bounded transactions.
   It also runs `TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays` in `internal/dispatch/api` and `TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable` in `cmd/dispatch-seed`.
-  Each Go command runs with `-count=1 -v`; `lib/go-tests-passed.sh` requires each named top-level test's own pass line, and a separate check refuses any skip line.
+  `dispatch_task_form_go_rows NAME PACKAGE TEST...` builds one anchored `-run "^(A|B)$"` pattern from the test names and runs `go test` from `packages/envoy` with `-count=1 -v`.
+  It records `NAME`, requires each named top-level test's own pass line through `lib/go-tests-passed.sh` as `NAME-passed`, and refuses any skip line as `NAME-no-skips`.
 
 - For `drawing`, every Chromium row of `e2e/task-comment-drawing.e2e.ts`, its iPhone inbox-question row, and every row of `e2e/task-comment-drawing.multiprocess.e2e.ts` against a pinned build B.
   The driver fetches main and release-tag history and builds B through `packages/envoy/scripts/build-dispatch-build.sh --commit`.
@@ -32,6 +33,8 @@ The deployment supplies the Job's image, resources and result storage; this scri
 `bun e2e/tools/check-slow-rows.ts` reads the task-form, drawing-one and drawing-two Playwright reports.
 The selected iPhone row does not decide the whole file's slow markers.
 Each browser command uses one worker, `--max-failures=0` and the list and JSON reporters.
+The reset and iPhone calls pass their fixed narrowing pattern as a fourth argument to `dispatch_task_form_playwright`.
+With a user-supplied `--grep`, that function intersects both patterns; without a fixed pattern, it passes the user's pattern unchanged.
 The browser harness starts and stops its own isolated Postgres from `--pg-bin`; no browser row uses a supplied database or deployed server.
 
 ## Inputs and machine
@@ -71,7 +74,8 @@ Run builds and browser rows in a build Job rather than an issue pod.
 The driver puts `HOME`, `TMPDIR`, XDG directories, Go and Bun caches, and `PLAYWRIGHT_BROWSERS_PATH` under `--out/work`.
 It preserves supplied `GOMAXPROCS`, `GOGC` and `GOFLAGS`, defaulting to `6`, `60` and `-p=6`.
 It unsets inherited browser database URLs, deployed-server selection and alternate-process builds before starting.
-Both drivers source [`lib/dispatch-driver.sh`](lib/dispatch-driver.md) for checkout evidence, work isolation and shared commands.
+Both drivers source [`lib/dispatch-driver.sh`](lib/dispatch-driver.md) for checkout evidence, work isolation, the Playwright command and result copying.
+The shared commands keep the worker and reporter flags identical while this driver chooses each project, spec, report path and `results/<name>/` destination.
 
 For a pull request run:
 

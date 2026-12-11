@@ -195,6 +195,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [lib/dispatch-driver.sh](docs/lib/dispatch-driver.md)
 
+## [lib/witness-closure.ts](docs/lib/witness-closure.md)
+
 ## [lib/pack-plugin.sh](docs/lib/pack-plugin.md)
 
 ## [lib/install-plugin-profile.sh](docs/lib/install-plugin-profile.md)

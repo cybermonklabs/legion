@@ -5,26 +5,26 @@
 # sets commit; dispatch_driver_isolate_work sets work and pg_bin and exports the environment.
 # Each caller keeps its failure-status policy; dispatch_driver_log_check returns the step's status.
 
-# record supplies driver_name, so provenance refusals keep the calling driver's prefix.
-dispatch_driver_refuse() { printf '%s: %s\n' "$driver_name" "$*" >&2; exit 2; }
+# PREFIX is the calling driver's name, so a provenance refusal names that driver.
+dispatch_driver_refuse() { local prefix=$1; shift; printf '%s: %s\n' "$prefix" "$*" >&2; exit 2; }
 
 dispatch_driver_record() {
-  local path=$1 dirty file_hash blob_hash driver_name
-  driver_name=${path##*/}
-  driver_name=${driver_name%.sh}
+  local path=$1 dirty file_hash blob_hash prefix
+  prefix=${path##*/}
+  prefix=${prefix%.sh}
   commit=$(git -C "$root" rev-parse HEAD)
   dirty=$(git -C "$root" status --porcelain --untracked-files=all)
   file_hash=$(git -C "$root" hash-object "$root/$path")
   blob_hash=$(git -C "$root" rev-parse --verify "HEAD:$path" 2>/dev/null || printf missing)
   mkdir -p -- "$out"
   out=$(cd -- "$out" && pwd -P)
-  [[ ! -e $out/statuses ]] || dispatch_driver_refuse "$out already holds statuses; use a new output directory"
+  [[ ! -e $out/statuses ]] || dispatch_driver_refuse "$prefix" "$out already holds statuses; use a new output directory"
   printf 'repository=cybermonklabs/legion\npath=%s\ncommit=%s\nblob_hash=%s\nfile_hash=%s\nallow_dirty=%s\n' \
     "$path" "$commit" "$blob_hash" "$file_hash" "$allow_dirty" > "$out/driver.txt"
   printf '%s\n' "$dirty" > "$out/checkout-status.log"
   if [[ -n $dirty || $blob_hash != "$file_hash" ]]; then
     printf 'modified_checkout=1\n' >> "$out/driver.txt"
-    ((allow_dirty)) || dispatch_driver_refuse 'checkout or driver differs from HEAD; use --allow-dirty for a recorded pre-push run'
+    ((allow_dirty)) || dispatch_driver_refuse "$prefix" 'checkout or driver differs from HEAD; use --allow-dirty for a recorded pre-push run'
   else
     printf 'modified_checkout=0\n' >> "$out/driver.txt"
   fi
@@ -52,6 +52,28 @@ dispatch_driver_log_check() {
 }
 
 dispatch_driver_in_dir() { local dir=$1; shift; (cd -- "$dir" && "$@"); }
+
+# dispatch_driver_playwright DIR REPORT PROJECT SPEC PATTERN runs SPEC from DIR, the dispatch
+# package, in Playwright project PROJECT with one worker, --max-failures=0 and the list and JSON
+# reporters, writing the JSON report to REPORT. A nonempty PATTERN narrows the rows (--grep).
+dispatch_driver_playwright() {
+  local dir=$1 report=$2 project=$3 spec=$4 narrow=$5
+  local extra=()
+  if [[ -n $narrow ]]; then extra+=(--grep "$narrow"); fi
+  dispatch_driver_in_dir "$dir" env PLAYWRIGHT_JSON_OUTPUT_NAME="$report" \
+    bunx playwright test --config=e2e/playwright.config.ts --project="$project" --workers=1 \
+    --max-failures=0 --reporter=list,json "$spec" "${extra[@]}"
+}
+
+# dispatch_driver_keep_results DIR DEST copies the JSON results, error contexts and traces under
+# DIR/e2e/test-results, DIR being the dispatch package, into DEST with their paths.
+dispatch_driver_keep_results() {
+  local dir=$1 dest=$2
+  mkdir -p "$dest"
+  (cd -- "$dir" && find e2e/test-results \
+    \( -name '*.json' -o -name error-context.md -o -name trace.zip \) \
+    -exec cp --parents -- {} "$dest/" \;)
+}
 
 dispatch_driver_fetch_history() {
   local shallow=()
