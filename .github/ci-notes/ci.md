@@ -64,13 +64,16 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
     two-build job alone never starts them, whatever the plan wrote. Each runs under
     `continue-on-error`, so its failure reaches `answer` as the step's outcome, and the job cannot
     answer (below).
-- The graph checks are `lint`'s, not this job's: on every run `lint` runs, `//:gazelle_diff` through `//:lint_checks` checks that every Go package's `BUILD.bazel` matches Gazelle, and `bazel/test-inventory.sh` checks that every tracked test file belongs to a Bazel test target (or its explicit exclusion list).
+- The graph checks are `lint`'s, not this job's: on every run `lint` runs, `//:gazelle_diff` through `//:lint_checks` checks that every Go package's `BUILD.bazel` matches Gazelle.
+  Three separate always-whole units, `lint/image-trigger-paths`, `lint/workflow-graph` and `lint/test-inventory`, run the image-trigger, workflow-graph and test-inventory targets.
+  Each step prepares native query records, runs its one target with `bazel test` and gates HEAD and tracked state afterward.
+  The combined limits are the workflow graph step's 10 minutes, the inventory step's 2 minutes and, with no image-trigger step limit, the lint job's 30 minutes.
+  `.github/ci-notes/ci-job-lint.md` describes the targets and their order.
   A failure fails `lint`, which `ci-ok` requires.
-  Every job but pr-title, private-names and cancel-started waits on this job, and the two checks
-  would be most of its run time (100 to
-  104 s of 113 to 119 s, cold); `lint` sets Bazel up with its caches for its other checks already,
-  so there they cost only their own run time, and `lint` waits on this job too, so a run ends no
-  later.
+  Every job but pr-title, private-names and cancel-started waits on this job.
+  Keeping Gazelle and the inventory out of it avoids making them most of its run time (100 to 104 s of 113 to 119 s, cold).
+  `lint` already sets Bazel up with its caches for its other checks, so these checks cost only their own run time there.
+  `lint` waits on this job too, so a run ends no later.
 - `answer`: intersects the reached labels with each unit's patterns (marking a job whole when its
   `//.github/ci/jobs:<job>_steps` target was reached, and marking a single unit whole when one of
   its own `//.github/ci/jobs:<name>_steps` targets was reached, while the job's other units run

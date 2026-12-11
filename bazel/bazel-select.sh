@@ -232,12 +232,16 @@
 #                   cannot be known; a BAZEL_REACHED_DIR that holds no file is a failed download
 #                   of bazel-reached, since CI uploads no artifact of an empty directory); inputs,
 #                   the invocation verb's (command, startup-flags, flags, go-cpu-exec), which the
-#                   consumer hands that verb; runtime_id, the runtime-id
+#                   consumer hands that verb; graph, null without graph-checker, else its checker
+#                   name, one GRAPH_AUDIT_COMMANDS of the head's bazel/graph_records.bzl holds, and
+#                   bound_seconds from the step's timeout-minutes or, when absent, the job's, in
+#                   positive whole minutes, a part that does not resolve null and graph then
+#                   unresolved; runtime_id, the runtime-id
 #                   verb's of its workflow input; env, each env: of the workflow, sub-job and
 #                   step, a value null where it reads a fact the run does not give; forwarded,
 #                   for each bare --test_env=NAME of its flags, the value its env: gives,
 #                   `inherited` from the environment Bazel starts in, or `unresolved`;
-#                   unresolved, every field still unknown (an input, leg, changes, workflow,
+#                   unresolved, every field still unknown (an input, leg, changes, workflow, graph,
 #                   env.<level>.<NAME>, labels); complete, admitted true with labels and nothing
 #                   unresolved; cache_restore_paths, sorted resolved positive paths from admitted
 #                   actions/cache/restore steps before this step; and matrix, unresolved_matrix,
@@ -354,6 +358,7 @@ esac
 # of ci.yaml's jobs, which say the job each output selects, are .github/scripts/ci_ok_classes.py's.
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir:$script_dir/../.github/scripts${PYTHONPATH:+:$PYTHONPATH}" exec python3 - "$@" <<'PY'
 import argparse
+import ast
 import functools
 import hashlib
 import json
@@ -1370,10 +1375,22 @@ def run_detail(run, read):
                                  "gate": gate(step, context, f"step {index} of job {sub_id} of {path}"),
                                  "env": env_values(step.get("env"), context),
                                  "workflow": loose(written.get("workflow", ""), {"job": {"workflow_file_path": str(path)}}),
+                                 "graph-checker": loose(written.get("graph-checker", "")),
+                                 "graph-bound": loose(step.get("timeout-minutes", sub.get("timeout-minutes", ""))),
                                  **{name: loose(written.get(name, default)) for name, default in WORK_FIELDS.items()}}})
     return {**run, "setup_bazel_calls": calls, "steps": steps,
             "detail": {"gates": sub_job_admission(call_gates(read["callers"]), sub_id, sub, path, context),
                        "env": sub_job_env(path, sub, context)}}
+
+
+@functools.cache
+def graph_checkers():
+    """The preparation names, from the same literal definition graph-records.sh reads."""
+    module = ast.parse(Path("bazel/graph_records.bzl").read_text())
+    return next(ast.literal_eval(node.value) for node in module.body
+                if isinstance(node, ast.Assign)
+                and any(isinstance(target, ast.Name) and target.id == "GRAPH_AUDIT_COMMANDS"
+                        for target in node.targets))
 
 
 def pair_of(job, unit, run, step, units, answer_record, download, scratch, ask):
@@ -1392,6 +1409,17 @@ def pair_of(job, unit, run, step, units, answer_record, download, scratch, ask):
         unresolved.append("changes")
     if "${{" in detail["always-whole"]:
         unresolved.append("always-whole")
+    graph = None
+    checker, bound = detail["graph-checker"], detail["graph-bound"]
+    if checker:
+        try:
+            known = "${{" not in checker and checker in graph_checkers()
+        except (OSError, ValueError, SyntaxError, StopIteration):
+            known = False
+        minutes = int(bound) if re.fullmatch(r"[0-9]+", bound) else 0
+        graph = {"checker": checker if known else None, "bound_seconds": minutes * 60 or None}
+        if graph["checker"] is None or graph["bound_seconds"] is None:
+            unresolved.append("graph")
     runtime = None
     if "${{" in detail["workflow"]:
         unresolved.append("workflow")
@@ -1427,7 +1455,7 @@ def pair_of(job, unit, run, step, units, answer_record, download, scratch, ask):
             "step": {key: detail[key] for key in ("index", "id", "name")},
             "leg": leg, "patterns": units[job][unit]["patterns"], "admitted": admitted, "admission": admission,
             "source": source, "why": why, "legs": legs, "labels": labels,
-            "inputs": {name: step[name] for name in INVOCATION_FIELDS},
+            "inputs": {name: step[name] for name in INVOCATION_FIELDS}, "graph": graph,
             "runtime_id": runtime, "env": env, "forwarded": forwarded, "unresolved": unresolved,
             "cache_restore_paths": step["cache_restore_paths"],
             "complete": (admitted is True and source is not None and not unresolved

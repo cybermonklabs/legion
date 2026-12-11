@@ -27,6 +27,10 @@ description: >-
   each leg's targets through it too.
   With `always-whole: 'true'`, it skips the bazel-reached download and runs the unit whole on
   every run without a fail-open warning, for units such as //:lint_checks.
+  With `graph-checker`, an always-whole test step of one label runs bazel/graph-records.sh run:
+  that checker's preparation, then the same Bazel argv, then the final HEAD and tracked-state
+  gate, all under the step's timeout-minutes (else the job's), with the records in
+  `$RUNNER_TEMP/bazel-test/<job>-<unit>-<leg>.graph` beside the uploaded directory.
   Then,
   pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
   testlogs directory, test.xml, test.log and the test's own outputs, unzipped
@@ -79,6 +83,12 @@ inputs:
       the artifact or emitting a fail-open warning (for always-run units such as //:lint_checks).
     required: false
     default: "false"
+  graph-checker:
+    description: >-
+      The checker name in GRAPH_AUDIT_COMMANDS whose preparation and final gate wrap this unit's
+      test; empty for no graph preparation or gate.
+    required: false
+    default: ""
   flags:
     description: >-
       The unit's own Bazel flags after --config=ci (a configuration, --test_timeout, --test_env,
@@ -145,6 +155,7 @@ runs:
         GO_CPU_EXEC: ${{ inputs.go-cpu-exec }}
         LIST_ONLY: ${{ inputs.list-only }}
         ALWAYS_WHOLE: ${{ inputs.always-whole }}
+        GRAPH_CHECKER: ${{ inputs.graph-checker }}
         DOWNLOAD: ${{ steps.download.outcome }}
       run: |
         set -euo pipefail
@@ -162,6 +173,11 @@ runs:
           test | build) ;;
           *) echo "::error::bazel-test: command is $COMMAND, and a unit is run with test or build" >&2; exit 1 ;;
         esac
+        if [ -n "${GRAPH_CHECKER:-}" ] &&
+          { [ "$COMMAND" != test ] || [ "$ALWAYS_WHOLE" != true ] || [ "$LIST_ONLY" = true ]; }; then
+          echo "::error::bazel-test: graph-checker requires command test, always-whole true and no list-only" >&2
+          exit 1
+        fi
         out="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG"
         mkdir -p "$out"
         listed="$out/listed.txt"
@@ -194,6 +210,13 @@ runs:
             exit 0
           fi
         fi
+        if [ -n "${GRAPH_CHECKER:-}" ]; then
+          mapfile -t graph_targets < "$out/targets.txt"
+          if [ "${#graph_targets[@]}" -ne 1 ] || [[ ${graph_targets[0]} != //*:* ]]; then
+            echo "::error::bazel-test: graph-checker requires exactly one label in targets.txt" >&2
+            exit 1
+          fi
+        fi
         if [ ! -s "$out/targets.txt" ]; then
           echo "bazel-test: the unit's patterns expand to fewer targets than its $legs legs, and leg $LEG of $JOB/$UNIT takes none of them"
           exit 0
@@ -221,7 +244,12 @@ runs:
           jq -nc --arg name "$JOB-$UNIT-$LEG" '{name: $name}' >> "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl"
         fi
         [ -z "$cpu" ] || mkdir -p "$cpu"
-        bazel "${argv[@]}"
+        if [ -n "${GRAPH_CHECKER:-}" ]; then
+          bash "$GITHUB_WORKSPACE/bazel/graph-records.sh" run "$GRAPH_CHECKER" \
+            "$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG.graph" "$(git rev-parse --verify HEAD)" -- bazel "${argv[@]}"
+        else
+          bazel "${argv[@]}"
+        fi
 
     # Each target's testlogs directory, found by the test.log the BEP file names for it, so the
     # path holds whatever configuration the unit's flags chose.

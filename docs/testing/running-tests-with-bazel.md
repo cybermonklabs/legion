@@ -88,7 +88,7 @@ Otherwise it is 4 when preparation or the final gate is incomplete, and 0 when a
 Native BEP, compact logs and test results stay the only record of whether a test failed; the helper writes, merges and reads none of them.
 
 With `--timeout <seconds>`, the caller's bound for the whole check, the helper execs GNU `timeout -k 1 <seconds>` around all three steps.
-Without it the helper adds no timer; in CI the step's `timeout-minutes` bounds the check.
+Without it the helper adds no timer; in CI the step's `timeout-minutes`, or the job's when the step has none, bounds the check.
 Start the helper as the leader of a process group the caller owns, as `bazel/prepush.sh` starts each child.
 The exec keeps that process, so GNU timeout's own `setpgid` changes nothing and its signals reach the same group as the caller's `killpg`.
 When the bound ends the check, GNU timeout's status (124, or a kill one second later) means incomplete unless the native result files show a failure; a `native.exit` written before it stays.

@@ -38,7 +38,10 @@
 # is incomplete, never a FAIL for want of Docker. A pair none of whose targets runs here runs no
 # Bazel command, so it neither fails for want of a test target nor passes anything. A pair of the
 # build command, a compile check, runs whole. The pairs of one invocation and one environment are
-# one group, and each group is one Bazel command: the invocation verb's argv with --keep_going,
+# one group; a graph pair also groups by its checker and bound, apart from non-graph pairs.
+# Each graph group runs graph-records.sh run around preparation, its native test and its final
+# HEAD/tracked-state gate, with the effective source's bound in seconds covering all three.
+# Each group is one Bazel command: the invocation verb's argv with --keep_going,
 # the cache's output base, --batch, a compact execution log and a profile, and on a test command
 # --quality (.bazelrc's test:quality, which runs the tests tagged quality and not requires-docker
 # alone), in the pair's env: (its workflow's, its sub-job's and its step's), with
@@ -85,14 +88,17 @@
 # script then joins into it; PREPUSH_EVIDENCE_DIR (default <cache>/evidence/<H>/prepush.<random>)
 # receives head, the selection's files (select/) and bazel-diff's (affected/) before execution,
 # then each group's native files (bep.json, profile.json.gz, execution-log.binpb.zst, verdict.json),
-# argv and targets by atomic directory rename as that group ends. The final copy also retains an
-# interrupted group's files. runner.temp is <cache>/runner-temp, supplied to the evaluator, not
-# exported as RUNNER_TEMP. Each run holds <cache>/runner-temp.lock exclusively until exit and
-# empties the directory before use, so another run cannot remove its files. Only a step's GOCACHE
+# graph directory where present, argv and targets by atomic directory rename as that group ends.
+# The final copy also retains an interrupted group's files. runner.temp is <cache>/runner-temp,
+# supplied to the evaluator, not exported as RUNNER_TEMP. Each run holds <cache>/runner-temp.lock
+# exclusively until exit and empties the directory before use, so another run cannot remove its
+# files. Only a step's GOCACHE
 # strictly inside it, restored by CI before that step, links to persistent <cache>/go-caches;
 # its environment keeps CI's exact path. Every other runner.temp file starts absent.
 # The Bazel launcher also removes the run's bounded directory from PATH. A per-run path in an
-# action's environment changes its key, so equal inputs would not reuse a cached result.
+# action's environment changes its key, so equal inputs would not reuse a cached result. A graph
+# group's preparation finds that launcher both as BAZEL and first on PATH, and its queries take
+# the native invocation's startup flags beside the launcher's batch output base.
 # Nothing else of the caller's environment chooses anything: every GITHUB_*, ACTIONS_*, RUNNER_*,
 # CI and each variable the selection, the bazel-test action or this script reads as an input is
 # taken out first. When it ends, it removes its worktree and its directory, unless a native failure
@@ -277,7 +283,8 @@ INPUTS = ("CI", "CI_COMPARISON_KIND", "CI_TOOLS_MANIFEST", "BASE", "DAEMON_API_C
           "BAZEL", "BAZEL_DIFF", "BAZEL_SELECT_DIR", "BAZEL_REACHED_DIR", "BAZEL_AFFECTED_DIR",
           "COMMAND", "STARTUP_FLAGS", "FLAGS", "GO_CPU_EXEC", "LEGION_TEST_RUNTIME_ID",
           "BAZELISK_HOME", "BAZELISK_VERIFY_SHA256", "PREPUSH_BAZEL", "PREPUSH_BAZEL_RC",
-          "PREPUSH_OUTPUT_BASE", "PREPUSH_CACHE", "PREPUSH_EVIDENCE_DIR")
+          "PREPUSH_OUTPUT_BASE", "PREPUSH_CACHE", "PREPUSH_EVIDENCE_DIR", "PREPUSH_GRAPH_STARTUP_FLAGS",
+          "GRAPH_AUDIT_RECORDS", "GRAPH_AUDIT_HEAD")
 env = {name: value for name, value in os.environ.items()
        if not name.startswith(("GITHUB_", "ACTIONS_", "RUNNER_")) and name not in INPUTS}
 env.update(TMPDIR=str(scratch / "tmp"), HEAD=head, BASE=base, EVENT_FIELDS=str(scratch / "event-fields.json"),
@@ -425,6 +432,7 @@ def bazel_wrapper(tool_root):
                           for name, directory in (("disk_cache", "disk-cache"), ("repository_cache", "repository-cache"))))
     wrapper = scratch / "bounded/bazel"
     wrapper.write_text('''#!/usr/bin/env python3
+import json
 import os
 import sys
 args = sys.argv[1:]
@@ -433,6 +441,9 @@ index = next((i for i, word in enumerate(args) if word in commands), None)
 if index is None:
     sys.exit("prepush: unsupported Bazel command plumbing")
 startup = args[:index]
+# A graph group's preparation queries take the native invocation's startup flags.
+if args[index] in ("query", "cquery", "aquery") and os.environ.get("PREPUSH_GRAPH_STARTUP_FLAGS"):
+    args = [*json.loads(os.environ["PREPUSH_GRAPH_STARTUP_FLAGS"]), *args]
 extra = ["--nosystem_rc", "--nohome_rc", "--bazelrc=" + os.environ["PREPUSH_BAZEL_RC"]]
 if not any(word == "--batch" for word in startup):
     extra.append("--batch")
@@ -583,6 +594,12 @@ def groups_of(record, runner_temp):
         if inputs["command"] not in ("test", "build") or not isinstance(inputs["go-cpu-exec"], str):
             missing(f"{name}: unsupported invocation inputs {inputs}")
             continue
+        graph = pair.get("graph")
+        if graph is not None and not (
+                isinstance(graph, dict) and isinstance(graph.get("checker"), str) and graph["checker"]
+                and type(graph.get("bound_seconds")) is int and graph["bound_seconds"] > 0):
+            missing(f"{name}: its graph preparation and bound are not known here: {graph}")
+            continue
         if any(word.split("=", 1)[0] in ("--output_base", "--batch", "--nobatch") for word in inputs["startup-flags"]):
             missing(f"{name}: CI's startup flags conflict with this run's batch output base")
             continue
@@ -630,8 +647,8 @@ def groups_of(record, runner_temp):
                     and any(isinstance(path, str) and os.path.normpath(path) == normalized
                             for path in pair.get("cache_restore_paths") or [])):
                 go_caches.add(relative)
-        key = json.dumps([inputs, started], sort_keys=True)
-        group = grouped.setdefault(key, {"inputs": inputs, "env": started, "labels": [], "names": []})
+        key = json.dumps([inputs, started] if graph is None else [inputs, started, graph], sort_keys=True)
+        group = grouped.setdefault(key, {"inputs": inputs, "env": started, "graph": graph, "labels": [], "names": []})
         group["labels"].extend(label for label in labels if label not in group["labels"])
         group["names"].append(name)
     say(f"CI's bazel-test steps on this answer: {len(pairs)} on their legs; "
@@ -794,6 +811,17 @@ def execute(groups):
             preserve_group(directory)
             continue
         argv = [os.fsdecode(word) for word in raw.split(b"\0")[:-1]]
+        producer_argv = [env["BAZEL"], *argv]
+        graph = group["graph"]
+        if graph is not None:
+            # The record backend reads BAZEL; helpers that find it on PATH get the same bounded
+            # wrapper too. Its query startup options match the native invocation's.
+            step_env.update(BAZEL=env["BAZEL"],
+                            PATH=str(scratch / "bounded") + os.pathsep + step_env["PATH"],
+                            PREPUSH_GRAPH_STARTUP_FLAGS=json.dumps(inputs["startup-flags"]))
+            producer_argv = ["bash", workspace / "bazel/graph-records.sh", "run", "--timeout",
+                             str(graph["bound_seconds"]), graph["checker"], directory / "graph", head,
+                             "--", *producer_argv]
         # A regular, stable inode exists before the native follower starts. H's bootstrap installs
         # Linux binaries alone and refuses any other kernel, so a run that gets here is on Linux,
         # where the follower reads the BEP while Bazel writes it.
@@ -804,7 +832,7 @@ def execute(groups):
                 follower = start([reader, "verdict", "--command", command, "--requested", requested, "--follow",
                                   "--failure-marker", native_marker, bep],
                                  stdin=read_fd, stdout=output, stderr=sys.stderr)
-                producer = start([env["BAZEL"], *argv], step_env, stdin=subprocess.DEVNULL,
+                producer = start(producer_argv, step_env, stdin=subprocess.DEVNULL,
                                  stdout=sys.stderr, stderr=sys.stderr)
                 producer_status = finish(producer)
             except BaseException:
@@ -830,8 +858,29 @@ def execute(groups):
             if confirmed:
                 failed = group_failed = True
             gaps.extend(read_gaps)
-        if producer_status and not group_failed:
-            gaps.append(f"Bazel exited {producer_status} with no failed check in its build events")
+        if producer_status:
+            if graph is not None:
+                # Each part's exit file exists only once that part finished (graph-records.sh run).
+                parts = []
+                for part in ("prepare", "native", "verify"):
+                    try:
+                        part_status = int((directory / "graph" / f"{part}.exit").read_text().strip())
+                    except FileNotFoundError:
+                        parts.append(f"{part} did not finish (no {part}.exit)")
+                    except (OSError, ValueError) as error:
+                        parts.append(f"{part}.exit unreadable: {error}")
+                    else:
+                        if part_status:
+                            parts.append(f"{part} exited {part_status}")
+                # GNU timeout exits 124 when the bound ends the check. 137 is a SIGKILL: timeout's
+                # -k kill after the bound, or any other kill (the kernel's OOM killer included).
+                ended = ("; the check's bound ended it" if producer_status == 124
+                         else "; SIGKILL ended it (the bound's kill or another kill)" if producer_status == 137
+                         else f"; signal {-producer_status} ended it" if producer_status < 0 else "")
+                gaps.append(f"graph check {graph['checker']} exited {producer_status}{ended}: "
+                            + ("; ".join(parts) or "all parts recorded exit 0"))
+            elif not group_failed:
+                gaps.append(f"Bazel exited {producer_status} with no failed check in its build events")
         for name in ("bep.json", "profile.json.gz", "execution-log.binpb.zst"):
             path = directory / name
             if not path.is_file() or path.stat().st_size == 0:

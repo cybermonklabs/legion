@@ -84,6 +84,18 @@
 #     keep the caller's GITHUB_*, RUNNER_* and CI
 #   the worktree, its registration and the scratch directory are removed at the end | keep the
 #     scratch directory
+#   graph pairs (lint/graph in the graph cases, whose checkers are fixture scripts that query
+#     through bazel_patterns.py's record backend) group apart from each other and from an ordinary
+#     pair of equal inputs and environment, while ordinary pairs still merge | key graph pairs by
+#     inputs and environment alone
+#   a graph group runs the real graph-records.sh with --timeout <bound>, its checker, its own
+#     directory, H and the unchanged native argv, and its preparation queries reach the bounded
+#     launcher through BAZEL and PATH with the native startup flags | run the native argv directly
+#   a failed preparation is incomplete and starts no native test | read the helper's 4 as FAIL
+#   a confirmed native FAIL stays FAIL when the final gate is incomplete | let the gate's gap
+#     outrank the native failure
+#   a bound that ends preparation is incomplete, naming the bound and each unfinished part |
+#     read a timeout as PASS or FAIL
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/test-lib.sh
@@ -168,11 +180,13 @@ if mode in ("docker", "docker-fail"):
     TAGS["//later:quality"] = ["quality", "requires-docker"]
 if mode in ("untagged-output", "untagged-admission"):
     TAGS["//checks:quality"] = TAGS["//later:quality"] = []
+if mode.startswith("graph-"):
+    TAGS["//later:quality"] = []
 # The tests a quality run may request: quality checks that need no Docker.
 RUNNABLE = {label for label, tags in TAGS.items() if "quality" in tags and "requires-docker" not in tags}
 WATCHED = ("PATH", "TMPDIR", "BASE", "HEAD", "NO_BASE_REASON", "CI_COMPARISON_KIND", "LEGION_TEST_RUNTIME_ID",
            "PRECEDENCE", "FORWARDED", "READS_BASE", "GITHUB_EVENT_NAME", "GITHUB_ACTIONS", "CI",
-           "GITHUB_OUTPUT", "RUNNER_TEMP", "GOCACHE")
+           "GITHUB_OUTPUT", "RUNNER_TEMP", "GOCACHE", "GRAPH_AUDIT_RECORDS", "GRAPH_AUDIT_HEAD", "BAZEL")
 
 
 def flag(name):
@@ -323,6 +337,13 @@ assert "//slow:suite" not in requested, "the consumer ran the lane a pull reques
 assert "--config=quality" in flags, "the consumer ran a test command without the quality configuration"
 assert set(requested) <= RUNNABLE, f"the consumer requested a test that is no quality check or needs Docker: {sorted(set(requested) - RUNNABLE)}"
 first, later = "//checks:quality" in requested, "//later:quality" in requested
+if mode.startswith("graph-") and os.environ.get("GRAPH_AUDIT_RECORDS"):
+    records = Path(os.environ["GRAPH_AUDIT_RECORDS"])
+    assert records.parent == Path(targets).parent / "graph"
+    assert any(records.glob("*/*/request")), "native test started without published records"
+    assert os.environ["GRAPH_AUDIT_HEAD"] == os.environ["HEAD"]
+    if mode == "graph-gate-fail":
+        Path("source.txt").write_text("native tracked edit\n")
 if mode == "incremental-evidence" and later:
     evidence = Path(os.environ["PROBE_EVIDENCE"])
     group = evidence / "groups/1"
@@ -347,7 +368,7 @@ for name in ("--profile", "--execution_log_compact_file"):
     Path(flag(name)).write_text("native fixture evidence\n")
 # The target that fails, where one does: //checks:quality, the first group's, or //later:quality
 # where the interruption follows its failure.
-failing = ("//checks:quality" if mode in ("failed-check", "fail-then-incomplete", "docker-fail", "fail-then-interrupted")
+failing = ("//checks:quality" if mode in ("failed-check", "fail-then-incomplete", "docker-fail", "fail-then-interrupted", "graph-gate-fail")
            else "//later:quality" if mode == "interrupted-fail" else None)
 failed = failing in requested
 bep = Path(flag("--build_event_json_file"))
@@ -424,6 +445,7 @@ repo() {
   root="$work/$name"
   mkdir -p "$root/bazel" "$root/.github/scripts" "$root/.github/actions/setup-bazel" "$root/.github/workflows"
   cp "$script_dir/bazel-select.sh" "$script_dir/bazel_patterns.py" "$script_dir/event-outputs.jq" "$root/bazel/"
+  cp "$script_dir/graph-records.sh" "$script_dir/graph_records.bzl" "$root/bazel/"
   cp "$script_dir/../.github/scripts/ci-ok-classes.jq" "$script_dir/../.github/scripts/ci_ok_classes.py" \
     "$script_dir/../.github/scripts/ci_router_outputs.py" "$script_dir/../.github/scripts/fetch-depth-if-shallow.sh" \
     "$root/.github/scripts/"
@@ -570,6 +592,71 @@ YAML
           changes: ${{ inputs.ci-ok-changes }}
           flags: --config=slow
 YAML
+  if [[ $mode == graph-* ]]; then
+    cat > "$root/bazel/fixture-graph.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[ -z "${GRAPH_AUDIT_RECORDS+x}" ] && [ -z "${GRAPH_AUDIT_HEAD+x}" ]
+python3 - <<'PY'
+import json
+import os
+import shutil
+import signal
+with open(os.environ["PROBE_GRAPH"], "a") as output:
+    output.write(json.dumps({"bazel": os.environ["BAZEL"], "path_bazel": shutil.which("bazel")}) + "\n")
+if open("case").read().strip() == "graph-bound":
+    signal.pause()
+PY
+if [ "$(cat case)" = graph-preparation ]; then
+  touch "$BAZEL_PATTERNS_STAGING/.recording-failed"
+  exit 70
+fi
+python3 bazel/bazel_patterns.py query -- //checks:quality
+SH
+    cp "$root/bazel/fixture-graph.sh" "$root/bazel/test-inventory.sh"
+    cp "$root/bazel/fixture-graph.sh" "$root/.github/scripts/check-image-trigger-paths.sh"
+    cat > "$root/.github/workflows/ci-job-lint.yaml" <<'YAML'
+on:
+  workflow_call:
+    inputs:
+      ci-ok-changes:
+        type: string
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    env:
+      BAZEL_UNIT: lint/graph
+      BAZEL_TARGETS: //checks:quality
+    steps:
+      - uses: ./.github/actions/setup-bazel
+      - &step
+        uses: ./.github/actions/bazel-test
+        with: &inputs
+          job: lint
+          unit: graph
+          workflow: ${{ job.workflow_file_path }}
+          changes: ${{ inputs.ci-ok-changes }}
+          always-whole: 'true'
+          startup-flags: --host_jvm_args=-Xmx1g
+          flags: --config=workflow-quality
+          graph-checker: test_inventory
+YAML
+    if [ "$mode" = graph-groups ]; then
+      cat >> "$root/.github/workflows/ci-job-lint.yaml" <<'YAML'
+      - <<: *step
+        with:
+          <<: *inputs
+          graph-checker: check_image_trigger_paths
+      - &plain
+        <<: *step
+        with:
+          <<: *inputs
+          graph-checker: ""
+      - *plain
+YAML
+    fi
+  fi
   git_at "$root" init -q
   git_at "$root" add -A
   git_at "$root" commit -qm base
@@ -610,12 +697,14 @@ run_case() {
   : > "$root/setup.log"
   : > "$root/affected.log"
   : > "$root/git.jsonl"
+  : > "$root/graph.jsonl"
   status=0
   (cd "$root" && "${fixture_env[@]}" "PATH=$work/bin:$PATH" \
     "PREPUSH_CACHE=$root/cache" "PREPUSH_SCRATCH_PARENT=$root/scratch-parent" \
     "PREPUSH_FAILURE_MARKER=$root/failures" "PROBE_LOG=$root/bazel.jsonl" \
     "PROBE_READER_LOG=$root/reader.log" "PROBE_BIN=$root/probe-bin" "PROBE_SETUP=$root/setup.log" \
     "PROBE_AFFECTED=$root/affected.log" "PROBE_NATIVE=$native_reader" "PROBE_GIT_LOG=$root/git.jsonl" \
+    "PROBE_GRAPH=$root/graph.jsonl" \
     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=fixture.kept GIT_CONFIG_VALUE_0=kept GIT_TERMINAL_PROMPT=0 "$@" \
     "${command[@]}") > "$root/stdout" 2> "$root/stderr" || status=$?
   out=$(cat "$root/stderr")
@@ -1170,5 +1259,76 @@ check 'fail-then-interrupted: the stand-in of group 2 signalled, and the cleanup
 check 'fail-then-interrupted: exits 1 with its FAIL line after the interruption, group 1 FAIL, and no PASS' \
   "$(is "$status/$(contains "$out" '^prepush: FAIL$')/$(contains "$out" '^prepush: group 1: FAIL$')/$(contains "$out" '^prepush: INCOMPLETE: interrupted;')/$(contains "$out" '^prepush: PASS$')" 1/true/true/true/false)"
 check "fail-then-interrupted: the failed target's native record is in PREPUSH_FAILURE_MARKER" "$(is "$(marker_label)" //checks:quality)"
+
+echo "case: graph-groups: graph context separates equal invocations while ordinary pairs still merge"
+repo graph-groups
+run_case tip GRAPH_AUDIT_RECORDS=/caller/records GRAPH_AUDIT_HEAD=caller-head
+check 'two graph pairs and two ordinary pairs make three passing groups' \
+  "$(is "$status/$(rows "len(tests) == 3")/$(grep -c '^prepush: group [123]: PASS$' "$root/stderr")" 0/true/3)"
+check 'all native argv retain the invocation flags and their own requested files and outputs' \
+  "$(rows "len(tests) == 3 and len({next(w for w in t['argv'] if w.startswith('--target_pattern_file=')) for t in tests}) == 3 and all(t['requested'] == ['//checks:quality'] and '--host_jvm_args=-Xmx1g' in t['argv'] and '--config=workflow-quality' in t['argv'] and '--config=quality' in t['argv'] for t in tests)")"
+check 'each graph group keeps all three exit files and records, while the ordinary group has no graph directory' \
+  "$(is "$(cat "$evidence/groups/1/graph/prepare.exit" "$evidence/groups/1/graph/native.exit" "$evidence/groups/1/graph/verify.exit" "$evidence/groups/2/graph/prepare.exit" "$evidence/groups/2/graph/native.exit" "$evidence/groups/2/graph/verify.exit" | tr '\n' ' ')/$(is_true test -d "$evidence/groups/3/graph")" '0 0 0 0 0 0 /false')"
+check 'each checker receives only its published records and H, and ordinary Bazel receives neither' \
+  "$(rows "tests[0]['env']['GRAPH_AUDIT_RECORDS'].endswith('/groups/1/graph/records') and tests[1]['env']['GRAPH_AUDIT_RECORDS'].endswith('/groups/2/graph/records') and all(t['env']['GRAPH_AUDIT_HEAD'] == '$head' for t in tests[:2]) and tests[2]['env']['GRAPH_AUDIT_RECORDS'] is None and tests[2]['env']['GRAPH_AUDIT_HEAD'] is None")"
+check 'preparation queries use the bounded wrapper, native output base and native startup flags' \
+  "$(rows "len([r for r in rows if r['command'] == 'query' and '--host_jvm_args=-Xmx1g' in r['argv']]) == 2 and all(next(w for w in r['argv'] if w.startswith('--output_base=')) == next(w for w in tests[0]['argv'] if w.startswith('--output_base=')) for r in rows)")"
+check 'BAZEL and PATH both give preparation the same bounded wrapper' \
+  "$(python3 - "$root/graph.jsonl" <<'PY'
+import json
+import sys
+rows = [json.loads(line) for line in open(sys.argv[1])]
+print(str(len(rows) == 2 and all(row["bazel"] == row["path_bazel"] and row["bazel"].endswith("/bounded/bazel") for row in rows)).lower())
+PY
+)"
+
+echo "case: graph-preparation: incomplete preparation starts no native Bazel"
+repo graph-preparation
+run_case tip
+check 'preparation failure is incomplete, not FAIL, and starts no native test' \
+  "$(is "$status/$(executed)/$(contains "$out" 'prepare exited 4; native did not finish (no native.exit); verify did not finish (no verify.exit)')/$(contains "$out" '^prepush: FAIL$')" '3/[]/true/false')"
+check 'only preparation has a finished exit file' \
+  "$(is "$(cat "$evidence/groups/1/graph/prepare.exit")/$(is_true test -e "$evidence/groups/1/graph/native.exit")/$(is_true test -e "$evidence/groups/1/graph/verify.exit")" 4/false/false)"
+
+echo "case: graph-gate-fail: a native failure survives an incomplete final gate"
+repo graph-gate-fail
+run_case tip
+check 'confirmed native failure stays FAIL and the graph gap names its failed final gate' \
+  "$(is "$status/$(marker_label)/$(contains "$out" '^prepush: group 1: FAIL$')/$(contains "$out" 'native exited 3; verify exited 4')" '1///checks:quality/true/true')"
+check 'native and gate exit evidence are retained together' \
+  "$(is "$(cat "$evidence/groups/1/graph/native.exit")/$(cat "$evidence/groups/1/graph/verify.exit")" 3/4)"
+
+echo "case: graph-bound: the combined bound ends preparation without a native failure"
+repo graph-bound
+mkdir -p "$root/clock"
+real_timeout=$(command -v timeout)
+# Only the graph's 60-second timer is accelerated. Other bounds and GNU timeout's process-group
+# and exit behavior stay real; the probe records exactly what the consumer passed the helper.
+cat > "$root/clock/timeout" <<'SH'
+#!/usr/bin/env bash
+if [ "$#" -ge 7 ] && [ "$1/$2/$3" = '-k/1/60' ] && [[ $5 == */bazel/graph-records.sh ]] && [ "$6" = run ]; then
+  printf '%s\0' "$@" >> "$PROBE_BOUND"
+  shift 3
+  exec "$PROBE_TIMEOUT" -k 1 0.5 "$@"
+fi
+exec "$PROBE_TIMEOUT" "$@"
+SH
+chmod +x "$root/clock/timeout"
+run_case tip "PATH=$root/clock:$work/bin:$PATH" "PROBE_TIMEOUT=$real_timeout" "PROBE_BOUND=$root/bound"
+check 'the helper receives the effective bound, checker, own directory, H and unchanged native command' \
+  "$(python3 - "$root/bound" "$evidence/groups/1/argv" "$head" <<'PY'
+from pathlib import Path
+import sys
+args = [word.decode() for word in Path(sys.argv[1]).read_bytes().split(b"\0")[:-1]]
+native = [word.decode() for word in Path(sys.argv[2]).read_bytes().split(b"\0")[:-1]]
+print(str(args[:4] == ["-k", "1", "60", "bash"]
+          and args[4].endswith("/bazel/graph-records.sh")
+          and args[5:7] == ["run", "test_inventory"]
+          and args[7].endswith("/groups/1/graph") and args[8:10] == [sys.argv[3], "--"]
+          and args[10].endswith("/bounded/bazel") and args[11:] == native).lower())
+PY
+)"
+check 'the bound is incomplete, never FAIL or PASS, and reports unfinished parts' \
+  "$(is "$status/$(executed)/$(contains "$out" "the check's bound ended it: prepare did not finish (no prepare.exit); native did not finish (no native.exit); verify did not finish (no verify.exit)")/$(contains "$out" '^prepush: FAIL$\|^prepush: PASS$')" '3/[]/true/false')"
 
 summary 'bazel/prepush.sh'

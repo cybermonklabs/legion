@@ -28,8 +28,20 @@ ShellCheck is a separate pooled command with its own verdict.
 The `lint/go-notices` unit runs the Go release notice and release-path targets when `changes` did not succeed or its `go_notices` output is true.
 Each of these Bazel steps uses `always-whole: 'true'`.
 
-The image trigger check, the inventory cases of `.github/scripts/ci-bazel-jobs.test.sh` and `bazel/test-inventory.sh` also ask Bazel about the tree.
-One Bazel server runs one command at a time, and a second command waits for the first, so these steps run one after another while both pools work.
+Three dedicated always-whole units run the timed graph checks after setup-bazel:
+
+- `lint/image-trigger-paths` runs `//.github/scripts:check_image_trigger_paths`.
+
+- `lint/workflow-graph` runs `//.github/scripts:ci_bazel_jobs_graph`.
+
+- `lint/test-inventory` runs `//bazel:test_inventory`.
+
+Each step uses the bazel-test action's `graph-checker` input to run preparation, the native `bazel test` of its one target and the final HEAD/tracked-state gate through `bazel/graph-records.sh run`.
+Preparation publishes the native query records before the test; the test replays only that checker's records.
+The workflow graph's 10-minute step limit and the inventory's 2-minute step limit each cover all three parts.
+The image-trigger step has no step limit and remains under the lint job's 30-minute limit.
+The shared effective source exports each checker's identity and its bound to the pre-push consumer, which keeps the units in separate groups and applies the same combined bound.
+One Bazel server runs one command at a time, so these steps run one after another while both pools work.
 Both waits come after them, before the quality-report upload and check-run post, and before "Keep the bun test reports".
 
 ## Why the quality report reads a worktree of HEAD

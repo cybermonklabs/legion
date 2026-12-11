@@ -54,6 +54,8 @@ filegroup(
         "//.github/scripts:ci_router_outputs.py",
         "//bazel:bazel-select.sh",
         "//bazel:bazel_patterns.py",
+        "//bazel:graph-records.sh",
+        "//bazel:graph_records.bzl",
     ],
 )
 

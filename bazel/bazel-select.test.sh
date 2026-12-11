@@ -1552,6 +1552,8 @@ effective_repo() {
   write_effective_router "$root"
   printf '# images\n' > "$root/.github/ci-images.yaml"
   printf '# tools\n' > "$root/.github/ci-tools.yaml"
+  mkdir -p "$root/bazel"
+  cp "$script_dir/graph_records.bzl" "$root/bazel/"
   git -C "$root" add -A && git -C "$root" commit -qm 'the effective router' && git -C "$root" tag -f base >/dev/null
   echo "$root"
 }
@@ -1730,6 +1732,85 @@ check "always-whole ignores a one-target subset file: whole, no warning reason, 
   "$(is "$effective_status/$(jq -c '[.source, .why, .complete]' <<<"$always_pair")" '0/["whole",null,true]')"
 check "  still expanding every target of the unit, not the file's subset" \
   "$(is "$(jq -r '.labels[]' <<<"$always_pair")" "$all_tools")"
+
+echo "case: graph execution facts come from the step and job, and always-whole ignores the reached file"
+root=$(effective_repo effective-graph)
+change "$root" packages/daemon/internal/lookpath/lookpath.go
+run_select "$root" local '{}' go-leaf
+cat > "$root/.github/workflows/ci-job-lint.yaml" <<'YAML'
+on:
+  workflow_call:
+    inputs:
+      ci-ok-changes:
+        type: string
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    env:
+      BAZEL_UNIT: lint/graph
+      BAZEL_TARGETS: //packages/daemon/internal/textcheck:textcheck_test
+    steps:
+      - &graph
+        id: step-bound
+        uses: ./.github/actions/bazel-test
+        timeout-minutes: ${{ 2 }}
+        with: &inputs
+          job: lint
+          unit: graph
+          workflow: ${{ job.workflow_file_path }}
+          changes: ${{ inputs.ci-ok-changes }}
+          always-whole: 'true'
+          graph-checker: test_inventory
+      - id: inherited-bound
+        uses: ./.github/actions/bazel-test
+        with: *inputs
+      - <<: *graph
+        id: unknown-checker
+        with:
+          <<: *inputs
+          graph-checker: not-a-checker
+      - <<: *graph
+        id: unresolved-checker
+        with:
+          <<: *inputs
+          graph-checker: ${{ steps.choose.outputs.checker }}
+      - <<: *graph
+        id: unresolved-bound
+        timeout-minutes: ${{ steps.choose.outputs.minutes }}
+      - <<: *graph
+        id: zero-bound
+        timeout-minutes: 0
+      - <<: *graph
+        id: fractional-bound
+        timeout-minutes: 1.5
+      - <<: *graph
+        id: empty-bound
+        timeout-minutes:
+      - <<: *graph
+        id: ordinary
+        with:
+          <<: *inputs
+          graph-checker: ""
+YAML
+mkdir -p "$root.run/reached/lint"
+printf '//tools/models/cmd/models:models_test\n' > "$root.run/reached/lint/graph.1.txt"
+run_effective "$root"
+check "graph facts resolve a step's limit expression to seconds, and a step with no limit takes the job's" \
+  "$(is "$effective_status/$(pair lint | jq -sc '[.[] | select(.step.id == "step-bound" or .step.id == "inherited-bound") | [.graph, .complete]]')" \
+    '0/[[{"bound_seconds":120,"checker":"test_inventory"},true],[{"bound_seconds":540,"checker":"test_inventory"},true]]')"
+check "an unknown or unresolved checker and an unresolved, zero, fractional or empty bound leave graph unresolved, its unknown part null" \
+  "$(is "$(pair lint | jq -sc '[.[] | select(.step.id | test("^(unknown-checker|unresolved-checker|unresolved-bound|zero-bound|fractional-bound|empty-bound)$")) | [.graph, (.unresolved | index("graph") != null), .complete]]')" \
+    '[[{"bound_seconds":120,"checker":null},true,false],[{"bound_seconds":120,"checker":null},true,false],[{"bound_seconds":null,"checker":"test_inventory"},true,false],[{"bound_seconds":null,"checker":"test_inventory"},true,false],[{"bound_seconds":null,"checker":"test_inventory"},true,false],[{"bound_seconds":null,"checker":"test_inventory"},true,false]]')"
+check "a step without graph preparation has an explicit null graph and remains complete" \
+  "$(is "$(pair lint | jq -c 'select(.step.id == "ordinary") | [has("graph"), .graph, .complete]')" '[true,null,true]')"
+check "the always-whole graph unit ignores the downloaded subset and takes its own one target" \
+  "$(is "$(pair lint | jq -sc 'all(.[]; .source == "whole" and .labels == ["//packages/daemon/internal/textcheck:textcheck_test"])')" true)"
+rm "$root.run/reached/lint/graph.1.txt"
+run_effective "$root"
+check "the same graph unit also resolves whole with no file for its leg" \
+  "$(is "$(pair lint | jq -c 'select(.step.id == "step-bound") | [.source, .labels, .complete]')" \
+    '["whole",["//packages/daemon/internal/textcheck:textcheck_test"],true]')"
 
 echo "case: effective on a held-back lane: a pull request without its label does not admit it, one with the label does, and a local run, a pull request with no labels, does not"
 root=$(effective_repo effective-lane)
@@ -1918,7 +1999,7 @@ done
 # action_out (its output), ran (the targets bazel test was handed) and labels (the labels output it
 # wrote, empty if none).
 run_action_step() {
-  local run=$1 changes=$2 leg=$3 list_only=${4:-false} download=${5:-success} always_whole=${6:-false}
+  local run=$1 changes=$2 leg=$3 list_only=${4:-false} download=${5:-success} always_whole=${6:-false} checker=${7:-} command=${8:-test}
   : > "$run/ran.log"
   : > "$run/ran.txt"
   : > "$run/output"
@@ -1927,8 +2008,8 @@ run_action_step() {
     env PATH="$action_bin:$PATH" BAZEL="$action_bin/bazel" STAND_IN="$work/bazel" STUB_LOG="$run/queries.log" \
       STUB_TESTS="$testdata/tests.txt" RAN_LOG="$run/ran.log" RAN_TARGETS="$run/ran.txt" RUNNER_TEMP="$run" \
       GITHUB_ACTION_PATH="$script_dir/../.github/actions/bazel-test" GITHUB_WORKSPACE="$action_root" \
-      GITHUB_OUTPUT="$run/output" JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND=test WORKFLOW_FILE=.github/workflows/ci.yaml \
-      GO_CPU_EXEC= LIST_ONLY="$list_only" ALWAYS_WHOLE="$always_whole" DOWNLOAD="$download" CHANGES="$changes" \
+      GITHUB_OUTPUT="$run/output" JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND="$command" WORKFLOW_FILE=.github/workflows/ci.yaml \
+      GO_CPU_EXEC= GRAPH_CHECKER="$checker" LIST_ONLY="$list_only" ALWAYS_WHOLE="$always_whole" DOWNLOAD="$download" CHANGES="$changes" \
       bash --noprofile --norc -eo pipefail "$action_step" 2>&1) || action_status=$?
   ran=$(cat "$run/ran.txt")
   labels=$(sed -n 's/^labels=//p' "$run/output")
@@ -1981,6 +2062,20 @@ run_action_step "$run" "$SUCCEEDED" 1 false success true
 check "always-whole ignores the downloaded subset and runs its share of the whole unit" \
   "$(is "$action_status/$ran" "0/$(leg_share "$DAEMON_LEGS_WHOLE" 3 1)")"
 check "  still without a fail-open warning" "$(is "$(contains "$action_out" '::warning::')" false)"
+
+for invalid in command whole list labels; do
+  run="$work/action-graph-$invalid"
+  mkdir -p "$run"
+  graph_command=test graph_whole=true graph_list=false
+  case "$invalid" in
+    command) graph_command=build ;;
+    whole) graph_whole=false ;;
+    list) graph_list=true ;;
+  esac
+  run_action_step "$run" "$SUCCEEDED" 1 "$graph_list" skipped "$graph_whole" test_inventory "$graph_command"
+  check "graph-checker refuses $invalid before any native Bazel run" \
+    "$(is "$action_status/$ran/$(contains "$action_out" '::error::bazel-test: graph-checker requires')" '1//true')"
+done
 # The download succeeded and holds no file for this leg, as for a leg of a fixed matrix wider than
 # the legs the answer gave the unit: the other legs run every reached target, and this one its
 # share of the unit whole.

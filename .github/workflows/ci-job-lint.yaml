@@ -25,9 +25,9 @@ name: CI job lint
 # module cache while the restore extracts into it.
 # The boundary step ends before the quality report is queued, since it replaces the directory the
 # report runs golangci-lint from, and concurrent runs contend for golangci-lint's execution lock.
-# After every pooled command is queued, the Bazel test actions run the migrated checks, and the
-# graph-audit steps query the tree. One Bazel server runs those commands one at a time while the
-# pools work.
+# After every pooled command is queued, the Bazel test actions run the migrated checks. Each
+# graph unit prepares its native query records before its test and gates HEAD and tracked state
+# afterward. One Bazel server runs those commands one at a time while the pools work.
 # The report-only quality report runs in a second pool of its own, in
 # $RUNNER_TEMP/harness-pool/quality, a directory the job's pool does not read, with a wait of its
 # own under continue-on-error: it runs beside the required checks, and nothing it does, a failure,
@@ -93,6 +93,12 @@ jobs:
       BAZEL_TARGETS_2: //:lint_checks
       BAZEL_UNIT_3: lint/daemon-api-contract
       BAZEL_TARGETS_3: //.github/scripts:check_daemon_api_contract
+      BAZEL_UNIT_4: lint/image-trigger-paths
+      BAZEL_TARGETS_4: //.github/scripts:check_image_trigger_paths
+      BAZEL_UNIT_5: lint/workflow-graph
+      BAZEL_TARGETS_5: //.github/scripts:ci_bazel_jobs_graph
+      BAZEL_UNIT_6: lint/test-inventory
+      BAZEL_TARGETS_6: //bazel:test_inventory
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -434,17 +440,22 @@ jobs:
           always-whole: 'true'
 
       - name: Check image triggers cover every image input
-        env:
-          CHECK_CLASS: quality
-        run: .github/scripts/check-image-trigger-paths.sh
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: lint
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: image-trigger-paths
+          always-whole: 'true'
+          graph-checker: check_image_trigger_paths
 
       # The inventory cases over this head's workflows and graph: every job an output selects has
       # its units, each modelled job's step files are its _steps target's, each directory a step
       # reads whole is its job's, no directory REPO.bazel ignores holds a tracked file, every test
       # target is in a unit some job runs, the tree aggregates are whole, the lock files and pins
-      # are inputs of the targets that read them, and the Go name lists are current. They ask
-      # Bazel about the tree, so they run here, beside Bazel, and in no Bazel test; the remaining
-      # case, bazel/test-inventory.sh, is the next graph check below.
+      # are inputs of the targets that read them, and the Go name lists are current. Preparation
+      # asks Bazel about the tree, the unit's test replays those records, and a final gate checks
+      # HEAD and tracked state. The remaining case, bazel/test-inventory.sh, is the next unit below.
       # Its bound: six of the cases took 202 s in a pod of two shared CPUs (17, 14, 2, 26, 35 and
       # 108 s), once each case asks Bazel a few whole-graph queries in place of one a pattern, a
       # job, a unit or an input, and the other two 38 s (every-test-target-in-a-unit) and 27 s
@@ -454,9 +465,14 @@ jobs:
       # a load, cold).
       - name: Check every job's units, step files, lock and pin inputs and Go name lists against the Bazel graph
         timeout-minutes: 10
-        env:
-          CHECK_CLASS: quality
-        run: .github/scripts/ci-bazel-jobs.test.sh every-job-has-a-class every-step-file-declared step-directories-declared ignored-directories-untracked every-test-target-in-a-unit tree-aggregates-complete lock-inputs pin-inputs go-name-lists
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: lint
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: workflow-graph
+          always-whole: 'true'
+          graph-checker: ci_bazel_jobs_graph
 
       # A test file in no target fails lint, so ci-ok fails the run. The inventory runs here, on
       # lint's Bazel and its caches, and not in the first job, which every other job waits on.
@@ -464,9 +480,14 @@ jobs:
 
       - name: Check every test file is in a Bazel test target
         timeout-minutes: 2
-        env:
-          CHECK_CLASS: quality
-        run: bazel/test-inventory.sh
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: lint
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: test-inventory
+          always-whole: 'true'
+          graph-checker: test_inventory
 
       # The verdict on the commands the steps above queued in the job's pool: it waits for the last
       # of them, prints each one's log in a group of its own with its wall and CPU seconds, and
