@@ -6,7 +6,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/forcedorder",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",
     ],
