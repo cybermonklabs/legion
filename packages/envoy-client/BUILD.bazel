@@ -254,6 +254,10 @@ bun_test(
         # doc-edit` sends for a paragraph inside a requirement lands the markdown inside that
         # requirement, which the server's own Go rows of that route cannot show for the CLI.
         ("typed_block_insert", "src/__tests__/typed-block-insert.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
+        # A retired document over the same real CLI and real Dispatch: the CLI reads a document the
+        # pre-mortem conversion retired by its slug, its whole id and a pinned version, and prints
+        # that it is retired, while the issue's lists leave it out and a write to it is refused.
+        ("retired_document_read", "src/__tests__/retired-document-read.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
         ("result_role", "src/__tests__/result-role.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
     ]
 ]
@@ -276,7 +280,7 @@ filegroup(
 )
 
 # The test helpers the exports map names (@legion/envoy-client/test/*), which the suites of other
-# packages import, beside the sources and @legion/test-fixtures, which they import.
+# packages import, beside their runtime inventory, the sources and @legion/test-fixtures.
 filegroup(
     name = "test_support",
     srcs = glob(
@@ -285,6 +289,7 @@ filegroup(
     ) + [
         ":srcs",
         "//packages/contracts:api_documents",
+        "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/test-fixtures:srcs",
     ],
     visibility = ["//visibility:public"],

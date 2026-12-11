@@ -7,12 +7,10 @@ load("//bazel/sh:defs.bzl", "harness_test")  # keep
 ALONE = [
     "TestAProcessReportsASilentNATSCutWithinSeconds",
     "TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce",
-    "TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering",
     "TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering",
     "TestHealthzAnswersWhilePostgresStopsAnswering",
     "TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument",
     "TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument",
-    "TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget",
 ]
 
 go_library(
@@ -28,12 +26,14 @@ go_library(
         "cireconcile.go",
         "conn_age.go",
         "delivery_audit.go",
+        "doc.go",
         "embedder.go",
         "extension_log.go",
         "frame_origins.go",
         "lens_kind_add.go",
         "main.go",
         "merge_window_tail.go",
+        "mounted_paths.go",
         "pprof.go",
         "premortem_convert.go",
         "project_owner.go",
@@ -71,12 +71,15 @@ go_library(
         "startup_message_bus.go",
         "startup_outbox.go",
         "startup_preflight.go",
+        "startup_search_indexes.go",
         "startup_service_tokens.go",
         "startup_services.go",
         "startup_state.go",
         "startup_store_loops.go",
         "startup_wakes.go",
         "storedorder.go",
+        "subcommand_mounted_paths.go",
+        "subcommand_operating_limits.go",
         "subcommands.go",
         "writing_settings.go",
     ],
@@ -126,6 +129,7 @@ go_library(
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/openapifiles",
         "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prclose",
@@ -150,7 +154,10 @@ go_library(
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/listenfd",
+        "//packages/envoy/natsconn",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsurl",
+        "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -180,6 +187,7 @@ go_test(
         "awareness_simultaneous_multiprocess_test.go",
         "backfill_form_test.go",
         "block_index_lease_test.go",
+        "census_removed_test.go",
         "change_outbox_boot_test.go",
         "change_set_no_markdown_test.go",
         "ci_reconcile_test.go",
@@ -215,6 +223,7 @@ go_test(
         "graph_cost_test.go",
         "history_memory_test.go",
         "issue_ask_repair_test.go",
+        "issue_create_receiver_e2e_test.go",
         "issue_sessions_boot_test.go",
         "issuer_down_test.go",
         "keyed_kill_multiprocess_test.go",
@@ -222,6 +231,7 @@ go_test(
         "lens_kind_add_test.go",
         "live_events_wait_test.go",
         "main_test.go",
+        "marked_log_helpers_test.go",
         "memory_at_once_test.go",
         "memory_guard_test.go",
         "memory_harness_test.go",
@@ -235,6 +245,7 @@ go_test(
         "merge_group_cancel_settings_test.go",
         "merge_group_cancel_test.go",
         "merge_window_tail_test.go",
+        "mounted_paths_test.go",
         "multiprocess_test.go",
         "named_builds_test.go",
         "native_receipts_test.go",
@@ -244,11 +255,14 @@ go_test(
         "nosniff_test.go",
         "older_build_test.go",
         "one_answer_test.go",
+        "openapi_document_e2e_test.go",
+        "operating_limits_test.go",
         "outbox_load_steps_test.go",
         "parallel_rule_memory_test.go",
         "parallelism_memory_test.go",
         "parent_status_fix_boot_test.go",
         "person_drop_test.go",
+        "pg_textsearch_boot_test.go",
         "pod_grace_period_test.go",
         "pprof_test.go",
         "predicate_lens_read_cost_seed_test.go",
@@ -269,9 +283,13 @@ go_test(
         "restore_approvals_test.go",
         "reviewer_test.go",
         "schema_healthz_test.go",
+        "schema_versions_multiprocess_test.go",
+        "search_indexes_boot_test.go",
         "served_addresses_e2e_test.go",
         "served_origins_test.go",
+        "service_desc_test.go",
         "service_token_log_test.go",
+        "session_answers_targeted_test.go",
         "settings_answerer_test.go",
         "settings_auth_test.go",
         "settings_embedder_test.go",
@@ -306,10 +324,12 @@ go_test(
         "stream_replicas_test.go",
         "subcommand_schema_test.go",
         "supertag_nodes_test.go",
+        "templates_test.go",
         "trusted_proxy_test.go",
         "twobuild_cli_test.go",
         "twobuild_documents_test.go",
         "twobuild_excerpts_test.go",
+        "twobuild_forward_repair_test.go",
         "twobuild_harness_test.go",
         "twobuild_issue_resolved_test.go",
         "twobuild_messages_test.go",
@@ -321,6 +341,7 @@ go_test(
         "twobuild_previous_doc_read_test.go",
         "twobuild_priority_members_test.go",
         "twobuild_read_token_test.go",
+        "twobuild_references_published_test.go",
         "twobuild_staged_test.go",
         "twobuild_transition_test.go",
         "twobuild_typed_nodes_test.go",
@@ -340,6 +361,9 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//packages/cipher-client:tree",  # keep
+        # openapi_document_e2e_test.go compares the hooked server's document with the one the
+        # committed /api/v2 entries assemble to (openapifiles.Read).
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
         "//packages/envoy-client:bin/dispatch.ts",  # keep
         "//packages/envoy-client:tree",  # keep
         "//packages/envoy/githubrate:all_files",  # keep
@@ -373,6 +397,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
+        "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cistore",
@@ -384,6 +409,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
@@ -395,6 +421,7 @@ go_test(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
@@ -415,7 +442,9 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/modeltest",
+        "//packages/envoy/internal/dispatch/openapifiles",
         "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
@@ -446,6 +475,7 @@ go_test(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/serverwait",
         "//packages/envoy/internal/session",
@@ -458,6 +488,7 @@ go_test(
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsurl",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
@@ -513,10 +544,7 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-        "//packages/envoy/internal/dispatch/delivery:__pkg__",
-        "//packages/envoy/internal/dispatch/processes:__pkg__",
-        "//packages/envoy/internal/dispatch/store:__pkg__",
+        "//packages/envoy/cmd/dispatch-readme-guard:__pkg__",
     ],
 )
 
@@ -544,14 +572,15 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The commands built through cmdtest.BuildCommand with the host go: cmd/dev-oidc-issuer
-# (served_addresses_e2e_test.go) and cmd/github-native-cost (native_receipts_test.go).
-# These are their sources (bazel/go:srcs.bzl), not Bazel-built binaries, so dispatch_test's
-# Bazel build compiles neither command.
+# The commands built through cmdtest.BuildCommand with the host go: cmd/cipherd
+# (twobuild_forward_repair_test.go), cmd/dev-oidc-issuer (served_addresses_e2e_test.go) and
+# cmd/github-native-cost (native_receipts_test.go). These are their sources (bazel/go:srcs.bzl),
+# not Bazel-built binaries, so dispatch_test's Bazel build compiles none of these commands.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
+        "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/github-native-cost",
     ],

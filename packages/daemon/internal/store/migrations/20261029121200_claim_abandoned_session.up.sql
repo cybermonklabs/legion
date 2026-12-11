@@ -16,4 +16,6 @@
 -- jsonb on the claim's own row, as the turn outcomes and the locator are, because it is written in
 -- the same decision as the session it replaces. Every existing row takes null, which is "this
 -- claim has abandoned no session".
+--
+-- It carries no way back.
 alter table claims add column abandoned_session jsonb;

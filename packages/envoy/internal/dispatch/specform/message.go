@@ -15,6 +15,9 @@ const (
 
 const listedFindings = 20
 
+// ListedFindings returns the most findings listed in the refusal text.
+func ListedFindings() int { return listedFindings }
+
 const (
 	fixAndRequest  = "Fix each text, then request approval again."
 	requestChanges = "To send these findings to the author, choose Request changes."

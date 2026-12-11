@@ -16,14 +16,17 @@ import (
 // ancestor's approval request late: main's #4590 replays a record the intake gave up on through
 // the handling a live delivery takes, after later events applied (dispatch://INFRA-4728). Such an
 // event opens and ends nothing itself: it queues the step's pending-basis seed, and only the
-// seed's read of Dispatch as it stands now (intake.PendingBasisRead) opens or ends the wait. Each
-// case here applies, after the pending registration, an event a later act undid, which queues one
-// seed and moves nothing (cueThenRead), and then that seed's read. The first three cases' reads
-// show the request still open, and the step must stay pending; the fourth's shows the changes
-// request that superseded the approval, so the step's wait ends on it, and that changes request,
-// applied after, adds nothing. Each control applies an event and the read that shows its act, and
-// the step must move. So the cases fail where the engine acts on the event, and the controls where
-// it acts on nothing.
+// seed's read of Dispatch as it stands now (intake.PendingBasisRead) opens or ends the wait. An
+// event of the ancestor's issue delivered late finds the copy of Dispatch holding the later
+// reading, so it ends nothing itself either (endPendingOnLeave): these cases apply each event to
+// the engine with no copy before it (cueThenRead), which reads the same and tests the seed's path
+// alone. Each case here applies, after the pending registration, an event a later act undid,
+// which queues one seed and moves nothing (cueThenRead), and then that seed's read. The first
+// three cases' reads show the request still open, and the step must stay pending; the fourth's
+// shows the changes request that superseded the approval, so the step's wait ends on it, and that
+// changes request, applied after, adds nothing. Each control applies an event and the read that
+// shows its act, and the step must move. So the cases fail where the engine acts on the event, and
+// the controls where it acts on nothing.
 
 // stillPending fails t unless LEGION-208's spec step still waits on ask-100 at version 4 after
 // what, with nothing opened or ended, nobody told, and one pending-basis seed queued beside the
@@ -184,25 +187,50 @@ func TestAnApprovalTheReadShowsOpensTheStepAndAnOlderChangesRequestPassesNothing
 }
 
 // Every event that is a cue for a waiting step opens and ends nothing on its own, whatever it
-// says: it queues the step's pending-basis seed, whose read the workflow judges instead. The
-// person's approval, a close of the request and the ancestor's done are each such a cue here.
+// says: it queues the step's pending-basis seed, whose read the workflow judges instead. Each is
+// applied as the daemon applies it, the copy of Dispatch first (applyMirrored). The person's
+// approval, a close of the request and the ancestor's done are each such a cue here, and so is the
+// ancestor's retro delivered after the copy took a newer reading of it at work. The one exception
+// is an event no session made, of the ancestor's issue, that the copy shows in retro
+// (endPendingOnLeave): it ends the wait at the event, with the act the seed's verdict would name,
+// and queues no seed.
 func TestACueQueuesThePendingBasisSeedAndChangesNothing(t *testing.T) {
 	t.Parallel()
+	ancestorAt := func(status string, seq int64) intake.DispatchIssue {
+		return intake.DispatchIssue{Key: basisAncestor, Seq: seq, Type: "issue.updated", Status: status, Title: "ancestor", Rank: "T", HandedOver: true}
+	}
 	for _, tc := range []struct {
 		name string
 		fact intake.Fact
+		// newer is the seq of a reading of the ancestor at work the copy holds before the event, 0
+		// for none.
+		newer int64
+		// ends is the act the event's own end names, "" where the event must queue the seed and
+		// change nothing.
+		ends string
 	}{
-		{"the person's approval", ancestorReview(intake.DispatchArtifactApproved, 4, 60, "")},
-		{"a session's close of the request", intake.DispatchAskClosed{Key: basisAncestor, Ask: "ask-100", Kind: record.AskApproval, Artifact: basisDoc,
+		{name: "the person's approval", fact: ancestorReview(intake.DispatchArtifactApproved, 4, 60, "")},
+		{name: "a session's close of the request", fact: intake.DispatchAskClosed{Key: basisAncestor, Ask: "ask-100", Kind: record.AskApproval, Artifact: basisDoc,
 			State: "resolved", Actor: basisPerson, Mark: askSeq(61)}},
-		{"the ancestor done", intake.DispatchIssue{Key: basisAncestor, Seq: 70, Type: "issue.updated", Status: record.DoneStatus, Title: "ancestor", Rank: "T",
-			HandedOver: true}},
+		{name: "the ancestor done", fact: ancestorAt(record.DoneStatus, 70)},
+		{name: "the ancestor in Dispatch's retro, delivered after the copy took a newer reading at work", fact: ancestorAt("retro", 70), newer: 71},
+		{name: "the ancestor in Dispatch's retro", fact: ancestorAt("retro", 70), ends: "Dispatch shows LEGION-100 retro, so LEGION-100 is accepted."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool, _, apply := registeredPending(t)
+			pool, engine, _ := registeredPending(t)
+			if tc.newer != 0 {
+				copyReading(t, pool, basisAncestor, "in_progress", tc.newer)
+			}
 
-			apply("cue", tc.fact)
+			applyMirrored(t, pool, engine, "cue", tc.fact)
 
+			if tc.ends != "" {
+				ended(t, pool, tc.ends)
+				if seeds := pendingSeeds(t, pool, gatedRoot); len(seeds) != 1 {
+					t.Errorf("pending-basis seeds = %#v, want the registration's alone: the event ended the wait itself", seeds)
+				}
+				return
+			}
 			if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() || record.GateOpen(gate) {
 				t.Fatalf("the spec step = %#v, want it still pending on ask-100", gate)
 			}

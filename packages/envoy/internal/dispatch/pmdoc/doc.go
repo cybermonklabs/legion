@@ -35,8 +35,26 @@
 // so two of one type may cover one character: each is stored under its own
 // Y.Text attribute key (markAttributeKey) and found by its type and id.
 //
-// pmdoc has no Postgres, HTTP, or ygo-server dependency; it imports only
-// crdt, goldmark, and the standard library. The Dispatch server composes it.
+// pmdoc imports no Postgres or HTTP package, and of ygo it imports only its crdt package, not
+// its server.
+//
+// The Dispatch server uses pmdoc.
+//
+// # Line endings in Markdown
+//
+// Stored-text readers treat a lone carriage return as a line feed before tokenization or
+// decoding. Each takes one byte, so source starts and outlines still index the original bytes.
+// A CR LF is left unchanged by these readers. If the line-feed reading refuses stored text,
+// they retry its original reading on the unspent budget, so previously accepted text stays
+// readable. FindDecisionCard refuses nothing and always uses the line-feed reading. The
+// display, VersionSource and write parses keep their LineFeeds normalization, including CR LF.
+//
+// Render writes a lone CR in ordinary text, a link or image title, or image alt text as &#13;.
+// Readers decode that reference back to CR; they do not normalize decoded characters. In
+// literals that do not decode references — code spans, code blocks and their fence info,
+// front matter and raw HTML — Render writes LF instead. It prepares those literal values in
+// its shared-input tree walk before computing code fences, container prefixes and offsets.
+// Trees without a value to rewrite remain shared, and the caller's tree is never changed.
 //
 // # Equivalence with the browser
 //
@@ -108,8 +126,9 @@
 // No Go test runs the engine. testdata/engine-answers.json holds the engine's
 // answer to each question the tests ask it (a markdown's reading, an Update
 // result's y-prosemirror decoding, the browser edit of one document, the
-// entity names the engine decodes and the markdown the live Proof editor
-// writes for a document's JSON (serialize)), each beside its input, and gen.ts
+// entity names the engine decodes, the markdown the live Proof editor writes
+// for a document's JSON (serialize) and the markdown its headless engine
+// writes for one (serialize-headless)), each beside its input, and gen.ts
 // writes and checks it with the other fixtures. A test whose question the file
 // does not answer fails; record and answer the questions again with
 //

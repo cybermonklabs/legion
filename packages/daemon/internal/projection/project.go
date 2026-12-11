@@ -38,6 +38,8 @@ type Inputs struct {
 	// Project is the Dispatch project whose pending status writes, held lifecycle rows and open
 	// intake give-ups the state lists.
 	Project string
+	// Issue is the one issue whose record is requested; empty projects the whole state.
+	Issue string
 	// Cap is the deployment's admission cap (config.Config.AdmissionCap), which the admission
 	// block carries beside the lists judged under it (blockers.JudgeAdmission), and which the slots
 	// reading names beside the slots in use (record.SlotsReadingOf, api.Admission.Slots).
@@ -52,6 +54,13 @@ type Inputs struct {
 	Experiments []config.Experiment
 	// Claims are the supervision claims of this moment, which the claim views are built from.
 	Claims []supervise.Claim
+	// ClaimsOf, where it is set, is read for the claims in place of Claims, once the admission
+	// judgement has named the roots of the live trees (blockers.AdmissionJudgement.Live), with the
+	// records the state lists: one issue's record (the record route) reads only the claims its
+	// entry needs, its own issue's and, where its tree is live, its tree's members', beside the
+	// project's live claims (internal/daemon's source.Record), and judges liveness by the rule the
+	// quiet measure reads.
+	ClaimsOf func(issues []record.Issue, liveRoots map[string]struct{}) ([]supervise.Claim, error)
 	// Stranded are the claims the daemon judges nothing will wake (workflow.Stranded), handed
 	// in because that judgement reads the gated steps and the released wakes over the store and
 	// this package may not read internal/workflow: it is what says an issue's work has stopped
@@ -108,11 +117,13 @@ type ObservedInputs struct {
 // and the two handshake times beside them are that role's claim's,
 // but for a tree's own root, whose times are its architect's claim's in every phase
 // (supervise.Claim.Handshake).
+// When Issue is set it builds only that issue's view; admission still reads the whole project.
 func Project(ctx context.Context, in Inputs) (api.State, error) {
 	issues, err := in.Store.Issues(ctx, in.Tx)
 	if err != nil {
 		return api.State{}, err
 	}
+	showIssue := func(key string) bool { return in.Issue == "" || key == in.Issue }
 	knownIssues := make(map[string]struct{}, len(issues))
 	keys := make([]string, 0, len(issues))
 	// lingering is every tree whose root lingers, or closed after it lingered: only a root carries a
@@ -187,10 +198,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	for _, check := range openChecks {
 		checks[check.Issue] = append(checks[check.Issue], checkView(check))
 	}
-	// The three facts each issue's view reads of its own rows — its phase rows, its pull requests and
-	// its design gates — are each read once for every issue the state lists, before the loop below,
-	// which looks each issue up in the answers and makes no statement of its own. Each bulk read
-	// answers an issue what its read by key answers it of what this state reads
+	// Read the phase rows and design gates for every issue in the state, and the pull requests
+	// for every projected issue, before the loop below. The loop makes no statement of its own.
+	// Each bulk read answers an issue what its read by key answers it of what this state reads
 	// (record.Store.AllPhases beside Phases, PullRequestSetsAndMergesOf beside PullRequestSetsOf and
 	// MergePullRequest, Gates beside GatesOf), and leaves the rest out: the phase rows are read for
 	// the issues of project alone, as the assignments above are, with only the columns this state
@@ -203,15 +213,21 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	// Every issue's set of pull requests and its merge, by issue key, from one read of their rows
-	// for the whole state (record.Store.PullRequestSetsAndMergesOf). The set is each pull request on
-	// the branch of its plan's task and each pull request it links, in any repository
-	// (dispatch://INFRA-5910 D2), which the issue serves under `pullRequests`. The merge is the own
+	// Read each projected issue's pull requests once. The set is each pull request on
+	// the branch of its plan's task and each pull request it links, in any repository,
+	// which the issue serves under `pullRequests`. The merge is the own
 	// pull request of the task that merges, or of the issue where it has no plan rows: what the
 	// issue serves as its own pull request, open or merged, the pull request whose round's wait it
 	// serves where none of its set is open (issuePullRequest), and the one pull request of the set
 	// whose decision is the reviewer's row's (reviewerOn).
-	sets, merges, err := in.Store.PullRequestSetsAndMergesOf(ctx, in.Tx, keys)
+	pullKeys := keys
+	if in.Issue != "" {
+		pullKeys = nil
+		if _, recorded := knownIssues[in.Issue]; recorded {
+			pullKeys = []string{in.Issue}
+		}
+	}
+	sets, merges, err := in.Store.PullRequestSetsAndMergesOf(ctx, in.Tx, pullKeys)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -230,6 +246,26 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		refusedBranches[refusal.Issue] = refusal
 	}
 
+	// The admission block is the one judgement of it (blockers.JudgeAdmissionUnder, which builds it
+	// with blockers.AdmissionOf), read in this transaction's snapshot like every other fact here,
+	// under the rule the state is read under (Inputs.SlotRule), so the line, the held words and the
+	// answer of `why` below place each issue by the rule that placed it in the pass. The line it
+	// judged, the mirror rows it judged the links from and the facts it read are what each issue's
+	// view below is read from, so a member's place and every issue's `why` come from the judgement
+	// whose lists the block serves. The block carries the P0 holders as well, the count admission's
+	// cap readers make (record.HoldersOf), so the number the state gives is the number the pass
+	// admitted under. It is read before the claims, since a reader of one issue's claims
+	// (Inputs.ClaimsOf) reads its tree's members only where the judgement names its tree live.
+	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
+	if err != nil {
+		return api.State{}, err
+	}
+	claims := in.Claims
+	if in.ClaimsOf != nil {
+		if claims, err = in.ClaimsOf(issues, judged.Live); err != nil {
+			return api.State{}, err
+		}
+	}
 	// The wake each claim's own view names, read from the one list the state's `wakesWaiting` is
 	// taken from, so a claim view and that list report the same wake (api.ClaimWakes); a launch held
 	// out of the pacing is on its claim's view alone.
@@ -243,8 +279,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// the claim the admission pass weighs. Two claims can hold one role (record.WorkerClaim: a
 	// numbered agent `<role>-<n>` of it beside the role's own claim) — so the issue and the role do
 	// not name the claim, and the worker's token does.
-	entries := make(map[claim.Token]claimEntry, len(in.Claims))
-	for _, current := range in.Claims {
+	entries := make(map[claim.Token]claimEntry, len(claims))
+	for _, current := range claims {
 		entries[current.Token] = claimEntry{given: current.GivenEntry, handshake: current.Handshake}
 	}
 	// The project's token, as the claims of its issues spell it (claim.ProjectToken of the
@@ -252,8 +288,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// claim and reads as given nothing.
 	projectToken, _ := claim.ProjectToken(in.Project)
 
-	claimViews := make(map[claim.Token]api.ClaimView, len(in.Claims))
-	for _, current := range in.Claims {
+	claimViews := make(map[claim.Token]api.ClaimView, len(claims))
+	for _, current := range claims {
 		if current.Locator != nil {
 			if err := current.Locator.Validate(); err != nil {
 				return api.State{}, fmt.Errorf("project claim %s: %w", current.Token, err)
@@ -280,12 +316,19 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// and for the observed view of the state (Observe) alike, by the one definition both read
 	// (listIssues), and put on both views' issues by one function (putListed): the two views cannot
 	// disagree about what Dispatch observes.
-	listed, unrecorded := listIssues(issues, phases, slots, in.Claims, projectToken)
+	listed, unrecorded := listIssues(issues, phases, slots, claims, projectToken)
 
+	issueCount := len(issues) + len(unrecorded)
+	if in.Issue != "" {
+		issueCount = 1
+	}
 	// The wakes the pacing holds, as the state names them beside the claim views that name
 	// their own: one list, set here, so the two readings come from one place.
-	projected := api.State{Issues: make(map[string]api.Issue, len(issues)+len(unrecorded)), WakesWaiting: api.PacedWakes(in.Wakes)}
+	projected := api.State{Issues: make(map[string]api.Issue, issueCount), WakesWaiting: api.PacedWakes(in.Wakes)}
 	for _, issue := range issues {
+		if !showIssue(issue.Key) {
+			continue
+		}
 		entry := listed[issue.Key]
 		// The issue's own Dispatch priority, null on the wire for none (api.Issue.Priority).
 		priority := api.PriorityView(issue.Priority)
@@ -483,6 +526,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// (listIssues): an empty phase is no value of the phase enum and an empty status is refused
 	// too, so the whole document would be refused over a row that is a legitimate state.
 	for _, key := range unrecorded {
+		if !showIssue(key) {
+			continue
+		}
 		entry := listed[key]
 		view := api.Issue{
 			Key:     key,
@@ -506,27 +552,13 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			own = append(own, issue)
 		}
 	}
-	// The admission block is the one judgement of it (blockers.JudgeAdmissionUnder, which builds it
-	// with blockers.AdmissionOf), read in this transaction's snapshot like every other fact here,
-	// under the rule the state is read under (Inputs.SlotRule), so the line, the held words and the
-	// answer of `why` below place each issue by the rule that placed it in the pass. The line it
-	// judged, the mirror rows it judged the links from and the facts it read are what each issue's
-	// view below is read from, so a member's place and every issue's `why` come from the judgement
-	// whose lists the block serves. The block
-	// carries the P0 holders as well, the count admission's cap readers make (record.HoldersOf), so
-	// the number the state gives is the number the pass admitted under.
-	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
-	if err != nil {
-		return api.State{}, err
-	}
 	projected.Admission = api.AdmissionOf(judged.Block)
 	rows, facts, line, trees := judged.Rows, judged.Facts, judged.Line, judged.Live
 	// Each issue the line names carries its own place in it (contract 58), counted from 1 at the
 	// front, beside the length of the list it stands in. Nothing is filtered out: a member a
 	// Dispatch link blocks stands in the line and takes its place like every other member, and
-	// what holds it is `admission.blocked` beside this. Every issue of the line has a view here
-	// already, so the place is set where the key is listed: the line is built from the project's
-	// live records, each of them an issue of `own` the loop above gave a view to.
+	// what holds it is `admission.blocked` beside this. The line is built from the project's live
+	// records. A record request sets a place only for its projected issue.
 	//
 	// The parts are counted within the decision's bands. An unordered line still lists its
 	// members, but gives no place within a ranked part.
@@ -543,9 +575,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	}
 	for i, entry := range line {
 		key := entry.Issue.Key
+		view, shown := projected.Issues[key]
+		if !shown {
+			continue
+		}
 		holds := entry.Holds
 		standsIn := bandPart{entry.Band, entry.Part}
-		view := projected.Issues[key]
 		view.WaitingLine = &api.WaitingLineView{
 			Place: i + 1, Length: len(line),
 			Part: entry.Part.String(), Kind: entry.Kind.String(),
@@ -608,7 +643,10 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		ownByKey[issue.Key] = issue
 	}
 	for _, issue := range own {
-		view := projected.Issues[issue.Key]
+		view, shown := projected.Issues[issue.Key]
+		if !shown {
+			continue
+		}
 		view.Rank = issue.Rank
 		if root, recorded := ownByKey[issue.Tree]; recorded {
 			view.RootRank = root.Rank
@@ -642,11 +680,14 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// resume (dispatch://INFRA-3320, R4). Another project's root carries none, since this pass
 	// reads the lifecycles of this daemon's project alone.
 	for _, issue := range own {
+		view, shown := projected.Issues[issue.Key]
+		if !shown {
+			continue
+		}
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 			continue
 		}
 		_, runs := running[issue.Key]
-		view := projected.Issues[issue.Key]
 		view.TreeRuns = &runs
 		projected.Issues[issue.Key] = view
 	}
@@ -664,14 +705,17 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// The measure is read once for the whole state (quietTrees), from the records and the claims
 	// this pass already holds, and a live root is always one of its trees whatever its own
 	// status says (record.QuietTrees), so the lookup below cannot miss.
-	quiet := quietTrees(own, in.Claims, in.Now)
+	quiet := quietTrees(own, claims, in.Now)
 	for _, issue := range own {
+		view, shown := projected.Issues[issue.Key]
+		if !shown {
+			continue
+		}
 		if _, live := trees[issue.Tree]; !live {
 			continue
 		}
 		measure := quiet[issue.Tree]
 		movedAt, hours := measure.MovedAt, measure.Quiet.Hours()
-		view := projected.Issues[issue.Key]
 		view.TreeMovedAt, view.QuietHours = &movedAt, &hours
 		projected.Issues[issue.Key] = view
 	}

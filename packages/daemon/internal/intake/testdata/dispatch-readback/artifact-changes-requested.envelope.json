@@ -1,0 +1,11 @@
+{
+  "event_id": "dispatch-22",
+  "source": "dispatch",
+  "source_event_id": "22",
+  "topic": "notifications.dispatch.issue.ACME-6.artifact.changes_requested",
+  "dedupe_key": "dispatch-22",
+  "issued_at": 1796123880987,
+  "payload_summary": "ACME-6 artifact changes_requested",
+  "payload": "{\"id\":22,\"issue_key\":\"ACME-6\",\"artifact_id\":null,\"project\":\"ACME\",\"seq\":2,\"type\":\"artifact.changes_requested\",\"actor\":{\"kind\":\"user\",\"id\":\"smoke\",\"proven\":true},\"notify\":true,\"created_at\":\"2026-12-01T11:18:00.987687Z\",\"payload\":{\"actor\":{\"id\":\"smoke\",\"kind\":\"user\",\"proven\":true},\"artifact_id\":\"3d52861e-4d02-489b-84ac-a389827a2532\",\"ask_id\":null,\"carries_version\":null,\"content_sha256\":\"cadf187a4a5a76a1450b97414901b4e28a19107ebbd77f01c049c4faa90d88a1\",\"content_sha256_source\":\"insert\",\"kind\":\"person\",\"name\":\"spec.md\",\"reason\":\"Name the regions that go first.\",\"version\":1},\"quiet\":false}",
+  "trace_id": "dispatch-22"
+}

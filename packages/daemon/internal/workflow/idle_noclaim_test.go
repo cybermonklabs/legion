@@ -363,6 +363,43 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 			sandbox: true, kept: true, want: IdleHoldNone,
 		},
 		{
+			// No path of the pod can read its disk: no time ends the decline, so the pod is held
+			// past the retry of a failed read.
+			name: "a decline of a pod no path can read, past the retry of a failed read",
+			view: func() pods.IdleView {
+				v := unownedIssue()
+				v.PodUID = "pod-a"
+				v.Declined = pods.IdleDecline{At: idleNow.Add(-2 * pods.DeclineUnreadRetry), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a"}
+				return v
+			}(),
+			sandbox: true, want: IdleHoldUnownedWorkspaceNoReader,
+		},
+		{
+			// A kept volume the next pod mounts is not deleted, so no read is owed, as for a failed
+			// read.
+			name: "a kept volume and a decline of a pod no path can read",
+			view: func() pods.IdleView {
+				v := unownedIssue()
+				v.PodUID = "pod-a"
+				v.Declined = pods.IdleDecline{At: idleNow.Add(-30 * time.Minute), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a"}
+				return v
+			}(),
+			sandbox: true, kept: true, want: IdleHoldNone,
+		},
+		{
+			// A person confirmed that the pod's workspace may go: the release is marked, and its
+			// launcher's read finds the confirmation.
+			name: "a decline of a pod no path can read and a confirmation that holds",
+			view: func() pods.IdleView {
+				v := unownedIssue()
+				v.PodUID = "pod-a"
+				v.Declined = pods.IdleDecline{At: idleNow.Add(-30 * time.Minute), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a",
+					Confirmation: pods.ReleaseConfirmation{ID: 1, PodUID: "pod-a"}}
+				return v
+			}(),
+			sandbox: true, want: IdleHoldNone,
+		},
+		{
 			// The ordinary case this rule meets: an earlier idle release suspended the role and
 			// no wake brought it back.
 			name: "a claim an earlier release suspended",
@@ -525,6 +562,25 @@ func TestTheCloseOfALeftPodReadsTheWorkspaceOfALiveRoleFirst(t *testing.T) {
 				return v
 			}(),
 			want: IdleHoldUnownedWorkspaceUnread,
+		},
+		{
+			name: "a live role and a standing decline of a pod no path can read",
+			view: func() pods.IdleView {
+				v := leftChild()
+				v.Declined = pods.IdleDecline{At: idleNow.Add(-2 * pods.DeclineUnreadRetry), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a"}
+				return v
+			}(),
+			want: IdleHoldWorkspaceNoReader,
+		},
+		{
+			name: "no live claim and a decline of a pod no path can read",
+			view: func() pods.IdleView {
+				v := failedImplementer()
+				v.Declined = pods.IdleDecline{At: idleNow.Add(-2 * pods.DeclineUnreadRetry), CheckedAt: idleNow.Add(-2 * pods.DeclineUnreadRetry),
+					Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a"}
+				return v
+			}(),
+			want: IdleHoldUnownedWorkspaceNoReader,
 		},
 		{name: "no live claim and no decline", view: failedImplementer()},
 	} {

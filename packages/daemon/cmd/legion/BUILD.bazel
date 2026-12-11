@@ -50,10 +50,13 @@ go_library(
         "model_token.go",
         "operator.go",
         "pod_logs.go",
+        "pod_release.go",
+        "prepush_list.go",
         "probe_boot.go",
         "probe_image.go",
         "project.go",
         "rank_readers.go",
+        "review_read.go",
         "sessions.go",
         "signal_status.go",
         "status.go",
@@ -101,6 +104,7 @@ go_library(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/registry",
         "//packages/daemon/internal/repocache",
+        "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/sandbox",
         "//packages/daemon/internal/runtime/shellprefix",
@@ -139,6 +143,7 @@ go_test(
         "branch_refused_test.go",
         "claims_compact_test.go",
         "claims_fresh_session_test.go",
+        "claims_paging_test.go",
         "claims_suspend_test.go",
         "claims_test.go",
         "claims_wait_test.go",
@@ -219,6 +224,9 @@ go_test(
         "p0_bound_test.go",
         "passed_deadline_test.go",
         "phase_entry_test.go",
+        "pod_release_test.go",
+        "prepush_list_test.go",
+        "prepush_step_test.go",
         "probe_boot_test.go",
         "probe_image_test.go",
         "project_test.go",
@@ -226,6 +234,7 @@ go_test(
         "release_list_test.go",
         "rename_both_installed_test.go",
         "rename_pair_routing_test.go",
+        "review_read_test.go",
         "roleconfig_test.go",
         "sessions_test.go",
         "signal_while_held_test.go",
@@ -274,10 +283,12 @@ go_test(
         "//packages/daemon/internal/capabilities/capabilitiestest",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudebridge",
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/daemon",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/envlisting",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
@@ -294,6 +305,7 @@ go_test(
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/pods",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
@@ -340,6 +352,8 @@ go_test(
         "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_pflag//:pflag",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@org_golang_x_net//http2",
+        "@org_golang_x_net//http2/hpack",
         "@org_golang_x_sys//unix",
     ],
 )
@@ -376,19 +390,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/leakguard:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "awaiting_summary_extract.txt",
-        "troubleshooting_refusals_extract.txt",
-        "waiting_line_block_extract.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
 
