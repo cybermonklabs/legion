@@ -135,16 +135,40 @@ func TestAConnectedEventReportsStateWhileThePayloadReadIsHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	release := hold.HoldWriteLockUnfrozen(t, conn)
-	defer release()
 	done := make(chan struct{})
-	go func() {
-		client.noteConnection(conn, true)
-		close(done)
-	}()
-	testnats.AnswersWithin(t, time.Second, "publish the connected state without reading the payload limit", func() error {
-		testwait.Eventually(t, "the connected flag", client.Connected)
-		return nil
+	observerDone := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	// Every path joins both goroutines: the cancel ends the observer's wait, and the release lets
+	// the payload report and any read held on the connection lock go.
+	t.Cleanup(func() {
+		cancel()
+		release()
+		testwait.Receive(t, "the connected-flag observer to finish during cleanup", observerDone)
+		testwait.Receive(t, "the payload report to finish during cleanup", done)
 	})
+	go func() {
+		defer close(done)
+		client.noteConnection(conn, true)
+	}()
+	// The observer runs on AnswersWithin's goroutine, where no method of t may run: it only reads
+	// the flag, and answers ctx's error if the row's end cancels it first. The row judges the
+	// answer on its own goroutine.
+	err := testnats.AnswersWithin(t, time.Second, "publish the connected state without reading the payload limit", func() error {
+		defer close(observerDone)
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for !client.Connected() {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-tick.C:
+			}
+		}
+		return nil
+	})[0]
+	if err != nil {
+		t.Fatalf("the connected flag was not set: %v", err)
+	}
 	testnats.RequireLockHeld(t, conn)
 	release()
 	testwait.Receive(t, "the payload report to finish after the connection lock is released", done)

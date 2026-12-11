@@ -35,11 +35,22 @@ func TestAKeyValueWriteOfAValueTooLargeForTheBusIsErrTooLarge(t *testing.T) {
 	t.Cleanup(func() { _ = js.DeleteKeyValue("kv_value_size") })
 	maxPayload := int(client.Conn.MaxPayload())
 
-	writes := map[string]func(key string, value []byte) error{
-		"Put":       func(key string, value []byte) error { _, err := kv.Put(key, value); return err },
-		"PutString": func(key string, value []byte) error { _, err := kv.PutString(key, string(value)); return err },
-		"Create":    func(key string, value []byte) error { _, err := kv.Create(key, value); return err },
-		"Update": func(key string, value []byte) error {
+	writes := map[string]func(t *testing.T, key string, value []byte) error{
+		"Put": func(_ *testing.T, key string, value []byte) error {
+			_, err := kv.Put(key, value)
+			return err
+		},
+		"PutString": func(_ *testing.T, key string, value []byte) error {
+			_, err := kv.PutString(key, string(value))
+			return err
+		},
+		"Create": func(_ *testing.T, key string, value []byte) error {
+			_, err := kv.Create(key, value)
+			return err
+		},
+		"Update": func(t *testing.T, key string, value []byte) error {
+			t.Helper()
+			// A failed seed is a setup failure, not an oversized-write refusal.
 			revision, err := kv.Put(key, []byte("v"))
 			if err != nil {
 				t.Fatalf("seed %s: %v", key, err)
@@ -51,7 +62,7 @@ func TestAKeyValueWriteOfAValueTooLargeForTheBusIsErrTooLarge(t *testing.T) {
 	for name, write := range writes {
 		t.Run(name, func(t *testing.T) {
 			key := strings.ToLower(name)
-			if err := write(key+"_small", make([]byte, valueBound/2)); err != nil {
+			if err := write(t, key+"_small", make([]byte, valueBound/2)); err != nil {
 				t.Fatalf("%s of a value under both bounds: %v, want it stored", name, err)
 			}
 			for _, refused := range []struct {
@@ -62,7 +73,7 @@ func TestAKeyValueWriteOfAValueTooLargeForTheBusIsErrTooLarge(t *testing.T) {
 				{"the bucket's largest value", valueBound + 1, valueBound},
 				{"the server's max payload", maxPayload + 1, maxPayload},
 			} {
-				err := write(key+"_large", make([]byte, refused.size))
+				err := write(t, key+"_large", make([]byte, refused.size))
 				if !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) {
 					t.Fatalf("%s of a value of %d bytes, past %s: %v, want an ErrRefused naming ErrTooLarge", name, refused.size, refused.what, err)
 				}

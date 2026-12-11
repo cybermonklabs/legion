@@ -341,8 +341,12 @@ func TestAPublishWhoseDeadlineEndsFirstNamesTheProxy(t *testing.T) {
 	start := time.Now()
 	clock := clocktest.New(start)
 	dialClock := clocktest.New(start)
+	// The URL and the options are read here, on the test goroutine: the call runs on a goroutine
+	// of its own, where a failed read of the URL could not end the test.
+	dialed := withHost(t, uri, unresolvable)
+	opts := bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)), bus.WithClock(clock), bus.WithDialClock(dialClock))
 	client, err := bus.CallOnDialClock(t, dialClock, "the connect through the proxy", func() (*bus.Client, error) {
-		return bus.Connect([]string{withHost(t, uri, unresolvable)}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)), bus.WithClock(clock), bus.WithDialClock(dialClock))...)
+		return bus.Connect([]string{dialed}, opts...)
 	})
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)

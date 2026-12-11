@@ -38,7 +38,14 @@ func TestAServerRestartKeepsJetStreamStateTakenFromTheConnection(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(testnats.MaxWait(t))
+	// The connection is read once, through the client's lock, and every read below is of that one
+	// connection: the restart must reconnect it in place, and a connection the client's recovery
+	// dialled in its place is not its reconnect.
+	conn := client.Connection()
+	if conn == nil {
+		t.Fatal("client has no NATS connection after ConnectOwningStream")
+	}
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -51,7 +58,7 @@ func TestAServerRestartKeepsJetStreamStateTakenFromTheConnection(t *testing.T) {
 	srv.Start(t)
 	// The reconnect, not a status read: a client that has yet to read the restart's disconnect still
 	// reports itself connected, and a put sent then waits out its whole request wait unanswered.
-	waitFor(t, "the client to reconnect", func() bool { return client.Conn.Stats().Reconnects > 0 && client.Connected() })
+	waitFor(t, "the client to reconnect", func() bool { return conn.Stats().Reconnects > 0 && client.Connected() })
 	testwait.Until(t, "a KV handle taken before the restart to put once the client reconnected (the last read is the put's error)", func() (string, bool) {
 		_, err := kv.Put("key", []byte("value"))
 		return fmt.Sprint(err), err == nil

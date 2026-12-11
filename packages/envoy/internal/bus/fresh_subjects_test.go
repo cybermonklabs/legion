@@ -490,15 +490,36 @@ func TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate(t *testing.T) 
 	cfg := parseConnectOptions([]ConnectOption(nil)).streamConfig()
 	cfg.Subjects = append(slices.Clone(streamCarriedSubjects), newerSubject)
 	client.streamConfig = &cfg
-	var r *subjectsRead
+	// beforeUpdate runs on the goroutine the ensure's bounded call makes (Bounded), where no method
+	// of t that ends the test may run: it records what its read did under a lock, and the row reads
+	// that record on its own goroutine once the ensure has returned.
+	var (
+		readMu sync.Mutex
+		called bool
+		readOK bool
+		read   *subjectsRead
+	)
 	interleaved := &interleavedJetStream{JetStreamContext: client.JS(), beforeUpdate: func() {
-		if !client.readDeployedSubjects(context.Background(), conn, streamSubjectsRead) {
-			t.Fatal("the read inside the ensure was refused")
+		ok := client.readDeployedSubjects(context.Background(), conn, streamSubjectsRead)
+		var kept *subjectsRead
+		if ok {
+			kept = client.deployedSubjects.Load()
 		}
-		r = client.deployedSubjects.Load()
+		readMu.Lock()
+		defer readMu.Unlock()
+		called, readOK, read = true, ok, kept
 	}}
 	if err := client.ensureStream(t.Context(), interleaved, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure the stream with notifications.x.>: %v", err)
+	}
+	readMu.Lock()
+	ran, ok, r := called, readOK, read
+	readMu.Unlock()
+	if !ran {
+		t.Fatal("the ensure did not call beforeUpdate")
+	}
+	if !ok {
+		t.Fatal("the read inside the ensure was refused")
 	}
 	if r == nil {
 		t.Fatal("the ensure sent no update; the row needs one that adds notifications.x.>")

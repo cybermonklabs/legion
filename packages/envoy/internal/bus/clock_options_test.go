@@ -333,31 +333,35 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		guard time.Duration
-		// step starts the step on js, on a client whose clock is fake, on a goroutine of its own.
-		step func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}]
+		// step starts the operation on its own goroutine. Its optional logged callback reads
+		// the keeper's error on the test goroutine after the operation has been joined.
+		step func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) (ended *running[struct{}], logged func(t *testing.T) error)
 	}{
-		{name: "the stream's ensure", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
+		{name: "the stream's ensure", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) (*running[struct{}], func(t *testing.T) error) {
 			cfg := parseConnectOptions[ConnectOption](nil).streamConfig()
 			client := &Client{clock: fake, logger: captureLogs().logger, streamConfig: &cfg}
-			return runCall(func() (struct{}, error) { return struct{}{}, client.ensureStream(t.Context(), js, true, atStart) })
+			ctx := t.Context()
+			return runCall(func() (struct{}, error) { return struct{}{}, client.ensureStream(ctx, js, true, atStart) }), nil
 		}},
-		{name: "EnsureKeyValue", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
+		{name: "EnsureKeyValue", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) (*running[struct{}], func(t *testing.T) error) {
 			// The row asserts the bus's own guard (startHangGuard), so it sets that over answered's.
 			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
+			ctx := t.Context()
 			return runCall(func() (struct{}, error) {
-				_, err := EnsureKeyValue(t.Context(), client.Connection(), js, &nats.KeyValueConfig{Bucket: "clocked"})
+				_, err := EnsureKeyValue(ctx, client.Connection(), js, &nats.KeyValueConfig{Bucket: "clocked"})
 				return struct{}{}, err
-			})
+			}), nil
 		}},
-		{name: "SetKeyValueMaxAge", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
+		{name: "SetKeyValueMaxAge", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) (*running[struct{}], func(t *testing.T) error) {
 			// The row asserts the bus's own guard (startHangGuard), so it sets that over answered's.
 			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
+			ctx := t.Context()
 			return runCall(func() (struct{}, error) {
-				_, err := SetKeyValueMaxAge(t.Context(), client.Connection(), js, "clocked", time.Hour)
+				_, err := SetKeyValueMaxAge(ctx, client.Connection(), js, "clocked", time.Hour)
 				return struct{}{}, err
-			})
+			}), nil
 		}},
-		{name: "a keeper pass's step", guard: stepGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
+		{name: "a keeper pass's step", guard: stepGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) (*running[struct{}], func(t *testing.T) error) {
 			logs := captureLogs()
 			client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithName(t.Name()), WithClock(fake), WithKeepClock(clocktest.New(fake.Now())), withKeeperStepGuard(stepGuard), WithLogger(logs.logger))...)
 			if err != nil {
@@ -368,14 +372,17 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			client.js = js
 			client.mu.Unlock()
 			cfg := parseConnectOptions[ConnectOption](nil).streamConfig()
-			return runCall(func() (struct{}, error) {
-				client.keepPass(&cfg, nil)
+			logged := func(t *testing.T) error {
 				records := logs.recordsWithMsg(t, "envoy nats keeper could not restore the stream")
 				if len(records) != 1 {
-					return struct{}{}, fmt.Errorf("the pass logged %d failures to restore the stream, want 1", len(records))
+					return fmt.Errorf("the pass logged %d failures to restore the stream, want 1", len(records))
 				}
-				return struct{}{}, errors.New(fmt.Sprint(records[0]["error"]))
-			})
+				return errors.New(fmt.Sprint(records[0]["error"]))
+			}
+			return runCall(func() (struct{}, error) {
+				client.keepPass(&cfg, nil)
+				return struct{}{}, nil
+			}), logged
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -383,10 +390,13 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			start := time.Now()
 			fake := clocktest.New(start)
 			js := newStuckJetStream(t)
-			ended := row.step(t, fake, js)
+			ended, logged := row.step(t, fake, js)
 			testwait.Receive(t, "the step's first read", js.sent)
 			endsOnlyAt(t, fake, start.Add(row.guard), "the step's hang guard", ended.done)
 			_, err := ended.await(t, "the step that its hang guard ended")
+			if logged != nil {
+				err = logged(t)
+			}
 			if !strings.Contains(fmt.Sprint(err), errHangGuard.Error()) {
 				t.Fatalf("the step ended with %v, want its hang guard (%v)", err, errHangGuard)
 			}
