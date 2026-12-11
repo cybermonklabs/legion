@@ -3,6 +3,101 @@ import { DISPATCH_SCOPES, type DISPATCH_TOKEN_SCOPES } from "./dispatch-api-cons
 import type { ASK_URGENCIES } from "./dispatch-tools";
 import { GATED_STEPS } from "./legion-roles";
 
+/** Settings exposed by `dispatch config`; paths are relative to `/api/v1`. */
+export const DISPATCH_SETTINGS = {
+  "legion-daemon": {
+    scope: "project",
+    read: "/projects/{key}/legion/daemon",
+    write: "/projects/{key}/legion/daemon",
+    shape: "string",
+    field: "state_url",
+    unset: "delete",
+    noContentOnDelete: true,
+  },
+  "default-repository": {
+    scope: "project",
+    read: "/projects",
+    write: "/projects/{key}/default-repository",
+    shape: "string",
+    field: "repo",
+    projectField: "default_repo",
+    unset: "null",
+  },
+  "default-assignee": {
+    scope: "project",
+    read: "/settings/project-default-assignees",
+    write: "/projects/{key}/default-assignee",
+    shape: "string",
+    field: "assignee",
+    projectField: "assignee",
+    unset: "unsupported",
+    sessionQuery: "always",
+  },
+  "gated-steps": {
+    scope: "project",
+    read: "/projects",
+    write: "/projects/{key}/gated-steps",
+    shape: "json",
+    field: "steps",
+    projectField: "gated_steps",
+    unset: "empty-array",
+  },
+  "proven-sessions": {
+    scope: "project",
+    read: "/projects",
+    write: "/projects/{key}/proven-sessions",
+    shape: "boolean",
+    field: "",
+    projectField: "proven_sessions",
+    unset: "delete",
+    sessionQuery: "delete",
+  },
+  "architecture-sources": {
+    scope: "project",
+    read: "/projects/{key}/architecture-sources",
+    write: "/projects/{key}/architecture-sources/{owner}/{repo}",
+    shape: "source",
+    field: "branch",
+    unset: "source",
+    noContentOnDelete: true,
+  },
+  "spec-sources": {
+    scope: "project",
+    read: "/projects/{key}/spec-sources",
+    write: "/projects/{key}/spec-sources/{owner}/{repo}",
+    shape: "source",
+    field: "branch",
+    unset: "source",
+    sessionQuery: "delete",
+    noContentOnDelete: true,
+  },
+  "delivery-rank-order": {
+    scope: "project",
+    read: "/projects",
+    write: "",
+    shape: "readonly",
+    field: "",
+    projectField: "rank_order",
+    unset: "unsupported",
+  },
+  "new-issue": {
+    scope: "deployment",
+    read: "/settings/new-issue",
+    write: "",
+    shape: "readonly",
+    field: "",
+    unset: "unsupported",
+  },
+  delivery: {
+    scope: "deployment",
+    read: "/settings/delivery",
+    write: "/settings/delivery",
+    shape: "object",
+    field: "",
+    unset: "unsupported",
+  },
+} as const;
+
 /**
  * Who writes, what a write points at, and the records a project is made of: the shapes every
  * other area of the Dispatch API is built from.

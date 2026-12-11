@@ -3,6 +3,7 @@ import { answerCommand } from "./answer";
 import { apiCommand } from "./api";
 import { architectureSourceCommand } from "./architecture-source";
 import { askCommand, editAskCommand, openAsksCommand, resolveAskCommand } from "./asks";
+import { configCommand } from "./config";
 import type {
   CommandContext,
   DispatchToolResult,
@@ -173,6 +174,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_issues: acting(issuesCommand),
   dispatch_related: acting(relatedCommand),
   dispatch_delivery_rank: acting(deliveryRankCommand),
+  dispatch_config: acting(configCommand),
   dispatch_search: reading(searchCommand),
   dispatch_project: acting(projectCommand),
   dispatch_projects: acting(projectsCommand),

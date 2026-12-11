@@ -21,6 +21,7 @@ import {
   MAX_ISSUE_PAGE_LIMIT,
   PROJECT_NAME_MAX,
 } from "./dispatch-api-constants";
+import { DISPATCH_SETTINGS } from "./dispatch-api-core";
 import { SPEC_CHECK_OBSERVED_MAX, SPEC_CHECK_RESULT_BOUND_MS } from "./dispatch-api-limits";
 import {
   ARTIFACT_NAME_EXISTS_RULE,
@@ -1378,6 +1379,62 @@ function reasoningVisibility<E extends SchemaNode<E>>(z: SchemaApi<E>, what: str
  *  nothing else does. Dispatch holds the same rule (`writePointer`, 400 POINTER_INPUT). */
 const POINTER_FROM_RULE =
   "from goes with action retarget, and a retarget names it: the far end the node's pointer is at now.";
+
+function configProblem(value: unknown): string | undefined {
+  const input = value as {
+    action?: unknown;
+    setting?: unknown;
+    value?: unknown;
+    project?: unknown;
+  };
+  const { action, setting, project } = input;
+  if (action === "list")
+    return setting === undefined && input.value === undefined
+      ? undefined
+      : "list takes no setting or value.";
+  if (typeof setting !== "string" || setting === "") return "A setting is required.";
+  const [name, ...source] = setting.split("/");
+  if (!name || !Object.hasOwn(DISPATCH_SETTINGS, name)) return `Unknown setting ${setting}.`;
+  const entry = DISPATCH_SETTINGS[name as keyof typeof DISPATCH_SETTINGS];
+  if (entry.scope === "deployment" && project !== undefined)
+    return `${name} is a deployment setting and takes no project.`;
+  if (action === "get")
+    return input.value === undefined && source.length === 0
+      ? undefined
+      : "get takes only a setting.";
+  if (action !== "set" && action !== "unset") return "Choose list, get, set or unset.";
+  if ((action === "set") !== (typeof input.value === "string"))
+    return "set requires a value; unset takes none.";
+  if (entry.shape === "readonly" || (action === "unset" && entry.unset === "unsupported"))
+    return `${name} cannot be changed that way.`;
+  if (entry.shape === "source") {
+    if (!SOURCE_REPO_PATTERN.test(source.join("/")))
+      return `Use ${name}/owner/name to name a source.`;
+    if (action === "set" && typeof input.value === "string" && input.value.trim() === "")
+      return "A source branch must not be blank.";
+  } else if (source.length !== 0) return `Unexpected path after ${name}.`;
+  if (
+    action === "set" &&
+    entry.shape === "boolean" &&
+    input.value !== "true" &&
+    input.value !== "false"
+  )
+    return "Expected true or false.";
+  if (action === "set" && (entry.shape === "json" || entry.shape === "object")) {
+    try {
+      const parsed: unknown = JSON.parse(input.value as string);
+      if (entry.shape === "json" && !Array.isArray(parsed)) return "Expected a JSON array.";
+      if (
+        entry.shape === "object" &&
+        (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      )
+        return "Expected a JSON object.";
+    } catch {
+      return "Expected valid JSON.";
+    }
+  }
+  return undefined;
+}
 
 export const dispatchToolSpecs = [
   {
@@ -3305,6 +3362,26 @@ export const dispatchToolSpecs = [
         .optional(),
     }),
     validation: projectKeyValidation,
+  },
+  {
+    name: "dispatch_config",
+    example: { action: "get", setting: "legion-daemon", project: "CORE" },
+    description:
+      "Read or change Dispatch settings. Use dispatch config list, get, set or unset. " +
+      "The CLI takes action, setting and value as positional arguments in that order, followed by --project for project settings; it does not take --action, --setting or --value. " +
+      "Use architecture-sources/owner/name or spec-sources/owner/name to set or unset one source. Structured values are JSON.",
+    arguments: (z) => ({
+      action: z.enum(["list", "get", "set", "unset"]).describe("Action to take."),
+      setting: z.string().describe("Setting name.").optional(),
+      value: z.string().describe("Value to set; structured values are JSON.").optional(),
+      project: z.string().describe("Project key for project settings.").optional(),
+    }),
+    validation: {
+      check: (value) => configProblem(value) === undefined,
+      message: "Give a supported action, setting and value.",
+      refusal: (value) => configProblem(value) ?? "Give a supported action, setting and value.",
+    },
+    strict: true,
   },
   {
     name: "dispatch_delivery_rank",

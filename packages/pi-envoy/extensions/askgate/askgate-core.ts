@@ -394,7 +394,8 @@ const SCOPED_DEVICES = [
 ] as const;
 const SPEC_ONLY_DEVICE = "dispatch_issue";
 /**
- * The subcommands whose write AskGate reviews. A correction replaces the text of a post the gate
+ * The subcommands whose writes AskGate reads. It marks a literal `config` write without prose
+ * review. A correction replaces the text of a post the gate
  * already reviewed, and writes the same text in the same place, so `edit-comment` and
  * `edit-message` stand beside `comment` and `message`, their new body the reviewed text. A delete
  * carries no body of its own: what the gate reviews for it is the call itself, the arguments its
@@ -416,6 +417,7 @@ const SCOPED_COMMANDS = [
   "doc-edit",
   "issue",
   "request-approval",
+  "config",
   "artifact",
 ] as const;
 const SPEC_ONLY_COMMAND = "issue";
@@ -1480,6 +1482,7 @@ type Word = { raw: string; value: string; start?: number; end?: number };
 function reviewedWrite(name: string, flags: readonly Word[], fileBacked: FileBacked): boolean {
   if (!(SCOPED_COMMANDS as readonly string[]).includes(name)) return false;
   if (flags.some((flag) => NO_STORE_FLAGS.includes(flag.value))) return false;
+  if (name === "config") return flags[0]?.value === "set" || flags[0]?.value === "unset";
   if (name === SPEC_ONLY_COMMAND) return flags.some((flag) => SPEC_FLAGS.includes(flagName(flag)));
   if (name === UPLOAD_COMMAND) return uploadMayBeDocument(flags, fileBacked);
   return true;
@@ -3920,6 +3923,14 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
         if (event.toolName === "bash") {
           const scoped = scopedCommand(event.input.command, deps.fileBacked);
           if (scoped === undefined) return undefined;
+          if (scoped.tool === "dispatch_config") {
+            const words = await giveWords(
+              scoped.argv,
+              ctx,
+              started + Math.floor(callDeadlineMs() * READ_SHARE)
+            );
+            return mintFor(event.toolCallId, scoped.command, words, null, "config", "block");
+          }
           // The lookups behind the call's internal URLs and the scripts its reads run take at most
           // READ_SHARE of the call's deadline, raced from handler entry as the review is. The
           // gate's own file reads are synchronous and have no limit of their own. The review gets

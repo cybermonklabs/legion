@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // legionSettingResponse is what GET and PUT /api/v1/projects/{key}/legion/daemon answer.
@@ -96,6 +98,111 @@ func TestALegionSettingRoundTripsAndIsRemoved(t *testing.T) {
 	}
 	if core := decodeBody[legionSettingResponse](t, read("CORE")); core.Project != "CORE" {
 		t.Errorf("CORE reads %+v after INFRA's delete, want its daemon untouched", core)
+	}
+}
+
+func TestLegionDaemonDeleteReadsBearerActor(t *testing.T) {
+	t.Parallel()
+	server := &server{}
+	for _, tc := range []struct {
+		name string
+		body string
+		code string
+	}{
+		{"missing actor", `{}`, "ACTOR_KIND"},
+		{"session actor", `{"actor":{"kind":"session","id":"session-1"}}`, "INVALID_PROJECT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.SetPathValue("key", "bad")
+			req = req.WithContext(context.WithValue(req.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}}))
+			res := httptest.NewRecorder()
+			server.deleteLegionSetting(res, req)
+			if res.Code != http.StatusBadRequest || decodeBody[refusalAnswer](t, res).Code != tc.code {
+				t.Fatalf("status=%d body=%s, want 400 %s", res.Code, res.Body.String(), tc.code)
+			}
+		})
+	}
+}
+
+func TestLegionDaemonBearerRoundTripsThroughDatabase(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	seedLegionProjects(t, handler, "CONFIG")
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			path := "/api/" + version + "/projects/CONFIG/legion/daemon"
+			actor := map[string]string{"kind": "session", "id": "config-session"}
+			written := agentRequest(t, handler, http.MethodPut, path, map[string]any{
+				"state_url": "https://daemon.internal.example", "actor": actor,
+			}, "agent-token")
+			if written.Code != http.StatusOK {
+				t.Fatalf("set: status=%d body=%s", written.Code, written.Body.String())
+			}
+			refused := agentRequest(t, handler, http.MethodDelete, path, map[string]any{}, "agent-token")
+			if refused.Code != http.StatusBadRequest || decodeBody[refusalAnswer](t, refused).Code != "ACTOR_KIND" {
+				t.Fatalf("delete without actor: status=%d body=%s", refused.Code, refused.Body.String())
+			}
+			still := agentRequest(t, handler, http.MethodGet, path, nil, "agent-token")
+			if still.Code != http.StatusOK || decodeBody[legionSettingResponse](t, still).StateURL != "https://daemon.internal.example" {
+				t.Fatalf("read after refused delete: status=%d body=%s", still.Code, still.Body.String())
+			}
+			removed := agentRequest(t, handler, http.MethodDelete, path, map[string]any{"actor": actor}, "agent-token")
+			if removed.Code != http.StatusNoContent {
+				t.Fatalf("delete with actor: status=%d body=%s", removed.Code, removed.Body.String())
+			}
+			after := agentRequest(t, handler, http.MethodGet, path, nil, "agent-token")
+			if after.Code != http.StatusOK || strings.TrimSpace(after.Body.String()) != "null" {
+				t.Fatalf("read after delete: status=%d body=%s", after.Code, after.Body.String())
+			}
+		})
+	}
+}
+
+func TestSettingsPersonWritesRecordNamedSession(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createDefaultAssigneeProject(t, handler, "CONFIG", "Config")
+	token := personalTokenHolding(t, database, model.ScopePerson)
+	actor := map[string]string{"kind": "session", "id": "config-session"}
+
+	without := agentRequest(t, handler, http.MethodPut, "/api/v1/projects/CONFIG/default-assignee",
+		map[string]any{"assignee": "bob", "actor": actor}, token)
+	if without.Code != http.StatusOK {
+		t.Fatalf("default without query: status=%d body=%s", without.Code, without.Body.String())
+	}
+	var recorded string
+	readSession := func(eventType string) string {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce(actor->'act'->>'session', '') from events where project_key = 'CONFIG' and type = $1 order by id desc limit 1`, eventType).Scan(&recorded); err != nil {
+			t.Fatalf("read %s actor: %v", eventType, err)
+		}
+		return recorded
+	}
+	if got := readSession("settings.project_default_assignee.updated"); got != "" {
+		t.Fatalf("the body alone recorded session %q, want none", got)
+	}
+	with := agentRequest(t, handler, http.MethodPut, "/api/v1/projects/CONFIG/default-assignee?session=config-session",
+		map[string]any{"assignee": "alice", "actor": actor}, token)
+	if with.Code != http.StatusOK {
+		t.Fatalf("default with session: status=%d body=%s", with.Code, with.Body.String())
+	}
+	if got := readSession("settings.project_default_assignee.updated"); got != "config-session" {
+		t.Fatalf("default actor session = %q, want config-session", got)
+	}
+	on := agentRequest(t, handler, http.MethodPut, "/api/v1/projects/CONFIG/proven-sessions",
+		map[string]any{"actor": actor}, "agent-token")
+	if on.Code != http.StatusOK {
+		t.Fatalf("turn on: status=%d body=%s", on.Code, on.Body.String())
+	}
+	off := agentRequest(t, handler, http.MethodDelete, "/api/v1/projects/CONFIG/proven-sessions?session=config-session",
+		map[string]any{"actor": actor}, token)
+	if off.Code != http.StatusOK {
+		t.Fatalf("turn off: status=%d body=%s", off.Code, off.Body.String())
+	}
+	if got := readSession("project.updated"); got != "config-session" {
+		t.Fatalf("proven-sessions actor session = %q, want config-session", got)
 	}
 }
 

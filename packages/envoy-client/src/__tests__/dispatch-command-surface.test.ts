@@ -351,6 +351,8 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
         read_at: AT,
       });
     }
+    if (rest === "legion/daemon")
+      return response({ project: segments[3], state_url: "https://daemon.internal.example" });
     if (rest === "architecture-sources") return response([architectureSource()]);
     if (rest.startsWith("architecture-sources/")) return response(architectureSource());
     // `dispatch spec-source --action add`: the repository named a spec source on the branch the

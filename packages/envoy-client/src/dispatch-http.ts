@@ -2571,9 +2571,15 @@ export class DispatchClient {
    *  `Retry-After` passes (three sends at most, and no wait past the client's deadline), and once
    *  more after Dispatch answers that the token it presented is not live (Dispatch authenticated
    *  nothing, so nothing ran). A caller that repeats it after any other answer decides that
-   *  itself. */
-  async sendRoute(method: DispatchApiMethod, path: string, body?: string): Promise<RouteAnswer> {
-    return this.#route(method, path, body);
+   *  itself. `onStatus`, when given, receives the 2xx status after the response passes the
+   *  credential and cut checks, so a caller can distinguish a 204 from an empty 200. */
+  async sendRoute(
+    method: DispatchApiMethod,
+    path: string,
+    body?: string,
+    onStatus?: (status: number) => void
+  ): Promise<RouteAnswer> {
+    return this.#route(method, path, body, {}, onStatus);
   }
 
   /** `GET /api/v1/inbox?assignee=<who>`: the open asks one person's Inbox lists, in the server's
@@ -4189,7 +4195,8 @@ export class DispatchClient {
     method: "GET" | DispatchApiMethod,
     path: string,
     body?: string,
-    read: CutlessRead = {}
+    read: CutlessRead = {},
+    onStatus?: (status: number) => void
   ): Promise<RouteAnswer> {
     const url = new URL(path.slice(1), `${this.#baseUrl}/`).toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
@@ -4203,6 +4210,7 @@ export class DispatchClient {
     // A 2xx at a cut names it (`Dispatch-As-Of`) and the fields it left out, which the caller is
     // told once the answer passed every check above.
     this.#answeredAtCut(url, response, read);
+    onStatus?.(response.status);
     return answer;
   }
 

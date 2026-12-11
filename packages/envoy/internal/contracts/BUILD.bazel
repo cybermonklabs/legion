@@ -15,6 +15,7 @@ go_library(
         "dispatch_tool_dispatch_ask_generated.go",
         "dispatch_tool_dispatch_claim_generated.go",
         "dispatch_tool_dispatch_comment_generated.go",
+        "dispatch_tool_dispatch_config_generated.go",
         "dispatch_tool_dispatch_constraint_generated.go",
         "dispatch_tool_dispatch_constraints_generated.go",
         "dispatch_tool_dispatch_delete_comment_generated.go",

@@ -112,7 +112,11 @@ func (s *server) putLegionSetting(w http.ResponseWriter, r *http.Request) {
 // (legion.DeleteSettings). A project with no setting is 404 NOT_FOUND, and an unknown one 404
 // PROJECT_NOT_FOUND.
 func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireActor(w, r, nil); !ok {
+	var input actorInput
+	if !s.decodeOptionalJSON(w, r, &input) {
+		return
+	}
+	if _, ok := s.requireActor(w, r, input.Actor); !ok {
 		return
 	}
 	project, ok := s.legionProject(w, r)

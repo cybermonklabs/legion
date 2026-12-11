@@ -1,4 +1,5 @@
 import {
+  DISPATCH_SETTINGS,
   dispatchToolSchema,
   dispatchToolSpecs,
   isIdPrefix,
@@ -67,6 +68,7 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_search: true,
   dispatch_related: true,
   dispatch_delivery_rank: true,
+  dispatch_config: true,
   dispatch_issues: true,
   dispatch_plans: true,
   dispatch_project: true,
@@ -542,6 +544,25 @@ export async function resolveOwnerArguments(
   context: OwnerContext,
   problems: string[]
 ): Promise<OwnerResolution> {
+  if (tool === "dispatch_config") {
+    const { setting: settingInput } = input;
+    const name = typeof settingInput === "string" ? settingInput.split("/")[0] : undefined;
+    const setting =
+      name && Object.hasOwn(DISPATCH_SETTINGS, name)
+        ? DISPATCH_SETTINGS[name as keyof typeof DISPATCH_SETTINGS]
+        : undefined;
+    const project = typeof input.project === "string" ? input.project : undefined;
+    if (typeof input.project === "string" && !PROJECT_KEY_PATTERN.test(input.project)) {
+      problems.push(`project is not a project key: ${PROJECT_KEY_RULE}`);
+    }
+    if (
+      setting?.scope === "project" &&
+      (project === undefined || !PROJECT_KEY_PATTERN.test(project))
+    ) {
+      problems.push("A project setting requires --project.");
+    }
+    return { args: input, ref: null, owner: null };
+  }
   if (issueFreeTools[tool] === true) return { args: input, ref: null, owner: null };
   const refArgument = input.ref;
   let ref: ParsedDispatchRef | null = null;

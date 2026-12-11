@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Declare Dispatch settings and the `dispatch_config` command.
+time: 2026-12-11T07:02:38Z
+custom:
+  Issue: dispatch-config

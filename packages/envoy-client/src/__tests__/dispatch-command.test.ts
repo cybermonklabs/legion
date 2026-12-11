@@ -89,6 +89,64 @@ describe("the dispatch command surface", () => {
     }
   });
 
+  test("formats config writes in the literal form AskGate classifies", () => {
+    const args = {
+      action: "set",
+      setting: "legion-daemon",
+      value: "https://daemon.internal.example",
+      project: "CORE",
+    };
+    const command = commandLine("dispatch_config", args);
+    expect(command).toBe(
+      "dispatch config set legion-daemon https://daemon.internal.example --project CORE"
+    );
+    expect(parseCommand(shellWords(command).slice(1), noFiles)).toEqual({
+      kind: "call",
+      tool: "dispatch_config",
+      args,
+      dryRun: false,
+    });
+  });
+
+  test("config accepts only action-first positional syntax", () => {
+    for (const argv of [
+      ["config", "--project", "CORE", "set", "legion-daemon", "https://daemon.internal.example"],
+      [
+        "config",
+        "--action",
+        "set",
+        "--setting",
+        "legion-daemon",
+        "--value",
+        "https://daemon.internal.example",
+        "--project",
+        "CORE",
+      ],
+      ["config", "set", "--project", "CORE", "legion-daemon", "https://daemon.internal.example"],
+    ]) {
+      const parsed = parseCommand(argv, noFiles);
+      expect(parsed.kind).toBe("refused");
+      if (parsed.kind === "refused")
+        expect(parsed.problems.join(" ")).toContain(
+          "dispatch config set <setting> <value> --project KEY"
+        );
+    }
+  });
+
+  test("config help and error metadata name only accepted flags", () => {
+    expect([...commandFlags("dispatch_config")].sort()).toEqual([
+      "--dry-run",
+      "--help",
+      "--project",
+    ]);
+    const help = commandHelp("dispatch_config");
+    expect(help).toContain("<action>");
+    expect(help).toContain("<setting>");
+    expect(help).toContain("<value>");
+    expect(help).not.toContain("--value-file");
+    expect(help).not.toContain("--project-file");
+  });
+
   test("names map both ways for all tools, and no two flags of one command collide", () => {
     for (const spec of dispatchToolSpecs) {
       expect(toolForCommand(commandName(spec.name))).toBe(spec.name);

@@ -1,0 +1,214 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { join, resolve } from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+
+const entry = resolve(import.meta.dir, "../../bin/dispatch.ts");
+const makeDirectory = temporaryDirectories("dispatch-config-shapes");
+const actor = "settings-session";
+let home: string;
+let server: Bun.Server<undefined>;
+let requests: {
+  method: string;
+  path: string;
+  query: string;
+  body: Record<string, unknown> | null;
+}[];
+let project: {
+  key: string;
+  default_repo?: string;
+  gated_steps: string[];
+  proven_sessions: boolean;
+};
+let assignee: string;
+let sources: Record<string, Record<string, string>>;
+let delivery: Record<string, unknown> | null;
+
+beforeEach(() => {
+  home = makeDirectory();
+  requests = [];
+  project = { key: "CORE", gated_steps: [], proven_sessions: false };
+  assignee = "old@example.com";
+  sources = { "architecture-sources": {}, "spec-sources": {} };
+  delivery = null;
+  server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      const path = url.pathname;
+      const text = await request.text();
+      const body = text ? (JSON.parse(text) as Record<string, unknown>) : null;
+      requests.push({ method: request.method, path, query: url.search, body });
+      const writer = body?.actor;
+      if (
+        request.method !== "GET" &&
+        (!writer ||
+          typeof writer !== "object" ||
+          !("kind" in writer) ||
+          writer.kind !== "session" ||
+          !("id" in writer) ||
+          writer.id !== actor)
+      )
+        return Response.json(
+          { code: "ACTOR_KIND", error: "acting session required" },
+          { status: 400 }
+        );
+      if (path === "/api/v1/projects" && request.method === "GET") return Response.json([project]);
+      if (path === "/api/v1/settings/project-default-assignees" && request.method === "GET")
+        return Response.json([{ project: "CORE", assignee }]);
+      if (path === "/api/v1/settings/delivery") {
+        if (request.method === "PUT") delivery = { ...body, actor: undefined };
+        return Response.json(delivery);
+      }
+      const prefix = "/api/v1/projects/CORE/";
+      if (!path.startsWith(prefix))
+        return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });
+      const rest = path.slice(prefix.length);
+      if (rest === "default-repository" && request.method === "PUT") {
+        if (body?.repo === null) delete project.default_repo;
+        else project.default_repo = body?.repo as string;
+      } else if (rest === "gated-steps" && request.method === "PUT") {
+        project.gated_steps = body?.steps as string[];
+      } else if (rest === "proven-sessions") {
+        project.proven_sessions = request.method === "PUT";
+      } else if (rest === "default-assignee" && request.method === "PUT") {
+        assignee = body?.assignee as string;
+      } else {
+        const [kind, owner, repo] = rest.split("/");
+        if (!kind || !Object.hasOwn(sources, kind))
+          return Response.json({ code: "NOT_FOUND", error: rest }, { status: 404 });
+        const table = sources[kind] as Record<string, string>;
+        if (request.method === "GET")
+          return Response.json(
+            Object.entries(table).map(([name, branch]) => ({ repo: name, branch }))
+          );
+        const name = `${owner}/${repo}`;
+        if (request.method === "PUT") table[name] = body?.branch as string;
+        else if (request.method === "DELETE") {
+          delete table[name];
+          return new Response(null, { status: 204 });
+        } else return Response.json({ code: "NOT_FOUND", error: rest }, { status: 404 });
+      }
+      return Response.json(project);
+    },
+  });
+});
+afterEach(() => server?.stop(true));
+
+async function run(...args: string[]) {
+  const child = Bun.spawn([process.execPath, entry, "config", ...args], {
+    cwd: home,
+    env: {
+      ...bunCacheOff,
+      HOME: home,
+      XDG_CONFIG_HOME: join(home, "config"),
+      PATH: process.env.PATH ?? "",
+      DISPATCH_URL: server.url.origin,
+      DISPATCH_TOKEN: fixtureSecret("dsp"),
+      DISPATCH_STATE_DIR: home,
+      DISPATCH_HOST: "omp",
+      DISPATCH_SESSION_ID: actor,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  return { code, stdout, stderr };
+}
+
+async function expectValue(setting: string, value: unknown) {
+  const result = await run("get", setting, "--project", "CORE");
+  expect(result.code, result.stdout + result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual(value);
+}
+
+describe("config setting shapes through the CLI", () => {
+  test("round-trips the default repository, gated steps and proven sessions", async () => {
+    for (const [setting, value, expected, cleared] of [
+      ["default-repository", "acme/widgets", "acme/widgets", null],
+      ["gated-steps", '["spec"]', ["spec"], []],
+      ["proven-sessions", "true", true, false],
+    ] as const) {
+      expect((await run("set", setting, value, "--project", "CORE")).code).toBe(0);
+      await expectValue(setting, expected);
+      expect((await run("unset", setting, "--project", "CORE")).code).toBe(0);
+      await expectValue(setting, cleared);
+    }
+    expect(
+      requests
+        .filter((request) => request.method !== "GET")
+        .map(({ method, path, body }) => ({
+          method,
+          path,
+          value: body?.repo ?? body?.steps ?? null,
+        }))
+    ).toEqual([
+      { method: "PUT", path: "/api/v1/projects/CORE/default-repository", value: "acme/widgets" },
+      { method: "PUT", path: "/api/v1/projects/CORE/default-repository", value: null },
+      { method: "PUT", path: "/api/v1/projects/CORE/gated-steps", value: ["spec"] },
+      { method: "PUT", path: "/api/v1/projects/CORE/gated-steps", value: [] },
+      { method: "PUT", path: "/api/v1/projects/CORE/proven-sessions", value: null },
+      { method: "DELETE", path: "/api/v1/projects/CORE/proven-sessions", value: null },
+    ]);
+    expect(
+      requests.find(
+        (request) => request.method === "DELETE" && request.path.endsWith("/proven-sessions")
+      )?.query
+    ).toBe("?session=settings-session");
+  });
+
+  test.each(["architecture-sources", "spec-sources"])("round-trips %s", async (setting) => {
+    const source = `${setting}/acme/widgets`;
+    expect((await run("set", source, "main", "--project", "CORE")).code).toBe(0);
+    await expectValue(setting, [{ repo: "acme/widgets", branch: "main" }]);
+    expect((await run("unset", source, "--project", "CORE")).code).toBe(0);
+    await expectValue(setting, []);
+    expect(
+      requests
+        .filter((request) => request.method !== "GET")
+        .map(({ method, path, body }) => ({ method, path, branch: body?.branch ?? null }))
+    ).toEqual([
+      { method: "PUT", path: `/api/v1/projects/CORE/${setting}/acme/widgets`, branch: "main" },
+      { method: "DELETE", path: `/api/v1/projects/CORE/${setting}/acme/widgets`, branch: null },
+    ]);
+    if (setting === "spec-sources") {
+      expect(requests.find((request) => request.method === "DELETE")?.query).toBe(
+        "?session=settings-session"
+      );
+    }
+  });
+
+  test("sets a default assignee but refuses to clear it", async () => {
+    expect(
+      (await run("set", "default-assignee", "new@example.com", "--project", "CORE")).code
+    ).toBe(0);
+    await expectValue("default-assignee", "new@example.com");
+    expect((await run("unset", "default-assignee", "--project", "CORE")).code).toBe(2);
+    expect(requests.filter((request) => request.method !== "GET")).toHaveLength(1);
+    expect(requests.find((request) => request.method === "PUT")?.query).toBe(
+      "?session=settings-session"
+    );
+  });
+
+  test("sets delivery settings but refuses to clear them", async () => {
+    const value = {
+      deploy_repo: "acme/widgets",
+      deploy_workflow_path: ".github/workflows/deploy.yml",
+      production_job_names: ["deploy"],
+      pr_checks_workflow_path: ".github/workflows/ci.yml",
+      population_authors: ["bot"],
+    };
+    expect((await run("set", "delivery", JSON.stringify(value))).code).toBe(0);
+    const read = await run("get", "delivery");
+    expect(read.code).toBe(0);
+    expect(JSON.parse(read.stdout)).toEqual(value);
+    expect((await run("unset", "delivery")).code).toBe(2);
+    expect(requests.filter((request) => request.method !== "GET")).toHaveLength(1);
+  });
+});

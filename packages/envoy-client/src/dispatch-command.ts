@@ -13,9 +13,10 @@ import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
 
 /**
- * The `dispatch` command surface: one command per Dispatch tool spec and one flag per field, all
- * derived from each spec's JSON schema, so a new field or tool needs no edit here. The commands
- * that no spec defines, `dispatch proxy` and `dispatch login`, are `COMMANDS_OUTSIDE_THE_SPECS`:
+ * The `dispatch` command surface: one command per Dispatch tool spec. Most fields become flags
+ * derived from the spec's JSON schema. `dispatch config` instead takes its action, setting and
+ * value positionally in that order, then `--project`; its other fields have no CLI flags.
+ * The commands no spec defines, `dispatch proxy` and `dispatch login`, are `COMMANDS_OUTSIDE_THE_SPECS`:
  * each one's help is its own module's (`dispatch-proxy-command.ts`, `dispatch-login-command.ts`),
  * and `commandsHelp`, the refusal of an unknown command and the docs generator read them here.
  *
@@ -218,6 +219,12 @@ export function flagName(field: string): string {
 const toolsByCommand = new Map(
   dispatchToolSpecs.map((spec) => [commandName(spec.name), spec.name])
 );
+const CONFIG_POSITIONALS = ["action", "setting", "value"] as const;
+const CONFIG_FLAGS: Readonly<Record<string, true>> = {
+  "--project": true,
+  "--help": true,
+  "--dry-run": true,
+};
 
 /** The spec name a command runs, or undefined for a command no spec defines. */
 export function toolForCommand(command: string): string | undefined {
@@ -226,11 +233,15 @@ export function toolForCommand(command: string): string | undefined {
 
 /** Every flag spelling the command accepts, `--help` and `--dry-run` included. */
 export function commandFlags(tool: string): readonly string[] {
-  return [...surfaceFor(tool).flags.keys()];
+  return [...surfaceFor(tool).flags.keys()].filter(
+    (flag) => tool !== "dispatch_config" || CONFIG_FLAGS[flag] === true
+  );
 }
 
 /** The flag that sets `field` on the command: `--option` for `options`, `--ops-json` for `ops`. */
 export function fieldFlag(tool: string, field: string): string {
+  if (tool === "dispatch_config" && CONFIG_POSITIONALS.some((name) => name === field))
+    return `<${field}>`;
   for (const [flag, entry] of surfaceFor(tool).flags) {
     if (entry.field === field) return flag;
   }
@@ -239,10 +250,25 @@ export function fieldFlag(tool: string, field: string): string {
 
 /** The command's flags with their value placeholders and what each sends, for help and docs. */
 export function commandFlagTable(tool: string): readonly CommandFlagRow[] {
-  return [...surfaceFor(tool).flags].map(([flag, entry]) => ({
-    flag: entry.value === undefined ? flag : `${flag} ${entry.value}`,
-    text: entry.text,
-  }));
+  const surface = surfaceFor(tool);
+  const flags = [...surface.flags]
+    .filter(([flag]) => tool !== "dispatch_config" || CONFIG_FLAGS[flag] === true)
+    .map(([flag, entry]) => ({
+      flag: entry.value === undefined ? flag : `${flag} ${entry.value}`,
+      text: entry.text,
+    }));
+  if (tool !== "dispatch_config") return flags;
+  const positionals = CONFIG_POSITIONALS.map((field) => {
+    const info = surface.fields.get(field);
+    if (info === undefined) throw new Error(`dispatch_config has no ${field} field`);
+    return {
+      flag: `<${field}> ${placeholder(info)}`,
+      text: [info.description, info.required ? "Required." : undefined]
+        .filter((part) => part !== undefined)
+        .join(" "),
+    };
+  });
+  return [...positionals, ...flags];
 }
 
 const surfaces = new Map<string, CommandSurface>();
@@ -495,7 +521,37 @@ export function parseCommand(
   argv: readonly string[],
   io: { readText(path: string): string }
 ): ParsedCommand {
-  const [command, ...rest] = argv;
+  const [command, ...given] = argv;
+  const rest: string[] = [];
+  if (command === "config") {
+    const usage = "Use dispatch config set <setting> <value> --project KEY (or list, get, unset).";
+    if (given.length === 1 && given[0] === "--help")
+      return { kind: "help", tool: "dispatch_config" };
+    const action = given[0];
+    const count =
+      action === "list" ? 1 : action === "get" || action === "unset" ? 2 : action === "set" ? 3 : 0;
+    if (
+      count === 0 ||
+      given.length < count ||
+      given.slice(0, count).some((word) => word.startsWith("--"))
+    ) {
+      return { kind: "refused", tool: "dispatch_config", problems: [usage] };
+    }
+    for (let i = count; i < given.length; i++) {
+      const word = given[i] as string;
+      if (word === "--project") {
+        if (i + 1 >= given.length || (given[i + 1] as string).startsWith("--"))
+          return { kind: "refused", tool: "dispatch_config", problems: [usage] };
+        i++;
+      } else if (!word.startsWith("--project=") && word !== "--help" && word !== "--dry-run") {
+        return { kind: "refused", tool: "dispatch_config", problems: [usage] };
+      }
+    }
+    for (let i = 0; i < count; i++) rest.push(`--${CONFIG_POSITIONALS[i]}`, given[i] as string);
+    rest.push(...given.slice(count));
+  } else {
+    rest.push(...given);
+  }
   if (command === undefined || command === "--help") return { kind: "help" };
   const tool = toolForCommand(command);
   if (tool === undefined) {
@@ -864,6 +920,16 @@ function optionText(option: unknown): string | undefined {
 export function commandLine(tool: string, args: Record<string, unknown>): string {
   const surface = surfaceFor(tool);
   const words = ["dispatch", surface.command];
+  if (tool === "dispatch_config") {
+    for (const field of CONFIG_POSITIONALS) {
+      const value = args[field];
+      if (value === undefined) continue;
+      words.push(quoteWord(scalarText(value)));
+    }
+    const { project } = args;
+    if (project !== undefined) words.push(...flagWithValue("--project", scalarText(project)));
+    return words.join(" ");
+  }
   for (const [field, info] of surface.fields) {
     const value = args[field];
     if (value !== undefined) words.push(...fieldWords(field, info, value));
@@ -879,12 +945,21 @@ export function commandLine(tool: string, args: Record<string, unknown>): string
 /** One command's help: its description, each flag, and an example. */
 export function commandHelp(tool: string): string {
   const surface = surfaceFor(tool);
+  const usage =
+    tool === "dispatch_config"
+      ? [
+          "Usage: dispatch config list [--project KEY]",
+          "       dispatch config get <setting> [--project KEY]",
+          "       dispatch config set <setting> <value> [--project KEY]",
+          "       dispatch config unset <setting> [--project KEY]",
+        ]
+      : [`Usage: dispatch ${surface.command} [flags]`];
   return [
-    `Usage: dispatch ${surface.command} [flags]`,
+    ...usage,
     "",
     surface.spec.description,
     "",
-    "Flags:",
+    tool === "dispatch_config" ? "Arguments and flags:" : "Flags:",
     ...commandFlagTable(tool).flatMap((row) =>
       row.text === ""
         ? [`  ${row.flag}`]

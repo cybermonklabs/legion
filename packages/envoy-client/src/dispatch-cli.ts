@@ -707,7 +707,10 @@ export async function runDispatchCli(
   // A call whose whole output is one JSON object (`printsJson`) prints the CLI's own lines on
   // standard error, so its standard output is the object alone. `dispatch api`'s are held until
   // its answer is known (`held`).
-  const wholeJson = parsed.tool === "dispatch_delivery_rank" || printsJson(parsed.args);
+  const wholeJson =
+    parsed.tool === "dispatch_delivery_rank" ||
+    parsed.tool === "dispatch_config" ||
+    printsJson(parsed.args);
   const note = (line: string): void => {
     if (wholeJson) io.stderr(`${line}\n`);
     else if (parsed.tool === "dispatch_api") held.push(line);
@@ -820,7 +823,7 @@ export async function runDispatchCli(
                 ? parsed.args
                 : { ...parsed.args, content: new TextDecoder().decode(uploadBytes) }
             );
-        if (!spent.ok && gate.mode === "block") {
+        if (!spent.ok && (gate.mode === "block" || parsed.tool === "dispatch_config")) {
           return refuse(
             spent.changed === undefined
               ? `${notCalled} AskGate is on for this session, and ${spent.why}. ${LITERAL_FORM} Send the write again in that form, as a bash call of its own.`

@@ -302,6 +302,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   ask: SESSION_COMMAND,
   claim: SESSION_COMMAND,
   comment: SESSION_COMMAND,
+  config: SESSION_COMMAND,
   constraint: SESSION_COMMAND,
   constraints: SESSION_COMMAND,
   "delete-comment": SESSION_COMMAND,

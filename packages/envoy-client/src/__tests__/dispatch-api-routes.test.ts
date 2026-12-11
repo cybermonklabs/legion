@@ -83,3 +83,13 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
     WRITE_ROUTES.map((row) => `${row.method} ${row.pattern}`).sort()
   );
 });
+
+test("settings write routes name dispatch config", () => {
+  expect(writeRoute("PUT", "/api/v1/projects/CORE/legion/daemon")?.commands).toContain("config");
+  expect(writeRoute("DELETE", "/api/v1/projects/CORE/legion/daemon")?.commands).toContain("config");
+  expect(writeRoute("PUT", "/api/v1/settings/delivery")?.commands).toContain("config");
+  expect(writeRoute("PUT", "/api/v1/projects/CORE/spec-sources/acme/repo")?.commands).toContain(
+    "config"
+  );
+  expect(writeRoute("DELETE", "/api/v1/settings/delivery")).toBeUndefined();
+});

@@ -23,11 +23,11 @@
 // A script and a job send it too: a broker token is bound to a key, so no script can send it as a
 // bearer. Where no host is found, as in a GitHub Actions job, the CLI reads Dispatch from the
 // environment alone (`unhostedDispatch`, host-session.ts). In a session whose AskGate reviews
-// Dispatch writes it sends GET alone, and names the command that makes the write, which the gate
-// reviews (`gatedWrite`, src/askgate-marker.ts). The gate sits in the command itself
-// (`sendApiCall`), under a host and with none.
+// Dispatch writes it sends GET alone, and names a command that makes the write. AskGate reviews
+// prose writes and marks literal config writes without a prose review (`gatedWrite`,
+// src/askgate-marker.ts). The gate sits in `sendApiCall`, under a host and with none.
 
-import type { DispatchApiMethod } from "@legion/contracts";
+import { DISPATCH_SETTINGS, type DispatchApiMethod } from "@legion/contracts";
 import { type AskgateState, askgateState } from "../askgate-marker";
 import type { DispatchClient } from "../dispatch-http";
 import { SESSION_VARIABLES, sessionDirectory } from "../dispatch-session-directory";
@@ -64,10 +64,8 @@ export interface WriteRoute {
  * of a gated session names, and the first of which `dispatch proxy`'s 405 for that write names
  * (dispatch-proxy.ts, `methodRefusal`). A route that writes nothing (`markdown/round-trip`,
  * `markdown/file-round-trip`, `related`, `delivery-rank`, `results/dry-run`) names the command that
- * sends it, since the gate refuses it all the same. A write method of `DispatchClient` that no
- * command calls has no row, and neither has `sendRoute`, which sends the route its caller names:
- * `dispatch-api-routes.test.ts` names each in its `NO_COMMAND`, and holds the table to every write
- * `DispatchClient` sends.
+ * sends it, since the gate refuses it all the same. `sendRoute` sends its caller's path; config's
+ * setting routes are added by `writeRoute` from the shared declaration.
  */
 export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/issues", commands: ["issue"] },
@@ -199,20 +197,34 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
 
 /** Each row of {@link WRITE_ROUTES} in its order, with its pattern split at `/` once, here. */
 const WRITE_ROUTE_SEGMENTS = WRITE_ROUTES.map((row) => ({ row, segments: row.pattern.split("/") }));
+const SETTING_WRITE_SEGMENTS = Object.values(DISPATCH_SETTINGS)
+  .filter((entry) => entry.shape !== "readonly")
+  .map((entry) => {
+    const pattern = `/api/v1${entry.write}`;
+    return { entry, pattern, segments: pattern.split("/") };
+  });
 
-/** The row of {@link WRITE_ROUTES} that `method` on `path` (a route, without its query) matches,
- *  or undefined: each segment of the row's pattern as written, and each `{name}` one segment that
- *  is not empty. */
+/** The first matching named write and any matching config setting; `{name}` matches one segment. */
 export function writeRoute(method: string, path: string): WriteRoute | undefined {
   const segments = path.split("/");
-  return WRITE_ROUTE_SEGMENTS.find(
-    (route) =>
-      route.row.method === method &&
-      route.segments.length === segments.length &&
-      route.segments.every((part, at) =>
-        part.startsWith("{") ? segments[at] !== "" : part === segments[at]
-      )
+  const matches = (parts: readonly string[]): boolean =>
+    parts.length === segments.length &&
+    parts.every((part, at) => (part.startsWith("{") ? segments[at] !== "" : part === segments[at]));
+  const existing = WRITE_ROUTE_SEGMENTS.find(
+    ({ row, segments: parts }) => row.method === method && matches(parts)
   )?.row;
+  const setting = SETTING_WRITE_SEGMENTS.find(
+    ({ entry, segments: parts }) =>
+      (method === "PUT" ||
+        (method === "DELETE" && (entry.unset === "delete" || entry.unset === "source"))) &&
+      matches(parts)
+  );
+  if (!setting) return existing;
+  return {
+    method: method as DispatchApiMethod,
+    pattern: setting.pattern,
+    commands: existing ? [...existing.commands, "config"] : ["config"],
+  };
 }
 
 /**
