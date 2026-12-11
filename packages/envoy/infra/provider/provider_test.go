@@ -375,6 +375,11 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.Equal(t, "boolean", dispatch.InputProperties["clusterOnly"].Type)
 	require.True(t, dispatch.InputProperties["clusterOnly"].Plain)
 	require.False(t, dispatch.InputProperties["clusterOnly"].Secret)
+	// Permission enforcement is default-off and resolved before resources register.
+	require.Equal(t, "boolean", dispatch.InputProperties["issueCreateScope"].Type)
+	require.True(t, dispatch.InputProperties["issueCreateScope"].Plain)
+	require.False(t, dispatch.InputProperties["issueCreateScope"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "issueCreateScope")
 	// existingCluster, the GKE cluster the component runs Dispatch in rather than one of its own,
 	// is an optional object, not secret: the component looks the cluster up before it registers
 	// anything, so it is a plain Go field, which Construct refuses as another resource's output

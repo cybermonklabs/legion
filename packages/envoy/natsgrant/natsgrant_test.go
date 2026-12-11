@@ -77,11 +77,6 @@ func withStateBuckets(t *testing.T, want set, machineID string) set {
 	return want
 }
 
-// withPublish is s with entries after its publish list, in a list of its own.
-func withPublish(s set, entries []string) set {
-	return set{Publish: slices.Concat(s.Publish, entries), Subscribe: s.Subscribe}
-}
-
 // knownSessionPurge is the other entry every set built on listenerGrant has gained since the merge
 // base the fixture records, beside the state buckets' subjects (withStateBuckets): the
 // known-session store's purge of its replaced chunks' markers (internal/kvchunk,
@@ -142,12 +137,12 @@ func withoutTheCut(t *testing.T, s set, name string, cut []string) set {
 // are the listener state and last-seen buckets' subjects (withStateBuckets) and the
 // known-session bucket's purge (sinceMergeBase), each added to every set built on listenerGrant,
 // the two grants Dispatch gained (withLegionStateDurable, withRoomSubjects), added to the Dispatch
-// set alone, the Legion daemons' task bucket, and the selection bucket. The listener's two sets
-// end their publish list with the task bucket's reads (listenerTaskBucketReads) and then the
+// set alone, and the selection bucket. The listener's two sets end their publish list with the
 // selection bucket's reads and writes (withSelectionBucket), which the fresh consumer naming mode
-// needs, while Host, Dispatch, the session's set and the daemon's gain nothing of either; and the
-// cut, which takes every stream create and update out of every set built on listenerGrant
-// (withoutTheCut, streamWritesCut). So every row compares the full list.
+// needs, while Host, Dispatch, the session's set and the daemon's gain none of them; and the cut,
+// which takes every stream create and update out of every set built on listenerGrant
+// (withoutTheCut, streamWritesCut).
+// Every row compares the full list.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
@@ -158,8 +153,8 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 			got  natsgrant.Permissions
 			cut  []string
 		}{
-			"Listener":     {withSelectionBucket(withPublish(withStateBuckets(t, base.Listener[id], id), listenerTaskBucketReads)), natsgrant.Listener(id), streamWritesCut()},
-			"ListenerHost": {withSelectionBucket(withPublish(withStateBuckets(t, base.ListenerHost[id], id), listenerTaskBucketReads)), natsgrant.ListenerHost(id), streamWritesCut()},
+			"Listener":     {withSelectionBucket(withStateBuckets(t, base.Listener[id], id)), natsgrant.Listener(id), streamWritesCut()},
+			"ListenerHost": {withSelectionBucket(withStateBuckets(t, base.ListenerHost[id], id)), natsgrant.ListenerHost(id), streamWritesCut()},
 			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id), streamWritesCut(bus.WebhookRedeliveryBucket)},
 			"Host":         {withStateBuckets(t, base.Host[id], id), natsgrant.Host(id), streamWritesCut()},
 		} {
@@ -1023,15 +1018,14 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 // notification topic, the finite list of the edge's own subjects - the agent subjects, each
 // project's role subjects, the relay subjects, every edge machine's relay receipts, the resume
 // lane, and the exception lanes of the agent subjects and of each project's role subjects - and no
-// direct get of any bucket, none of the calls of the listener state bucket (ListenerState) or of
-// the last-seen bucket (LastSeen), and none of the task bucket's reads (listenerTaskBucketReads),
-// all of which Listener holds and the edge's grant never does; and in place of the write of every
-// key of the selection bucket, a session's record (a key of one token) and its own durable's
-// record. Neither holds a create, update, delete or restore of the stream or of any bucket's
-// stream since the cut. In subscribe: its own machine's inbox prefix in place of every reply
-// inbox, every session's relay subject and its own machine's relay receipts, and neither role-lane
-// queue group. Its publish deny is Listener's. So a change to Listener reaches Edge, and the
-// golden above says that it did.
+// direct get of any bucket and none of the calls of the listener state bucket (ListenerState) or
+// of the last-seen bucket (LastSeen), all of which Listener holds and the edge's grant never does;
+// and in place of the write of every key of the selection bucket, a session's record (a key of one
+// token) and its own durable's record. Neither holds a create, update, delete or restore of the
+// stream or of any bucket's stream since the cut. In subscribe: its own machine's inbox prefix in
+// place of every reply inbox, every session's relay subject and its own machine's relay receipts,
+// and neither role-lane queue group. Its publish deny is Listener's. So a change to Listener
+// reaches Edge, and the golden above says that it did.
 func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 	for _, id := range []string{"m", "example-hub"} {
 		require.Equal(t, "_INBOX_envoy_edge_"+id, natsgrant.EdgeInboxPrefix(id), "EdgeInboxPrefix(%q)", id)
@@ -1043,9 +1037,9 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 			state := slices.Concat(natsgrant.ListenerState(id), natsgrant.LastSeen())
 			require.Equal(t, "notifications.>", listener.Publish[0])
 			kept := slices.DeleteFunc(slices.Clone(listener.Publish[1:]), func(entry string) bool {
-				return strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry) || slices.Contains(listenerTaskBucketReads, entry)
+				return strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry)
 			})
-			require.Len(t, kept, len(listener.Publish)-1-len(bus.ListenerBuckets())-len(state)-len(listenerTaskBucketReads), "Listener(%q) holds every notification topic, each bucket's direct get, the listener state and last-seen buckets' calls, and the task bucket's reads", id)
+			require.Len(t, kept, len(listener.Publish)-1-len(bus.ListenerBuckets())-len(state), "Listener(%q) holds every notification topic, each bucket's direct get, and the listener state and last-seen buckets' calls", id)
 			selection := slices.Index(kept, "$KV.envoy_session_consumers.>")
 			require.NotEqual(t, -1, selection, "Listener(%q) writes every key of the selection bucket", id)
 			kept = slices.Replace(kept, selection, selection+1, "$KV.envoy_session_consumers.*", "$KV.envoy_session_consumers.durable.listener-"+id)
@@ -1289,28 +1283,25 @@ func TestServiceMachineIDIsAnIDAnEntryCanName(t *testing.T) {
 	}
 }
 
-// The read-only bucket grant reads a bucket and watches it, and writes nothing: no key, no stream
-// create or update. The write grant is the read grant with the bucket's key writes after its
-// stored-message get, and nothing more: no create or update of the bucket's stream either.
-func TestKVReadIsReadOnly(t *testing.T) {
-	read := natsgrant.KVRead("b")
+// The bucket writer's grant is the calls nats.go's KV makes on a bucket it finds, in this order:
+// the bucket's stream info, its direct and stored-message gets, the writes to its keys, its
+// watchers' consumer create and delete, and their flow-control replies. It holds nothing more, no
+// create or update of the bucket's stream among it: the topology's provisioning makes the bucket.
+func TestKVWriteMakesNoBucket(t *testing.T) {
+	write := natsgrant.KVWrite("b")
 	require.Equal(t, []string{
 		"$JS.API.STREAM.INFO.KV_b",
 		"$JS.API.DIRECT.GET.KV_b.>",
 		"$JS.API.STREAM.MSG.GET.KV_b",
+		"$KV.b.>",
 		"$JS.API.CONSUMER.CREATE.KV_b.>",
 		"$JS.API.CONSUMER.DELETE.KV_b.>",
 		"$JS.FC.KV_b.>",
-	}, read)
-	for _, entry := range read {
-		require.NotEqual(t, "$KV.b.>", entry)
+	}, write)
+	for _, entry := range write {
 		require.NotContains(t, entry, "STREAM.CREATE")
 		require.NotContains(t, entry, "STREAM.UPDATE")
 	}
-	require.Subset(t, natsgrant.KVWrite("b"), read, "the write grant holds every read call")
-	require.Contains(t, natsgrant.KVWrite("b"), "$KV.b.>")
-	require.Equal(t, slices.Insert(slices.Clone(read), 3, "$KV.b.>"), natsgrant.KVWrite("b"),
-		"the write grant is not the read grant with the bucket's key writes alone")
 }
 
 // NamesSystemSubject finds an entry that reaches a system subject, the auth service's own
@@ -1340,7 +1331,6 @@ func TestNamesSystemSubject(t *testing.T) {
 		}
 	}
 	grants := grantTable(t)
-	grants["KVRead"] = natsgrant.Permissions{Publish: natsgrant.KVRead(bus.InterestBucket)}
 	grants["KVWrite"] = natsgrant.Permissions{Publish: natsgrant.KVWrite(bus.InterestBucket)}
 	for name, grant := range grants {
 		require.NotEmpty(t, slices.Concat(grant.Publish, grant.Subscribe), name)

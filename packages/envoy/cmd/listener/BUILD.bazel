@@ -202,7 +202,6 @@ go_test(
         "forced_order_test.go",
         "frame_fields_test.go",
         "full_stream_answer_test.go",
-        "grace_margin_doc_test.go",
         "healthz_hook_stall_test.go",
         "healthz_jetstream_stall_test.go",
         "healthz_readyz_gate_test.go",
@@ -480,8 +479,6 @@ go_test(
         "//packages/contracts:fixtures/dispatch-frame-property.json",  # keep
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
         "//packages/contracts:fixtures/envoy-session-no-interests.json",  # keep
-        "//packages/envoy/infra:README.md",  # keep
-        "//packages/envoy/infra:docs/nats-hub.md",  # keep
         "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
         "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",  # keep
@@ -557,7 +554,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/webhook",
-        "//packages/envoy/legiontasks",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",

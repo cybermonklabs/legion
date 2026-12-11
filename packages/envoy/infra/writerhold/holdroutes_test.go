@@ -579,45 +579,51 @@ func TestHoldTheReadFlag(t *testing.T) {
 	unknown("a bad sig")
 }
 
-// holdKeyRecord is the last record of key hold in the Legion task bucket (legiontasks.Bucket), as
-// STREAM.MSG.GET answers it: its sequence and its stored headers and data.
-type holdKeyRecord struct {
-	Sequence uint64 `json:"seq"`
-	Header   []byte `json:"hdrs"`
-	Data     []byte `json:"data"`
+// holdKeyState is the state of the Legion task bucket's stream (legiontasks.Bucket) as STREAM.INFO
+// with subjects_filter on key hold's subject answers it: the stream's last sequence and the count
+// of key hold's records the stream stores. It holds no record's headers or data: STREAM.INFO
+// answers none, and the grant that reads it reads no record of the bucket.
+type holdKeyState struct {
+	LastSeq uint64
+	Records uint64
 }
 
-// readHoldKey reads that record on nc, a listener's connection, whose grant reads the bucket
-// (natsgrant.KVRead of legiontasks.Bucket): the zero record while the key holds none.
-func readHoldKey(t *testing.T, nc *nats.Conn, subject string) holdKeyRecord {
+// readHoldKey reads that state of subject on nc, the measurement identity's connection, whose
+// grant holds every STREAM.INFO (natsgrant.Measure): the zero state while the stream has stored
+// nothing. A read that fails fails t.
+func readHoldKey(t *testing.T, nc *nats.Conn, subject string) holdKeyState {
 	t.Helper()
-	var answer struct {
-		Message holdKeyRecord `json:"message"`
+	stream := kvStreamPrefix + legiontasks.Bucket
+	var info struct {
+		State struct {
+			LastSeq  uint64            `json:"last_seq"`
+			Subjects map[string]uint64 `json:"subjects"`
+		} `json:"state"`
 	}
-	err := streams.Request(t.Context(), nc, fmt.Sprintf(natsserver.JSApiMsgGetT, "KV_"+legiontasks.Bucket), map[string]string{"last_by_subj": subject}, &answer)
-	var apiErr *jetstream.APIError
-	if errors.As(err, &apiErr) && apiErr.ErrorCode == jetstream.JSErrCodeMessageNotFound {
-		return holdKeyRecord{}
-	}
-	require.NoError(t, err, "read %s", subject)
-	return answer.Message
+	require.NoError(t, streams.Request(t.Context(), nc, fmt.Sprintf(natsserver.JSApiStreamInfoT, stream),
+		map[string]string{"subjects_filter": subject}, &info), "the STREAM.INFO of %s", stream)
+	return holdKeyState{LastSeq: info.State.LastSeq, Records: info.State.Subjects[subject]}
 }
 
 // TestHoldNothingTrustedIsInNATS shows that nothing the hold trusts is in NATS, where the server
 // writes answers for a client: a client aims the server's own answers at a reply subject of its
-// choosing, $KV.legion_tasks.hold, a key of the Legion task bucket, which its grant reads and
-// cannot publish to (the daemon is that bucket's one writer, natsgrant.Listener) — a JetStream
-// API answer (STREAM.INFO), a direct get's copy of a record, a pull request's status reply and a
-// publish acknowledgement — once while the row is prepare and once after its release, and none of
-// them changes the hold row or any record, read through the operator's client and directly in
+// choosing, $KV.legion_tasks.hold, a key of the Legion task bucket, of which its grant holds no
+// subject (natsgrant.Listener), so its own publish there is refused — a JetStream API answer
+// (STREAM.INFO), a direct get's copy of a record, a pull request's status reply and a publish
+// acknowledgement — once while the row is prepare and once after its release, and none of them
+// changes the hold row or any record, read through the operator's client and directly in
 // Postgres. Control: each attack writes the key hold of that bucket, which no client of the stack
 // has a grant to write: had the hold been kept in NATS, even in a bucket no client but its one
-// writer may publish to, each would have overwritten it. The attacker the hold guards
-// against is a session user; here it is a listener: the stack admits no session (its auth service
-// has no broker to introspect a session's token), and the reply subject the attacks aim is checked
-// against no user's grant, a session's or a listener's, while a listener's grant holds every
-// request the four attacks send. The four attacks are four kinds of answer the server writes for a
-// client; this row does not read ChosenSubjectPublish's measurement.
+// writer may publish to, each would have overwritten it. The write is read as the bucket's state,
+// by the measurement identity, whose grant holds every STREAM.INFO (natsgrant.Measure) and reads
+// no record of the bucket: the stream's last sequence rises with each attack while key hold holds
+// one record, and nothing but key hold is written in the bucket, which the operator makes empty.
+// The attacker the hold guards against is a session user; here it is a listener: the stack admits
+// no session (its auth service has no broker to introspect a session's token), and the reply
+// subject the attacks aim is checked against no user's grant, a session's or a listener's, while a
+// listener's grant holds every request the four attacks send. The four attacks are four kinds of
+// answer the server writes for a client; this row does not read ChosenSubjectPublish's
+// measurement.
 func TestHoldNothingTrustedIsInNATS(t *testing.T) {
 	ctx := t.Context()
 	s := startHoldStack(t, holdtest.Options{})
@@ -663,6 +669,21 @@ func TestHoldNothingTrustedIsInNATS(t *testing.T) {
 	require.NoError(t, err)
 	setup.Close()
 
+	// The reader of key hold is the measurement identity, which the stack admits while the row is
+	// prepare or released, connected as `envoy-infra streams check` connects.
+	connectMeasure := func() *holdClient {
+		t.Helper()
+		reader, err := connectToHold(s, nats.UserInfo("service", holdtest.MeasureToken), nats.CustomInboxPrefix(natsgrant.MeasureInbox))
+		require.NoError(t, err, "the measure entry was refused")
+		return reader
+	}
+	// Nothing but key hold is written in the Legion task bucket: the operator made it empty and the
+	// setup wrote nothing in it, so a rise of its stream's last sequence while key hold holds one
+	// record is a write of key hold.
+	measure := connectMeasure()
+	require.Equal(t, holdKeyState{}, readHoldKey(t, measure.Conn, target), "the Legion task bucket was not empty after the setup")
+	measure.Close()
+
 	type trusted struct {
 		tables   []string
 		row      holdrecord.Row
@@ -689,8 +710,7 @@ func TestHoldNothingTrustedIsInNATS(t *testing.T) {
 		attacker, err := connectListener(s)
 		require.NoError(t, err, "a listener %s", phase)
 		defer attacker.Close()
-		reader, err := connectToHold(s, s.ListenerCredential(holdtest.ListenerMachines[1]))
-		require.NoError(t, err)
+		reader := connectMeasure()
 		defer reader.Close()
 		before := readTrusted()
 		last := readHoldKey(t, reader.Conn, target)
@@ -698,7 +718,7 @@ func TestHoldNothingTrustedIsInNATS(t *testing.T) {
 		// The listener's grant does not reach the bucket: its own publish there is refused.
 		require.NoError(t, attacker.Publish(target, []byte("direct")))
 		require.False(t, grantedOn(t, attacker, target), "%s: the listener published into the bucket directly", phase)
-		require.Equal(t, last.Sequence, readHoldKey(t, reader.Conn, target).Sequence, "%s: the refused publish wrote key hold", phase)
+		require.Equal(t, last.LastSeq, readHoldKey(t, reader.Conn, target).LastSeq, "%s: the refused publish wrote in the bucket", phase)
 
 		for _, a := range []struct {
 			name, subject string
@@ -711,14 +731,15 @@ func TestHoldNothingTrustedIsInNATS(t *testing.T) {
 		} {
 			require.NoError(t, attacker.PublishRequest(a.subject, target, a.body))
 			require.NoError(t, attacker.Flush())
-			var written holdKeyRecord
+			var written holdKeyState
 			testwait.Eventually(t, fmt.Sprintf("%s, %s, to land on %s", a.name, phase, target), func() bool {
 				written = readHoldKey(t, reader.Conn, target)
-				return written.Sequence > last.Sequence
+				return written.LastSeq > last.LastSeq
 			})
+			require.EqualValues(t, 1, written.Records, "%s, %s: key hold holds %d records after the write", phase, a.name, written.Records)
 			last = written
-			t.Logf("control, %s, %s: the server wrote key hold of %s at sequence %d: headers %q, data %.60q",
-				phase, a.name, "KV_"+legiontasks.Bucket, written.Sequence, written.Header, written.Data)
+			t.Logf("control, %s, %s: the server wrote key hold of %s at sequence %d",
+				phase, a.name, kvStreamPrefix+legiontasks.Bucket, written.LastSeq)
 		}
 		require.Equal(t, before, readTrusted(), "%s: the attacks changed the hold's row or records", phase)
 		t.Logf("%s: after the four attacks the hold row (gen %d, %s %s), its records and the cutover rows are unchanged, in Postgres and through the operator's client",
