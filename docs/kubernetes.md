@@ -4525,6 +4525,8 @@ reconnected`, covers that gap: first after 3 minutes down, then every 3 minutes 
 At boot an unreachable NATS or Dispatch delays the boot instead of exiting, retried one second doubling to one minute, forever, logged at warn as `boot probe failed
 transiently; waiting to run it again` with its `probe` (naming which:
 `connect Envoy NATS`, `list Dispatch issues for admission`, or `catch up the roots that run or wait on a person`), `attempt`, `retryIn` and `detail`.
+The catch-up probe also waits and runs again when its attempt reaches its own one-hour bound while the daemon runs, resuming after the roots it finished.
+A stop ends it; a TLS refusal joined with that bound refuses the boot.
 A TLS alert from NATS or Dispatch, such as a server that demands a client certificate or speaks no TLS version the daemon does, is an answer and not an outage, so it refuses the boot at once (`tlsalert.In`, `packages/daemon/internal/tlsalert`).
 So does a certificate the daemon cannot verify, from NATS or Dispatch; a NATS URL whose port answers first with a line that is not INFO, such as an SSH server's; and an `https` Dispatch URL on a plain-HTTP port or on a port that answers in neither TLS nor HTTP (`dispatch.TransportRefusal`), at every boot probe of Dispatch, the catch-up of the roots that run or wait on a person included, which stops rather than skip the root.
 The two NATS refusals hold for one `nats_urls` entry: with several, nats.go answers with the last server's error, so a refusal from an earlier server followed by a refused dial on the last one reads as no servers available, and the boot waits (the LEGION-580 limit below).
@@ -4589,7 +4591,7 @@ The boot cannot tell that shape from a permission violation whose report never a
 — the two take the same 30 seconds either way, so timing offers no way to distinguish them — and refuses both rather than waiting on either.
 
 A Postgres failure while reconciling admission is not covered by either wait:
-an error Postgres itself returns exits as soon as it comes back, and only Postgres accepting a connection and then never answering waits out the same 30-second bound before the boot gives up.
+an error Postgres itself returns exits as soon as it comes back, and a transaction Postgres never answers reaches the reconcile's five-minute bound (`admissionReconcileBound`) before the boot gives up.
 
 Several shapes an operator should know wait forever rather than exit, none of them obviously "network trouble" on their face:
 a Dispatch 401 or 403 (a bad or revoked bearer token);
