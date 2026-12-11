@@ -53,7 +53,8 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
   const project = optionalString(context.args, "project");
   try {
     if (action === "list") {
-      const rows: SettingListRow[] = [];
+      const entries = Object.entries(DISPATCH_SETTINGS);
+      const rows: SettingListRow[] = new Array(entries.length);
       const reads = new Map<string, Promise<RouteAnswer>>();
       const readRoute = (path: string): Promise<RouteAnswer> => {
         let answer = reads.get(path);
@@ -63,25 +64,25 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
         }
         return answer;
       };
+      let next = 0;
       let read = 0;
-      for (const [key, setting] of Object.entries(DISPATCH_SETTINGS)) {
-        const row: SettingListRow = {
-          setting: key,
-          scope: setting.scope,
-        };
-        if (setting.scope === "project" && project === undefined) {
-          rows.push(row);
-          continue;
+      const worker = async (): Promise<void> => {
+        while (next < entries.length) {
+          const index = next++;
+          const [key, setting] = entries[index] as (typeof entries)[number];
+          const row: SettingListRow = { setting: key, scope: setting.scope };
+          rows[index] = row;
+          if (setting.scope === "project" && project === undefined) continue;
+          try {
+            row.value = await readSetting(context, setting, project, readRoute);
+            read++;
+          } catch (error) {
+            const refusal = refusalWithCode(error);
+            row.error = refusal instanceof Error ? refusal.message : String(refusal);
+          }
         }
-        try {
-          row.value = await readSetting(context, setting, project, readRoute);
-          read++;
-        } catch (error) {
-          const refusal = refusalWithCode(error);
-          row.error = refusal instanceof Error ? refusal.message : String(refusal);
-        }
-        rows.push(row);
-      }
+      };
+      await Promise.all(Array.from({ length: Math.min(8, entries.length) }, () => worker()));
       return {
         text: JSON.stringify(rows, null, 2),
         details: { settings: rows },
