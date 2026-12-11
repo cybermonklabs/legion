@@ -387,6 +387,71 @@ func TestMathApprovalCarryReadsEachVersionInItsGrammar(t *testing.T) {
 	}
 }
 
+// Answering an ask changes its server-owned attributes, but replacing a formula with the same
+// bytes as text changes the document's grammar too. Neither the approval nor the approval
+// request's turn carries across that change.
+func TestMathAskAnswerDoesNotHideAGrammarChangeFromApprovalCarry(t *testing.T) {
+	// Not parallel: seedHoldingMath changes the process-wide creation policy.
+	const paragraph = "Pay $y$ now."
+	service, artifactID := seedHoldingMath(t, paragraph+"\n\n:::ask{#ship urgency=\"med\" multiple=\"false\" state=\"open\"}\nShould we ship?\n\n- Ship: Release it\n- Hold: Wait for review\n:::\n")
+	settleCurrentGeneration(t, service, artifactID)
+	assertShipAskRow(t, service, artifactID, "ship")
+	approved := latestVersionNumber(t, service, artifactID)
+	var approvedMarkdown string
+	var approvedStamp int
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select markdown, renderer_version from artifact_versions where artifact_id = $1 and number = $2
+	`, artifactID, approved).Scan(&approvedMarkdown, &approvedStamp); err != nil {
+		t.Fatal(err)
+	}
+	if approvedStamp != pmdoc.MathRendererVersion {
+		t.Fatalf("the approved version %d is stamped %d, want the math renderer", approved, approvedStamp)
+	}
+	approveStoredVersion(t, service.store, artifactID, approved, "alice")
+	request := openStoredApprovalAsk(t, service.store, artifactID, approved)
+
+	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children[0].Children = []*pmdoc.Node{{Type: "text", Text: paragraph}}
+		return tree
+	})
+	answerActAsk(t, service, artifactID, "ship", answerWithAct("alice", []string{"Ship"}, nil))
+	settleCurrentGeneration(t, service, artifactID)
+	replaced := latestVersionNumber(t, service, artifactID)
+	if replaced != approved+1 {
+		t.Fatalf("the edit and answer left version %d latest, want version %d", replaced, approved+1)
+	}
+	var replacedMarkdown string
+	var replacedStamp int
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select markdown, renderer_version from artifact_versions where artifact_id = $1 and number = $2
+	`, artifactID, replaced).Scan(&replacedMarkdown, &replacedStamp); err != nil {
+		t.Fatal(err)
+	}
+	if replacedStamp != pmdoc.RendererVersion {
+		t.Fatalf("the text version %d is stamped %d, want the base renderer", replaced, replacedStamp)
+	}
+	approvedParagraph, _, _ := strings.Cut(approvedMarkdown, "\n\n")
+	replacedParagraph, _, _ := strings.Cut(replacedMarkdown, "\n\n")
+	if approvedParagraph != paragraph || replacedParagraph != approvedParagraph {
+		t.Fatalf("the formula's first paragraph is %q and the text's is %q, want the same bytes %q",
+			approvedParagraph, replacedParagraph, paragraph)
+	}
+	if approvedAtVersion(t, service, artifactID, replaced) {
+		t.Errorf("the approval of formula y in version %d carried to version %d, which holds text", approved, replaced)
+	}
+	var version, requestedVersion int
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select (approval -> 'documents' -> 0 ->> 'version')::int, (approval -> 'documents' -> 0 ->> 'requested_version')::int
+		from asks where id = $1
+	`, request).Scan(&version, &requestedVersion); err != nil {
+		t.Fatal(err)
+	}
+	if version != replaced || requestedVersion != approved {
+		t.Errorf("the request names version %d, requested at %d; want version %d, requested at %d",
+			version, requestedVersion, replaced, approved)
+	}
+}
+
 // A reopen carries an approval to the version a closed issue's settlement wrote, which carried
 // nothing itself, where that version holds the approved text, each version read in the grammar its
 // own stamp names (FollowClosedIssueVersions, restoresApprovedText). The closed issue's version is
@@ -933,6 +998,8 @@ func TestMathUnchangedUploadKeepsTheWriterGrammarAcrossBuilds(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		// The bytes stay the same, but the grammar change must count as a content update.
+		assertStoredOrder(t, service, artifactID)
 		// readsAsText reports whether tree holds the text `Pay $y$.` and no formula.
 		readsAsText := func(tree *pmdoc.Node) bool {
 			formula := false
@@ -956,6 +1023,9 @@ func TestMathUnchangedUploadKeepsTheWriterGrammarAcrossBuilds(t *testing.T) {
 			select markdown, renderer_version from artifact_versions where artifact_id = $1 and number = $2
 		`, artifactID, uploaded.Version.Number).Scan(&stored, &renderer); err != nil {
 			t.Fatal(err)
+		}
+		if stored != text+"\n" {
+			t.Fatalf("the upload stored %q, want the snapshot's exact bytes %q", stored, text+"\n")
 		}
 		read, err := pmdoc.ParseStoredRendering(stored, renderer)
 		if err != nil {

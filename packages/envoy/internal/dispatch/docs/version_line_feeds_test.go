@@ -246,3 +246,59 @@ func TestAVersionWithCarriageReturnsReadsItsTextAsItsLineFeedCopy(t *testing.T) 
 		})
 	}
 }
+
+// A version read with blocks uses its stored stamp for both the formula and the grammar of the
+// served text. The same paragraph bytes stamped in the base grammar stay text.
+func TestAVersionAskedTextReadsFormulasByItsStoredStamp(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	const markdown = "Pay $y$ now.\n\n" + shipBlock
+	for _, row := range []struct {
+		name  string
+		stamp int
+		math  bool
+	}{
+		{"math stamp", pmdoc.MathRendererVersion, true},
+		{"base stamp", pmdoc.RendererVersion, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got, err := service.VersionAskedText(context.Background(), artifactID, markdown, &row.stamp, true, false)
+			if err != nil {
+				t.Fatalf("read the stamped version with blocks: %v", err)
+			}
+			if got.Math != row.math {
+				t.Errorf("the served text uses math=%t, want math=%t for stamp %d: %q", got.Math, row.math, row.stamp, got.Markdown)
+			}
+			if !slices.ContainsFunc(got.Blocks, func(block model.ArtifactBlock) bool {
+				return block.Type == "ask" && block.ID == "ship"
+			}) {
+				t.Fatalf("the served blocks hold no ask ship: %+v", got.Blocks)
+			}
+			tree, err := pmdoc.ParseRendered(got.Markdown, got.Math)
+			if err != nil {
+				t.Fatalf("read the served text in its own grammar: %v", err)
+			}
+			if len(tree.Children) == 0 || tree.Children[0].Type != "paragraph" {
+				t.Fatalf("the served text holds no first paragraph: %q", got.Markdown)
+			}
+			var formulas int
+			pmdoc.Walk(tree.Children[0], func(node *pmdoc.Node) bool {
+				if node.Type == "math_inline" {
+					formulas++
+					if source := pmdoc.TextContent(node); source != "y" {
+						t.Errorf("the served formula holds %q, want y", source)
+					}
+				}
+				return true
+			})
+			wantFormulas, wantText := 0, "Pay $y$ now."
+			if row.math {
+				wantFormulas, wantText = 1, "Pay y now."
+			}
+			if text := pmdoc.TextContent(tree.Children[0]); formulas != wantFormulas || text != wantText {
+				t.Errorf("the served paragraph holds %d formulas and text %q, want %d formulas and text %q",
+					formulas, text, wantFormulas, wantText)
+			}
+		})
+	}
+}

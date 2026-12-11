@@ -569,6 +569,48 @@ func TestAVersionDisplayAndBlocksReadByTheStoredStampDespiteACachedInputTree(t *
 	}
 }
 
+// A creating build's reading of dollars or a math-language fence cannot share a persistent body
+// tree with a reading build. With no stored tree to reuse, the reading build serves literal
+// dollars and an ordinary code block.
+func TestACreatingBuildDoesNotStoreMathSensitiveBodyTrees(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	handler, database := newTestHandlerWithStore(t)
+	for _, row := range []struct {
+		name, project, body string
+		dollars             bool
+	}{
+		{"dollars", "MDOLL", unshownText("Costs $x$ here."), true},
+		{"dollar-free math fence", "MFENC", unshownText("The cost:") + "\n\n```math\nz\n```\n", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var key string
+			func() {
+				defer pmdoc.CreateStagedForTest()()
+				key = commentingIssue(t, handler, row.project, row.body)
+				if tree, held := storedBodyTreeOf(t, database, row.body); held {
+					t.Errorf("the creating build stored a body tree of %q: %s", row.body, tree)
+				}
+			}()
+			response := treesRequest(t, handler, "/api/v1/issues/"+key+"/comments", true)
+			tree, held := valueAt(t, response, "0.body_tree")
+			if !held {
+				t.Fatalf("the comment list carries no body_tree: %s", response.Body.String())
+			}
+			if row.dollars {
+				requireDollarTree(t, tree, false)
+				return
+			}
+			var root footnotedTreeNode
+			if err := json.Unmarshal(tree, &root); err != nil {
+				t.Fatalf("decode the math fence's tree: %v: %s", err, tree)
+			}
+			if len(root.Content) != 2 || root.Content[1].Type != "code_block" {
+				t.Fatalf("the reading build serves %s, want a paragraph and a code_block, not a formula", tree)
+			}
+		})
+	}
+}
+
 // A document version's JSON names renderer_version, the stamp of the markdown it carries, on every
 // route that answers it: the version's own renderer_version where it serves the stored bytes, null
 // where no renderer stamped them, and with blocks the stamp this build gives its own rendering of
