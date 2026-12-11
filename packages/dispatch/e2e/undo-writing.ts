@@ -2,7 +2,7 @@
  *  what the page shows (`typeThroughList`), and the plays of its rows that type through a list
  *  that narrows, closes or opens again beside the box. */
 import { publishAgentStreamFrame } from "./api";
-import { pickerRows, refPicker } from "./ref-picker";
+import { isKeywords, pickerRows, refPicker } from "./ref-picker";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { at, chords, commentBox, liveComposer, type Reading, undoAndRead } from "./undo-reading";
 import {
@@ -127,10 +127,11 @@ export async function expectPlainRun(
 
 /** One play of the row of `box` and `door`: the door, the query and `Z` until the list says it
  *  is empty, Backspace until it shows the door's rows again, End, then `Z`, which empties the
- *  list, and `e`, undone once. The first `Z` leaves the empty answer in the page's search cache,
- *  so the list draws its note after the second `Z` once the keystroke's debounce has passed, with
- *  no search round trip: a search the server answers slowly would otherwise put the note, and
- *  `e` behind it, past a run's pause from `Z`. */
+ *  list, and `e`, undone once. For `[[` and `#`, which search, the first `Z`'s keyword answer is
+ *  in the page's search cache before Backspace, so the list draws its note after the second `Z`
+ *  once the keystroke's debounce has passed, with no search round trip: a search the server
+ *  answers slowly would otherwise put the note, and `e` behind it, past a run's pause from `Z`.
+ *  `@` filters the parties it already holds, and takes the same steps. */
 export function throughEmptiedList(
   box: ListBox,
   door: "[[" | "@" | "#"
@@ -144,8 +145,22 @@ export function throughEmptiedList(
       has: page.getByTestId("ref-picker-empty"),
       hasNot: page.getByRole("option"),
     });
+    // The note alone does not show the keyword answer is in: past the pause the list can draw the
+    // meaning answer's, and Backspace would then abort the keyword search before it answers.
+    const warmed =
+      door === "@"
+        ? Promise.resolve()
+        : page.waitForResponse(
+            (response) => response.ok() && isKeywords(response.url(), `${QUERY}Z`)
+          );
     const run = await typeThroughList(field, [
-      { keys: `${typed}Z`, until: () => expect(empty).toBeVisible() },
+      {
+        keys: `${typed}Z`,
+        until: async () => {
+          await warmed;
+          await expect(empty).toBeVisible();
+        },
+      },
       { by: "press", keys: "Backspace", until: rows },
       { by: "press", keys: "End" },
       {
