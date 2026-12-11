@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"log/slog"
 	"net/http"
@@ -114,9 +113,9 @@ func storedRefreshToken(t *testing.T, database *Store, email string) *string {
 }
 
 // captureLogs sends slog's default logger to a buffer until t ends.
-func captureLogs(t *testing.T) *bytes.Buffer {
+func captureLogs(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 	return &logs
 }
@@ -146,7 +145,7 @@ func storePlainRefreshToken(t *testing.T, database *Store, email, token string) 
 }
 
 // retireLines counts the lines logging a refresh token the pool did not revoke.
-func retireLines(logs *bytes.Buffer) int {
+func retireLines(logs *logtest.Buffer) int {
 	return strings.Count(logs.String(), "the sign-in pool did not revoke a refresh token stored in plain text")
 }
 

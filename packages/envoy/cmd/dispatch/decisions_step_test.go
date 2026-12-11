@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -13,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // /healthz answers what the decisions step's last pass found owed, `decisions_step_owed`, as one
@@ -26,7 +26,7 @@ import (
 func TestHealthzAnswersWhatTheDecisionsStepOwes(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	step := docs.NewDecisionStep(database, "c0ffee", slog.New(slog.NewTextHandler(&logged, nil)))
 	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, nil, "", nil, step, issuers{}, nil)
 	probe := func() map[string]any {

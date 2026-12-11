@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // writtenState is one state the store wrote to a record, at the revision the write created.
@@ -884,7 +884,7 @@ func TestAWriteThatRunsOutOfItsBudgetLogsTheHeadAndItsAttempts(t *testing.T) {
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
 	fake, steps, start := onBackoffFake(s)
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	s.logger = logging.NewWithWriter("test", &logs)
 	entered, release := make(chan struct{}), make(chan struct{})
 	kv.onWrite(func(call int) error {
@@ -1166,7 +1166,7 @@ func TestADeletedBucketFailsAWriteWithinTheBudget(t *testing.T) {
 	defer cleanup()
 	s, _ := wrapStore(t, conn, 0)
 	fake, steps, start := onBackoffFake(s)
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	s.logger = logging.NewWithWriter("test", &logs)
 	// The bucket is deleted through the jetstream package, whose call takes the test's deadline as
 	// its context.

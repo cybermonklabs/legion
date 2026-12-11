@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -374,17 +376,15 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		t.Run(tc.name+" holds a merger's start on its backoff", func(t *testing.T) {
 			t.Parallel()
 			r := newStartsRig(t, steps, startsGate())
-			handler := tc.handler
-			if handler == nil {
-				handler = func(http.ResponseWriter, *http.Request) {}
-			}
-			server := httptest.NewServer(handler)
+			var baseURL string
 			if tc.closed {
-				server.Close()
+				baseURL = "http://" + testport.Refused(t)
 			} else {
+				server := httptest.NewServer(tc.handler)
 				t.Cleanup(server.Close)
+				baseURL = server.URL
 			}
-			client := dispatch.New(server.URL, dispatch.BearerTransport("dispatch-token", nil))
+			client := dispatch.New(baseURL, dispatch.BearerTransport("dispatch-token", nil))
 			r.client.answer = func(ctx context.Context, artifactID string) (dispatch.Approval, error) {
 				if tc.bound > 0 {
 					bounded, cancel := context.WithTimeout(ctx, tc.bound)

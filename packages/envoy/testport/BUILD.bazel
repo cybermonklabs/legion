@@ -3,6 +3,9 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "testport",
     srcs = [
+        "claim.go",
+        "claim_linux.go",
+        "claim_other.go",
         "loopback.go",
         "reserve.go",
         "retry.go",

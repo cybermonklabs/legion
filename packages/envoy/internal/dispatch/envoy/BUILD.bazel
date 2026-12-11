@@ -39,6 +39,7 @@ go_test(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/logtest",
         "//packages/envoy/testport",
     ],
 )

@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testport"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -173,8 +174,6 @@ func TestEachRefusalForGoodNamesItsKind(t *testing.T) {
 // call that got no answer at all. Each names its cause.
 func TestAFailureARetryMayPassIsNoRefusal(t *testing.T) {
 	atMerge := func() map[string]string { return map[string]string{"main": baseHead, resetBranch: mergedCommit} }
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
 	for _, tc := range []struct {
 		name  string
 		call  func(t *testing.T) error
@@ -210,7 +209,7 @@ func TestAFailureARetryMayPassIsNoRefusal(t *testing.T) {
 			return resetting(t, &github{refs: atMerge(), refuse: "Something went wrong while executing your query."}, nil, "")
 		}},
 		{name: "no answer at all", cause: "connection refused", call: func(t *testing.T) error {
-			err := Create(context.Background(), githubrest.Client{Token: "installation-token", API: githubrest.RepositoryAPI(closed.URL, ghrepo.MustParse("acme/widgets"))},
+			err := Create(context.Background(), githubrest.Client{Token: "installation-token", API: githubrest.RepositoryAPI("http://"+testport.Refused(t), ghrepo.MustParse("acme/widgets"))},
 				ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", "main", nil)
 			return err
 		}},

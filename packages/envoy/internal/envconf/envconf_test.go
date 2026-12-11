@@ -1,7 +1,6 @@
 package envconf_test
 
 import (
-	"bytes"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // environment is a program's own read of its environment, as os.LookupEnv and Dispatch's
@@ -23,8 +23,8 @@ func environment(values map[string]string) func(string) (string, bool) {
 
 // logged is a logger writing to the buffer a test reads back, as each program's own logger
 // writes to its stderr.
-func logged() (*slog.Logger, *bytes.Buffer) {
-	var buffer bytes.Buffer
+func logged() (*slog.Logger, *logtest.Buffer) {
+	var buffer logtest.Buffer
 	return slog.New(slog.NewJSONHandler(&buffer, nil)), &buffer
 }
 

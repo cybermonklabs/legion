@@ -12,6 +12,7 @@ With a long test name and a socket under it, or under a directory made from it (
   `testtmp.Socket(t, name)` is the path of a socket named `name` in such a directory.
   `Dir` makes the directory under `TMPDIR` and measures what `longest` would come to there;
   only when that passes the system's limit (`maxSocketPath`: 107 bytes on Linux, 103 on macOS and on every other system), or `TMPDIR` holds no directory at all, does it fall back to `/tmp`, and it says so with `t.Logf` when it does.
+  `Without` and `WithoutAccepting` in the same public package make directories whose paths omit characters the caller's tool cannot take.
 
 - Two kinds of site keep a directory of their own on purpose.
   `packages/daemon/internal/shim/socketpath_test.go`'s `roleTempDir` builds a deliberately long one, as long as the `TMPDIR` a Legion role is told, so that its test proves sockets still bind where a role runs;

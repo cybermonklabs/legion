@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // `envoy-dispatch restore-answered-asks` and `convert-decisions` refuse a --project that names no
@@ -257,7 +258,8 @@ func decisionsStepCommand(t *testing.T, database *store.Store) func(args ...stri
 	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})
 	return func(args ...string) (int, string, string) {
 		t.Helper()
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr logtest.Buffer
 		code := runSubcommand(context.Background(), args, env, &stdout, &stderr)
 		return code, stdout.String(), stderr.String()
 	}

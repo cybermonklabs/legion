@@ -27,6 +27,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
+        "//packages/envoy/logtest",
         "//packages/envoy/testparallel",
         "@com_github_nats_io_nats_go//:nats_go",
     ],

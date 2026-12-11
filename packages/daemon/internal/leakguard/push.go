@@ -9,8 +9,10 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -598,6 +600,60 @@ func short(commit string) string {
 // on its standard error out of the records parsed from its output.
 func (g *Guard) git(ctx context.Context, dir string, args ...string) (string, error) {
 	return g.gitWith(ctx, dir, nil, args...)
+}
+
+// prepushRefReadBound bounds the push step's reads of the remote-tracking ref of the default
+// branch of a push's destination (Guard.DefaultBranchRef), all of them together, because the
+// hook's context has no deadline and the step's own 240-second bound starts only once its script
+// runs. The step's reads take 22 to 27 ms in an issue pod at no load, so the bound is far above a
+// read that is not stuck.
+var prepushRefReadBound = 5 * time.Second
+
+func init() {
+	programbound.Register(&prepushRefReadBound)
+}
+
+// DefaultBranchRef is the remote-tracking ref of the default branch of the destination of the
+// push git hands the pre-push hook from the repository in dir, which the push step's script takes
+// as its third argument. remote is the hook's first argument: git hands the remote's name there
+// for a push that names a remote, and the URL for a push that names a URL. So the ref is
+// refs/remotes/<remote>/HEAD where remote is one of the names `git remote` prints; for a push to
+// a URL it is that ref of the first remote, in the order `git remote` prints them (sorted by
+// name), whose URL (`git remote get-url`) sameRepository answers true for; and "" where there is
+// none. It answers the ref's name and reads no ref: the script reads the ref itself, and leaves a
+// push unchecked where the repository lacks it. A remote whose URL read fails names no repository
+// and is passed over. Its reads go through Guard.git in dir, as Guard.StaysLocal's do, all under
+// one bound, prepushRefReadBound. Its error is the sentence the step prints after `prepush: `,
+// for a read that failed or that the bound stopped, and the step then goes on with no ref.
+func (g *Guard) DefaultBranchRef(ctx context.Context, dir, remote string, sameRepository func(url string) bool) (string, error) {
+	bound := programbound.Of(&prepushRefReadBound)
+	bounded, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	notRead := func(err error) error {
+		if ctx.Err() == nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("the default branch's remote-tracking ref was not read within %d s", wholeSeconds(bound))
+		}
+		return fmt.Errorf("the default branch's remote-tracking ref could not be read: %w", err)
+	}
+	out, err := g.git(bounded, dir, "remote")
+	if err != nil {
+		return "", notRead(err)
+	}
+	// One name a line; a remote's name holds no space (Guard.remoteNames).
+	names := strings.Fields(out)
+	if slices.Contains(names, remote) {
+		return "refs/remotes/" + remote + "/HEAD", nil
+	}
+	for _, name := range names {
+		url, err := g.git(bounded, dir, "remote", "get-url", "--", name)
+		if err == nil && sameRepository(strings.TrimSuffix(url, "\n")) {
+			return "refs/remotes/" + name + "/HEAD", nil
+		}
+		if err != nil && bounded.Err() != nil {
+			return "", notRead(err)
+		}
+	}
+	return "", nil
 }
 
 // gitWith is git with its standard output read by stdout as git writes it (Guard.readOutput),

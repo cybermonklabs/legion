@@ -11,5 +11,6 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testport",
     ],
 )

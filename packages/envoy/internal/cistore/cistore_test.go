@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // connectNATS connects to the package's shared NATS server, in the JetStream account
@@ -643,7 +643,7 @@ func TestARecordUnderAnOldKeySpellingIsNotCached(t *testing.T) {
 	}
 	waitCacheChecks(t, s, owner, "example-repo", number, sha, 1)
 
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	for range 3 {
 		runSummaryTick(s, pub, 0, logging.NewWithWriter("test", &logs))
 	}

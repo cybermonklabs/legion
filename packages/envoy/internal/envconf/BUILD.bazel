@@ -14,5 +14,6 @@ go_test(
     deps = [
         ":envconf",
         "//packages/envoy/internal/session",
+        "//packages/envoy/logtest",
     ],
 )
