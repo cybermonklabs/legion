@@ -72,7 +72,7 @@ func TestIssueResultReadsCarryTheMergeBotCaller(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	s := mergebotstore.New(pool)
 	caller := "not called"
-	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: newFakeReads(t), Now: func() time.Time { return botPassAt }, Results: func(ctx context.Context, _, _ string) (mergebot.IssueResults, error) {
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: newFakeReads(t), Now: func() time.Time { return botPassAt }, Results: func(ctx context.Context, _, _, _, _ string) (mergebot.IssueResults, error) {
 		caller = githubrate.CallerOf(ctx)
 		return mergebot.IssueResults{Read: true}, nil
 	}}
