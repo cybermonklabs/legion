@@ -716,6 +716,7 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		if err := a.applyObservation(ctx, tx, *stored, observation); err != nil {
 			return nil, nil, err
 		}
+		reparents = false
 		return a.issuePass(ctx, tx, reparents)
 	}
 	handed := observation.HandedOver
@@ -759,6 +760,7 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	switch {
 	case observation.Status != "todo":
 		a.refreshHeldSummary(observation)
+		reparents = false
 		return a.issuePass(ctx, tx, reparents)
 	case !handed:
 		a.log.Debug("admission: not handed to Legion", "issue", observation.Key, "label", dispatch.LegionLabel)
@@ -811,6 +813,7 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		// until pending is actually clear; a later pass once the hold clears promotes it. The
 		// replay records nothing of itself, but where the mirror wrote its row it owes the pass,
 		// as the pass rule (Apply) has it.
+		reparents = false
 		return a.issuePass(ctx, tx, reparents)
 	}
 	if err := a.putNewRoot(ctx, tx, observation, true); err != nil {
