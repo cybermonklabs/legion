@@ -730,7 +730,7 @@ func TestTheListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 				// It follows the README's start rule (cmd/listener/README.md, "Start"): a grant
 				// that refuses the stream's reconcile keeps the pod up and is tried again, named at
 				// ERROR at each try, and is not waited out as a refusal of the credential.
-				var logs safeLog
+				var logs logtest.Buffer
 				grantWaits := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
 				began := time.Now()
 				run.beginStartRule(cfg, nil, start, logging.NewWithWriter("test", &logs))
@@ -807,24 +807,6 @@ func TestTheListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 			}
 		})
 	}
-}
-
-// safeLog is a log writer the start writes to from its own goroutine while the test reads it.
-type safeLog struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (l *safeLog) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.Write(p)
-}
-
-func (l *safeLog) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.String()
 }
 
 // edgeStartMachine is the machine id of the edge listener these tests start, one subject token as an
@@ -999,7 +981,7 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 
 	t.Run("a read the grant refuses for good keeps the listener up and not ready past the bound", func(t *testing.T) {
 		t.Parallel()
-		var logs safeLog
+		var logs logtest.Buffer
 		run := newListenerStartRun(t)
 		rig := startEdgeStartServer(t, refusingRead)
 		cfg, edge := edgeStartRun(t, rig.uri)
@@ -1064,7 +1046,7 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 	// listener or Dispatch, whose grants may, does.
 	t.Run("a stream the server does not hold is read again until a program creates it", func(t *testing.T) {
 		t.Parallel()
-		var logs safeLog
+		var logs logtest.Buffer
 		run := newListenerStartRun(t)
 		seed, public := testnats.User(t)
 		_, fallback := testnats.User(t)

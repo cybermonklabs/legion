@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -51,7 +51,7 @@ type brokerRig struct {
 	routes *http.ServeMux
 	broker *ciphertokentest.StubBroker
 	caller *ciphertokentest.Caller
-	logs   *bytes.Buffer
+	logs   *logtest.Buffer
 }
 
 // newBrokerRig opens the stores on one bus, opens the spent-proof bucket through the very call
@@ -117,7 +117,7 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 
-	logs := &bytes.Buffer{}
+	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
 	routes := http.NewServeMux()
 	registerV1Routes(routes, deps, "test-machine", logger)
@@ -688,7 +688,7 @@ func TestBrokerTokensRefuseABusWithNoJetStream(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	request.Host = "127.0.0.1:9020"
 	request.Header.Set("Authorization", "DPoP some-access-token")
-	apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &bytes.Buffer{})},
+	apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logtest.Buffer{})},
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })).
 		ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusServiceUnavailable {

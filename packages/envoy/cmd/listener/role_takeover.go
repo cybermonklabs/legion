@@ -427,23 +427,22 @@ func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 // runTakenRoleDrain is runKeptRoleDrain for a role the claim route has just granted: under the
 // role's guard and the handover's window, it runs the passes of the role's takeover records
 // (passRecords, runTakeoverPasses) and always hands its kept lanes over (handOverKeptRole). The
-// claim route starts it on a goroutine of its own once the claim has landed and before it answers
-// (roleSetHandler), so it runs on the pod that served the claim and outlives the request: its
-// bound is not the request's but roleKeepHandoverWindow (10 minutes), from its start. A pass
-// still running when that window ends stops where it is - a copy or a record write cut off by the
-// window stores nothing more - and the record stands as its last write left it, so the kept
-// lane's sweep on the lease holder, at most roleWakeInterval later, goes on from there; a copy
-// both made is stored once, under its message id (takenFrameMsgID). An edge listener does
-// neither (cfg.edge): a pass writes the kept role lane and the takeover lane, which its grant
-// publishes neither of (natsgrant.Edge).
-func runTakenRoleDrain(cfg listenerDeliveryHandlerConfig, role string) {
+// claim route starts it through startHandover once the claim has landed and before it answers
+// (roleSetHandler), so it runs on the pod that served the claim and outlives the request. Its
+// context ends on that pod's shutdown or after roleKeepHandoverWindow (10 minutes), from its
+// start. A pass still running then stops where it is, and its record stands as its last write
+// left it, so the kept lane's sweep on the lease holder goes on from there at most
+// roleWakeInterval later; a copy both made is stored once, under its message id
+// (takenFrameMsgID). An edge listener does neither (cfg.edge): a pass writes the kept role lane
+// and the takeover lane, which its grant publishes neither of (natsgrant.Edge).
+func runTakenRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
 	if cfg.edge != nil {
 		return
 	}
 	if skip := cfg.takeoverFaults.faults().skipClaimHandover; skip != nil && skip(role) {
 		return
 	}
-	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleKeepHandoverWindow)
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
 	release, taken := cfg.roleKeepDrains.hold(ctx, role)
 	if !taken {

@@ -2319,8 +2319,8 @@ func main() {
 	// An edge listener (ENVOY_EDGE_PROJECTS) holds itself to its own NATS grant from its first
 	// connection on (edgeGrant): every connection names its inboxes under its machine's prefix, the
 	// main client reads the stream and owns none, no delivery lease and no role lane open, no wake
-	// report is published, no task relay runs, and its delivery handlers keep no role message and
-	// publish no exception on a lane the grant leaves out. Every other listener has none (edge nil).
+	// report is published, and its delivery handlers keep no role message and publish no exception
+	// on a lane the grant leaves out. Every other listener has none (edge nil).
 	var edge *edgeGrant
 	if len(cfg.EdgeProjects) > 0 {
 		grant, err := newEdgeGrant(cfg.MachineID, cfg.EdgeProjects, met)
@@ -2971,12 +2971,6 @@ func main() {
 		return int64(roleForwards.outstanding())
 	})
 
-	// The task relay relays each claim's task value from the Legion daemons' task bucket to the
-	// session holding the claim's role, on that session's relay subject, from the listener that
-	// relays the session's consumer. It opens the bucket only once this listener gives consumer
-	// delivery, and nothing it meets ends the start or reaches the self-health monitor (taskRelay).
-	// An edge listener, whose grant holds none of the bucket's reads, runs none (tasks nil).
-	tasks := startTaskRelay(relays, taskRelayInterval, taskRelayReadInterval, bus.RequestTimeout)
 	// The parts a shutdown ends, gathered once: every end of a start that serves /v1 passes them
 	// to shutdownListener.
 	parts := listenerParts{
@@ -2985,11 +2979,11 @@ func main() {
 		lane:      lane,
 		delivery:  delivery,
 		relays:    relays,
-		tasks:     tasks,
 		sockets:   sockets,
 		caches:    caches,
 		known:     known,
 		stopWakes: stopWakeReports,
+		handovers: deliveryConfig.roleKeepDrains,
 	}
 
 	// From here a SIGTERM or SIGINT is an ordered shutdown: /v1 serves from the next step, and the
@@ -3395,8 +3389,7 @@ type listenerLoops struct {
 
 // listenerParts are the parts of a started listener that shut down: server is the /v1 HTTP server,
 // client the main bus connection, lane the role lane, delivery the session-consumer connection,
-// relays the relay of its consumers (nil when it does not run), tasks the task relay, which
-// publishes on that connection too (nil when it does not run), sockets an edge listener's relay
+// relays the relay of its consumers (nil when it does not run), sockets an edge listener's relay
 // sockets (nil on every other listener), caches the KV caches whose watchers are retired last,
 // stopWakes ends the wake reports still retrying, the liveness report and the old-form counter's
 // log line (wakeReporter, startListenerReadyReports, startLegacySubjectsLog).
@@ -3406,13 +3399,16 @@ type listenerParts struct {
 	lane     roleLane
 	delivery *sessionDelivery
 	relays   *sessionRelays
-	tasks    *taskRelay
 	sockets  *relaySockets
 	caches   []listenerCache
 	// known is the known-session store, whose watcher is retired with the caches' but which is
 	// none of them (listenerDeps.known); nil on a listener with no store, which retires nothing.
 	known     *session.KnownSessions
 	stopWakes func()
+	// handovers counts the kept-lane handovers, which the whole stop cancels and joins before the
+	// clients they write through drain: end cancels those startHandover started, and the receive
+	// stop cancels the holder-only sweep's context.
+	handovers *roleKeepGuards
 }
 
 // The listener's stop budget: the deadlines shutdownListener spends after SIGTERM, one after
@@ -3420,18 +3416,17 @@ type listenerParts struct {
 // has to cover stopBudget, and a pod of this listener grants listenerGraceMargin above it;
 // TestListenerPodGracesCoverTheStopBudget holds the rendered pods to both.
 const (
-	// stopHTTPGrace bounds the first part of the stop: six waits run under the one context it
+	// stopHTTPGrace bounds the first part of the stop: seven waits run under the one context it
 	// opens, in this order - the receive stop (loops.receiver.Stop), the relays' stop, the HTTP
-	// server's shutdown, the consumer deletes still in flight, the session-consumer drain and the
-	// wait for a self-health rebuild still running (loops.monitorDone). Between the relays' stop
-	// and the HTTP server's shutdown an edge listener's relay sockets write their close frames
-	// (relaySockets.stop, every socket at once) under no context, each write bounded at
-	// relaySocketCloseGrace alone, so where the receive stop and the relays' stop spend the whole
-	// of this grace, an edge listener's first part runs up to relaySocketCloseGrace (1 s) past it.
-	// Its whole stop stays inside stopBudget all the same: its role lane has no client of its own,
-	// so its drain spends none of stopLaneDrain (roleLane.drain). The receive stop is the one that
-	// most plausibly spends the whole of this grace: step 2 of shutdownListener below sizes its
-	// hand-over at 9 s at most, so whoever sizes this number reads that step too.
+	// server's shutdown, the consumer deletes still in flight, the session-consumer drain, the
+	// wait for a self-health rebuild still running (loops.monitorDone), and the role handovers'
+	// join (roleKeepGuards.await). Between the relays' stop and the HTTP server's shutdown an edge
+	// listener's relay sockets write their close frames (relaySockets.stop, every socket at once)
+	// under no context, each write bounded at relaySocketCloseGrace alone, so where the receive
+	// stop and the relays' stop spend the whole of this grace, an edge listener's first part runs
+	// up to relaySocketCloseGrace (1 s) past it. Its whole stop stays inside stopBudget all the
+	// same: its role lane has no client of its own, so its drain spends none of stopLaneDrain
+	// (roleLane.drain). The receive stop's hand-back takes 9 s at most, as step 2 below states.
 	stopHTTPGrace = 10 * time.Second
 	// stopLaneDrain is what roleLane.drain is given for the role lane's own client.
 	stopLaneDrain = 3 * time.Second
@@ -3465,12 +3460,25 @@ const (
 // for disconnectedFailureThreshold probes in a row (runSelfHealthMonitor's terminate). It exits
 // non-zero so the runtime's restart policy restores the listener.
 func shutdownListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
-	// 1. Stop the self-health monitor, so nothing re-subscribes or re-watches from here, and the
-	// wake reports retrying off their callers' paths: each holds its goroutine for minutes
-	// otherwise, and a report sent into a draining connection reaches nothing. Each is a context
-	// cancel and waits on nothing, so none spends any of the budget below.
-	loops.stop()
-	parts.stopWakes()
+	stopListener(logger, parts, loops)
+	os.Exit(1)
+}
+
+// stopListener performs the ordered shutdown without exiting, so a test can drive it.
+func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
+	// 1. Stop the self-health monitor and the wake reports retrying off their callers' paths:
+	// each report holds its goroutine for minutes otherwise, and a report published into a
+	// draining connection reaches nothing. Close handover admission and cancel the context of
+	// every handover startHandover started. The receive stop below cancels the holder-only
+	// sweep's context. Every admitted handover is already counted and is joined below, even if
+	// its goroutine starts later, while its clients are still open.
+	if loops.stop != nil {
+		loops.stop()
+	}
+	if parts.stopWakes != nil {
+		parts.stopWakes()
+	}
+	parts.handovers.end()
 
 	// 2. Stop receiving the durable, inside stopHTTPGrace, the budget the relays and the HTTP stop share:
 	// the term's end stops this pod's session relays (durableReceiver.end), the holder-only
@@ -3494,9 +3502,6 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	// the budget the stop warns and the shutdown goes on, and a run still going may publish, have
 	// a frame acked or nak what it holds (sessionRelays.stop).
 	parts.relays.stop(shutdownCtx)
-	// The task relay stops relaying too, and retires its watcher, which the drain below ends
-	// (taskRelay.end).
-	parts.tasks.stop()
 	// An edge listener's relay sockets close next, each with 1012, on which its client opens it
 	// again at once on another replica, and every upgrade after it is refused. They close before
 	// the HTTP server's shutdown, which does not wait for a hijacked connection, so nothing else
@@ -3504,7 +3509,7 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	// the steps above left of stopHTTPGrace (stopHTTPGrace says what that costs).
 	parts.sockets.stop()
 
-	// 4. HTTP server — stop accepting new requests, drain in-flight, within what is left of the
+	// 4. HTTP server - stop accepting new requests, drain in-flight, within what is left of the
 	// budget.
 	if err := parts.server.Shutdown(shutdownCtx); err != nil {
 		logger.Warn("http shutdown error", slog.String("error", err.Error()))
@@ -3527,8 +3532,14 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	// reconnecting, end the retired watchers and delete their consumers (endListenerKVWatchers, the
 	// drain hook main adds), and drain the connection, but never let a blocked NATS request pin the
 	// process after its HTTP listener is gone.
-	if awaitDone(shutdownCtx, loops.monitorDone) != nil {
+	if loops.monitorDone != nil && awaitDone(shutdownCtx, loops.monitorDone) != nil {
 		logger.Warn("self-health monitor still running at shutdown")
+	}
+	// Handovers write cursors and forward copies through the main client and read the caches
+	// stopped below. Join them before the main client drains or the caches stop, within the same
+	// shutdown budget.
+	if !parts.handovers.await(shutdownCtx) {
+		logger.Warn("role handovers still running at shutdown")
 	}
 	// The role lane drains before the main client: a delivery still in its handler, and each role
 	// forward, publishes through the main client and reads the caches stopped below. Core NATS
@@ -3547,5 +3558,4 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	}
 
 	logger.Info("envoy-listener shutdown complete")
-	os.Exit(1)
 }

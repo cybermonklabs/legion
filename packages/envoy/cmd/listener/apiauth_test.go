@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -15,10 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -35,7 +36,7 @@ func TestAPIAuth(t *testing.T) {
 
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "listener-test-key")
-	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience)
+	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
 
 	serviceToken := issuer.Mint(t, signing, issuer.Claims(listenerTestSubject, listenerTestAudience))
 
@@ -201,7 +202,7 @@ func TestAPIAuth(t *testing.T) {
 			if tc.oidc {
 				configured = verifier
 			}
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			apiAuth(listenerAPIAuth{token: tc.token, verifier: configured, logger: logging.NewWithWriter("test-machine", &logged)}, next).
 				ServeHTTP(recorder, request)
 
@@ -652,7 +653,7 @@ func TestAPIAuthRefusesHostsAnUnauthenticatedListenerDoesNotServe(t *testing.T) 
 				request.Header.Set("Authorization", "Bearer "+tc.token)
 			}
 			recorder := httptest.NewRecorder()
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 
 			apiAuth(listenerAPIAuth{token: tc.token, allowedHosts: allowed, logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(recorder, request)
 
@@ -689,6 +690,7 @@ func TestAPIAuthServesWhileDiscoveryFailsAndAdmitsTheTokenOnceItSucceeds(t *test
 	serviceToken := issuer.Mint(t, signing, issuer.Claims(listenerTestSubject, listenerTestAudience))
 	issuer.FailDiscovery(http.StatusServiceUnavailable)
 	var logged cmdtest.LockedBuffer
+	// Keep the caller's production wait: the outage must return 503 before the issuer is restored.
 	auth := listenerAPIAuth{token: "expected-token", verifier: oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience), logger: logging.NewWithWriter("test-machine", &logged)}
 	handler := apiAuth(auth, next)
 	serve := func(path, bearer string) *httptest.ResponseRecorder {
@@ -732,6 +734,7 @@ func TestAPIAuthAndHealthzServeWhileGoogleDiscoveryFails(t *testing.T) {
 	claims["email"], claims["email_verified"] = listenerGoogleAccount, true
 	googleToken := issuer.Mint(t, key, claims)
 	issuer.FailDiscovery(http.StatusServiceUnavailable)
+	// Keep the caller's production wait: the outage must return 503 before the issuer is restored.
 	google := &googleIdentities{audience: listenerGoogleAudience, verifier: oidc.NewLazyVerifier(issuer.URL(), listenerGoogleAudience), accounts: []string{listenerGoogleAccount}}
 	var logged cmdtest.LockedBuffer
 	auth := listenerAPIAuth{token: "expected-token", verifier: cluster.verifier, google: google, logger: logging.NewWithWriter("test-machine", &logged)}
