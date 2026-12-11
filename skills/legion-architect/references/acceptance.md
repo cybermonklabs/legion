@@ -58,7 +58,7 @@ the last round tests them all, and the daemon answers a conflict on its head (*A
 If the pull request merged before its last round, move nothing back.
 Once the children close:
 
-1. Run and record each check with neither `ci_check` nor `ci_target` on the default branch, yourself or by a subagent you dispatch; `wait` for its report.
+1. Run and record each check with no `ci_check` or `ci_target` on the default branch, yourself or by a subagent; `wait` for its report.
 
 2. Read each `ci_check` or `ci_target` result in `dispatch results`.
 
