@@ -1,23 +1,31 @@
 import { expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { displayTree } from "../../__tests__/display-trees";
 import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
 import { entryOf } from "../issue-page/decisions-filter/decisions-fixtures";
 import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
 import { NoTooltips } from "../issue-page/NoTooltips";
-import { CONTROL_LABELS, NODE_STATE_WORDS, PRESET_NAMES } from "../issue-page/page-words";
+import {
+  CONTROL_LABELS,
+  DASHBOARD_WORDS,
+  NODE_STATE_WORDS,
+  PRESET_NAMES,
+} from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import asksOpenBody from "./fixtures/asks-open.json";
 import issueBody from "./fixtures/issue.json";
+import type { DashboardNames } from "./useDashboardNames";
 import type { WaitingItem } from "./useWaitingItems";
-import { type DashboardPage, WaitingList } from "./WaitingList";
+import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 
 // A stale approval of what waits (dispatch://INFRA-5702/spec#b-r-in-place, R5): the one approval
 // control, inside `NoTooltips`, in the page's words for the latest version. And an ask item on
@@ -36,24 +44,47 @@ function FocusedProbe(): ReactNode {
   );
 }
 
+/** The names the page publishes for what the list cites, none of them read: one object, as
+ *  `useDashboardNames` keeps one while the reads it is made from answer the same. */
+const NAMES: DashboardNames = { excerptOf: () => "", published: NOTHING_PUBLISHED };
+
+/** `items` on `page`, as Dashboard draws them with `names`: five at first, and five more at each
+ *  press of the list's control (`onMore`). */
+function PagedList({
+  items,
+  names,
+  page,
+}: {
+  items: readonly WaitingItem[];
+  names: DashboardNames;
+  page: DashboardPage;
+}): ReactNode {
+  const [drawn, setDrawn] = useState(WAITING_STEP);
+  return (
+    <WaitingList
+      drawn={drawn}
+      issue={ISSUE}
+      items={items}
+      names={names}
+      onMore={() => setDrawn((count) => count + WAITING_STEP)}
+      page={page}
+      viewer="alice"
+    />
+  );
+}
+
 /** The list of `items` on `page`, under the page's providers and its focused node, beside a
- *  control of the page and the control that opens Details (`DETAILS_ATTRIBUTE`). */
+ *  control of the page and the control that opens Details (`DETAILS_ATTRIBUTE`). `redraw` draws
+ *  the list again with other items, and with `names` where it is given, under the same
+ *  providers. */
 function drawList(items: readonly WaitingItem[], page: DashboardPage) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const list = (shown: readonly WaitingItem[], names: DashboardNames) => (
     <MemoryRouter>
       <AppProviders client={client}>
         <FocusedNodeProvider>
           <NoTooltips>
-            <WaitingList
-              drawn={5}
-              issue={ISSUE}
-              items={items}
-              names={{ excerptOf: () => "", published: NOTHING_PUBLISHED }}
-              onMore={() => {}}
-              page={page}
-              viewer="alice"
-            />
+            <PagedList items={shown} names={names} page={page} />
           </NoTooltips>
           <FocusedProbe />
           <button type="button">a control elsewhere</button>
@@ -64,6 +95,11 @@ function drawList(items: readonly WaitingItem[], page: DashboardPage) {
       </AppProviders>
     </MemoryRouter>
   );
+  const view = render(list(items, NAMES));
+  return {
+    ...view,
+    redraw: (next: readonly WaitingItem[], names = NAMES) => view.rerender(list(next, names)),
+  };
 }
 
 test("a stale approval draws the chip with the version approved and the newer one", () => {
@@ -253,6 +289,94 @@ test("a converted decision waiting on the reader is named by its first paragraph
     const drawn = screen.getByTestId("dashboard-item-decision-d-1");
     expect(await within(drawn).findByText("We write no file beside the database.")).toBeDefined();
     expect(within(drawn).getAllByText("Files stay out of the corpus")).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+/** An agent's decision `block` waiting on the reader, written as a converted section is - its
+ *  name as its first paragraph, then `words` - with the reading the server sends of that text, so
+ *  the card draws its body from a stored tree. `warmMarkdownRenderer` must have resolved first
+ *  (`displayTree`). */
+function readDecision(block: string, name: string, words: string): WaitingItem {
+  const text = `:::decision{#${block}}\n${name}\n\n${words}\n:::\n`;
+  const entry = entryOf(decision(block, { heading: name, text, text_tree: displayTree(text) }));
+  if (entry.text_tree === undefined) throw new Error(`the engine read no tree of ${block}'s text`);
+  return { at: entry.changed_at ?? "", decision: entry, id: block, kind: "decision" };
+}
+
+// A decision's body is drawn from the server's reading of its text, below the card's heading.
+// The list draws its items again whenever Dashboard draws it. A decision drawn again from the
+// entry it was drawn from keeps the nodes its heading and body painted, with the same names or
+// with a new names object, so a reader keeps a table's sideways scroll, a selection or a link's
+// focus in it. A decision whose text changed draws its new text.
+test("a decision drawn again from the same entry keeps its heading's and body's nodes, with the same names or new ones, and one whose text changed draws the new text", async () => {
+  await warmMarkdownRenderer();
+  const items = Array.from({ length: WAITING_STEP + 1 }, (_, index) =>
+    readDecision(
+      `d-${index + 1}`,
+      `Decision ${index + 1} is named here`,
+      `Decision ${index + 1} says why.`
+    )
+  );
+  const view = drawList(items, "today");
+  try {
+    const first = screen.getByTestId("dashboard-item-decision-d-1");
+    const body = await within(first).findByText("Decision 1 says why.");
+    expect(
+      within(first).getAllByText("Decision 1 is named here"),
+      "the body repeats the name the heading draws"
+    ).toHaveLength(1);
+    const heading = within(first).getByText("Decision 1 is named here");
+
+    // The press draws the first five again from the same entries and names, and draws the sixth
+    // in the same commit. Both bodies are painted in that commit's layout effects, so once the
+    // sixth's body is on the page, a new paint of the first body would have replaced its nodes.
+    const more = screen.getByRole("button", {
+      name: (name) => name.startsWith(DASHBOARD_WORDS.next_five),
+    });
+    act(() => more.click());
+    const sixth = await screen.findByTestId("dashboard-item-decision-d-6");
+    expect(await within(sixth).findByText("Decision 6 says why.")).toBeDefined();
+    expect(
+      within(first).getByText("Decision 1 says why."),
+      "drawing the list again replaced the nodes of an unchanged decision's body"
+    ).toBe(body);
+    expect(
+      within(first).getByText("Decision 1 is named here"),
+      "drawing the list again replaced the nodes of an unchanged decision's heading"
+    ).toBe(heading);
+
+    // Dashboard's names read answers again, so `useDashboardNames` gives the list a new names
+    // object, and the decisions read answers new text for the second decision; both reach the
+    // list in one commit. The first decision is drawn from the entry it held, so once the
+    // second's new text is on the page, a new paint of the first decision's body or heading
+    // would have replaced its nodes.
+    const refreshed = [
+      ...items.slice(0, 1),
+      readDecision("d-2", "Decision 2 is named here", "Decision 2 now says more."),
+      ...items.slice(2),
+    ];
+    view.redraw(refreshed, { excerptOf: () => "", published: NOTHING_PUBLISHED });
+    const second = screen.getByTestId("dashboard-item-decision-d-2");
+    expect(await within(second).findByText("Decision 2 now says more.")).toBeDefined();
+    expect(
+      within(first).getByText("Decision 1 says why."),
+      "a new names object replaced the nodes of an unchanged decision's body"
+    ).toBe(body);
+    expect(
+      within(first).getByText("Decision 1 is named here"),
+      "a new names object replaced the nodes of an unchanged decision's heading"
+    ).toBe(heading);
+
+    // The decisions read answers new text for the first decision and keeps every other entry it
+    // held: the first decision's body draws the new text.
+    view.redraw([
+      readDecision("d-1", "Decision 1 is named here", "Decision 1 now says more."),
+      ...refreshed.slice(1),
+    ]);
+    expect(await within(first).findByText("Decision 1 now says more.")).toBeDefined();
+    expect(within(first).queryByText("Decision 1 says why.")).toBeNull();
   } finally {
     view.unmount();
   }

@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-query";
 import {
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -37,7 +38,7 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { placeInView } from "../doc/readers-place";
+import { placeInView, whatScrolls } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
@@ -427,6 +428,17 @@ export function ConversationTab({
   // The list of turns, held in state so the hooks watch the node the list has now: the list is
   // unmounted while the reads are out.
   const [turnList, setTurnList] = useState<HTMLElement | null>(null);
+  // The box that carries the turns, read at each use as the follow hook reads its own
+  // (`theBoxThatCarriesThem`): a reading column carries them only once they overflow it
+  // (`whatScrolls`), so a card growing in a read of its own can hand them from the window to it.
+  const turnScroller = useMemo<RefObject<HTMLElement | null>>(
+    () => ({
+      get current() {
+        return turnList === null ? null : whatScrolls(turnList);
+      },
+    }),
+    [turnList]
+  );
   // Which cards have come near the screen: a card far from it holds the reads of the references
   // it draws until it does (`near-cards.tsx`).
   const nearCards = useNearCards(turnList);
@@ -645,9 +657,10 @@ export function ConversationTab({
     };
   };
 
-  // The reader's card keeps its viewport position across live updates - a reply arriving while
-  // they browse, a pin reflow, the failed-operations banner, a card moving bucket - except while
-  // they follow the newest conversation, where an arrival simply appears in place.
+  // The reader's card, including a visible focused control inside it, keeps its viewport position
+  // across live updates and children's asynchronous reads. Own anchoring uses that reading point
+  // rather than the browser's choice of a node near the top. Following the newest conversation,
+  // a hidden tab or a covering phone thread disables it and gives native anchoring back.
   return (
     <TabValuesContext.Provider value={tabValues}>
       <TabAgents store={tabValues} visible={visible} />
@@ -657,9 +670,11 @@ export function ConversationTab({
         <ViewportAnchor
           as="section"
           className="flex min-h-[60dvh] flex-col gap-3 pb-56 sm:pb-16 xl:pb-0"
-          enabled={() => !follow.pinnedToTop()}
+          enabled={() => visible && phoneThread === undefined && !follow.pinnedToTop()}
           item="data-turn"
           label="Conversation"
+          ownsScrollAnchoring="document"
+          scroller={turnScroller}
         >
           {/* Mounted, and hidden, while a phone thread covers it: its draft, a send it has out, that
             send's refusal and its reply are all still there on Back. A closed issue takes comments
