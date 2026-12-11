@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { parseArguments, sessionsForSteps, orderBackfill, recordFailure, countBudgetUnknown, pullRequests, processBatches, batchCost } from './run';
+import { parseArguments, sessionsForSteps, orderBackfill, recordFailure, countBudgetUnknown, pullRequests, processBatches, batchCost, discardOutsidePopulation } from './run';
 import { openStore } from './store';
 
 test('requires a real calendar day and recognises dry run', () => {
@@ -99,4 +99,14 @@ test('a focused run counts budget unknowns only for its selected issues', () => 
 test('reports batch point cost per fully read issue without dividing by zero', () => {
   expect(batchCost(12,5)).toEqual({points:12,completed:5,pointsPerCompleted:2.4});
   expect(batchCost(12,0)).toEqual({points:12,completed:0,pointsPerCompleted:null});
+});
+
+test('removes same-day account rows for issues outside a new full population', () => {
+  const db=openStore(':memory:');
+  db.run("INSERT INTO accounts(day,issue,bucket,hours) VALUES('2026-12-11','ACME-1','agent_work',1),('2026-12-11','ACME-2','agent_work',2),('2026-12-10','ACME-2','agent_work',3)");
+  discardOutsidePopulation(db,'2026-12-11',['ACME-1']);
+  const rows=db.query<{day:string;issue:string},[]>("SELECT day,issue FROM accounts ORDER BY day,issue").all();
+  expect(rows).toEqual([{day:'2026-12-10',issue:'ACME-2'},{day:'2026-12-11',issue:'ACME-1'}]);
+  expect(() => discardOutsidePopulation(db,'2026-12-11',[])).toThrow('empty population');
+  db.close();
 });

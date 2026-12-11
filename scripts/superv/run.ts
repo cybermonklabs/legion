@@ -64,6 +64,18 @@ export function batchCost(points:number,completed:number) {
   return {points,completed,pointsPerCompleted:completed ? points/completed : null};
 }
 
+export function discardOutsidePopulation(db:Store,day:string,issues:readonly string[]):void {
+  if (!issues.length) throw new Error('cannot replace a reading with an empty population');
+  const allowed=new Set(issues);
+  db.transaction(() => {
+    for (const table of ['accounts','issue_clocks','agent_classes','open_rework','slot_unknown','slot_call_evidence','dependency_waits','return_causes','source_failures']) {
+      const rows=db.query<{issue:string},[string]>(`SELECT DISTINCT issue FROM ${table} WHERE day=?`).all(day);
+      const remove=db.query(`DELETE FROM ${table} WHERE day=? AND issue=?`);
+      for (const row of rows) if (!allowed.has(row.issue)) remove.run(day,row.issue);
+    }
+  })();
+}
+
 export function recordFailure(db:Store,day:string,issue:string,stage:string,reason:string,startedAt:string | null):void {
   db.transaction(() => {
     db.query('INSERT INTO source_failures(day,issue,stage,reason) VALUES(?,?,?,?)').run(day,issue,stage,reason);
@@ -350,6 +362,7 @@ async function main():Promise<void> {
     const retry = <T>(source:string,read:() => Promise<T>) => readWithRetry(db,source,read);
     const projectKeys=await projects(retry);
     const issues=await population(since,options.issues,retry);
+    if (!options.issues) discardOutsidePopulation(db,options.day,issues.map(issue => issue.key));
     db.transaction(() => {
       if (options.issues) for (const key of options.issues) db.query('DELETE FROM source_failures WHERE day=? AND issue=?').run(options.day,key);
       else db.query('DELETE FROM source_failures WHERE day=?').run(options.day);
