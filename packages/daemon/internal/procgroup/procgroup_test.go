@@ -349,9 +349,8 @@ func startChildWithConfigure(t *testing.T, configureCmd func(*exec.Cmd) func() b
 	cmd.Dir = filepath.Dir(args[0])
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
-	// The row's last cleanup joins the goroutine that waits for the child. It is registered before
-	// configureCmd runs, so the group's SIGKILL and every release of a hold on the wait or on the
-	// grace (holdGrace) run before it.
+	// Register the join before the group's SIGKILL cleanup so it runs after the kill.
+	// The test's context is canceled before any cleanup, releasing both the reap and grace holds.
 	waited := make(chan struct{})
 	t.Cleanup(func() { <-waited })
 	killed := configureCmd(cmd)
@@ -359,12 +358,11 @@ func startChildWithConfigure(t *testing.T, configureCmd func(*exec.Cmd) func() b
 		close(waited)
 		t.Fatalf("start the child: %v", err)
 	}
-	unheld := make(chan struct{})
-	t.Cleanup(func() { close(unheld) })
 	// Whatever a row leaves behind when it fails: the group is killed once the test ends, so a
 	// failing row costs the machine no lingering sleep loop.
 	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
 	ran := make(chan error, 1)
+	done := t.Context().Done()
 	go func() {
 		defer close(waited)
 		// A row that passes reap holds Wait, and so the leader's reap, until reap closes or the row
@@ -372,7 +370,7 @@ func startChildWithConfigure(t *testing.T, configureCmd func(*exec.Cmd) func() b
 		if reap != nil {
 			select {
 			case <-reap:
-			case <-unheld:
+			case <-done:
 			}
 		}
 		ran <- cmd.Wait()
@@ -460,22 +458,19 @@ func zombie(pid int) bool {
 // run the child's handler or to reap its leader never counts as grace. The hold has no real-time
 // bound of its own, since a bound would count a slow reap as grace spent, and it reports nothing,
 // since it runs on exec's Cancel goroutine: the row's wait for the run's end bounds it, and the
-// row's cleanup releases it. began closes as the first sleep begins.
+// test's context releases it at the test's end. began closes as the first sleep begins.
 type graceClock struct {
 	cmd     *exec.Cmd
 	elapsed atomic.Int64
-	release chan struct{}
+	done    <-chan struct{}
 	began   chan struct{}
 	slept   atomic.Bool
 }
 
-// holdGrace gives cmd a graceClock, whose now and sleep the row passes to configure. Call it from
-// the configure function of startChildWithConfigure: its cleanup, which releases the hold, then
-// runs after the row's SIGKILL of the group and before the row joins the wait for the child.
+// holdGrace gives cmd a graceClock, whose now and sleep the row passes to configure.
+// The test's context releases the hold when the test ends.
 func holdGrace(t *testing.T, cmd *exec.Cmd) *graceClock {
-	c := &graceClock{cmd: cmd, release: make(chan struct{}), began: make(chan struct{})}
-	t.Cleanup(func() { close(c.release) })
-	return c
+	return &graceClock{cmd: cmd, done: t.Context().Done(), began: make(chan struct{})}
 }
 
 func (c *graceClock) now() time.Time { return time.Unix(0, c.elapsed.Load()) }
@@ -487,7 +482,7 @@ func (c *graceClock) sleep(d time.Duration) {
 hold:
 	for !errors.Is(syscall.Kill(-c.cmd.Process.Pid, 0), syscall.ESRCH) {
 		select {
-		case <-c.release:
+		case <-c.done:
 			break hold
 		case <-time.After(testwait.Poll):
 		}
