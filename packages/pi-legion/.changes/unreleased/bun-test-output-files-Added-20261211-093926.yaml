@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Bazel's `bun_test` accepts `output_files = []` to retain selected files from the command's
+  directory as undeclared outputs, including after a failed command. The default retains no
+  files and leaves existing commands unchanged. The pi-legion main test target refreshes and
+  retains `test-timings.json` during its existing four-worker suite run, so the normal CI
+  artifact provides measurements for updating only the committed timing entries that need it.
+time: 2026-12-11T09:39:26Z
+custom:
+    Issue: bun-test-output-files

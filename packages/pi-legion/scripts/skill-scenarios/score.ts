@@ -256,7 +256,7 @@ const TEST_HANDOFF_KEYS = {
  * that refusal is what the negative control of INFRA-4942's `d-scenario` check reads.
  * Nothing stamps a handoff for the tester: it writes the whole body and records it with
  * `dispatch handoff-write`. */
-export const TestHandoff = z
+const TestHandoff = z
   .unknown()
   .superRefine((input, context) => {
     if (typeof input !== "object" || input === null || Array.isArray(input)) return;
@@ -2871,7 +2871,7 @@ const DESIGN_HEADINGS = ["requirements", "design"];
  *
  *  Fenced code is blanked first, so a heading or a marked paragraph inside an example counts for
  *  neither. */
-export function statesDesign(spec: string): boolean {
+function statesDesign(spec: string): boolean {
   const text = withoutFences(spec);
   if (marked(text).some((paragraph) => /^R\d/.test(paragraph.mark))) return true;
   const headings = [...text.matchAll(/^(#{1,6})[ \t]+(.+?)[ \t#]*$/gm)];

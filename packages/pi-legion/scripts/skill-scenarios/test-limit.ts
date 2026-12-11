@@ -71,9 +71,13 @@ export const JUDGE_DOCKER_CALL: Wait = {
 };
 
 /**
- * omp's own bound for a judge in rig.test.ts. JUDGE_OMP_ENVIRONMENT gives it to rig.sh as
- * SKILL_SCENARIOS_TIMEOUT, which bounds omp inside the container. The stalled-run row supplies
- * shorter bounds for both Docker and omp; its Docker stand-in never starts omp.
+ * omp's own run in a judge of rig.test.ts: the stand-in omp the rows mount, a bash script that
+ * writes the judge's answer file and exits. JUDGE_OMP_ENVIRONMENT gives it to rig.sh as
+ * SKILL_SCENARIOS_TIMEOUT, which bounds omp inside the container. The bound was set against an
+ * earlier reading: when judge-omp's describe had nine rows, they took 47 s together, Docker
+ * included. The describe has fewer rows now, and 120 s is still over twice that nine-row total,
+ * of which one judge's stand-in run is a part. The stalled-run row supplies shorter bounds for
+ * both Docker and omp; its Docker stand-in never starts omp.
  */
 export const JUDGE_STANDIN_OMP: Wait = { part: "the judge's stand-in omp", boundMs: 120_000 };
 

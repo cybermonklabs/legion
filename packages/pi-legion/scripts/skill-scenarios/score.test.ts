@@ -16,11 +16,6 @@ import { forwardCell } from "./score";
 import type { RigDaemonReady, RigDaemonRecord } from "./scored-runs-contracts";
 import { subagentSessions } from "./transcript";
 
-// A run whose agent never got a model turn (Oh My Pi exits before its first request, as when the
-// profile's gateway key command runs past its budget) says nothing about the skill under test: the
-// score reports it as a rig error and leaves it out of the pass counts. An agent that got a turn and
-// then did nothing the scenario asks is a failure.
-
 // This file runs in its own command. Its own hooks and rows use that command's guard; the
 // directory hooks that temporaryDirectory registers take the fixture's own limit, NO_HOOK_LIMIT.
 

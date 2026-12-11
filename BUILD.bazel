@@ -168,6 +168,8 @@ filegroup(
 filegroup(
     name = "reads_pi_legion",
     srcs = [
+        # scripts/skill-scenarios/rig.test.ts's judge-omp rows (rig.sh's judge_profiles) and its
+        # controller profile row (cmd_profile) copy this repository's Oh My Pi pin.
         ".omp-pin",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],

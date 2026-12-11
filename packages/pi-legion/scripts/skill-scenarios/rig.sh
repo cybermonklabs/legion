@@ -492,6 +492,16 @@ for name in $(compgen -e); do
   case $name in DISPATCH_* | ENVOY_* | NATS_* | PLAYWRIGHT_BASE_URL | E2E_AGENT_TOKEN | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;; esac
 done
 
+# Warn once before starting children, which must not inherit these retired inputs.
+if [ "${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS+x}" ]; then
+  echo "skill-scenarios: warning: SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS is no longer read. The session's first-turn bound applies." >&2
+  unset SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS
+fi
+if [ "${SKILL_SCENARIOS_TURN_TIMEOUT+x}" ]; then
+  echo "skill-scenarios: warning: SKILL_SCENARIOS_TURN_TIMEOUT is no longer read. SKILL_SCENARIOS_TIMEOUT applies." >&2
+  unset SKILL_SCENARIOS_TURN_TIMEOUT
+fi
+
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/../../../.." && pwd -P)
 work=${SKILL_SCENARIOS_WORK:-${TMPDIR:-/tmp}/skill-scenarios}
@@ -901,6 +911,10 @@ cmd_profile() {
   shift 2
   while [ $# -gt 0 ]; do
     case $1 in
+    --no-launch-notices)
+      echo "skill-scenarios: warning: --no-launch-notices was removed. Drop the flag. Ordinary world notices apply." >&2
+      shift
+      ;;
     --envoy-json)
       [ $# -ge 2 ] || fail "$usage"
       envoy_json=$(realpath -e -- "$2") || fail "--envoy-json $2 does not exist"
