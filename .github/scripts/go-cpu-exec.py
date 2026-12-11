@@ -54,6 +54,16 @@ line that is not one of its lines; `timeout` when it ran past its 10 s; else the
 gave (`connect failed`, `timeout`, `no pg_stat_checkpointer`). A reading never changes the
 binary's run, its exit or its output.
 
+A test binary that runs its tests also gets `postgres_selector`: what DISPATCH_TEST_DATABASE_URL_FROM
+holds in the environment the binary is given, read from that environment before the binary starts.
+Its value names the variable that names the binary's server in place of DISPATCH_TEST_DATABASE_URL
+(storetest's DatabaseURLFromEnv). `state` is `unset` where the environment has no such variable,
+`empty` where its value is empty, `named` where its value is one of PG_VARS, and `unsupported` for
+any other value, bytes that are no UTF-8 among them. Only `named` also holds `variable`, that
+name, and `named_nonempty`, whether that variable's own value in the same environment is not
+empty. The row holds no value of either variable. Reading it changes nothing the binary is given,
+and a binary the wrapper execs without a record, or that only lists its tests, gets none.
+
 Once the binary has started the wrapper writes nothing to stdout or stderr, because under
 `go test -json` both become the test's output events, and a row it cannot write is dropped in
 silence, because no test result may depend on the record. A binary that cannot be started at all
@@ -129,6 +139,10 @@ PG_VARS = (
     "DISPATCH_BENCH_DATABASE_URL",
     "DISPATCH_PG_STAT_DATABASE_URL",
 )
+
+# The variable whose value names the variable of PG_VARS that names a test binary's server in place
+# of DISPATCH_TEST_DATABASE_URL: storetest's DatabaseURLFromEnv, which a Bazel target's env sets.
+SELECTOR = b"DISPATCH_TEST_DATABASE_URL_FROM"
 
 # How long one run of pg-counters may take: its own bound of 5 s for each server, which it reads at
 # once, and room for its start on a loaded runner.
@@ -273,6 +287,22 @@ def postgres_names(argv: list[str], binary: str, environment: dict[bytes, bytes]
     if not runs_tests(argv, binary):
         return []
     return [name for name in PG_VARS if environment.get(name.encode())]
+
+
+def postgres_selector(environment: dict[bytes, bytes]) -> dict:
+    """The row's postgres_selector: what SELECTOR holds in environment, the one the binary is given, as
+    its state, and for a value that is one of PG_VARS that name and whether its own value is not
+    empty. It compares bytes alone, so a value that is no UTF-8 is `unsupported`, and it keeps no
+    value of either variable."""
+    value = environment.get(SELECTOR)
+    if value is None:
+        return {"state": "unset"}
+    if not value:
+        return {"state": "empty"}
+    for name in PG_VARS:
+        if value == name.encode():
+            return {"state": "named", "variable": name, "named_nonempty": bool(environment.get(value))}
+    return {"state": "unsupported"}
 
 
 def pg_counters() -> str | None:
@@ -653,6 +683,8 @@ def run_and_record(argv: list[str], directory: str, cwd: str, binary: str, bazel
     row_id = f"{start_ns}-{wrapper_pid}"
     if binary.endswith(".test"):
         environment[b"GO_CPU_PARENT"] = row_id.encode()
+    # Read from the environment Popen gives the binary below, after its last change.
+    selector = postgres_selector(environment) if runs_tests(argv, binary) else None
     capture = None
     if bazel:
         import_path = bazel_import_path(cwd)
@@ -728,6 +760,7 @@ def run_and_record(argv: list[str], directory: str, cwd: str, binary: str, bazel
             )
         if runs_tests(argv, binary):
             row["postgres"] = postgres_field(names, before, after) if names else []
+            row["postgres_selector"] = selector
         write_row(directory, row_id, row)
     except Exception:
         # Dropped in silence: no test result may depend on the record.

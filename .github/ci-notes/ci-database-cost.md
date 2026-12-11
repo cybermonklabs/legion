@@ -90,6 +90,14 @@ A row that omits `postgres` is an unknown observation, not evidence of no server
 A row with a `pid` and no `postgres` key reads `not read: no reading recorded`.
 A reading never changes the binary's run, its exit or its output.
 
+A `.test` binary that runs its tests also gets `postgres_selector`, which the wrapper reads from the environment it gives the binary, before the binary starts (`.github/scripts/go-cpu-exec.py#postgres_selector`).
+It says what `DISPATCH_TEST_DATABASE_URL_FROM`, storetest's selector of the variable that names the server, held there.
+Its `state` is `unset` where the environment has no such variable, `empty` where the value is empty, `named` where the value is one of the variables above (`.github/scripts/go-cpu-exec.py#PG_VARS`), and `unsupported` for any other value, bytes that are no UTF-8 among them.
+Only `named` also holds `variable`, that name, and `named_nonempty`, whether that variable's own value is not empty.
+The row holds no value of either variable, and the record changes nothing the binary is given.
+A row that omits `postgres_selector` is unrecorded, never `unset`: rows from before the wrapper recorded it are not filled in.
+The direct exec without a record and a run that only lists its tests record none.
+
 The reader refuses counter subtraction across different `instance_id` values, a changed or missing `stats_reset`, a regressing counter, or an invalid/non-finite number.
 PostgreSQL 16 and 17 have no `num_done`; that column stays explicitly unknown.
 That unavailable counter alone does not refuse otherwise valid PostgreSQL 16/17 evidence.
@@ -373,6 +381,23 @@ It looks for a `Setenv(` or `Unsetenv(` on a line that names the variable or its
 The third is that the row's environment names the variable: exactly one of its `postgres` entries lists it in its `vars`, on an established instance (`.github/scripts/database_cost.py#variable_service`).
 The entry names the test binaries it reads, and each span of its keys then reads that entry's server, `service:<instance>`, as a span of a row with one service entry does (`.github/scripts/database_cost.py#variable_servers`).
 A span that names its server or lies in an own-server window keeps that server, and every other case stays ambiguous.
+The selector reading validates `postgres_selector` before the one-service rule only for proven selector-dependent keys (`.github/scripts/database_cost.py#span_selector_dependence`).
+A key is proven dependent when a `selector_servers` entry names it, even if that entry's pin binding is absent, or when the key is emitted as a resolved Go string expression in a package whose pinned code has a resolved selector-name environment read.
+The lexical string reader decodes Go escapes, constant aliases and concatenations and scans initializers and closures as well as function bodies (`.github/scripts/database_cost.py#selector_source`).
+It builds no call graph, follows no connection carriers and infers no independence from an unresolved expression or an absent match.
+Every other serverless span keeps item 4's legacy one-service/ambiguous rules.
+In particular, unbound cross-package caller-supplied spans such as `apitest.SeedRoleDocumentAsFile`, `testdb.DatabaseOn` and callback work keep the one-service rule but remain unresolved on multi-service rows; hashing a generic external emitter cannot grant positive selector attribution.
+Exact legacy direct-variable entries keep their reading, while an unreadable pin fails closed.
+For a proven-dependent span, missing, malformed, unsupported, contradicted or unmatched `postgres_selector` remains ambiguous even on a one-service row (`.github/scripts/database_cost.py#selector_choice`).
+Missing metadata is unrecorded, never observed `unset`.
+A `named` record with `named_nonempty=false` contradicts a row whose `postgres` entries list that variable and cannot fall back to the default.
+Unset, empty and non-contradicted named-empty records select the default variable; named-nonempty selects the named variable, with no fallback on URL parse failure and exactly one established same-execution service required (`.github/scripts/database_cost.py#variable_service`).
+Explicit server identity and established own-server windows keep precedence.
+Positive selector attribution requires the exact hash-bound chooser, reader, constants, connection path, producer, joins, consumer and helper package files (`.github/scripts/database_cost.py#selector_holds`).
+Key literal sites across the whole pin must lie inside bound bodies in the chooser's package, and callers must be bound except listed hash-bound exported entrypoints with testing/context plumbing parameters only, never pools, connections, stores, URLs, strings or callbacks (`.github/scripts/database_cost.py#selector_held`).
+Every bound directory checks connection-field writes and chooser/reader mentions; every bound directory or selector-mention file refuses dot and blank imports.
+The repository-wide setter search covers the default variable, selector, admitted selected variables and unresolved setters/function values (`.github/scripts/database_cost.py#setter_hits`).
+Only source/grep validity facts are cached, never an execution's selector choice or service.
 Fourth, a Go target of a listed package that a job runs with no test database and no wrapper, in a job that keeps no go test events, reads its package's row of that job from its Bazel result's `test.xml` ("unset job"), when an `unset_jobs` entry naming the job and the target shows three things at the run's pin.
 The job's workflow sets none of the variables of the pinned wrapper's list (`.github/scripts/go-cpu-exec.py#PG_VARS`), the binary's database helpers skip without them, and the binary starts no PostgreSQL of its own.
 The entry names the job as the jobs API names it, the Bazel target and the package directory, gives each reading in words, and binds by SHA-256, for each pin, the job's workflow file and each test file (`files`) and helper body (`bodies`) a reading cites (`.github/scripts/database_cost.py#unset_differs`).
@@ -425,6 +450,7 @@ At both pins `explaintest` binds its four test files, its two non-test files (`e
 At both pins cipher `storetest`'s build-owner entry binds `makeTemplateOn` (same hash at both pins) and `makeBuild` (each pin's own hash, since `181946b2` names `strategy=wal_log`).
 No entry names the head of #7215, which holds neither fake.
 The table holds no `unset_jobs` entry.
+The table holds no `selector_servers` entry, so every span that depends on the selector stays a gap.
 
 Other binaries' logical requests use finite L–U bounds on each server and union window.
 An operation wholly inside contributes to both bounds; one that straddles an edge contributes only to U.

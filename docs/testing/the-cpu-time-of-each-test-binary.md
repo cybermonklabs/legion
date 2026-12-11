@@ -124,6 +124,11 @@ The shared row fields take `job` from `GITHUB_JOB`, `step` from `GITHUB_ACTION` 
 Bazel rows also keep the identity fields above.
 `postgres` names the variables that name each server, never their values: `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, `LEGION_TEST_PG_DSN`, `DISPATCH_BENCH_DATABASE_URL` and `DISPATCH_PG_STAT_DATABASE_URL`.
 The last variable includes the API pg-stat server selected through a target's `DISPATCH_TEST_DATABASE_URL_FROM` environment attribute, without changing that attribute or its URL.
+A test binary that runs its tests also gets `postgres_selector`, read from the environment the wrapper gives the binary, before the binary starts: what `DISPATCH_TEST_DATABASE_URL_FROM` held there.
+Its `state` is `unset` where the binary's environment has no such variable, `empty` where its value is empty, `named` where its value is one of those five variables, and `unsupported` for any other value, bytes that are no UTF-8 among them.
+Only `named` also holds `variable`, that name, and `named_nonempty`, whether that variable's own value is not empty.
+The row holds no value of either variable.
+A row without the field is unrecorded, never `unset`; `.github/ci-notes/ci-database-cost.md` says how `database_cost.py` reads it.
 The artifact keeps each binary's whole argument list, anyone can download it for 90 days, and GitHub's log masking does not reach it, so a secret given to a binary as an argument would be published.
 So no binary of these jobs takes a secret in its arguments.
 No workflow file of these jobs uses a `secrets.` context.

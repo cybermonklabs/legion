@@ -23,6 +23,8 @@ body: |-
   A restore that ran still reads its hit or miss from its own group; a missing group without a skipped record remains `not read`.
   The pi-legion database-cost completeness check reads the main lane's own Bun JUnit report from its source-selected Bazel result when the historical Bun-report artifact is absent.
   Missing, malformed, ambiguous, mismatched, stale or cache-served applicable evidence remains a gap, and the existing package and non-skipped rig-batch checks still apply.
+  Recorded test executions in `.github/scripts/go-cpu-exec.py` now add optional `postgres_selector` metadata capturing `DISPATCH_TEST_DATABASE_URL_FROM` from the byte-preserving child environment before launch (`unset`, `empty`, `named` with `variable` from `PG_VARS` and boolean `named_nonempty`, or `unsupported`), without recording any URL, credential or raw unsupported value and without changing child execution or the recording-off path.
+  `.github/scripts/database_cost.py` validates selector metadata before any one-service reading for keys named by selector entries or emitted as decoded Go string expressions in packages with resolved selector-name reads, without a call graph or independence-by-absence inference; unbound cross-package caller-supplied spans keep item 4 on one-service rows and remain unresolved on multi-service rows, while positive selector attribution requires exact whole-pin key/caller containment and hash-bound connection/source/setter proofs, explicit own-server evidence keeps precedence, and unreadable pins fail closed.
 time: 2026-12-08T18:00:00Z
 custom:
   Issue: pr7215

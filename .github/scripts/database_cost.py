@@ -219,8 +219,31 @@ environment names the variable: exactly one of its postgres entries lists it in 
 established instance. The entry names the test binaries it reads, and the span then reads that
 entry's server, `service:<instance>`, as a span of a row with one service entry does. A span that
 names its server or lies in an own-server window keeps that server, and every other case stays
-ambiguous. Fourth, "unset job": a Go target of a package of users.txt that a job runs with no test
-database and no wrapper, in a job that keeps no go test events, reads its package's row of that job
+ambiguous. The selector reading validates postgres_selector before the one-service rule only for
+proven selector-dependent keys: a selector_servers entry names the key (even if its pin binding is
+missing), or the key is emitted, as a resolved Go string expression, inside a package whose pinned
+code has a resolved read of DISPATCH_TEST_DATABASE_URL_FROM. The small lexical string reader handles
+Go escapes, constant aliases and concatenations, including var initializers and closures, but does
+not build a call graph, evaluate callbacks or prove independence by absence. An unreadable pin fails
+closed. Every other span keeps item 4's legacy one-service/ambiguous rules. In particular, unbound
+cross-package caller-supplied spans such as apitest seeds, testdb.DatabaseOn and callback work stay
+unresolved on multi-service rows and receive no positive selector attribution; on one-service rows
+they keep item 4 unless an entry names the key. Exact historical direct-variable proofs are unchanged.
+A proven selector-dependent span reads a service only when its record is valid and its entry holds.
+Missing is unrecorded, never unset; malformed, unsupported, contradicted and unmatched records stay
+ambiguous even on one-service rows. The chosen variable is the default for unset/empty/named-empty,
+and the named variable for named-nonempty, with no fallback on parse failure and exactly one
+established same-execution service required. Source bindings cover the chooser, reader, constants,
+complete connection path, producer, joins, consumer and bound helper package files. Key sites across
+the entire pin must lie in bound chooser-package bodies. Callers must also be bound, except listed,
+hash-bound exported entrypoints taking only testing/context plumbing, not connections, strings or
+callbacks. Every bound directory checks connection-field writes and chooser/reader mentions, and
+every bound directory or selector-mention file refuses dot/blank imports. The setter search includes
+the default variable, selector, admitted selected variables and unresolved setters/function values.
+Explicit server identity and established own-server windows keep precedence; only source facts are
+cached, never an execution's choice or service. Fourth, "unset job": a Go target of a package of
+users.txt that a job runs with no test database and no wrapper, in a job that keeps no go test events,
+reads its package's row of that job
 from the Bazel result's test.xml, when an `unset_jobs` entry naming the job (its jobs API name) and
 the target shows three things at the run's pin: the job's workflow sets none of the variables of the
 pinned wrapper's PG_VARS, the binary's database helpers skip without them, and the binary starts no
@@ -519,6 +542,7 @@ ci_router_outputs.py, the expression reader, imports), gh, and git for a pinned 
 """
 
 import argparse
+import ast
 import atexit
 import bisect
 import calendar
@@ -986,8 +1010,16 @@ class Repo:
         self._db_vars = None
         self._pinned: dict[str, "Repo"] = {}
         self.source_head: str | None = None
-        # Whether each entry of NO_SERVER_FILE holds at a pin, by (pin, entry id): bound reads it once.
-        self.bound_entries: dict[tuple[str, str], bool] = {}
+        # Whether each entry of NO_SERVER_FILE holds at a pin, by (pin, entry id, the check that reads it): bound
+        # reads it once, and no check's answer stands for another's.
+        self.bound_entries: dict[tuple[str, str, str], bool] = {}
+        # Immutable source/grep facts only; none of these caches holds an execution's selector choice.
+        self.pin_modules: dict[str, list[tuple[str, str]] | None] = {}
+        self.go_sources: dict[str, list[str] | None] = {}
+        self.grep_facts: dict[tuple, list[tuple[str, str]] | None] = {}
+        self.selector_source: dict[str, set[str] | None] = {}
+        self.string_sites: dict[tuple, list[tuple[str, int, int]] | None] = {}
+        self.selector_emissions: dict[tuple[str, str], bool] = {}
         # The head_sha of every run the invocation reads (invocation_heads), None where it is not known:
         # pin_source reads the plain tree at --repo for a pin only where this is that pin alone.
         self.run_heads: set[str] | None = None
@@ -2683,7 +2715,8 @@ def service_keys(row: dict | None) -> list[str]:
 
 
 # What row_service gives a span that names no server in a row of two or more postgres entries. K3's
-# third reading (variable_servers) may give such a span a server, and no other span.
+# third reading (variable_servers) may give such a span a server, and no other span; a span the
+# selector reading (selector_servers) takes never reaches it.
 AMBIGUOUS_SERVER = "not read: ambiguous server"
 
 
@@ -2734,9 +2767,14 @@ def server_of_spans(execution: Execution) -> dict[int, str]:
                 and befores[0][1] <= afters[0][1] and server != "own:unread"):
             own[server] = (befores[0][1], afters[0][1], befores[0][2])
             own_span[server] = (befores[0][3], afters[0][3])
-    service, out = row_service(execution.row), {}
+    out = {}
     services = service_keys(execution.row)
+    entries = (execution.row or {}).get("postgres")
+    one_service = isinstance(entries, list) and len(entries) == 1 and len(services) == 1
     by_variable: dict[str, str] | None = None
+    # The selector reading of this execution, computed lazily at the first selector-dependent span and never
+    # cached across executions.
+    by_selector: tuple[dict[str, str], str] | None = None
     renamed = {attrs["old_db"] for entry in execution.spans
                if entry.get("kind") == "rename" and (attrs := entry.get("attrs") or {}).get("old_db") and attrs.get("new_db")}
     for span in execution.spans:
@@ -2750,20 +2788,38 @@ def server_of_spans(execution: Execution) -> dict[int, str]:
         test = top_test(span.get("test") or "") or (next(iter(candidates)) if len(candidates) == 1 else "")
         found = [server for server, (a, b, owner) in own.items()
                  if (not test or owner == test) and a <= span["start"] and span_end(span) <= b]
-        if len(found) > 1 or (not test and found and not service.startswith("not read")):
+        if len(found) > 1 or (not test and found and one_service):
             key = "not read: ambiguous own/service server"
         elif len(found) == 1:
             key = found[0]
         elif (test and test in own_tests) or (not test and len(own) != len(windows)):
             key = "not read: no established own-server read window"
         else:
-            key = service
+            repo, head = execution.job.plan.repo, execution.job.head_sha
+            dependence = span_selector_dependence(repo, head, execution.package, span.get("key"))
+            if dependence == "unreadable":
+                key = AMBIGUOUS_SERVER
+            elif dependence == "dependent":
+                # Historical direct-variable proofs keep their exact reading; a current selector-reading
+                # chain cannot pass variable_holds' unchanged single-variable read check.
+                if by_variable is None:
+                    by_variable = variable_servers(execution)
+                if span.get("key") in by_variable:
+                    key = by_variable[span["key"]]
+                else:
+                    if by_selector is None:
+                        by_selector = selector_servers(execution)
+                    key = by_selector[0].get(span.get("key"), AMBIGUOUS_SERVER)
+                    if not key.startswith("service:"):
+                        key = AMBIGUOUS_SERVER
+            else:
+                key = row_service(execution.row)
             if key.startswith("service:") and span.get("kind") == "create" and attrs.get("db") in renamed:
                 lo, hi = create_interval(span)
                 if (len(own) != len(own_seen)
                         or any(intersects(lo, hi, [bounds]) for bounds in own_span.values())):
                     key = "not read: renamed build has possible own-server work"
-            if key == AMBIGUOUS_SERVER:
+            if key == AMBIGUOUS_SERVER and dependence == "legacy":
                 if by_variable is None:
                     by_variable = variable_servers(execution)
                 key = by_variable.get(span.get("key"), key)
@@ -3025,31 +3081,37 @@ def pin_test_files(repo: Repo, head: str, directory: str) -> list[str] | None:
     return pin_go_files(repo, head, directory, True)
 
 
+GO_CODE_SPAN = re.compile(
+    r'//[^\n]*'
+    r'|/\*[\s\S]*?(?:\*/|\Z)'
+    r'|"(?:\\[\s\S]?|[^"\\\n])*(?:"|\Z|(?=\n))'
+    r"|'(?:\\[\s\S]?|[^'\\\n])*(?:'|\Z|(?=\n))"
+    r'|`[^`]*(?:`|\Z)'
+)
+GO_NON_NEWLINE = re.compile(r"[^\n]")
+
+
 def go_code(text: str) -> str:
     """Go source with each comment, and the inside of each string and rune literal, blanked, its newlines
     and the literals' delimiters kept, so that no brace or name inside one counts."""
-    out, index = list(text), 0
-    while index < len(text):
-        if text.startswith("//", index):
-            first, end = index, text.find("\n", index)
-        elif text.startswith("/*", index):
-            first, end = index, text.find("*/", index + 2)
-            end = end + 2 if end >= 0 else -1
-        elif text[index] in "\"'":
-            first, end = index + 1, index + 1
-            while end < len(text) and text[end] not in (text[index], "\n"):
-                end += 2 if text[end] == "\\" else 1
-        elif text[index] == "`":
-            first, end = index + 1, text.find("`", index + 1)
-        else:
-            index += 1
-            continue
-        end = len(text) if end < 0 else min(end, len(text))
-        for blank in range(first, end):
-            if out[blank] != "\n":
-                out[blank] = " "
-        index = end + 1 if first > index else end
-    return "".join(out)
+    def blank(match: re.Match) -> str:
+        span = match.group(0)
+        first = span[0]
+        if first == "/":
+            return GO_NON_NEWLINE.sub(" ", span)
+        if first == "`":
+            if len(span) >= 2 and span[-1] == "`":
+                return "`" + GO_NON_NEWLINE.sub(" ", span[1:-1]) + "`"
+            return "`" + GO_NON_NEWLINE.sub(" ", span[1:])
+        if len(span) >= 2 and span[-1] == first:
+            slashes, index = 0, len(span) - 2
+            while index >= 1 and span[index] == "\\":
+                slashes += 1
+                index -= 1
+            if slashes % 2 == 0:
+                return first + GO_NON_NEWLINE.sub(" ", span[1:-1]) + first
+        return first + GO_NON_NEWLINE.sub(" ", span[1:])
+    return GO_CODE_SPAN.sub(blank, text)
 
 
 def go_in_raw(code: str, index: int) -> bool:
@@ -3210,10 +3272,10 @@ GO_KEYWORDS = frozenset({"break", "case", "chan", "const", "continue", "default"
                          "package", "range", "return", "select", "struct", "switch", "type", "var"})
 
 
-def go_imports(text: str) -> dict[str, str]:
+def go_imports(text: str, code: str | None = None) -> dict[str, str]:
     """Each import of a Go file, by the name its code calls it by, to its path: its alias, else its path's
     last element, or the one before it where that is a major version (`pgx` of github.com/jackc/pgx/v5)."""
-    code, imports = go_code(text), {}
+    code, imports = (go_code(text) if code is None else code), {}
     for found in re.finditer(r"(?m)^import\b[ \t]*(\()?", code):
         stop = code.find(")" if found[1] else "\n", found.end())
         stop = len(code) if stop < 0 else stop
@@ -3438,7 +3500,7 @@ def bound(repo: Repo, head: object, entry: dict, holds) -> bool:
     binding = entry["pins"].get(head) if isinstance(head, str) else None
     if binding is None:
         return False
-    key = (head, entry["id"])
+    key = (head, entry["id"], holds.__name__)
     if key not in repo.bound_entries:
         repo.bound_entries[key] = holds(repo, head, binding, entry)
     return repo.bound_entries[key]
@@ -3525,6 +3587,16 @@ GO_ENV_READ = re.compile(r"\b(?:Getenv|LookupEnv|Environ)\b")
 # What makes a line of a .go file that names a variable a setter of it in a process (setter_hits):
 # Setenv( or Unsetenv(, or the word Env, a child's environment.
 GO_SETTER = re.compile(r"\b(?:Setenv|Unsetenv)\(|\bEnv\b")
+# Selector entries also inspect spaced calls and function values. Only a complete, unescaped literal environment
+# name makes a setter's first argument resolved; constants, concatenation and escaped names stay unresolved.
+GO_SELECTOR_SETTER = re.compile(r"\b(?:Setenv|Unsetenv|Clearenv|Env)\b")
+GO_LITERAL_SETTER_ARGUMENT = re.compile(r'\s*\(\s*(?:"[A-Z][A-Z0-9_]*"|`[A-Z][A-Z0-9_]*`)\s*[,)]')
+
+
+def computed_setter(line: str) -> bool:
+    """Whether a setter call's first argument is unresolved, or a setter is used as a function value."""
+    return any(found[0] == "Clearenv" or GO_LITERAL_SETTER_ARGUMENT.match(line, found.end()) is None
+               for found in GO_SELECTOR_SETTER.finditer(line) if found[0] != "Env")
 
 
 def go_literal(text: str, code: str, start: int, end: int, value: str) -> bool:
@@ -3539,13 +3611,11 @@ def go_literal(text: str, code: str, start: int, end: int, value: str) -> bool:
     return False
 
 
-def variable_reads(text: str, code: str, start: int, end: int, entry: dict, own_package: bool) -> tuple[int, list[str]]:
-    """The environment reads of one bound body, code[start:end] of a file whose text is text: how many read
-    the entry's variable, by a Getenv or LookupEnv whose one argument is the variable's literal or, in the
-    package that declares the entry's constant (own_package), that constant; and the source of each other
-    read: of any other argument, or of the whole environment (Environ, or a Getenv or LookupEnv that is not
-    called)."""
-    own, other = 0, []
+def env_reads(text: str, code: str, start: int, end: int) -> list[tuple[str, str | None]]:
+    """Each environment read of code[start:end] (GO_ENV_READ), of a file whose text is text: its source, to the
+    end of its call, and the text of its one argument, None for Environ or a Getenv or LookupEnv that is not
+    called."""
+    reads = []
     for found in GO_ENV_READ.finditer(code, start, end):
         opened, closed, depth = found.end(), None, 0
         while opened < end and code[opened] in " \t":
@@ -3560,43 +3630,77 @@ def variable_reads(text: str, code: str, start: int, end: int, entry: dict, own_
                         closed = index
                         break
         argument = text[opened + 1:closed].strip() if closed is not None else None
+        reads.append((text[found.start():found.end() if closed is None else closed + 1], argument))
+    return reads
+
+
+def variable_reads(text: str, code: str, start: int, end: int, entry: dict, own_package: bool) -> tuple[int, list[str]]:
+    """The environment reads of one bound body, code[start:end] of a file whose text is text: how many read
+    the entry's variable, by a Getenv or LookupEnv whose one argument is the variable's literal or, in the
+    package that declares the entry's constant (own_package), that constant; and the source of each other
+    read: of any other argument, or of the whole environment (Environ, or a Getenv or LookupEnv that is not
+    called)."""
+    own, other = 0, []
+    for source, argument in env_reads(text, code, start, end):
         if (argument in (f'"{entry["variable"]}"', f"`{entry['variable']}`")
                 or (own_package and argument == entry["constant"])):
             own += 1
         else:
-            other.append(text[found.start():found.end() if closed is None else closed + 1])
+            other.append(source)
     return own, other
 
 
-def setter_hits(repo: Repo, head: str, entry: dict) -> list[tuple[str, str]] | None:
-    """Each line of a .go file of the repository at the run's pin that may set the entry's variable in a
-    process, as its path and its text trimmed of surrounding whitespace, sorted: a Setenv( or Unsetenv( on
-    a line that names the variable or its constant, any Clearenv(, and a line that names either with the
-    word Env (a child's environment). A hit holds no line number, so an edit that moves it changes nothing,
-    and two equal lines of one file are two hits. It reads the pin as pin_source does: git grep at the pin's
-    commit where the git repository at --repo holds it, else git grep of the plain tree at --repo, every
-    file, only where every run the invocation reads has that head_sha. None where neither reads the pin."""
-    names = (entry["variable"], entry["constant"])
-    search = ["grep", "-z", "-n", "-I", "--no-color", "--no-column", "-F",
-              "-e", names[0], "-e", names[1], "-e", "Clearenv("]
+def pin_grep(repo: Repo, head: str, patterns: list[str], directory: str | None = None) -> list[tuple[str, str]] | None:
+    """Each line of a .go file of the repository (or directory, where given) at the run's pin that git grep
+    finds with patterns (its options and -e patterns), as its path and its text. It reads the pin as pin_source
+    does: git grep at the pin's commit where the git repository at --repo holds it, else git grep of the plain
+    tree at --repo, every file, only where every run the invocation reads has that head_sha. None where neither
+    reads the pin."""
+    cache_key = (head, tuple(patterns), directory)
+    if cache_key in repo.grep_facts:
+        return repo.grep_facts[cache_key]
+    pathspec = f"{directory}/*.go" if directory and directory != "." else "*.go"
+    search = ["grep", "-z", "-n", "-I", "--no-color", "--no-column", *patterns]
     if pin_commit(repo, head):
-        done, prefix = git_at(repo, *search, "--full-name", head, "--", "*.go"), f"{head}:"
+        done, prefix = git_at(repo, *search, "--full-name", head, "--", pathspec), f"{head}:"
     elif repo.run_heads == {head}:
-        done = subprocess.run(["git", "-C", str(repo.root), *search, "--no-index", "--no-exclude-standard", "--", "*.go"],
+        if directory and directory != "." and not (repo.root / directory).is_dir():
+            return []
+        done = subprocess.run(["git", "-C", str(repo.root), *search, "--no-index", "--no-exclude-standard", "--", pathspec],
                               capture_output=True)
         prefix = ""
     else:
         return None
     if done.returncode not in (0, 1):
         return None
-    named = re.compile("|".join(rf"\b{re.escape(name)}\b" for name in names))
-    hits = []
+    found = []
     for record in done.stdout.decode("utf-8", "replace").split("\n"):
-        path, _, rest = record.partition("\0")
-        _, _, line = rest.partition("\0")
-        if "Clearenv(" in line or (named.search(line) and GO_SETTER.search(line)):
-            hits.append((path.removeprefix(prefix), line.strip()))
-    return sorted(hits)
+        path, separator, rest = record.partition("\0")
+        if separator:
+            found.append((path.removeprefix(prefix), rest.partition("\0")[2]))
+    repo.grep_facts[cache_key] = found
+    return found
+
+
+def setter_hits(repo: Repo, head: str, names: tuple[str, ...], computed: bool = False) -> list[tuple[str, str]] | None:
+    """Each line of a .go file of the repository at the run's pin that may set one of the variables names
+    names (each variable, or a constant that names one) in a process, as its path and its text trimmed of
+    surrounding whitespace, sorted: a Setenv( or Unsetenv( on a line that names one of names, any Clearenv(, a
+    line that names one with the word Env (a child's environment), and, where computed, unresolved setter
+    calls and function values (computed_setter). A hit holds no line number, so an
+    edit that moves it changes nothing, and two equal lines of one file are two hits. It reads the pin as
+    pin_grep does. None where it does not read the pin."""
+    patterns = ["-F", *(part for name in names for part in ("-e", name)), "-e", "Clearenv("]
+    if computed:
+        patterns += ["-e", "Setenv", "-e", "Unsetenv", "-e", "Clearenv"]
+    found = pin_grep(repo, head, patterns)
+    if found is None:
+        return None
+    named = re.compile("|".join(rf"\b{re.escape(name)}\b" for name in names))
+    setters = GO_SELECTOR_SETTER if computed else GO_SETTER
+    return sorted((path, line.strip()) for path, line in found
+                  if "Clearenv(" in line or (computed and computed_setter(line))
+                  or (named.search(line) and setters.search(line)))
 
 
 def variable_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
@@ -3626,7 +3730,8 @@ def variable_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
             reads += own
             keys |= {key for key in entry["keys"] if go_literal(text, code, start, end, key)}
     ruled_out = sorted((hit["file"], hit["text"]) for hit in binding["ruled_out"])
-    return reads > 0 and keys == set(entry["keys"]) and setter_hits(repo, head, entry) == ruled_out
+    return (reads > 0 and keys == set(entry["keys"])
+            and setter_hits(repo, head, (entry["variable"], entry["constant"])) == ruled_out)
 
 
 def variable_service(row: dict | None, variable: str) -> str | None:
@@ -3659,6 +3764,767 @@ def variable_servers(execution: Execution) -> dict[str, str]:
             for key in entry["keys"]:
                 given[key].add(service)
     return {key: services.pop() for key, services in given.items() if len(services) == 1}
+
+
+# The variable whose value names the variable that names a test binary's server in place of the default one
+# (storetest's DatabaseURLFromEnv). go-cpu-exec.py records what the binary's environment held in it as the row's
+# postgres_selector (`.github/scripts/go-cpu-exec.py#postgres_selector`).
+SELECTOR_VARIABLE = "DISPATCH_TEST_DATABASE_URL_FROM"
+# The wrapper's declarations at the pin that record postgres_selector, which a selector entry binds by hash: PG_VARS,
+# the only variables it records as named; SELECTOR, the variable it reads; postgres_selector, which reads it; and
+# run_and_record, which reads it from the environment it gives the binary, before the binary starts.
+SELECTOR_PRODUCER = (".github/scripts/go-cpu-exec.py", ("PG_VARS", "SELECTOR", "postgres_selector", "run_and_record"))
+# The producer and the CPU/Bazel joins and consumer whose file bytes a selector entry binds at the same pin.
+SELECTOR_IO = frozenset((".github/scripts/go-cpu-exec.py", ".github/scripts/go-cpu-runner.py",
+                         ".github/scripts/go_cpu_record.py", ".github/scripts/database_cost.py",
+                         ".github/scripts/database_cost_bazel.py"))
+# The fields of each state of a postgres_selector record.
+SELECTOR_FIELDS = {"unset": {"state"}, "empty": {"state"}, "unsupported": {"state"},
+                   "named": {"state", "variable", "named_nonempty"}}
+
+
+
+
+def pin_modules(repo: Repo, head: str) -> list[tuple[str, str]] | None:
+    """Each (module_dir, module_path) of every go.mod at head, longest module path first so nested modules
+    match before enclosing ones. None where the pin cannot be read."""
+    if head in repo.pin_modules:
+        return repo.pin_modules[head]
+    if pin_commit(repo, head):
+        done = git_at(repo, "ls-tree", "-r", "-z", "--full-name", head)
+        if done.returncode:
+            repo.pin_modules[head] = None
+            return None
+        paths = [path.decode("utf-8", "replace") for meta, _, path in
+                 (record.partition(b"\t") for record in done.stdout.split(b"\0"))
+                 if meta.split()[1:2] == [b"blob"]]
+    elif repo.run_heads == {head}:
+        paths = [path.relative_to(repo.root).as_posix() for path in repo.root.rglob("go.mod")
+                 if ".git" not in path.parts]
+    else:
+        repo.pin_modules[head] = None
+        return None
+    modules = []
+    for rel in sorted(paths):
+        if rel != "go.mod" and not rel.endswith("/go.mod"):
+            continue
+        data = pin_source(repo, head, rel)
+        if data is None:
+            continue
+        found = go_cpu_record.GO_MODULE.search(data.decode("utf-8", "replace"))
+        if found:
+            modules.append((posixpath.dirname(rel) or ".", found.group(1)))
+    modules.sort(key=lambda item: (-len(item[1]), item[0]))
+    repo.pin_modules[head] = modules
+    return modules
+
+
+def pin_package_dir(repo: Repo, head: str, import_path: str) -> str | None:
+    """Repository-relative package directory for import_path at head, or None for stdlib/external packages."""
+    modules = pin_modules(repo, head)
+    if modules is None:
+        return None
+    for mod_dir, mod_path in modules:
+        if import_path == mod_path or import_path.startswith(mod_path + "/"):
+            suffix = import_path[len(mod_path):].lstrip("/")
+            return posixpath.normpath(posixpath.join(mod_dir, suffix)) if suffix else mod_dir
+    return None
+
+
+def pin_import_path(repo: Repo, head: str, rel_dir: str) -> str | None:
+    """Go import path of rel_dir at head from its nearest pinned go.mod, or None."""
+    modules = pin_modules(repo, head)
+    if modules is None:
+        return None
+    rel_dir = posixpath.normpath(rel_dir.strip("/")) if rel_dir.strip("/") else "."
+    best = sorted(modules, key=lambda item: (-len(item[0]) if item[0] != "." else -1, item[0]))
+    for mod_dir, mod_path in best:
+        if mod_dir == ".":
+            return mod_path if rel_dir == "." else f"{mod_path}/{rel_dir}"
+        if rel_dir == mod_dir:
+            return mod_path
+        if rel_dir.startswith(mod_dir + "/"):
+            return f"{mod_path}/{rel_dir[len(mod_dir) + 1:]}"
+    return None
+
+
+# A lexical scanner for Go string expressions, not a Go call graph or connection/data-flow evaluator.
+GO_STRING_TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|`[^`]*`|'
+                             r"'(?:\\.|[^'\\\n])*'|[A-Za-z_]\w*|:=|==|[^\s]", re.S)
+GO_STRING_ASSIGN = re.compile(r"(?m)^[ \t]*(?:(?:const|var)[ \t]+)?"
+                              r"([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*)"
+                              r"(?:[ \t]+string)?[ \t]*(?::=|=(?!=))[ \t]*")
+ENTRYPOINT_TYPES = frozenset(("testing.TB", "*testing.T", "*testing.B", "*testing.F", "context.Context"))
+
+
+def go_string_literal(literal: str) -> str | None:
+    """Decode one Go interpreted/raw string, including byte/octal/Unicode escapes; reject invalid forms."""
+    if len(literal) < 2 or literal[0] != literal[-1]:
+        return None
+    if literal[0] == "`":
+        return literal[1:-1].replace("\r", "")
+    if literal[0] != '"':
+        return None
+    value = bytearray()
+    index, end = 1, len(literal) - 1
+    escapes = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
+    try:
+        while index < end:
+            char = literal[index]
+            index += 1
+            if char != "\\":
+                if char in "\r\n":
+                    return None
+                value.extend(char.encode("utf-8"))
+                continue
+            char = literal[index]
+            index += 1
+            if char in escapes:
+                value.append(escapes[char])
+            elif char in "xXuU" and char != "X":
+                width = {"x": 2, "u": 4, "U": 8}[char]
+                digits = literal[index:index + width]
+                if len(digits) != width or not re.fullmatch(r"[0-9a-fA-F]+", digits):
+                    return None
+                number_ = int(digits, 16)
+                if char == "x":
+                    value.append(number_)
+                else:
+                    if number_ > 0x10ffff or 0xd800 <= number_ <= 0xdfff:
+                        return None
+                    value.extend(chr(number_).encode("utf-8"))
+                index += width
+            elif char in "01234567":
+                digits = char + literal[index:index + 2]
+                if len(digits) != 3 or not re.fullmatch(r"[0-7]{3}", digits):
+                    return None
+                value.append(int(digits, 8))
+                index += 2
+            else:
+                return None
+        return value.decode("utf-8")
+    except (IndexError, ValueError, UnicodeError):
+        return None
+
+
+def pin_go_sources(repo: Repo, head: str) -> list[str] | None:
+    """Every Go source path at the exact pin, or None when neither supported source route reads it."""
+    if head not in repo.go_sources:
+        if pin_commit(repo, head):
+            done = git_at(repo, "ls-tree", "-r", "-z", "--name-only", head)
+            paths = (sorted(path.decode("utf-8") for path in done.stdout.split(b"\0") if path.endswith(b".go"))
+                     if done.returncode == 0 else None)
+        elif repo.run_heads == {head}:
+            paths = sorted(path.relative_to(repo.root).as_posix() for path in repo.root.rglob("*.go")
+                           if ".git" not in path.parts)
+        else:
+            paths = None
+        repo.go_sources[head] = paths
+    return repo.go_sources[head]
+
+
+class GoStrings:
+    """Resolve only Go literal/constant-alias/concatenation expressions in pinned source.
+
+    Local string assignments are possible alternatives, not execution or connection facts. Unsupported
+    expressions stay unresolved. No call, interface, callback or cached connection is evaluated here.
+    """
+
+    def __init__(self, repo: Repo, head: str):
+        self.repo, self.head = repo, head
+        self.raw: dict[str, str | None] = {}
+        self.files: dict[str, tuple] = {}
+        self.values: dict[tuple, set[str]] = {}
+        self.packages: dict[tuple, list[str] | None] = {}
+
+    def text(self, rel: str) -> str | None:
+        if rel not in self.raw:
+            if len(self.raw) >= 1024:
+                self.raw.clear()
+            data = pin_source(self.repo, self.head, rel)
+            try:
+                self.raw[rel] = data.decode("utf-8") if data is not None else None
+            except UnicodeError:
+                self.raw[rel] = None
+        return self.raw[rel]
+
+    def file(self, rel: str) -> tuple | None:
+        if rel not in self.files:
+            if len(self.files) >= 512:
+                self.files.clear()
+            text = self.text(rel)
+            if text is None:
+                return None
+            code = go_code(text)
+            self.files[rel] = (text, code, go_declared(code), go_imports(text, code))
+        return self.files[rel]
+
+    def tokens(self, text: str, start: int = 0, end: int | None = None) -> list[tuple[str, int, int]]:
+        stop = len(text) if end is None else end
+        return [(m[0], m.start(), m.end()) for m in GO_STRING_TOKEN.finditer(text, start, stop)
+                if not m[0].startswith(("//", "/*"))]
+
+    def expression(self, tokens: list, rel: str, position: int, seen: frozenset = frozenset()) -> set[str]:
+        """Possible fully resolved string values of a literal/name/+ expression; nothing for other syntax."""
+        if not tokens:
+            return set()
+        index = 0
+
+        def atom() -> set[str]:
+            nonlocal index
+            if index >= len(tokens):
+                return set()
+            word = tokens[index][0]
+            index += 1
+            if word == "(":
+                result = concat()
+                if index >= len(tokens) or tokens[index][0] != ")":
+                    return set()
+                index += 1
+                return result
+            if word.startswith(('"', "`")):
+                value = go_string_literal(word)
+                return {value} if value is not None else set()
+            if not re.fullmatch(r"[A-Za-z_]\w*", word):
+                return set()
+            if index + 1 < len(tokens) and tokens[index][0] == ".":
+                member = tokens[index + 1][0]
+                index += 2
+                source = self.file(rel)
+                path = source[3].get(word) if source else None
+                directory = pin_package_dir(self.repo, self.head, path) if path else None
+                if directory is None:
+                    return set()
+                return self.name(directory, member, None, seen)
+            return self.name(posixpath.dirname(rel) or ".", word, (rel, position), seen)
+
+        def concat() -> set[str]:
+            nonlocal index
+            result = atom()
+            while index < len(tokens) and tokens[index][0] == "+":
+                index += 1
+                right = atom()
+                result = {a + b for a in result for b in right}
+            return result
+
+        result = concat()
+        return result if index == len(tokens) else set()
+
+    def name(self, directory: str, name: str, local: tuple | None, seen: frozenset) -> set[str]:
+        if local and local[1] >= 0:
+            source = self.file(local[0])
+            if source is not None:
+                scope = next(((start, end) for _, start, end in source[2]
+                              if end is not None and start <= local[1] < end), None)
+                if scope is not None:
+                    if source[1].startswith(("const", "var"), scope[0]):
+                        global_scope = (local[0], -1) if local[0].endswith("_test.go") else None
+                        return self.name(directory, name, global_scope, seen)
+                    text, code = source[:2]
+                    assignments = [match for match in GO_STRING_ASSIGN.finditer(code, *scope)
+                                   if name in [item.strip() for item in match[1].split(",")]]
+                    if not assignments:
+                        header = code[scope[0]:code.find("{", scope[0], scope[1])]
+                        if re.search(rf"\b{re.escape(name)}\b", header):
+                            return set()
+                        global_scope = (local[0], -1) if local[0].endswith("_test.go") else None
+                        return self.name(directory, name, global_scope, seen)
+                    local = (local[0], scope[0])
+        is_local = bool(local and local[1] >= 0)
+        include_tests = bool(local and local[0].endswith("_test.go"))
+        marker = (directory, name, local) if is_local else (directory, name, include_tests)
+        if marker in self.values:
+            return self.values[marker]
+        if marker in seen:
+            return set()
+        seen = seen | {marker}
+        if is_local:
+            paths: list[str] | None = [local[0]]
+            global_pattern = None
+        else:
+            found = pin_grep(self.repo, self.head, ["-F", "-e", name], directory)
+            if found is None:
+                return set()
+            want_dir = "" if directory == "." else directory
+            paths = sorted({
+                rel for rel, _ in found
+                if posixpath.dirname(rel) == want_dir and (include_tests or not rel.endswith("_test.go"))
+            })
+            global_pattern = re.compile(
+                rf"(?m)^[ \t]*(?:(?:const|var)[ \t]+)?(?:[A-Za-z_]\w*[ \t]*,[ \t]*)*\b{re.escape(name)}\b"
+            )
+        values: set[str] = set()
+        for rel in paths:
+            raw = self.text(rel)
+            if raw is None or name not in raw:
+                continue
+            if global_pattern is not None and not global_pattern.search(raw):
+                continue
+            source = self.file(rel)
+            if source is None:
+                continue
+            text, code, declarations, _ = source
+            for names, start, end in declarations:
+                if end is None:
+                    continue
+                global_ = (not is_local) and code.startswith(("const", "var"), start)
+                if global_ and name not in names:
+                    continue
+                local_ = is_local and rel == local[0] and start <= local[1] < end
+                if not (global_ or local_):
+                    continue
+                for assignment in GO_STRING_ASSIGN.finditer(code, start, end):
+                    lhs = [item.strip() for item in assignment[1].split(",")]
+                    if name not in lhs:
+                        continue
+                    expressions, current, depth = [], [], 0
+                    for token in self.tokens(text, assignment.end(), end):
+                        word = token[0]
+                        if current and depth == 0 and ("\n" in text[current[-1][2]:token[1]]
+                                                      and current[-1][0] != "+"):
+                            break
+                        if depth == 0 and word in (",", ";", "}"):
+                            expressions.append(current)
+                            current = []
+                            if word != ",":
+                                break
+                            continue
+                        current.append(token)
+                        depth += 1 if word == "(" else (-1 if word == ")" else 0)
+                    if current:
+                        expressions.append(current)
+                    which = lhs.index(name)
+                    if which < len(expressions):
+                        values |= self.expression(expressions[which], rel, assignment.start(), seen)
+        self.values[marker] = values
+        return values
+
+
+def selector_source(repo: Repo, head: str) -> set[str] | None:
+    """Packages with a resolved selector-name environment read, including initializers and closures.
+
+    This is positive discovery only. Failure to resolve another expression is not an independence proof.
+    Other spans retain item 4 rather than acquiring a connection inferred by this scanner.
+    """
+    if head not in repo.selector_source:
+        found = pin_grep(repo, head, ["-E", "-e", r"\b(Getenv|LookupEnv|Environ)\b"])
+        if found is None:
+            return None
+        strings, packages = GoStrings(repo, head), set()
+        # No declarations, calls or connection carriers are traversed: only the name supplied to env reads.
+        for rel in sorted({path for path, _ in found}):
+            source = strings.file(rel)
+            if source is None:
+                return None
+            text, code, _, imports = source
+            matches = list(GO_ENV_READ.finditer(code))
+            for match, (_, argument) in zip(matches, env_reads(text, code, 0, len(code)), strict=True):
+                if argument is None:
+                    continue
+                receiver = re.search(r"([A-Za-z_]\w*)\s*\.\s*$", code[:match.start()])
+                module = imports.get(receiver[1]) if receiver else imports.get(".")
+                if module not in ("os", "syscall"):
+                    continue
+                tokens = [(m[0], m.start(), m.end()) for m in GO_STRING_TOKEN.finditer(argument)
+                          if not m[0].startswith(("//", "/*"))]
+                if SELECTOR_VARIABLE in strings.expression(tokens, rel, match.start()):
+                    packages.add(posixpath.dirname(rel) or ".")
+        repo.selector_source[head] = packages
+    return repo.selector_source[head]
+
+
+def selector_emits(repo: Repo, head: str, key: str, directories: set[str]) -> bool | None:
+    """Find a resolved key in Start's third argument in selector-reading packages, including local alternatives."""
+    cache_key = (head, key)
+    if cache_key in repo.selector_emissions:
+        return repo.selector_emissions[cache_key]
+    strings = GoStrings(repo, head)
+    for directory in sorted(directories):
+        paths = pin_go_files(repo, head, directory, False)
+        tests = pin_go_files(repo, head, directory, True)
+        if paths is None or tests is None:
+            return None
+        for rel in paths + tests:
+            source = strings.file(rel)
+            if source is None:
+                return None
+            text, code, _, imports = source
+            tokens = strings.tokens(text)
+            aliases = {alias for alias, path in imports.items() if path.endswith("/testdbcost")}
+            for index, token in enumerate(tokens):
+                if token[0] != "Start" or index + 1 == len(tokens) or tokens[index + 1][0] != "(":
+                    continue
+                qualified = index >= 2 and tokens[index - 1][0] == "." and tokens[index - 2][0] in aliases
+                own = re.match(r"\s*package\s+testdbcost\b", code) and not (index and tokens[index - 1][0] == ".")
+                if not (qualified or own):
+                    continue
+                depth, argument, start = 0, 0, index + 2
+                for stop in range(index + 2, len(tokens)):
+                    word = tokens[stop][0]
+                    if depth == 0 and word in (",", ")"):
+                        if argument == 2:
+                            if key in strings.expression(tokens[start:stop], rel, token[1]):
+                                repo.selector_emissions[cache_key] = True
+                                return True
+                            break
+                        argument += 1
+                        start = stop + 1
+                        if word == ")":
+                            break
+                    elif word in ("(", "[", "{"):
+                        depth += 1
+                    elif word in (")", "]", "}"):
+                        depth -= 1
+    repo.selector_emissions[cache_key] = False
+    return False
+
+
+def pin_string_sites(repo: Repo, head: str, value: str) -> list[tuple[str, int, int]] | None:
+    """Resolved literal/alias/concatenation sites of value for conservative whole-pin containment."""
+    cache_key = (head, value)
+    if cache_key in repo.string_sites:
+        return repo.string_sites[cache_key]
+    paths = pin_go_sources(repo, head)
+    if paths is None:
+        return None
+    strings, sites = GoStrings(repo, head), []
+    for rel in paths:
+        source = strings.file(rel)
+        if source is None:
+            return None
+        tokens = strings.tokens(source[0])
+
+        def atom_end(index: int) -> int:
+            if index >= len(tokens):
+                return index
+            if tokens[index][0] == "(":
+                depth = 1
+                index += 1
+                while index < len(tokens) and depth:
+                    depth += 1 if tokens[index][0] == "(" else (-1 if tokens[index][0] == ")" else 0)
+                    index += 1
+                return index
+            index += 1
+            if index + 1 < len(tokens) and tokens[index][0] == ".":
+                index += 2
+            return index
+        # Only the literal/name/+ grammar is interpreted. Every resolved alternative is retained.
+        for index, token in enumerate(tokens):
+            word, start, end = token
+            if not (word == "(" or word.startswith(('"', "`")) or re.fullmatch(r"[A-Za-z_]\w*", word)):
+                continue
+            if word.startswith(('"', "`")) and go_string_literal(word) == value:
+                sites.append((rel, start, end))
+            stop = atom_end(index)
+            while stop + 1 < len(tokens) and tokens[stop][0] == "+":
+                stop = atom_end(stop + 1)
+            # Resolving every unrelated identifier across a pin is neither needed nor a Go evaluator.
+            # Names are considered at concatenations, assignments, environment reads and call arguments.
+            previous = tokens[index - 1][0] if index else ""
+            if stop > index + 1 or previous in ("=", ":=", "(", ",", "return"):
+                if value in strings.expression(tokens[index:stop], rel, start):
+                    sites.append((rel, start, tokens[stop - 1][2]))
+    repo.string_sites[cache_key] = sorted(set(sites))
+    return repo.string_sites[cache_key]
+
+
+def span_selector_dependence(repo: Repo, head: object, bin_pkg: str, span_key: object) -> str:
+    """Known selector keys validate first; other spans retain item 4 without an independence-by-absence claim."""
+    if not isinstance(head, str) or pin_go_sources(repo, head) is None:
+        return "unreadable"
+    if any(span_key in entry["keys"] for entry in NO_SERVER["selector_servers"]):
+        return "dependent"
+    packages = selector_source(repo, head)
+    if packages is None:
+        return "unreadable"
+    if not isinstance(span_key, str) or not packages:
+        return "legacy"
+    emitted = selector_emits(repo, head, span_key, packages)
+    if emitted is None:
+        return "unreadable"
+    return "dependent" if emitted else "legacy"
+
+
+
+
+def selector_choice(row: dict | None, supported: tuple[str, ...]) -> tuple[str | None, str | None]:
+    """What the row's postgres_selector (`.github/scripts/go-cpu-exec.py#postgres_selector`) shows the bound chooser
+    took: (None, None) for its default variable, where the record is `unset` or `empty` or names a variable whose
+    own value is empty; (variable, None) for a named variable of supported (the pinned wrapper's PG_VARS) whose own
+    value is not empty; else (None, why), naming none of the record's values. A row with no record is unrecorded,
+    never unset. A record that is no object, whose state is none of the four or whose fields are not its state's,
+    an `unsupported` one, and a named one that the row's postgres entries contradict give no choice: the wrapper
+    lists in vars every variable of PG_VARS whose value is not empty, and no other, so named_nonempty must be
+    whether an entry lists the named variable."""
+    if not isinstance(row, dict) or "postgres_selector" not in row:
+        return None, "not read: the row records no postgres_selector"
+    record = row["postgres_selector"]
+    state = record.get("state") if isinstance(record, dict) else None
+    if not isinstance(state, str) or set(record) != SELECTOR_FIELDS.get(state):
+        return None, "not read: malformed postgres_selector"
+    if state == "unsupported":
+        return None, "not read: postgres_selector holds an unsupported value"
+    if state != "named":
+        return None, None
+    variable, nonempty = record["variable"], record["named_nonempty"]
+    if not isinstance(variable, str) or variable not in supported or type(nonempty) is not bool:
+        return None, "not read: malformed postgres_selector"
+    entries = row.get("postgres")
+    if not isinstance(entries, list) or nonempty != any(
+            isinstance(entry, dict) and isinstance(entry.get("vars"), list) and variable in entry["vars"] for entry in entries):
+        return None, "not read: postgres_selector contradicts the row's postgres entries"
+    return (variable if nonempty else None), None
+
+
+def python_declarations(repo: Repo, head: str, group: dict[str, dict[str, str]]) -> dict[str, dict[str, ast.stmt]] | None:
+    """A group of bound top-level declarations of Python files ({file: {name: SHA-256 of its text}}) at the run's
+    pin: each file's bound declarations by name, or None where a file is not there or does not parse, a name is
+    not declared there once, or a declaration's SHA-256 differs. A declaration's text is its source segment
+    (ast.get_source_segment): a def or class from its keyword to its last line, an assignment whole, in UTF-8."""
+    out = {}
+    for rel, digests in group.items():
+        data = pin_source(repo, head, rel)
+        try:
+            text = data.decode("utf-8") if data is not None else None
+            tree = ast.parse(text) if text is not None else None
+        except (UnicodeDecodeError, SyntaxError, ValueError):
+            tree = None
+        if tree is None:
+            return None
+        found: dict[str, ast.stmt | None] = {}
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names = [node.name]
+            elif isinstance(node, ast.Assign):
+                names = [target.id for target in node.targets if isinstance(target, ast.Name)]
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                names = [node.target.id]
+            else:
+                names = []
+            for name in names:
+                found[name] = None if name in found else node
+        for name, digest in digests.items():
+            node = found.get(name)
+            if node is None or hashlib.sha256(ast.get_source_segment(text, node).encode("utf-8")).hexdigest() != digest:
+                return None
+        out[rel] = {name: found[name] for name in digests}
+    return out
+
+
+def selector_entrypoints(entry: dict, bodies: dict) -> bool:
+    """Only bound exported functions with plumbing-only signatures may have unbound external callers."""
+    declared = {name: (code, start, end, go_imports(text)) for rel, (code, spans, text) in bodies.items()
+                for start, end, name in spans if code.startswith("func", start)
+                and (posixpath.dirname(rel) or ".") == entry["package"]}
+    for name in entry.get("entrypoints", []):
+        if "." in name or not name[:1].isupper() or name not in declared:
+            return False
+        code, start, end, imports = declared[name]
+        header = re.match(rf"func\s+{re.escape(name)}\s*\(([^()]*)\)", code[start:end])
+        if header is None:
+            return False
+        inherited = ""
+        grouped_names = False
+        for parameter in reversed(header[1].split(",")):
+            words = parameter.split()
+            if not words:
+                continue
+            if len(words) == 2:
+                inherited = words[1]
+                grouped_names = True
+            elif len(words) == 1 and grouped_names and re.fullmatch(r"[A-Za-z_]\w*", words[0]):
+                pass
+            elif len(words) == 1:
+                inherited = words[0]
+                grouped_names = False
+            else:
+                return False
+            if inherited not in ENTRYPOINT_TYPES:
+                return False
+            package = inherited.lstrip("*").partition(".")[0]
+            if imports.get(package) != package:
+                return False
+    return True
+
+
+def selector_held(repo: Repo, head: str, entry: dict, bodies: dict) -> bool:
+    """Strict key/caller containment, independently of any heuristic about connection provenance.
+
+    Every resolved key site across the pin must lie in a bound body in the chooser package. Bound function
+    references must be bound too, except plumbing-only entrypoints. All bound directories and selector
+    mention files reject dot/blank imports; all bound directories check connection writes.
+    """
+    paths = pin_go_sources(repo, head)
+    if paths is None or not selector_entrypoints(entry, bodies):
+        return False
+    directories = {entry["package"], *(posixpath.dirname(rel) or "." for rel in bodies)}
+    mentions = pin_string_sites(repo, head, SELECTOR_VARIABLE)
+    if mentions is None:
+        return False
+    mention_files = {rel for rel, _, _ in mentions}
+
+    def contained(rel: str, begin: int, finish: int) -> bool:
+        return rel in bodies and any(start <= begin and finish <= end for start, end, _ in bodies[rel][1])
+
+    for key in entry["keys"]:
+        sites = pin_string_sites(repo, head, key)
+        if not sites or any((posixpath.dirname(rel) or ".") != entry["package"] or not contained(rel, start, end)
+                            for rel, start, end in sites):
+            return False
+    functions = [(posixpath.dirname(rel) or ".", name) for rel, (code, spans, _) in bodies.items()
+                 for start, _, name in spans if code.startswith("func", start)
+                 and not ((posixpath.dirname(rel) or ".") == entry["package"]
+                          and name in entry.get("entrypoints", []))]
+    names = sorted({name.rpartition(".")[2] for _, name in functions})
+    hits = pin_grep(repo, head, ["-E", "-e", "|".join(rf"\b{re.escape(name)}\b" for name in names)]) if names else []
+    if hits is None:
+        return False
+    callers = {rel for rel, _ in hits}
+    target = r"[\w.\[\]*]+[ \t]*"
+    writes = [re.compile(rf"(?m)^[ \t]*(?:{target},[ \t]*)*[\w.\[\]*]*\.{re.escape(field)}"
+                         rf"[ \t]*(?:,[ \t]*{target})*=(?!=)|[{{,]\s*{re.escape(field)}[ \t]*:(?!=)")
+              for field in entry["connection_fields"]]
+    for rel in paths:
+        directory = posixpath.dirname(rel) or "."
+        if directory not in directories and rel not in mention_files and rel not in callers:
+            continue
+        data = pin_source(repo, head, rel)
+        try:
+            text = data.decode("utf-8") if data is not None else None
+        except UnicodeError:
+            text = None
+        if text is None:
+            return False
+        code, imports = go_code(text), go_imports(text)
+        if (directory in directories or rel in mention_files) and ({".", "_"} & set(imports)):
+            return False
+        if directory in directories and not rel.endswith("_test.go"):
+            patterns = [re.compile(rf"\b(?:{re.escape(entry['chooser'])}|{re.escape(entry['reader'])})\b"), *writes]
+            if any(not contained(rel, match.start(), match.end())
+                   for pattern in patterns for match in pattern.finditer(code)):
+                return False
+        for home, name in functions:
+            bare = name.rpartition(".")[2]
+            if home == directory:
+                pattern = rf"\b{re.escape(bare)}\b"
+            elif "." in name:
+                # Without type inference, any same-named method reference is potentially this method.
+                pattern = rf"\.\s*{re.escape(bare)}\b"
+            else:
+                home_import = pin_import_path(repo, head, home)
+                aliases = [alias for alias, path in imports.items() if path == home_import]
+                if not aliases:
+                    continue
+                pattern = rf"\b(?:{'|'.join(re.escape(alias) for alias in aliases)})\s*\.\s*{re.escape(bare)}\b"
+            if any(not contained(rel, match.start(), match.end()) for match in re.finditer(pattern, code)):
+                return False
+    return True
+
+
+def selector_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
+    """Whether a `selector_servers` entry holds at the pin, by what it binds for this pin. Each Go body has its
+    SHA-256 there (bound_bodies): among them, in the entry's package, the one declaration of the default
+    variable's constant, which holds that variable's literal, the one of the selector's constant, which holds
+    SELECTOR_VARIABLE's, and the one of each of the chooser and the reader. The environment reads of each bound
+    body are exactly the ones `reads` lists for it, by their argument's text, and none reads the whole
+    environment; the chooser reads the selector's constant. Each key is a string literal of a bound body, and
+    selector_held finds no key literal, mention of the chooser or reader, or connection field write outside them.
+    Its files also bind the producer, joins and consumer (SELECTOR_IO), and every non-test file of the chooser's
+    package and of each package whose bodies it binds: a changed or added helper file invalidates the entry.
+    The producer, the wrapper's SELECTOR_PRODUCER declarations, has its SHA-256 there too: its SELECTOR is the
+    selector, and its PG_VARS holds the default variable and each selected one. The search for a setter
+    (setter_hits) of the default variable, the selector, their constants and each selected variable, computed
+    setters too, finds exactly the hits the entry rules out there, each as many times as it lists it."""
+    files = binding.get("files") or {}
+    required_files = set(SELECTOR_IO)
+    directories = {entry["package"], *(posixpath.dirname(rel) for rel in binding["bodies"])}
+    for directory in directories:
+        sources = pin_go_files(repo, head, directory, False)
+        if sources is None:
+            return False
+        required_files.update(sources)
+    if not required_files <= set(files):
+        return False
+    for rel, digest in files.items():
+        data = pin_source(repo, head, rel)
+        if data is None or hashlib.sha256(data).hexdigest() != digest:
+            return False
+    bodies = bound_bodies(repo, head, binding["bodies"])
+    producer = python_declarations(repo, head, binding["producer"])
+    if bodies is None or producer is None or entry["selector"] != SELECTOR_VARIABLE:
+        return False
+    declared = [(rel, start, end, name) for rel, (_, spans, _) in bodies.items() for start, end, name in spans]
+    for name, value in ((entry["constant"], entry["variable"]), (entry["selector_constant"], entry["selector"]),
+                        (entry["chooser"], None), (entry["reader"], None)):
+        homes = [(rel, start, end) for rel, start, end, declared_name in declared
+                 if declared_name == name and posixpath.dirname(rel) == entry["package"]]
+        if len(homes) != 1 or (value is not None and not go_literal(bodies[homes[0][0]][2], bodies[homes[0][0]][0],
+                                                                    homes[0][1], homes[0][2], value)):
+            return False
+        if value is not None and not bodies[homes[0][0]][0].startswith("const", homes[0][1]):
+            return False
+    reads = entry["reads"]
+    if not set(reads) <= {name for *_, name in declared} or entry["selector_constant"] not in reads.get(entry["chooser"], ()):
+        return False
+    keys = set()
+    for rel, (code, spans, text) in bodies.items():
+        for start, end, name in spans:
+            arguments = [argument for _, argument in env_reads(text, code, start, end)]
+            if None in arguments or sorted(arguments) != sorted(reads.get(name, [])):
+                return False
+            keys |= {key for key in entry["keys"] if go_literal(text, code, start, end, key)}
+    if keys != set(entry["keys"]) or not selector_held(repo, head, entry, bodies):
+        return False
+    wrapper, required = SELECTOR_PRODUCER
+    declarations = producer.get(wrapper, {})
+    if not set(required) <= set(declarations):
+        return False
+    try:
+        variables = ast.literal_eval(declarations["PG_VARS"].value)
+        selector = ast.literal_eval(declarations["SELECTOR"].value)
+    except (AttributeError, ValueError, TypeError, SyntaxError):
+        return False
+    if (not isinstance(variables, tuple) or selector != entry["selector"].encode()
+            or not {entry["variable"], *entry["selected"]} <= set(variables)):
+        return False
+    ruled_out = sorted((hit["file"], hit["text"]) for hit in binding["ruled_out"])
+    names = (entry["variable"], entry["constant"], entry["selector"], entry["selector_constant"], *entry["selected"])
+    return setter_hits(repo, head, names, computed=True) == ruled_out
+
+
+def selector_servers(execution: Execution) -> tuple[dict[str, str], str]:
+    """Resolve observed choices only for keys whose exact entry passes strict source containment.
+    Unbound cross-package caller-supplied keys receive no positive selector attribution.
+
+    A record selector_choice gives no choice for (missing, malformed, unsupported or contradicted) is every
+    dependent key's gap, whatever entry or service count the row has. Otherwise each entry that names the binary
+    in its test_binaries and holds at the pin (selector_holds) gives each of its keys the service
+    variable_service finds on this execution's own row for the variable the record shows the chooser took: the
+    entry's default variable for `unset`, `empty` or a named variable whose value is empty, the named variable
+    for one whose value is not empty, which the entry must admit in `selected`. There is no fallback: a chosen
+    variable on no one established service, as where its URL did not parse, is a gap. The choice and the service
+    are read for each execution, from its own row, and never kept by head, package or target; only source facts
+    are kept, by pin (selector_source, span_selector_dependence, bound). A key two entries give different
+    servers gets a gap."""
+    repo, head, row = execution.job.plan.repo, execution.job.head_sha, execution.row
+    variable, gap = selector_choice(row, repo.db_vars)
+    if gap is not None:
+        return {}, gap
+    given: dict[str, set[str]] = defaultdict(set)
+    for entry in NO_SERVER["selector_servers"]:
+        if (execution.package not in {pin_import_path(repo, head, rel) for rel in entry["test_binaries"]}
+                or not bound(repo, head, entry, selector_holds)):
+            continue
+        chosen = variable or entry["variable"]
+        if chosen != entry["variable"] and chosen not in entry["selected"]:
+            service = f"not read: the selector chose {chosen}, which selector entry {entry['id']} does not admit"
+        else:
+            service = (variable_service(row, chosen)
+                       or f"not read: {chosen}, which the selector chose, is on no one established service of the row")
+        for key in entry["keys"]:
+            given[key].add(service)
+    return ({key: services.pop() if len(services) == 1 else "not read: selector entries give the key different servers"
+             for key, services in given.items()}, "not read: no bound selector entry gives the span's key")
 
 
 def build_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
@@ -5546,6 +6412,20 @@ class Document:
             "the entry rules out; and exactly one of the row's service entries, on an established instance, lists the "
             "variable. A span that names its server or lies in an own-server window keeps that server. An entry whose "
             "bound hash differs at the run's pin gives nothing, and every case it does not name stays a gap.",
+            "",
+            "The selector reading validates `postgres_selector` before any one-service shortcut for keys named "
+            "by a selector entry (even without its pin binding) or emitted in a package whose pinned code has a "
+            "resolved selector-name read. Go string escapes, aliases and concatenations are read lexically, "
+            "including initializers and closures; no call graph or independence-by-absence proof is inferred. "
+            "An unreadable pin fails closed. Every other span keeps item 4. Cross-package caller-supplied keys "
+            "without an entry keep the one-service rule and remain unresolved on multi-service rows; hashing a "
+            "generic external emitter never grants positive selector attribution. Proven-dependent keys need a "
+            "valid runtime record and an exact hash-bound chooser/connection/source/setter entry, with whole-pin "
+            "key/caller containment and plumbing-only exported entrypoints. Missing, malformed, unsupported, "
+            "contradicted or unmatched records remain ambiguous even on one-service rows. Unset/empty/named-empty "
+            "choose the default, named-nonempty chooses its variable, and a parse failure never falls back. The "
+            "variable must match one established service in this execution. Explicit own-server evidence keeps "
+            "precedence, and only source facts, never execution choices, are cached.",
             "",
             "Its fourth reading: a Go target of a listed package that a job runs with no test database and no "
             "wrapper, in a job that keeps no go test events, reads its package's row of that job from the Bazel "
