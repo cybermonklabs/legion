@@ -186,9 +186,13 @@ A missing or unreadable record admits no retry.
 
 A retry preserves the staging commit, tree and members. [admitRetry](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_judge.go)
 accepts its pass only when the entire run is green and every retry pair has a complete
-executed-target record: target status `PASSED`, an actually executed non-cache-hit spawn and the
-same input key. A pass at another key, a cached pass or incomplete execution evidence does not
-erase the original failure. Recovery pushes after a retry preserve the pairs still owed.
+executed-target record at the same input key. A first retry needs an actually executed
+non-cache-hit spawn; a pass at another key, a first retry's cached pass or incomplete execution
+evidence does not erase the original failure. Recovery pushes preserve the pairs still owed.
+On a `runs_again` or `outside_cancel` restart, a `PASSED` cache hit at the pair's exact key is
+accepted only with `PassedRun` from an earlier push of that same staging; without that provenance
+it ends `retry_unproven`, with no pass authority, departure, blame or hold, and the group is
+eligible to stage again immediately.
 
 Before judging a concluded non-incomplete run, [stagingReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
 uses the bot's latest judged window evaluation. If this process has no judged evaluation yet,
