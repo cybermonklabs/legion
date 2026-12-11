@@ -116,6 +116,7 @@ func TestTheIntakeDeploymentsGracePeriodsAreTheirDrainLimitsPlusFive(t *testing.
 	} {
 		limit := intakeDrainLimit(t, row.program)
 		seconds := deploymentPodTemplate(t, m, row.deployment)["spec"].(map[string]any)["terminationGracePeriodSeconds"].(float64)
+		t.Logf("rendered %s terminationGracePeriodSeconds=%d (drain_limit=%s)", row.deployment, int(seconds), limit)
 		grace := time.Duration(seconds) * time.Second
 		require.Equal(t, limit+5*time.Second, grace, "%s's grace is %s.DrainLimit (%s) plus 5 seconds", row.deployment, row.program, limit)
 		require.Equal(t, row.want, grace, "%s's grace", row.deployment)

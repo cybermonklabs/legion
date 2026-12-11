@@ -13,8 +13,9 @@
     "(empty where it takes none and keeps its work directory instead), and `timeout_minutes` the",
     "job's limit, measured from the script's header with headroom. A hosted row may carry",
     "`dispatch_only: true`: a label run and the nightly pass over it, and only a",
-    "`workflow_dispatch` at a branch runs it, on that branch's head, since it runs the image of",
-    "its checkout's own commit, which a merge commit never has and main's head may not have yet.",
+    "`workflow_dispatch` at a branch runs it, on that branch's head, either because it runs the",
+    "image of its checkout's own commit (which a merge commit never has and main's head may not",
+    "have yet) or because it is a CI-only compile proof run on demand.",
     "Such a row may also carry `head_worker_image: true` when its proof reads the worker image of",
     "its checkout's own commit: e2e.yaml then has worker-image.yaml build that image before the",
     "proof starts.",
@@ -492,6 +493,18 @@
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
+    },
+    {
+      "script": "intake-deployment-grace.sh",
+      "go_version_file": "packages/envoy/infra/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "INTAKE_DEPLOYMENT_GRACE_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Compiles packages/envoy/infra/gcp twice on a GitHub-hosted runner (pristine and with an overlay setting intakeProcessorGraceSeconds = 30) and runs TestTheIntakeDeploymentsGracePeriodsAreTheirDrainLimitsPlusFive alone; packages/envoy/infra imports pulumi-gcp compute so it runs only on CI, needs no secret and is dispatch_only so pull requests, merge groups and nightlies skip it.",
+      "jj": false,
+      "dispatch_only": true
     }
   ],
   "elsewhere": [
