@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/intake/github"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -317,7 +318,7 @@ func TestTheProcessorsGrantStateTable(t *testing.T) {
 			keeper := env.keeper(t)
 			waitServed(t, keeper)
 			end := servedEnd(t, env.log)
-			env.rig.Secrets.Delete(rigApp)
+			env.rig.Secrets.Delete(policytest.ID(rigApp))
 			if err := env.rig.Policy.Refresh(t.Context()); err != nil {
 				t.Fatal(err)
 			}

@@ -20,7 +20,7 @@ import (
 
 // The Keeper's waits.
 const (
-	// firstRetry is the wait after a first refusal, doubling at each later one to MaxRetry.
+	// firstRetry is the first wait after a refused request or an unusable served grant.
 	firstRetry = 5 * time.Second
 	// MaxRetry is the longest wait between two requests for a grant Cipher refused or has not
 	// served (R13).
@@ -167,11 +167,7 @@ func NewKeeper(config KeeperConfig) (*Keeper, error) {
 	if config.Logger == nil {
 		config.Logger = slog.Default()
 	}
-	k := &Keeper{config: config, served: make(chan struct{}), notify: make(chan struct{}, 1)}
-	if config.Live != nil {
-		config.Live.track(k)
-	}
-	return k, nil
+	return &Keeper{config: config, served: make(chan struct{}), notify: make(chan struct{}, 1)}, nil
 }
 
 // Transport is the transport of the live grant: each call goes through Cipher's proxy under it,
@@ -213,27 +209,48 @@ func (k *Keeper) current() *heldGrant {
 	return k.held
 }
 
-// end names grantID ended for reason; Run drops it at once if it is the grant still held.
-func (k *Keeper) end(grantID, reason string) {
+// end names grantID ended for reason only while it is still held.
+func (k *Keeper) end(grantID, reason string) bool {
 	k.mu.Lock()
+	if k.held == nil || k.held.grantID != grantID {
+		k.mu.Unlock()
+		return false
+	}
 	k.ended = &endedGrant{grantID: grantID, reason: reason}
 	k.mu.Unlock()
 	select {
 	case k.notify <- struct{}{}:
 	default:
 	}
+	return true
 }
 
 // errEnded is a grant Cipher served whose stated end has already passed on the Keeper's clock.
 var errEnded = errors.New("the served grant's stated end has passed")
 
-// Run asks for the grant and keeps it until ctx ends: a refusal is counted, logged at ERROR once
-// until a grant is served, and asked again after a wait that doubles from firstRetry to MaxRetry; a
-// served grant's transport takes the place of the one before it; and the grant is asked again
-// before its end, and at once where it ended, was refused by the proxy or was named ended early. A
-// grant whose renewal is refused stays in use until its end, and is dropped there.
+// Run asks for the grant and keeps it until ctx ends: a refusal is counted and logged at ERROR
+// once until a usable grant is served. Refused requests and unusable grants are asked again after
+// a wait that doubles from firstRetry to MaxRetry. A served grant's transport takes the place of
+// the one before it; the grant is asked again before its end, and at once where it ended, was
+// refused by the proxy or was named ended early. A refused or unusable renewal leaves the previous
+// grant in use until its end. Stopping clears coverage and transport without revoking the grant
+// or reporting a refusal.
 func (k *Keeper) Run(ctx context.Context) {
-	defer k.rotating.Clear()
+	if ctx.Err() != nil {
+		return
+	}
+	if k.config.Live != nil {
+		k.config.Live.track(k)
+	}
+	defer func() {
+		k.mu.Lock()
+		k.held, k.ended = nil, nil
+		k.mu.Unlock()
+		k.rotating.Clear()
+		if k.config.Live != nil {
+			k.config.Live.untrack(k)
+		}
+	}()
 	retry := firstRetry
 	logged := false
 	for ctx.Err() == nil {
@@ -250,14 +267,15 @@ func (k *Keeper) Run(ctx context.Context) {
 			retry = min(2*retry, MaxRetry)
 			continue
 		}
-		retry, logged = firstRetry, false
 		if err := k.serve(answer); err != nil {
 			k.config.Logger.Warn("intake grant: the served grant cannot be used; asked again", "entry", k.config.Entry, "grant_id", answer.GrantID, "error", err.Error())
 			if k.waitRetry(ctx, retry) {
 				return
 			}
+			retry = min(2*retry, MaxRetry)
 			continue
 		}
+		retry, logged = firstRetry, false
 		if k.waitHeld(ctx) {
 			return
 		}
@@ -290,8 +308,8 @@ func (k *Keeper) ask(ctx context.Context) (cipherclient.GrantAnswer, error) {
 	return answer, err
 }
 
-// refused counts a refusal, logs the first since the last grant served at ERROR, and tells the
-// repositories' reader they are uncovered where no grant is live.
+// refused counts a refusal, logs the first since the last usable grant was served at ERROR, and
+// tells the repositories' reader they are uncovered where no grant is live.
 func (k *Keeper) refused(err error, logged *bool) {
 	if k.config.Metrics != nil {
 		k.config.Metrics.grantRefusals.Inc([2]string{"entry", k.config.Entry})
@@ -336,7 +354,9 @@ func (k *Keeper) serve(answer cipherclient.GrantAnswer) error {
 	}
 	k.mu.Lock()
 	if k.held != nil && k.held.grantID == answer.GrantID {
-		k.held.expiresAt = expiresAt
+		held := *k.held
+		held.expiresAt = expiresAt
+		k.held = &held
 		k.mu.Unlock()
 		return nil
 	}

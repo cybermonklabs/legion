@@ -49,6 +49,9 @@ type ReadGrantsConfig struct {
 // (no_installation), which is logged at ERROR and left to Dispatch.
 type ReadGrants struct {
 	config ReadGrantsConfig
+	// lifecycle serializes refresh and shutdown, including their joins, without blocking
+	// coverage lookups on mu while a removed Keeper finishes its broker call.
+	lifecycle sync.Mutex
 
 	mu sync.Mutex
 	// running is each group's Keeper, by its target's key, and the end of its run.
@@ -100,6 +103,8 @@ func (r *ReadGrants) Run(ctx context.Context) {
 // Refresh reads the covered list once and, where it changed, starts a Keeper for each group it
 // newly names and stops each it no longer names, leaving the others' grants in use.
 func (r *ReadGrants) Refresh(ctx context.Context) error {
+	r.lifecycle.Lock()
+	defer r.lifecycle.Unlock()
 	covered, err := r.config.Covered(ctx)
 	if err != nil {
 		return err
@@ -109,8 +114,14 @@ func (r *ReadGrants) Refresh(ctx context.Context) error {
 	for _, target := range planned {
 		key += target.key() + ";"
 	}
+	var stopped []*readGrant
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	defer func() {
+		r.mu.Unlock()
+		for _, running := range stopped {
+			<-running.done
+		}
+	}()
 	if key == r.covered {
 		return nil
 	}
@@ -129,15 +140,16 @@ func (r *ReadGrants) Refresh(ctx context.Context) error {
 	wanted := map[string]Target{}
 	byRepository := map[string]string{}
 	for _, target := range planned {
-		wanted[target.key()] = target
+		key := target.key()
+		wanted[key] = target
 		for _, repository := range target.Repositories {
-			byRepository[repository] = target.key()
+			byRepository[repository] = key
 		}
 	}
 	for key, running := range r.running {
 		if _, keep := wanted[key]; !keep {
 			running.stop()
-			<-running.done
+			stopped = append(stopped, running)
 			delete(r.running, key)
 		}
 	}
@@ -166,12 +178,20 @@ func (r *ReadGrants) Refresh(ctx context.Context) error {
 
 // stopAll stops every group's Keeper and waits for each.
 func (r *ReadGrants) stopAll() {
+	r.lifecycle.Lock()
+	defer r.lifecycle.Unlock()
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	stopped := make([]*readGrant, 0, len(r.running))
 	for key, running := range r.running {
 		running.stop()
-		<-running.done
+		stopped = append(stopped, running)
 		delete(r.running, key)
+	}
+	r.byRepository = map[string]string{}
+	r.covered = ""
+	r.mu.Unlock()
+	for _, running := range stopped {
+		<-running.done
 	}
 }
 

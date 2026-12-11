@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/serverwait",
@@ -26,10 +27,17 @@ go_library(
 
 go_test(
     name = "brokercall_test",
-    srcs = ["pod_test.go"],
+    srcs = [
+        "grant_test.go",
+        "pod_test.go",
+    ],
+    embed = [":brokercall"],
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/testwait",
     ],
 )

@@ -44,14 +44,17 @@ type Live struct {
 
 	mu      sync.Mutex
 	keepers []*Keeper
-	// asked is each grant this process was served, by id: its request and target.
-	asked map[string]askedGrant
+	// asked retains labels until a successful listing omits a grant no Keeper still holds.
+	// served orders these records against the start of a listing, not its later answer.
+	asked  map[string]askedGrant
+	served uint64
 }
 
 // askedGrant is a grant this process was served: its request's id, its entry and its target.
 type askedGrant struct {
 	requestID, entry string
 	target           Target
+	served           uint64
 }
 
 // NewLive is the reader config describes, not yet reading (Run).
@@ -72,10 +75,18 @@ func (l *Live) track(k *Keeper) {
 	l.keepers = append(l.keepers, k)
 }
 
+// untrack stops judging k without forgetting labels of grants the broker may still list.
+func (l *Live) untrack(k *Keeper) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.keepers = slices.DeleteFunc(l.keepers, func(keeper *Keeper) bool { return keeper == k })
+}
+
 // servedGrant maps grantID to its request's target and has the next read come at once.
 func (l *Live) servedGrant(grantID, requestID, entry string, target Target) {
 	l.mu.Lock()
-	l.asked[grantID] = askedGrant{requestID: requestID, entry: entry, target: target}
+	l.served++
+	l.asked[grantID] = askedGrant{requestID: requestID, entry: entry, target: target, served: l.served}
 	l.mu.Unlock()
 	select {
 	case l.poke <- struct{}{}:
@@ -135,6 +146,16 @@ type liveTarget struct {
 // longer lists before its stated end, by the broker's clock, is named ended early to its Keeper.
 // A read that fails writes no line, and the next read comes at its time.
 func (l *Live) read(ctx context.Context) {
+	// Only grants already held before the call can be judged absent by its snapshot.
+	l.mu.Lock()
+	before := l.served
+	observed := make(map[*Keeper]string, len(l.keepers))
+	for _, k := range l.keepers {
+		if held := k.current(); held != nil {
+			observed[k] = held.grantID
+		}
+	}
+	l.mu.Unlock()
 	cipher := l.config.Cipher
 	self, answered, err := cipher.Session.SelfAnswered(ctx, cipher.Signer)
 	if err != nil {
@@ -148,7 +169,6 @@ func (l *Live) read(ctx context.Context) {
 		now = l.config.Clock.Now()
 	}
 	l.mu.Lock()
-	keepers := slices.Clone(l.keepers)
 	var targets []liveTarget
 	index := map[string]int{}
 	listed := map[string]bool{}
@@ -170,19 +190,32 @@ func (l *Live) read(ctx context.Context) {
 		}
 		targets[at].Grants = append(targets[at].Grants, liveGrant{GrantID: grant.GrantID, RequestID: grant.RequestID, ExpiresAt: expiresAt})
 	}
-	l.mu.Unlock()
+	heldIDs := map[string]bool{}
 	endedEarly := []string{}
-	for _, k := range keepers {
+	for _, k := range l.keepers {
 		held := k.current()
-		if held == nil || listed[held.grantID] {
+		if held == nil {
+			continue
+		}
+		heldIDs[held.grantID] = true
+		if observed[k] != held.grantID || listed[held.grantID] {
 			continue
 		}
 		if !held.expiresAt.IsZero() && held.expiresAt.Sub(now) <= dateResolution {
 			continue
 		}
-		endedEarly = append(endedEarly, held.grantID)
-		k.end(held.grantID, ReasonEndedEarly)
+		if k.end(held.grantID, ReasonEndedEarly) {
+			endedEarly = append(endedEarly, held.grantID)
+		}
 	}
+	// Keep labels of grants served during this call even if they were replaced or stopped
+	// before it answered. This older listing cannot establish that those grants are gone.
+	for grantID, asked := range l.asked {
+		if asked.served <= before && !listed[grantID] && !heldIDs[grantID] {
+			delete(l.asked, grantID)
+		}
+	}
+	l.mu.Unlock()
 	if targets == nil {
 		targets = []liveTarget{}
 	}

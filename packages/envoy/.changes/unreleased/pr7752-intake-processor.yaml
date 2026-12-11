@@ -22,6 +22,10 @@ body: |-
   overlapping minute of a rolling hour and charge recent unwritten calls after a lease transfer.
   GitHub limit observations keep their original ordering across snapshots, and the 80% stop is
   shared across callers and restarts without discarding the successful answer that observed it.
+  Stopped grant Keepers clear coverage without revoking broker grants, and live listings retain
+  the targets of still-listed grants without judging a newer grant against an older snapshot.
+  Unusable grants keep the retry backoff, removed read groups cancel together without blocking
+  coverage lookups, and early pending replies use the CLI's capped backoff.
   The processor image builds from its complete source closure. CI keeps its formatting and
   binary-packaging steps, and checks the settlement example against the daemon's decoder.
 custom:

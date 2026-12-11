@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/serverwait"
 )
@@ -43,13 +44,15 @@ import (
 type Client struct {
 	base cipheraddr.Address
 	http *http.Client
+	// grantClock paces pending answers returned before the broker's requested hold.
+	grantClock clock.Clock
 }
 
 // New is the client of the broker at base, every call of which goes out on httpClient. A caller
 // that signs a Proof header refuses redirects on httpClient (redirects.Refused): a 3xx answered
 // for the broker must not hand that proof to a host the deployment never named.
 func New(base cipheraddr.Address, httpClient *http.Client) *Client {
-	return &Client{base: base, http: httpClient}
+	return &Client{base: base, http: httpClient, grantClock: clock.Real()}
 }
 
 // Base is the broker's address as the client was given it.

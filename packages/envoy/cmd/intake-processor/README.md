@@ -176,6 +176,18 @@ The App's entry, the `profile` of the hook list's App, serves the App's JSON Web
 The processor asks Cipher for each grant under its pod enrollment, waits for it to be served before the loop that needs it calls GitHub, asks again before the grant's end, and stops using a grant that Cipher ended or that a read of its live grants no longer lists.
 It asks for one read grant for each at most 100 covered repositories of one account whose installation the hook list names, never for a whole account, and asks again when Dispatch's covered list changes.
 A repository is read only while a live grant names it.
+When a group is removed or the processor stops, its Keeper clears coverage and its transport without revoking the broker grant or reporting a refusal or an early end.
+All removed groups are cancelled before the processor waits for any of them to exit.
+Coverage and transport lookups for unchanged groups keep answering during that wait.
+
+Refused requests and unusable served grants keep the same retry wait: 5 seconds at first, doubling to a 5-minute cap.
+Only serving a usable grant resets that wait and the first-refusal ERROR log.
+A refused or unusable renewal leaves the previous grant in use until its stated end.
+
+The shared Cipher client reads a pending request's status immediately, asking the broker to hold each read for its existing 20-second limit.
+Only a pending reply returned before that hold gets the CLI's 2, 4, 8, then 10-second capped wait before the next read.
+Terminal replies and fully held pending replies add no wait; cancellation during the wait withdraws the pending request.
+Every answer id is retained, so a request that stays pending forever has no fixed memory bound.
 
 Each call writes one `intake github call` line at INFO, with the field names of the merge-group canceller's request line, and counts in `envoy_intake_github_calls_total{call,answer}`:
 
@@ -237,13 +249,16 @@ Each read of the live grants (`GET /v1/enrollments/self`), at once after each gr
 |`enrollment`|As in the answer line.|
 |`correlation`|`{"answer_id": <the read's X-Broker-Answer-Id>}`.|
 |`targets`|One object for each target: `profile`, absent for a grant this process was not served; `target`, as in the answer line, or `"unknown"` for a grant an earlier process of the same enrollment asked for; and `grants`, each `{"grant_id", "request_id", "expires_at"}`.|
-|`ended_early`|The id of each held grant that the read no longer lists before its stated end, which the processor stops using at once and asks again for.|
+|`ended_early`|The id of each still-held grant, already held when the read began, that the read no longer lists before its stated end; the processor stops using it at once and asks again for it.|
 
 Neither line holds a credential: no placeholder, proxy password or value.
+The processor tracks only running Keepers, but keeps target labels for old grants the broker still lists, including grants of removed groups.
+A label is removed only when a successful listing begun after it was recorded omits the grant and no running Keeper holds it.
+A failed listing removes no labels, so labels can accumulate during an outage; there is no fixed bound through an indefinitely failing listing.
 
 |Line|Level|Fields|
 |---|---|---|
-|`intake grant refused; the loops that need it wait, and it is asked again`|ERROR, once for each run of refusals|`entry`, `target`, `error`|
+|`intake grant refused; the loops that need it wait, and it is asked again`|ERROR, once until a usable grant is served|`entry`, `target`, `error`|
 |`intake grant: the served grant cannot be used; asked again`|WARN|`entry`, `grant_id`, `error`|
 |`intake grant: no live grant; its repositories are uncovered and a new grant is asked for`|WARN|`entry`, `target`, `grant_id`, `reason`|
 |`intake grant: the live grants could not be read; read again at the next read's time`|WARN|`error`|

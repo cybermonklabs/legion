@@ -75,11 +75,12 @@ var ErrValueReleased = errors.New("the broker released the entry's value instead
 const cancelWait = 5 * time.Second
 
 // Grant asks for a grant of ask's entry, waits for its decision while it is pending (GET
-// /v1/requests/{id} held by the broker for record.MaxRequestWaitSeconds at a time), and releases a
-// served grant (POST /v1/grants/{id}/values), answering what the broker said with the id of each
-// answer. A request still pending when ctx ends is cancelled. A refusal of the request's create is
-// the broker's *APIError; a request decided and not granted is a *DeniedError; a release that holds
-// no airlock entry for ask.Entry, or that hands over its value, is refused, the latter revoked.
+// /v1/requests/{id} held by the broker for record.MaxRequestWaitSeconds at a time). Only pending
+// answers returned before that hold get the CLI's 2, 4, 8, then 10 second capped backoff. It
+// releases a served grant (POST /v1/grants/{id}/values), answering what the broker said with the id
+// of each answer. A request still pending when ctx ends is cancelled. A refusal of the request's
+// create is the broker's *APIError; a request decided and not granted is a *DeniedError; a release
+// that holds no airlock entry for ask.Entry, or that hands over its value, is refused, the latter revoked.
 // Every answer's id is in the GrantAnswer whatever the error, and so is the request id once the
 // broker named one.
 func (c *Client) Grant(ctx context.Context, signer Signer, ask GrantAsk) (GrantAnswer, error) {
@@ -103,7 +104,9 @@ func (c *Client) Grant(ctx context.Context, signer Signer, ask GrantAsk) (GrantA
 	}
 	answer.RequestID, answer.State = created.RequestID, created.State
 	grantID, detail := created.GrantID, created.Detail
+	backoff := 2 * time.Second
 	for answer.State == "pending" {
+		sent := c.grantClock.Now()
 		status, _, err := c.GetRequest(noted, signer, created.RequestID, record.MaxRequestWaitSeconds)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -112,6 +115,13 @@ func (c *Client) Grant(ctx context.Context, signer Signer, ask GrantAsk) (GrantA
 			return answer, err
 		}
 		answer.State, grantID, detail = status.State, status.GrantID, status.Detail
+		if answer.State == "pending" && c.grantClock.Now().Sub(sent) < time.Duration(record.MaxRequestWaitSeconds)*time.Second {
+			if err := c.grantClock.Sleep(ctx, backoff); err != nil {
+				c.cancelPending(signer, created.RequestID)
+				return answer, err
+			}
+			backoff = min(2*backoff, 10*time.Second)
+		}
 	}
 	if answer.State != "granted" || grantID == nil {
 		denied := &DeniedError{State: answer.State}
