@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Drives a check that CI proves end to end against a running server, as an agent sees it: a
-# `check` block carrying `ci_check`, which names the GitHub check run that proves it. One section
-# for each of the checks k1 to k5 of dispatch://INFRA-3204's Verification document, each running
-# that check's `run` and asserting its `negative_control`:
+# `check` block carrying `ci_check`, which names the copied GitHub check run that proves it.
+# Sections k1 to k5 cover the document rules, derived results, copied-evidence states, result-write
+# refusals and the reviewer's gate. Results reads send GitHub no check-runs request.
 #
 # - k1: a check with `ci_check` is stored and read back by `dispatch doc-read`; the documents API
 #   refuses each of the four writes that break a rule, 400 INVALID_CI_CHECK naming the block and
@@ -12,19 +12,22 @@
 #   `ci_check`, is admitted read-only, and one that declares the version the server's manifest
 #   declares read-write. The live editor's half of k1, a person pasting the four blocks, is the
 #   browser row of e2e/verification.e2e.ts.
-# - k2: `dispatch results` derives the result of the check from the named run at the issue's open
-#   pull request head: the run's name, conclusion, output and URL, and the pull-request body line,
-#   which names the run and no recorder; a failed run prints fail; check_results holds no row for
-#   either block; the merged head still answers; three such checks at one head cost one
-#   check-runs read; an open head is read before an older merged one; an issue with no such check
-#   reads nothing; a summary of 2,500 runes is cut to 2,000 and the answer is not refused.
-# - k3: the eleven outcomes of the run, among them the fake GitHub's 500 and a read held past the
-#   server's real 10 s deadline, and two runs of one name decided by the higher id in both orders.
+# - k2: `dispatch results` derives the result of the check from the copied named run at the issue's
+#   open pull request head: the run's name, conclusion, output and URL, and the pull-request body
+#   line, which names the run and no recorder; a failed run prints fail; check_results holds no row
+#   for either block; the merged head still answers; three such checks at one head send GitHub no
+#   check-runs request; an open head is read before an older merged one; an issue with no such
+#   check reads no check runs; a summary of 2,500 runes is cut to 2,000 and the answer is not refused.
+# - k3: the named run's conclusions, selection among more than 100 copied runs, and two runs of
+#   one name decided by the higher id in both orders; no copied revision, an incomplete record
+#   with no named run, and an unresolved named run each answer unread/read_failed with no result
+#   and unknown pass. A passing copied run still answers while the fake GitHub refuses check reads.
 # - k4: a tester's and an implementer's result for a check CI proves are refused 409
 #   CHECK_PROVED_BY_CI naming the block and the run, and the same call against an ordinary check
 #   is recorded and shown.
-# - k5: the whole line the reviewer's gate reads, then a failed run, a head moved to a commit the
-#   run does not cover, and a head GitHub serves that Dispatch's head record does not hold yet.
+# - k5: the whole line the reviewer's gate reads, then a failed run, an unread moved head with no
+#   copied revision, absent after a complete empty record, and a pass at the copied moved head
+#   while the fake GitHub serves a different head.
 #
 # Inputs, each required: DISPATCH_URL (the server), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an
 # agent bearer, read here and never printed), PROJECT (an existing project key), FAKE_GITHUB_PORT
@@ -32,14 +35,17 @@
 # DISPATCH_GITHUB_API_BASE), DATABASE_URL (the server's own database) and DEV_SIGNIN_LOGIN (a
 # login the server's dev sign-in route signs in: a document socket admits a person alone).
 #
-# The harness runs with NATS disabled, so no `pull_request` event ever stores a pull request
-# head, and the results read derives a check CI proves only at a head Dispatch holds. So each
-# head is staged with psql as such an event would have stored it: one pull_request_heads row
-# attributed to the issue, read just now, so the delivery reconcile has no reason to read it
-# again. The fake GitHub is given one repository holding the same pull requests and each head's
-# check runs, replacing every repository it served. That repository is PROJECT's default where
-# PROJECT has one, since every issue then resolves to it and a recorded result's commit must be
-# one it holds, and otherwise one of this run's own, which is no project's default.
+# The harness runs with NATS disabled, so no `pull_request` event stores a pull request head, and
+# no intake revision reaches the copy. psql stages each pull request head as an event would:
+# one pull_request_heads row attributed to the issue, read just now, so the delivery reconcile
+# has no reason to read it again. runs_at atomically replaces that run-owned head's CI fixture
+# with ci_heads and ci_head_checks rows; replacement removes the previous fixture's checks,
+# statuses and suites, not just those named in the next set. Production revisions retain omitted
+# checks. The fake GitHub keeps the pull metadata and bare commits for unrelated reads, but
+# refuses the staged heads' check-runs reads. Its one repository replaces every repository it
+# served. That repository is PROJECT's default where PROJECT has one, since every issue then
+# resolves to it and a recorded result's commit must be one it holds, and otherwise one of this
+# run's own, which is no project's default.
 #
 # Dispatch stores, as a result's role, the role its recording session holds on the issue, so
 # before its first result the run gives its own session the tester role of k1's issue, as the
@@ -47,11 +53,12 @@
 # only on a server with DISPATCH_LEGION_STATUS_SCOPE off and a PROJECT with proven sessions off.
 #
 # It writes nine issues in PROJECT and closes every one of them, also when a check fails; on exit
-# it deletes the pull_request_heads rows it staged and empties the fake GitHub. Nothing it writes
-# is read by a second run, so it may be run again at once. Each passing check prints
-# `PASS: <section> <what>`; the first failing one prints `FAIL: <section> <what>: <observed>` and
-# the script exits 1. Every check is `cmd || fail …`, or, for a refusal, `cmd && fail …`, as
-# verification.sh writes them.
+# it deletes the pull_request_heads rows it staged and only this run's repository/SHA keys from
+# ci_heads, including unknown heads its reads enrolled, cascading checks, statuses and suites.
+# It also empties the fake GitHub. Nothing it writes is read by a second run, so it may be run
+# again at once. Each passing check prints `PASS: <section> <what>`; the first failing one prints
+# `FAIL: <section> <what>: <observed>` and the script exits 1. Every check is `cmd || fail …`, or,
+# for a refusal, `cmd && fail …`, as verification.sh writes them.
 
 # shellcheck disable=SC2016 # the single-quoted jq filters and SQL name jq and psql variables
 set -euo pipefail
@@ -63,7 +70,7 @@ Usage: DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE 
          FAKE_GITHUB_PORT=9022 DATABASE_URL=postgres://… DEV_SIGNIN_LOGIN=alice ci-check.sh
        (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN; the server must
        read the fake GitHub on FAKE_GITHUB_PORT, whose repositories the run replaces, and
-       DATABASE_URL must be the server's own database, where the run stages pull request heads)
+       DATABASE_URL must be the server's own database, where the run stages heads and copied CI)
 USAGE
 }
 
@@ -121,6 +128,8 @@ written=()
 closed=()
 seeded_github=0
 driven_repo=""
+# Every tracked SHA is this run's own in driven_repo, including heads read before any revision.
+copied_head_shas=()
 
 # close_written ISSUE: closes ISSUE, an issue this script wrote, from cleanup.
 close_written() {
@@ -140,6 +149,13 @@ cleanup() {
 delete from pull_request_heads where repo = :'repo' and issue_key = any(string_to_array(:'issues', ' '));
 SQL
       printf 'ci-check.sh: could not delete the pull request heads it staged: %s\n' "$(<"$work/cleanup")" >&2
+  fi
+  if [[ -n "$driven_repo" && "${#copied_head_shas[@]}" -gt 0 ]]; then
+    psql_quiet -v repo="$driven_repo" -v shas="${copied_head_shas[*]}" >"$work/cleanup" 2>&1 <<'SQL' ||
+delete from ci_heads
+where repo = lower(:'repo') and head_sha = any(string_to_array(:'shas', ' '));
+SQL
+      printf 'ci-check.sh: could not delete its copied CI heads: %s\n' "$(<"$work/cleanup")" >&2
   fi
   if [[ "$seeded_github" == 1 ]]; then
     curl -sS -o /dev/null -X PUT -H 'Content-Type: application/json' --data-binary '{}' \
@@ -243,9 +259,9 @@ sha_of() { printf '%s %s' "$run_tag" "$1" | sha1sum | cut -c1-40; }
 # --- the fake GitHub ----------------------------------------------------------------------------
 
 # The one repository the fake serves, as e2e/fake-github.ts takes it: installed, its pull requests
-# by number, its check runs and their faults by commit, and the bare commits a recorded result
-# names. fake rewrites it with a jq filter and gives it to the fake whole, which also starts the
-# fake's count of check-runs reads again from none (GET /__fixture/requests).
+# by number, check-run refusals by commit, and the bare commits a recorded result names.
+# fake rewrites it with a jq filter and gives it to the fake whole, which also starts the fake's
+# count of check-runs reads again from none (GET /__fixture/requests).
 printf '%s\n' '{"contents": "read", "pull_requests": "read", "installation_id": 256, "pulls": {}, "check_runs": {}, "check_run_faults": {}, "commits": []}' \
   >"$work/fixture.json"
 
@@ -264,27 +280,43 @@ fake() {
   seeded_github=1
 }
 
-# check_run ID NAME CONCLUSION [STATUS]: one check run of the run 40 as the fake takes it, its
-# output naming its job and its conclusion. A STATUS other than completed leaves it unconcluded.
+# check_run ID NAME CONCLUSION [STATUS]: one copied GitHub Actions check run of workflow run 40,
+# its output naming its job and conclusion. A STATUS other than completed leaves it unconcluded.
 check_run() {
   jq -cn --argjson id "$1" --arg name "$2" --arg conclusion "$3" --arg status "${4:-completed}" \
     --arg repo "$driven_repo" \
-    '{id: $id, name: $name, check_suite_id: 41, status: $status,
+    '{id: $id, app_id: 15368, app_slug: "github-actions", name: $name,
+      check_suite_id: 41, status: $status,
       conclusion: (if $status == "completed" then $conclusion else null end),
       completed_at: (if $status == "completed" then "2026-11-12T10:00:00Z" else null end),
       html_url: "https://github.com/\($repo)/actions/runs/40/job/\($id)",
       output: {title: "\($name) \($conclusion)", summary: "The \($name) job concluded \($conclusion)."}}'
 }
 
-# runs_at SECTION WHAT SHA RUNS: the check runs of SHA are the JSON array RUNS, read at once.
+# runs_at SECTION WHAT SHA RUNS [COMPLETE]: atomically replaces this run-owned head's exact copied
+# fixture with RUNS, complete unless COMPLETE is false. Deleting the head cascades its previous
+# checks, statuses and suites; this is fixture replacement, not production revision semantics.
+# Run fields have one source, check_run's JSON, passed through psql variables and JSON extraction.
+# The fake refuses the head's check-runs reads, so it cannot supply a passing result by accident.
 runs_at() {
-  fake "$1" "$2" '.check_runs[$sha] = $runs | del(.check_run_faults[$sha])' \
-    --arg sha "$3" --argjson runs "$4"
-}
-
-# fault_at SECTION WHAT SHA FAULT: the check-runs read of SHA does FAULT in place of answering.
-fault_at() {
-  fake "$1" "$2" '.check_run_faults[$sha] = $fault' --arg sha "$3" --argjson fault "$4"
+  copied_head_shas+=("$3")
+  fake "$1" "$2" '.check_run_faults[$sha] = {status: 500}' --arg sha "$3"
+  sql "$1" "$2" -v repo="$driven_repo" -v sha="$3" -v runs="$4" -v complete="${5:-true}" <<'SQL'
+begin;
+delete from ci_heads where repo = lower(:'repo') and head_sha = :'sha';
+insert into ci_heads (repo, head_sha, revision, settled, complete, revision_at)
+values (lower(:'repo'), :'sha', 1, :'complete'::boolean, :'complete'::boolean, now());
+insert into ci_head_checks
+  (repo, head_sha, app_id, check_run_id, app_slug, check_suite_id, name, status, conclusion,
+   completed_at, url, output_title, output_summary, unresolved, revision)
+select lower(:'repo'), :'sha', (run->>'app_id')::bigint, (run->>'id')::bigint,
+  run->>'app_slug', (run->>'check_suite_id')::bigint, run->>'name', run->>'status',
+  coalesce(run->>'conclusion', ''), (run->>'completed_at')::timestamptz,
+  coalesce(run->>'html_url', ''), coalesce(run->'output'->>'title', ''),
+  coalesce(run->'output'->>'summary', ''), coalesce((run->>'unresolved')::boolean, false), 1
+from jsonb_array_elements(:'runs'::jsonb) as runs(run);
+commit;
+SQL
 }
 
 # fake_pull SECTION ISSUE NUMBER SHA STATE: the fake's pull request NUMBER of ISSUE, headed at SHA.
@@ -301,6 +333,7 @@ fake_pull() {
 # constant increases), so the reconcile has no merged row to judge again either; were it to, it
 # reads the same pull request from the fake.
 stage_head() {
+  copied_head_shas+=("$4")
   fake_pull "$@"
   sql "$1" "stage pull request $3 of $2" -v repo="$driven_repo" -v number="$3" -v sha="$4" \
     -v state="$5" -v issue="$2" -v title="$2 the ci-check acceptance run" <<'SQL'
@@ -603,7 +636,7 @@ socket_scope "$manifest_version"
   fail k1 "the socket on schema version $manifest_version writes" "its scope is $scope"
 pass k1 "the socket on schema version $manifest_version is admitted with scope read-write"
 
-# --- k2: the derived result, the merge, one read for three checks, the newest head --------------
+# --- k2: the derived result, the merge, zero GitHub check reads, the newest head ------------------
 
 ci_issue k2 "a check CI proves, at an open pull request"
 readonly k2_open="$key" k2_open_artifact="$artifact"
@@ -617,11 +650,15 @@ derived k2 "c-ci prints the pass of CI run contracts at the open head" c-ci pass
 # The reading prints on one line, each of its line breaks as the two characters \n.
 line k2 "the result's reading is one line: the run's conclusion, its output title and summary, and its URL" \
   "  Reading: conclusion: success\ncontracts success\nThe contracts job concluded success.\nhttps://github.com/$driven_repo/actions/runs/40/job/9001"
-get "/api/v1/issues/$k2_open/results"
-want_status 200 k2 "GET /results answers"
-expect k2 "the one result is the derived one: its id, role, producer, run and commit" \
-  "$(jq -cn --arg sha "$open_sha" '[["ci-run:9001","ci","github_app","github-actions","contracts",$sha]]')" \
-  '[.checks[] | select(.block_id == "c-ci") | .results[] | [.id, .role, .actor.kind, .actor.id, .run, .commit_sha]]'
+for route in "/api/v1/issues/$k2_open/results" "/api/v2/issues/$k2_open/checks"; do
+  get "$route"
+  want_status 200 k2 "$route answers"
+  expect k2 "$route derives the one result: its id, role, producer, run and commit" \
+    "$(jq -cn --arg sha "$open_sha" '[["ci-run:9001","ci","github_app","github-actions","contracts",$sha]]')" \
+    '[(.checks // .items)[] | select(.block_id == "c-ci") | .results[] | [.id, .role, .actor.kind, .actor.id, .run, .commit_sha]]'
+done
+check_run_reads k2 "count the check-runs reads of both results routes"
+expect k2 "both results routes derived the copied pass without a GitHub check-runs read" '{}' '.check_runs'
 no_rows k2 "check_results holds no row for $k2_open's c-ci" "$k2_open_artifact" c-ci
 
 ci_issue k2 "a check CI proves, whose run failed"
@@ -656,9 +693,8 @@ derived k2 "c-lint prints its pass" c-lint pass "$three_sha" success 103 \
   "The lint job passes at the head." lint
 derived k2 "c-e2e prints its pass" c-e2e pass "$three_sha" success 103 \
   "The e2e job passes at the head." e2e
-check_run_reads k2 "count the check-runs reads of one answer"
-expect k2 "the three-check answer read the head's check runs once, not three times" \
-  "$(jq -cn --arg r "$driven_repo" --arg sha "$three_sha" '{($r): {($sha): 1}}')" '.check_runs'
+check_run_reads k2 "count the check-runs reads of the three-check answer"
+expect k2 "the three-check answer sent GitHub no check-runs request" '{}' '.check_runs'
 
 ci_issue k2 "a check CI proves, with an open and an older merged pull request"
 readonly k2_both="$key"
@@ -732,17 +768,16 @@ results k3 "$k3"
 unconcluded k3 "a run absent from the head prints no result, naming its case" c-ci absent \
   "No CI run named contracts is on $k3_at." "$ci_words"
 
-runs_at k3 "a run only on page two of 101 runs" "$k3_sha" "$(
-  jq -cn --arg repo "$driven_repo" --argjson last "$(check_run 9107 contracts success)" \
-    '[range(1; 101) | {id: ., name: "job-\(.)", check_suite_id: 41, status: "completed",
-       conclusion: "success", completed_at: "2026-11-12T10:00:00Z"}] + [$last]'
+runs_at k3 "the named run among 101 copied runs" "$k3_sha" "$(
+  jq -cn --argjson other "$(check_run 1 unused success)" \
+    --argjson last "$(check_run 9107 contracts success)" \
+    '[range(1; 101) as $id | $other + {id: $id, name: "job-\($id)"}] + [$last]'
 )"
 results k3 "$k3"
-derived k3 "a run only on page two prints its pass, since the read pages" c-ci pass "$k3_sha" \
+derived k3 "the named run among more than 100 copied runs prints its pass" c-ci pass "$k3_sha" \
   success 301 "$ci_words"
-check_run_reads k3 "count the check-runs reads of the paged answer"
-expect k3 "the answer read both pages of the head's check runs" \
-  "$(jq -cn --arg r "$driven_repo" --arg sha "$k3_sha" '{($r): {($sha): 2}}')" '.check_runs'
+check_run_reads k3 "count the check-runs reads of the many-run answer"
+expect k3 "selection among 101 copied runs sent GitHub no check-runs request" '{}' '.check_runs'
 
 runs_at k3 "a run concluded timed_out" "$k3_sha" "[$(check_run 9108 contracts timed_out)]"
 results k3 "$k3"
@@ -754,34 +789,52 @@ results k3 "$k3"
 derived k3 "a conclusion R3 does not name prints a fail, naming it as GitHub wrote it" c-ci fail \
   "$k3_sha" superseded 301 "$ci_words"
 
-# unread SECTION WHAT WORDS: the last output says GitHub could not be read for c-ci at k3's head,
-# with WORDS from what GitHub answered, prints neither a pass nor a fail, and says it is not known
-# whether a pass stands.
+# unread SECTION WHAT ISSUE DETAIL: c-ci has no result for read_failed, prints neither pass nor
+# fail, and says whether a pass stands is unknown. Both results routes must report the same
+# unread copied-evidence state, without sending GitHub a check-runs request.
 unread() {
-  local said
-  said="$(grep -F -- "- c-ci (before_merge): no result: GitHub could not be read for the check runs of $driven_repo at $k3_sha: " "$work/out")" ||
-    fail "$1" "$2" "no line saying GitHub could not be read: $(<"$work/out")"
-  [[ "$said" == *"$3"* ]] || fail "$1" "$2" "the line does not carry \"$3\": $said"
-  pass "$1" "$2: $said"
-  line "$1" "c-ci says it is not known whether a pass stands, since the read failed" \
-    "  A pass stands: not known."
-  line "$1" "c-ci's pull-request body line, under the head's line, says its run has no result (github_unreadable)" \
-    "    Pull request line: - Check c-ci (before_merge): CI run contracts has no result (github_unreadable)"
+  local route
+  unconcluded "$1" "$2" c-ci read_failed "$4" "$ci_words"
+  line "$1" "c-ci says it is not known whether a pass stands" "  A pass stands: not known."
   no_line "$1" "c-ci prints neither a pass nor a fail" " by ci (CI run "
+  for route in "/api/v1/issues/$3/results" "/api/v2/issues/$3/checks"; do
+    get "$route"
+    want_status 200 "$1" "$route answers"
+    expect "$1" "$route reports unread/read_failed, no result and unknown pass" \
+      '[["unread","read_failed",null,0,"unknown"]]' \
+      '[(.checks // .items)[] | select(.block_id == "c-ci") |
+        [.ci.state, .ci.case, (.ci.result // null), ((.results // []) | length), .pass_stands.answer]]'
+  done
+  check_run_reads "$1" "count the check-runs reads of unread answers"
+  expect "$1" "unread answers sent GitHub no check-runs request" '{}' '.check_runs'
 }
 
-runs_at k3 "a passing run" "$k3_sha" "[$(check_run 9110 contracts success)]"
-fault_at k3 "the check-runs read answers 500" "$k3_sha" '{"status": 500}'
+sql k3 "remove the copied revision of the run-owned head" -v repo="$driven_repo" -v sha="$k3_sha" <<'SQL'
+delete from ci_heads where repo = lower(:'repo') and head_sha = :'sha';
+SQL
 results k3 "$k3"
-unread k3 "the 500 prints that GitHub could not be read, with what it answered" "500"
+unread k3 "a head with no copied revision is unread" "$k3" \
+  "Dispatch's copy of intake's CI record holds no revision of $k3_at yet, so the CI runs there are not known."
 
-fault_at k3 "the check-runs read is held 12 s" "$k3_sha" '{"hold_ms": 12000}'
-started="$SECONDS"
+runs_at k3 "an incomplete copied record with no contracts run" "$k3_sha" \
+  "[$(check_run 9111 lint success)]" false
 results k3 "$k3"
-waited=$((SECONDS - started))
-[[ "$waited" -ge 10 ]] || fail k3 "the held read waits the 10 s deadline" "the answer came in $waited s"
-pass k3 "the held read answered after $waited s, the server's own 10 s deadline"
-unread k3 "the read held past the deadline prints that GitHub could not be read" "no answer within 10s"
+unread k3 "an incomplete record cannot prove the named run absent" "$k3" \
+  "Intake's CI record of $k3_at is not complete and holds no CI run named contracts, so whether one is there is not known yet."
+
+runs_at k3 "a copied passing run whose observations are unresolved" "$k3_sha" \
+  "$(check_run 9112 contracts success | jq -c '[.unresolved = true]')"
+results k3 "$k3"
+unread k3 "an unresolved passing observation proves no pass" "$k3" \
+  "Intake's CI record holds observations of CI run contracts at $k3_at that differ, and no read has settled them, so its conclusion is not known yet."
+
+runs_at k3 "a passing copied run while GitHub refuses check-runs reads" "$k3_sha" \
+  "[$(check_run 9110 contracts success)]"
+results k3 "$k3"
+derived k3 "the copy still derives its pass while GitHub would refuse the read" c-ci pass \
+  "$k3_sha" success 301 "$ci_words"
+check_run_reads k3 "count the check-runs reads with a passing copy and GitHub refusal"
+expect k3 "the passing answer sent GitHub no check-runs request" '{}' '.check_runs'
 
 runs_at k3 "two runs of contracts: the lower id failed, the higher passed" "$k3_sha" \
   "[$(check_run 9120 contracts failure), $(check_run 9121 contracts success)]"
@@ -834,7 +887,12 @@ derived k5 "the failed run prints fail at the head" c-ci fail "$first_sha" failu
 runs_at k5 "the run concluded success again" "$first_sha" "[$(check_run 9401 contracts success)]"
 stage_head k5 "$k5" 401 "$moved_sha" open
 results k5 "$k5"
-unconcluded k5 "the head moved to a commit the run does not cover prints no result" c-ci absent \
+unread k5 "the moved head with no copied revision is unread" "$k5" \
+  "Dispatch's copy of intake's CI record holds no revision of $moved_sha, the head of $driven_repo#401 yet, so the CI runs there are not known."
+
+runs_at k5 "a complete empty copied record at the moved head" "$moved_sha" '[]'
+results k5 "$k5"
+unconcluded k5 "a complete empty record proves the named run absent" c-ci absent \
   "No CI run named contracts is on $moved_sha, the head of $driven_repo#401." "$ci_words"
 
 runs_at k5 "the run concluded success at the moved head" "$moved_sha" \

@@ -15,6 +15,7 @@ import {
 import { connectedDot, documentEditor, paste, placeCaret } from "./editor";
 import { fakeGithubCheckRunReads, seedFakeGithub } from "./fake-github-helpers";
 import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -511,11 +512,10 @@ A retracted pass stands for nothing.
 const ciRun = "ci-ok";
 
 /** Seeds an issue whose Verification document holds one check CI proves, `c-ci`, which names
- *  the CI run `ciRun`, and the issue's open pull request 7 at `secondHead`, whose head carries
- *  the one check run `run` in the fake GitHub. The harness runs with NATS disabled and the
- *  results read only reads the heads Dispatch holds, so the head is staged as the
- *  `pull_request` envelope would have stored it: one `pull_request_heads` row, attributed to the
- *  issue by its title. */
+ *  the CI run `ciRun`, and the issue's open pull request 7 at `secondHead`. With NATS disabled,
+ *  SQL stages the attributed pull request head and Dispatch's copied CI revision with `run`.
+ *  The fake keeps the pull metadata for comparison reads but refuses check-runs reads, so only
+ *  the copied run can prove the check. */
 async function seedCICheck(
   title: string,
   run: { conclusion: string; output: { title: string; summary: string } }
@@ -534,20 +534,7 @@ Every check of the document is listed.
   });
   await seedFakeGithub({
     [repository]: {
-      check_runs: {
-        [secondHead]: [
-          {
-            check_suite_id: 41,
-            completed_at: "2026-11-12T10:00:00Z",
-            conclusion: run.conclusion,
-            html_url: `https://github.com/${repository}/actions/runs/40/job/9001`,
-            id: 9001,
-            name: ciRun,
-            output: run.output,
-            status: "completed",
-          },
-        ],
-      },
+      check_run_faults: { [secondHead]: { status: 500 } },
       contents: "read",
       installation_id: 256,
       pull_requests: "read",
@@ -555,16 +542,26 @@ Every check of the document is listed.
     },
   });
   await sql(
+    "BEGIN",
     `INSERT INTO pull_request_heads (repo, number, head_sha, state, issue_key, attribution_source, title, checked_at)
-     VALUES ('${repository}', 7, '${secondHead}', 'open', '${issue.key}', 'title_body', '${issue.key} the tab', now())`
+     VALUES (${sqlLiteral(repository)}, 7, ${sqlLiteral(secondHead)}, 'open', ${sqlLiteral(issue.key)}, 'title_body', ${sqlLiteral(`${issue.key} the tab`)}, now())`,
+    `INSERT INTO ci_heads (repo, head_sha, revision, settled, complete, revision_at)
+     VALUES (${sqlLiteral(repository)}, ${sqlLiteral(secondHead)}, 1, true, true, now())`,
+    `INSERT INTO ci_head_checks
+       (repo, head_sha, app_id, check_run_id, app_slug, check_suite_id, name, status,
+        conclusion, completed_at, url, output_title, output_summary, revision)
+     VALUES (${sqlLiteral(repository)}, ${sqlLiteral(secondHead)}, 15368, 9001, 'github-actions',
+             41, ${sqlLiteral(ciRun)}, 'completed', ${sqlLiteral(run.conclusion)},
+             '2026-11-12T10:00:00Z', ${sqlLiteral(`https://github.com/${repository}/actions/runs/40/job/9001`)},
+             ${sqlLiteral(run.output.title)}, ${sqlLiteral(run.output.summary)}, 1)`,
+    "COMMIT"
   );
   return issue;
 }
 
-// SLOW(>=2s): 2.6 s - a project, its default repository, a Verification document, a staged pull
-// request head and a seeded fake GitHub, before one load of the tab, whose results read mints a
-// token and reads the head's check runs from that fake. The floor the first row of this file
-// pays is most of it.
+// SLOW(>=2s): a project, its default repository, a Verification document, a staged pull request
+// head and copied CI run, and a fake GitHub that refuses check-runs reads, before one load of
+// the tab. The browser draws the result derived from the copy.
 test("a check with ci_check shows the pass its CI run concluded at the issue's open head", async ({
   browser,
 }) => {
@@ -576,12 +573,6 @@ test("a check with ci_check shows the pass its CI run concluded at the issue's o
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const answers: string[] = [];
-    page.on("response", (response) => {
-      if (new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/results`) {
-        answers.push(response.url());
-      }
-    });
     await page.goto(`/issues/${issue.key}/verification`);
     const check = page.getByTestId("verification-check");
     await expect(check).toHaveCount(1);
@@ -605,20 +596,15 @@ test("a check with ci_check shows the pass its CI run concluded at the issue's o
       `At the head of pull request 7 ${secondHead}`
     );
 
-    // Each answer of the results route read the head's check runs once, one page of one run.
-    await expect
-      .poll(
-        async () => (await fakeGithubCheckRunReads())[repository]?.[secondHead] === answers.length
-      )
-      .toBe(true);
-    expect(answers.length).toBeGreaterThan(0);
+    // The displayed pass came from the copy, without a GitHub check-runs read.
+    expect(await fakeGithubCheckRunReads()).toEqual({});
   } finally {
     await alice.close();
   }
 });
 
-// SLOW(>=2s): 2.6 s - the same seeding and the same one load of the tab as the row above, with
-// the fake's run skipped rather than passed.
+// SLOW(>=2s): the same seeding and the same one load of the tab as the row above, with the
+// copied run skipped rather than passed.
 test("a check with ci_check whose CI run was skipped says its run proved nothing", async ({
   browser,
 }) => {
@@ -639,6 +625,7 @@ test("a check with ci_check whose CI run was skipped says its run proved nothing
     await expect(check).toHaveAttribute("data-pass-stands", "no");
     await expect(check.getByTestId("verification-result")).toHaveCount(0);
     await expect(check.getByTestId("verification-check-no-results")).toHaveCount(0);
+    expect(await fakeGithubCheckRunReads()).toEqual({});
   } finally {
     await alice.close();
   }

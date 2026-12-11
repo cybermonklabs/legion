@@ -57,11 +57,11 @@ interface FakeGithubRepo {
  * `check_runs` and `workflow_runs` (keyed by commit sha), answer the issue
  * header's GitHub link; `pulls` also answers GitHub's issues read of the same
  * number, which a reference card makes for a pull request's address, with its
- * `title` and `body`; `check_runs` also answers the results read of a check
- * CI proves, which takes a run's `completed_at`, `html_url` and `output` (each
- * answered as GitHub answers a run that has none when unset), and
- * `check_run_faults` (keyed by commit sha) makes that commit's check-runs read
- * answer `{status}` or wait `{hold_ms}` before answering. `commits` names the
+ * `title` and `body`; `check_runs` takes a run's `completed_at`, `html_url` and
+ * `output` (each answered as GitHub answers a run that has none when unset).
+ * Results reads use copied CI records instead. `check_run_faults` (keyed by
+ * commit sha) makes that commit's check-runs read answer `{status}` or wait
+ * `{hold_ms}` before answering. `commits` names the
  * commits the repository holds with nothing else attached to them, beside the
  * commits those fields imply: a result is refused `400 RESULT_COMMIT_UNKNOWN` at
  * any other 40-hex commit, so a row recording one names it here. A deployed server

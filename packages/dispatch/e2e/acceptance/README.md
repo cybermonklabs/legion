@@ -165,51 +165,53 @@ DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE DEV_SIG
   bash packages/dispatch/e2e/acceptance/write-guards.sh
 ```
 
-`e2e/acceptance/ci-check.sh` drives a check that CI proves the same way, through the HTTP API and
-the same real CLI: a `check` block carrying `ci_check`, which names the GitHub check run that
-proves it. It has one section for each of the checks `k1` to `k5` of the Verification document of
-the work that added it, and each runs that check's `run` and asserts its `negative_control`:
+`e2e/acceptance/ci-check.sh` drives a check that CI proves through the HTTP API and the real CLI.
+A `check` block carrying `ci_check` names the GitHub check run that proves it.
+Both results routes derive CI from `ci_heads` and `ci_head_checks` alone, with no GitHub check-runs request.
+Sections `k1` to `k5` cover:
 
-- `k1`: a check with `ci_check` is stored and `dispatch doc-read` reads it back; the documents API
-  refuses `400 INVALID_CI_CHECK` each of the four writes that break a rule, naming the block and
-  the rule, and stores nothing of them: `ci_check` beside a `run`, `ci_check` with a `when` of
-  `after_merge`, `ci_check` with no `negative_control`, and `ci_check` added to a check that
-  holds a recorded result. A `ci_check` on a fresh block id is stored, and a new block under the
-  old id is refused again. A check carrying neither `ci_check` nor `run` is stored as before. A
-  document socket that declares schema version 3 is admitted with the scope `readonly`, and one
-  that declares the version the server's manifest declares with `read-write`
-  (`e2e/acceptance/socket-scope.ts`, the Hocuspocus frames the browser sends). The live editor's
-  half of `k1` is the browser row of `e2e/verification.e2e.ts`.
-- `k2`: `dispatch results` answers the check with the result of the named run at the issue's open
-  pull request head: the run's name, conclusion, output and URL, and a pull-request body line that
-  names the run and no recorder. A failed run prints `fail`, and `check_results` holds no row for
-  either block. The head of the merged pull request still answers. Three such checks at one head
-  cost one check-runs read (`GET /__fixture/requests`), an open head is read before an older
-  merged one, an issue with no such check reads no check runs, and a summary of 2,500 runes is cut
-  to 2,000.
-- `k3`: the eleven outcomes of the run, among them the fake GitHub's `500` and a read the fake
-  holds 12 s, past the server's own 10 s deadline, which therefore takes 10 s of the run. Two runs
-  of one name are decided by the higher id, in both orders of their conclusions.
-- `k4`: a tester's and an implementer's result for a check CI proves are refused `409
-  CHECK_PROVED_BY_CI`, naming the block and the run; the same call against an ordinary check is
-  recorded and `dispatch results` shows it.
-- `k5`: the whole line the reviewer's gate reads (verdict, commit, role and where the commit
-  stands), then a failed run, a head moved to a commit the run does not cover, and a head the fake
-  GitHub serves that Dispatch's own head record does not hold yet.
+- `k1`: a check with `ci_check` is stored and `dispatch doc-read` reads it back.
+  The documents API refuses `400 INVALID_CI_CHECK` each of the four writes that break a rule, naming the block and the rule, and stores nothing of them: `ci_check` beside a `run`, `ci_check` with a `when` of `after_merge`, `ci_check` with no `negative_control`, and `ci_check` added to a check that holds a recorded result.
+  A `ci_check` on a fresh block id is stored, and a new block under the old id is refused again.
+  A check carrying neither `ci_check` nor `run` is stored as before.
+  A document socket that declares schema version 3 is admitted with the scope `readonly`, and one that declares the version the server's manifest declares with `read-write` (`e2e/acceptance/socket-scope.ts`, the Hocuspocus frames the browser sends).
+  The live editor's half of `k1` is the browser row of `e2e/verification.e2e.ts`.
 
-Its inputs are all required: `DISPATCH_URL`, the bearer, `PROJECT`, `FAKE_GITHUB_PORT` (the fake
-GitHub the server reads), `DATABASE_URL` (the server's own database) and `DEV_SIGNIN_LOGIN` (a
-document socket admits a person alone, so the sockets of `k1` sign that person in). The harness
-runs with NATS disabled, so no `pull_request` event stores a pull request head: the script stages
-each head with `psql` as one `pull_request_heads` row attributed to its issue, and gives the fake
-one repository holding the same pull requests and each head's check runs, replacing every
-repository the fake served. That repository is `PROJECT`'s default where it has one, and
-otherwise one of the run's own, which is no project's default. Before its first result, the run
-gives its own session the tester role of `k1`'s issue, as `verification.sh` does, since `k4` reads
-the tester's pass back by the role Dispatch stores. It writes nine issues in
-`PROJECT` and closes every one of them, also when a check fails; on exit it deletes the rows it
-staged and empties the fake. Against `bun run dispatch:local`, with the URL, the fake GitHub's
-port and the database it prints:
+- `k2`: `dispatch results` answers the check with the result of the copied named run at the issue's open pull request head: the run's name, conclusion, output and URL, and a pull-request body line that names the run and no recorder.
+  Both results routes return the derived run's id, role, App slug, run name and commit.
+  A failed run prints `fail`, and `check_results` holds no row for either block.
+  The head of the merged pull request still answers.
+  Three such checks at one head send GitHub no check-runs request (`GET /__fixture/requests`).
+  An open head is read before an older merged one, an issue with no such check reads no check runs, and a summary of 2,500 runes is cut to 2,000.
+
+- `k3`: the copied run's conclusions, including `success`, `neutral`, `skipped`, `cancelled`, `timed_out` and an unknown conclusion, and a run still in progress.
+  A complete record with no named run answers `absent`.
+  The named run is selected among more than 100 copied runs without a GitHub check-runs request.
+  Two runs of one name are decided by the higher id, in both orders of their conclusions.
+  A head with no copied revision, an incomplete record with no named run, and an unresolved named run each answer `unread`/`read_failed`, with no result and an unknown pass, through both results routes.
+  A passing copied run still derives its pass while the fake GitHub refuses check-runs reads.
+
+- `k4`: a tester's and an implementer's result for a check CI proves are refused `409 CHECK_PROVED_BY_CI`, naming the block and the run.
+  The same call against an ordinary check is recorded and `dispatch results` shows it.
+
+- `k5`: the whole line the reviewer's gate reads (verdict, commit, role and where the commit stands), then a failed run.
+  Moving the head to a commit with no copied revision answers `unread`/`read_failed`, with no result and an unknown pass.
+  A complete empty copied record at that head then answers `absent`.
+  A passing copied run at the moved head decides the result even while the fake GitHub serves a different head.
+
+Its inputs are all required: `DISPATCH_URL`, the bearer, `PROJECT`, `FAKE_GITHUB_PORT` (the fake GitHub the server reads for pull metadata and commit checks), `DATABASE_URL` (the server's own database) and `DEV_SIGNIN_LOGIN` (a document socket admits a person alone, so the sockets of `k1` sign that person in).
+The harness runs with NATS disabled, so no `pull_request` event stores a pull request head, and no intake revision reaches the copy.
+The script stages each head with `psql` as one `pull_request_heads` row attributed to its issue.
+`runs_at` stages an exact copied-evidence fixture atomically in `ci_heads` and `ci_head_checks`, replacing that run-owned head's previous fixture and cascading its old checks, statuses and suites.
+This fixture replacement is not a production omission-deletion rule: production revisions retain omitted checks.
+The fake keeps the pull metadata and bare commits for unrelated comparison and header reads, but refuses the staged heads' check-runs reads.
+It serves one repository, replacing every repository the fake served.
+That repository is `PROJECT`'s default where it has one, and otherwise one of the run's own, which is no project's default.
+Before its first result, the run gives its own session the tester role of `k1`'s issue, as `verification.sh` does, since `k4` reads the tester's pass back by the role Dispatch stores.
+It writes nine issues in `PROJECT` and closes every one of them, also when a check fails.
+On exit it deletes the pull request rows it staged and only this run's repository/SHA keys from `ci_heads`, including unknown heads its reads enrolled, cascading checks, statuses and suites.
+It also empties the fake.
+Against `bun run dispatch:local`, with the URL, the fake GitHub's port and the database it prints:
 
 ```bash
 DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
