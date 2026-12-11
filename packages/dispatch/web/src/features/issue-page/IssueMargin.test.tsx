@@ -5195,8 +5195,11 @@ async function drawAssigneeHeader(): Promise<() => Promise<void>> {
 // finds no header to watch, so it watches the body for one drawn later, and lists Assignee once
 // a header that draws the assignee's control is on the page, though that is no commit of Add's.
 // Parent's entry reaches no control of the page, so Add is drawn before then with Parent alone.
-// The header's control is a single pick's trigger, named through `aria-labelledby`, which Add
-// finds by the same words in `CONTROL_NAME_ATTRIBUTE`.
+// The menu stays open while the header is drawn, and Add is pressed no more: each commit of Add
+// reads the page, so a press after the header would list Assignee with no observer at all, and
+// here only Add's observers, which see the header drawn after it, update the open menu. The
+// header's control is a single pick's trigger, named through `aria-labelledby`, which Add finds
+// by the same words in `CONTROL_NAME_ATTRIBUTE`.
 test("Add lists Assignee once a header drawn after it draws the assignee's control", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -5213,17 +5216,13 @@ test("Add lists Assignee once a header drawn after it draws the assignee's contr
       screen.getAllByRole("menuitem").map((entry) => entry.textContent),
       "Add lists other than Parent while no header draws the assignee's control"
     ).toEqual([PROPERTY_LABELS.parent]);
-    await user.click(add);
-    expect(add, "a second press of Add left its menu open").toHaveAttribute(
-      "aria-expanded",
-      "false"
-    );
     removeHeader = await drawAssigneeHeader();
-    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.add }));
-    expect(
-      screen.getAllByRole("menuitem").map((entry) => entry.textContent),
-      "Add lists no Assignee once the header draws the assignee's control"
-    ).toEqual([PROPERTY_LABELS.parent, PROPERTY_LABELS.assignee]);
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole("menuitem").map((entry) => entry.textContent),
+        "Add lists no Assignee once the header draws the assignee's control"
+      ).toEqual([PROPERTY_LABELS.parent, PROPERTY_LABELS.assignee])
+    );
   } finally {
     view.unmount();
     await removeHeader?.();
