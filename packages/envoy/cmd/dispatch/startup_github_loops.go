@@ -50,7 +50,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 		attempts := store.NewGitHubReadAttempts(database.Pool)
 		recordGitHubRead = attempts.Record
 		gitHubReadCopy = &githubreads.Copy{}
-		// Woken cache.
+		// Woken loop keeping this process's copy of GitHub read attempts.
 		go gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default())
 	}
 
@@ -80,8 +80,10 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	}
 	// The interval is the pass's own bound as well as the loop's period: a pass ends on that
 	// bound with the heads it did not reach still unread for the next, so the loop's lease is
-	// free when the next pass is due. ciInstance is filled in once serve registers this process,
-	// and each pass records its counts in ci_reconcile_passes under the id it then holds.
+	// free when the next pass is due. A test process can end its passes at its own give-up instead
+	// (DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, below). ciInstance is filled in once serve
+	// registers this process, and each pass records its counts in ci_reconcile_passes under the id
+	// it then holds.
 	ciInstance := &registeredInstance{}
 	// The CI reconciler's writers share one verify requests watch for the process's life.
 	ciVerifyWatch := newCIVerifyWatch()
@@ -105,6 +107,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 			slog.Info("dispatch: CI reconcile trusts no tester or architect runs and leaves out no verdict App's check suites: both verdict App settings are unset; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID. It still records only the suites of GitHub Actions or of no App")
 		}
 		reconciler.GitHubReads = recordGitHubRead
+		reconciler.PassDeadline = boot.CIReconcilePassDeadline
 		// ciReconcileFirstTick selects when the loop first tries to run a leased pass.
 		ciReconcileFirstTick := duty.TickAfterInterval
 		if boot.CIReconcileAtStart {
@@ -122,7 +125,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 		// own (VerifyLeases), so a pass with nothing to answer takes no lease connection and logs
 		// nothing, and a reconcile pass that runs for minutes holds none back.
 		reconciler.VerifyLeases = ciVerifyLeases
-		// Timer that stays: RunWoken schedules the verify poll without a notification wake.
+		// Woken loop: RunWoken schedules the verify poll without a notification wake.
 		go duty.RunWoken(ctx, duty.WokenLoop{
 			MinGap: cireconcile.VerifyInterval,
 			Pass:   reconciler.Verify,

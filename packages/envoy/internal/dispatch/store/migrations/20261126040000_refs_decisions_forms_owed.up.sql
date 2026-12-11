@@ -35,8 +35,9 @@
 -- migration after it holds one table's own (20261117025900's precedent).
 -- kept for one release: decisions-ref-repair
 --
--- It touches no row; its census answers `0`. The release before neither reads nor writes the new
--- tables directly; the triggers relay its work.
+-- It touches no row. The release before neither reads nor writes the new tables directly;
+-- the triggers relay its work.
+-- replaces: 20261126040000_refs_decisions_forms_owed.up.sql sha256:08969810f30da0c7e7d407406237cd02c37230f4fb6a1e73dfb101a74d78b476
 
 create table refs_decisions_forms_owed (
   kind text not null check (kind in ('comment', 'ask', 'message', 'artifact')),

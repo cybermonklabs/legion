@@ -27,8 +27,9 @@
 --
 -- Two new tables no earlier release names: nothing existing is read or rewritten, and the release
 -- before this one neither reads nor writes them, so this rolls (internal/dispatch/store/README.md,
--- "A migration must leave the release before it able to read and write the schema") and the
--- census answers 0. Its identifier is a UTC timestamp; `migrationid` requires one, not an order:
+-- replaces: 20261119050006_rewrites_and_definitions.up.sql sha256:d5ac7c96950d68e7594ecb002b8cbb074b20fb013a656e0542bb34a41643109a
+-- "A migration must leave the release before it able to read and write the schema").
+-- Its identifier is a UTC timestamp; `migrationid` requires one, not an order:
 -- migrations main took since sort after it, and the runner applies every version
 -- schema_migrations does not record, so a database that ran those first applies this one at its
 -- next boot (internal/dispatch/store/migrate_out_of_order_test.go).

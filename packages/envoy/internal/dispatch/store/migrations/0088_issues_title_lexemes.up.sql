@@ -34,7 +34,8 @@
 --
 -- Migrations `0088_issues_title_lexemes` and `0089_issues_title_lexemes_backfill` store the title
 -- lexemes that the duplicate-title check reads (`api/duplicates.go`). Neither migration refuses a
--- row; both censuses answer `0`.
+-- replaces: 0088_issues_title_lexemes.up.sql sha256:59dd863557c638b7314f18d6ac249ab988b790229f7ead68e7e6ae2d7cf7a420
+-- row.
 alter table issues add column title_lexemes text[] not null default '{}';
 
 create function title_lexemes(title text) returns text[]

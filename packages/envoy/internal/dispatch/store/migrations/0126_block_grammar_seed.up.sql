@@ -9,7 +9,8 @@
 -- A write of a text the seed has already owed still waits until the seed commits, since its trigger
 -- meets the `(kind, id)` key the seed has inserted and not yet committed. A writer touching two
 -- such texts in the reverse of the seed's order can deadlock with it (`40P01`), which the migration
--- runner (`internal/pgmigrate`) does not retry. The census answers `0`: the only table this
+-- replaces: 0126_block_grammar_seed.up.sql sha256:6cf7238a69c7e93429a50153cb2ed72fb8153a7738a36fa223b22108d9ba6241
+-- runner (`internal/pgmigrate`) does not retry. The only table this
 -- migration writes is one `0121` creates in the same release, and the rows this migration inserts
 -- are new work owed, not a rewrite.
 insert into block_grammar_owed (kind, id)

@@ -7,7 +7,8 @@
 -- This migration attaches `block_grammar_owe` to `messages`, `after insert or update of body`. The
 -- predicate requires `issue_key` to be set. A build that predates the grammar does not index the
 -- owed rows itself. Adding the trigger takes `SHARE ROW EXCLUSIVE` on `messages` alone; a write
--- waits while a read does not. It touches no row; its census answers `0`.
+-- waits while a read does not. It touches no row.
+-- replaces: 0125_messages_block_grammar_trigger.up.sql sha256:07171be3ec41e46379a6c3eee64b65796a7f5e9c60ecbbacd9e0dd1f53698c31
 create trigger messages_block_grammar_owed after insert or update of body on messages
   for each row when (new.issue_key is not null and new.body like '%#b-%')
   execute function block_grammar_owe('message');

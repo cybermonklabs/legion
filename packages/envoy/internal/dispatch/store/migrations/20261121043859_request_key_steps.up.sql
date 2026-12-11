@@ -36,10 +36,10 @@
 -- EXCLUSIVE for the short transaction of the migration, so a keyed request's claim waits behind
 -- it while a read does not; otherwise nothing existing is read or rewritten. The release before
 -- this one neither reads nor writes the table, so the two roll side by side
--- (`internal/dispatch/store/README.md`), and the census answers 0
--- because the table holds no row at this schema. Rolling back past it is an image rollback alone.
+-- (`internal/dispatch/store/README.md`). The table starts empty; rolling back past it is an image rollback alone.
 -- The identifier is the UTC moment this file was created, as every migration past the numbered
 -- series is named.
+-- replaces: 20261121043859_request_key_steps.up.sql sha256:e7b60a5712caf50541651547f5a37eedc87820212163ba8e22b70046f6d112d3
 create table request_key_steps (
     id bigint generated always as identity,
     login text not null,

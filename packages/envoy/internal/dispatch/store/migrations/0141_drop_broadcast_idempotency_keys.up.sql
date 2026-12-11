@@ -15,6 +15,7 @@
 -- lock for the instant the migration's transaction lasts, and pgmigrate.LockTimeout bounds the
 -- wait for it: a broadcast read or send waits that instant.
 --
--- Its census answers `0`. It follows `0139_related_checks` and `0140_issue_embedding_spec`, which
+-- replaces: 0141_drop_broadcast_idempotency_keys.up.sql sha256:50046add49aac8b12426baef8563dafe657f8fb31c3d29c60213aca382ba1265
+-- It follows `0139_related_checks` and `0140_issue_embedding_spec`, which
 -- already use the preceding migration numbers.
 drop table broadcast_idempotency_keys;

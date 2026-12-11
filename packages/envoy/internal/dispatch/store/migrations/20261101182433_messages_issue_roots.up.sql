@@ -12,8 +12,9 @@
 -- A plain `create index`, as every migration's is (the runner applies each inside one
 -- transaction, where `concurrently` cannot run): the build holds `SHARE` on messages while it
 -- reads the table, so a message write waits for it and no read does. The census of 2026-10-30
--- gives messages 5,810 rows and 20 MiB, far under the limit that refuses a deploy.
+-- measured messages at 5,810 rows and 20 MiB.
 --
 -- `messages_issue_roots` keys `messages (issue_key, created_at, id)`. Before it, the scans took
--- 15.8 s of database time in the 24 hours to 2026-10-30 22:00Z. The migration's census answers `0`.
+-- 15.8 s of database time in the 24 hours to 2026-10-30 22:00Z.
+-- replaces: 20261101182433_messages_issue_roots.up.sql sha256:f3bcc966f7747a8a5040c03c42d1e5a9d79a6504c646e682ddba0d3fdf0e4961
 create index messages_issue_roots on messages (issue_key, created_at, id);

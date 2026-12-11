@@ -1,5 +1,6 @@
 -- 20261120222732_block_refs_to_source.up.sql
 -- replaces: 20261120222732_block_refs_to_source.up.sql sha256:5ea47ad00d7f3fc69fc7a783131d90b85509c6eafc8085190e665dad9c8b70b0
+-- replaces: 20261120222732_block_refs_to_source.up.sql sha256:1eece8e30b75f12483d33d93e45abefe3f14d593e7b7c8d1cede3d4c3367d28d
 -- block_refs_to_source keys block_refs by a link's target and the document whose block holds it:
 -- (to_kind, to_id, ((artifact_id)::text)). It takes the place of block_refs_to (0121), which keys
 -- (to_kind, to_id) alone, and 20261120222733 drops that index after this one. refs.Edges' in read
@@ -20,26 +21,21 @@
 --
 -- The build is plain, in the runner's one transaction, and not concurrent. It takes SHARE on
 -- block_refs, which waits only for writers and holds them off, for one scan of the table.
--- Production runs one replica of the app under Recreate, and the boot migrates before it listens,
--- so nothing writes block_refs while the one pod boots and the build's time is time Dispatch is
--- down either way; where two builds serve at once, the earlier build's writes of block_refs wait
+-- This was written for a one-replica Recreate rollout, with boot migrating before listening,
+-- the build's time was downtime either way. Where two builds serve at once, the earlier writes wait
 -- for that one scan. A concurrent build scans the table twice, and first waits for every
--- transaction with an older snapshot, up to pgmigrate.LockTimeout on each of
--- pgmigrate.LockTimeoutAttempts, behind a statement the stopped pod can leave running for longer:
+-- transaction with an older snapshot under pgmigrate.IndexBuildLockTimeout, with retries governed
+-- by the run's shared budget (internal/pgmigrate/doc.go). A stopped pod can leave a statement running:
 -- refs.Edges' read of graph_edges took 22.3 s per call in production on 2026-11-20.
 --
--- The census admits the plain build only while block_refs, with its indexes and TOAST, is under
--- pgmigrate.CensusTableLimit (1 GiB), and refuses it above that, in the census taken before the
--- deployment moves. Above the limit the build is to take the concurrent form instead:
--- `-- pgmigrate:non-transactional` and `create index concurrently if not exists`, alone in its
--- file, as 20261114081435 is.
+-- A later index can instead use a marked single-statement CREATE INDEX CONCURRENTLY IF NOT EXISTS
+-- to avoid holding off ordinary writes during its scan, as 20261114081435 does.
 --
 -- Production later used two replicas under `strategy: RollingUpdate`, overlapping old and new pods.
 -- Where both builds serve, the build's scan holds off the earlier pods' writes to `block_refs`, and
 -- the paired drop holds back their reads and writes while its exclusive lock is queued, up to
--- `120s` for that statement's lock wait on each attempt. After the drop, `block_refs` keeps one
--- index of targets.
+-- the SQL's own lock_timeout on each attempt, subject to the runner's selective budget-cut watch.
+-- After the paired drop, block_refs keeps one index of targets.
 --
--- The pre-deploy census is `pgmigrate.Census` (`envoy-dispatch census`). Both migration census
--- queries answer `0`: neither index operation refuses or rewrites a row.
+-- Neither index operation refuses or rewrites a row.
 create index block_refs_to_source on block_refs (to_kind, to_id, ((artifact_id)::text));

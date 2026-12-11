@@ -54,7 +54,7 @@
 -- first.
 -- After a rollback to the release before the relay keeps writing a row for each source that
 -- release settles, which the next release drains.
--- Its census answers `0`.
+-- replaces: 20261206140100_refs_forms_store_relay_trigger.up.sql sha256:05ac619f399f213016365f861a54fbc4fa6667a9eb83d2004c8ba5b59120c250
 
 create or replace function refs_store_forms_relay() returns trigger language plpgsql as $$
 begin

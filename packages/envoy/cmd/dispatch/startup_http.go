@@ -45,6 +45,12 @@ func (state *startupState) prepareServer() {
 	})
 
 	routesHandler, background := routes.New(appCtx)
+	if err := background.PrepareOpenAPI(); err != nil {
+		slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
+		cancel()
+		waitIntakes()
+		os.Exit(1)
+	}
 	postSystemMessage.Store(&background.PostSystemMessage)
 	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
@@ -206,7 +212,8 @@ func (state *startupState) serve() {
 	if embedder != nil {
 		embedderIdentity = embedder.Identity()
 	}
-	// Timers that stay: joinRegistry starts the registry prune and startup announcement timers.
+	// joinRegistry starts this process's heartbeat, prune loop and startup announcer;
+	// registry.go classifies each start.
 	registration, err := joinRegistry(ctx, database, processes.Instance{
 		Commit:           buildCommit,
 		DashboardBuild:   dashboardBuild.Build,

@@ -46,6 +46,17 @@ a text with no whitespace before the cut is found by none of its own.
 An issue's key is always indexed whole.
 Meaning search, where an embedder is configured (below), ranks by the embedding of a window of neighbouring blocks, not by the text's search vector, so it can still return such a text for a query whose words the vector does not hold, and it names the block of the window that ranks highest for the query (`block_id` on the hit).
 
+**Meaning search of the present reads no comment or document window.**
+Comments and documents have no vector index of their own kind, as issues, asks and messages have (migrations `20261206023335` to `20261206023337`).
+A comment or document meaning arm would read every vector of its kind or walk `embeddings_cosine`, which holds every kind's vectors; on a production-sized corpus that read alone outlasts the [meaning statement's bound](/legion/dispatch/reference/limits/).
+Until those kinds have their own indexes, present-time search and the related-item check leave their meaning arms out (`searchMeaningUnindexedKinds` in `internal/dispatch/api/search.go`).
+They find issues, asks and messages by meaning and words, but comments and documents by words alone, with no `block_id` or `#b-` anchor on those hits.
+An issue, ask or message matched by meaning can therefore rank above a comment or document holding the query's words.
+The [answerer's searches](/legion/dispatch/server/answering-a-question/) use these same present-time statements (`goingSearch`).
+With an embedder configured, a present-time search whose `kind` names only comments, documents or both runs the keyword statement: no embedding call, no meaning slot, no `degraded` mark, and the `keyword` shape on its request line and record.
+With no embedder, it still answers `degraded: embedder_unavailable`.
+A search at a past time (`as_of`) still reads comment and document windows by meaning.
+
 The [issue heap migration header](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261205093459_issues_fillfactor.up.sql) owns the fillfactor rationale, HOT/GIN behavior and measurements.
 
 **A search at a past time reads the keyword table.**
@@ -72,7 +83,8 @@ Each vector records its embedder's identity in `embeddings.model`, `us.cohere.em
 An issue's write enqueues its text through its table's trigger (0073, as 0140 replaced it) in the same transaction.
 Every other kind is embedded in windows of its blocks, written through `embeddings_enqueue_window`, which also deletes the owner's windows the new set does not name.
 No write writes them: a document's version write and a comment's, a message's or an ask's own write record the blocks and mark their owner owed its windows in the same transaction, and the block-index tick's window arm writes them within a tick, in a transaction of its own.
-So a write holds its owner's lock for its own rows alone, and a comment's and a document's windows, and so their meaning-search hits, appear one reconciliation tick after the write rather than within it (INFRA-988).
+So a write holds its owner's lock for its own rows alone, and a comment's and a document's windows appear one reconciliation tick after the write rather than within it.
+A search at a past time reads those windows by meaning; a search of the present does not until their kinds have vector indexes of their own.
 A window holds at most 1,200 characters of block text, a heading starts a new one, and its text is the context that gives those blocks their meaning - the document's title and the heading above, the issue's title for a comment or a message, the question for an ask's part - and then the blocks themselves, so a passage at the end of a long document carries a vector of its own.
 The [block-index tick](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/block_index.go) writes the windows of every owner whose blocks a write recorded since it last windowed it, gives windows to every owner that holds blocks and no window of them, and, once an owner's window carries a vector of its current text, deletes that owner's whole-text embeddings row.
 An issue's text is its title and its spec, the latest version of its primary document (its title alone while that is blank), and a new version of the spec queues the issue again through `0140`'s trigger on `artifact_versions`, so meaning search, and the related-item check below, find an issue with a terse title by what its spec says.
@@ -189,9 +201,16 @@ A number alone is the one form that costs a read of its own (`searchOwnIssueKeys
 Each leg keeps its best `contracts.SearchKindDepth` (100) hits:
 the answer's `total` counts every match of every kind, and `reachable` the hits the pages can return, so an `offset` at or past `reachable` answers no hits with both counts.
 Meaning search can walk a vector index for each kind.
-For issues, asks and messages, a walk that stops before its candidate limit is replaced by an exact sort of the same qualifying rows.
+For issues, asks and messages, a walk that stops before its candidate limit checks whether more rows qualify.
+If the walk already covers the qualifying rows, its scored rows are reused; otherwise an exact sort replaces it.
+The scope check reads at most one more qualifying row than the walk returned, without scoring the vectors.
+The exact sort computes each row's vector distance once.
 The candidate limit is 100 issues or 1,000 ask or message windows, before each window arm keeps an item's nearest window.
 A short walk does not reduce those arms' candidate count below the exact sort's count.
+Meaning statements inline the one-row query-parameter CTE and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
+Window arms that join an owner before the candidate limit use a primary-key lookup, so a join does not compare every window with every owner.
+This changes no candidate limit or ranking; keyword-only statements keep their existing query-parameter evaluation and plan-cache policy.
+The related-item check's cross-project ask read uses the same fallback.
 `?kind=`, repeated once per kind wanted (`issue`, `document`, `comment`, `ask`, `message`), ranks, counts and pages those kinds alone, so `results`, `total`, `reachable`, `limit` and `offset` are the named kinds' rows, in the keyword path and in the meaning one alike;
 a request naming no kind searches every kind, as the route always has.
 The filter runs in the one CTE both statements open with, before anything is ranked, counted or paged, so a kind left out takes no place in a page and is in no count.

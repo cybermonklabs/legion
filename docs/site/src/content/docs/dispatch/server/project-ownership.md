@@ -20,9 +20,9 @@ Giving a project to the person who owns it already writes nothing, and the comma
 
 Migration `20261116015736_project_access` gives each project its default assignee as owner where that person has signed in.
 An insert that names no owner, every project create included, takes its default assignee as owner (`projects_owner_from_default`).
-A project whose default assignee had never signed in when the migration ran would keep no owner, so the migration's census counts such projects, and a count above `0` refuses the deploy.
-Repair them before it, on the release still serving: give each a default assignee who has signed in with `PUT /api/v1/projects/{key}/default-assignee`, then deploy again.
-They are listed there by the query `20261116015736_project_access.census.sql`'s header gives:
+A project whose default assignee had never signed in when the migration ran keeps no owner.
+Before deployment, give each such project a default assignee who has signed in with `PUT /api/v1/projects/{key}/default-assignee`.
+This query lists them:
 
 ```sql
 select key, default_assignee from projects p

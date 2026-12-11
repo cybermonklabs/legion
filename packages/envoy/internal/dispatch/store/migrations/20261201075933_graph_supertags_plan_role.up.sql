@@ -1,6 +1,7 @@
 -- 20261201075933_graph_supertags_plan_role.up.sql
 -- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:de1fcf5c1e8dd0b683c085cf48a98a88396baadceba41fb4b4d94f35ff9dcc3a
 -- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:0f2a971b7207506d42078f7ddf5f633fd3c7495bd5bb046dea57f7ad8d1cee0c
+-- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:021303c354bdbc00931b34df4341a67f70b489676b10f23037179bcf66f1dccb
 --
 -- The block schema moves from version 12 to 13. `pmdoc/schema/blocks.json` gives the schema an
 -- eighth typed block type, `plan_role`, declared last, after `reading`, whose content is `block+`
@@ -28,29 +29,17 @@
 -- which moves every block type to 12, so the runner, which applies the pending migrations in
 -- ascending order, runs it after that one on every store, and it moves them from 12 to 13.
 --
--- It is written after the store's backfill, as 20261123080000 is, and in the same shape: the
--- migration census admits a write of graph_nodes or graph_tuples above its table limit only as a
--- bounded write, so this migration writes each node and its tuples as literal rows, with no `on
--- conflict`, and each type or attribute node it changes by an update of its primary key to a
--- literal. It needs the census's size exemptions, which a pending `create extension` takes from
--- every later pending migration, so, as 20261127114415 does, it sorts above
--- 20261125125703_btree_gin, whose release note requires its release to be applied before any
--- release that holds a later migration. It also sorts above
--- 20261129073743_pull_request_window_facts, whose `create sequence`, a statement of a kind off the
--- census's keep-on list, takes the same exemptions from every later pending migration while it is
--- pending. Over a store where 20261129073743 is pending, the census therefore refuses this
--- migration where graph_nodes or graph_tuples is above its limit, so this migration's release note
--- requires legion-envoy-v35.69.0, the first release that holds 20261129073743, to be applied
--- first. The rows are stated here rather than read from the file, since a migration states what
+-- It is written after the store's backfill, as 20261123080000 is, and writes each node and its
+-- tuples as literal rows, with no `on conflict`, and each changed type or attribute node by an
+-- update of its primary key to a literal. The rows are stated here rather than read from the file,
+-- since a migration states what
 -- the database held at one version and must not change when the file does;
 -- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds what it leaves to the file.
--- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
--- after a backfill, with the census at a one-byte limit, and
--- TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs it over a
--- backfilled store of the release before (releaseBeforePlanRole in
--- cmd/dispatch/supertag_nodes_test.go), where this file, 20261201081635 and 20261201193844 are
--- the three pending type migrations. The census at a one-byte limit must admit each for bounded
--- writes, and the store they leave must build the file's schema. The runner
+-- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file after a
+-- backfill. TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs it over a
+-- backfilled store of the release before (releaseBeforePlanRole in cmd/dispatch/supertag_nodes_test.go),
+-- where this file, 20261201081635 and 20261201193844 are the three pending type migrations, and
+-- holds the resulting schema to the file. The runner
 -- applies each file once, in one transaction, and the triggers of 20261109051232 announce the
 -- change at its commit; its inserts are not repeatable, so it joins no second run (typeMigrations
 -- in cmd/dispatch/supertag_nodes_test.go), and a run by hand stops at its first insert, on
@@ -76,8 +65,6 @@
 -- type node to what `20261129151022` left, with the version raised and `creatable_since` raised
 -- for `decision` and `reading` as described above.
 --
--- `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` runs `pgmigrate.Census`
--- for this file after applying the migrations through `20261129073743`.
 
 -- The type node. Its attributes are what the seed builds for a type of the file, with what
 -- 20261115130000 adds for a type that says from which version a build reads and creates it:

@@ -16,16 +16,12 @@
 -- release that carries this migration holds every migration through 20261121060636 and none
 -- after it: v34.11.0 to v34.11.4 on 2026-11-23. A deployment may have run `backfill-graph-store`
 -- on any of them, which fills graph_nodes and graph_tuples with a node and its tuples for every
--- comment, block and block reference it holds. Above the migration census's table limit the
--- census admits a write of either table only as a bounded write, and so this migration writes
--- nothing else: the node and its tuples as literal rows, with no `on conflict`, and each block
--- type's supertag node by an update of its primary key to a literal. The type migrations before
--- the backfill (20261109051232, 20261113230000 and 20261115130000) read their rows back off
--- graph_nodes with `insert … select`, `where not exists` and `on conflict … do update`, which the
--- census refuses
--- there. cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs
--- this file after a backfill, with the census at a one-byte limit, and holds what it leaves to the
--- file.
+-- comment, block and block reference it holds. This migration writes the node and its tuples as
+-- literal rows without `on conflict`, and updates each type's supertag by its primary key to a
+-- literal. Earlier type migrations read rows back with INSERT SELECT and upsert; these literal
+-- writes preserve everything the backfill added.
+-- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it after a backfill
+-- and holds the resulting schema to the file.
 --
 -- It runs once, as the runner applies every file: its inserts are not repeatable, so it joins no
 -- second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A second run all the same
@@ -55,9 +51,9 @@
 -- sentinel 0, and its rows carry a writer of their own, so a reader of the store can tell them
 -- from the seed's.
 --
--- Apply `20261115130000` first. The updates admitted by the `boundedWrites` rule in
--- `pgmigrate.Census` set each type node's whole `attributes` to the values the earlier type
--- migrations left, with the version moved to 5.
+-- Apply `20261115130000` first. Each update sets its type node's whole `attributes` to the
+-- earlier type migrations' values with the version moved to 5.
+-- replaces: 20261123080000_graph_supertags_plan_task_steps.up.sql sha256:bfed178763a3fee6a73fcc9022f57215c008cf501ef6d176e0190b9ce08d315f
 
 -- The attribute node. Its id is `<supertag>/<store name>`, and its attributes are what the seed
 -- builds for an attribute of the file: the attribute's own JSON, `{"kind": "string", "since": 5,

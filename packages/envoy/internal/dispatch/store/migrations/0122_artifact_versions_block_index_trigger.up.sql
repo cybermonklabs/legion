@@ -9,8 +9,8 @@
 --
 -- The `after insert` trigger on `artifact_versions` calls `document_block_versions_owe` for each
 -- version carrying markdown. Adding the trigger takes `SHARE ROW EXCLUSIVE` only on
--- `artifact_versions`; a version write waits behind it while a read does not. It touches no row;
--- its census answers `0`.
+-- `artifact_versions`; a version write waits behind it while a read does not. It touches no row.
+-- replaces: 0122_artifact_versions_block_index_trigger.up.sql sha256:5e58d0b593929625cf85acf71c4decc14230a62c0da11f7c428dd9c189902ff1
 create or replace function document_block_versions_owe() returns trigger language plpgsql as $$
 begin
   insert into document_block_versions (artifact_id, version) values (new.artifact_id, null)

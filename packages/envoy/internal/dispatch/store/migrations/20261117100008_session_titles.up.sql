@@ -16,8 +16,8 @@
 --
 -- One new table: nothing existing is read or rewritten, and the release before this one neither
 -- reads nor writes it, so the two builds run over it together
--- (`internal/dispatch/store/README.md`). The census answers 0, and
--- rolling back past it is an image rollback alone.
+-- (`internal/dispatch/store/README.md`). Rolling back past it is an image rollback alone.
+-- replaces: 20261117100008_session_titles.up.sql sha256:8d08d9f281b330f108a601fe5ce21182491a8629a9f895a99d19498c610e2b09
 --
 -- `delivery.ResolveSessionTitles` makes one `session_id = any($1)` read of `session_titles_pkey`
 -- for a page's whole list. The measured `distinct on` read before #3517 used three projects and

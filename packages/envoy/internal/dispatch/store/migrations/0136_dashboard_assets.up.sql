@@ -30,7 +30,8 @@
 -- rollback is an image rollback alone
 -- (`internal/dispatch/store/README.md`).
 --
--- Its census answers `0`. The preceding release still served its own pages from its image. An image
+-- replaces: 0136_dashboard_assets.up.sql sha256:73b298f39e6b2c48a44f452158d436c9ade6fd94b0acf7becd52e4883b464df0
+-- The preceding release still served its own pages from its image. An image
 -- rollback leaves these tables in place for the next release that uses them; that release's boot
 -- prunes unused assets subject to `dashboard.Prune`'s build retention rule.
 create table dashboard_builds (

@@ -1,5 +1,6 @@
 -- 0058_artifact_versions_search_trigger.up.sql
 -- replaces: 0058_artifact_versions_search_trigger.up.sql sha256:03987b77eb7622ed7c0201275578c0d7e6ca8c3bacb2a5c1332e4c7fc79954bc
+-- replaces: 0058_artifact_versions_search_trigger.up.sql sha256:0c6b5a27b8dcb864e6aa2bdd71e0af7c326a38b617974204bc192d07fcd755b5
 -- LEGION-465 part 3 of 7: artifact_versions.search is filled by a trigger, not generated.
 --
 -- The generated column cannot take the new expression in place on Postgres 16 (SET EXPRESSION is
@@ -10,7 +11,7 @@
 -- (to_tsvector('english', regexp_replace(markdown, '(?s):::ask\{.*?:::', '', 'g'))) with
 -- search_text applied. No application code writes search. Its own migration, so the transaction
 -- holds this table's ACCESS EXCLUSIVE lock alone, for milliseconds, and never while waiting for
--- another table's; 0062 re-indexes the rows the new expression changes.
+-- another table's; 0062 re-indexes every regex-matching candidate, even if its vector stays the same.
 --
 -- 0010 wrote that expression with coalesce(markdown, '') and 0019 rewrote it without, so today a
 -- binary version - whose markdown is NULL - has a NULL vector, every function in the expression
@@ -22,9 +23,8 @@
 -- table. `0062` re-indexes only rows with runs of sixteen or more underscore-joined segments, under
 -- `ROW EXCLUSIVE`.
 --
--- The censuses for `0056`–`0061` answer `0`: neither the function nor the trigger migrations refuse
--- or rewrite a row. The census for `0062` counts only the candidate rows whose stored vector the
--- new expression changes.
+-- Neither the function nor trigger migrations `0056`–`0061` refuse or rewrite a row.
+-- `0062` rewrites every regex-matching candidate to recompute its vector, even if the vector stays the same.
 alter table artifact_versions alter column search drop expression;
 create function artifact_versions_search() returns trigger language plpgsql as $$
 begin

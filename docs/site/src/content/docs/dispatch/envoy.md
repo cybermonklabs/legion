@@ -108,7 +108,10 @@ names the sender and the hook target's type and id. The body's signature covers 
 quoted: the `github sender` line `target_type`, `target_id` and `delivery`
 (`target_type="integration" target_id="5341240"`), the `github published` line `target_id`,
 `delivery` and `key`, the key being built from the delivery, and the `github mention detected`
-line `delivery`.
+line `delivery`. A merge group's `github published` line also names, after `resent`, the group's
+head and base SHA and ref and a destroyed group's reason, quoted as the envelope's payload holds
+them (`head_sha`, `head_ref`, `base_sha`, `base_ref` and `reason`, which is `reason=""` for
+`checks_requested`).
 
 When a repository has been renamed, the listener publishes each of its events a second time under
 the former name, for every pair `ENVOY_GITHUB_REPOSITORY_RENAMES` configures as
@@ -281,9 +284,11 @@ The listener's publish route (`POST /v1/messages/publish`) and send route
 (`POST /v1/messages/send`) take the sources `dispatch` and `github` from almost no caller, since a
 session shows a message under either as Dispatch's delivery or as GitHub's event. The publish
 route refuses a body whose `source` is `dispatch` or `github` with `400` naming `source`, on every
-topic, before any refusal of the topic. Its one exception is Dispatch's delivery of a post
-(`dispatch_post`), which it takes from Dispatch's own verified principal alone (below). It still
-refuses a topic under `notifications.dispatch.` or `notifications.github.` with `400` naming
+topic. Of the refusals of the topic, only those of a field that needs a role topic (`keep_for`,
+`connected_only`, `dispatch_post`) answer first. Its two exceptions are Dispatch's delivery of a
+post (`dispatch_post`) and a role publish under source `dispatch` that asks for a keep time
+(`keep_for`), each of which it takes from Dispatch's own verified principal alone (below). It
+still refuses a topic under `notifications.dispatch.` or `notifications.github.` with `400` naming
 `topic`, under any other source. The send route refuses source `github` with `400` naming
 `source`, and takes source `dispatch` only from a request whose identity token proves Dispatch's
 principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and every caller of a listener that
@@ -334,7 +339,7 @@ role comes back to take it. A sender that keeps its own queue can send `keep: fa
 With no live holder and no successful handoff, the listener then returns `404` with reason
 `unclaimed` or `holder_lapsed`. A keep that fails usually returns the same refusal.
 By default, an otherwise eligible role publish receives `404` when no live session holds the role,
-no handoff succeeds, and the request names neither a `source_session` nor a `dispatch_post`.
+no handoff succeeds, and the request names no `source_session`, no `dispatch_post` and no `keep_for`.
 The error says why the listener kept nothing: no session could receive a dead letter.
 For these publishes the listener reads the holder from the leaders of the role and session buckets.
 A lagging copy of either bucket cannot cause a refusal of a message that a live holder can take.
@@ -345,7 +350,7 @@ If the kept copy expires, no sender receives a dead letter.
 The setting does not change Dispatch's `dispatch_post` delivery, which can be kept without a source session.
 Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that field.
 Other callers receive `403`.
-It is the one publish the route takes under the source `dispatch`.
+With a role publish that asks for a keep time (`keep_for`, below), it is one of the two publishes the route takes under the source `dispatch`.
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
 The one failed keep that is not a `404` is a
 keep while the stream does not capture the role's kept lane `notifications.envoy.kept.role.<role>`,
@@ -390,6 +395,26 @@ Either way the forward to the live holder is stored on
 the holder's inbox, and it counts as delivered once the stream has stored it, so a holder that
 restarts or loses its connection gets the forward once when it is back. No session answers a
 receipt for one.
+Dispatch can ask for a keep time of its own on a role publish and on a send it marks with a role:
+`keep_for`, a Go duration such as `3h` or `90m`, a whole number of minutes from 1 minute to 3
+hours. The listener takes that field from Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`)
+alone, and answers `403` naming it to every other caller, and to every caller of a listener that
+names no Dispatch principal. A publish to a topic that is not a role's and a send with no role are
+refused `400` naming `keep_for`, and so is a value that does not parse, is not a whole number of
+minutes, or is below 1 minute or above 3 hours, whose refusal names both bounds. When no live
+session holds the role and no Legion daemon takes the message, the listener keeps it for that time
+though it names no `source_session`, and answers `202` with `kept_until` at the end of that time; a
+marked send whose role's claim names the target while the target is not live is kept the same way.
+Each keep time has a kept lane of its own, `notifications.envoy.kept.for.<minutes>.role.<role>`,
+so a message ends at its own end and never waits behind one kept for longer. A session that holds
+the role live before then is handed the message, and a session that takes the role from it before
+it read the message is handed it in turn, with the same keep time. When the time ends with no
+session taking it, the listener stores an expiry notice for Dispatch with the send's own dedupe
+key and the keep time (below), and sends no dead letter. A repeat of the send's key while its
+message is kept stores nothing new and names the first `kept_until`. A request with no `keep_for`
+keeps the message for one hour on the role's default lane.
+A role publish can also set `connected_only: true`, as a send can: when no live session takes the
+publish, it is refused `409`, with nothing handed off and nothing kept.
 A send or a role publish that no live session takes can go to a stopped Legion agent's daemon
 instead. Where the Legion agent registry names the target session (for a role, the role's newest
 session) and the answering record of its project last said it answers, the listener hands the
@@ -410,9 +435,10 @@ session whether its issue has left the workflow or not. A message handed off rai
 report, and costs its sender
 what its publish stored, as a send's own publish does. For a role the registry holds no entry
 for, the listener keeps the message for the role's first holder and wakes the role. A kept copy
-that Dispatch answers for, a copy Dispatch's outbox kept or a copy of a publish that names a
-Dispatch post, can end with no session taking it: its hour ends, or the role's live holder does
-not take its delivery mode. The listener then stores an expiry notice for
+that Dispatch answers for, a copy Dispatch's outbox kept, a copy of a publish that names a
+Dispatch post or a copy kept for a time Dispatch asked (`keep_for`), can end with no session
+taking it: its hour or its keep time ends, or the role's live holder does not take its delivery
+mode. The listener then stores an expiry notice for
 Dispatch. When the listener had begun to forward the copy and never confirmed that forward, the
 notice says so (`forward_unconfirmed`), because the holder may already have the message. An edge
 listener hands nothing off: its grant
@@ -580,6 +606,10 @@ notification topic.
 with `include=unresponsive`; `GET /v1/registry/<session_id>` answers for one and takes the same
 selector, so without it an `unresponsive` session is a `404` that still names that session's
 `state` and `last_seen`.
+`GET /v1/sessions?ids=<id>,<id>` lists only the named sessions, in the same rows and under the
+same selector, and leaves out an id that names no session it would list. It takes at most 200
+distinct ids (`listenerwire.MaxSessionQueryIDs`), and refuses more with `400` naming the bound and
+`ids`, and a request that sends `ids` more than once with `400` naming `ids`.
 Besides each session's id, title, directory, topics and roles, each answer carries the
 session's `state` and its `last_seen`, and the plugin the
 session registered through, which every registration sends:
@@ -808,12 +838,14 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE` | Also accept Kubernetes service-account tokens from that issuer for that audience. Set both or neither. The listener reads the issuer's discovery document in the background and when such a token needs it, never before it starts: while the issuer cannot be read, the listener serves everything else and answers such a token `503` with `Retry-After`, so its caller tries again. A listener started then still becomes ready, so watch `/healthz`'s `oidc` field or the `envoy_listener_oidc_issuer_discovered{issuer="cluster"}` gauge, which read `false` and `0` until the issuer is read. |
 | `ENVOY_OIDC_ACCOUNTS` | The service accounts whose tokens the OIDC pair admits, as `system:serviceaccount:<namespace>:<name>` subjects separated by commas or spaces. Unset or empty, every account the issuer signs for is admitted; a value that names no account, only spaces or commas, refuses startup, and so does a stray comma that leaves an entry empty. Any pod of a cluster can get a token for any audience, so set it on a listener that takes no shared token. |
 | `ENVOY_OIDC_GOOGLE_AUDIENCE`, `ENVOY_OIDC_GOOGLE_ACCOUNTS` | Also accept a Google identity token that Google signed for that audience, for a caller that runs on Google Cloud and holds no Kubernetes token, such as a Cloud Run service. The accounts are service account addresses separated by commas or spaces; the token must name one of them, with its address verified, so the caller asks its metadata server for the token with `format=full`. Set both or neither. Google's discovery document is read as the issuer's above: while it cannot be read, such a token is answered `503` and the listener serves everything else, and `/healthz`'s `google` field and the gauge's `issuer="google"` series report it. |
-| `ENVOY_DISPATCH_PRINCIPAL` | Dispatch's own account: a `system:serviceaccount:<namespace>:<name>` subject the OIDC pair admits, or a Google service account address the Google pair admits. A listener Dispatch sends through must name it, and Dispatch must present its own identity to that listener (`ENVOY_ACCOUNT_TOKEN_FILE`, or `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` on Google Cloud), or Dispatch sends no direct message through the listener's send route: every Dispatch send carries the source `dispatch`, which `/v1/messages/send` takes only from a request whose token proves this account. A message to a session that no store of the listener knows still goes, since Dispatch publishes it on the session's subject itself (`queueForUnknownSession`). Other callers that send source `dispatch` get `403` naming `source`, as do all callers while this value is unset. Only a send whose token proves this account may carry `role`. Other callers that send `role` get `403`, as do all callers while this value is unset. If the role moved to another live holder, the listener keeps the message for that holder and answers `202` with `kept`. If the role has no live holder, no Legion daemon takes the send, and the send names no `source_session`, the listener keeps nothing and answers `404` with `role_not_kept`. The publish route's `404` omits the code. If the send names a `source_session`, the listener keeps it and answers `202`. A role publish may name `dispatch_post` only from this account too. The start log's `listener role marks:` line names this account as the one caller whose send may carry `role` and source `dispatch`, or no caller while this value is unset. A value no configured identity pair can prove prevents startup. |
+| `ENVOY_DISPATCH_PRINCIPAL` | Dispatch's own account: a `system:serviceaccount:<namespace>:<name>` subject the OIDC pair admits, or a Google service account address the Google pair admits. A listener Dispatch sends through must name it, and Dispatch must present its own identity to that listener (`ENVOY_ACCOUNT_TOKEN_FILE`, or `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` on Google Cloud), or Dispatch sends no direct message through the listener's send route: every Dispatch send carries the source `dispatch`, which `/v1/messages/send` takes only from a request whose token proves this account. A message to a session that no store of the listener knows still goes, since Dispatch publishes it on the session's subject itself (`queueForUnknownSession`). Other callers that send source `dispatch` get `403` naming `source`, as do all callers while this value is unset. Only a request whose token proves this account may carry `role` (on a send), `dispatch_post` (on a publish) or `keep_for` (on either). Other callers that send one of these fields get `403`, as do all callers while this value is unset. If the role moved to another live holder, the listener keeps the message for that holder and answers `202` with `kept`. If the role has no live holder, no Legion daemon takes the send, and the send names neither a `source_session` nor a keep time (`keep_for`), the listener keeps nothing and answers `404` with `role_not_kept`. The publish route's `404` omits the code. If the send names a `source_session` or a keep time, the listener keeps it and answers `202`. The start log's `listener role marks:` line names this account as the one caller whose send may carry `role` and source `dispatch`, or no caller while this value is unset. A value no configured identity pair can prove prevents startup. |
 | `ENVOY_ALLOWED_HOSTS` | Comma-separated host names or addresses, with no port, that a listener with no bearer serves `/v1` to besides loopback. Set it to each name clients reach such a listener by, such as a forward to it. |
 | `ENVOY_NATS_REPLICAS` | The deployment's replica count, a whole number from 1 to 5; default `1`. The listener creates the `ENVOY_NOTIFICATIONS` stream and its buckets with this many copies and raises one it finds with fewer, at start and every 30 seconds after ([Keeping the stream](#keeping-the-stream)). More than 1 needs a clustered NATS: a single server refuses it, and the listener then exits at start with an error naming the variable. Any other value refuses startup. Give every Envoy program of a deployment the same value: a clustered deployment sets it in every listener and in Dispatch's server. |
 | `ENVOY_STREAM_MAX_BYTES` | The `ENVOY_NOTIFICATIONS` stream's size limit, a positive whole number of bytes. Once the stream holds that much it refuses every new message and keeps every one it holds, which leaves only when it is 72 hours old, and the sender gets an error it can retry: the listener answers a GitHub webhook `503`, which Dispatch's redelivery sweep has GitHub send again (on a doubling backoff, until GitHub records the delivery or 72 hours after its first failed attempt); Dispatch's outbox retries its event; an agent's send or publish fails with `stream ENVOY_NOTIFICATIONS is full`. Size the limit above what the stream takes in 72 hours at its busiest, with room to spare. Unset, the listener creates the stream with no limit and keeps a limit the stream already has; set, it raises a smaller limit, or none, to its own at start and every 30 seconds, and never lowers one ([Keeping the stream](#keeping-the-stream)). A limit larger than the NATS server can reserve makes the listener exit at start with an error naming the variable. Give every Envoy program of a deployment the same value: a clustered deployment sets it in every listener and in Dispatch's server. |
 | `ENVOY_SENDER_MESSAGES_PER_MINUTE` | How many messages one agent session may send through this listener in a minute, sends and publishes together: a whole number from 0 to 60000. Unset, blank or `0` sets no limit. A message past the limit is answered `429` with a sentence that says when the session can send it again ([The sender limit](#the-sender-limit)). Any other value refuses startup with an error that names the variable. |
 | `ENVOY_SENDER_MESSAGE_BURST` | How many of those messages one session may send at once: a whole number of 1 or more. Unset, it equals the rate. Set with no rate, or with a rate of `0`, it refuses startup, and so does any other value. |
+| `ENVOY_CONSUMER_NAMES` | How the listener names its session consumers and its own durable: `fixed`, the default and the value when unset, keeps `s-<session id>` and `listener-<machine id>`; `fresh` gives each creation a new name, which a selection record in the `envoy_session_consumers` bucket names, and refuses every consumer call until that bucket, its sentinel and the cutover's marker exist. `/healthz` reports it as `consumer_names`. Any other value refuses startup. The listener beside Dispatch, which connects as Dispatch's NATS user, stays `fixed` until that user's grant reads the bucket (Dispatch's fresh-names change adds the read): run `fresh` before that and its start's durable check is refused and it exits; and run the session consumers' convert before that, and its refused read of the marker counts as no marker, so it creates its converted `listener-<machine id>` again. |
+| `ENVOY_LISTENER_ROLE` | `host` for a host's listener, which connects as the NATS user that host's sessions share; unset otherwise. Such a listener runs fixed names for good and reads no cutover marker, and refuses `ENVOY_CONSUMER_NAMES=fresh`. Any other value refuses startup. |
 | `ENVOY_SESSION_LIVE_WINDOW` | How long after its last registration a session reads `live`, as a Go duration; default `5m`. Past it the session reads `unresponsive`, which is not dead ([Live, unresponsive, gone](#live-unresponsive-gone)). It is also how long a role claim stands renewed after its holder's last registration: a claim renewed inside it is kept, and the process that holds it keeps the role. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value. |
 | `ENVOY_SESSION_GONE_HORIZON` | How long after its last registration a session reads `unresponsive` before it reads `gone`, as a Go duration; default `1h`. The role claim reaper releases a claim only once its holder's session is `gone`, and then only when nobody renewed that claim inside the live window; the one claim it releases while its holder's session still answers is one a hand-back marked. An unsubscribe, a deregistration and an edge listener's registration release a claim as well ([Live, unresponsive, gone](#live-unresponsive-gone)). Keep it below the session bucket's maximum age (`ENVOY_SESSION_MAX_AGE`), or a record the bucket expires first reads `gone` before the horizon. A listener whose bucket's age is at or below the horizon logs a warning at its start. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value: a horizon only the listener carries has Dispatch count an event sent to a holder the listener still calls `unresponsive`, with nothing sent ([Live, unresponsive, gone](#live-unresponsive-gone)). |
 | `ENVOY_SESSION_REAP_INTERVAL` | How often the session reaper deletes the records of `gone` sessions, and settles the session bucket's maximum age, as a Go duration; default `1m`. |
@@ -1049,7 +1081,8 @@ install it, what each component deploys and which settings it sets.
 
 | Answer | Meaning |
 | --- | --- |
-| `200` `starting` | The listener is still binding its durable consumer. |
+| `200` `starting` | The listener is still binding its durable consumer: with `ENVOY_CONSUMER_NAMES` `fixed`, the default, and with `fresh` once the `envoy_session_consumers` bucket admits consumer calls. |
+| `503` `not_ready` | With `ENVOY_CONSUMER_NAMES=fresh` only: the listener has not bound its durable consumer, and cannot, because the `envoy_session_consumers` bucket is missing, its sentinel `envoy.bucket` is absent, malformed or of another family, or the cutover is not done. The body names `bucket` and `reason`, and `key` for each but the missing bucket (the listener's `startingSelectionHealth`). |
 | `200` `healthy` | Everything answers. The body includes the consumer's lag; `session_max_age`, the `envoy_sessions` bucket's maximum age in use as a Go duration string such as `"2h0m0s"`; `session_gone_horizon`, the gone horizon the listener judges a session record by, in the same form; and `role_claim_repair`, how fresh the listener's copy of the role claims is (below). |
 | `200` `degraded` | A passing key-value failure the listener is retrying, or a role claim view that answers no read: its watcher's first scan has not delivered every claim, so `GET /v1/sessions` and `GET /v1/registry/<session_id>` answer the bus-unavailable `503` until it has. Both repair themselves, so the answer stays `200`. A key-value failure's body carries `status` and `error` alone, and the listener checks nothing after it, so it can stand in front of a lost durable consumer. The role claim view is checked last, after every check that can answer `unhealthy`, and its body keeps the `healthy` body's fields. Also `role claim repair unavailable` when the listener's last full read of the role claims is more than 2 minutes old while the view answers: its body keeps the `healthy` body's fields too, and `GET /v1/sessions` still answers `200` from the copy. Before the first full read completes the view answers no read, so the answer is then `role claim view unavailable`. Also `KV watch rebuild unavailable` when the listener has not rebuilt its key-value watches for a minute after a NATS reconnect: its caches serve what they last held, and the answer stays a `200` because the container health check and the readiness probe both read `/healthz`, so refusing would take out the one listener still serving those caches and replace it with one that rebuilds into the same failure with empty caches. |
 | `503` `unhealthy` | NATS is unreachable, the subscription or a cache watcher stopped, the durable consumer is gone, or the durable consumer is `not bound to this listener's subscription`, which a durable deleted and created again under the listener leaves. `role lane subscription inactive` when the role lane's own connection is down or holds no valid subscription, since no role message is forwarded then. While that lasts, the listener's self-health check logs `self-health probe failed` every 30 seconds, and logs `self-health recovered` once the lane is back; it never restarts the listener for it. An alert should match the line's `msg`: its `error` reads `role lane subscription inactive` alone only while nothing else fails. When the NATS server refused the lane's subscription on a connection that stays up, as a configuration reload that takes the grant away does, each check sends the subscription again, in the shared queue group and then in the machine's, as the lane's start does. So a reload that gives the grant back brings the lane back with no restart, and one that takes away only the shared group's grant leaves the lane in the machine's group. While the grant stays missing, each check costs one subscription, one refusal from the server and one `envoy nats async error` line in each of the two groups, every 30 seconds. `nats credential refused: …`, naming the refusal, while the listener's start waits for NATS to admit its credential (below). |
@@ -1107,10 +1140,12 @@ health check reads it: `503 {"status":"starting"}` until the /v1 gate opens; aft
 `503 {"status":"unavailable","error":"nats unavailable"}` while the bus does not answer, the check
 that turns `/healthz` `503`, and `200 {"status":"serving"}` otherwise, again as soon as the bus
 answers. It reads no store. It is the path for a balancer that sends requests to `/v1`, such as
-the edge listener's, since `/healthz` answers `200` `starting` from the listener's first answer,
-while `/v1` still answers `503`. It also takes a listener whose bus is cut out of the balancer's
-backends, which the pod's readiness does not: GKE's standalone network endpoint groups keep an
-endpoint whose readiness fails.
+the edge listener's, since `/healthz` answers `200` `starting` from the listener's first answer
+while `/v1` still answers `503`: with `ENVOY_CONSUMER_NAMES` `fixed`, and with `fresh` once its
+bucket admits consumer calls; a fresh start that the bucket refuses answers `503` `not_ready`
+instead (the listener's `healthzHandler`). It also takes a listener whose bus is cut out of the
+balancer's backends, which the pod's readiness does not: GKE's standalone network endpoint groups
+keep an endpoint whose readiness fails.
 
 After a NATS reconnect the listener rebuilds the key-value watches its caches read through. A
 rebuild that fails is tried again within seconds, so one that fails and then succeeds inside that
@@ -1134,10 +1169,18 @@ such as through a NATS outage. That answer is "try again", never an empty list: 
 from it is not a session that ended, and neither is one whose row reads `unresponsive`. A read of
 the bucket again keeps every row until it completes.
 
-`GET /v1/interests/?subject=<subject>` lists only the interests whose topics match the subject in
-either name form, stopped sessions included, each matching session once with all its topics. It
-answers the same `refilling` `503` as the whole list, and an edge listener refuses it as it refuses
-the whole list.
+`GET /v1/interests/?subject=<subject>` lists only the interests that follow the subject, stopped
+sessions included, each with only its topics that match the subject, in the spelling the session
+stored them, and leaves out an interest with none. A topic matches when it, or its other name
+form, matches the subject as given, as NATS matches a subscription: the rule by which a message
+published on that subject is delivered. So `notifications.dispatch.issue.TEST.>`, which follows
+every issue of project `TEST` in the project form, matches
+`notifications.dispatch.issue.TEST.TEST-2.marker` and not `notifications.dispatch.issue.TEST-2.marker`.
+`GET /v1/interests/<session_id>?subject=<subject>` answers one session's row with its topics
+narrowed the same way, and `topics` is `[]` when none matches. With no `subject`, or an empty one,
+both answer every topic. The list answers the same `refilling` `503` as the whole list, and an
+edge listener refuses it as it refuses the whole list; at the edge a session reads its own row
+alone, with the topics of its token's projects alone, before the narrowing.
 
 Give the listener about 30 seconds to stop after `SIGTERM`. It stops taking requests, lets
 deliveries in progress finish, then exits with a non-zero code so a restart policy brings it back.

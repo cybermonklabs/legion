@@ -12,7 +12,8 @@
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one
--- (`internal/dispatch/store/README.md`). The census answers 0.
+-- (`internal/dispatch/store/README.md`).
+-- replaces: 20261129073547_merge_window_repositories.up.sql sha256:25011d492ba34f770cc01dd3843690f737b54cac7b791230b87b2c891aabc809
 create table merge_window_repositories (
     repo text primary key,
     default_branch text not null,

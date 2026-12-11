@@ -32,12 +32,12 @@
 -- seeks instead of scanning the open approvals.
 --
 -- Every statement locks asks alone, in this transaction; building the index takes SHARE, so ask
--- writes wait for it. It refuses no stored row (the census says why) and rewrites only the
+-- writes wait for it. It refuses no stored row and rewrites only the
 -- approval blobs it fills in.
 --
--- The normalizing function and trigger are both named `asks_normalize_approval_documents`. The
--- census answers `0`: the preceding approval constraint already requires the fields the backfill
--- copies.
+-- The normalizing function and trigger are both named `asks_normalize_approval_documents`.
+-- The preceding approval constraint already requires the fields the backfill copies.
+-- replaces: 20261102110100_asks_approval_documents.up.sql sha256:cd85af568291d8bcd1287166673592b49ac8262d67b865c6cce41afe7205aaa9
 update asks
 set approval = jsonb_set(approval, '{documents}', jsonb_build_array(jsonb_build_object(
     'artifact_id', approval -> 'artifact_id',

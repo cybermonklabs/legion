@@ -25,14 +25,14 @@
 -- every message and broadcast copy Dispatch sends, and a plain build would hold SHARE on it, which
 -- blocks every write, for the length of a read of the table. A concurrent build takes SHARE UPDATE
 -- EXCLUSIVE, which no ordinary read or write waits on, at the cost of two passes over the table
--- and a wait for the transactions already open; the census exempts it from its table size limit on
--- that ground (pgmigrate's concurrentIndex). A failed build leaves an INVALID index of this name
+-- and a wait for transactions already open. A failed build leaves an INVALID index of this name
 -- on message_deliveries, which the runner drops with DROP INDEX CONCURRENTLY and builds again on
 -- the next boot, recording the version only after a build that finished.
 --
 -- `20261114081436_drop_message_deliveries_session_created` drops the old index after this build.
--- This build uses the `-- pgmigrate:non-transactional` marker in `internal/pgmigrate`. Both
--- censuses answer `0`: an index build and an index drop each refuse and rewrite no row.
+-- This build uses the `-- pgmigrate:non-transactional` marker in `internal/pgmigrate`.
+-- An index build and drop each refuse and rewrite no row.
+-- replaces: 20261114081435_message_deliveries_session_taken.up.sql sha256:3e518de5e89f076e6d5a554314f959f227c735118f283cc825c05d125efb24d4
 create index concurrently if not exists message_deliveries_session_taken
   on message_deliveries (session_id, created_at desc)
   include (message_id, state)

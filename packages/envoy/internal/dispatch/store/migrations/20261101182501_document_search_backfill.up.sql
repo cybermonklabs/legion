@@ -26,8 +26,9 @@
 -- stops on, so a boot after the pass has finished costs this one row and no read of
 -- artifact_versions at all.
 --
--- `document_search_backfill` inserts one progress row and locks only the table it creates; its
--- census answers `0`. The old fill read `insert … select distinct on (artifact_id) … from
+-- `document_search_backfill` inserts one progress row and locks only the table it creates.
+-- replaces: 20261101182501_document_search_backfill.up.sql sha256:d25090c2d9b4857ddb01a0e02ba6dafb31e484075759b65b652e4db80f9bc242
+-- The old fill read `insert … select distinct on (artifact_id) … from
 -- artifact_versions where markdown is not null order by artifact_id, number desc`. The current
 -- owner lock is `store.LockOwner`; the older version writer described above serialized on the issue
 -- row itself.

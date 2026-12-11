@@ -18,16 +18,15 @@
 -- this file describe each twin; the lock comment in
 -- 20261206010101_priority_members_fields_trigger.up.sql explains why they precede shared holders.
 --
--- Locks and pre-deploy census: every statement here is a `set` or `create trigger`, so the
--- pre-deploy census exempts this migration from `pgmigrate.CensusTableLimit` (catalog-only: no row
--- of any existing table is read or rewritten). `create trigger` takes SHARE ROW EXCLUSIVE on
+-- Locks: each statement is a `set` or `create trigger`.
+-- No row of any existing table is read or rewritten. `create trigger` takes SHARE ROW EXCLUSIVE on
 -- `issue_components` (waits for writers only, never for readers), under a 500ms `lock_timeout`
 -- shorter than `deadlock_timeout`, and this migration locks no other existing table: it is a
 -- migration of its own, apart from the twins on `priority_tuples` and on `issues`, for the reason
 -- 20261205103101 is apart from 20261205103100: no transaction holds the lock of one of those tables
 -- while it waits for another's, behind a writer that writes them in the other order and waits on it.
 --
--- Its census answers `0`.
+-- replaces: 20261206010001_issue_components_priority_members_exclusive.up.sql sha256:a3bd2f2e518f0c192acb10ef8febf4f4423f722a452193926c912c010ad74952
 
 set local lock_timeout = '500ms';
 

@@ -118,14 +118,16 @@ It uses the narrowed project scope `read-named`, `read-person` or `read-none` an
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesReadOnly` set, so Dispatch accepts such a token and marks its credential read-only (`model.Credential.ReadOnly`), with its cut (`model.Credential.Cut`).
 A `read-person` token that names its person holds the `person` scope alone, never `approve` or `p0`, and every other read-only broker token holds no OAuth scope.
 A personal token minted with `read` is read-only too (`POST /api/v1/me/agent-tokens` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
-Dispatch serves a read-only token on the reads of its read class and on no other route.
+Dispatch serves a read-only token on the reads of its read class and on the [caller-introspection routes](#caller-introspection), and on no other route.
 Every GET route declares a read class (`routeDecl.Read` in `internal/dispatch/api/routes_table.go`): a read or a GET that writes.
 A read can still record token use, rebuild caches from stored data, or store a [search record](/legion/dispatch/server/search/).
 `register` refuses to mount a table with a GET row that has no class.
-Every other route of the table, and `GET /ws/live`, answers a read-only token `403 READ_ONLY_TOKEN` (`contracts.DispatchReadOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`).
+Every other route of the table but a caller-introspection route, and `GET /ws/live`, answers a read-only token `403 READ_ONLY_TOKEN` (`contracts.DispatchReadOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`).
 A read-only token that carries a cut [reads at that past time](/legion/dispatch/server/reads-at-a-past-time/#read-only-tokens-with-a-cut).
 A `/api/v1` read that answers `as_of` answers it as of its cut, and `GET /api/v1/whoami` and its `/api/v2` successor `GET /api/v2/me` name the cut.
-Every other read, each `/api/v2` read but `GET /api/v2/me` among them, and `GET /ws/live` answer it `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) instead, naming the cut, rather than answer it with the present: no `/api/v2` route answers `as_of`.
+Caller-introspection routes answer it with no cut.
+Every other read and `GET /ws/live` answer it `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) instead, naming the cut, rather than answer it with the present.
+No `/api/v2` route answers `as_of`.
 Both refusals come before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler, so a refused request claims no key and writes nothing but the record of the token's use: a broker token's spent DPoP proof, which the token's verification records before the refusal, or a personal token's last use.
 `GET /api/v1/issues/{key}/results` is a read: a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
 It keeps no answer after its request: it reads the writer's claims and settles of a commit's pull requests, the unseen holds and the default-branch cache without writing any of them, and each of its reads of the stored heads runs the writer's own statement over the stored rows with that request's own answers laid on.
@@ -179,7 +181,9 @@ That person stays inside Dispatch: the result such a token writes names the run'
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesResults` set too, so Dispatch accepts such a token and marks its credential results-only with the run (`model.Credential.ResultsOnly`, `model.Credential.CI`), with no OAuth scope.
 Dispatch serves it on the routes whose declaration states `ResultsScope` (`routeDecl.ResultsScope`, in each route's file under `internal/dispatch/api`), today `POST /api/v1/projects/{key}/results` alone, where a CI job writes the result of a check of the spec files at its commit.
 No `/api/v2` route states it: that route awaits its `/api/v2` route (`testdata/v1-awaiting-v2-routes.txt`).
-Every other route of the table, every `/api/v2` route among them, and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN` with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler.
+It may also call the [caller-introspection routes](#caller-introspection).
+Every other route of the table, every other `/api/v2` route among them, and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN` with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler.
+The refusal's message names the routes of the results list and the caller-introspection routes the server mounts, one text on every route that gives it, `/api/v1` and `GET /ws/live` included.
 A service whose verifier does not set that switch, the Envoy listener among them, answers a results token `401`.
 
 ## Approve-only tokens
@@ -192,7 +196,7 @@ It holds the OAuth scope `approve` alone and the project scope `person`, and nam
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesApproveOnly` set, so Dispatch accepts such a token as its person with the scopes `person` and `approve`, never `p0`, and marks its credential approve-only (`model.Credential.ApproveOnly`).
 Dispatch serves it on the routes its approve list names, the routes whose declaration states `ApproveOnly` (`routeDecl.ApproveOnly`, in each route's file under `internal/dispatch/api`, which `approveList` in `approve_policy.go` reads): every route that needs `approve` less the mint and the change of a personal token (`POST /api/v1/me/agent-tokens`, `PATCH /api/v1/me/agent-tokens/{id}`), whose token would be an approve credential on the box, and with the answer of an approval request.
 Each route on the list is an `/api/v1` route.
-The token may call, on `/api/v2`, the route each of them has as its successor in the route table and no other, so the list is written once and the two versions cannot drift.
+On `/api/v2`, the token may call the [caller-introspection routes](#caller-introspection) and the successor of each listed route, so the list is written once and the two versions cannot drift.
 If a successor route uses the body's `state` to choose the operation, it admits that token only for the states mapped by [`applyApprovePolicy`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/approve_policy.go).
 Any other state such a route declares is `403 APPROVE_ONLY_TOKEN` once the decoder has read the body within the route's bound: after the route's scope, login, project and session checks, and before the authority gate's rules, the keyed layer and the handler (`gateApproveOnlyStates`).
 A state the route does not declare is the decoder's `400 STATE_INVALID`.
@@ -200,6 +204,7 @@ The `/api/v2` document lists the `403` on the operations the token may not call 
 The list is compiled against the route table once, as the table is built (`applyApprovePolicy`), and the table's rows carry what it admits.
 A table the list does not map onto is refused when it is built, so Dispatch does not start: an entry that names a route the table does not mount or names a route twice, a successor that is missing, deleted or not mounted, a state the successor does not declare or a state for a successor that takes none, a state for a successor the decoder does not read, where no state check holds the token, and no state for a successor that takes several operations by state.
 Every other route of the table, and `GET /ws/live`, answers it `403 APPROVE_ONLY_TOKEN` (`contracts.DispatchApproveOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes and everything else it does.
+The refusal's message names both versions' routes of the approve list and the caller-introspection routes the server mounts, one text on every route that gives it, `/api/v1` and `GET /ws/live` included.
 The answer route serves every kind of ask, so `recordAnswer`, which both versions' answers call, refuses such a token the answer of any ask that is not an approval request with the same `403 APPROVE_ONLY_TOKEN`, once the ask's kind is read inside the answer's transaction and before anything is written (`approveOnlyAnswerRefusal`): a question's answer, its free text among it, is no approval.
 The same refusal comes first for a keyed answer: a request that carries an `Idempotency-Key` has the ask's kind read alone, after the route's id is resolved and, on `/api/v2`, after the body is read within its bound and its state is checked, and before the keyed layer looks the key up, claims it or replays what it holds (`gateApproveOnlyAskAnswer`).
 So the token is never handed an answer that another request of its person stored under that key, a saved answer included, and an ask it may not answer claims no key.
@@ -210,6 +215,16 @@ On `/api/v2`, `PUT /api/v2/asks/{id}/state` holds a body that repeats the answer
 On `/api/v1`, an answer that names no `expected_answer_at` to an answered ask is never a no-op: the engine's existing-answer conflict (`409 ASK_CLOSED`) comes before the kind is read.
 Both refuse the write, but not the same way.
 A service whose verifier does not set the switch answers such a token `401`, and the NATS auth service refuses it as `not_a_session`.
+
+## Caller introspection
+
+A caller-introspection route tells a caller what its own credential may do, so every credential class reaches it: its row states `CallerIntrospection` (`routeRow.CallerIntrospection`, in its file under `internal/dispatch/api`).
+`refuseLimitedToken` resolves a personal token as on every route and then runs the route for every caller, so a results token, an approve-only token, a read-only token and one that carries a cut each reach its handler, which applies the credential's own limits inside its answer.
+Such a route answers a token that carries a cut with no cut, and refuses an `as_of` key `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route that declares none does.
+The mark changes neither the route's authentication requirement nor its resource kind, so such a route that is not public still answers a request with no credential `401`.
+[`callerIntrospectionRoutes`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/read_classes.go) defines which routes may state it, and `readClassRefusals` refuses any such route that also declares `CreatesCredential` or `CreatesCredentialStates`.
+The mounted routes and their refusal codes are generated in the [HTTP API reference](/legion/dispatch/reference/api/).
+The `/api/v2` document lists none of the four limited-token codes on such a route's operation (`openAPIOperationCodes`).
 
 ## Job tokens
 
@@ -318,14 +333,17 @@ That token passes the sign-in check, and each write records the token's session 
 Every verifier admits that shape only when its service is a Kubernetes account (`system:serviceaccount:<namespace>:<name>`) and it holds no OAuth scope, as the broker mints it.
 The token has no OAuth scope, so Dispatch refuses a call that requires `person`, `approve` or [`p0`](#p0-priority-scope) with `403 OAUTH_SCOPE_REQUIRED`.
 `GET /api/v1/whoami` answers `sign_in_required` from the same decision this check makes: true for a machine nobody has signed in on whose token may write, and false for every other credential, a job's token and this account token and every read-only token among them.
-The [read-only token gate](#read-only-tokens) refuses a write with `403 READ_ONLY_TOKEN` before the sign-in check, even for a token that names a service but no person.
+A read-only token may name a service and no person, as an account entry's token narrowed to reading does.
+The limited-token gate refuses it with `403 READ_ONLY_TOKEN` before the write layers except on a caller-introspection `POST`, where the token can reach those layers and `signInRequired` returns false.
+Signing a person in does not change what that token can do.
 
 The project check is a no-op for a credential that carries no project
 — a browser cookie, a personal agent token, a Kubernetes service-account token, the shared token, an access token the broker scoped to a person rather than to one project, and a `named` token of an account entry that names no project.
 The session check is a no-op only for a credential that proves no session
 — a browser cookie, a personal agent token, a Kubernetes service-account token and the shared token; every broker-issued token proves its session, and the session check holds it to that session's own rows.
 That is the rule and not a transitional measure: every caller that exists today writes exactly what it wrote before.
-A read-only token may carry a project, as a token narrowed from one scoped to a project does, but none of the three checks reads it, because the read-only refusal answers it first on every mutating route.
+A read-only token may carry a project, as a token narrowed from one scoped to a project does.
+Only a caller-introspection `POST` can take it past the limited-token gate to the write layers.
 A job's `public` token carries no project either, so the project check is a no-op for it, and the session check holds it to the session it proved, as it holds every broker token.
 A job's `named` token carries its one project, and the project check judges it as it judges a person's named token for that project.
 

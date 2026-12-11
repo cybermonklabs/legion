@@ -7,6 +7,7 @@
 -- This migration attaches `block_grammar_owe` to `comments`, `after insert or update of body`. A
 -- build that predates the grammar does not index the owed rows itself. Adding the trigger takes
 -- `SHARE ROW EXCLUSIVE` on `comments` alone; a write waits while a read does not. It touches no
--- row; its census answers `0`.
+-- row.
+-- replaces: 0123_comments_block_grammar_trigger.up.sql sha256:374052dd0714e3046f912b28712c204b35c5efa7bd388338455b6843c9c9d26f
 create trigger comments_block_grammar_owed after insert or update of body on comments
   for each row when (new.body like '%#b-%') execute function block_grammar_owe('comment');

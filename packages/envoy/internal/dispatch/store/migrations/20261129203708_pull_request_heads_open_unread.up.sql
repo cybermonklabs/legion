@@ -22,7 +22,8 @@
 -- a row per pull request Dispatch has seen an event for. It takes ROW EXCLUSIVE on
 -- pull_request_heads and a row lock on each open row until the runner's one transaction commits,
 -- so a head write of an open pull request waits for that commit. It changes no key, so no foreign
--- key is checked. The census answers 0: the migration refuses no row.
+-- key is checked. The migration refuses no row.
+-- replaces: 20261129203708_pull_request_heads_open_unread.up.sql sha256:a5609af35d839437e5d6c198cdae9604b8fc905de1cad7c7a66dd40526581b45
 --
 -- The update clears `pull_request_heads.checked_at` on open rows; rows already null need no write.
 update pull_request_heads set checked_at = null where state = 'open' and checked_at is not null;

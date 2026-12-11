@@ -6,8 +6,9 @@
 -- query's further check that the actor is the answer's user filters the index's rows, since the
 -- planner cannot prove that column-to-column equality from an index predicate.
 --
--- Building the partial indexes takes `SHARE` on `events` and `comments`; the census answers `0`
--- because the migration refuses and rewrites no row.
+-- replaces: 0082_answers_by_person.up.sql sha256:40aba674e3fc7d1c91bdefdbad0cd9db43cfbfffb970881f912930b0d973d992
+-- Building the partial indexes takes `SHARE` on `events` and `comments`.
+-- The migration refuses and rewrites no row.
 create index events_ask_answered_by_user
   on events ((actor->>'id'), created_at desc, id desc)
   where type = 'ask.answered' and actor->>'kind' = 'user';

@@ -1,5 +1,6 @@
 -- 20261127114415_graph_supertags_plan_task_parent.up.sql
 -- replaces: 20261127114415_graph_supertags_plan_task_parent.up.sql sha256:4e32b759bbe38e842c42b27c39682a58688d9c9d5362069bd3a388a018fad21c
+-- replaces: 20261127114415_graph_supertags_plan_task_parent.up.sql sha256:6e5975d596939f60606fc313a8e8d522d8e01d42cfba890f72c204af9e940ff6
 --
 -- The block schema moves to version 7. `pmdoc/schema/blocks.json` gave the `plan_task` type a
 -- fourth attribute, `parent`, a `block[]` declared after `steps` that a build reads from version 7
@@ -15,18 +16,10 @@
 -- Without this one a binary built for version 7 installs version 6, whose `plan_task` declares no
 -- `parent`, so a plan that holds one is a document this build cannot read.
 --
--- It sorts above 20261125125703_btree_gin: a pending `create extension` takes the census's size
--- exemptions from every later pending migration, and this migration needs them, so it needs a
--- store where 20261125125703 is applied already. That migration's release note requires its
--- release (from legion-envoy-v35.4.0) to be applied before any release that holds a later
--- migration, so the store this release meets has it.
---
--- It is written after the store's backfill, as 20261123080000 is, and in the same shape: the
--- migration census admits a write of graph_nodes or graph_tuples above its table limit only as a
--- bounded write, so this migration writes the node and its tuples as literal rows, with no `on
--- conflict`, and each block type's supertag node by an update of its primary key to a literal.
--- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
--- after a backfill, with the census at a one-byte limit, and holds what it leaves to the file.
+-- It is written after the store's backfill, as 20261123080000 is, and writes the node and its
+-- tuples as literal rows, with no `on conflict`, and each block type's supertag node by an update
+-- of its primary key to a literal. TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema
+-- runs this file after a backfill and holds the resulting schema to the file.
 --
 -- It runs once, as the runner applies every file: its inserts are not repeatable, so it joins no
 -- second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A second run all the same
@@ -59,8 +52,6 @@
 -- migrations'.
 --
 -- Apply `20261125125701` first.
--- `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` runs `pgmigrate.Census`
--- for this file after applying the migrations through `btree_gin`.
 
 -- The attribute node. Its id is `<supertag>/<store name>`, and its attributes are what the seed
 -- builds for an attribute of the file: the attribute's own JSON, `{"kind": "block[]", "since":

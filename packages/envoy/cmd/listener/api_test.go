@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -663,15 +664,15 @@ func TestRoleHolderStateIsNamedByEachRoutesAnswer(t *testing.T) {
 			kept.LastSeen != lastSeen || kept.Topic != "notifications.role.reviewer" {
 			t.Fatalf("kept response = %+v, want kept with reason %s, holder %q as %q last seen %d, on the role topic", kept, reason, holder, holderState, lastSeen)
 		}
-		// kept_until is the end of the hour of the copy the stream stored for this message
-		// (keptCopyHourEnd of its store time), the moment a walk starts to drop it: read from the
+		// kept_until is the end of the default hour of the copy the stream stored for this
+		// message, when a walk starts to drop it: read from the
 		// copy itself, which the keep stored before the route answered and which no handover has
 		// moved, since the subtest holds the role's handover guard.
 		item, stored, held := readKeptRoleCopy(t, client, "reviewer")
 		if !held || item.EventID != kept.EventID {
 			t.Fatalf("role reviewer's kept lane holds event %q (any copy: %t), want the copy of event %s the answer kept", item.EventID, held, kept.EventID)
 		}
-		if want := keptCopyHourEnd(stored).UnixMilli(); kept.KeptUntil != want {
+		if want := stored.Add(roleKeepWindow).UnixMilli(); kept.KeptUntil != want {
 			t.Fatalf("kept response names kept_until %d, want %d: the end of the hour of the copy the stream stored at %s", kept.KeptUntil, want, stored)
 		}
 	}
@@ -1976,8 +1977,8 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 	)
 	claimant, observer := trailingListeners(t)
 	// route is POST /v1/roles/set on d, through a handler whose log is the row's own.
-	route := func(d *listenerDeps) (*bytes.Buffer, func(body string) *httptest.ResponseRecorder) {
-		logs := &bytes.Buffer{}
+	route := func(d *listenerDeps) (*logtest.Buffer, func(body string) *httptest.ResponseRecorder) {
+		logs := &logtest.Buffer{}
 		handler := roleSetHandler(d, "test-machine", logging.NewWithWriter("test", logs))
 		return logs, func(body string) *httptest.ResponseRecorder {
 			recorder := httptest.NewRecorder()
@@ -3629,13 +3630,14 @@ func TestPublishHandlerRefusesAnUncapturedNotificationTopicByName(t *testing.T) 
 
 // A dispatch envelope's dedupe key is recognised by every host as the Dispatch event it names, and
 // Dispatch's outbox numbers its keys in sequence, so a key a caller chose there would make a host
-// drop the real event when it arrives. The one dispatch envelope the route takes is Dispatch's own
-// delivery of a post, from Dispatch's own principal (refuseDispatchPost): that publish choosing its
-// key is refused 400 naming dedupe_key and keeps nothing, and the same publish under the key the
-// route mints is kept, the control. Any other publish under source dispatch is refused for its
-// source before its key is read (publisherSourceRefusal), and publishes nothing. The key is still
-// the caller's on any other source: a publish as agent to a team topic under a dispatch- key is
-// taken.
+// drop the real event when it arrives. The route takes two dispatch envelopes, each from
+// Dispatch's own principal alone: its delivery of a post (refuseDispatchPost), and a role publish
+// that asks for a keep time (parseKeepFor). Each choosing its key is refused 400 naming dedupe_key
+// and keeps nothing; a keep-time copy under an outbox-shaped key would otherwise read as Dispatch's
+// outbox copy (bus.ClassifyKeptCopyFor). The post under the key the route mints is kept, the
+// control. Any other publish under source dispatch is refused for its source before its key is
+// read (publisherSourceRefusal), and publishes nothing. The key is still the caller's on any other
+// source: a publish as agent to a team topic under a dispatch- key is taken.
 func TestPublishHandler_RefusesAChosenKeyOnADispatchEnvelope(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
@@ -3681,6 +3683,20 @@ func TestPublishHandler_RefusesAChosenKeyOnADispatchEnvelope(t *testing.T) {
 		t.Fatalf("400 body = %+v", response)
 	}
 	assertNothingKept(t, client, role)
+
+	timedRole := legionclaim.RoleToken("infra", "INFRA-323", "planner")
+	timed := dispatchRolePublish(timedRole)
+	timed.DispatchPost, timed.KeepFor = nil, "3h"
+	timed.IdempotencyKey, timed.DedupeKey = "", "dispatch-1000"
+	refused = publish(true, marshal(timed))
+	response = requireRefusalNaming(t, "Dispatch's role publish with a keep time under a chosen key", refused.Code, refused.Body.String(), http.StatusBadRequest, "dedupe_key")
+	if response.Error != "dedupe_key cannot be chosen for a dispatch envelope" {
+		t.Fatalf("keep-time 400 body = %+v", response)
+	}
+	assertNothingKept(t, client, timedRole)
+	if _, err := client.LastStoredMessage(testwait.Context(t), bus.KeptRoleForSubject(3*time.Hour, timedRole)); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Fatalf("Dispatch's role publish with a keep time under a chosen key: read of its keep-time lane = %v, want nothing stored", err)
+	}
 
 	control := legionclaim.RoleToken("infra", "INFRA-322", "planner")
 	kept := publish(true, marshal(dispatchRolePublish(control)))

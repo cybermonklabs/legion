@@ -3,9 +3,8 @@
 -- INFRA-593: the documents with rows a compaction could fold, one row each, so the hourly
 -- compaction sweep (docs.Service.compactionSweepPass) reads only them. Listing them from
 -- doc_updates itself reads at least one entry per document every hour, by its heap or its primary
--- key, and doc_updates cannot take a migration that would add an index or a column for it: the
--- pre-deploy census refuses a migration that locks a table of 1 GiB or more, and doc_updates may be
--- that large.
+-- key. Keeping the debt in a separate table avoids adding an index or column to the potentially
+-- large doc_updates log.
 --
 -- Every durable append (docs.PgVersioned.appendUpdateTxClass) records its document here, in the
 -- statement that inserts its row, when that row is not the document's first; a document already
@@ -18,13 +17,14 @@
 -- records a document.
 --
 -- The backfill names every document holding more than one row now. It reads doc_updates (ACCESS
--- SHARE, which the census does not count as touching it) and writes only the table it creates.
+-- SHARE) and writes only the table it creates.
 --
 -- The release before this one neither reads nor writes the table. A document that only that release
 -- appends to during the roll, after the backfill, is not named here; the new release's compaction
 -- queue compacts it on its next append or load, and that append names it.
 --
--- The migration refuses and rewrites no existing row; its census answers `0`.
+-- The migration refuses and rewrites no existing row.
+-- replaces: 20261028195714_doc_compaction_owed.up.sql sha256:2187b1a40c5e13f7d67358da39fd2b62efa546f3d18b080bdfb2b4a42ef3d624
 create table doc_compaction_owed (
   artifact_id uuid primary key
 );

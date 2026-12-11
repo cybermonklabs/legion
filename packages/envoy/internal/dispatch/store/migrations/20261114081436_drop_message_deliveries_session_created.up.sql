@@ -13,12 +13,11 @@
 -- code reads, so neither release loses an answer, only a plan choice.
 --
 -- `drop index` takes ACCESS EXCLUSIVE on message_deliveries for the instant it unlinks the index,
--- inside the runner's one transaction; it reads no row of the table and rewrites none. A plain
--- `drop index` - RESTRICT, which is the default, and no cascade - is one of the census's
--- catalog-only shapes (pgmigrate's catalogOnlyStatements), so the census lets it through whatever
--- message_deliveries has grown to, because the time the statement holds its lock does not grow
--- with the table.
+-- inside the runner's transaction; it reads and rewrites no table row.
+-- RESTRICT, the default, drops no dependent object, and the catalog unlink's work does not
+-- grow with the table.
 --
 -- The sent-delivery read covered rows created since an hour before the session's answers window.
--- Both censuses answer `0`: the build and the drop each refuse and rewrite no row.
+-- The index build and drop each refuse and rewrite no row.
+-- replaces: 20261114081436_drop_message_deliveries_session_created.up.sql sha256:479a7bedd768f922e6f3a9d2850859ec293c7373313ab8c6fdfbd9243d3486d3
 drop index message_deliveries_session_created;

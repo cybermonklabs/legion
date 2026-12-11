@@ -1,4 +1,5 @@
 -- replaces: 0117_architecture_sources_per_repo.up.sql sha256:c5994ab4b5b10342c3dff500716de149c9ece176aaacdbf5894a099f58b5a26d
+-- replaces: 0117_architecture_sources_per_repo.up.sql sha256:0addd907cd393b4108905798827c9caa5dfcb1fe14715f31ea92d6b0104b8519
 --
 -- 0117_architecture_sources_per_repo.up.sql — a project imports its components from more than one
 -- repository.
@@ -18,7 +19,7 @@
 -- project's one existing source, and the default is dropped so every later write names its
 -- source. The foreign key validates every component against a source of its project: only a
 -- component written by direct SQL can lack one (the importer writes components under its source's
--- row lock, and the delete route removes them with the source), and the census counts those.
+-- row lock, and the delete route removes them with the source).
 --
 -- This is a stop-the-world migration
 -- (`internal/dispatch/store/README.md`): the earlier release's save
@@ -32,14 +33,14 @@
 --
 -- The primary key of `architecture_sources` moves from `(project_key)` to `(project_key, id)`, with
 -- a unique index on `(project_key, repo)`. The `components` foreign key on `(project_key,
--- source_id)` cascades on delete. The source-before-component locks are held to commit. The census
--- counts the components whose project has no source:
+-- source_id)` cascades on delete. The source-before-component locks are held to commit.
+-- This query counts components whose project has no source:
 --
 --     select count(*) from components c
 --     where not exists (select 1 from architecture_sources s where s.project_key = c.project_key);
 --
--- If the census refuses on one of those rows, delete those rows on the release still serving,
--- before deploying, then take the census again:
+-- If that count is nonzero, delete those orphaned rows on the release still serving before
+-- deploying, then deploy again:
 --
 --     delete from components c
 --     where not exists (select 1 from architecture_sources s where s.project_key = c.project_key);

@@ -40,7 +40,7 @@
 -- Its own migration, as each trigger of 0095-0097 is: `create or replace function` takes ACCESS
 -- EXCLUSIVE on the function's own catalogue row and no lock at all on user_threads, comments, asks
 -- or messages, so the window is one catalogue write and the triggers that call it pick up the new
--- body on their next statement. No row is read or rewritten and the census answers 0.
+-- body on their next statement. No row is read or rewritten.
 --
 -- Measured on this pod's test database: user_threads held 24 rows after the api suite's Inbox
 -- seeds, the largest any one test's database held while
@@ -52,8 +52,8 @@
 -- `20261105093507_user_agent_thread_dismissed_clear` are the Inbox's dismissal: a thread stays in a
 -- person's Inbox, read or not, until they dismiss it.
 --
--- Every census in the run answers `0`, and each up-file names the lock it takes and the row count
--- its window was judged against.
+-- Each up-file names the lock it takes and the measured row count.
+-- replaces: 20261105093501_user_threads_record_dismissed.up.sql sha256:937db1f169749956b0fceffdd344e3da34e3be11d634b7a1e1352e9e84f18cd4
 create or replace function user_threads_record(
   p_thread uuid, p_kind text, p_author_kind text, p_author_id text, p_at timestamptz,
   p_write uuid, p_reply boolean, p_issue text, p_artifact uuid

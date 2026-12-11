@@ -26,7 +26,7 @@
 -- one neither reads nor writes it, which is what a rolling update requires of a migration
 -- (`internal/dispatch/store/README.md`).
 --
--- Its census answers `0`.
+-- replaces: 0150_dpop_proofs.up.sql sha256:4cf7468c4b58e46c9cfd4bb383e1e329f98981f73cf8dccbdc17ffcac3cb0748
 create table dpop_proofs (
   jti text not null,
   htu text not null,

@@ -13,7 +13,8 @@
 -- chain checks that the stored default still names a person who has signed in, and ignores it
 -- when it does not.
 --
--- A plain nullable add: it rewrites no row, refuses nothing, and its census answers 0. The ALTER
+-- replaces: 0116_project_default_assignee.up.sql sha256:1ec5798a41dff7c11180e1bfa88c827f80863851c5594a396cde004d9f315c7d
+-- A plain nullable add: it rewrites no row and refuses nothing. The ALTER
 -- takes ACCESS EXCLUSIVE on `projects` only for the catalog write, so no lock block and no
 -- refusal is needed and the rolling-deploy rule
 -- (`internal/dispatch/store/README.md`) is satisfied by the column being

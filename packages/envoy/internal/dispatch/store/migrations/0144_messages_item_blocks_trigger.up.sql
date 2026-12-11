@@ -14,9 +14,9 @@
 -- precedent).
 --
 -- This migration attaches `item_blocks_owe` to `messages`, `after insert`. The seed reads
--- `messages` once. Readers do not wait behind `SHARE ROW EXCLUSIVE`; writers do. The census answers
--- `0`: the seed inserts owed work into a table `0142` creates in the same release instead of
--- rewriting rows.
+-- `messages` once. Readers do not wait behind `SHARE ROW EXCLUSIVE`; writers do.
+-- The seed inserts owed work into `0142`'s new table instead of rewriting stored rows.
+-- replaces: 0144_messages_item_blocks_trigger.up.sql sha256:444edd008e260a04d294dd12d5c2b46ad01bbf07e424d4f37e9898a02864f005
 create trigger messages_item_blocks_owed after insert on messages
   for each row execute function item_blocks_owe('message');
 

@@ -10,7 +10,8 @@
 -- has its own migration. The trigger's `SHARE ROW EXCLUSIVE` lock makes writes to its table wait;
 -- reads do not.
 --
--- All five censuses answer `0`: `0095`–`0097` create functions and triggers and refuse or rewrite
+-- replaces: 0097_user_threads_messages_trigger.up.sql sha256:5b313cea5a05ab0f0ff39254ffaa40d9c3c2a952f95e7fc59352e6dc299165f9
+-- `0095`–`0097` create functions and triggers and refuse or rewrite
 -- no row, and `0098` and `0099` write only the table `0095` creates.
 create trigger user_threads_message after insert on messages
   for each row execute function user_threads_message();

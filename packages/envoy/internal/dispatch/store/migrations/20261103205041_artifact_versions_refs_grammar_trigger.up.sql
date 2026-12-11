@@ -23,6 +23,7 @@
 -- checks the fields `refs.ScopeOf` uses to resolve `#id` against a document; unchanged text and
 -- scope cite the same targets.
 --
--- These migrations touch no stored row; each census answers `0`.
+-- These migrations touch no stored row.
+-- replaces: 20261103205041_artifact_versions_refs_grammar_trigger.up.sql sha256:9557a80cebd0237736d7721600c4f91508313eb44f5a345ff51b4ce7f02b5f52
 create trigger artifact_versions_refs_grammar_owed after insert on artifact_versions
   for each row when (new.markdown is not null) execute function refs_grammar_owe_version();

@@ -26,10 +26,8 @@
 -- every insert of an ask (api/asks.go), so it keeps opening and editing asks against this schema
 -- while it still serves (`internal/dispatch/store/README.md`).
 --
--- asked_of_at is timestamptz, so the census's catalog-only exemption, which covers a nullable
--- text column alone (internal/pgmigrate/exempt.go, catalogOnlyAlterTable), does not cover this
--- migration and CensusTableLimit applies to asks: one gigabyte of pg_total_relation_size over the
--- table, its indexes and its TOAST (internal/pgmigrate/census.go). asks is far below that bound.
+-- The new asked_of_at column is timestamptz.
+-- replaces: 20261109221325_asks_asked_of.up.sql sha256:d6cc8ea8942027134acff10dd7be14ad15d6ac9a29aa16d49dec4c042fe25f64
 --
 -- Its identifier is the UTC moment it was written, as `migrationid` requires of every migration
 -- past the numbered series, which closed at 0161.

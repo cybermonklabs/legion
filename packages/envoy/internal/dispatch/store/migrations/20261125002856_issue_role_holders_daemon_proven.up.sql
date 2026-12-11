@@ -23,13 +23,13 @@
 -- ALTER takes ACCESS EXCLUSIVE on issue_role_holders, which each publication writes and each read
 -- of an issue's role holders reads, and holds it for the catalog write alone. It must first wait
 -- for each transaction that holds the table: the runner bounds that wait at pgmigrate.LockTimeout
--- and tries again up to pgmigrate.LockTimeoutAttempts times.
+-- and retries within the run's shared budget (`internal/pgmigrate/doc.go`).
 --
 -- The release before this one neither reads nor writes the column, so the two roll side by side
 -- (`internal/dispatch/store/README.md`): a pair that release inserts
 -- names its own columns alone and takes the default, unmarked, and a pair it keeps keeps its
--- mark. The census answers 0. Rolling back past this migration is an image rollback alone; the
--- column left behind is read by nothing.
+-- mark. Rolling back past this migration is an image rollback alone; the column is read by nothing.
+-- replaces: 20261125002856_issue_role_holders_daemon_proven.up.sql sha256:acd172f60615186d8df54b0b9ceec3669e4d5f6f80e971883213dc6a0c6c026b
 --
 -- `issue_role_holders.daemon_proven` is `boolean not null default false`.
 -- `PUT /api/v1/issues/{key}/role-holders` writes it through `putIssueRoleHoldersFrom`.

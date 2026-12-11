@@ -11,8 +11,10 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/pglisten",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
@@ -24,6 +26,7 @@ go_test(
         "atomic_schema_test.go",
         "read_snapshot_test.go",
         "store_names_test.go",
+        "typed_attributes_test.go",
     ],
     data = [
         "//packages/envoy/cmd/dispatch:all_files",  # keep

@@ -1,5 +1,6 @@
 -- pgmigrate:non-transactional
 -- replaces: 20261124162631_messages_deleted.up.sql sha256:7fa1a62eded79dcbd2bd70ce751cc8fd39bb2429093f15ee4fa0e61538d7ba74
+-- replaces: 20261124162631_messages_deleted.up.sql sha256:b8cf9068de60f04f48c4c6541ed11dd234d694b5b46f569c65b827e0d4bb4250
 --
 -- 20261124162631_messages_deleted.up.sql: the index of the deleted messages, through which a
 -- keyword search at a cut leaves out a deleted issue message without reading the message's row,
@@ -18,9 +19,10 @@
 -- messages. 20261124162630_comments_deleted is the same index for comments. The measured copy had
 -- no deleted messages.
 --
--- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment
--- runs one replica under a Kubernetes Deployment's `strategy: Recreate`
--- (packages/envoy/infra/README.md). So the build's time is downtime.
+-- What it costs at boot. Dispatch applies migrations before this process serves. Under a
+-- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
+-- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
 -- The build reads the heap of messages twice. On the measured copy the heap was 27 MB, and one
 -- read of it for this predicate took 0.03 s. Inserting a new message adds no index entry. A
 -- delete adds one and already changes the message's indexed search vector. This index does not

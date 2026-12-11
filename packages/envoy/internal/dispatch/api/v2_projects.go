@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -52,9 +53,9 @@ var (
 
 // projectDefaultAssigneeText is what the routes that read or write a project's default assignee
 // say of it.
-const projectDefaultAssigneeText = "the person a project's unowned work lands on: who an issue created with no " +
-	"assignee, by nobody, under no parent or under a parent with nobody on it, goes to, and who a question on an issue " +
-	"nobody holds reaches"
+const projectDefaultAssigneeText = "the person a project's unowned work lands on: who an issue created without " +
+	"unassigned=true or an assignee, by nobody, under no parent or under a parent with nobody on it, goes to, " +
+	"and who a question without an explicit recipient on an unassigned issue reaches"
 
 // architectureSourceText is what the routes answering architecture sources say of the row.
 const architectureSourceText = "components how many components the project holds from it"
@@ -656,7 +657,7 @@ type prioritiesV2Query struct {
 // include=fault_issues asks for them. It is a type of its own
 // (dispatch://INFRA-4071/spec R3).
 type prioritiesV2 struct {
-	page[model.PriorityRow]
+	page[displaymodel.PriorityRow]
 	WorkUnderNoPriority workUnderNoPriorityV2 `json:"work_under_no_priority"`
 	PriorityWorkParked  priorityWorkParkedV2  `json:"priority_work_parked"`
 	// Empty is the sentence saying why the list is empty, where no priority is live.
@@ -703,7 +704,7 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := prioritiesV2{
-		page:                newPage[model.PriorityRow](nil, live, query.pageQuery),
+		page:                newPage[displaymodel.PriorityRow](nil, live, query.pageQuery),
 		WorkUnderNoPriority: workUnderNoPriorityV2{Count: body.WorkUnderNoPriority.Count},
 		PriorityWorkParked:  priorityWorkParkedV2{Count: body.PriorityWorkParked.Count},
 		Empty:               body.Empty,

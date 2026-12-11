@@ -32,7 +32,8 @@
 --
 -- The release before this one still called the functions it knew, whose results retained their
 -- types. For the affected text, its related-item picker and duplicate check could compare a vector
--- built in the other order. Its census answers `0`.
+-- built in the other order.
+-- replaces: 20261121060636_search_document_text.up.sql sha256:a8bd64298373eb6b53cb3ea352474a546263e5fb2b5a61ae99c8ba7a2f623a94
 create function search_document_text(markdown text) returns text
 language sql immutable parallel safe strict as $$
   select search_text(regexp_replace(markdown, '(?s):::ask\{.*?:::', '', 'g'))

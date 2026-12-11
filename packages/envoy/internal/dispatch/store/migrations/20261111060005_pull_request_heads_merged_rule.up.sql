@@ -41,7 +41,8 @@
 -- `drop index` takes ACCESS EXCLUSIVE on pull_request_heads for the instant it unlinks the index,
 -- and `create index` SHARE while it builds, both inside the runner's one transaction: the table
 -- holds a row per pull request Dispatch has seen an event for, so each build reads thousands of
--- rows, not millions. The census answers 0: this migration refuses and rewrites no row.
+-- rows, not millions. This migration refuses and rewrites no row.
+-- replaces: 20261111060005_pull_request_heads_merged_rule.up.sql sha256:27bccd1f94e4a292755582165e50add74714b5bb9adc249b87af767337eafdfb
 drop index pull_request_heads_merged_unread;
 create index pull_request_heads_merged_unread on pull_request_heads (repo, number)
   where state = 'merged' and issue_key is null and checked_at is null;

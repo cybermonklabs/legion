@@ -1,5 +1,6 @@
 -- pgmigrate:non-transactional
 -- replaces: 20261124162630_comments_deleted.up.sql sha256:e8a13a8cef5a2641dc890e814d40bc287102062b78c01f23b3f43fb072f208f5
+-- replaces: 20261124162630_comments_deleted.up.sql sha256:db2a34c9dbd2defe615a79e9dd5914c70b6e6b279b0f408d88d01cdd0e775ae9
 --
 -- 20261124162630_comments_deleted.up.sql: the index of the deleted comments, through which a
 -- keyword search at a cut leaves out a deleted comment without reading the comment's row, built
@@ -18,9 +19,10 @@
 -- predicate, so it can read the deleted ids without fetching the matching comments. The measured
 -- copy had no deleted comments.
 --
--- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment
--- runs one replica under a Kubernetes Deployment's `strategy: Recreate`
--- (packages/envoy/infra/README.md). So the build's time is downtime.
+-- What it costs at boot. Dispatch applies migrations before this process serves. Under a
+-- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
+-- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
 -- The build reads the heap of comments twice. On the measured copy the heap was 230 MB, and one
 -- read of it for this predicate took 0.25 s. Inserting a new comment adds no index entry. A
 -- delete adds one and already changes the comment's indexed search vector. This index does not

@@ -56,7 +56,8 @@
 --
 -- This migration creates one function and one trigger. CREATE TRIGGER takes SHARE ROW EXCLUSIVE
 -- on embeddings for the catalog write alone - a write of the table waits behind it, a read does
--- not - and rewrites no row, so its census answers 0.
+-- not - and rewrites no row.
+-- replaces: 20261110064913_embeddings_project_key_label.up.sql sha256:7657bf5ca360adadc76a4a4cb34b3f8308d57e16a5e3e9708092d79e8e7ee8a3
 create function embeddings_label_project_key() returns trigger language plpgsql as $$
 begin
   if new.project_key is null then

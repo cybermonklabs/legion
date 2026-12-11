@@ -25,21 +25,19 @@
 -- predicate that drifts costs. Postgres evaluates the regexes at each insert and update of a row,
 -- not at each read, so the blank test stays exact.
 --
--- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment
--- runs one replica under a Kubernetes Deployment's `strategy: Recreate`
--- (packages/envoy/infra/README.md), so the old pod has stopped before
--- this build starts and the build's time is downtime. The build reads the rows 20261118011258's
+-- What it costs at boot. Dispatch applies migrations before this process serves. Under a
+-- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
+-- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
+-- The build reads the rows 20261118011258's
 -- read, which took 7.5 to 10.6 s on a synthetic corpus of production's size on the builds Job
 -- scripts/coverage-scale.sh runs (8 CPUs, 16 GiB, 2026-11-18); this index stores dead and
 -- pending_since in each entry beside kind, so it is larger and its build writes more.
 -- TestCoverageStatementScale (embedqueue) builds the window indexes from their migration files at
 -- each scale it measures and logs each build's time.
 --
--- Why it is exempt from the census's size limit. A migration whose first line is
--- `-- pgmigrate:non-transactional` holding exactly one non-unique
--- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction and
--- is exempt from the size limit (pgmigrate/nontransactional.go, concurrentIndex, and
--- pgmigrate/census.go, Census). What the build takes on embeddings is SHARE UPDATE EXCLUSIVE,
+-- This marked single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS runs outside the
+-- runner's transaction. It takes SHARE UPDATE EXCLUSIVE on embeddings,
 -- which no ordinary read or write of the table waits on; what it costs instead is two passes
 -- over the table and a wait for every older snapshot between them.
 --
@@ -53,8 +51,9 @@
 -- the probe reads the half's rows another way and answers the same age, slower.
 --
 -- This is one of the four migrations that replace both coverage window indexes: both replacements
--- are built before the old indexes are dropped in the same release. The four censuses answer `0`:
--- building or dropping an index refuses and rewrites no row.
+-- are built before the old indexes are dropped in the same release.
+-- Building or dropping an index refuses and rewrites no row.
+-- replaces: 20261124011835_embeddings_window_unembedded_since.up.sql sha256:aba7aadba1fbf88a49bd21625ca6af0ac693a85e2d93e1238d08ed6621fee735
 --
 -- In the embedded half, `coverageRead` in `internal/dispatch/embedqueue` probes `kind = k and not
 -- dead and model is null` and separately each `model = m` other than the configured identity's

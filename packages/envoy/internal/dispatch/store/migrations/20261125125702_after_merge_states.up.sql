@@ -55,7 +55,8 @@
 -- and check_results a row per recorded result. commit_holds and deploys are new. The release
 -- before this one neither reads nor writes any of it, and names its columns in each insert
 -- (upsertHeadRow, insertCheckResult), so the defaults serve every row it writes while it still
--- serves (`internal/dispatch/store/README.md`). The census answers 0.
+-- serves (`internal/dispatch/store/README.md`).
+-- replaces: 20261125125702_after_merge_states.up.sql sha256:05ca4a917f6fbe2495a40ee5c29a5a64dfa2f3ba88018430a3117d859f949d77
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving, the
 -- block below, which is 20261125125702_after_merge_states.down.sql, also takes the schema back: it

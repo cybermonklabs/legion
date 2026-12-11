@@ -26,7 +26,8 @@
 -- migration after it holds one table's own (20261117025900's precedent).
 -- kept for one release: store-forms-ref-repair
 --
--- Its census answers `0`: the queue is new and no stored row is touched.
+-- The queue is new and no stored row is touched.
+-- replaces: 20261206140000_refs_store_forms_owed.up.sql sha256:a9d8b3bb9cb42b150cc2a9cd39158154e2441d7f856c6af245eddd335a1f7c83
 
 create table refs_store_forms_owed (
   kind text not null check (kind in ('comment', 'ask', 'message', 'artifact')),

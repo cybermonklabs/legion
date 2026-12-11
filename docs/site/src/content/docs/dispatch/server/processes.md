@@ -30,7 +30,7 @@ A release is an exception to it only where this document says so, and each excep
 Each crossing before this rule is named where it happened rather than counted here:
 the migrations the [Dispatch store's rolling-release rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) mark as deployed with no server of the earlier release running, which a deployment still on a release before them crosses with Dispatch stopped;
 the release that introduced the process registry (`server.started`, below), deployed with no process of the release before it serving beside it;
-and the release that moves live updates to `/ws/live` and keys every write (INFRA-258, immediately below), which deploys with no server of the earlier release running because of its API.
+and the release that moves live updates to `/ws/live` and adds keyed writes (immediately below), which deploys with no server of the earlier release running because of its API.
 An exception still to come rather than past is named under Stored documents in [Two builds at once](#two-builds-at-once): an upgrade of ygo that changes its update encoding, which no build can roll through because the build that cannot read the new encoding is already serving when it arrives.
 Turning `DISPATCH_PARENT_STATUS_RULE` on is a crossing of its own, which a setting makes rather than a release (below).
 
@@ -39,7 +39,7 @@ A route either build serves answers a body either build sends: a member one buil
 A route is added freely and removed only in the release after the one that stops calling it, and a page or command that reaches a build without a route it wants is answered `404 NOT_FOUND` with `no route for <METHOD> <path>`, which it retries so that the next attempt can reach the other build.
 So the two surfaces a client crosses a roll on, the body it sends and the route it sends it to, are the earlier build's as much as this one's for the length of the roll.
 
-**The release that moves live updates to `/ws/live` and keys every write (INFRA-258) deploys with no server of the earlier release running**, because of its API rather than its schema.
+**The release that moves live updates to `/ws/live` and adds keyed writes deploys with no server of the earlier release running**, because of its API rather than its schema.
 An earlier server ignores the `Idempotency-Key` header and keeps no key, so while both serve one database a write can run twice:
 one an earlier server ran whose answer was lost is run again by its retry on a new server, which holds no key for it, and a retry of one a new server ran runs again on an earlier one.
 The page and the `dispatch` command both retry a write whose answer was lost, under its key, and ask nothing first.
@@ -69,7 +69,7 @@ Second, each project's instructions retry a failed root architect with a status 
 The rule refuses that `backlog` while an issue under the root is in work.
 Stop every process of the earlier setting, or scale it to zero, before a process with the setting on serves.
 At its default one replica, `envoy-infra:gcp:Dispatch` does that with a Kubernetes Deployment's `strategy: Recreate`, which stops the old pod before the new one starts (its input `parentStatusRule`, `packages/envoy/infra/README.md`).
-A deployment that runs more than one replica rolls, so scale it to zero first, as for INFRA-258 above.
+A deployment that runs more than one replica rolls, so scale it to zero first, as for the release that moves live updates to `/ws/live` and adds keyed writes, above.
 
 **The release that stores a message for a stopped session (INFRA-626) rolls, so for the length of the update an earlier server and a new server both take a model or thinking switch.**
 A switch is the live view's one-line `/model <value>` or `/effort <value>` message, and a new server sends it with `connected_only` whatever its request says when it is a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy, the shape the session runs as its own turn (`isSessionSwitch`, `api/messages.go`), so a stopped session refuses it and its attempt records `the session is stopped`:
@@ -141,6 +141,8 @@ What the two processes share, and what each keeps to itself:
   A direct message's first attempt is written in the transaction that stores it, and a request's own send outlives a cut connection.
   An attempt a process left pending - killed between its claim and its settle, a direct message, a broadcast recipient's, a comment mention's or a Retry's alike - is sent by whichever process runs the delivery sweep next (`api/delivery_sweep.go`, `resumeOwedDeliveries`, a pass of the [maintenance loop](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/maintenance.go), once a minute), once its claim is a minute old, under its own attempt number and idempotency key, so the session is handed it once.
   An attempt older than `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours), past which a resend is no longer recognised as a repeat, is left for a person's Retry, and a mention attempt nothing can send - its mention gone, its document gone - is settled `failed` with that cause instead.
+  A Define side question left unsent with no attempt is also the sweep's: it sends once under the definition's key within its wait.
+  The first delivery-sweep pass after that wait clears a question still owed with no answer ([Rewrite and Define](/legion/dispatch/server/rewrite-and-define/)).
   When the listener refuses a role-marked message or comment mention with `404 role_not_kept`, it kept nothing.
   Dispatch releases the claim and leaves the attempt pending (`awaitRoleHolder`, `awaitMentionRoleHolder`).
   The delivery sweep retries the original attempt.
@@ -201,8 +203,8 @@ What the two processes share, and what each keeps to itself:
 
 - The parent status fix runs once per database, at boot, before the server listens.
   With `DISPATCH_PARENT_STATUS_RULE=on`, the boot runs `api.RunParentStatusFixAtBoot` after every caller of the lease pool has reserved its connection.
-  The optional profiler and the sign-in and service-token issuer discovery passes can start before the fix.
-  The API's HTTP listener and all other background loops that `cmd/dispatch` starts wait for the fix to finish.
+  The optional profiler, sign-in and service-token issuer discovery, receipt-stream checkpoint worker in `configureRuntime`, and the boot passes and fills before `buildAppContext` can start before the fix.
+  The API's HTTP listener and the background loops started after `buildAppContext`, including the events outbox, wait for the fix to finish.
   One process takes the lease `parent-status-fix` and runs the fix: it unlinks each open issue from its `done` parent, then moves each not-started ancestor of an issue in work to `in_progress`, the highest first.
   Each change is one write through the `PATCH`'s write core with the rule on, as Dispatch's system actor (`parent-status-rule`), with a comment on the issue it changes.
   That process then writes the record of the fix, the one row of `parent_status_fix` ([migration `20261120131444`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261120131444_parent_status_fix.up.sql)).
@@ -532,7 +534,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The Legion daemon decodes each envelope and payload into the members it declares (`packages/daemon/internal/intake/decode.go`, `decodeMessage`).
   The intakes decode an envelope into the members it declares, read a payload's string members and skip every other member (`internal/dispatch/delivery/intake.go`, `flatPayload`; `jobs.go`, `receive`).
   A consumer ignores an event type or `kind` it does not know, and acks it:
-  the daemon decodes it to no fact and acks it (`decodeDispatchEvent`, `decodeDispatchProjectFact`, `decodeGitHubFact`;
+  the daemon decodes it to no fact and acks it (`decodeDispatchEvent`, `decodeProjectUpdate`, `decodeGitHubFact`;
   `consume.go`, `consumeMessage`), and the intakes ack it with no write and no GitHub call (`route`, `receive`).
   The session plugins refuse no type either: they show an event of a type they do not know with its type and payload as they came (`dispatchPayload`).
   So a member whose loss changes what a message means ships as a new type or kind, never as a new member:
@@ -609,10 +611,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
   That is the registry's own model: every other decision over the fleet (the signing keys, the embedder, the schema admission) counts a process silent past its live window as gone.
   A subcommand of an earlier build that an operator runs beside this one neither publishes nor registers, so it is never in the fleet.
   Of those subcommands, `rebuild-refs` takes issues' and documents' rows `for no key update` (from `legion-envoy-v30.21.1` on), and `backfill-block-ids` and `backfill-anchor-blocks` settle a document they open that owes a settlement, which takes its owner's row and appends its events: run those from a build that carries this change.
-  The others write no owner's row: `census` reads in one read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `keyword-versions-restore` writes only the keyword table's issue versions and their marks, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again to the serving processes, and `settings`, `routes` and `openapi` open no database.
-  The production deployment runs two of them as Jobs from the image its server is moving to (example-org/deployment, `dispatch/main.go`), and neither writes an owner's row.
-  `census` runs before the server's Deployment moves to that image, and runs again only when the Job's template changes, a new image among them, or after a run that failed (`declareCensusJob`): so a roll forward runs the later build's census beside the earlier server, and a rollback the earlier build's census beside the later server.
-  `backfill-files` runs once the server has rolled out, and only when a file move or restore is set (`declareFileJob`).
+  The others write no owner's row: `census --store` reads in a read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `keyword-versions-restore` writes only the keyword table's issue versions and their marks, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again, and `settings`, `routes` and `openapi` open no database.
+  No deployment step runs the removed migration census; no-flag `census` exits 2, while `census --store` remains the [graph-store census](/legion/dispatch/server/store-census/).
+  The file-backfill Job remains separate from migration execution.
+  The deployment stack's `declareFileJob` (`theorem-labs/agent-infra`, `dispatch/main.go`) starts `backfill-files` once the server has rolled out, and only when a file move or restore is set.
+  The stack refuses that Job with `replaceUnderHold`, which would skip the rollout wait.
+  The Job uses `pulumi.com/skipAwait=true`, so the apply does not wait for file processing to finish.
 
 - **What the fleet does not see of this build: a lapse.**
   An earlier build takes the registry's lock before its insert, so the trigger's lock timeout does not bound the wait for the registry lock.
@@ -637,6 +641,16 @@ The first rollout of the fleet's numbers needs a release before the fleet column
 That tag is lightweight and can move, so the commit is the pin: the test fails a first-rollout build of another commit (`firstRolloutRelease` in `twobuild_harness_test.go`), and the CI job fails when the tag names another commit (`FIRST_ROLLOUT_COMMIT`).
 The same CI job then runs the browser suite's `cross-build.multiprocess` beside each of the two builds, each build's page against the other build's server, and expects the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
 In the run beside the first-rollout build, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` holds the run to that build's commit and to a registry that reads version 0 while that build is live, so a build of another commit, or a build that registers its schema numbers, fails the run.
+
+The forward-repair row (`twobuild_forward_repair_test.go`) keeps served build R live while failed build F migrates and writes, kills F with SIGKILL, then starts repair build N on the surviving database.
+Before the kill, R reads F's issue, comment, created document and edit of R's document.
+N reads the surviving data; after N writes, R reads N's issue, comment and specification.
+Broker B runs the real NATS auth callout: signed service tokens connect, while anonymous and unlisted services are refused.
+`TestForwardRepairDeniesDispatchPublishWithListenerGrant` lets Dispatch's account connect with a listener grant and publish to the resume lane, but requires an asynchronous refusal for a Dispatch publish and its `Publish Violation` log.
+After each phase's writes, the test waits for the outbox's published count to advance and for no unpublished events to remain.
+After repair publication, it checks the NATS permission log for violations.
+The [server README's Tests section](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/README.md#tests) has the immutable-image inputs and evidence command.
+
 
 Generations and holds protect from the release after the first one that carries them.
 The build before them compares stream and consumer settings with no generation, binds its delivery durable by lookup with no hold, and refuses a request member it does not declare.
@@ -669,3 +683,31 @@ A body's reference edges bind from that release too:
 a build before the guard rewrites a body by deleting every edge its source holds, so it drops the edges to the node kinds it does not know
 — a comment's and a message's blocks among them — until a build that knows those kinds rewrites the body.
 
+
+## Excerpt and block-index reconciliation
+
+The [excerpt reconciliation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/reference_excerpts.go) compares its read text with the listed version's stored text under the owner lock.
+It reads that version once by `(artifact_id, number)` and accepts identical bytes without another parse or render.
+For a different renderer version or no renderer stamp, it also accepts a matching re-rendering when the bytes differ.
+A mismatch writes no mention or freshness row and defers the document; the loop reads it again when due without another wake.
+
+An unreadable document or one with no stored state represents that version's markdown with no blocks, so no block holds an excerpt and the keyed read only confirms stored markdown.
+Every other read, including an empty document, must match the version's text.
+The [block-index reconciliation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/block_index.go) makes the same distinction: with no settlement pending its owed-document pass leaves mismatched text owed for a later tick, while its window pass uses the version's own stored rendering.
+
+Retired documents are excluded from excerpt batches, retry reads, freshness marking and owed-document index work, both before and under the owner lock, so their recorded blocks retain text, references and excerpts.
+The window pass windows a retired document from its latest version when it holds block rows or an indexed version, and otherwise settles only its window marker.
+The reference-forms drain settles a retired document's rows without owing it another block index.
+
+## Native GitHub cost receipts
+
+Dispatch enables a separate `github-native-cost-receipt/v1` stderr stream before constructing installation-sending clients.
+Each execution has an immutable ID; a restart is a new participant.
+The stream records its opening, contiguous attempt/answer sequences, idle checkpoints and orderly close.
+Keep opening-through-closing coverage for the approved interval, including boundary-spanning attempts and their later prices.
+The [native-cost contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/githubrate/native-cost.md) owns the receipt fields, separate REST-request and GraphQL-price units, independent population evidence, manifest, behavioral fixtures and shared reader command.
+It also defines `PASS`/exit 0, `FAIL`/exit 3 and `UNKNOWN`/exit 4: missing evidence or unanswered, unfinished, unpriced or timeout attempts by the judged caller prevent a passing budget verdict.
+Other known callers' unpriced or unanswered attempts remain separately unknown and do not alone prevent that caller from passing.
+An interval whose upper amount exceeds budget while its lower does not is unknown rather than a measured exceedance.
+The reader checks evidence consistency, not the authenticity or completeness of a supplied process census or its approval.
+Run its binary directly to preserve those exits; sampled installation usage is not a caller's charge, and reading-only historical inputs stay unknown.

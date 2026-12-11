@@ -10,8 +10,9 @@ body: |-
   development or preview database (`go doc ./internal/pgmigrate`, "Limits of identity checking
   and the versions command").
 
-  The Dispatch server README keeps the server's guide index and test commands. The census and
-  credential guides are site pages. The code defines the access log's fields, the element
+  The Dispatch server README keeps the server's guide index and test commands. The graph-store
+  census and credential guides are site pages; the retired pre-deploy migration census has no page.
+  The code defines the access log's fields, the element
   weights, and the API's refusal codes. Each background loop's start in `cmd/dispatch` states its class.
 time: 2026-12-04T08:46:08Z
 custom:

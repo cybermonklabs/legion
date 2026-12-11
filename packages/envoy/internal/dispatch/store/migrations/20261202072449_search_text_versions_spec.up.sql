@@ -90,9 +90,10 @@
 -- PostgreSQL rewrites search_text_versions_fill, which holds the cursor row or none, to give that
 -- row its token: a rewrite of one row at most, under ACCESS EXCLUSIVE until the migration commits,
 -- so a batch of the fill (which waits 5 s at most for its lock) and a read of the cursor row wait
--- for the migration's last statements and no longer. No value a row holds is refused or changed,
--- and the census answers 0. The identifier is the UTC moment this file was created, as every
+-- for the migration's last statements and no longer. No value a row holds is refused or changed.
+-- The identifier is the UTC moment this file was created, as every
 -- migration past the numbered series is named.
+-- replaces: 20261202072449_search_text_versions_spec.up.sql sha256:a83925993c97b176bbf68e512fc109db5ebbe9f9ac1ebca5f9d8ce3c3a8d804f
 --
 -- The replaced text registered the same fact in server_processes.keyword_spec_vectors, integer not
 -- null default 0, whose ALTER TABLE takes ACCESS EXCLUSIVE on server_processes behind every reader
@@ -137,7 +138,7 @@
 --
 -- ```bash
 -- envoy-dispatch keyword-versions-restore   # the rollback: write every narrowed issue version
--- whole again; exit 1 naming any it could not
+-- # whole again; exit 1 naming any it could not
 -- ```
 --
 -- It needs `DATABASE_URL`, which it opens and migrates as `backfill-files` does, and prints

@@ -26,8 +26,8 @@
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one
--- (`internal/dispatch/store/README.md`). The census answers 0, and
--- rolling back past it is an image rollback alone.
+-- (`internal/dispatch/store/README.md`). Rolling back past it is an image rollback alone.
+-- replaces: 20261116094741_spec_check_results.up.sql sha256:1a1b3fce6c0d6ae0fdb733d15fe64fb1da7b612763c6752e466ab63a452538f8
 --
 -- Dispatch can also write results from its own CI run read since
 -- `20261201131239_spec_check_run_reads`. Such a result has session `dispatch:ci-results-read`

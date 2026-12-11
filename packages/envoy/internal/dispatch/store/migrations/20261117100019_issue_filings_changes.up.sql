@@ -28,7 +28,7 @@
 -- rewrites a filing only where a value differs, and an update that rewrites a row to the values it
 -- holds logs nothing here.
 --
--- The census answers 0: one function and one trigger, reading and rewriting no row.
+-- One function and one trigger, reading and rewriting no row.
 --
 -- `issue_filings_changed` normally logs one pending `issue_filings` change per changed row, or two
 -- on a project move, as described above. This table has no `updated_at` column.
@@ -37,7 +37,7 @@
 -- `20261117100001_delivery_changes_pending` drops and adds the `delivery_changes` check `not
 -- valid`: no row is scanned, and `ACCESS EXCLUSIVE` covers only the catalog change. The previous
 -- release neither reads nor writes the new tables and writes only the kinds the old check admitted.
--- All the census queries answer `0`.
+-- replaces: 20261117100019_issue_filings_changes.up.sql sha256:2afce7d6605751cbca487dd2c0a88a57b52a1a47bc509cbfc49fcd0c5a1966fc
 create function issue_filings_changed() returns trigger language plpgsql as $$
 begin
   if tg_op = 'INSERT' then

@@ -8,19 +8,13 @@
 -- migration's own transaction, under the ACCESS EXCLUSIVE lock that migration's ALTER takes and
 -- holds to its commit, so every reader and writer of embeddings waited out a build over every row
 -- of the table - 1,107,674 of them on the load-test deployment, where the deployment's own build
--- of this index is what 20261109120000's four measured plans were taken on. The pre-deploy census
--- refuses that too: a migration touching a table over pgmigrate.CensusTableLimit (1 GiB) is
--- refused unless it is exempt (pgmigrate/census.go, censusTable) and a census that refuses fails
--- the deploy (`internal/dispatch/store/README.md`).
+-- of this index is what 20261109120000's four measured plans were taken on.
 --
--- Apart, each half is exempt. ADD COLUMN of a nullable text with no default is a catalog-only
--- ALTER (pgmigrate/exempt.go, catalogOnlyAlterTable), and a migration whose first line is
--- `-- pgmigrate:non-transactional` holding exactly one non-unique
--- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction
--- and is exempt from the size limit (pgmigrate/nontransactional.go, concurrentIndex, and
--- pgmigrate/census.go, Census). What the build takes on embeddings is SHARE UPDATE EXCLUSIVE,
+-- This marked single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS runs outside the
+-- runner's transaction (pgmigrate/nontransactional.go). The build takes SHARE UPDATE EXCLUSIVE,
 -- which no ordinary read or write of the table waits on; what it costs instead is two passes
 -- over the table and a wait for every older snapshot between them.
+-- replaces: 20261110155257_embeddings_kind_project.up.sql sha256:3413c970e123ec633158a084c2307aa785e73b29f96a3f03c97e1bcd32e580ee
 --
 -- The version is this file's own creation time, as every version added since the numbered set is
 -- (`internal/dispatch/store/README.md`), so it sorts above 20261109120100's cursor row and

@@ -28,7 +28,8 @@
 --
 -- The trigger functions are `refs_grammar_owe`, whose kind is its trigger argument,
 -- `refs_grammar_owe_version` and `refs_grammar_owe_ask_scope`. The preceding release neither read
--- nor wrote those new objects. No stored row is touched; its census answers `0`.
+-- nor wrote those new objects. No stored row is touched.
+-- replaces: 20261103205037_refs_grammar_owed.up.sql sha256:16a45de690b4c5746052c9373265e8f31b80a8a765dd08a7044cc553a308cc86
 create table refs_grammar_owed (
   kind text not null check (kind in ('comment', 'ask', 'message', 'artifact', 'scope')),
   id uuid not null,

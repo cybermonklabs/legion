@@ -22,7 +22,8 @@
 --
 -- A new table that no earlier release names: nothing existing is read or rewritten, and the
 -- release before this one neither reads nor writes it, so it rolls
--- (`internal/dispatch/store/README.md`) and the census answers 0. The
+-- replaces: 20261116163813_issue_role_holders.up.sql sha256:0e9ada0dfb72410160dcac91053f32321d921ca856c00dd6dbde63801f82fac9
+-- (`internal/dispatch/store/README.md`). The
 -- foreign key holds issues in SHARE ROW EXCLUSIVE for the short transaction of the migration, so
 -- an issue write waits behind it while a read does not. The identifier is the UTC moment this was
 -- written, as `migrationid` requires of every migration past the numbered series

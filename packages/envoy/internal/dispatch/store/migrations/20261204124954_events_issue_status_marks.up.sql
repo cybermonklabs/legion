@@ -21,10 +21,11 @@
 -- docs/approval_review.go). No write changes the status key after insert, neither kind is an
 -- issue.% event so neither update adds an entry here, and both updates are already not HOT.
 --
--- Built concurrently outside the runner's transaction because events is past
--- pgmigrate.CensusTableLimit: the build takes SHARE UPDATE EXCLUSIVE, which holds off no ordinary
+-- Built concurrently outside the runner's transaction.
+-- The build takes SHARE UPDATE EXCLUSIVE, which holds off no ordinary
 -- read or write of events. A failed build leaves an INVALID index of this name, which the runner
 -- drops with DROP INDEX CONCURRENTLY and builds again on the next attempt.
+-- replaces: 20261204124954_events_issue_status_marks.up.sql sha256:f37f93534a3c53ff348499593461d8fc2064c6702a4e8cf255c74d257f96da04
 create index concurrently if not exists events_issue_status_marks
     on events (issue_key, created_at, id)
     where type like 'issue.%' and payload->>'status' is not null;

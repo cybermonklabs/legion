@@ -12,8 +12,9 @@
 -- It creates nothing and rewrites no row; the tables and the function its arms read are the ones
 -- those two migrations of the same release created.
 --
--- It reads and refuses no stored row. Its census answers `0`. It takes `ACCESS EXCLUSIVE` on
+-- It reads and refuses no stored row. It takes `ACCESS EXCLUSIVE` on
 -- `graph_edges` for its short transaction, as the two preceding view replacements did.
+-- replaces: 20261101183525_graph_edges_ask_parts_and_block_pointers.up.sql sha256:89b1391c65af4fd58775d6659b2fd989ce64a75fab89adb12e2b460b2b7786e1
 
 -- graph_edges re-stated: 20261101144855's arms, the block_refs arm filtered by block_ref_listed,
 -- plus 20261101143211's ask arms and its split of the comment reply arm.

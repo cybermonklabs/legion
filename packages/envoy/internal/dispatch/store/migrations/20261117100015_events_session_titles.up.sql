@@ -41,10 +41,9 @@
 -- A read later in the same transaction does not, and no caller of ResolveSessionTitles reads a
 -- title after appending an event in its own transaction.
 --
--- A function and a trigger alone, so the pre-deploy census exempts the migration from its
--- table-size limit (internal/pgmigrate/exempt.go): neither statement reads a row of events, the
--- largest table a deployment holds. Its own migration, so the transaction holds that table's lock
--- alone: create trigger takes SHARE ROW EXCLUSIVE on events, which waits for the transactions
+-- A function and a trigger alone; neither statement reads a row of events.
+-- Its own migration holds that table's lock alone: CREATE TRIGGER takes SHARE ROW EXCLUSIVE,
+-- which waits for transactions
 -- that have inserted an event and holds back new inserts for as long as it waits, under
 -- pgmigrate.LockTimeout.
 --
@@ -52,8 +51,9 @@
 -- `deferrable initially deferred`. It writes a session's titled event under `on conflict
 -- (session_id) do update … where excluded.titled_at > session_titles.titled_at`. If separate
 -- transactions have the same start microsecond, the first to commit a title keeps it, where the
--- previous read could choose the other. A later titled event replaces either. The census answers
--- `0`: the trigger fires only on later inserts and rewrites no stored row.
+-- previous read could choose the other. A later titled event replaces either.
+-- The trigger fires only on later inserts and rewrites no stored row.
+-- replaces: 20261117100015_events_session_titles.up.sql sha256:9a7c51bd7cecb0abd1482711aee21af1f12838c25497788885a328fa362ac75c
 create function events_session_title() returns trigger language plpgsql as $$
 begin
   insert into session_titles (session_id, title, titled_at)

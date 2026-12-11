@@ -24,7 +24,8 @@
 -- The column is nullable with no default: the release before this one neither reads nor writes it
 -- and goes on writing documents with no role, which this schema admits, so it rolls beside this
 -- one (`internal/dispatch/store/README.md`). The add and the backfill
--- each take artifacts' ACCESS EXCLUSIVE lock in this transaction, and the census answers 0.
+-- each take artifacts' ACCESS EXCLUSIVE lock in this transaction.
+-- replaces: 20261102110000_artifact_document_roles.up.sql sha256:c1baf6dd0b73518908dcb2ea3e1c75266785ddd26f4cfdfd2f6c7d40071beeec
 --
 -- `artifacts_issue_role` is the partial unique index. `20261105232931_artifact_decisions_role`
 -- later added `decisions`. A later Markdown upload can also turn an older file or image at a

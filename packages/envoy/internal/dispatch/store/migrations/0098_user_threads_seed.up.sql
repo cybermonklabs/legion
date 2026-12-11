@@ -26,7 +26,8 @@
 -- production dump (11,497 comments, 3,882 asks, 14,289 messages) the seed wrote 3,819
 -- rows for three logins, all of them read, in 0.93 s.
 --
--- All five censuses answer `0`: `0095`–`0097` create functions and triggers and refuse or rewrite
+-- replaces: 0098_user_threads_seed.up.sql sha256:6625dff547987c8d524c11b9527675798c7977f46c89f5c39fef3eaeb7ae6ca1
+-- `0095`–`0097` create functions and triggers and refuse or rewrite
 -- no row, and `0098` and `0099` write only the table `0095` creates.
 insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id, read_through, replied_at, last_reply_id)
 with recursive cutoff(since) as (

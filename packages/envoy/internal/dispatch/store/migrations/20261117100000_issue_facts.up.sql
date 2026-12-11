@@ -140,8 +140,9 @@
 --
 -- Two new tables and their indexes, all built over no row: nothing existing is read, locked or
 -- rewritten, and the release before this one neither reads nor writes either table, so the two
--- builds roll together (`internal/dispatch/store/README.md`). The census
--- answers 0, and rolling back past it is an image rollback alone.
+-- builds roll together (`internal/dispatch/store/README.md`); rolling back past it is an image
+-- rollback alone.
+-- replaces: 20261117100000_issue_facts.up.sql sha256:c30b459b22eaf487316c2d622be6b61ef0ff27e78c70873050494d59a4266fa3
 --
 -- `internal/dispatch/legionfacts` also records `stamped_builds_roll` in `issue_facts_cursor`. Its
 -- `at` is the last moment a pass found at least two stamped builds serving at once.

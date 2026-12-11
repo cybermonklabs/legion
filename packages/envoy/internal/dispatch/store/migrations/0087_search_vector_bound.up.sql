@@ -38,7 +38,8 @@
 --
 -- The four trigger functions replaced here are for document versions, comments, asks and messages.
 -- `20261121060636_search_document_text` later moved the document's ask-block strip ahead of
--- `search_text`. The census answers `0`.
+-- replaces: 0087_search_vector_bound.up.sql sha256:5e8bc19c1fe261e5c3556898176a87e198d796ce3b9440e08088f00ea8a7ed84
+-- `search_text`.
 create function search_vector(head text, body text) returns tsvector
 language plpgsql immutable strict as $$
 declare

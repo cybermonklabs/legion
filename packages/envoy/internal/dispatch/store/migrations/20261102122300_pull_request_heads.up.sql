@@ -24,8 +24,8 @@
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one
--- (`internal/dispatch/store/README.md`). The census answers 0, and
--- rolling back past it is an image rollback alone.
+-- (`internal/dispatch/store/README.md`). Rolling back past it is an image rollback alone.
+-- replaces: 20261102122300_pull_request_heads.up.sql sha256:3aad07d1e0634dae8855ffd4f11c90f3c8baee10790ab412645fc9ba91c472ac
 --
 -- `repo` uses the name `refs.Renames.Canonical` resolves over the rename pairs read at boot
 -- (`20261105075455_repo_projects_renamed_to`), so one repository stored under two names keeps one

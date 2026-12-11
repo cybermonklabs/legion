@@ -6,13 +6,10 @@
 -- issues trigger cannot do this itself: 0057's trigger reads an update of the issue's key or its
 -- title, and a spec edit writes neither.
 --
--- A function and a trigger and nothing else, as 20261101182454 is, and its own migration for that
--- migration's reason: artifact_versions is 5.2 GiB, far above the largest table a migration may
--- touch (pgmigrate.CensusTableLimit), and a migration made only of statements that change the
--- catalog and read no row is exempt from that limit (pgmigrate.tableSizeExemption). The re-index
--- of the rows already stored is an update, which is not such a statement, so it ships in
--- 20261105145242 instead and this migration's transaction holds artifact_versions' SHARE ROW
--- EXCLUSIVE alone: a version write waits for the commit, a read does not.
+-- A function and a trigger and nothing else, as 20261101182454 is. Separating this catalog work
+-- from 20261105145242's stored-row re-index holds artifact_versions' SHARE ROW EXCLUSIVE alone:
+-- a version write waits for the commit, while a read does not. artifact_versions measured
+-- 5.2 GiB when this migration was written.
 --
 -- It is the second of the two, so that a version an older build writes between the two commits
 -- meets no function the database does not have yet; what it costs is that such a version does not
@@ -40,7 +37,8 @@
 -- `0140`'s join to the primary artifact. `20261124034909_artifact_versions_issues_search_latest`
 -- later restricted the update to an inserted version with no higher version with markdown visible.
 --
--- Its census answers `0`: the trigger runs only on versions written after it.
+-- The trigger runs only on versions written after it.
+-- replaces: 20261105145243_artifact_versions_issues_search_trigger.up.sql sha256:5e968714153006d090fc3c3f6dfc8aa596bd0a9a21e2d106279d74e74bbb9b16
 create function artifact_versions_issues_search() returns trigger language plpgsql as $$
 declare
   v_key text;

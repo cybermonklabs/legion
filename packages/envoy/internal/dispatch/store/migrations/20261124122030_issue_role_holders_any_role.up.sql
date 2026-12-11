@@ -16,13 +16,12 @@
 -- writes only the six, each a name of the grammar, and reads a stored role as text, ordering a
 -- role it does not list last. It is dropped without `cascade` and added back `not valid`, which
 -- records the check for every row written from now on and reads no stored row: every stored row
--- was written under the narrower check, which no name of it can fail. Each statement is one of
--- the census's catalog-only forms (pgmigrate's catalogOnlyAlterTable), so it is exempt from the
--- table size limit at any size, and holds ACCESS EXCLUSIVE on issue_role_holders for its
--- catalogue write alone, under the runner's lock_timeout. No row is refused or rewritten, so the
--- census answers 0. Rolling back past this migration is an image rollback alone while no row
+-- was written under the narrower check, which no name of it can fail. Each statement holds
+-- ACCESS EXCLUSIVE on issue_role_holders for its catalog write alone, under the runner's lock
+-- timeout, and refuses and rewrites no row. Rollback is an image rollback alone while no row
 -- names a role outside the six; once one does, that row is deleted, or the check widened again by
 -- hand, before an earlier set is restored.
+-- replaces: 20261124122030_issue_role_holders_any_role.up.sql sha256:d06bc1f2e023b191a9f293c792923d099d874aa0f20af32bb28ac4776a6ca7a2
 alter table issue_role_holders
   drop constraint issue_role_holders_role_check,
   add constraint issue_role_holders_role_check

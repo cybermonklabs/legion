@@ -25,7 +25,7 @@
 -- 1,019 since an hour before its window. In custom and generic plans alike the read went from
 -- fetching and discarding 58,984 rows (798 buffers, 20–22 ms) to an index-only scan of the 1,019
 -- (11 buffers, 0.3–0.4 ms). The index built in 0.34–0.52 s over three runs on 110,003 deliveries.
--- Its census answers `0`.
+-- replaces: 0147_message_deliveries_session_created.up.sql sha256:66ee13bc351c5481b45e6e6c2d37e0900d8e11e42ae63bed9604c729bbf769a8
 create index message_deliveries_session_created on message_deliveries (session_id, created_at desc)
   include (message_id)
   where state = 'sent';

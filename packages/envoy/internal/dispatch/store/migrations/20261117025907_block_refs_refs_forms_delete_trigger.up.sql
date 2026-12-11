@@ -35,7 +35,8 @@
 -- deletes every gone source's edges and then its queue row in one transaction.
 -- `refs.ForgetDocument` settles the document after its own delete.
 --
--- Each migration touches no stored row; each census answers `0`. The server drains the queue in
+-- replaces: 20261117025907_block_refs_refs_forms_delete_trigger.up.sql sha256:63923418ea70d3158df49d1e16475ad3cf400ab16ec69c5871e61eec8e755a50
+-- Each migration touches no stored row. The server drains the queue in
 -- `docs.Service.RunRefsFormsReconciliation`, under `docs.RefsFormsLease` in
 -- `internal/dispatch/docs/refs_forms.go`. Edges for these forms in text stored before the release
 -- or rewritten by the preceding release appear with no edit or command run.

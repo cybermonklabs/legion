@@ -47,7 +47,8 @@
 -- statement - keeps the moment it carries, so running this twice marks no row a second time.
 -- Without that guard the same statement answered UPDATE 7 over the rows it had just marked
 -- itself (INFRA-988), and a marker is read as a time, so re-stamping it is a rewrite. The rows
--- it does mark carry null and are work owed rather than a rewrite, so its census answers 0. Its
+-- replaces: 20261107203841_item_block_state_windows_owed_backfill.up.sql sha256:54ad9f94d96bc0788f44b6ea446c52778324510a2cf3123982f84de9dc79fe65
+-- it does mark carry null and are new work owed rather than a rewrite. Its
 -- own lock waits are bounded as every migration's are (pgmigrate.LockTimeout): a writer holding
 -- a state row it wants for five seconds fails that attempt, which the runner then makes again.
 --

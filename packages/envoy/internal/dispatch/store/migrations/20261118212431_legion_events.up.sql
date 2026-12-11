@@ -163,9 +163,10 @@
 -- catalog write of its column, until the migration commits: a heartbeat waits that long, and the
 -- scan of legion_reads is the longest step, a week of reads. The new tables no earlier release
 -- names, and their foreign keys hold projects and legion_event_cursors in SHARE ROW EXCLUSIVE until
--- the migration commits. Nothing existing is refused or rewritten, and the census answers 0. The
+-- the migration commits. Nothing existing is refused or rewritten. The
 -- identifier is the UTC moment this was written, as `migrationid` requires of every migration past
 -- the numbered series.
+-- replaces: 20261118212431_legion_events.up.sql sha256:d59fcd71d0f2cef35dc3e6b4d16fa54ba0e56d77f3461f690e087a696ac17edd
 alter table legion_reads
   add column kind text not null default 'read' check (kind in ('read', 'events')),
   add column reason text,

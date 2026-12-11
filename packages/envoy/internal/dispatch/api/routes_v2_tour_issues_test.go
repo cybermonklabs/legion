@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -119,6 +120,10 @@ func issuesTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}", Status: http.StatusOK,
+			Setup: onIssue(nil, nil), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/map", Status: http.StatusOK,
 			Setup: onIssue(nil, nil), Missing: issueMissing,
 		},
 		{
@@ -502,7 +507,7 @@ func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 		t.Errorf("the /api/v1 results read answers %+v, want the one check reading %q", checks, check)
 	}
 	for _, version := range []string{"v1", "v2"} {
-		coverage := decodeAnswer[model.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
+		coverage := decodeAnswer[displaymodel.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
 		if len(coverage.Requirements) != 1 || coverage.Requirements[0].Text != requirement {
 			t.Errorf("the /api/%s coverage report answers %+v, want the one requirement reading %q", version, coverage.Requirements, requirement)
 		}
@@ -558,7 +563,7 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 		t.Errorf("the /api/v1 results read answers %+v, want the one check reading %q", checks, check)
 	}
 	for _, version := range []string{"v1", "v2"} {
-		coverage := decodeAnswer[model.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
+		coverage := decodeAnswer[displaymodel.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
 		if len(coverage.Requirements) != 1 || coverage.Requirements[0].Text != requirement {
 			t.Errorf("the /api/%s coverage report answers %+v, want the one requirement reading %q", version, coverage.Requirements, requirement)
 		}
@@ -577,7 +582,7 @@ func TestAResultsDryRunAnswersOneLineUnderBothVersions(t *testing.T) {
 	body := resultBody("k1", "pass", headCommit, map[string]any{"observed": issue.Key + "'s guard held on every row."})
 	events := issueEventTypes(t, tour.handler, issue.Key)
 	// alice is a person, and a person's result is stored with no role (#6082), under both versions.
-	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. guard held on every row."
+	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. … guard held on every row."
 	for _, version := range []string{"v1", "v2"} {
 		dry := dispatchRequest(t, tour.handler, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/results/dry-run", body, "alice")
 		if dry.Code != http.StatusOK {

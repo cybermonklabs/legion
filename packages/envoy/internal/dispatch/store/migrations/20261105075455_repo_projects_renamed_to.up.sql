@@ -58,7 +58,7 @@
 -- `20261119000230_projects_default_repo` onward no route writes `renamed_to`, and the server reads
 -- the pairs once, at boot.
 --
--- Its census answers `0`.
+-- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:ce73196de02cd3b41c0f57ab1a89c9d03b80145ce7d39b617df9c040faa7fc24
 alter table repo_projects
   add column renamed_to text
   check (renamed_to is null or renamed_to <> repo);

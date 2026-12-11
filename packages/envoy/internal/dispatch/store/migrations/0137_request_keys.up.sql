@@ -54,7 +54,8 @@
 -- (`internal/dispatch/store/README.md`).
 --
 -- `request_keys_created_at` is the sweep's `created_at` index. The partial
--- `request_keys_owed_sends` index also keys `created_at`. The migration's census answers `0`.
+-- `request_keys_owed_sends` index also keys `created_at`.
+-- replaces: 0137_request_keys.up.sql sha256:f045836a12bbdefb4188ea2e2ade0d173fda60e4f0445a893bbc19ed4d055ad0
 --
 -- It follows `0129_document_edit_notices`, `0130_comments_written_version`,
 -- `0131_asks_written_version`, `0132_component_facts`, `0133_comments_written_version_backfill`,

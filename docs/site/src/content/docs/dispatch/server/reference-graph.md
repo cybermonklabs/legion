@@ -44,8 +44,8 @@ A mention in a comment or issue message starts at the block holding it, so `?to=
 a comment's or message's own read lists the links at its blocks, each naming its block as `block`.
 A direct message writes no mention.
 An edit of a comment keeps each block's id:
-with the ids the dashboard editor carried (`blocks` and `base_revision` on `PATCH /api/v1/comments/{id}`), a block keeps the id whose span starts in it, so a moved, reworded, split (the part holding the start), joined (the first) or restored block keeps it;
-without them, or against a revision another save replaced, ids follow the text.
+with the ids the dashboard editor carried (`blocks` on `PUT /api/v2/comments/{id}/body`, at the revision its `If-Match` names, or `blocks` and `base_revision` on `PATCH /api/v1/comments/{id}`), a block keeps the id whose span starts in it, so a moved, reworded, split (the part holding the start), joined (the first) or restored block keeps it, and a link to it stays on it;
+without them, or on a `PATCH` against a revision another save replaced, ids follow the text.
 Each indexed edit of a comment is a revision, and a comment block reference pinned to revision N, `#b-<id>@v<N>`, reads the block as N held it, with `pin` saying `unchanged`, `changed` or `removed` since;
 a message numbers no revisions, so nothing holds its blocks as an earlier reading left them and a message block takes no pin (`400 INVALID_REFERENCE` on a route, no reference in text).
 A reply names the block it answers with `reply_to_block` (a comment) or `in_reply_to_block` (a message), a `replies_to` edge to that block, and every comment and message a route or event returns carries `reply_block`, `null` when it names none.

@@ -1,5 +1,6 @@
 -- 20261129151022_graph_supertags_decision_reading.up.sql
 -- replaces: 20261129151022_graph_supertags_decision_reading.up.sql sha256:430c6e3479ad9e8a9a649187d37b63f230780feb729343642d10bf4bc59cdf3a
+-- replaces: 20261129151022_graph_supertags_decision_reading.up.sql sha256:5175b48b3b05914fa6d5a3e11286ee67cd3dade60c21dafc60b765d61e34a5d2
 --
 -- The block schema moves from version 11 to version 12, for the decision and reading block
 -- types. `pmdoc/schema/blocks.json` adds two typed blocks and one attribute of `ask`, each read
@@ -42,17 +43,13 @@
 -- and its decoder ignores the two fields it does not know (`parents`, `markdown`). So it installs
 -- the schema it installed then and keeps serving.
 --
--- It sorts above 20261125125703_btree_gin and 20261129073743_pull_request_window_facts: a pending
--- `create extension` or `create sequence`, each off the census's keep-on list (pgmigrate's
--- listedKind), takes the census's size exemptions from every later pending migration, and this one
--- needs them, so it needs a store where both 20261125125703 and 20261129073743 are applied already,
--- and its release follows legion-envoy-v35.69.0. It is written after the store's backfill, as
--- 20261123080000, 20261125125701, 20261127114415, 20261128205540 and 20261129030553 are: it is
+-- It is written after the store's backfill, as 20261123080000, 20261125125701, 20261127114415,
+-- 20261128205540 and 20261129030553 are: it is
 -- numbered above backfillVersion (cmd/dispatch/supertag_nodes_test.go) and above every earlier
 -- type migration, 20261129030553 the newest of them, so it runs after all of them on every store,
 -- fresh and upgraded alike. Both ways it finds what 20261129030553 left and leaves the same values.
--- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it after
--- a backfill, with the census at a one-byte limit, and holds what it leaves to the file.
+-- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it after a backfill
+-- and holds the resulting schema to the file.
 --
 -- The change is stated here as rows rather than read from the file, for the reason the seed
 -- copies its text in: a migration states what the database held at one version and must not
@@ -66,11 +63,8 @@
 -- changes, and the triggers of 20261109051232 announce it once, at that commit, so every running
 -- server installs the new types and the new version together.
 --
--- Every statement is one of the two shapes the pre-deploy census admits on a table past
--- pgmigrate.CensusTableLimit, which graph_nodes and graph_tuples can be once the node store's
--- backfill has filled them: an `insert … values` of literal rows, and an `update` that sets
--- columns to literals on the row its `where` names by its primary key, `(kind, id)`
--- (20261109013400), in literal values. So no statement reads a row to write one: each node and
+-- Every statement inserts literal rows or updates a row named by its primary key `(kind, id)`
+-- (20261109013400), setting columns to literals. No statement reads a row to write one: each node and
 -- each tuple is written out below as the row it is, a tuple states the value the node row above
 -- it carries, and an update sets a node's whole `attributes`, the value the node held before this
 -- migration with this migration's values in it. Every row carries now(), the start of the runner's
@@ -89,8 +83,6 @@
 -- its rows carry a writer of their own, so a reader of the store can tell them from the seed's
 -- and from the earlier type migrations'.
 --
--- `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` runs `pgmigrate.Census`
--- for this file after applying the migrations through `20261129073743`.
 -- The creation gate this migration recorded as 13 is now 14, from `20261201075933`.
 
 -- The two supertag nodes become block types: what the seed builds for a type of the file, its

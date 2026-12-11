@@ -37,8 +37,8 @@
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one
--- (`internal/dispatch/store/README.md`). The census answers 0, and
--- rolling back past it is an image rollback alone.
+-- (`internal/dispatch/store/README.md`). Rolling back past it is an image rollback alone.
+-- replaces: 20261107234701_branch_commits.up.sql sha256:544e5f82281b023a0e83a098416fdb9d3792761eb6752868ef1c6a0ee4934440
 --
 -- The primary key is `(repo, branch, sha)`. The current comparison uses `branchBases` and
 -- `branchesIn` in `api/results_comparison.go` to choose branch bases and any required merge

@@ -12,7 +12,8 @@
 -- (20261117025908's precedent).
 --
 -- Family ordering and rationale: 20261126040200_block_refs_decisions_forms_insert_trigger.up.sql.
--- This migration touches no stored row; its census answers `0`.
+-- This migration touches no stored row.
+-- replaces: 20261126040300_comment_block_refs_decisions_forms_insert_trigger.up.sql sha256:b8cad5d3c69acc48b303e89be37c454f219ac45954836b846eba22b76cb57103
 
 create or replace function refs_decisions_forms_owe_inserted_comment_block_refs() returns trigger language plpgsql as $$
 begin

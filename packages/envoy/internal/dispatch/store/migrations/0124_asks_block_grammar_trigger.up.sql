@@ -6,7 +6,7 @@
 --
 -- This migration attaches `block_grammar_owe` to `asks`, `after insert or update of question`. A
 -- build that predates the grammar does not index the owed rows itself. Adding the trigger takes
--- `SHARE ROW EXCLUSIVE` on `asks` alone; a write waits while a read does not. It touches no row;
--- its census answers `0`.
+-- `SHARE ROW EXCLUSIVE` on `asks` alone; a write waits while a read does not. It touches no row.
+-- replaces: 0124_asks_block_grammar_trigger.up.sql sha256:e7897f89aee4a4e60e2340b884514ea996c92864f56d6a56fafae43be8b43d6e
 create trigger asks_block_grammar_owed after insert or update of question on asks
   for each row when (new.question like '%#b-%') execute function block_grammar_owe('ask');

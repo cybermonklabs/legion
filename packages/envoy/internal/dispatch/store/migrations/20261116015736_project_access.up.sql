@@ -1,4 +1,5 @@
 -- replaces: 20261116015736_project_access.up.sql sha256:9fc0b4afc227c7b201fa055981cc69b2f2353d64f71c067d0b7fc6100ab34564
+-- replaces: 20261116015736_project_access.up.sql sha256:cb5d1e2f09dadfdd9761e3254b2cf4a5cf1a38ab6b99655fed1e8b08d435a91f
 --
 -- 20261116015736_project_access.up.sql — who may see a project: its owner, its access list, the
 -- groups that list names, and whether the project is public or private.
@@ -35,8 +36,9 @@
 -- **Every project's owner.** The fill gives each project its default assignee as owner where a
 -- `people` row holds that email (the join 20261111210103 reads its defaults through): a person
 -- who has signed in. A project whose default names nobody who signed in keeps a null owner here;
--- the census counts such projects before the deploy, and the boot names any left and fills it
--- from DISPATCH_PROJECT_OWNER_FALLBACK, or refuses to serve (store.EnsureProjectOwners). Two
+-- the boot names any left and fills them from DISPATCH_PROJECT_OWNER_FALLBACK, or refuses to
+-- serve (store.EnsureProjectOwners). The project-ownership guide gives the diagnostic query and
+-- both supported repairs. Two
 -- triggers keep the rule from here on, in place of a not-null check: a NOT VALID check would still
 -- refuse every later update of a project the fill left without an owner, and every issue create
 -- moves projects.next_number and last_seq.

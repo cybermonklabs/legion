@@ -1,4 +1,5 @@
 -- replaces: 20261206010101_priority_members_fields_trigger.up.sql sha256:d94c2f9e701db84ac90696cdf32c315f5eed7a89f33fe1b58a2fdb4e6b9012ef
+-- replaces: 20261206010101_priority_members_fields_trigger.up.sql sha256:66c90a6f6f57cccf3c7a8a5145f7c2b268f17b17307f71005667e634e9394cba
 -- 20261206010101_priority_members_fields_trigger.up.sql — the three deferred constraint triggers on
 -- `issues` that keep the values 20261206010100 stores on `priority_members` equal to its issue's,
 -- and keep no row of an issue that is gone, the immediate twins of the four deferred triggers
@@ -35,9 +36,8 @@
 -- takes the lock exclusive has its twin, and every stop of the deploy keeps the lock's order.
 -- The lock commentary below owns the modes and ordering.
 --
--- Locks and pre-deploy census: every statement here is a `set`, `create trigger` or
--- `create function`, so the pre-deploy census exempts this migration from
--- `pgmigrate.CensusTableLimit` (catalog-only: no row of any existing table is read or rewritten).
+-- Every statement here is a `set`, `create trigger` or `create function`, so no existing row is
+-- read or rewritten.
 -- `create trigger` takes SHARE ROW EXCLUSIVE on `issues` (waits for writers only, never for
 -- readers), under a 500ms `lock_timeout` shorter than `deadlock_timeout`, and this migration locks
 -- no other existing table, for the reason 20261206010100 gives; `create or replace function` locks
@@ -52,24 +52,24 @@
 -- None of the three deferred triggers inserts a row: priority_members_recompute alone does.
 -- Each fires at commit in write order, so the last writes what the transaction leaves.
 -- TestADeletedIssueLeavesNoRowOfPriorityMembers holds the deletion rule.
--- This migration's census answers `0`.
 --
 -- The lock of `priority_members`: every writer of the table takes the advisory transaction lock
 -- that `priority_members_lock` spells (`hashtext('dispatch-priority-members'), 0`) before it reads
 -- a source row, and holds it to the end of its transaction.
 -- `priority_members_recompute` and `issue_resolved_recompute`, whichever trigger calls them, and
--- each batch of the three fills (the membership's, the fields' and `issue_resolved`'s) take it
--- exclusive: two recomputes each read what the other may write, so they run one after the other,
+-- each batch of the four fills (the membership's, the fields', the order's and `issue_resolved`'s)
+-- take it exclusive: two recomputes each read what the other may write, so they run one after the other,
 -- and a recompute deletes and inserts the rows of every issue it reaches, which no other writer
 -- may update beside it.
--- The three triggers of `20261206010101` take it shared (`priority_members_lock_shared`): each
+-- The three triggers of `20261206010101` and the rank's of `20261206095643` take it shared
+-- (`priority_members_lock_shared`): each
 -- writes only the rows of the one issue whose `issues` row the write that fired it holds, so two
 -- of them over one issue already run one after the other on that row, and two over two issues
 -- write no row in common.
 -- So appends that commit at once do not wait for each other, and each waits only for a recompute
 -- or a fill batch: a recompute that read the issue before the write committed has committed before
 -- the trigger updates the issue's rows, and one that runs after it reads the write.
--- The four take it through `priority_members_trigger_lock`, which first refuses any isolation but
+-- Those four triggers and `priority_members_recompute` take it through `priority_members_trigger_lock`, which first refuses any isolation but
 -- READ COMMITTED, whose fresh snapshot after the wait shows them the rows a writer committed while
 -- they waited; every write of the server runs under it.
 -- `events_session_title` takes the lock too, as `priority_members_lock_shared` takes it, before it
@@ -143,10 +143,14 @@
 -- behind a waiting recompute is let ahead of it by Postgres's deadlock check, which reorders a
 -- wait queue to break such a cycle once `deadlock_timeout` has passed.
 --
--- Every stop of the deploy keeps that order.
+-- Every stop of the deploys keeps that order.
 -- The runner commits each migration in its own transaction while the release before serves, so
--- writes run on the schema after each of `20261206010000` to `20261206010103`, the concurrent
--- build of `issues_in_flight` included.
+-- writes run after each of `20261206010000` to `20261206010103`, the concurrent `issues_in_flight`
+-- build included, and `20261206095642` to `20261206095645`, the concurrent `priority_members_order`
+-- build included. The order's stops add a shared trigger after every twin exists and none taking
+-- the lock exclusive, so none permits a shared-to-exclusive upgrade. The intervening embeddings
+-- index builds (`20261206023335` to `20261206023337`) take no priority_members lock and fire no
+-- trigger, so they are no stops of either deploy.
 -- Before `20261206010101` commits, no trigger takes the lock shared and `events_session_title`
 -- takes no lock, as before this release; the triggers of `issue_resolved` (`20261205103100`,
 -- `20261205103101`), which the release before deploys, take it exclusive at every stop.
@@ -159,8 +163,9 @@
 -- would let a commit raise a shared hold to exclusive: a status move that asserts a priority, a
 -- status move and then an attachment (an insert of an `issue_components` row), or an append and
 -- then a child made under a member.
--- `TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy` migrates a database through
--- each stop in turn and commits two transactions of one session at once there, in five forms: a
+-- `TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy` migrates through eleven
+-- stops: the version before `20261206010000` and every migration of the two deploys. It commits
+-- two transactions of one session at once at each stop, in five forms: a
 -- child made under a member beside a comment, two status moves that each assert a priority, a
 -- status move that asserts beside a status patch, an append and then a child made under a member
 -- beside a comment, and two status moves that each then attach another issue (an insert of its

@@ -1,5 +1,6 @@
 -- pgmigrate:non-transactional
 -- replaces: 20261125131000_events_person_words_destinations.up.sql sha256:dcc22fed49a2e1a1c3d3459aada0e07e4d37b70426963011daddb0e8ff96676e
+-- replaces: 20261125131000_events_person_words_destinations.up.sql sha256:6eff676bcc9089b4b43db525ecafe805bdce03ec46a995ef4c7de78c126e96f1
 --
 -- GET /api/v1/agents/{session_id}/answers (sessionanswers.List) finds the events a person wrote to
 -- one session within its window through this index on a database of production's size and shape.
@@ -16,11 +17,8 @@
 -- this release rolls out.
 --
 -- GIN has no operator class of its own for timestamptz. The operator class of created_at here is
--- btree_gin's, which 20261125125703 creates, and a deploy before the one that applies this
--- migration must apply 20261125125703. A pending migration that creates an extension takes the
--- census's concurrent index exemption from every pending migration after it (pgmigrate/exempt.go,
--- takesLaterExemptions), and the census then refuses this build while events is above its table
--- limit (`docs/site/src/content/docs/dispatch/server/pre-deploy-census.md`).
+-- btree_gin's, which 20261125125703 creates. That migration sorts before this one, so the runner
+-- creates the extension before building the index; no separate deploy is required.
 --
 -- 0145 did not put a GIN index on published_destinations, because the outbox writes that array of
 -- every event it publishes, and each of those writes would then write the index too: a cost of
@@ -48,5 +46,5 @@
 -- (`0020_outbox_retry`); the two tests keep the same rows.
 --
 -- Agent hosts make this read on each model request. A starting server applies the index before it
--- serves, so the build adds to startup time during the rollout. Its census answers `0`.
+-- serves, so the build adds to startup time during the rollout.
 create index concurrently if not exists events_person_words_destinations on events using gin (published_destinations, created_at) with (fastupdate = off) where actor->>'kind' = 'user' and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved');

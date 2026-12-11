@@ -29,9 +29,10 @@
 -- A new table no earlier release names: nothing existing is read or rewritten, it takes no lock
 -- on any existing table (its ACCESS EXCLUSIVE is on itself, for the moment it is created), the
 -- release before this one never names it, so it rolls
--- (`internal/dispatch/store/README.md`), and its census answers 0. Its
+-- (`internal/dispatch/store/README.md`). Its
 -- identifier is the UTC moment it was written, as `migrationid` requires of every migration past
 -- the numbered series.
+-- replaces: 20261104010400_embedding_window_states.up.sql sha256:23347fd8428d60a3847e9c3f8beb09e7a037bc3d4fc60e745dad46cd4c58b718
 create table embedding_window_states (
   kind text not null check (kind in ('document_block', 'comment_block', 'message_block', 'ask_part')),
   owner_key text not null,

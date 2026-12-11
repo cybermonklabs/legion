@@ -30,7 +30,7 @@
 --
 -- A create table and its index take ACCESS EXCLUSIVE on a relation no other transaction can see
 -- yet, since the table does not exist until this migration commits: no reader and no writer of any
--- existing table waits, nothing is backfilled, and the census answers 0. There is no foreign key to
+-- existing table waits and nothing is backfilled. There is no foreign key to
 -- messages, as user_threads has none to the threads it names: nothing deletes a message, and a
 -- harness that empties messages empties this table with them.
 --
@@ -46,8 +46,8 @@
 -- `user_agent_thread_dismissed` holds `login`, `message_id` and `dismissed_at`. Its Dismissed index
 -- is on `(login, dismissed_at desc, message_id desc)`.
 --
--- Every census in the run answers `0`, and each up-file names the lock it takes and the row count
--- its window was judged against.
+-- Each up-file names the lock it takes and the measured row count.
+-- replaces: 20261105093505_user_agent_thread_dismissed.up.sql sha256:392d51731e24add0006f851afbd5c2cbd6bff58ec5f2d14496f8145c91cbbeed
 create table user_agent_thread_dismissed (
   login        text not null,
   message_id   uuid not null,

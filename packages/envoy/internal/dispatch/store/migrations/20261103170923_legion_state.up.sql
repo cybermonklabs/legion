@@ -51,10 +51,11 @@
 --
 -- Three new tables no earlier release names: nothing existing is read or rewritten, and the
 -- release before this one never names them, so it rolls
--- (`internal/dispatch/store/README.md`) and the census answers 0. Each
+-- (`internal/dispatch/store/README.md`). Each
 -- foreign key holds projects in SHARE ROW EXCLUSIVE only while its table is created. The
 -- identifier is the UTC moment this was written, as `migrationid` requires of every migration
 -- past the numbered series.
+-- replaces: 20261103170923_legion_state.up.sql sha256:e3c5f1a25cb12b2b5806bbfa45780156a3e95dcfc476f521ce267492aa7516e0
 create table legion_settings (
   project text primary key references projects(key) on delete cascade,
   state_url text not null,

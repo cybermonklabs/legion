@@ -16,7 +16,8 @@
 -- devices. pinned_at is the moment they pinned it, which is the order the list is drawn in,
 -- oldest first; unpinning deletes the row, so the table holds what is pinned now and no history.
 --
--- A new table: nothing existing is read, locked or rewritten, its census answers 0, and the
+-- replaces: 20261106215223_user_agent_pin.up.sql sha256:7418d7edf8a9231e9f48d14f75bed94037bc17bec2937de7fec48ee293078a45
+-- A new table: nothing existing is read, locked or rewritten, and the
 -- release before this one neither reads nor writes it, so it rolls beside this one
 -- (`internal/dispatch/store/README.md`). Its identifier is the UTC
 -- moment it was written, as `migrationid` requires of every migration past the numbered series,

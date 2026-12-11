@@ -67,7 +67,7 @@
 -- as `lens_block`.
 --
 -- The read registry maps the lens_block predicate onto the store's block row at that id.
--- Its census answers `0`.
+-- replaces: 20261126050002_graph_edges_asks_and_store_class.up.sql sha256:f2682f5e909dc95c0096cf39a182e1929ba3ad5979cac2519554776f56962016
 
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
   select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq from refs

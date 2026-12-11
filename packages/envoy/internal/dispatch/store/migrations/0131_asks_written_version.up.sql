@@ -20,7 +20,8 @@
 -- transaction holds asks' lock alone (0076's precedent). The trigger reads artifact_versions only
 -- when it fires, which this transaction does not.
 --
--- It refuses and rewrites no row; its census answers `0`.
+-- It refuses and rewrites no row.
+-- replaces: 0131_asks_written_version.up.sql sha256:ae520138a43afd2a4dc58da92a03314ff03817edb9bcd81eec628bb417eb279a
 alter table asks add column written_version integer;
 
 create function asks_written_version() returns trigger language plpgsql as $$

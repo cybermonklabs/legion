@@ -26,7 +26,8 @@
 -- past the numbered series.
 --
 -- `last_event_at` is `timestamptz` and `last_event_at_seq` is `bigint`. The priorities read that
--- uses them serves `GET /api/v1/priorities`. The migration's census answers `0`.
+-- uses them serves `GET /api/v1/priorities`.
+-- replaces: 20261125143901_issues_last_event_at.up.sql sha256:7bc27fc03452f6e29250a723f0851d9084f7a62bd623701a73b39e1930d16330
 alter table issues
   add column last_event_at timestamptz,
   add column last_event_at_seq bigint;

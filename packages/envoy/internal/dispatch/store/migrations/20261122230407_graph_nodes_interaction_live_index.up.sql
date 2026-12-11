@@ -25,7 +25,8 @@
 -- api.TestTheSweepReadsOfTheRunsPastTheHourAreBounded holds the read to this index in the plan
 -- for the sweep's values and in the generic plan a prepared statement settles on.
 -- Built concurrently outside the runner's transaction, as every later graph_nodes index is.
--- Its census answers `0`. The by-hand rollback script is
+-- replaces: 20261122230407_graph_nodes_interaction_live_index.up.sql sha256:e5e8ff513a2a4104ba2d3d26bb527d615be73d2c96cc98f768e0d15d619dc83d
+-- The by-hand rollback script is
 -- 20261122230407_graph_nodes_interaction_live_index.down.sql; after it the read scans graph_nodes.
 
 create index concurrently if not exists graph_nodes_interaction_live

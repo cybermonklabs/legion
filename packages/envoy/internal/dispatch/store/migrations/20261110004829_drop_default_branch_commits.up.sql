@@ -1,5 +1,6 @@
 -- 20261110004829_drop_default_branch_commits.up.sql
 -- replaces: 20261110004829_drop_default_branch_commits.up.sql sha256:7a89eda80f981caf68438a98cbbc425c7f0e0cd8d1965b19f35a8631ce77126b
+-- replaces: 20261110004829_drop_default_branch_commits.up.sql sha256:35000b9bf13cc21f7c053628ba5f122d4a9c023c726794fa5016b5037c835e96
 --
 -- INFRA-1700: 20261102122400_default_branch_commits created default_branch_commits as the cache
 -- of what Dispatch's GitHub App answered about one commit of one repository: does the
@@ -27,15 +28,9 @@
 -- on broadcasts and so took that table's lock too. It reads no row, so it holds that lock for
 -- the instant the migration's transaction lasts.
 --
--- A drop table is one of the census's touched-table patterns and the catalog-only size exemption
--- excludes a table drop, so `envoy-dispatch census` refuses the deploy if default_branch_commits
--- with its indexes and TOAST exceeds the 1 GiB bound (pgmigrate.CensusTableLimit). Measured on
--- PostgreSQL 18.6 on the table as 20261102122400 creates it, 1,000,001 rows cost
--- pg_total_relation_size 276,676,608 bytes, about 277 bytes a row at a 64-character sha; a
--- production row's sha is 40 characters and costs less, so the bound bites at about 3.9 million
--- rows. Production's own figure is unread: no session working this issue holds a login on the
--- production database, and the pre-deploy census measures it for real at the deploy that carries
--- this migration.
+-- Measured on PostgreSQL 18.6 on the table as 20261102122400 creates it, 1,000,001 rows cost
+-- pg_total_relation_size 276,676,608 bytes, about 277 bytes a row at a 64-character sha.
+-- A production row's sha is 40 characters and costs less. Production's own size was not measured.
 --
 -- The census run of this migration over a fixture database on 2026-11-10 read "touches
 -- default_branch_commits: 1 row, 32.0 KiB (limit 1.0 GiB); locks held by other sessions: none",

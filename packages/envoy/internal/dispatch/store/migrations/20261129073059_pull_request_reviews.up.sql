@@ -27,7 +27,8 @@
 --
 -- A new table and function: nothing existing is read, locked or rewritten, and the release before
 -- this one neither reads nor writes them, so it rolls beside this one
--- (`internal/dispatch/store/README.md`). The census answers 0.
+-- (`internal/dispatch/store/README.md`).
+-- replaces: 20261129073059_pull_request_reviews.up.sql sha256:9f52586e45acd5e70ee05abdb201c5762333c0f856e4ce98abc8465ea646721b
 create table pull_request_reviews (
     repo text not null,
     number integer not null,

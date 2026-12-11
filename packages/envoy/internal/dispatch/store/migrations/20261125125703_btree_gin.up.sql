@@ -1,5 +1,6 @@
 -- 20261125125703_btree_gin.up.sql
 -- replaces: 20261125125703_btree_gin.up.sql sha256:5b78e8a04d9118e6400eba5d8be0f1636d906ff17b0e7ef7f838a39a9d51364f
+-- replaces: 20261125125703_btree_gin.up.sql sha256:d8687183b902a1de558c5c677b31ffc4987f70ccd90a32913b891e7e831c65e9
 --
 -- Creates the extension btree_gin, which gives GIN the operator classes of the btree types, such
 -- as timestamptz. A later migration builds a GIN index that holds a btree column beside an array,
@@ -15,7 +16,6 @@
 -- (https://cloud.google.com/sql/docs/postgres/users). On plain Postgres, such as the dev and test
 -- servers, Postgres marks btree_gin trusted, so a login with CREATE on the database can create it.
 --
--- The migration holds this one statement and ships in a release before the index: a pending
--- migration that creates an extension takes the census's size exemptions from every pending
--- migration after it (`docs/site/src/content/docs/dispatch/server/pre-deploy-census.md`).
+-- The migration holds this one statement. It sorts before the GIN consumer so the runner
+-- installs these operator classes before building that index.
 create extension if not exists btree_gin;

@@ -14,26 +14,22 @@
 -- it has). An index is not a shape the running code reads, so neither release loses an answer.
 --
 -- `drop index` takes ACCESS EXCLUSIVE on embeddings for the instant it unlinks the index, inside
--- the runner's one transaction; it reads no row of the table and rewrites none. A plain
--- `drop index` - RESTRICT, which is the default, and no cascade - is one of the census's
--- catalog-only shapes (pgmigrate's catalogOnlyDrop), and a set of lock_timeout is another, so the
--- census lets the migration through whatever embeddings has grown to, because the time the
--- statement holds its lock does not grow with the table.
+-- the runner's transaction; it reads and rewrites no row. RESTRICT, the default, drops no dependent
+-- object, and the catalog unlink's work does not grow with the table.
 --
--- ACCESS EXCLUSIVE waits for every reader of embeddings, so the drop sets its own lock bound, 120
--- s, which holds on each of store.Migrate's 3 tries (pgmigrate.RetryLockTimeouts), for the
--- reasons 20261120222733_drop_block_refs_to gives: Dispatch's shutdown cancels no statement in
--- flight, production sets no server statement_timeout, so a read of embeddings that the stopped
--- pod left (a meaning search, a coverage statement, an embed-queue scan) can still run when the
--- drop asks for its lock, and under pgmigrate.LockTimeout a read that outlasts about 19 s would
--- make the boot exit and start again. The drop waits only while such a read still runs. The
--- bound's cost is the one 20261120222733 names: under Recreate nothing serves while the drop
+-- ACCESS EXCLUSIVE waits for every reader, so the drop sets its own SQL-local lock_timeout.
+-- Retries use the run's shared budget and selective reader-holding lock watch, as documented
+-- in internal/pgmigrate/doc.go and 20261120222733_drop_block_refs_to.up.sql.
+-- A stopped caller can leave a statement running at PostgreSQL; the drop waits while such a
+-- conflicting holder remains.
+-- The bound's cost is the one 20261120222733 names: under Recreate nothing serves while the drop
 -- waits, and where two builds serve at once its queued lock holds off the earlier build's reads
 -- and writes of embeddings for as long as it waits.
 --
 -- This is one of the four migrations that replace both coverage window indexes: both replacements
--- are built before the old indexes are dropped in the same release. The four censuses answer `0`:
--- building or dropping an index refuses and rewrites no row.
+-- are built before the old indexes are dropped in the same release.
+-- Building or dropping an index refuses and rewrites no row.
+-- replaces: 20261124011837_drop_embeddings_window_embedded.up.sql sha256:a8ad4489ff8bfd433aa2e20413f2815a5eaee47aac453f287edf2601bfd60e89
 --
 -- The oldest lacking age is not a count: it is the earliest `pending_since` of a window item that
 -- is neither current nor dead. For each window kind the route probes the first entry of `kind = k

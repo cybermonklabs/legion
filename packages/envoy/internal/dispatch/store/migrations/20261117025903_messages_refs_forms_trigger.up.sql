@@ -17,6 +17,7 @@
 -- `refs.ItemIndexing.SettlingForms` each ride in a statement of the write's batch. An earlier build
 -- does not settle the row, and a write that defers blocks can also leave it owed.
 --
--- These migrations touch no stored row; each census answers `0`.
+-- These migrations touch no stored row.
+-- replaces: 20261117025903_messages_refs_forms_trigger.up.sql sha256:72f5c0be9578655c6a9514de472b5c2aba93bc903a9fc6c6dc75367583b96049
 create trigger messages_refs_forms_owed after insert or update of body on messages
   for each row when (new.issue_key is not null) execute function refs_forms_owe('message');

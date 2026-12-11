@@ -22,15 +22,14 @@
 -- needed is owned by the lock commentary in
 -- 20261206010101_priority_members_fields_trigger.up.sql.
 --
--- Locks and pre-deploy census: every statement here is a `set`, `create function` or
--- `create trigger`, so the pre-deploy census exempts this migration from
--- `pgmigrate.CensusTableLimit` (catalog-only: no row of any existing table is read or rewritten).
+-- Locks: each statement is a `set`, `create function` or `create trigger`.
+-- No row of any existing table is read or rewritten.
 -- `create trigger` takes SHARE ROW EXCLUSIVE on `priority_tuples` (waits for writers only, never
 -- for readers), under a 500ms `lock_timeout` shorter than `deadlock_timeout`, and this migration
 -- locks no other existing table: a priority write locks `priority_tuples` and then `issues`, and an
 -- issue write `issues` and then `priority_tuples` (20261203101733 gives the rule).
 --
--- Its census answers `0`.
+-- replaces: 20261206010000_priority_tuples_priority_members_exclusive.up.sql sha256:bd6bbac3b07b91632de211e70cdccb90f02b4099c8d00514cc6425b4c02b88e9
 
 set local lock_timeout = '500ms';
 

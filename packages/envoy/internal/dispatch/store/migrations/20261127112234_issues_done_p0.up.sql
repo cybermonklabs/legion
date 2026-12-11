@@ -21,14 +21,14 @@
 -- read of the table, which blocks every one of those writes until it ends. A concurrent build
 -- takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, at the cost of two
 -- passes over the table and a wait for the transactions already open, each wait bounded by
--- pgmigrate.LockTimeout and tried again as the runner tries every lock wait
+-- pgmigrate.IndexBuildLockTimeout and tried again as the runner tries every lock wait
 -- (pgmigrate.ExecNonTransactional). A failed build leaves an INVALID index of this name on
 -- issues, which the runner drops with DROP INDEX CONCURRENTLY and builds again on its next
 -- attempt or boot.
 --
--- `issues_done_p0` keys `issues (key) where priority = 0 and status = 'done'`. Its census answers
--- `0` (`select 0;`): an ordinary non-unique index refuses and rewrites no row, whereas counting its
--- hundreds of production members instead would make the census refuse the deploy.
+-- `issues_done_p0` keys `issues (key) where priority = 0 and status = 'done'`.
+-- This ordinary non-unique index refuses and rewrites no row.
+-- replaces: 20261127112234_issues_done_p0.up.sql sha256:7ad2f668bc03d25fd97b701c3b2d885b8b38f837e17669fc350b40ab3839cc93
 --
 -- The nearest ancestor rule works within `refs.IssueDepthCap` links and across projects.
 -- `openP0Descent` in `internal/dispatch/delivery/unowned.go` repeats the partial predicates and

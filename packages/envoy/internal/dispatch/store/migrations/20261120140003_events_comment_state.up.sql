@@ -23,18 +23,17 @@
 -- index holds events that no read uses. asof.TestEachEventIndexNamesTheTypesItsShadowReads reads
 -- this file and compares the two lists, and asof.TestTheShadowsUseTheirIndexes reads the plan.
 --
--- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment
--- runs one replica under a Kubernetes Deployment's `strategy: Recreate`
--- (packages/envoy/infra/README.md). So the build's time is downtime.
+-- What it costs at boot. Dispatch applies migrations before this process serves. Under a
+-- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
+-- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
 -- The build reads all of events two times; on the copy, events and its indexes were 1,459 MB, and
 -- a plain build of this index took 5.7 s on the pod.
 --
--- Why it is exempt from the census's size limit. events is larger than the 1 GiB that a
--- migration may touch (pgmigrate.CensusTableLimit). A migration whose first line is
--- `-- pgmigrate:non-transactional` and that holds exactly one non-unique
--- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction, and
--- the census does not apply its size limit to it (pgmigrate/nontransactional.go, concurrentIndex,
--- and pgmigrate/census.go, Census). The build takes SHARE UPDATE EXCLUSIVE on events, which no
+-- replaces: 20261120140003_events_comment_state.up.sql sha256:48f037dbadb0d6facb8703da3bac7d8170df4a56e7b57eb74e38bc2f3baa4a3a
+-- This marked migration runs its single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS
+-- outside the runner's transaction (pgmigrate/nontransactional.go). It takes SHARE UPDATE
+-- EXCLUSIVE on events, which no
 -- ordinary read or write of events waits on. It waits for each older snapshot between its two
 -- reads of the table.
 --

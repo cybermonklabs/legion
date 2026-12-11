@@ -27,7 +27,8 @@
 -- nullable: a catalog change that rewrites no row, under route_roster's ACCESS EXCLUSIVE lock for
 -- milliseconds. The release before this one keeps reading and writing the row, naming its own
 -- columns alone (`internal/dispatch/store/README.md`), so this rolls
--- beside it. The census answers 0, and rolling back past it is an image rollback alone.
+-- beside it. Rolling back past it is an image rollback alone.
+-- replaces: 20261102001033_route_roster_reason.up.sql sha256:5bc3167ff85b29c6b293a4389e61309d0fe427cb46bc9a5e7b446ef754d6a448
 alter table route_roster
     add column reason text not null default '',
     add column retry_after text not null default '',

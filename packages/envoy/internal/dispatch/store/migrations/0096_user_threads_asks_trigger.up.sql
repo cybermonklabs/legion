@@ -13,7 +13,8 @@
 -- has its own migration. The trigger's `SHARE ROW EXCLUSIVE` lock makes writes to its table wait;
 -- reads do not. The `asks` trigger is `insert or update of answer`.
 --
--- All five censuses answer `0`: `0095`–`0097` create functions and triggers and refuse or rewrite
+-- replaces: 0096_user_threads_asks_trigger.up.sql sha256:f6ecf3b860ea7c3afdc14082216c9eb44e9d8b552b346cbd6530a681aa4025e9
+-- `0095`–`0097` create functions and triggers and refuse or rewrite
 -- no row, and `0098` and `0099` write only the table `0095` creates.
 create function user_threads_ask() returns trigger language plpgsql as $$
 begin

@@ -1,4 +1,5 @@
 -- replaces: 0120_artifact_reviews_event_seq.up.sql sha256:caa930d238acd26dc8545436f4ce2d5c77869382c8dd973e3a0c583413b717d8
+-- replaces: 0120_artifact_reviews_event_seq.up.sql sha256:30cb229eff0584e9b819e738bb66d1aa4c6910a23aac22ccd604844837d28252
 --
 -- 0120_artifact_reviews_event_seq.up.sql The sequence of the artifact.approved or
 -- artifact.changes_requested event each review appended on its document's owner (its issue, else
@@ -21,11 +22,10 @@
 --
 -- `artifact_reviews_by_artifact_event_seq` is on `(artifact_id, event_seq desc nulls last,
 -- created_at desc, id desc)`, in `docs.ReviewOrder` per document, so `docs.LatestApprovedReview`
--- and `docs.latestReviewBy` can get the first matching index entry. This unmarked migration runs in
+-- and `docs.NewestReview` can get the first matching index entry. This unmarked migration runs in
 -- a single transaction (`internal/pgmigrate`, `pgmigrate.Exec`). The build adds no table lock; it
--- holds the `ACCESS EXCLUSIVE` lock while it reads the rows, which the pre-deploy census holds to
--- `pgmigrate.CensusTableLimit` (1 GiB). Its row-count query answers `0`: nothing is refused or
--- rewritten. `artifact_reviews_by_artifact` (`0014`, `created_at desc, id desc`) remains for the
+-- holds the `ACCESS EXCLUSIVE` lock while reading the rows and refuses and rewrites none.
+-- `artifact_reviews_by_artifact` (`0014`, `created_at desc, id desc`) remains for the
 -- earlier release.
 --
 -- During the roll, and during any image rollback, a review written by the earlier release without
@@ -43,8 +43,7 @@
 --
 -- The trigger adds no second table lock. A trigger on `events` would need its `SHARE ROW EXCLUSIVE`
 -- while holding `artifact_reviews`, against a carried approval that appended an event and then
--- waits to insert a review. The pre-deploy census checks touched existing tables against its size
--- limit.
+-- waits to insert a review.
 --
 -- `0120` is additive — a nullable column, a `not valid` check, an index and a trigger — so a
 -- rollback past it was an image rollback alone, with no schema to restore or backup needed for this

@@ -60,7 +60,7 @@
 -- release settles, which the next release drains.
 -- The relay and the deletes after it come out once no build that settles `refs_forms_owed` without
 -- clearing this queue can be in the fleet.
--- Its census answers `0`.
+-- replaces: 20261126040100_refs_forms_decisions_relay_trigger.up.sql sha256:6e999a39fa463b55bf734556b966549191dd97784f6aac6b3566d0eb32995fad
 
 create or replace function refs_decisions_forms_relay() returns trigger language plpgsql as $$
 begin

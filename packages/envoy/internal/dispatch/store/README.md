@@ -1,12 +1,13 @@
 # Dispatch store
 
 **Name a new migration for the UTC instant it was created.**
-Use `migrations/<UTC timestamp>_<name>.up.sql` and `migrations/<same timestamp>_<name>.census.sql`, with the timestamp in `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`).
+Use `migrations/<UTC timestamp>_<name>.up.sql`, with the timestamp in `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`).
 Every numbered file keeps the number it merged with, and the numbered series closed at `0161_delivery_run_warnings.up.sql`, recorded in `migrationid`.
 `TestMigrationSetTakesNumbersThenTimestamps` uses `migrationid.Check` to require each number through that file once, refuse higher numbered versions, and require a real UTC instant for every timestamp.
 Two open pull requests that take the next number can collide without a Git conflict, whereas timestamps from distinct instants sort separately.
 Give each migration's own `.up.sql` a header comment that describes it, as `0129_document_edit_notices.up.sql` does, and do not copy that description into another document.
-This README sits beside the embedded directory because that directory admits only migration files and their companions.
+This README sits beside the directory because the directory is embedded with `all:`.
+Both readers, `pgmigrate.LoadBuilt` at boot and `pgmigrate.Load` in the store's tests, refuse a set holding anything but `<version>_<name>.up.sql` or `.down.sql`.
 
 Boot applies each embedded forward migration that `schema_migrations` lacks in numeric version order (`migrateThrough` in `store.go`).
 Dispatch creates the table under its advisory lock so that simultaneous boots do not race to create it.
@@ -28,24 +29,78 @@ The [package documentation of `internal/pgmigrate`](../../pgmigrate/doc.go) desc
 `laneDatabase` in `cmd/dispatch/twobuild_harness_test.go` and the browser harness in `packages/dispatch/e2e/harness-listeners.ts` put the previous release first on an empty database before migrating it forward.
 `TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration` checks that order for an intentional edit with a replaces line, and its control checks that the earlier build refuses the applied edit on a database the newer build migrated from empty.
 
+**Migrations require the public schema.**
+After resetting `session_authorization`, `role` and `search_path` to their connection defaults, the runner requires `current_schema()` to be `public` (`refuseAnotherSchema` in `store.go`).
+It refuses another schema or SQL null before creating or changing `schema_migrations` or applying a migration.
+Server startup, operator commands that migrate, and `dispatch-seed` without `--no-migrate` use this guard.
+Some migrations name `public` explicitly; creating the unqualified objects elsewhere could leave a partial migration before one of those statements fails.
+
+Set or replace the `search_path` query parameter in `DATABASE_URL` with `public`, or use `search_path=public` in a keyword/value connection string.
+Keep any other startup option that sets `search_path` consistent with it.
+Without a connection override, the login and database defaults decide the path.
+The default `"$user", public` selects the effective user's own schema first when it exists and is usable.
+A session `SET search_path` is not a remedy because the runner resets it.
+Check a fresh connection made as the service login with the same startup options:
+
+```sql
+begin read only;
+set local session_authorization to default;
+set local role to default;
+set local search_path to default;
+select current_user as effective_user, current_setting('search_path') as search_path, current_schema() as migration_schema;
+rollback;
+```
+
+`migration_schema` must be `public`.
+Correcting the connection does not move or remove objects left by an earlier partial migration.
+`envoy-dispatch versions` (`store.CheckVersions`) judges recorded identities, not this public-schema requirement.
+It refuses a null `current_schema()` but can pass on an existing non-public schema, so check the effective schema separately.
+
 After migrations succeed, `cmd/dispatch/extension_log.go`'s `logExtensionVersions` logs `dispatch: pg_textsearch` with the default version (`offered`) and the installed version (`installed`), or `none` for an absent version.
 Dispatch does not install the extension; a failed catalog read logs a warning and does not stop startup.
 
-**A table past the census limit still takes a new index.**
-`pgmigrate.CensusTableLimit` is 1 GiB of `pg_total_relation_size`, and the census refuses an ordinary migration that touches a table above it, unless every statement of it that touches the table is a bounded write: an insert of at most `pgmigrate.BoundedWriteRows` (1,000) literal rows, or an update of at most that many rows by their primary key (the [pre-deploy census guide](../../../../../docs/site/src/content/docs/dispatch/server/pre-deploy-census.md)), which is how a later migration seeds rows into `graph_tuples` or `graph_nodes`.
-The concurrent mode is the way through: `pgmigrate/census.go`'s `ConcurrentIndex` flag exempts a marked build from the size limit by name, so a log that has grown past the limit is indexed by a migration whose whole body is one statement, in the shape `20261102233630_embeddings_window_owner.up.sql` uses:
-a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, non-unique and named.
-`graph_tuples` and `graph_nodes` are unpartitioned for that reason, and a later index on either uses that mode.
+## Migration guardrails
+
+There is no pre-deploy migration census, and the loader refuses migration-census companions.
+CI lints only added `.up.sql` files under `packages/envoy` migration directories outside `testdata`, not existing edits or `.down.sql` files.
+The selector, [`.github/scripts/squawk-migrations.sh`](../../../../../.github/scripts/squawk-migrations.sh), uses the edited-migrations base and the first-line non-transactional marker, and refuses control characters in added file names before invoking Squawk.
+A finding fails CI.
+The root [`.squawk.toml`](../../../../../.squawk.toml) owns the rules and disabled-rule reasons.
+A reviewed statement-local exception uses Squawk's `-- squawk-ignore <rule>` comment beside that statement.
+
+See [Lock waits and retries](../../pgmigrate/doc.go) for the shared runner mechanism: transactional per-statement bounds, a migration's `SET LOCAL statement_timeout` override, and preservation of a non-transactional session's existing `statement_timeout`.
+That section also owns the shared retry budget and selective lock-watch semantics, including why the budget is not a whole-boot deadline.
+The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
+
+A release repairs existing rows with an idempotent pass at boot and on their read path, so an earlier build still serving during a roll cannot undo the repair.
+[`docs.Service.RestoreDecidedWordings`](../docs/decided_wording.go) is one such repair.
+[`api.RepairIssueAsks`](../api/issue_ask_repair.go) is the exception: it runs at boot and on `api.IssueAskRepairInterval`, never on a read, because it can write documents.
+During a roll, a close or reopen by the earlier build can remain unconverged for one interval and one pass.
+The Inbox, open-ask list and counts still hide open asks of a closed issue during that window.
+
+A failed lock wait reports each holder's state, transaction start, `backend_xid`, wait event and redacted query, with its granted and waiting locks.
+The diagnosis is read when the migration gives up; literals, numbers and comments are replaced before logging, hidden fields say `not visible`, and an unreadable diagnosis reports its SQLSTATE.
+For an operator's unredacted read of a session `<pid>` on the live database:
+
+```sql
+select a.state, a.xact_start, a.backend_xid::text, a.wait_event_type, a.wait_event, a.query,
+    l.locktype, l.mode, l.granted, l.relation::regclass::text
+from pg_stat_activity a left join pg_locks l on l.pid = a.pid
+where a.pid = <pid>
+order by l.granted desc, l.locktype, l.relation::regclass::text, l.mode;
+```
+
+**An index on a large table can be built concurrently.**
+The concurrent mode avoids holding off the table's ordinary writes during a build.
+Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, non-unique and named, in the shape [`20261102233630`](migrations/20261102233630_embeddings_window_owner.up.sql) uses.
+The loader also admits one `DROP INDEX CONCURRENTLY IF EXISTS` with `RESTRICT`, the default, in a marked migration.
+It refuses a UNIQUE build.
+`graph_tuples` and `graph_nodes` are unpartitioned; an index on either can use this mode without a table-size exemption.
 The headers of [`20261116172615`](migrations/20261116172615_graph_nodes_proposed_index.up.sql) and [`20261122230407`](migrations/20261122230407_graph_nodes_interaction_live_index.up.sql) describe their targets and by-hand rollback scripts.
-A UNIQUE build is refused, so a unique key on a table that size needs a stop-the-world migration instead.
-A marked `DROP INDEX CONCURRENTLY IF EXISTS` needs no flag: the census exempts a `drop index` with `RESTRICT` as catalog-only work, which reads no row.
-The census voids both exemptions, a marked build's and a catalog-only migration's such as a marked drop's, in three cases (`runsCode` in `pgmigrate/census.go`; the [pre-deploy census guide](../../../../../docs/site/src/content/docs/dispatch/server/pre-deploy-census.md) gives the statements of the second case):
+Each `.down.sql` is an operator-run rollback script, not a migration boot applies.
+Nothing depends on those indexes, so rolling back past one needs only an image rollback.
 
-- for every pending migration, while the database holds an enabled event trigger on `ddl_command_start`, `ddl_command_end` or `sql_drop` whose tags are unset or name one of the tags `ddlEventTriggersQuery` reads (`pgmigrate/exempt.go`);
-
-- for every pending migration after one with a statement that creates or alters an event trigger, or that the census cannot rule out doing so: a DO block, a CALL, a statement of an extension or of any other kind off the census's list, or a statement that names a relation of `pg_catalog` or a relation whose rules read one (`takesLaterExemptions` in `pgmigrate/exempt_first_pass.go`);
-
-- for every pending migration after one that does not parse in the census's Postgres 17 grammar, since the census cannot see whether it creates or alters an event trigger.
+## Rolling releases
 
 **A migration must leave the release before it able to read and write the schema.**
 The app Deployment in `envoy-infra:gcp:Dispatch` rolls above one replica (`minDispatchReplicas` in `infra/gcp/dispatch.go`) unless `replaceUnderHold` selects `Recreate` in `infra/gcp/dispatch_kube.go`.
@@ -70,20 +125,16 @@ Ship the contraction no earlier than the following release, once no running buil
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.
 
-Run the pre-deploy `envoy-dispatch census` (`census` in `cmd/dispatch/census.go`, backed by `store.Census`) before any migration of the release applies, including a stop-the-world crossing.
-If the census refuses, do not start the deployment.
-Run it with the same login and connection options as the runner, using the same deployment `DATABASE_URL` Secret.
-The census reports lock holders, relation sizes and counts of rows a migration would rewrite or refuse, not whether the previous build's queries work on the new schema.
-The author must check that compatibility; the `twobuild` tests in `cmd/dispatch` boot and exercise the previous release on the migrated schema.
+The author must check compatibility; the `twobuild` tests in `cmd/dispatch` boot and exercise the previous release on the migrated schema.
 During a roll the old build's connections may still hold locks that the new build needs, so `pgmigrate.LockTimeout` can fail a boot that would succeed against an idle database after `Recreate` stopped the old pods.
 The wait for a concurrent build or its leftover drop instead uses `pgmigrate.IndexBuildLockTimeout`, which allows for long-running serving queries such as those bounded by `api.SearchStatementBound`.
 A series of waits and retries can still outlast the app's startup probe in `infra/gcp/dispatch_kube.go`, so the kubelet can restart the pod before migration finishes.
+The runner does not enforce the Deployment's progress deadline.
 
 Runs of the command bar are [interaction nodes](../../../../../docs/site/src/content/docs/dispatch/server/answering-a-question.md) with `going_requests` and `going_events` projections.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md) describes their recovery across releases; each expanding migration describes its own schema and rollback in its header.
 
 The same two-build rule applies to request bodies and routes, query values, socket frames, response members, stored documents, NATS stream and consumer settings and subjects, messages, and settings.
-
 **Messages:** envelope and payload members are additive, and every consumer ignores a member it does not know;
 a consumer ignores an event type or `kind` it does not know, and acks it;
 a member or a kind is removed only after no running build reads it.
@@ -95,7 +146,7 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 When a migration adds a column holding a credential or its hash, name it in the pull request to whoever maintains the deployment's exclusion list.
 Get the column on that list before the release reaches production, since a deployment's read-only login may otherwise read it as soon as the table or column exists.
 
-See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) and its [census](migrations/20261130131125_pull_request_texts.census.sql) for the database encoding and collation requirements.
+See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
 
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
@@ -126,8 +177,7 @@ Under a context with no cut, the pool sends each statement as the caller wrote i
 A table that a read at a cut reads with no shadow is in `asof.MachineryTables`, the state of Dispatch's own machinery read as it is now, or in `asof.CutReadTables`, read under a predicate of its own that holds the read to the cut, each with its reason.
 
 **Twelve indexes on `events` serve the reads at a cut.**
-`events` is larger than the 1 GiB that a migration may touch (`pgmigrate.CensusTableLimit`), so each index is a migration of its own, marked `-- pgmigrate:non-transactional`.
-Each holds one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, which the census exempts from its size limit, and a `.census.sql` of `select 0`.
+Each index is a migration of its own, marked `-- pgmigrate:non-transactional`, holding one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
 The build takes `SHARE UPDATE EXCLUSIVE` on `events`, which no ordinary read or write of `events` waits on.
 Each header names the read that it serves and the size of the index on a copy of production's event log; the headers of `events_issue_parent` and `events_issue_blocked_by` give instead the size and the build time of the index on the database `cmd/dispatch-seed` writes at `--scale 1`, since neither was measured on production.
 The predicate of each partial index that serves a shadow matches the shadow's list of types because the planner uses a partial index only when the read's condition implies its predicate.
@@ -207,9 +257,10 @@ A change of a stored `artifact_versions.search` changes the `search` of each `'v
 
 A past-time keyword search with no status, author or updated_since filter, and whose query has a word to rank by, ranks posts by their keyword rank before reading their issues at the cut (`searchAsOfBoundedPosts`).
 To keep deleted posts out of that ranking without fetching the matched posts' rows, it anti-joins on `id` with `deleted_at is not null`.
-Two concurrent partial indexes serve those anti-joins, each with a `select 0` census:
+Two concurrent partial indexes serve those anti-joins:
 
 - `20261124162630_comments_deleted`, `(id)` on `comments` where `deleted_at is not null`.
+
 - `20261124162631_messages_deleted`, `(id)` on `messages` where `deleted_at is not null`.
 
 `Store.TextVersionsAt(ctx, cut)` answers the relation only for a cut at or before the reach.

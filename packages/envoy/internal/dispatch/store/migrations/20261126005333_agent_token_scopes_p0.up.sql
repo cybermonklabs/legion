@@ -32,11 +32,11 @@
 -- catalog-only (`drop constraint` without `cascade`, `add constraint … check … not valid`), so
 -- the statement takes ACCESS EXCLUSIVE on agent_tokens for the catalog write alone, under the
 -- runner's lock_timeout, and its hold does not grow with the table. The check still refuses every
--- row written or updated after it. That no stored row would violate it is what the census beside
--- this file shows, and no release validates it: the check it replaces is narrower, so every row
+-- row written or updated after it. No release validates it: the prior check is narrower, so every row
 -- the table holds already satisfies the new one. Its identifier is the UTC moment it was written,
 -- as `migrationid` requires of every migration past the numbered series, which closed at 0161
 -- (`internal/dispatch/store/README.md`).
+-- replaces: 20261126005333_agent_token_scopes_p0.up.sql sha256:b080a74f44ca1ba556b876be323426163241940155a0fa73e64d4220d694f793
 alter table agent_tokens
     drop constraint agent_tokens_scopes_check,
     add constraint agent_tokens_scopes_check

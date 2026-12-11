@@ -25,7 +25,7 @@
 -- one neither reads nor writes them, which is what a rolling update requires of a migration
 -- (`internal/dispatch/store/README.md`).
 --
--- Its census answers `0`.
+-- replaces: 0135_server_processes.up.sql sha256:9f766b151fc0f89639ef89dbfbcb196d121033c03f85be616b57352d481384a7
 create table server_processes (
     instance uuid primary key,
     commit text not null default '',

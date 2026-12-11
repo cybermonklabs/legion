@@ -35,7 +35,8 @@
 -- TestAWriteOfTheReleaseBeforeNeverWaitsForTheSeed holds this separation.
 -- Clearing both queues follows the delete from refs_forms_owed in a separate statement
 -- (20261126040100_refs_forms_decisions_relay_trigger.up.sql).
--- Its census answers `0`: the written table is new and the inserts are new work, not a rewrite.
+-- The written table is new and the inserts are new work, not a rewrite.
+-- replaces: 20261126040600_refs_decisions_forms_seed.up.sql sha256:1f4a0dffa933ed99e6e0aa2da745c1faa6916f0b39ecca821ee44809c02db672
 --
 -- docs.Service.RunRefsFormsReconciliation and docs.newFormsDrains
 -- (internal/dispatch/docs/refs_forms.go) own the queues, their order and the tick's scheduling.

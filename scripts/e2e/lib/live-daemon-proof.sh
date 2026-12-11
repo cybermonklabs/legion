@@ -58,7 +58,15 @@
 # runs the EXIT trap with status 0 when a signal (TERM, INT or HUP) ends the shell, so the status
 # alone would read such a run as a pass. A run that ended before its last check with status 0
 # says so on the line before its FAIL line, and exits 1, or with the signal's status when a signal
-# ended it.
+# ended it. The PASS or FAIL line is the run's last: cleanup then waits until the transcript's tee
+# has written it and every line before it (lib/transcript.sh's transcript_close) before the shell
+# exits, so a caller that makes the run in a subshell, or in a shell of its own as
+# plan-guidance.sh makes its control, prints its own next line after all of the run's. A run that
+# a signal ended does not wait (transcript_close says why), so there the caller's next line can
+# come before the run's last lines. bash's report of a job that HUP or TERM ended (it writes none
+# for INT), such as the `Hangup` line a group HUP leaves for the proof's pipeline or the
+# `Terminated` line a group TERM leaves for the driver check's build, never follows the PASS or
+# FAIL line: cleanup's one wait after that line, its wait for the verdict, reports to /dev/null.
 
 # shellcheck source-path=SCRIPTDIR source=transcript.sh
 . "$root/scripts/e2e/lib/transcript.sh"
@@ -216,15 +224,27 @@ require_nats_server() {
 }
 
 cleanup() {
-  local status=$?
+  local status=$? verdict_status=0
   if [ -n "$nats_pid" ] && kill -0 "$nats_pid" 2>/dev/null; then
     kill -TERM "$nats_pid" 2>/dev/null || true
     wait "$nats_pid" 2>/dev/null || true
   fi
   rm -rf "$work"
-  run_verdict "$status" \
+  # run_verdict prints the run's last line and ends the shell it runs in, here a subshell of its
+  # own, so that this shell can then wait until the transcript's tee has written that line and
+  # every one before it (transcript_close), and exit with run_verdict's status. bash writes its
+  # report of a job that HUP or TERM ended (a HUP's `Hangup` line, a foreground job's `Terminated`
+  # line; never one for INT) on its stderr at the end of the wait that reaps the job. A group HUP
+  # can leave the proof's pipeline, and a group TERM the driver check's build, unreaped until the
+  # wait for this subshell reaps it, and that wait ends after the verdict line. So this shell's
+  # stderr is /dev/null for that wait, and the subshell writes the verdict to the run's stderr
+  # through fd 3.
+  { (run_verdict "$status" \
     "$proof_label e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
-    "$proof_label e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
+    "$proof_label e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)") 2>&3 ||
+    verdict_status=$?; } 3>&2 2>/dev/null
+  transcript_close
+  exit "$verdict_status"
 }
 
 live_daemon_proof() {
@@ -233,12 +253,14 @@ live_daemon_proof() {
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
   mkdir -p "$evidence"
   transcript_to "$evidence/transcript.log"
-
-  work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug.$$.XXXXXXXX")
-  driver=${handed:-$work/$slug.test}
+  # The trap is set as soon as the transcript is, so a run that ends at any later command, the
+  # mktemp below included, prints its FAIL line and waits for the transcript (cleanup).
   started=$SECONDS
   check_started=$SECONDS
   trap cleanup EXIT
+
+  work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug.$$.XXXXXXXX")
+  driver=${handed:-$work/$slug.test}
 
   begin prerequisites
   require_test_pg_dsn go awk python3

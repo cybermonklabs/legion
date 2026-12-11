@@ -1,13 +1,12 @@
 -- 20261101182454_artifact_versions_document_search_trigger.up.sql
 -- replaces: 20261101182454_artifact_versions_document_search_trigger.up.sql sha256:834613b9af6276ef128b73659e9ed282ffeb57f6cdfcc52e5e085f2174f73793
+-- replaces: 20261101182454_artifact_versions_document_search_trigger.up.sql sha256:2457a177c3e7f00adcac1f3c44270bab3cdec01f09d53ea675e8abe63b8a37f6
 -- Keeps 20261101182447's document_search in step with artifact_versions: every version any build
 -- writes replaces its document's row, unless the row already names a higher version.
 --
--- A function and a trigger alone, and nothing else, so the pre-deploy census exempts the
--- migration from its table-size limit (internal/pgmigrate/exempt.go tableSizeExemption): neither
--- statement reads a row, and artifact_versions, at 5.2 GiB, is far above that limit. Its own
--- migration for the same reason (0122's precedent), so the transaction holds this table's lock
--- alone.
+-- A function and a trigger alone: neither statement reads a row. Keeping the trigger in its own
+-- migration (0122's precedent) holds artifact_versions' lock alone for catalog work rather
+-- than for the separate reindex of stored rows. The table measured 5.2 GiB when written.
 --
 -- It fires AFTER, so 0058's BEFORE trigger has filled new.search by the time it reads it.
 -- `update of search` is in the column list deliberately: a writer that sets
@@ -31,7 +30,7 @@
 -- document_search joins artifacts on a.kind = 'doc'.
 --
 -- `artifact_versions_document_search` is both the function and the `after insert or update of
--- markdown, search` trigger on `artifact_versions`. Its census answers `0`: a trigger runs only on
+-- markdown, search` trigger on `artifact_versions`. A trigger runs only on
 -- later writes and rewrites no stored row.
 --
 -- The risk is its lock. `create trigger` takes `SHARE ROW EXCLUSIVE` on `artifact_versions`, the
@@ -40,10 +39,10 @@
 -- until commit.
 --
 -- `internal/pgmigrate` bounds the runner's first lock with `pgmigrate.FirstLockTimeout` and the
--- trigger statement's wait with `pgmigrate.LockTimeout`. A lock timeout can take
--- `pgmigrate.LockTimeoutAttempts` attempts, with pauses doubling from
--- `pgmigrate.LockTimeoutRetryPause` and no migration lock held between attempts. A blocker that
--- outlasts them fails the migration and boot: in a rolling deployment the old pods keep serving and
+-- trigger statement's wait with `pgmigrate.LockTimeout`. Lock timeouts retry within the run's
+-- shared budget, with capped doubling pauses and no migration lock held between attempts
+-- (`internal/pgmigrate/doc.go`). A blocker that outlasts that budget fails the boot: old pods
+-- keep serving during a roll, while
 -- the new pod never serves and restarts. The failed transaction left no version record, so another
 -- boot can apply the migration from the same state.
 create or replace function artifact_versions_document_search() returns trigger language plpgsql as $$

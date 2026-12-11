@@ -5,8 +5,8 @@
 -- The log's clock_timestamp() default runs after the drain has taken 6900. A transaction can
 -- start before it waits for that lock, so its transaction timestamp would not preserve this order.
 --
--- The migration replaces `delivery_changes_drain` without reading or rewriting any stored row; its
--- census answers `0`.
+-- The migration replaces `delivery_changes_drain` without reading or rewriting any stored row.
+-- replaces: 20261127133240_delivery_changes_drain_at.up.sql sha256:439899a6be6050085d0fd9390a75892df252a5b86d1ef9ce0a44458a6b7f31fb
 create or replace function delivery_changes_drain(p_batch integer) returns bigint language plpgsql as $$
 declare
   moved bigint;

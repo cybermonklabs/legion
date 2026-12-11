@@ -17,6 +17,6 @@
 -- A heap-only tuple (HOT) update needs room for the new version on the old version's page and
 -- cannot change a column used by an index, including in an expression or predicate.
 -- Summarizing indexes such as BRIN are excluded from that rule. A HOT update adds no GIN entry.
--- This changes no TOAST or index setting. Its census returns 0 because it rewrites and refuses
--- no row; the usual pre-deploy census size limit still applies.
+-- This changes no TOAST or index setting. It rewrites and refuses no row.
+-- replaces: 20261205093459_issues_fillfactor.up.sql sha256:e5d9598d63467081bb8ca3bcd97c2ac715757031f31b933821a3f8bf9168b81c
 alter table public.issues set (fillfactor = 80);

@@ -1,5 +1,6 @@
 -- replaces: 20261203101734_priority_members_fill.up.sql sha256:17d7b538712cc2abaa18dea39eefdd307cd689417a8a481f6f71c141a21ba975
 -- replaces: 20261203101734_priority_members_fill.up.sql sha256:39c75b84a3e78e9426f6e881abae5e663d8778777cbe3317d9d41d307191ff3d
+-- replaces: 20261203101734_priority_members_fill.up.sql sha256:61322da6e48155ebc6de1423e16f394b2d1e44e435e681ca9b668f01c37535b1
 --
 -- 20261203101734_priority_members_fill.up.sql — the single progress row for the batched boot fill
 -- of `priority_members` (store.FillPriorityMembers).
@@ -18,18 +19,14 @@
 --      such transaction has ended before the first fill batch reads any row. In the trigger's own
 --      migration, a concurrent writer could acquire an xid after the migration's own xid and before
 --      its commit, miss the trigger, and not be waited for.
---   2. Pre-deploy census exemption: keeping the `insert` of this singleton row out of the two
---      trigger migrations leaves them made purely of catalog-only statements (`set`,
---      `create table`, `create index`, `create function`, `create trigger`), so the census exempts
---      their locks on `issues` and `priority_tuples` from `pgmigrate.CensusTableLimit`. This
---      migration touches only the new table `priority_members_fill` and locks no existing table.
+-- This migration touches only the new table `priority_members_fill` and locks no existing table.
 --
 -- `cursor` is the last `issues.key` the fill processed in keyset order (empty before the first
 -- batch). `done` stays false until the last batch commits; reads keep the recursive walk until
 -- `done` reads true.
 --
 -- Membership model, trigger locks, reader cutover, census comparison and rollback:
--- 20261203101732_priority_members.up.sql. This migration's census answers `0`.
+-- 20261203101732_priority_members.up.sql.
 --
 -- `store.FillPriorityMembers` recomputes membership for issues and relations older than the
 -- triggers. Every process starts it in the background at boot (`api.RunPriorityMembersFill`)

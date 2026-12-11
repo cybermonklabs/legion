@@ -12,7 +12,7 @@
 -- SHARE lock, which holds that table's writes - delivery attempts being recorded - for as long as
 -- the build reads the table once.
 --
--- The two partial indexes are `message_deliveries_pending` and `comment_deliveries_pending`. The
--- migration's census answers `0`.
+-- The two partial indexes are `message_deliveries_pending` and `comment_deliveries_pending`.
+-- replaces: 0138_pending_delivery_indexes.up.sql sha256:2855433f8e3422eb5439a07082b4f24a93155f077a85c77519a301fcb5887806
 create index message_deliveries_pending on message_deliveries (created_at) where state = 'pending';
 create index comment_deliveries_pending on comment_deliveries (created_at) where state = 'pending';

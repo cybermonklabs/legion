@@ -20,7 +20,8 @@
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one
--- (`internal/dispatch/store/README.md`). The census answers 0.
+-- (`internal/dispatch/store/README.md`).
+-- replaces: 20261129073229_merge_window_merge_groups.up.sql sha256:d6dc0691d204c7262d3168ad16c0a4d9492d4295abdb30d13bb38d6b998edd72
 create table merge_window_merge_groups (
     repo text not null,
     head_sha text not null,

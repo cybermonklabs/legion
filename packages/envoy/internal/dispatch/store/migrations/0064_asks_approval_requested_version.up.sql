@@ -1,5 +1,6 @@
 -- 0064_asks_approval_requested_version.up.sql
 -- replaces: 0064_asks_approval_requested_version.up.sql sha256:7db64afc252c3e21ecc32c2a9ab827ea0fa541bc636d68564ab0a95999899528
+-- replaces: 0064_asks_approval_requested_version.up.sql sha256:0caeb5c03c23612147ba611a7e4e22459ad1beed80baa5f5d400489bfe34a8f9
 -- An approval request follows a document's current version while requested_version records the
 -- version the agent last handed to a human. Every pre-0064 approval ask was shown at its stored
 -- version, so the backfill preserves that fact before the stricter shape takes effect.
@@ -20,8 +21,8 @@
 -- The rebuilt `asks_approval_kind_check` requires `requested_version`. The compatibility insert
 -- trigger sets that field from `version` in an older binary's approval insert that omits it.
 --
--- Every census answers `0`: `0053`'s check guarantees every approval ask a `version` to backfill
--- from, and the other two migrations change no row.
+-- `0053`'s check guarantees every approval ask a `version` to backfill from; the other two
+-- migrations in `0064`–`0066` change no row.
 alter table asks drop constraint asks_approval_kind_check;
 
 update asks

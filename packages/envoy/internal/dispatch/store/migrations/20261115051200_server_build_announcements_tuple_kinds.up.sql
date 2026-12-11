@@ -24,5 +24,6 @@
 -- roll or after a rollback lists no kinds, which is true of it. Rolling back past this migration
 -- is an image rollback alone; the column left behind is read by nothing.
 --
--- `server_build_announcements.tuple_kinds` has type `text[]`. The migration's census answers `0`.
+-- `server_build_announcements.tuple_kinds` has type `text[]`.
+-- replaces: 20261115051200_server_build_announcements_tuple_kinds.up.sql sha256:e9ca0b583731ce67ef4f8907360ce1d07c8122ae3b1bb9b8e24fecb633f9e104
 alter table server_build_announcements add column tuple_kinds text[];

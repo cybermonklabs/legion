@@ -43,8 +43,8 @@
 -- reads nor writes it, so the two builds roll together
 -- (`internal/dispatch/store/README.md`). The foreign key to projects
 -- takes SHARE ROW EXCLUSIVE on projects for the length of this transaction, which holds a project
--- write and no project read. The census answers 0, and rolling back past it is an image rollback
--- alone.
+-- write and no project read. Rolling back past it is an image rollback alone.
+-- replaces: 20261117100007_issue_filings.up.sql sha256:336df9a718e748cacad602d4590ded9a8c6d0b0b97307bf5439925fbd1ef4d01
 create table issue_filings (
     issue_key text primary key,
     project_key text not null references projects (key) on delete cascade,

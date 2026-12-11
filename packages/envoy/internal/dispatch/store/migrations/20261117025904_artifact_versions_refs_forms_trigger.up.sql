@@ -23,6 +23,7 @@
 -- `refs.ItemIndexing.SettlingForms` each ride in a statement of the write's batch. An earlier build
 -- does not settle the row, and a write that defers blocks can also leave it owed.
 --
--- These migrations touch no stored row; each census answers `0`.
+-- These migrations touch no stored row.
+-- replaces: 20261117025904_artifact_versions_refs_forms_trigger.up.sql sha256:95b1668005494051b62fb72ac530d10d46fff8e6aaa7746f6c59cc8eb02c4bb8
 create trigger artifact_versions_refs_forms_owed after insert on artifact_versions
   for each row when (new.markdown is not null) execute function refs_forms_owe_version();

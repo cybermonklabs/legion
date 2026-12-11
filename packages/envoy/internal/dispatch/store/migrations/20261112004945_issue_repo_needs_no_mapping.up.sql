@@ -16,8 +16,7 @@
 -- constraint says, and no statement reads (repo, project) as a pair, so nothing is left for it
 -- to serve once the foreign key is gone. The foreign key depends on it, so the drops are in this
 -- order and no other. `restrict` is the default and is written out: it says each drop takes
--- nothing with it but the constraint named (and the unique constraint's own backing index), and
--- it is the form the census's catalog-only exemption admits, which `cascade` is not.
+-- nothing with it but the named constraint and a unique constraint's own backing index.
 --
 -- Rollback cost. A build from before this release reads and writes issues.repo exactly as it did,
 -- and its own mapping check still refuses an unmapped repository on a create and on a patch, so
@@ -42,8 +41,7 @@
 -- the runner's lock_timeout (pgmigrate.LockTimeout). Dropping the foreign key takes that lock on
 -- repo_projects too, the table it references, since the key's triggers sit on both; the second
 -- statement names that table anyway, so the locks this migration takes are the tables it names.
--- Both statements are catalog-only as pgmigrate reads them (catalogOnlyAlterTable), so the deploy
--- census weighs neither issues nor repo_projects against its 1 GiB bound, and the migration drops
--- no table, so no foreign key carries the census on to a third.
+-- Both statements change only the catalog and drop no table.
+-- replaces: 20261112004945_issue_repo_needs_no_mapping.up.sql sha256:bbf41fd85e341a100388448c87ed46a289b6cfa52c59cd96e34ad05cae9cc750
 alter table issues drop constraint issues_repo_mapped_to_project restrict;
 alter table repo_projects drop constraint repo_projects_repo_project_key restrict;

@@ -36,11 +36,11 @@
 -- added `not valid` for the same reason as the state checks: no stored row holds a value.
 -- comment_deliveries gains nothing: a comment's mention is never a switch.
 --
--- Every statement is one of the census's catalog-only forms (pgmigrate's catalogOnlyAlterTable:
--- drop constraint without cascade, add check not valid, add nullable text column without a
--- default), so it is exempt from the table size limit at any size; each takes ACCESS EXCLUSIVE on
--- its table for its catalogue write alone, under the runner's lock_timeout. No row is refused or
--- rewritten, so the census answers 0. Rolling back past this migration is an image rollback alone
+-- replaces: 20261114081434_delivery_queued_state.up.sql sha256:beeef3679bc6d6b1f6f6b9f1f8b22c05ce38973a96acac2af18c84cdac9bb825
+-- Every statement changes only the catalog: drop a constraint without CASCADE, add a NOT VALID
+-- check, or add a nullable text column without a default. Each holds its table ACCESS EXCLUSIVE
+-- for the catalog write alone, under the runner's lock timeout, and refuses and rewrites no row.
+-- Rolling back past this migration is an image rollback alone
 -- while no row carries 'queued'; once one does, the checks have to be widened again by hand
 -- before an earlier set is restored.
 --

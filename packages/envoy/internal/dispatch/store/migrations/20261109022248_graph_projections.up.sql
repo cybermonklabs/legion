@@ -47,11 +47,12 @@
 -- RetryLockTimeouts), so a 40P01 deadlock either answers a request 500 or fails the boot. Half a
 -- second, shorter than deadlock_timeout (1 s by default), makes this migration give up first
 -- instead, before either deadlock check runs: it fails with 55P03 having applied nothing, the
--- comment write finishes, and the runner applies it again, up to pgmigrate.LockTimeoutAttempts
--- times in the same boot, then at the next boot. This is what 0066 and 20261101182522 do, for
+-- comment write finishes, and the runner retries within the run's shared budget
+-- (internal/pgmigrate/doc.go). This is what 0066 and 20261101182522 do, for
 -- the same cycle on the same tables, and it carries their cost: Postgres cancels an autovacuum
 -- that holds a lock only after the waiter has waited deadlock_timeout, so an autovacuum of these
 -- three tables outlasts this migration's wait and fails that attempt.
+-- replaces: 20261109022248_graph_projections.up.sql sha256:870edb5a8acea23e0b455493dd6dc3ce1bdf4c4f2782d1f8caef9512e72afacf
 set local lock_timeout = '500ms';
 
 alter table document_blocks add column node_kind text, add column node_address text,

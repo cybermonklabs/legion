@@ -41,12 +41,11 @@
 -- it after the backfill, as a fresh store applies it after every migration numbered below it,
 -- backfillVersion among them. cmd/dispatch's
 -- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it over a backfilled
--- store with the census at a one-byte limit.
+-- store and holds its resulting schema to the file.
 --
--- Each statement is one insert of literal `values` rows, every row written out whole: graph_nodes
--- and graph_tuples are above the census's size limit in production, and on a table above it the
--- census admits only literal `values` rows, each statement with a fixed row count. So no row is
--- read back off another (no `select`, no CTE) and none is skipped where the store already holds
+-- replaces: 20261123174710_lens_catalogue.up.sql sha256:b340206898ead9d2e42041761c5f9e5d0090f845ed1ae58437c50910eb4d6d9e
+-- Each statement inserts literal VALUES rows, written out whole, with a fixed row count.
+-- No row is read back off another (no SELECT or CTE) and none is skipped where the store already holds
 -- it (no `on conflict`, no `not exists`): the file runs once, as the runner runs every migration,
 -- and a second run is refused on graph_nodes' primary key and writes nothing. The nodes stand in
 -- ascending (kind, id), all before any tuple, and the tuples in the order of their node, then

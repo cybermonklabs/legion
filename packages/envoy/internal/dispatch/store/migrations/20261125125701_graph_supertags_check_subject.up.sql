@@ -1,8 +1,6 @@
 -- 20261125125701_graph_supertags_check_subject.up.sql
 -- replaces: 20261125125701_graph_supertags_check_subject.up.sql sha256:62571a5dda3b5be584c7ffc092a1403686b5d8a0cd047c34f1aa2dff80547c2d
---
--- It sorts below 20261125125703_btree_gin on purpose: a pending `create extension` takes the
--- census's size exemptions from every later pending migration, and this one needs them.
+-- replaces: 20261125125701_graph_supertags_check_subject.up.sql sha256:631287242fe76770f4ed3794e10ecd6b970b04610ce42393dcf515f0f09fc7c0
 --
 -- The block schema moves to version 6. `pmdoc/schema/blocks.json` gave the `check` type two
 -- attributes after `ci_check`: `subject`, an enum of `code`, `production` and `graph` that says
@@ -17,12 +15,11 @@
 --
 -- It is a type migration written after the store's backfill, as 20261123080000 is, the first of
 -- them: a deployment may have run `backfill-graph-store`, which fills graph_nodes and graph_tuples
--- with a node and its tuples for every comment, block and block reference it holds, and above the
--- migration census's table limit the census admits a write of either table only as a bounded
--- write. So this migration writes nothing else: each node and its tuples as literal rows, with no
--- `on conflict`, and each block type's supertag node by an update of its primary key to a literal.
--- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it after
--- a backfill, with the census at a one-byte limit, and holds what it leaves to the file.
+-- with a node and its tuples for every comment, block and block reference it holds.
+-- This migration inserts literal node and tuple rows without ON CONFLICT and updates each type's
+-- supertag by primary key to a literal, preserving the backfill's other facts.
+-- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it after a backfill
+-- and holds the resulting schema to the file.
 --
 -- It runs once, as the runner applies every file: its inserts are not repeatable, so it joins no
 -- second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A second run all the same

@@ -25,8 +25,9 @@
 -- the statistics; when no totals row exists it can start a refresh (`api.ensureSearchTermStats`).
 --
 -- Each row references its project with `on delete cascade`; a check also cascades from its issue,
--- document or ask. The tables are new, so the migration refuses and rewrites no row and its census
--- answers `0`. Its foreign keys take the referenced tables' locks for milliseconds, as `0070`'s
+-- document or ask. The tables are new, so the migration refuses and rewrites no row.
+-- replaces: 0139_related_checks.up.sql sha256:51d233c23153a0da525fd670b662815930cb908e3a720aa2644892bd1f47e5a6
+-- Its foreign keys take the referenced tables' locks for milliseconds, as `0070`'s
 -- did.
 
 create table related_checks (

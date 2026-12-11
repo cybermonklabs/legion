@@ -12,7 +12,7 @@
 -- The fill copies each project's default from the mapping: the repository of the repo_projects row
 -- that carries is_default. repo_projects_default_per_project (0113) admits one such row per
 -- project, so each project takes one value or none. A default the check refuses fails the fill, and
--- the boot with it; the census counts those defaults first. The migration only reads repo_projects
+-- the boot with it. The migration only reads repo_projects
 -- and writes no row of it, so a build that still reads the mapping sees the same rows, and a
 -- rollback finds it as it was. It writes no row of any other table. A default that the release
 -- before this one writes to the mapping after this commits stays in the mapping alone.
@@ -34,9 +34,8 @@
 -- At that rollout, neither the Legion daemon still reading `GET /api/v1/settings/repo-projects` at
 -- boot nor a rolled-back build saw a default set after the migration; the write was on the project
 -- alone. This release did not read defaults the previous release still wrote to the mapping during
--- the roll. The census counts empty and non-lower-case default names. The copy itself counts for
--- nothing, by the rule `0133_comments_written_version_backfill`'s census states: it fills a column
--- only this release reads and changes no value any reader had.
+-- the roll. The copy fills a column only this release reads and changes no value any reader had.
+-- replaces: 20261119000230_projects_default_repo.up.sql sha256:ccad4afc07bcb40c3f174fa1b39c82807f07d6bd3ecd85c10a4cd94643dbd9d5
 --
 -- The same release ended writes of rename pairs in `repo_projects.renamed_to`. The server reads the
 -- pairs once, at boot, after it migrates (`store.ReadRepoRenames`), with both names in lower case.

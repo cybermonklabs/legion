@@ -17,7 +17,8 @@
 -- to projects takes SHARE ROW EXCLUSIVE on projects for the catalog change.
 --
 -- `component_facts` is keyed on `(project_key, id)`; `refs.loadComponentNodes` reads the recorded
--- times. It refuses and rewrites no existing row; its census answers `0`.
+-- times. It refuses and rewrites no existing row.
+-- replaces: 0132_component_facts.up.sql sha256:7c6c326746cca2de08fd2fd77fface21f84eae48fc8bab30c6c78f9aee4126b7
 create table component_facts (
   project_key text not null references projects (key) on delete cascade,
   id text not null,

@@ -32,7 +32,8 @@
 -- not change, it cites the same targets. The `0124` and `0125` triggers used the same old lexical
 -- filter as `0123`.
 --
--- These migrations touch no stored row; each census answers `0`.
+-- These migrations touch no stored row.
+-- replaces: 20261103205038_comments_refs_grammar_trigger.up.sql sha256:df68af8255689eca3e41e4b19824077de006604ac7b2496d7020a07fe20068b9
 create trigger comments_refs_grammar_owed_insert after insert on comments
   for each row execute function refs_grammar_owe('comment');
 create trigger comments_refs_grammar_owed_update

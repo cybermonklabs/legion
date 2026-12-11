@@ -27,8 +27,9 @@
 --
 -- Creating the table and its indexes locks only the new relations and takes
 -- SHARE ROW EXCLUSIVE on issues for the foreign key, until the transaction
--- commits. It reads, rewrites and backfills no stored rows. The census answers
--- zero, and the previous release neither reads nor writes the new table.
+-- commits. It reads, rewrites and backfills no stored rows.
+-- The previous release neither reads nor writes the new table.
+-- replaces: 20261202061244_pull_request_closes.up.sql sha256:7ee6a5175f31572fe6c95a03061a3a573fe7aae6690b6dbf7d341baaf5f6006d
 --
 -- The attempt also records the comment ID (`comment_id`) and when it was refused, dropped or
 -- recorded closed (`refused_at`, `dropped_at`, `closed_at`).

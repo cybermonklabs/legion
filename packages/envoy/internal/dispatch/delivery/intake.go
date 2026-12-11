@@ -1027,7 +1027,7 @@ func sessionTrailers(messages []string) []string {
 // delivery_runs does not accept, the empty one of a run still in progress among them.
 func mapRunConclusion(raw string) *DeliveryRunConclusion {
 	c := DeliveryRunConclusion(raw)
-	if !slices.Contains(storedRunConclusions, c) {
+	if !slices.Contains(DeliveryRunConclusions, c) {
 		return nil
 	}
 	return &c
@@ -1040,7 +1040,7 @@ func mapJobConclusion(raw *string) *DeliveryJobConclusion {
 		return nil
 	}
 	c := DeliveryJobConclusion(*raw)
-	if !slices.Contains(storedJobConclusions, c) {
+	if !slices.Contains(DeliveryJobConclusions, c) {
 		return nil
 	}
 	return &c

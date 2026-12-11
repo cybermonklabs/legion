@@ -66,15 +66,14 @@
 -- same item reads. search_text_versions_search is the GIN index a search's match reads, built
 -- with fastupdate off, so a search never scans a pending list and an insert never empties one.
 -- At the original measurement's counts the table and its indexes took about 1.9 GB and grew by 30 to 40 MB a
--- day, above the 1 GiB a migration may touch: once filled, no later migration may lock the table
--- but one the census exempts, and a change to its shape is a new table the fill writes again.
+-- day.
 --
 -- New tables nothing before this release names: the release before this one neither reads nor
 -- writes them, so the two roll side by side
--- (`internal/dispatch/store/README.md`), and the census answers 0
--- because the tables hold no row at this schema. Rolling back past it is an image rollback alone.
+-- (`internal/dispatch/store/README.md`). The tables start empty; rolling back past it is an image rollback alone.
 -- The identifier is the UTC moment this file was created, as every migration past the numbered
 -- series is named.
+-- replaces: 20261120021308_search_text_versions.up.sql sha256:d78e7f84ec2e9cda73aefe46788a86cc80c69e49fae7c10b973fea9f8e0958f7
 --
 -- `search_text_versions_item_start` keys `(kind, id, started_at)`. The migration locks only the
 -- new relations it creates. At those production counts the keyed copy took 2,134 MB; both

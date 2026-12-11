@@ -41,9 +41,8 @@
 -- writes no row of it, so it serves beside these columns. A rollback to it leaves them, and its
 -- writes still fire the triggers, which keep them.
 --
--- Locks and pre-deploy census: the `alter table` adds nullable columns with no default, which
--- writes the catalog alone and reads and rewrites no row, and the rest are `create function`, so
--- the census exempts the migration from `pgmigrate.CensusTableLimit`. It holds `priority_members`
+-- Locks: `alter table` adds nullable columns with no default, writing only the catalog and
+-- reading and rewriting no row; the remaining statements create functions. It holds `priority_members`
 -- ACCESS EXCLUSIVE for the catalog write alone, under a 500ms `lock_timeout` shorter than
 -- `deadlock_timeout`, and locks no other existing table: a write of `issues` or `priority_tuples`
 -- reaches `priority_members` only at its commit, after the locks of its own table, so a migration
@@ -60,9 +59,11 @@
 -- same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers`,
 -- `TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns`).
 -- `graphcensus.CensusPriorityMembers` compares the seven of each row with its issue's too,
--- printing `census: priority_members fields_differing=N` and each row that differs.
--- Each census answers `0`; a rollback leaves the columns, the functions and the triggers, which
+-- printing `census: priority_members fields_differing=N` and a bounded sample of differing rows
+-- (`graphcensus.readPriorityMemberFieldsDiffs`, bounded by `graphcensus.reportedDifferences`).
+-- A rollback leaves the columns, the functions and the triggers, which
 -- keep the rows right whichever build writes.
+-- replaces: 20261206010100_priority_members_fields.up.sql sha256:56d486d9f13e1738183bd1b236d9bb6d846a5b801d8ad041b03d112ac2c0659b
 
 set local lock_timeout = '500ms';
 

@@ -2,8 +2,6 @@
 // Dispatch's (internal/dispatch/store) and the secrets broker's (internal/cipher/store).
 // Both record applied migrations by version and file identity, apply every pending version
 // in numeric order, and bound the waits for locks that can hold up reads and writes.
-// [Census] reads what pending migrations would lock and the rows their censuses count;
-// it writes nothing and does not judge recorded identities.
 //
 // # Loading a migration set
 //
@@ -13,15 +11,12 @@
 //   - Two forward files share a version. Keep the version on the file that merged to main
 //     first, since a database may have applied it, and give the other files versions under
 //     the set's naming rule (migrationid.Check or pgmigratetest.CheckNumberedOneToN).
-//   - An entry is a directory or is not named <version>_<name>.up.sql, <version>_<name>.down.sql
-//     or <version>_<name>.census.sql. A down file is a rollback script an operator runs by
-//     hand, and a census file is for [Census]; neither is applied at boot. Both need an up
-//     file with the same stem.
+//   - An entry is a directory or is not named <version>_<name>.up.sql or
+//     <version>_<name>.down.sql. A down file is a rollback script an operator runs by hand,
+//     is not applied at boot and needs an up file with the same stem.
+//     Migration-census companions are not admitted.
 //   - A version is not decimal digits of a positive number that fits in a bigint.
-//   - A forward or census file cannot be read. The loader does not read down files.
-//   - A census is not one SELECT, contains a Unicode escape, or names a forbidden function
-//     such as pg_sleep, an advisory-lock function or a function that runs SQL given as text
-//     (checkCensus).
+//   - A forward file cannot be read. The loader does not read down files.
 //   - A replaces line or non-transactional marker breaks the rules below, or the marked
 //     statement is neither an admitted concurrent index build nor an admitted concurrent drop.
 //
@@ -52,7 +47,7 @@
 // only the catalog. Older runners name their columns and can still insert rows without
 // the new ones. The ALTER TABLE needs ACCESS EXCLUSIVE; [LockTimeout] bounds each wait
 // for it. [RetryVersionTableLockTimeouts] rolls back and retries preparation on lock
-// timeout (for example, behind pg_dump or a census); exhaustion is a lock error, not an
+// timeout (for example, behind pg_dump); exhaustion is a lock error, not an
 // identity refusal. Dispatch does this in prepareVersionTable. The broker first tries to
 // add the columns in a separate, short transaction, then checks again in its migration
 // transaction in case an old runner created the table in between.
@@ -128,6 +123,12 @@
 // before the push, which may contain several commits. A dispatch on main without that input
 // fails; one on another branch without it uses the merge base with main.
 //
+// CI also runs .github/scripts/squawk-migrations.sh against that base. It selects only
+// added .up.sql files under packages/envoy migrations directories, outside testdata,
+// not existing edits or .down.sql files. It selects the transaction mode from the
+// first-line marker and refuses control characters in added file names before invoking
+// Squawk. The repository's .squawk.toml owns the rules and disabled-rule reasons.
+//
 // # Limits of identity checking and the versions command
 //
 // A release cannot accept later text that it has never seen. It can refuse a database a later
@@ -152,7 +153,7 @@
 //
 // The marker -- pgmigrate:non-transactional must be exactly the first line. A marker on a line
 // of its own elsewhere is refused because the file would otherwise run in a transaction.
-// [concurrentIndexOf] admits exactly one non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS,
+// [concurrentIndex] admits exactly one non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS,
 // or one DROP INDEX CONCURRENTLY IF EXISTS of one index with RESTRICT, the default.
 // A UNIQUE build, a CASCADE drop, a drop of multiple objects or of anything but an index,
 // missing flags, multiple statements and every other command are refused.
@@ -205,17 +206,44 @@
 // migration's own statements use a shorter bound. Routine autovacuum skips a table already
 // first-locked; anti-wraparound autovacuum waits and cannot be cancelled this way. A stronger
 // lock from the migration can go ahead of a waiter blocked by the first lock. A first lock
-// times out if a non-cancellable holder outlasts it; [Census] can refuse a conflicting holder,
-// including an anti-wraparound autovacuum. A migration's own SET LOCAL lock_timeout changes
-// the bound for its statements, not the first lock.
+// times out if a non-cancellable holder outlasts it. A migration's own SET LOCAL lock_timeout
+// changes the bound for its statements, not the first lock.
 //
-// [RetryLockTimeouts] tries again only on a lock timeout, at most [LockTimeoutAttempts] attempts.
-// Dispatch rolls back or closes the attempt's connection before pausing, so queued work can run.
-// After attempt n the pause is [LockTimeoutRetryPause] shifted left by n-1, doubling each time.
-// Each timed-out attempt is logged at WARN. The broker does not retry individual migrations:
-// rolling one back would roll back the whole set. Its separate version-table preparation can
-// retry. The bounds apply per wait, including waits on a leftover drop, not to the total time
-// to migrate or boot. [Census] judges concurrent builds' lock holders using [IndexBuildLockTimeout].
+// [RetryLockTimeouts] tries again only on a lock timeout. [Locking.ForRun] shares one
+// [LockTimeoutRetryBudget] across the run's steps. Each timed-out attempt, including its
+// diagnosis, and each pause spends its elapsed time; a successful attempt spends none.
+// Dispatch rolls back or closes the attempt's connection and releases the advisory key
+// before diagnosis and the pause, so queued work can run. The pause doubles from
+// [LockTimeoutRetryPause] up to [LockTimeoutRetryPauseMax]. The next attempt runs only
+// while the spent budget plus the pause fits; a pause that wakes past the budget ends
+// the step with its last error. Each timed-out attempt is logged at WARN with its number,
+// spent time and budget.
+//
+// Each attempt's cut is its start plus the run's remaining budget. From that cut on,
+// while the lock watch can read, it cancels only the runner's backend waiting for
+// ACCESS EXCLUSIVE on a relation, or waiting for any lock while it holds ACCESS EXCLUSIVE
+// on a committed relation ([cancelWaitQuery]). A relation created by the attempt is
+// not visible to the watch and does not count. Other waits retain their own bounds,
+// including a concurrent build's waits for older snapshots and a concurrent drop's waits.
+// The watch never cancels another session. A lock granted between its read and cancel
+// can let the cancel interrupt the statement's work instead; a transactional attempt
+// rolls back. A failed watch read leaves the wait under its own bound.
+// A watch cancellation returns [LockTimeoutError] with RunDeadline, spends the attempt's
+// time and ends the retries. A statement timeout without a watch cancellation is not
+// retried. The budget is not a whole-boot deadline: successful attempts spend none,
+// and waits that hold no readers can outlast the attempt's cut.
+//
+// The broker does not retry individual migrations: rolling one back would roll back
+// the whole set. Its separate version-table preparation can retry, and
+// [Locking.BeforeStep] gives its whole-set transaction a new cut after preparation.
+//
+// [Pin] sets transaction-local statement_timeout to [MigrationStatementTimeout],
+// bounding each statement, not the whole migration or boot. A migration can override
+// it with SET LOCAL statement_timeout. [PinSession] and [ExecNonTransactional] leave
+// the non-transactional session's existing statement_timeout unchanged.
+// Registered operating limits are at
+// https://cybermonklabs.github.io/legion/dispatch/reference/limits/;
+// lock.go owns the other bounds, including [MigrationStatementTimeout].
 //
 // An exhausted retry fails the boot. [LockTimeoutError] reports the migration, the diagnostic
 // bound and, when observed, the lock, the holders and their diagnoses. Its pg_stat_activity query
@@ -224,9 +252,9 @@
 //
 // # Text settings, name resolution and session cleanup
 //
-// The runners and [Census] use standard_conforming_strings on, backslash_quote safe_encoding and
+// The runners use standard_conforming_strings on, backslash_quote safe_encoding and
 // client_encoding UTF8 (textSettings in lock.go). This makes the server read SQL text as the
-// census parser does, regardless of session settings, connection options or database defaults.
+// runner's parser does, regardless of session settings, connection options or database defaults.
 // Otherwise a backslash can escape a quote in a plain string, an escaped quote in an E string can
 // be refused, or a different client encoding can absorb a backslash into a multibyte character.
 // PostgreSQL converts UTF8 client text to the database encoding and can refuse a character it
@@ -237,18 +265,15 @@
 // their RESET values, in that order. Setting session_authorization ends SET ROLE and changes the
 // user that "$user" in the search path refers to; role determines the privileges of the current
 // user. Together the settings determine where unqualified names resolve. The reset values come
-// from the connection options or the role or database defaults, not a session SET. Run [Census]
-// and the runner with the same database login and connection options so those values agree.
+// from the connection options or the role or database defaults, not a session SET.
 //
 // The runners pin these settings before checking the version table and again before writing to
 // it after migration SQL ([Pin], or [PinSession] and restoration for non-transactional work).
 // A migration can change them with SET or stored code calling set_config, for example from a
 // column default or a check constraint or domain. There is no reset between statements of the
 // same migration, so an earlier statement can affect a later statement's name resolution.
-// For the census's catalog-only exemption, only an added column's default can run such code,
-// via a cast of a constant through a user-written non-volatile function. Other admitted defaults
-// are constants, SQL value functions and no-argument stable or immutable pg_catalog functions.
-// A pending CREATE CAST turns off those catalog reads (catalogReadsOff).
+// A column default, constraint, domain, cast or function can therefore change how a
+// later statement in the same migration resolves a name.
 //
 // Dispatch ends the transaction, releases the advisory key, then calls [ResetSession] before it
 // returns the connection to the pool. The broker does the same after its whole-set transaction,

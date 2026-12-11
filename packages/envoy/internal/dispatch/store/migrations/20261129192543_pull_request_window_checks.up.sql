@@ -20,7 +20,8 @@
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one
--- (`internal/dispatch/store/README.md`). The census answers 0.
+-- (`internal/dispatch/store/README.md`).
+-- replaces: 20261129192543_pull_request_window_checks.up.sql sha256:14a701f0006ff435b44453ab64bf57e2123f29bef75c922c152ba4d8d53ad325
 create table pull_request_window_checks (
     repo text not null,
     number integer not null,

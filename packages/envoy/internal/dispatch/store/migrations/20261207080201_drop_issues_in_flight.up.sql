@@ -23,11 +23,8 @@
 -- the runner's IndexBuildTimeout (pgmigrate.IndexBuildLockTimeout, five minutes). IF EXISTS makes
 -- a repeat after a failed version record drop nothing. A drop that failed part-way, after Postgres
 -- had marked the index INVALID, leaves the index standing, and the next attempt's drop of it
--- finishes the work. The census admits it whatever issues has grown to, as a catalog-only drop
--- index (pgmigrate's catalogOnlyDrop) that reads no row of the table and rewrites none.
--- internal/dispatch/store/README.md, "A table past the census limit still takes a new index.",
--- states when the census voids that exemption (pgmigrate/census.go holds the rule).
+-- finishes the work. The drop reads and rewrites no row of the table.
 --
--- The migration reads no row and its census answers 0.
+-- replaces: 20261207080201_drop_issues_in_flight.up.sql sha256:da7c6e94403dc218dec2f65287a60877a59a3de465d8d37f34b56f55a838c624
 
 drop index concurrently if exists issues_in_flight;

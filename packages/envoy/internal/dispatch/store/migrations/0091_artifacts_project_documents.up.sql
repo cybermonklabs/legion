@@ -10,7 +10,8 @@
 -- The partial index `artifacts_project_documents` is on `artifacts (project_key)` where `issue_key`
 -- and `session_id` are null. The answer and resolve routes use the same lookup for copies of the
 -- ask they close (`docs.Service.SettleCopiesOf`). Building the index takes `SHARE` on
--- `artifacts`; the census answers `0` because the migration refuses and rewrites no row.
+-- replaces: 0091_artifacts_project_documents.up.sql sha256:a8ed1837342302711ffed52bdf6220a26aed8e1fc3c912b392d905dfc366a7a0
+-- `artifacts`; the migration refuses and rewrites no row.
 create index artifacts_project_documents
   on artifacts (project_key)
   where issue_key is null and session_id is null;

@@ -46,12 +46,12 @@
 --
 -- The new table holds no row at this schema and the migration fills it from issue_role_holders,
 -- which it only reads, and the function and the trigger are catalogue writes: nothing existing is
--- refused or rewritten, and the census answers 0. It cannot name the table, the function or the
--- trigger, which do not exist when the census is taken. The migration takes SHARE ROW EXCLUSIVE on
+-- refused or rewritten. The migration takes SHARE ROW EXCLUSIVE on
 -- issue_role_holders first, then the create holds issues in SHARE ROW EXCLUSIVE through its foreign
 -- key: the order a writer takes them, so the roll and an old server's write cannot deadlock. The
 -- fill reads one row of issue_role_holders for each role a daemon published. The identifier is the
 -- UTC moment this file was created, as every migration past the numbered series is named.
+-- replaces: 20261203183106_issue_role_holders_by_session.up.sql sha256:920ee6b55481804c2ea1d6951cc3814f20826c931d57b3452804d29a82d1cec0
 --
 -- The contract half ends the dual write and the trigger, drops issue_role_holders' own key and
 -- serves the v1 routes from issue_role_session_holders, no earlier than the release after every

@@ -57,7 +57,7 @@
 -- of its own instead named the kept editor. A settlement of that row by the earlier release also
 -- named the kept editor on its version, since it could not tell that editor apart.
 --
--- The census answers `0`.
+-- replaces: 20261115091510_doc_closed_edit_sources.up.sql sha256:3bf5f6f06bbaf9223e1af42049c15a535d30b7905c584b0477cc554f7d9ab353
 create table doc_closed_edit_sources (
   artifact_id uuid primary key references artifacts(id) on delete cascade,
   last_actor jsonb not null

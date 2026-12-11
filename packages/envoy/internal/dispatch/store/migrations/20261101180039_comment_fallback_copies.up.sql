@@ -30,8 +30,8 @@
 --
 -- `comment_fallback_copies` can also hold a copy whose queued send a Retry overtook. The fallback
 -- pass settles it without publishing if the author deleted the comment (`publishFallbackCopies` and
--- `fallbackCopyWithdrawn` in `internal/dispatch/outbox/mentions.go`). The table has no foreign key,
--- and its census answers `0`.
+-- `fallbackCopyWithdrawn` in `internal/dispatch/outbox/mentions.go`). The table has no foreign key.
+-- replaces: 20261101180039_comment_fallback_copies.up.sql sha256:753a4ed752e84068abcfe99c2237745dafbc255c17e6f822a78b76e01bdd45a9
 --
 -- The earlier release has no fallback pass, and its outbox skips events already published. A row
 -- left for that release to serve alone is never sent. Before rolling back past

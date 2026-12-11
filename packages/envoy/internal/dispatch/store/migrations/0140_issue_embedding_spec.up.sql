@@ -21,7 +21,8 @@
 -- embeddings whose title-only text was stale, for re-embedding with their specs. The preceding
 -- release's pass could still point them back at the title alone while both were serving, so a roll
 -- spanning passes could embed an issue more than once. Without an embedder there is no such pass.
--- The migration re-embeds nothing and its census answers `0`.
+-- The migration re-embeds nothing.
+-- replaces: 0140_issue_embedding_spec.up.sql sha256:e16e589694d3628d3157da0f17215bc9c6db3ba4cb5e42d1d7548906e0aa3b4a
 
 -- The text an issue embeds: its title alone when the spec is null or holds only white space (an
 -- issue created without a spec has an empty primary document), else the title, a blank line and

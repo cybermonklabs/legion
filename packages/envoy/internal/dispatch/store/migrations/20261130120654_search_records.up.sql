@@ -28,7 +28,8 @@
 --
 -- The tables are new: the release before this one neither reads nor writes them, so it serves
 -- beside this one while the release rolls. Its searches store no record, and its answers carry no
--- search_id, so the command bar reports no hit opened from one of them. The census answers 0.
+-- search_id, so the command bar reports no hit opened from one of them.
+-- replaces: 20261130120654_search_records.up.sql sha256:e1eab9db9d80811cae3d7bb424768fd5e822c2a27be5c866e87a910aeef6899f
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving, the
 -- block below also takes the schema back: it loses every search's record and every opened hit,

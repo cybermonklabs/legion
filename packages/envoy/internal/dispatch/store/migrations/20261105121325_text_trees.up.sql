@@ -41,8 +41,9 @@
 --
 -- Two new tables, nothing altered: the release before this one neither reads nor writes them, so
 -- it rolls beside this one and reads and writes this schema as it always did
--- (`internal/dispatch/store/README.md`). The census answers 0, no row of any existing table
--- being read, refused or rewritten, and rolling back past it is an image rollback alone.
+-- (`internal/dispatch/store/README.md`). No existing row is read, refused or rewritten, and
+-- rolling back past it is an image rollback alone.
+-- replaces: 20261105121325_text_trees.up.sql sha256:78e0c8d1efe106f20f537e25107852113e9cf58b229d88cb9d3138bc0663a548
 create table text_trees (
     sum bytea not null,
     mode smallint not null,

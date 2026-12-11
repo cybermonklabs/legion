@@ -1,19 +1,15 @@
 -- replaces: 20261203165024_question_revisions_graph_nodes_triggers.up.sql sha256:bcbedd45f17be4edb275448d91b217ade340aaa08ff557dfe4397eb6ab10e889
+-- replaces: 20261203165024_question_revisions_graph_nodes_triggers.up.sql sha256:ceafd920c251a29189db2adf5c99dc1f90be26f948bd86184d82c2fe5acd6621
 -- 20261203165024_question_revisions_graph_nodes_triggers.up.sql — the question map's three
 -- revision triggers on `graph_nodes`, which run graph_nodes_question_revisions() (20261203165018)
 -- and move the keys of the thing an artifact, ask, comment or message node stands for, where a
 -- write changes what a reader may see of it.
 --
--- The three are on the pre-deploy census's reviewed list (pgmigrate reviewedTriggers), and the
--- store's TestTheReviewedTriggersAreTheOnesTheStoreHolds holds their definitions and the functions
--- they run to that review.
---
 -- Shared revision rules, split rationale and supported schema histories:
 -- 20261203165018_question_map_revisions.up.sql.
 --
--- Locks and pre-deploy census: every statement here is a `set` or a `create or replace trigger`,
--- so the pre-deploy census exempts this migration from `pgmigrate.CensusTableLimit`
--- (catalog-only: no row of any existing table is read or rewritten). `create or replace trigger`
+-- Locks: every statement is a `set` or `create or replace trigger`; no existing row is read or
+-- rewritten. `create or replace trigger`
 -- takes SHARE ROW EXCLUSIVE on `graph_nodes` alone (waits for writers only, never for readers),
 -- under a 500ms `lock_timeout`. While its lock request waits for a writer already in flight, every
 -- later writer of `graph_nodes` queues behind it. The bound keeps that queue to half a second, and
@@ -21,7 +17,7 @@
 -- 20261203165018 already holds these triggers, and `create or replace trigger` replaces each with
 -- the same definition, so it boots.
 --
--- Its census is select 0: it refuses and rewrites no stored row.
+-- It refuses and rewrites no stored row.
 
 set local lock_timeout = '500ms';
 

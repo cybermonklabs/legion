@@ -21,15 +21,15 @@
 -- offered, and the sweep and the counts read them as before.
 --
 -- No row is backfilled and no row is rewritten: the role of a stored row is what the check that
--- wrote it offered, and the census refuses a migration that rewrites rows.
+-- wrote it offered.
 --
 -- The add records the check in the catalog and scans no stored row (`not valid`), which is the
 -- rule for a constraint a migration adds to a table that already has rows
 -- (`internal/dispatch/store/README.md`): the statement takes ACCESS
 -- EXCLUSIVE on write_suggestions for the catalog write alone, so its hold does not grow with the
 -- table. The check still refuses every row written or updated after it, which is what the new
--- role needs. That no stored row would violate it is what the census beside this file shows, and
--- no release validates it: the check it replaces is narrower, so every row the table holds
+-- replaces: 20261111212235_write_suggestions_other_project.up.sql sha256:e255606c31f3376918b74f06fc6114c93c25d46cf90144b19b03cc6a14585dc4
+-- role needs. No release validates it: the check it replaces is narrower, so every stored row
 -- already satisfies the new one. Its identifier is the UTC moment it was written, as
 -- `migrationid` requires of every migration past the numbered series, which closed at 0161
 -- (`internal/dispatch/store/README.md`).

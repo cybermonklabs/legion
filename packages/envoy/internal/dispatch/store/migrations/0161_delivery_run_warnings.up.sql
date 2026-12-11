@@ -21,7 +21,8 @@
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one
 -- (`internal/dispatch/store/README.md`), each of its processes logging
--- its own warnings as before. The census answers 0, and rolling back past it is an image rollback
+-- its own warnings as before. Rolling back past it is an image rollback
+-- replaces: 0161_delivery_run_warnings.up.sql sha256:188ddf542fc624387d82d22b2d545ad28229f7ef1e36b710332cc0813de2b167
 -- alone.
 create table delivery_run_warnings (
     repo text not null,

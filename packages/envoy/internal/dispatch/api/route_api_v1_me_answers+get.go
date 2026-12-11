@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -17,10 +18,18 @@ var _ = declareRoute(routeDecl{
 		"and deep link. An answer row comes from an ask.answered event whose actor is the user named in " +
 		fmt.Sprintf("the answer. Restoring an answered block does not add a row. limit is 1 to %d and defaults to %d. ",
 			myAnswersMaxLimit, myAnswersDefaultLimit) +
-		"offset is a non-negative integer. An invalid limit or offset returns 400 INVALID_QUERY.",
+		"offset is a non-negative integer. An invalid limit or offset returns 400 INVALID_QUERY." +
+		" project is repeatable and matches any named project, standalone project documents included. root names " +
+		"an issue and matches it and every issue below it, their documents included; a standalone project document " +
+		"has no issue tree. through_token is yes for a recorded agent act, no for the person directly, and any other " +
+		"value matches the token name recorded at the act. since and until are inclusive RFC 3339 bounds on the " +
+		"recorded write's time; a malformed bound, or since after until, returns 400 INVALID_QUERY. The filters " +
+		"combine before the total and the page are read. Issue rows also carry optional project and root keys, " +
+		"root being the root of the issue's whole tree even when the filter starts at an intermediate issue. " +
+		"GET /api/v2/me/answers keeps its unfiltered row shape and takes only limit and offset.",
 	Handler:     (*server).listMyAnswers,
 	Successor:   successorIs(http.MethodGet, "/me/answers"),
 	OAuthScopes: routeScopeSet{model.ScopePerson},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: model.MyAnswersResponse{}, Params: myAnswersQuery{}},
+	Shape:       routeShape{Status: http.StatusOK, Response: displaymodel.MyAnswersResponse{}, Params: myHistoryQuery{}},
 })

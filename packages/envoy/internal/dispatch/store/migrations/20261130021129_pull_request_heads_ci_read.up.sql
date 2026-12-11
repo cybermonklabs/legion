@@ -26,7 +26,8 @@
 -- column and serves beside this one unchanged
 -- (`internal/dispatch/store/README.md`). The column takes no default, so
 -- the alter writes no row; the index is built in the runner's one transaction over the open rows
--- alone. The census answers 0: the migration refuses no row.
+-- alone. The migration refuses no row.
+-- replaces: 20261130021129_pull_request_heads_ci_read.up.sql sha256:4cab4367ff3c271612039d1af7c897d7fc871275e73910412a0fe01da70f607e
 --
 -- The partial index keys `(event_at, repo, number)` and its predicate is
 -- `state = 'open' and ci_read_sha is distinct from head_sha`. `cireconcile.unreadHeadsQuery`

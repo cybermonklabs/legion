@@ -47,8 +47,8 @@
 -- holds it until the commit, so every read and write of the table waits through the `drop index`
 -- and the build of the new index too. The new index's predicate names the new columns, so it
 -- cannot be built before the ALTER. The build reads the delivery population's merged pull
--- requests, thousands of rows, not millions. The census answers 0: this migration refuses and
--- rewrites no row.
+-- requests, thousands of rows, not millions. This migration refuses and rewrites no row.
+-- replaces: 20261128154633_delivery_pull_requests_trailer_keys.up.sql sha256:7101238e87b3df1c99f2a7a309fa03297c23ebebbbf87c5108915ce0f8e8cce9
 --
 -- Both trailer columns are `text[]`. An `edited` envelope that arrives while the backfill reads
 -- prevents it from storing stale inputs; the next pass reads the edited text. If GitHub instead

@@ -26,7 +26,8 @@
 --
 -- The rows go with their issue (on delete cascade). A new table that no earlier release names:
 -- nothing existing is read or rewritten, and the release before this one never names it, so it
--- rolls (`internal/dispatch/store/README.md`) and its census answers 0.
+-- rolls (`internal/dispatch/store/README.md`).
+-- replaces: 20261101144901_handoffs.up.sql sha256:2b94ca17a122d86bf15106dd3bd12b5915d17ed1f4b4366077a940c922fbe6f5
 -- Its foreign key holds issues in SHARE ROW EXCLUSIVE only while the table is created. Its
 -- identifier is the UTC moment it was written, as `migrationid` requires of every migration past
 -- the numbered series (`internal/dispatch/store/README.md`).

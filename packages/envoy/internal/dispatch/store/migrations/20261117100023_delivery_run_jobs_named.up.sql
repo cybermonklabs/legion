@@ -24,8 +24,9 @@
 -- table every job listing the intake and the reconcile store writes. A plain build holds SHARE on
 -- it for one read of the table, which blocks every one of those writes until it ends. A concurrent
 -- build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, at the cost of two
--- passes over the table and a wait for the transactions already open, each wait bounded at five
--- seconds and tried again as the runner tries every lock wait (pgmigrate.ExecNonTransactional). A
+-- passes over the table and a wait for the transactions already open, each wait bounded by
+-- pgmigrate.IndexBuildLockTimeout and tried again as the runner tries every lock wait
+-- (pgmigrate.ExecNonTransactional). A
 -- failed build leaves an INVALID index of this name on delivery_run_jobs, which the runner drops
 -- with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
 --
@@ -33,7 +34,8 @@
 -- (started_at, completed_at, conclusion, apply_step, apply_step_conclusion)`. The named read is
 -- `delivery.ListRunJobsForRuns`.
 --
--- The first-line `-- pgmigrate:non-transactional` marker directs `internal/pgmigrate`. Its census
--- answers `0`: this non-unique index refuses and rewrites no row.
+-- The first-line `-- pgmigrate:non-transactional` marker directs `internal/pgmigrate`.
+-- This non-unique index refuses and rewrites no row.
+-- replaces: 20261117100023_delivery_run_jobs_named.up.sql sha256:92ea0dda1f73565730482fe0f4607b56474eef0f2b999cbfdee5ec573810800c
 create index concurrently if not exists delivery_run_jobs_named on delivery_run_jobs (repo, name, run_id)
     include (started_at, completed_at, conclusion, apply_step, apply_step_conclusion);

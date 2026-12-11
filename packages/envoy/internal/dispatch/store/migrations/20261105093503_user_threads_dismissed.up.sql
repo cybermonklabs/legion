@@ -15,7 +15,7 @@
 -- carrying a dismissal mark; the predicate is the read's own filter, and because 20261105093501
 -- clears the mark when somebody else writes again, those rows are exactly the dismissed threads.
 -- The window is therefore one scan and sort of user_threads, with no row rewritten and none
--- refused, and the census answers 0. This unmarked migration runs in one transaction, so
+-- refused. This unmarked migration runs in one transaction, so
 -- create index concurrently cannot run here; it is a plain create index, as 0148's is.
 --
 -- Measured on this pod's test database: user_threads held 24 rows after the api suite's Inbox
@@ -32,7 +32,7 @@
 -- `user_threads_dismissed` is on `(login, dismissed_at desc, thread_id desc) where dismissed_at is
 -- not null`. The sort includes every marked row, read or unread.
 --
--- Every census in the run answers `0`, and each up-file names the lock it takes and the row count
--- its window was judged against.
+-- Each up-file names the lock it takes and the measured row count.
+-- replaces: 20261105093503_user_threads_dismissed.up.sql sha256:0b4c9545470fa2fc1972bf3697e60c1f551845617d60b796f7d72bcf52882933
 create index user_threads_dismissed on user_threads (login, dismissed_at desc, thread_id desc)
   where dismissed_at is not null;

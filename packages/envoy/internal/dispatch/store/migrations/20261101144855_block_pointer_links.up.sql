@@ -16,7 +16,8 @@
 --
 -- The transaction takes `ACCESS EXCLUSIVE` on `block_refs` for the column and on `graph_edges` for
 -- the view: a block index write and a reference read wait behind it. It refuses and rewrites no
--- row; its census answers `0`.
+-- row.
+-- replaces: 20261101144855_block_pointer_links.up.sql sha256:7156dfbfb1cd5bdf64dde86897194484d879a22e212475804680da90756a2a4b
 --
 -- The shipped `plan_task` declares `serves` and `needs` as `block[]`; `check` declares `serves`. A
 -- document using them can hold pointer rows, which an older build that does not read `to_types`

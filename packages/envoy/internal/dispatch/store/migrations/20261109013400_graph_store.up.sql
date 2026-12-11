@@ -27,12 +27,12 @@
 -- node takes `graph_tuples_as_of_out`, and every other current read out of one node walks
 -- `graph_tuples_current` where its own predicate proves that kind absent.
 --
--- Neither table is partitioned. `create index concurrently` is reachable on a table past
--- `pgmigrate.CensusTableLimit` through a `-- pgmigrate:non-transactional` migration, which the
--- census exempts from the size limit by name (`pgmigrate/census.go`, `ConcurrentIndex`);
--- `internal/dispatch/store/README.md` holds that route beside the shape it uses. A
+-- Neither table is partitioned. A marked single-statement CREATE INDEX CONCURRENTLY builds an
+-- index without holding off ordinary table writes; internal/dispatch/store/README.md owns its
+-- admitted shape. A
 -- range-partitioned log would prune nothing, because a current read out of a node constrains no
 -- `seq`, and PostgreSQL refuses a default partition on a hash-partitioned table.
+-- replaces: 20261109013400_graph_store.up.sql sha256:dc9850be5c749161ff06f5ff38b7af3c9ea736cdd240b41fb1b03e0dcfc5158b
 
 create table graph_nodes (
   kind text not null,

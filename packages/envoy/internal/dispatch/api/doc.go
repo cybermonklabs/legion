@@ -29,8 +29,10 @@
 //
 // Each directory holds one file per path and component, with fixed metadata in a separate file.
 // The command also writes the ignored aggregates dispatch-openapi.json and dispatch-openapi-v2.json.
-// Every root bun install assembles these aggregates from the committed entries before generating
-// TypeScript.
+// packages/contracts/scripts/gen-api.ts assembles these aggregates from the committed entries
+// before generating TypeScript. A developer's root bun install with lifecycle scripts enabled runs
+// it as the root postinstall, and bun run gen:api in packages/contracts runs it explicitly; CI's
+// workspace installs pass --ignore-scripts, so they run no postinstall.
 //
 // The --check flag writes nothing. It compares the committed entries with a new render.
 // It exits with status 1 for a changed, missing or extra entry and names that entry.
@@ -89,7 +91,7 @@
 //
 // # Conditional reads
 //
-// Every /api/v2 GET whose answer is JSON, the INFRA-979 rows' and the test hooks' included, is a
+// Every /api/v2 GET whose answer is JSON, the delivery and Legion rows' and the test hooks' included, is a
 // conditional read (conditional_reads.go, tagAnswers). Its 200 carries a strong ETag, the quoted
 // hex SHA-256 of the bytes sent, so a gzip answer and a plain one carry different tags, and
 // Cache-Control: private, no-cache unless its route sets a Cache-Control of its own.
@@ -99,11 +101,14 @@
 // If-None-Match matches is answered 304 with no body, carrying the ETag, Cache-Control and Vary of
 // the 200 and no Content-Type, Content-Encoding or Content-Length.
 //
-// A route that sets its own ETag keeps it and answers its own 304: the comment lists of an issue
-// and of a document and an issue's events read their validators from metadata before they read
-// their rows, and an issue's references and GET /api/v2/reference-targets hash their own answer
-// once they have read it. GET /api/v2/artifacts/{id}/versions/{number} tags a file's or an image's
-// bytes, inline or with download=true, and a document's Markdown download with the quoted hex
+// A route that sets its own ETag keeps it: the comment lists of an issue and of a document and
+// an issue's events read their validators from metadata before they read their rows, an issue's
+// references and GET /api/v2/reference-targets hash their own answer once they have read it, and
+// GET /api/v2/comments/{id}/body tags its answer with the comment's revision and a hash of that
+// answer, as its route's description gives it. These six routes answer their own 304.
+//
+// GET /api/v2/artifacts/{id}/versions/{number} tags a file's or an image's bytes, inline or with
+// download=true, and a document's Markdown download with the quoted hex
 // SHA-256 of the stored SHA-256, or of the Markdown, a newline, the file name that
 // Content-Disposition names, another newline and the Content-Type the 200 sends. A rename or a
 // type change, such as a JavaScript type answered as text/plain; charset=utf-8, moves the tag.
@@ -198,11 +203,42 @@
 // is false.
 // A resume ID above the head means the event log was reset.
 //
+// The bounds limit the memory and the work of one replay, not a span of time: how many events
+// commit in a minute varies.
+//
 // If an event subscription overflows the relay’s liveEventsBuffer, it tries to catch up from
 // the stored log within the same replay bounds.
 //
 // If catch-up exceeds a bound or the log was reset, the subscription ends as behind. The dashboard
 // subscribes again.
+//
+// Each drop of an events subscription, each catch-up after a drop, and each ended frame of an
+// events subscription logs one line: "dispatch: the event relay dropped an events subscription
+// that fell behind" at the drop, "dispatch: an events subscription caught up from the event log
+// after a relay drop" once the events it caught up are queued for the socket, "dispatch: an events
+// subscription stopped before it queued its catch-up" when the socket or the subscription ends
+// first, and "dispatch: an events subscription ended as behind" at each ended frame. A read that
+// fails before the feed starts also warns "dispatch: an events subscription could not …; it ends,
+// and its page subscribes again" before the retry's wait that comes ahead of its ended frame; that
+// warning carries only the read's error, and the ended line logged after it carries the rest.
+//
+// Each such line names the subscription (sub) and after, the id it holds every event through,
+// which a subscription that named no since and has not started lacks. A line whose catch-up or
+// replay read the relay's cursor also names that cursor as through, so the gap it counted is
+// (after, through]. The group lag holds what the reads counted of that gap: lag.events, its
+// events, and lag.bytes, the bytes of the frames' event members (encodeLiveEvent, display trees
+// included). Beside each, lag.events_measure or lag.bytes_measure says how far it is known: exact
+// is the whole count; at_least is a lower bound, where a read stopped just past a bound (an event
+// count one past maxLiveReplay, whose bytes are unknown, or the bytes encoded through the first
+// event past maxLiveReplayBytes, beside an exact event count); and unknown, with no number, is a
+// count nothing took: at the drop, at a reset or a shutdown, or where a read failed before it
+// counted. No read runs or goes on only to fill a line.
+//
+// An ended line's reason is "past the replay's event bound", "past the replay's byte bound", "the
+// event log was reset", "the event relay ended its run: the event log was reset, or the server is
+// shutting down", or "could not …" for a read or a relay subscription that failed, and then the
+// line is a warning that carries the error. Its queued says whether the ended frame was queued for
+// the socket, and is false when the socket or the subscription ended first.
 //
 // An agent view ends as behind when its queued frames exceed agentStreamBufferBytes.
 //
@@ -242,6 +278,14 @@
 //
 // The dashboard passes web_build, the entry chunk named by its index.html.
 //
+// A signed-in caller (optionalActor's browser sign-in: a session cookie, an Identity-Aware Proxy
+// assertion or a trusted identity header) must send a nonempty web_build. An absent or empty value
+// is refused before the upgrade with 400 WEB_BUILD_REQUIRED (apicode.WebBuildRequired), after the
+// authentication refusals (401 NO_IDENTITY, 401 UNAUTHORIZED). A token caller (the shared agent
+// bearer, a personal dsp_ token, a broker-issued DPoP session token or a Kubernetes service token)
+// needs no web_build and is served without one. Every nonempty value, dev and a build id that is no
+// entry chunk included, passes that check.
+//
 // The server tests retirement only for a valid entry chunk within pageBuildMaxBytes. The fleet
 // must have one live build with a different entry chunk.
 // That build’s dashboard_builds.first_started_at must be more than buildRetiredAfter ago.
@@ -267,9 +311,10 @@
 // Completing the upgrade lets the browser see the close code. A rejected upgrade only exposes 1006
 // to the page.
 //
-// The server also keeps serving the live build, missing or invalid build names, and names over
-// pageBuildMaxBytes. It keeps serving during the retirement interval, while multiple builds are
-// live, or if the retirement read fails.
+// The server keeps serving every other admitted socket: one naming the live build, a nonempty name
+// that is no entry chunk or is over pageBuildMaxBytes, and a token caller naming no build. It keeps
+// serving every socket during the retirement interval, while multiple builds are live, or if the
+// retirement read fails.
 //
 // On 4002 the dashboard stops reconnecting and offers Reload. Existing and new delivery or agent
 // views fail with BUILD_RETIRED.
@@ -431,6 +476,10 @@
 //
 // On creation, changed lists all fields with a value. ancestors lists the parent chain from the
 // immediate parent to the root. It is empty on a root issue.
+//
+// issue.claimed and issue.released carry ancestors too, read in the transaction of the claim,
+// release or close that releases the claim. A reader showing the issues above the claimed issue
+// can refresh those ancestors after the claim changes.
 //
 // If a priority edit, reparent or detach changes a descendant’s inherited priority or source, the
 // write appends issue.updated for that descendant regardless of status or project. It writes each

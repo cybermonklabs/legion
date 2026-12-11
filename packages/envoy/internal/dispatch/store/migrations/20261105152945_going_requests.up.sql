@@ -41,10 +41,11 @@
 --
 -- Two new tables no earlier release names: nothing existing is read or rewritten, and the release
 -- before this one never names them, so it rolls
--- (`internal/dispatch/store/README.md`) and the census answers 0.
+-- (`internal/dispatch/store/README.md`).
 -- going_events' foreign key holds going_requests, created by this same migration, in SHARE ROW
 -- EXCLUSIVE while the table is created. The identifier is the UTC moment this was written, as
 -- `migrationid` requires of every migration past the numbered series.
+-- replaces: 20261105152945_going_requests.up.sql sha256:778de2e4b6dc98edfeb30610f20746ec664f2c86eca7f6def28af72d7973a4b2
 create table going_requests (
   id uuid primary key default gen_random_uuid(),
   author jsonb not null,

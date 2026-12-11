@@ -53,7 +53,7 @@
 -- Its own migration, as each trigger of 0095-0097 is. `create function` takes no lock on any
 -- table, and `create trigger ... after insert on messages` takes SHARE ROW EXCLUSIVE on messages:
 -- it blocks that table's writers - every direct message and every issue message, for the moment the
--- catalogue row is written - and no reader, and it reads and rewrites no row. The census answers 0.
+-- catalogue row is written - and no reader, and it reads and rewrites no row.
 --
 -- Measured on this pod's test database: user_agent_thread_dismissed held 0 rows and messages 25
 -- after the api suite's Inbox seeds, the largest any one test's database held while
@@ -64,8 +64,8 @@
 -- `20261105093507_user_agent_thread_dismissed_clear` are the Inbox's dismissal: a thread stays in a
 -- person's Inbox, read or not, until they dismiss it.
 --
--- Every census in the run answers `0`, and each up-file names the lock it takes and the row count
--- its window was judged against.
+-- Each up-file names the lock it takes and the measured row count.
+-- replaces: 20261105093507_user_agent_thread_dismissed_clear.up.sql sha256:bf0f8472ba55f1c011bd7d8d3d6544adc782648c4b832dbfbd02ee86ca224b08
 create function user_agent_thread_dismissed_clear() returns trigger language plpgsql as $$
 declare
   v_root uuid := new.id;

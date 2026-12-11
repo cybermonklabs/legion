@@ -51,13 +51,12 @@
 --
 -- The `issues_search` trigger uses `issue_search_vector` to build `search`. The re-index also takes
 -- `search_term_queue` through its trigger. It names neither `artifacts` nor `artifact_versions`
--- directly; `issue_embedding_spec` reads them. Neither table is sized for this migration by the
--- pre-deploy census (`pgmigrate.Census`, `envoy-dispatch census`), including `artifact_versions`,
--- which was 5.2 GiB at the time.
+-- directly; `issue_embedding_spec` reads them. `artifact_versions` measured 5.2 GiB when written.
 --
--- Its census answers `0`: `search` is derived and no application code writes it, the re-index keeps
+-- `search` is derived and no application code writes it. The re-index keeps
 -- every key and title lexeme at weight `A`, and the update leaves issues without document text
 -- alone.
+-- replaces: 20261105145242_issues_search_spec.up.sql sha256:b7cf0e2650f93ce0769f39a686e5ce624763a2247fdca913b545f5625520f5d7
 create function issue_search_vector(p_key text, p_title text, p_spec text) returns tsvector
 language plpgsql immutable as $$
 declare

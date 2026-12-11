@@ -1,5 +1,6 @@
 -- 20261117190118_events_owed_keys.up.sql
 -- replaces: 20261117190118_events_owed_keys.up.sql sha256:0175cb3f6de85538b4cac0ca88deff2cd173310eb8d96a9a43a3911522548c76
+-- replaces: 20261117190118_events_owed_keys.up.sql sha256:513aac55d5817d14577c76785350115d3a0e7790466247ad868612e4c99e8c82
 --
 -- What an event still owes, as the outbox last recorded it (outbox.recordBatch, owedKeys).
 --
@@ -41,15 +42,14 @@
 --
 -- An event written before this migration carries null in both, which holds every mention copy of
 -- a later comment of its owner until the outbox publishes it or records it again. No backfill
--- writes the columns: a census that rewrites a row refuses the deploy
--- (`docs/site/src/content/docs/dispatch/server/pre-deploy-census.md`).
+-- writes the columns.
 --
 -- Adding nullable columns with no default is a catalog change that rewrites no row; one ALTER
 -- adds both. It takes ACCESS EXCLUSIVE on events, which every write appends to and the outbox
 -- reads, and holds it only for the catalog write. It must first wait for every transaction that
--- holds the table: the runner bounds that wait at pgmigrate.LockTimeout and tries again up to
--- pgmigrate.LockTimeoutAttempts times, after which the migration fails the boot, and every append
--- queued behind the ALTER waits as long as it does.
+-- holds the table: the runner bounds the wait at pgmigrate.LockTimeout and retries within the
+-- run's shared budget (pgmigrate/doc.go). Exhaustion fails the boot; queued appends wait through
+-- the ALTER's lock waits and work until the transaction ends.
 --
 -- The release before this one neither reads nor writes the columns, so the two roll side by side
 -- (`internal/dispatch/store/README.md`). An event a process of that

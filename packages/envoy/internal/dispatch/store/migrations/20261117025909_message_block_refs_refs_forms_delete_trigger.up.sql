@@ -13,7 +13,8 @@
 --
 -- Settlement and drain ordering:
 -- `20261117025907_block_refs_refs_forms_delete_trigger.up.sql`.
--- This migration touches no stored row; its census answers `0`.
+-- This migration touches no stored row.
+-- replaces: 20261117025909_message_block_refs_refs_forms_delete_trigger.up.sql sha256:3a84077dd00eed82880683d899877385d5d85a9021bbb31ea739745faecb7437
 
 create or replace function refs_forms_owe_deleted_message_block_refs() returns trigger language plpgsql as $$
 begin

@@ -14,10 +14,10 @@
 -- fail a check wider than the one it was written under, so the read a validation makes would find
 -- nothing.
 --
--- It is one of the census's catalog-only forms (pgmigrate's catalogOnlyAlterTable: drop constraint
--- without cascade, add check not valid), so it is exempt from the table size limit at any size, and
--- it takes ACCESS EXCLUSIVE on check_results for its catalogue write alone, under the runner's
--- lock_timeout. No row is refused or rewritten, so the census answers 0.
+-- DROP CONSTRAINT without CASCADE and ADD CHECK NOT VALID change only the catalog.
+-- Each takes ACCESS EXCLUSIVE on check_results for the catalog write under the runner's
+-- lock timeout. No row is refused or rewritten.
+-- replaces: 20261128161114_check_results_no_role.up.sql sha256:cf5dbd8c4487f1d6ae21e83beb68db8965616e75a77d608730c6711edf68e09d
 --
 -- Rolling back past this migration is an image rollback alone while no row carries the role '';
 -- once one does, an earlier build reads such a row and prints its role as empty, and the check has

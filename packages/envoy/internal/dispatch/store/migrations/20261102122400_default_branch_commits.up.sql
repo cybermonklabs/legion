@@ -12,8 +12,8 @@
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one
--- (`internal/dispatch/store/README.md`). The census answers 0, and
--- rolling back past it is an image rollback alone.
+-- (`internal/dispatch/store/README.md`). Rolling back past it is an image rollback alone.
+-- replaces: 20261102122400_default_branch_commits.up.sql sha256:5ce4ec9706d09a42f3e123b08f14e3542fbae4a7108173de7954f8c4b0e2c8ca
 --
 -- `20261107234701_branch_commits` took over the answer, keyed by branch as well and seeded by a
 -- merge with its merge commit on the base branch. `20261110004829_drop_default_branch_commits`

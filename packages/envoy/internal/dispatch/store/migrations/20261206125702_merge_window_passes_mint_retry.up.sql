@@ -9,6 +9,7 @@
 -- The two timestamptz columns are mint_retry_at and mint_give_way_since
 -- (internal/dispatch/mergewindow). A row the earlier build writes leaves both as they were;
 -- rollback is the image alone. The catalog change holds merge_window_passes ACCESS EXCLUSIVE
--- for milliseconds; its census answers `0`.
+-- for its catalog write.
+-- replaces: 20261206125702_merge_window_passes_mint_retry.up.sql sha256:27c0fd8e3276e55c33c512e2a8b752199b3ac6d0e7df0959dee5939b8434d3c4
 
 alter table merge_window_passes add column mint_retry_at timestamptz, add column mint_give_way_since timestamptz;

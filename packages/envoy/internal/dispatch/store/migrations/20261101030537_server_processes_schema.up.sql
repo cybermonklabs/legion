@@ -22,7 +22,8 @@
 -- it neither reads nor writes these, which is what a rolling update requires of a migration
 -- (`internal/dispatch/store/README.md`).
 --
--- Nothing else is read, locked or rewritten, and the census answers `0`.
+-- Nothing else is read, locked or rewritten.
+-- replaces: 20261101030537_server_processes_schema.up.sql sha256:3e46e88a911489957da10e9d3243d86f9711f6ffcce168ff364151e22ca486cb
 alter table server_processes
   add column schema_version integer not null default 0,
   add column schema_creatable integer not null default 0,

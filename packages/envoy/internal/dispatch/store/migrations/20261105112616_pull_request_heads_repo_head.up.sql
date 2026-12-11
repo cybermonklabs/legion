@@ -35,7 +35,8 @@
 -- it is an image rollback alone. `create index` takes SHARE on pull_request_heads while it
 -- builds, holding that table's writes — pull request events being recorded — for one read of a
 -- table that holds a row per pull request Dispatch has seen an event for: thousands of rows, not
--- millions. The census answers 0.
+-- millions.
+-- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:fd7b07c096b9a3963dee80b7d1125d42193de5733d2b87778509588db38cd483
 --
 -- The index is `pull_request_heads_repo_head`. Pull request events update the row. A
 -- closed-unmerged row is no basis for a result. Counting it would prevent a later pull request at

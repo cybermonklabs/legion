@@ -16,9 +16,8 @@
 --
 -- Live and gone priorities are both kept here: reads narrow to the live priorities' ids
 -- (`prioritystore.List`), so restoring a priority needs no recompute and deleting one touches no
--- row here. No foreign key is declared to `issues` or `priority_nodes`: a `references` clause
--- would make the pre-deploy census size those tables and would lock them on every projection
--- write.
+-- row here. No foreign key is declared to `issues` or `priority_nodes`, so a projection write
+-- takes no referenced-row lock on either.
 --
 -- `priority_members_recompute` is the table's one writer, for the triggers and for the boot fill
 -- (store.FillPriorityMembers); no Go code writes a row and no script reconciles it. The triggers
@@ -45,9 +44,8 @@
 -- issue walk in the server, so a cycle committed by a raced reparent still terminates with the
 -- exact same membership as the walk.
 --
--- Locks and pre-deploy census: every statement here is a `set`, `create table`, `create index`,
--- `create function` or `create trigger`, so the pre-deploy census exempts this migration from
--- `pgmigrate.CensusTableLimit` (catalog-only: no row of any existing table is read or rewritten).
+-- Locks: every statement here is a `set`, `create table`, `create index`, `create function` or
+-- `create trigger`; no existing row is read or rewritten.
 -- `create constraint trigger` takes SHARE ROW EXCLUSIVE on `issues` (waits for writers only, never
 -- for readers), under a 500ms `lock_timeout` shorter than `deadlock_timeout`, and this migration
 -- locks no other existing table. It holds the lock of `issues` alone because a priority write
@@ -62,14 +60,13 @@
 --
 -- `20261203101732_priority_members`, `20261203101733_priority_members_tuples` and
 -- `20261203101734_priority_members_fill` store the `advances` walk for `GET /api/v1/priorities`.
--- This migration creates `priority_members_issue` on `issue_key`. Each of the three censuses
--- answers `0`.
+-- This migration creates `priority_members_issue` on `issue_key`.
 --
 -- `TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders` in `internal/dispatch/store`
 -- checks the two writer lock orders.
 -- `TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables` checks the migration locks:
--- both trigger migrations are catalog-only and exempt from the table-size limit, and the
--- fill-progress migration locks only its own table.
+-- both trigger migrations change only the catalog, and the fill-progress migration locks
+-- only its own table.
 --
 -- Fill scheduling, batching, progress and retry behavior:
 -- 20261203101734_priority_members_fill.up.sql.
@@ -92,6 +89,7 @@
 -- A rollback to the preceding release leaves the table, functions, triggers and progress row in
 -- place. That release neither reads nor fills the table, but its writes fire the triggers to keep
 -- the rows current. When the newer release restarts, an interrupted fill resumes at its cursor.
+-- replaces: 20261203101732_priority_members.up.sql sha256:f82b80ad2566e8c65e4ade35025b7d8a9f7e49d68f1bb2cd07bab7e1f788a945
 
 set local lock_timeout = '500ms';
 

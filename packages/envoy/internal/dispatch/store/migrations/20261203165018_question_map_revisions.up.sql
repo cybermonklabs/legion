@@ -107,8 +107,7 @@
 -- The migration creates four tables, their indexes and thirteen functions (the four bumps and nine
 -- trigger functions), creates no trigger, and replaces the body of one function,
 -- messages_search_items_queue(). Its statements are a set, creates of new tables, indexes on them
--- and creates of functions in plpgsql (the replace among them), which the pre-deploy census exempts
--- from its table-size limit (pgmigrate tableSizeExemption): no statement reads a stored row, and
+-- and creates of functions in plpgsql (the replace among them). No statement reads a stored row, and
 -- none locks an existing table (`create or replace function` writes the catalog alone), so the
 -- migration waits on no writer.
 --
@@ -129,12 +128,9 @@
 -- this one. The migration locks no existing table, so no writer of one queues behind it. A wait it
 -- meets all the same ends its attempt, applying nothing, and the runner applies it again.
 --
--- Every statement of the nine trigger migrations is a set or create or replace trigger, also
--- exempt from the census's table-size limit (internal/pgmigrate/exempt.go).
--- Each census is `select 0`, since none reads, alters or refuses a stored row.
--- The three `graph_nodes` triggers (`20261203165024`) are on the census's reviewed list
--- (`reviewedTriggers`, internal/pgmigrate), so a later bounded write of `graph_nodes` is still
--- admitted.
+-- Every statement of the nine trigger migrations is a set or create or replace trigger;
+-- none reads, alters or refuses a stored row.
+-- replaces: 20261203165018_question_map_revisions.up.sql sha256:c600c2bf636e95edec0df170cdbe25db8365dad8d8ae0262b908b70589d12222
 -- The release before it neither reads nor writes the new tables, and the triggers and
 -- `messages_search_items_queue()` are the database's, so its writes move the revisions too.
 -- Each of the nine has a .down.sql that drops its own triggers.

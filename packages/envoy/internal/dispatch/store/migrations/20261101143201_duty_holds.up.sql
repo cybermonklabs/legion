@@ -25,8 +25,9 @@
 -- creating it again at the recorded stream sequence (`intakeHoldToken` in
 -- `internal/dispatch/delivery/held_durable.go`).
 --
--- Its census answers `0`. Its identifier is its UTC creation time, as for migrations added after
--- the numbered series closed (`internal/dispatch/store/README.md`).
+-- Its identifier is its UTC creation time, as for migrations added after the numbered series
+-- closed (`internal/dispatch/store/README.md`).
+-- replaces: 20261101143201_duty_holds.up.sql sha256:904026f998ef0fba819b48ab8da4f491ccbebf26a120cbdc05c1a885df0a8b8d
 create table duty_holds (
     name text primary key,
     holder uuid not null,

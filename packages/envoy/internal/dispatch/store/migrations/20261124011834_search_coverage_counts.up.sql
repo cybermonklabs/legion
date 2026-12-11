@@ -57,8 +57,7 @@
 -- table's size. 10,000 is a tenth of the route's bound on the delta rows it reads (100,000), so
 -- that read does not walk a pile of dead tuples.
 --
--- The triggers are ordinary triggers. The census admits no ENABLE ALWAYS TRIGGER (pgmigrate's
--- catalogOnlyAlterTable), so a write under session_replication_role = replica (a restore, a
+-- The triggers are ordinary triggers, so a write under session_replication_role = replica (a restore, a
 -- logical-replication apply, embedqueue's withTriggersOff) or with `alter table … disable trigger
 -- user` fires none of them; the recount follows such a write within 11 minutes (R7). Postgres
 -- takes transition tables only on a trigger of one event and with no column list, so a statement
@@ -122,26 +121,19 @@
 -- of these tables in another order closes a cycle with it. The lock_timeout below, 500 ms, is
 -- shorter than deadlock_timeout (1 s by default), so against any such writer the migration gives
 -- up first, before either deadlock check runs: it fails with 55P03 having applied nothing, the
--- writer finishes, and pgmigrate applies it again, up to pgmigrate.LockTimeoutAttempts times in
--- the same boot, then at the next boot. Production runs one replica under Recreate, so no writer
--- of this server's own runs during the migration there; the rule holds for two builds at once,
--- for several processes and for a writer outside the server. It carries 20261101182522's cost
--- too: Postgres cancels an autovacuum that holds a lock only after the waiter has waited
--- deadlock_timeout, so an autovacuum of one of the seven tables outlasts the migration's wait, and
--- the census refuses the migration while one holds a lock on them (internal/pgmigrate/census.go,
--- cancelsAutovacuum). The four new tables no other session can reach before the commit. Once
+-- writer finishes, and pgmigrate retries within the run's shared budget, then at the next boot
+-- if exhausted (internal/pgmigrate/doc.go). The rule applies while the earlier build serves in a
+-- rolling deployment and to external writers. An uncancellable vacuum holder through every
+-- first-lock attempt can still fail boot. Other sessions cannot reach the four new tables before
+-- commit. Once
 -- applied, a write that refreshes an issue holds that issue's state row until it commits, so two
 -- writers of one issue's inputs take that row in turn; the writes of Dispatch that change an
 -- issue's text take its embeddings row first (embeddings_enqueue), as the embed commit does, so
 -- each takes the two rows in one order.
 --
--- Why the census admits it. Each statement is a catalog-only kind (pgmigrate's
--- catalogOnlyStatements): a set of lock_timeout, which bounds the migration's own wait and keeps
--- the exemption the rest earn; create table, with no INHERITS or PARTITION OF, the storage
--- parameters of the delta table included, since a new table holds no row; create index on a table
--- this migration creates; create function in plpgsql or sql; and create trigger, which runs only
--- on later writes, never on the rows already there. So it applies whatever the size of embeddings
--- and the six other tables, and the census answers 0.
+-- Each statement changes only the catalog: SET lock_timeout; CREATE TABLE including its storage
+-- parameters; CREATE INDEX on a new table; CREATE FUNCTION in plpgsql or sql; and CREATE TRIGGER.
+-- The triggers run on later writes, never the rows already stored.
 --
 -- During a roll and after one. The release before this one neither reads nor writes the new
 -- tables, and the triggers are the database's, so its writes keep the counts as well. Rolled back
@@ -151,10 +143,10 @@
 -- The delta table sets `autovacuum_vacuum_threshold = 10000`. Two partial indexes on
 -- `search_coverage_issues` serve the oldest-lacking-issue read.
 --
--- The runner tries up to three times, pausing for two seconds and then four seconds, with no
--- migration locks held during either pause. A failed attempt is safe to retry because its whole
--- transaction rolled back. An uncancellable holder that outlasts every first-lock attempt still
--- fails boot.
+-- The runner retries lock failures with capped doubling pauses and a shared run budget, holding
+-- no migration lock during a pause. Each failed transaction rolled back, so retrying is safe.
+-- An uncancellable holder through every first-lock attempt can still fail boot.
+-- replaces: 20261124011834_search_coverage_counts.up.sql sha256:191e36a646e32ba1e87f33c067b94ac47b90090819572d041ccf90a08b590d2f
 set local lock_timeout = '500ms';
 
 create table public.search_coverage_counts (

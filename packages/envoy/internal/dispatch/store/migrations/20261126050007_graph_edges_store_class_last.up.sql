@@ -51,7 +51,8 @@
 -- 20261109215947_graph_edges_tuples.up.sql. Pointer target freshness and the replacement state
 -- predicate: 20261116081010_block_pointer_targets_present.up.sql.
 -- This header owns the combined definition above, which is the arm list a later migration
--- re-states from; its census answers `0`.
+-- re-states from.
+-- replaces: 20261126050007_graph_edges_store_class_last.up.sql sha256:cc1e1639a795af37071269688dbbc826a29110fa73ddeb17f8b397fb4321276c
 
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
   select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq from refs

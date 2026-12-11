@@ -34,7 +34,9 @@ func IsNoHolderReason(reason string) bool {
 	return reason == Unclaimed || reason == HolderLapsed
 }
 
-// KeptRoleWindow bounds forwarding a kept role copy and retries of a refused role-marked send.
+// KeptRoleWindow bounds forwarding a kept role copy by default and retries of a refused
+// role-marked send. Dispatch can ask the listener to use a different keep window for a copy, up
+// to bus.KeptRoleWindowMax.
 const KeptRoleWindow = time.Hour
 
 // MaxRoleKeeps is the most times Dispatch can keep a copy for one role, including its first keep.

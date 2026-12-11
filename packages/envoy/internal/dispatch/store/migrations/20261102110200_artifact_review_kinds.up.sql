@@ -17,8 +17,8 @@
 -- stores such a default in the catalog), and its check admits that default, so the statement
 -- holds artifact_reviews' ACCESS EXCLUSIVE lock for the catalog change alone. The release before
 -- this one inserts reviews without naming the column and gets 'person', the only kind it writes,
--- so it rolls beside this one (`internal/dispatch/store/README.md`). The
--- census answers 0.
+-- so it rolls beside this one (`internal/dispatch/store/README.md`).
+-- replaces: 20261102110200_artifact_review_kinds.up.sql sha256:b4dc0abb14b7ea55e6e46720f100f6b528f1add8d56fc361d09fa20be0cbac08
 alter table artifact_reviews
     add column kind text not null default 'person'
         constraint artifact_reviews_kind_check check (kind in ('person', 'plan_review'));

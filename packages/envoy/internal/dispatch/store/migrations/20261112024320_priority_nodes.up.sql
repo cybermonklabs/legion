@@ -36,9 +36,10 @@
 --
 -- Two new tables no earlier release names: nothing existing is read or rewritten, no foreign key
 -- reaches another table, and the release before this one neither reads nor writes them, so this
--- rolls (`internal/dispatch/store/README.md`) and the census answers 0.
+-- rolls (`internal/dispatch/store/README.md`).
 -- The identifier is the UTC moment this was written, as `migrationid` requires of every migration
 -- past the numbered series, which closed at 0161.
+-- replaces: 20261112024320_priority_nodes.up.sql sha256:3fbd4274849d409e719a8704c02f090e34b97629c631222eec0dd3ca339f90e3
 
 create table priority_nodes (
   kind text not null,

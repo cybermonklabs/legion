@@ -10,7 +10,8 @@
 --
 -- `users` held each GitHub login's GitHub OAuth token pair, for the GitHub proxy that acted as the
 -- signed-in person. The proxy reads GitHub as the App now, and no sign-in stores a GitHub token,
--- so the table and its rows are dropped (its census counts them).
+-- replaces: 0068_people.up.sql sha256:ed7daa5c57457951af0e34b4e3c34a779a387000b132b340df8597b62b16aa2d
+-- so the table and its rows are dropped.
 --
 -- The migration takes `ACCESS EXCLUSIVE` on `users` for the drop; `people` is new.
 --

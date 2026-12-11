@@ -26,8 +26,8 @@
 -- transaction, so an artifact write waits behind it while a read does not. Re-stating the view
 -- holds `graph_edges` `ACCESS EXCLUSIVE`, so a reference read of the view waits too. Its one insert
 -- marks every document owed a block index in the new `document_block_versions` table. The server's
--- reconciliation indexes them with no command run. It refuses and rewrites no existing row; its
--- census answers `0`.
+-- reconciliation indexes them with no command run. It refuses and rewrites no existing row.
+-- replaces: 0121_block_graph.up.sql sha256:771011cb9cc41c9baa3360e60ec58fa1608104b13d9334f11361d30b44fee3e1
 create table document_blocks (
   artifact_id uuid not null references artifacts (id) on delete cascade,
   block_id text not null,

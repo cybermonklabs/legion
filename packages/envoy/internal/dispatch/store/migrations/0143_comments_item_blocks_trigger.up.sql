@@ -13,9 +13,9 @@
 -- transaction holds comments' lock alone (0123's precedent).
 --
 -- This migration attaches `item_blocks_owe` to `comments`, `after insert or update of body`. The
--- seed reads `comments` once. Readers do not wait behind `SHARE ROW EXCLUSIVE`; writers do. The
--- census answers `0`: the only writes insert new work owed into `0142`'s table, which is new in the
--- release, not rewrites of stored rows.
+-- seed reads `comments` once. Readers do not wait behind `SHARE ROW EXCLUSIVE`; writers do.
+-- The only writes insert new work owed into `0142`'s new table, not rewrites of stored rows.
+-- replaces: 0143_comments_item_blocks_trigger.up.sql sha256:555ca9f2d21034677764b72187ff9d8422fa0bb9562212327e1bfbbec84c5b63
 create trigger comments_item_blocks_owed after insert or update of body on comments
   for each row execute function item_blocks_owe('comment');
 

@@ -31,7 +31,8 @@
 -- for as long as it waits, under pgmigrate.LockTimeout. Rolling back past it is an image rollback
 -- alone: the column left behind is read by nothing, and the trigger only writes it.
 --
--- The migration refuses no row, and its census answers `0`.
+-- The migration refuses no row.
+-- replaces: 20261130115613_dashboard_builds_last_live.up.sql sha256:5a23de3985606ee5f68637f416408bf4472c78421b31c5fbd581d69ddc812cb4
 alter table dashboard_builds add column last_live_at timestamptz;
 
 create function dashboard_builds_last_live() returns trigger language plpgsql as $$

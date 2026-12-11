@@ -25,7 +25,7 @@
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one (internal/dispatch/store/README.md,
 -- "A migration must leave the release before it able to read and write the schema").
--- The census answers 0.
+-- replaces: 20261205141619_merge_window_queues.up.sql sha256:9228adefcbc8e72273e96b0231541d820669fd967dff8424a588568ca4f1c725
 create table merge_window_queues (
     repo text primary key,
     read_at timestamptz not null,

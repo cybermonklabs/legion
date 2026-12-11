@@ -1,5 +1,6 @@
 -- 20261128205540_graph_supertags_plan_task_owner.up.sql
 -- replaces: 20261128205540_graph_supertags_plan_task_owner.up.sql sha256:632763163a4558f5cf7649f4ad2ccf1ac2697c07f4f3ac98d74159c325b3514a
+-- replaces: 20261128205540_graph_supertags_plan_task_owner.up.sql sha256:ecdc2eb242295b8640755670d748a0dfdafcc98935219b994060cb473344a828
 --
 -- The block schema moves to version 8. `pmdoc/schema/blocks.json` gave the `plan_task` type a
 -- fifth attribute, `owner`, a `string` declared after `parent` that a build reads from version 8
@@ -14,18 +15,10 @@
 -- (20261109051232). Without this one a binary built for version 8 installs version 7, whose
 -- `plan_task` declares no `owner`, so a plan that holds one is a document this build cannot read.
 --
--- It sorts above 20261125125703_btree_gin, as 20261127114415 does and for the same reason: a
--- pending `create extension` takes the census's size exemptions from every later pending
--- migration, and this migration needs them, so it needs a store where 20261125125703 is applied
--- already. That migration's release note requires its release (from legion-envoy-v35.4.0) to be
--- applied before any release that holds a later migration, so the store this release meets has it.
---
--- It is written after the store's backfill, as 20261123080000 is, and in the same shape: the
--- migration census admits a write of graph_nodes or graph_tuples above its table limit only as a
--- bounded write, so this migration writes the node and its tuples as literal rows, with no `on
--- conflict`, and each block type's supertag node by an update of its primary key to a literal.
--- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
--- after a backfill, with the census at a one-byte limit, and holds what it leaves to the file.
+-- It is written after the store's backfill, as 20261123080000 is, and writes the node and its
+-- tuples as literal rows, with no `on conflict`, and each block type's supertag node by an update
+-- of its primary key to a literal. TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema
+-- runs this file after a backfill and holds the resulting schema to the file.
 --
 -- It runs once, as the runner applies every file: its inserts are not repeatable, so it joins no
 -- second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A second run all the same

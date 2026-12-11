@@ -18,9 +18,9 @@
 -- unanchored comments of documents. Its own migration, so the transaction holds comments' lock
 -- alone; 0134 fills asks.
 --
--- Its census answers `0`: the backfill fills a column only the release that shipped the migration
--- read and changes no value any reader had before `0130`. The census cannot name the column, which
--- does not exist when taken before that release's migrations run.
+-- The backfill fills a column only the release that shipped the migration reads and changes
+-- no value any reader had before `0130`.
+-- replaces: 0133_comments_written_version_backfill.up.sql sha256:eb3665289947b9d515a30e9b6b8d64c2204506b840b7e39f4f8c1886fb08c73b
 lock table comments in exclusive mode;
 
 update comments c

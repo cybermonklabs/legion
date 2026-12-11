@@ -51,7 +51,7 @@
 -- Two new tables: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes them, so it rolls beside this one (internal/dispatch/store/README.md,
 -- "A migration must leave the release before it able to read and write the schema").
--- The census answers 0.
+-- replaces: 20261206044103_merge_group_cancel.up.sql sha256:6f65a17ce4da0c1fe43fe39009b5d08ce0f0f84c2462d55b56725ef88f0d1534
 create table merge_group_cancel_events (
     id bigint generated always as identity primary key,
     delivery_key text not null,

@@ -1,4 +1,5 @@
 -- replaces: 20261203165026_question_revisions_project_access_triggers.up.sql sha256:219bcefcd3b85431e632c4431e51953615caf7aaeee62a3e002b2d71fc9ee73b
+-- replaces: 20261203165026_question_revisions_project_access_triggers.up.sql sha256:8685ec0551f1ced6b70d19c156ef3d059bed53d40f7b865368fe7afd76aa76fe
 -- 20261203165026_question_revisions_project_access_triggers.up.sql — the question map's two
 -- revision triggers on `project_access`, which run project_access_question_revisions()
 -- (20261203165018) and move the project of a row listed, unlisted or moved.
@@ -6,9 +7,8 @@
 -- Shared revision rules, split rationale and supported schema histories:
 -- 20261203165018_question_map_revisions.up.sql.
 --
--- Locks and pre-deploy census: every statement here is a `set` or a `create or replace trigger`,
--- so the pre-deploy census exempts this migration from `pgmigrate.CensusTableLimit`
--- (catalog-only: no row of any existing table is read or rewritten). `create or replace trigger`
+-- Locks: every statement is a `set` or `create or replace trigger`; no existing row is read or
+-- rewritten. `create or replace trigger`
 -- takes SHARE ROW EXCLUSIVE on `project_access` alone (waits for writers only, never for readers),
 -- under a 500ms `lock_timeout`. While its lock request waits for a writer already in flight, every
 -- later writer of `project_access` queues behind it. The bound keeps that queue to half a second,
@@ -16,7 +16,7 @@
 -- 20261203165018 already holds these triggers, and `create or replace trigger` replaces each with
 -- the same definition, so it boots.
 --
--- Its census is select 0: it refuses and rewrites no stored row.
+-- It refuses and rewrites no stored row.
 
 set local lock_timeout = '500ms';
 

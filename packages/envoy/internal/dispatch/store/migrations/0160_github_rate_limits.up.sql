@@ -28,7 +28,8 @@
 -- neither reads nor writes it, so it rolls beside this one
 -- (`internal/dispatch/store/README.md`), each of its processes obeying
 -- GitHub's answers on its own as before and its sweeps keeping their backoff in the NATS KV
--- bucket. The census answers 0, and rolling back past it is an image rollback alone.
+-- bucket. Rolling back past it is an image rollback alone.
+-- replaces: 0160_github_rate_limits.up.sql sha256:57d86343f9180d142c941be8f59a02528302c565daa27352a8fb04390081a485
 create table github_rate_limits (
     scope text primary key,
     until timestamptz not null,

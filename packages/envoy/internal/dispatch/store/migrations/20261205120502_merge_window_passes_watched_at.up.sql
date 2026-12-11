@@ -9,6 +9,7 @@
 --
 -- watched_at is timestamptz not null default now(). The first insert can be the pending upsert,
 -- recordMintRetry or beginGiveWayMint. Rollback is the image alone. The catalog change holds
--- merge_window_passes ACCESS EXCLUSIVE for milliseconds; its census answers `0`.
+-- merge_window_passes ACCESS EXCLUSIVE for its catalog write.
+-- replaces: 20261205120502_merge_window_passes_watched_at.up.sql sha256:a1175a3947991a74c92a7c24044c52186249483ea1b2e8ffc4c97e20bc3ee8e0
 
 alter table merge_window_passes add column watched_at timestamptz not null default now();

@@ -25,8 +25,8 @@
 --
 -- This creates a new table and a trigger on route_roster. It neither rewrites route_roster nor
 -- refuses its rows. The release before this one keeps writing route_roster and the trigger keeps
--- the projection current during a rolling deploy. The census answers 0, and rollback is an image
--- rollback alone.
+-- the projection current during a rolling deploy. Rollback is an image rollback alone.
+-- replaces: 20261120020130_route_roster_session_projects.up.sql sha256:c465f4039ebb3b76a27806513971aa346b73adc2aec1a1690a9baf2fc85f7a8b
 create table route_roster_session_projects (
     id boolean primary key default true check (id) references route_roster (id) on delete cascade,
     projects jsonb not null

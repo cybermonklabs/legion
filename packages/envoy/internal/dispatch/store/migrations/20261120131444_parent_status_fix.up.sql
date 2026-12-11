@@ -17,10 +17,10 @@
 --
 -- A new table nothing before this release names: the release before this one neither reads nor
 -- writes it, so the two roll side by side
--- (`internal/dispatch/store/README.md`), and the census answers 0
--- because the table holds no row at this schema. Rolling back past it is an image rollback alone.
+-- (`internal/dispatch/store/README.md`). The table starts empty; rolling back past it is an image rollback alone.
 -- The identifier is the UTC moment this file was created, as every migration past the numbered
 -- series is named.
+-- replaces: 20261120131444_parent_status_fix.up.sql sha256:406798f9293429d21c3e3a6417345e1a4ad5a5ebae88ec99904272af359cc5ab
 --
 -- Creating `parent_status_fix` reads, locks and rewrites no existing table.
 create table parent_status_fix (

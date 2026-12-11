@@ -70,19 +70,11 @@
 -- concurrently instead, and its header holds the index's own design and what a failed
 -- concurrent build leaves behind.
 --
--- The pre-deploy census reports the table's size and refuses a migration touching a table over
--- pgmigrate.CensusTableLimit (1 GiB), which embeddings is far over wherever it holds a million
--- 1,536-float vectors, unless the migration is exempt (pgmigrate/census.go, censusTable); a
--- census that refuses fails the deploy
--- (`internal/dispatch/store/README.md`). The column and the index are
--- each exempt apart, which is why they are apart. ADD COLUMN of a nullable text with no default
--- is a catalog-only ALTER (pgmigrate/exempt.go, catalogOnlyAlterTable), and a create function in
--- plpgsql is catalog-only too (catalogOnlyFunction): it writes pg_proc and has the language's
--- validator parse the body, reading no row of any table it names. So every statement left in this
--- file is one of those kinds, which is what the exemption asks of a migration, and the limit does
--- not apply to it however large embeddings is
--- (TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape reads it as "alter
--- table and create function").
+-- ADD COLUMN of nullable text with no default changes the catalog alone. Creating a plpgsql
+-- function writes pg_proc and runs its validator without reading rows of the tables it names.
+-- Neither statement here scans or rewrites the existing embeddings table; the separate
+-- concurrent index avoids holding its ACCESS EXCLUSIVE lock during that scan.
+-- replaces: 20261109120000_embeddings_project_key.up.sql sha256:ab529794147bb1852571fd87e002144d4fd56baf23a747f7ee4c708aa314c320
 --
 -- The backfill of the rows already stored is 20261109120100's, a migration of its own because
 -- it is the only part of this change whose cost grows with the deployment, and that cost is an

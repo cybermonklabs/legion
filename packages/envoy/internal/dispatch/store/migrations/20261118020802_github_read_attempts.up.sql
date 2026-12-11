@@ -25,10 +25,11 @@
 --
 -- A new table nothing before this release names: the release before this one neither reads nor
 -- writes it, so the two roll side by side
--- (`internal/dispatch/store/README.md`), and the census answers 0
--- because the table holds no row at this schema. Rolling back past it is an image rollback alone.
+-- (`internal/dispatch/store/README.md`). The table starts empty; rolling back past it is an
+-- image rollback alone.
 -- The identifier is the UTC moment this file was created, as every migration past the numbered
 -- series is named.
+-- replaces: 20261118020802_github_read_attempts.up.sql sha256:4f00ce7d188a892e84178ac43b3bec1c206df1ee5e210cf976bf19ce7f8499a0
 --
 -- The probe answers these attempts in `github` (`healthzHandler` in `cmd/dispatch/startup_healthz.go`); with
 -- no GitHub App configured, that member is null. A row trigger notifies

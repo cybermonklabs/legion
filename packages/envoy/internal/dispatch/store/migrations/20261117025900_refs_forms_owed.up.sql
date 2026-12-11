@@ -36,7 +36,8 @@
 --
 -- The functions are `refs_forms_owe`, whose kind is its trigger argument, and
 -- `refs_forms_owe_version`. The preceding release neither read nor wrote them. This migration
--- touches no stored row; its census answers `0`.
+-- touches no stored row.
+-- replaces: 20261117025900_refs_forms_owed.up.sql sha256:40090ecc401e8626f78e94e9b7f3b9019ef642e0e42e59e0e42e30f76e7deeec
 create table refs_forms_owed (
   kind text not null check (kind in ('comment', 'ask', 'message', 'artifact')),
   id uuid not null,

@@ -1,4 +1,5 @@
 -- replaces: 20261203165025_question_revisions_graph_tuples_triggers.up.sql sha256:734e2c7609cd2c101eb8bacc3a2990ff00216bfeabf445d93c11c4110844d040
+-- replaces: 20261203165025_question_revisions_graph_tuples_triggers.up.sql sha256:c99427ad07f412886c6aed38a11c6f594f5f897963c9b74a85145f5716dee4d4
 -- 20261203165025_question_revisions_graph_tuples_triggers.up.sql — the question map's three
 -- revision triggers on `graph_tuples`, which run graph_tuples_question_revisions()
 -- (20261203165018) and move each document whose document_blocks row holds a copy tuple's from
@@ -7,9 +8,8 @@
 -- Shared revision rules, split rationale and supported schema histories:
 -- 20261203165018_question_map_revisions.up.sql.
 --
--- Locks and pre-deploy census: every statement here is a `set` or a `create or replace trigger`,
--- so the pre-deploy census exempts this migration from `pgmigrate.CensusTableLimit`
--- (catalog-only: no row of any existing table is read or rewritten). `create or replace trigger`
+-- Locks: every statement is a `set` or `create or replace trigger`; no existing row is read or
+-- rewritten. `create or replace trigger`
 -- takes SHARE ROW EXCLUSIVE on `graph_tuples` alone (waits for writers only, never for readers),
 -- under a 500ms `lock_timeout`. While its lock request waits for a writer already in flight, every
 -- later writer of `graph_tuples` queues behind it. The bound keeps that queue to half a second, and
@@ -17,7 +17,7 @@
 -- 20261203165018 already holds these triggers, and `create or replace trigger` replaces each with
 -- the same definition, so it boots.
 --
--- Its census is select 0: it refuses and rewrites no stored row.
+-- It refuses and rewrites no stored row.
 
 set local lock_timeout = '500ms';
 

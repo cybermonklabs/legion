@@ -16,7 +16,8 @@
 -- A new table: the release before this one neither reads nor writes it, which is what a rolling
 -- update requires of a migration (`internal/dispatch/store/README.md`).
 --
--- Nothing existing is read, locked or rewritten, and the census answers `0`.
+-- Nothing existing is read, locked or rewritten.
+-- replaces: 20261101030538_embedder_active.up.sql sha256:187881a860bf474372aa4fa19f031b249309729f9932f8faefbb173dd3c805a2
 create table embedder_active (
   one boolean primary key default true check (one),
   identity text not null,

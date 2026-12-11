@@ -1,5 +1,6 @@
 -- 20261110132532_github_rate_limits_struck_at.up.sql
 -- replaces: 20261110132532_github_rate_limits_struck_at.up.sql sha256:3d285f8dd0b209e28a54c23af3e11446f8196b74cdcf268829f27e72fea44c92
+-- replaces: 20261110132532_github_rate_limits_struck_at.up.sql sha256:634d642a8de8175f437e7249c45dad06e3e3ae71e8777b42cc1f2a1db8c84dbf
 --
 -- INFRA-1179: when a scope was last struck, which is the clock the doubling backoff resets by
 -- (internal/dispatch/githubapp/ratelimit, StrikeReset).
@@ -25,9 +26,8 @@
 -- write of any kind.
 --
 -- A row struck before this migration carries null here, so the first strike after the deploy
--- starts that scope's run again: no backfill writes the column, since a census that rewrites a
--- row refuses the deploy (`docs/site/src/content/docs/dispatch/server/pre-deploy-census.md`), and
--- a run restarted is the cheap direction -- it shortens the next wait by at most the doubling it
+-- starts that scope's run again. No backfill writes the column. A run restarted is the cheap
+-- direction -- it shortens the next wait by at most the doubling it
 -- has reached, and the strike after it doubles again, while a limit already in force is never
 -- shortened, since the statement takes greatest(l.until, ...).
 --

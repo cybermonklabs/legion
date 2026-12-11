@@ -33,7 +33,8 @@
 -- ask siblings retain their table-specific rules. A link in an ask's option or answer exists
 -- only in ask_block_refs (20261126040500).
 -- A settle of a row the old build does not hold relays nothing, so the inserted retired-document
--- edge is the only trace in that case. Each migration touches no stored row; each census answers 0.
+-- edge is the only trace in that case. Each migration touches no stored row.
+-- replaces: 20261126040200_block_refs_decisions_forms_insert_trigger.up.sql sha256:a34beee2aaf674ee94d9d0f76815bedc359928069533e522e41ac98cafc152a4
 
 create or replace function refs_decisions_forms_owe_inserted_block_refs() returns trigger language plpgsql as $$
 begin

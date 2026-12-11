@@ -26,6 +26,6 @@
 -- out of chains until a read or an event of this release says it is open: the window then judges
 -- the pull requests stacked on it Not judged, never passed.
 --
--- The pre-deploy census, `pgmigrate.Census` (`envoy-dispatch census`), counts `0` rows refused or
--- rewritten.
+-- The migration refuses and rewrites no stored row.
+-- replaces: 20261202010920_pull_request_window_facts_closed_head.up.sql sha256:5cd025a3ccbaf33be656fa17ab3cbf9801bceb662ed3d4c4a43ea10d24d0eb87
 alter table pull_request_window_facts add column closed_head text;

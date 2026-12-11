@@ -18,6 +18,10 @@
 //
 // Exclusive uses a session advisory lock on a dedicated lease connection. A nonzero period
 // also prevents two processes from serving the same period even if their passes never overlap.
+//
+// Work counts an owner's background work: Begin and Done count units, Go runs counted work,
+// and Wait waits until none remains while more work may begin. An owner that must refuse later
+// work calls Stop before Wait, or Close for both.
 package duty
 
 import (

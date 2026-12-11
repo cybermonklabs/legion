@@ -19,7 +19,7 @@
 -- tables while building: writers waited, readers did not. On a local Postgres 17 instance (two
 -- CPUs, `maintenance_work_mem` 64 MB), `0146` built in 0.11–0.14 s on 50,003 deliveries.
 --
--- Both censuses answer `0`: neither build refuses or rewrites a row. The census report already
--- counts and sizes their tables.
+-- Neither index build in `0145`–`0146` refuses or rewrites a row.
+-- replaces: 0146_comment_deliveries_session.up.sql sha256:62c6ea462204931b060dc0e0a6a71250b2f6c7c95d0b1f2af6c13619bcc3a0b8
 create index comment_deliveries_session on comment_deliveries (session_id, created_at desc)
   where session_id is not null;

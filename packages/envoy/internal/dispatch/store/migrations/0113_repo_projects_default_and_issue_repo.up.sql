@@ -12,8 +12,8 @@
 -- An issue sits at most 32 links below its root (parentDepthCap, api/issue_parent.go). A release
 -- before this one let a create build a chain of any depth; this one refuses to build one and fails
 -- every read of an issue past the cap. So the migration first refuses while any issue sits deeper,
--- or in a parent loop, naming up to 20 of them and the repair, and applies nothing. Its census
--- counts the same issues, so the pre-deploy census refuses first.
+-- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:639bf55a3122813650c267b3824c6d25104485ecff6a4f11124fa6f7d47f5860
+-- or in a parent loop, naming up to 20 of them and the repair, and applies nothing.
 --
 -- It takes both tables it changes in ACCESS EXCLUSIVE before it counts, and holds them to commit,
 -- so no earlier release's write commits between the count and the ALTERs: a create that commits

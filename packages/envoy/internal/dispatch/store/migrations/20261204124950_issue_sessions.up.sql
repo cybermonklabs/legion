@@ -16,10 +16,11 @@
 -- (about 21 session events a pair over INFRA's 10 largest trees), about 15 MB with its primary
 -- key.
 --
--- One new table with no foreign key, so the pre-deploy census sizes no other table and answers 0.
+-- One new table with no foreign key.
 -- The release before this one neither reads nor writes it, so the two builds run over it together
 -- (internal/dispatch/store/README.md), and rolling back past it is an image rollback
 -- alone.
+-- replaces: 20261204124950_issue_sessions.up.sql sha256:0ef87d57b33c3310a40086f1d52f8a13805870bb5196b4794aa1e57a27458c20
 
 create table issue_sessions (
     issue_key text not null,

@@ -1,0 +1,30 @@
+-- replaces: 20261208152428_definition_question_owed.up.sql sha256:a394408923ef482de34851ae4c3cbf193f7de40581718107da69ea9d25801449
+-- 20261208152428_definition_question_owed.up.sql — the recovery point of a Define's side question.
+--
+-- A Define whose selections the ask's own text holds sends the asking session one side question
+-- (api/definitions.go, createDefinition): a listener frame with no message row, sent right after
+-- the transaction that commits the definition, since Dispatch calls the listener outside any
+-- transaction. question_owed is true from that commit until the side question is known sent,
+-- answered or cleared: createDefinition writes it true in the insert of a definition that names a
+-- writer, and false once the send succeeds (settleSideQuestion), once the send fails and the side
+-- question is cleared (recordSideQuestionNotSent), or once an answer lands
+-- (answerDefinitionFrame). A process that stops between the commit and the send leaves it true,
+-- and the delivery sweep reads it (api/delivery_sweep.go): a side question still in its wait is
+-- sent once, under the definition's key, and one whose wait ended unsent is cleared, so the
+-- definition reads none rather than waiting and then unanswered.
+--
+-- The default is false. A constant default is a catalog change that rewrites no row, `not null`
+-- included, so the ACCESS EXCLUSIVE the ALTER takes on definitions, held through commit, covers
+-- the catalog write and the index build, which reads each row once and finds none to hold; the
+-- runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds the wait for that lock. Every
+-- definition stored before it reads false: its side question was its own process's to send. The
+-- release before this one inserts without naming the column, so its rows read false too and are
+-- never owed: such a release sends its side questions as it always has, and this rolls beside it
+-- (`internal/dispatch/store/README.md`, rolling releases).
+--
+-- definitions_question_owed serves the sweep's reads of the owed side questions on each pass of
+-- the maintenance loop, once a minute: the ones still in their wait, to send, and the ones whose
+-- wait ended or that an answer reached, to settle, each oldest first. It is partial on
+-- question_owed, so it holds only the side questions still owed, and none when it is built.
+alter table definitions add column question_owed boolean not null default false;
+create index definitions_question_owed on definitions (created_at) where question_owed;

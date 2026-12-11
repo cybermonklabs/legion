@@ -52,7 +52,8 @@
 --
 -- The `ALTER` takes `ACCESS EXCLUSIVE` on `pull_request_heads` until commit. Reads and writes wait
 -- through the `drop index` and `create index` that follow. The table holds a row per pull request
--- Dispatch has seen an event for. Its census answers `0`.
+-- Dispatch has seen an event for.
+-- replaces: 20261105070440_pull_request_heads_attribution_rule.up.sql sha256:053dc3dd2f6586833dfb6c37f99d7b30de8be4fdcfcd98c09c5f7b9e71b1ee55
 alter table pull_request_heads add column attribution_rule integer not null default 0;
 
 -- The merged arm's index follows the arm it serves. pull_request_heads_merged_unread

@@ -33,10 +33,11 @@
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one
--- (`internal/dispatch/store/README.md`). The census answers 0, and
+-- (`internal/dispatch/store/README.md`), and
 -- rolling back past it is an image rollback alone; by hand,
 -- 20261201131239_spec_check_run_reads.down.sql drops an empty table and refuses one that holds a
 -- read, whose results stay.
+-- replaces: 20261201131239_spec_check_run_reads.up.sql sha256:1f4233749bef7e5315c12cf5758b37468c50032318fbb8d53a4fe7cdb63d01d1
 --
 -- `specresults.RefuseRead` writes only a refusal receipt, using the same conflict key. The result
 -- names the read as its recorder: `specresults.ReadSession`, the workflow principal, and the run

@@ -15,6 +15,6 @@
 -- transaction, where `concurrently` cannot run): the build holds `SHARE` on asks while it reads
 -- the table, so an ask write waits for it and no read does.
 --
--- `asks_issue_key` keys `asks (issue_key)`. Its census answers `0`: an index on an existing column
--- refuses and rewrites no row.
+-- `asks_issue_key` keys `asks (issue_key)`. An index on an existing column refuses and rewrites no row.
+-- replaces: 20261101182426_asks_issue_key.up.sql sha256:e72eecba1478b6fd0f3f65e72d42893beac9e9c22098ca1054ea2e8ddef207e1
 create index asks_issue_key on asks (issue_key);

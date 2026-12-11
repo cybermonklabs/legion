@@ -19,8 +19,8 @@
 -- every reader of a role finds such a row by its slug as well (documentRolePredicate and
 -- documentPlays), which is what lets Dispatch and the daemon deploy in either order, and the next
 -- version written under that row sets the role from the same slug (storeArtifact). Rewriting the
--- stored rows would buy nothing those two already give, and the census refuses a migration that
--- rewrites rows.
+-- stored rows would buy nothing those two already give.
+-- replaces: 20261105232931_artifact_decisions_role.up.sql sha256:bf4bc615f8a957a59f0f3f30114f2a9e95e4da5489128f1cbc02c5e2e0a0526c
 --
 -- The partial unique index artifacts_issue_role (20261102110000) covers every non-null role, so it
 -- now holds an issue to one decisions document, which is the one document the gate's step binds

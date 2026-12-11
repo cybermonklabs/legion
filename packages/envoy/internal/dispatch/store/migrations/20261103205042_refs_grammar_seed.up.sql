@@ -16,7 +16,8 @@
 -- id)` key inserted but not yet committed. A writer touching two stored sources in reverse seed
 -- order can deadlock with it (`40P01`), which `internal/pgmigrate` does not retry.
 --
--- Its census answers `0`: `20261103205037` creates the queue empty at deploy, and the seed inserts
+-- replaces: 20261103205042_refs_grammar_seed.up.sql sha256:b834ac9b97f0a29f75285a8035b5f2ff290370351e917366083ffe59fce4bad2
+-- `20261103205037` creates the queue empty at deploy, and the seed inserts
 -- new work rather than rewriting a stored row. The server drains it in
 -- `docs.Service.RunBlockIndexReconciliation`, in the whole-grammar batch following the documents,
 -- block-grammar and item-block batches. Pre-release text gets its links and edges with no edit or

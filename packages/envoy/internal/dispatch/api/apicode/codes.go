@@ -186,10 +186,33 @@ var (
 	AssigneeNotAllowed             = both("ASSIGNEE_NOT_ALLOWED", http.StatusBadRequest)
 	AuthorSessionOrProjectConflict = both("AUTHOR_SESSION_OR_PROJECT_CONFLICT", http.StatusBadRequest)
 	AuthorSessionOrProjectRequired = both("AUTHOR_SESSION_OR_PROJECT_REQUIRED", http.StatusBadRequest)
-	BlockedByInput                 = both("BLOCKED_BY_INPUT", http.StatusBadRequest)
-	BroadcastEmpty                 = both("BROADCAST_EMPTY", http.StatusBadRequest)
-	BroadcastInput                 = both("BROADCAST_INPUT", http.StatusBadRequest)
-	BroadcastNotFound              = both("BROADCAST_NOT_FOUND", http.StatusNotFound)
+	// BlockIndexOwed means a route named a block of a document whose newest version has no
+	// recorded block index and whose document_block_versions rows hold no version.
+	// A rebuild-refs mark alone does not refuse a current version already recorded in
+	// document_indexed_versions. Reconciliation indexes the owed version; no request does.
+	//
+	// A visible decision or reading can resolve through its non-gone store node while the
+	// index is owed (api.owedBlock, refs.OwedBlockNode). A write with no typed-node pass can
+	// leave an earlier node standing or a newly added block unstated; a references read also
+	// requires that the owed version hold the block's text (api.blockWithText). Every other
+	// block refuses, naming the document and owed version, with the reconciliation's period
+	// as Retry-After (api.blockIndexOwedRetryAfter), not an indexing deadline.
+	//
+	// A version pin reads its historical block records, so a pin to an unrecorded owed
+	// version is missing until that version is indexed. An invisible document gets the
+	// route's missing-block answer. An invisible block of a visible owed document gets
+	// this same refusal as an unknown block id, and the route's missing answer once indexed.
+	// A block in another issue is missing only where the caller holds it to the route's
+	// issue (api.FindNodeUnderIssue and api.owedBlock); references and other cross-issue
+	// targets can return this refusal for it.
+	//
+	// refs.KeepUnchangedVersion owns the last-change rule for text read from the owed
+	// version; refs.VersionTexts owns the bounded per-process parse cache. Neither indexes.
+	BlockIndexOwed    = both("BLOCK_INDEX_OWED", http.StatusConflict)
+	BlockedByInput    = both("BLOCKED_BY_INPUT", http.StatusBadRequest)
+	BroadcastEmpty    = both("BROADCAST_EMPTY", http.StatusBadRequest)
+	BroadcastInput    = both("BROADCAST_INPUT", http.StatusBadRequest)
+	BroadcastNotFound = both("BROADCAST_NOT_FOUND", http.StatusNotFound)
 	// BrokerTokenKeyMismatch refuses a DPoP proof signed by a key other than the one bound to the token.
 	BrokerTokenKeyMismatch = both("BROKER_TOKEN_KEY_MISMATCH", http.StatusUnauthorized)
 	// BrokerTokenNotASession refuses an access token the secrets broker did not associate with a session.
@@ -496,7 +519,11 @@ var (
 	PlanApprovedByReview  = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
 	PossibleDuplicate     = both("POSSIBLE_DUPLICATE", http.StatusConflict)
 	PostDeleted           = both("POST_DELETED", http.StatusConflict)
-	PreconditionFailed    = both("PRECONDITION_FAILED", http.StatusConflict)
+	// PreconditionFailed means a write's precondition no longer holds. For
+	// PUT /api/v2/comments/{id}/body, another save or block-index pass changed the body ETag
+	// after the caller read it. Nothing is written; the message names the current ETag and
+	// directs the caller to GET /api/v2/comments/{id}/body again (api.commentBodyMovedRefusal).
+	PreconditionFailed = both("PRECONDITION_FAILED", http.StatusConflict)
 	// WriteIDTaken refuses a marked status write (POST /api/v2/issues/{key}/status-writes) whose
 	// write_id an event already carries, on that issue or another: Dispatch stores a given UUID on
 	// at most one event (event_write_ids), so the write writes nothing. The Legion daemon names it
@@ -550,7 +577,7 @@ var (
 	ResultInput                    = both("RESULT_INPUT", http.StatusBadRequest)
 	ResultNotFound                 = both("RESULT_NOT_FOUND", http.StatusNotFound)
 	ResultRetracted                = both("RESULT_RETRACTED", http.StatusConflict)
-	ResultsOnlyToken               = both("RESULTS_ONLY_TOKEN", http.StatusForbidden) // a results token's call of a route that does not state ResultsScope (refuseLimitedToken)
+	ResultsOnlyToken               = both("RESULTS_ONLY_TOKEN", http.StatusForbidden) // a results token's call of a route that states neither ResultsScope nor CallerIntrospection (refuseLimitedToken)
 	RetractionForbidden            = both("RETRACTION_FORBIDDEN", http.StatusForbidden)
 	RetractionInput                = both("RETRACTION_INPUT", http.StatusBadRequest)
 	ReviewVersionMoved             = both("REVIEW_VERSION_MOVED", http.StatusConflict)
@@ -614,8 +641,9 @@ var (
 	// that names one, of the form of The Spec's read of a version in either version (spec_form.go),
 	// which /api/v1 answers under the same name, and of the version a Define body names
 	// (definitions.go) in both.
-	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound)
-	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
+	VersionNotFound  = both("VERSION_NOT_FOUND", http.StatusNotFound)
+	WaitInput        = both("WAIT_INPUT", http.StatusBadRequest)
+	WebBuildRequired = both("WEB_BUILD_REQUIRED", http.StatusBadRequest)
 )
 
 // The refusals of an opened hit, POST /api/v1/search-records/{id}/opened-hits and its /api/v2
@@ -678,13 +706,13 @@ var (
 	IDAmbiguous    = both(contracts.IDAmbiguous, http.StatusConflict)
 	SignInRequired = both(contracts.DispatchSignInRequired, http.StatusForbidden)
 	LoginChanged   = both(contracts.DispatchLoginChanged, http.StatusConflict)
-	// ReadOnlyToken is a read-only token's call of a route outside the read class
-	// (refuseLimitedToken).
+	// ReadOnlyToken is a read-only token's call of a route outside the read class and
+	// caller-introspection routes (refuseLimitedToken).
 	ReadOnlyToken = both(contracts.DispatchReadOnlyToken, http.StatusForbidden)
-	// ApproveOnlyToken is an approve-only token's call of a route the approve list does not name
-	// (refuseLimitedToken), its send of a state of a route that takes several by state that the
-	// list does not give it (gateApproveOnlyStates), or its answer of an ask that is no approval
-	// request (approveOnlyAnswerRefusal, gateApproveOnlyAskAnswer).
+	// ApproveOnlyToken is an approve-only token's call outside the approve list and
+	// caller-introspection routes (refuseLimitedToken), its send of a state of a route that takes
+	// several by state that the list does not give it (gateApproveOnlyStates), or its answer of
+	// an ask that is no approval request (approveOnlyAnswerRefusal, gateApproveOnlyAskAnswer).
 	ApproveOnlyToken   = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
 	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
 	// AsOfNotServed is an as_of sent to a row that holds no history (asOfGate): a /api/v1 route
@@ -849,6 +877,7 @@ var (
 // row is served in both versions by one declaration), while every route of the /api/v1 table
 // keeps the answer it gave.
 var (
+	MapTooLarge = both("MAP_TOO_LARGE", http.StatusUnprocessableEntity)
 	// StepNotFound is a step record's {id} that no record holds, under a write that does not
 	// name the run's identity and so cannot make one (StepMissing). The step, rating and
 	// experiment routes of the /api/v1 table answer that write 400 STEP_INPUT; the commits row,
@@ -865,6 +894,10 @@ var (
 	// before that does not match the format of the log's position field. /api/v2 alone uses
 	// this code and the message names the parameter and position field.
 	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest)
+	// PreconditionRequired is a write that takes effect only over the state its caller read, and
+	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
+	// with `*` (the api package's ifMatchMissingRefusal).
+	PreconditionRequired = v2Only("PRECONDITION_REQUIRED", http.StatusBadRequest)
 
 	// The objects a v2 path names that have no not-found code of their own under /api/v1, each
 	// the 404 of a path whose object does not exist (dispatch://INFRA-4071/spec R7). The broker's

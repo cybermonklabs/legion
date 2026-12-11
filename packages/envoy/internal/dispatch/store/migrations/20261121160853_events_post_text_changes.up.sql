@@ -20,7 +20,7 @@
 -- argument, so a generic plan also proves the predicate. `TestTheReReadsLogReadUsesItsIndex`
 -- checks the plan as well as the predicate. Like
 -- `20261111002444_events_person_words_with_declines`, it builds outside an `internal/pgmigrate`
--- transaction. The pre-deploy census, `pgmigrate.Census`
--- (`envoy-dispatch census`), counts `0` rows refused or rewritten.
+-- transaction. It refuses and rewrites no row.
+-- replaces: 20261121160853_events_post_text_changes.up.sql sha256:8c0d5f2b6a9037cd11c74d8ca8a13ed57aa037096c2f498d0ded4615c8f0b570
 create index concurrently if not exists events_post_text_changes on events (id)
   where type in ('comment.deleted', 'comment.edited', 'message.deleted', 'message.edited');

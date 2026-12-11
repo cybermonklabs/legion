@@ -30,8 +30,8 @@
 -- written before it, or by a build that names its columns in its writes and not these, holds 0;
 -- the first whole read of each project by this build (legionfacts.legionProjects) writes every
 -- row's counts, and a row a build without the columns writes is another build's (written_build),
--- which the build a project's record names computes again (legionfacts.otherBuildsRows). The
--- census answers 0.
+-- which the build a project's record names computes again (legionfacts.otherBuildsRows).
+-- replaces: 20261128041128_issue_facts_plan_tuples.up.sql sha256:b96200cc773067389478804e78f824210deb621b57d8e7337de341feb0655c13
 --
 -- `issue_facts.plan_tuples` and `issue_facts.run_tuples` are each `bigint not null default 0`. The
 -- comparison on consumer start and reconnect is in

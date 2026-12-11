@@ -13,12 +13,8 @@
 -- code reads, so neither release loses an answer, only a plan choice.
 -- `drop index` takes ACCESS EXCLUSIVE on events for the instant it unlinks the index, inside the
 -- runner's one transaction, so every read and write of an event waits behind it for that moment;
--- it reads no row of the table and rewrites none. That is why the census lets this migration
--- through whatever events has grown to: a plain `drop index` is one of the catalog-only shapes
--- exempt from its 1 GiB table limit (pgmigrate's catalogOnlyStatements), because the time the
--- statement holds its lock does not grow with the table. The exemption is for this shape alone -
--- RESTRICT, which is the default, and no cascade - and the census withholds it from every kind
--- while an enabled DDL event trigger would run code of its own on the command.
+-- it reads and rewrites no table row. RESTRICT, the default, drops no dependent object.
+-- The catalog unlink's work does not grow with the table.
 --
 -- The fifth type is `ask.resolved`: the answers route lists an ask a person chose not to answer
 -- when its event's `published_destinations` contains the session's topic. The four-type predicate
@@ -28,5 +24,6 @@
 -- both historical `= any` reads on seeded `events` rows, and `events_person_words_destinations` for
 -- the current `@>` read.
 --
--- Both censuses answer `0`: an index build and an index drop each refuse and rewrite no row.
+-- An index build and index drop each refuse and rewrite no row.
+-- replaces: 20261111002445_drop_events_person_words.up.sql sha256:66b20107129f6ada87e5b7534c4767871fd013f33cce69cc0af253eaa0455a36
 drop index events_person_words;

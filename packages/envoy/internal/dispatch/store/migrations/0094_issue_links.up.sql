@@ -8,7 +8,8 @@
 -- the `blocked_by` arm. The two foreign keys take `SHARE ROW EXCLUSIVE` on `issues` for the
 -- migration's short transaction, so an issue write waits behind it while an issue read does not.
 -- Re-stating the view holds `graph_edges` `ACCESS EXCLUSIVE`, so a reference read of the view waits
--- too. It touches no existing row; its census answers `0`.
+-- replaces: 0094_issue_links.up.sql sha256:7052cf096644fbab064cb972472c79823c81b04ea50ac6c0108980fb7b67f706
+-- too. It touches no existing row.
 create table issue_links (
   issue_key text not null references issues (key) on delete cascade,
   kind text not null check (kind in ('blocked_by')),

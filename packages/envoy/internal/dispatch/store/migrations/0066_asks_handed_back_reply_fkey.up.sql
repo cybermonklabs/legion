@@ -1,5 +1,6 @@
 -- 0066_asks_handed_back_reply_fkey.up.sql
 -- replaces: 0066_asks_handed_back_reply_fkey.up.sql sha256:f2b34807389adc9846f8c2d76ab2b2b532db66742063efed81721403e1871b11
+-- replaces: 0066_asks_handed_back_reply_fkey.up.sql sha256:a073457816da87a24a5552b00f75ab8844cad0ae95ab34e3b5fdd3b5e4c2ab84
 -- asks.handed_back_reply_id (0064) names a comment: the reply a hand-back answered.
 --
 -- Adding a foreign key takes SHARE ROW EXCLUSIVE on both tables, asks and comments, which waits
@@ -25,11 +26,10 @@
 -- the table through every attempt at the runner's first lock and Postgres does not cancel it: an
 -- anti-wraparound one, or a routine one where `deadlock_timeout` is not shorter than the first
 -- lock's effective bound (`pgmigrate.FirstLockTimeout`, capped by `pgmigrate.LockTimeout`). In the
--- routine case the first lock gives up before Postgres cancels the autovacuum. The pre-deploy
--- census, `pgmigrate.Census` (`envoy-dispatch census`), refuses both.
+-- routine case the first lock gives up before Postgres cancels the autovacuum.
 --
--- Every census answers `0`: `0053`'s check guarantees every approval ask a `version` to backfill
--- from, and the other two migrations change no row.
+-- `0053`'s check guarantees every approval ask a `version` to backfill from; the other two
+-- migrations in `0064`–`0066` change no row.
 set local lock_timeout = '500ms';
 
 alter table asks

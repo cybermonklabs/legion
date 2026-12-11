@@ -29,7 +29,8 @@
 --
 -- A new table that no earlier release names: nothing existing is read or rewritten, and the
 -- release before this one neither reads nor writes it, so it rolls
--- (`internal/dispatch/store/README.md`) and the census answers 0.
+-- (`internal/dispatch/store/README.md`).
+-- replaces: 20261118011345_embedding_issue_sources.up.sql sha256:d4561f3bbc0ef7b5a922d4c1ddd6f90c1049a53831cc1d86525a7c31b2acaebd
 --
 -- A later migration that changes issue_embedding_text or issue_embedding_spec must empty this
 -- table in the same migration. A recorded source names the inputs, not the function that turned

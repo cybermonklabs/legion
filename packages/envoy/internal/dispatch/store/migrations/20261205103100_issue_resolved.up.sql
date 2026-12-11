@@ -78,9 +78,8 @@
 -- `issue_resolved_recompute` refuses to run outside READ COMMITTED because under REPEATABLE READ or
 -- SERIALIZABLE its reads would not see a commit made while it waited for the lock.
 --
--- Locks and pre-deploy census: every statement here is a `set`, `create table`, `create function`
--- or `create trigger`, so the pre-deploy census exempts this migration from
--- `pgmigrate.CensusTableLimit` (catalog-only: no row of any existing table is read or rewritten).
+-- Locks: every statement here is a `set`, `create table`, `create function` or `create trigger`;
+-- no existing row is read or rewritten.
 -- `create constraint trigger` takes SHARE ROW EXCLUSIVE on `issues` (waits for writers only, never
 -- for readers), under a 500ms `lock_timeout` shorter than `deadlock_timeout`, and this migration
 -- locks no other existing table: the trigger on `issue_components` is a migration of its own, so no
@@ -91,7 +90,7 @@
 -- these migrations stay catalog-only and so the progress row's `pg_current_xact_id()` is strictly
 -- after the transactions that committed the triggers.
 --
--- Each family census answers `0`.
+-- replaces: 20261205103100_issue_resolved.up.sql sha256:c9c322178fc99764936da9f413ae72400a056b0bf0e631b5e792fa43c4f84139
 -- TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables in internal/dispatch/store
 -- checks the split locks. The recompute writes only rows it changes.
 -- Fill operation and logging: 20261205103102_issue_resolved_fill.up.sql.

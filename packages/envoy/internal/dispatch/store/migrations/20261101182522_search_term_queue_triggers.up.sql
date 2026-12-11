@@ -1,5 +1,6 @@
 -- 20261101182522_search_term_queue_triggers.up.sql
 -- replaces: 20261101182522_search_term_queue_triggers.up.sql sha256:36932cdb24e0c16b0cfca52e05021996e9d2ffaa9df11c1d1dd5626c119025d0
+-- replaces: 20261101182522_search_term_queue_triggers.up.sql sha256:12b47b98fef8bb002997eb10450c3df42c0c37f0713bce7989de1e86e15e1a02
 -- The five triggers that fill 20261101182508's search_term_queue: one for each kind of item the
 -- related-terms refresh counts.
 --
@@ -46,20 +47,17 @@
 -- (store/store.go RetryLockTimeouts), so a deadlock either answers a request 500 or fails the
 -- boot. Half a second, shorter than deadlock_timeout (1 s by default), makes this migration give
 -- up first instead, before either deadlock check runs: it fails with 55P03 having applied
--- nothing, the writer finishes, and the runner applies it again, up to
--- pgmigrate.LockTimeoutAttempts times in the same boot, then at the next boot. This is 0074's
+-- nothing, the writer finishes, and the runner retries within the run's shared budget
+-- (`internal/pgmigrate/doc.go`), then at the next boot if exhausted. This is 0074's
 -- rule - never hold one table's lock while waiting for another's - kept the way 0066 keeps it. It
 -- carries 0066's cost too: Postgres cancels an autovacuum that holds a lock only after the waiter
 -- has waited deadlock_timeout, so an autovacuum of asks, comments, issues or messages outlasts
--- this migration's wait. The census refuses the migration while one holds a lock on those tables
--- (internal/pgmigrate/census.go, cancelsAutovacuum), and one that holds it through every attempt
--- fails that boot; the release before keeps serving, and the next boot applies it.
+-- this migration's statement wait if the runner's first lock did not cancel it. A holder through
+-- every attempt fails that boot; the release before keeps serving, and the next boot applies it.
 --
--- The pre-deploy census exempts the migration from its table-size limit because every statement
--- in it is a set, a create function or a create trigger
--- (internal/pgmigrate/exempt.go tableSizeExemption), and the exemption is per migration, not per
--- table; the four item tables are small (the census of 2026-10-30 gives comments 110 MiB and
--- messages 20 MiB), and document_search is this release's own table. `create trigger` takes
+-- Every statement is a set, create function or create trigger and rewrites no stored row.
+-- The census of 2026-10-30 measured comments at 110 MiB and messages at 20 MiB;
+-- document_search is this release's own table. `create trigger` takes
 -- SHARE ROW EXCLUSIVE on its table: a read is not held, every write of that table waits for the
 -- commit, and the migration waits for the writes already in flight, for the half second above.
 --
@@ -69,9 +67,9 @@
 -- The first four trigger definitions use `insert or delete or update of` their listed columns; the
 -- `document_search` trigger uses `insert or update of search` only. The eleven statements are one
 -- `set`, five function definitions and five trigger definitions. The lock timeout is the SQL file's
--- own 500 ms; retries pause for two seconds, then four. A timed-out attempt rolled back, so
--- retrying is safe. Its census answers `0`: the triggers run on later writes and rewrite no stored
--- row.
+-- own lock_timeout; retries use pgmigrate's capped pauses and shared run budget. A timed-out
+-- attempt rolled back, so retrying is safe. The triggers run on later writes and rewrite no
+-- stored row.
 --
 -- A queued row can carry the old vector of a 660 KB document. If the refresh stops and writes
 -- continue, `select count(*) from search_term_queue` grows. Restarting the refresh can drain the

@@ -8,8 +8,7 @@
 -- written on, and every other review null, which is what it carries. The statement reads the
 -- rule only for an approval whose reason opens with a carry sentence's first words, the only rows
 -- it can find a carry for. It writes carries_version alone, a column no release before
--- 20261130181700 reads, so it changes no value any reader had. Its census answers 0, for the
--- reason its census file gives.
+-- 20261130181700 reads, so it changes no value any reader had.
 --
 -- The rule walks a chain of carries through their reasons and reads no stored carries_version,
 -- so its answer for a row does not depend on the rows this statement has written: one statement
@@ -29,13 +28,8 @@
 -- It is one statement in a migration of its own, as 20261125144002 is split from 20261125143901,
 -- so the ACCESS EXCLUSIVE lock that 20261130181700's ALTER takes does not stay held while this
 -- reads the table: that lock committed with 20261130181700, so no reader of artifact_reviews
--- waits on it here. It is no DO block, which would take the table-size exemption and the
--- bounded-write admission from every later migration pending in the same deploy (pgmigrate's
--- takesLaterExemptions). The update takes artifact_reviews' ROW EXCLUSIVE lock, which holds off no
--- read and no write of another row, and a lock on each row it writes until it commits. The census
--- taken before a deploy applies this migration refuses it if artifact_reviews'
--- pg_total_relation_size, its table, indexes and TOAST together, is above
--- pgmigrate.CensusTableLimit, 1 GiB, before anything is written.
+-- waits on it here. The update takes artifact_reviews' ROW EXCLUSIVE lock, which holds off no
+-- read and no write of another row, and a lock on each row it writes until it commits.
 --
 -- It takes no `skip locked`, unlike 20261125144002: a row it skipped would hold its value for
 -- ever, since no later write fills a stored row (this release names carries_version on its
@@ -47,6 +41,7 @@
 -- migration is then tried again (internal/dispatch/store/README.md). It sets no column
 -- that the content-hash update trigger watches (`before update of content_sha256,
 -- content_sha256_source`, 20261105084017), so that trigger does not run.
+-- replaces: 20261130181734_artifact_reviews_carries_version_backfill.up.sql sha256:e9a85f88006a83e17491cdb80682516466baef76a5f4e905336079134f031ebe
 
 update artifact_reviews
 set carries_version = artifact_review_carried_version(artifact_id, version, state, actor, reason)

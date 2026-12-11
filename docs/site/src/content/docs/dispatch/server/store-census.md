@@ -3,7 +3,7 @@ title: Node and tuple store census
 ---
 
 Run `envoy-dispatch census --store` to compare the node and tuple store with the tables that project it.
-Unlike the [pre-deploy census](/legion/dispatch/server/pre-deploy-census/), this checks stored data rather than pending migrations.
+This checks stored data, not pending migrations.
 It reads `DATABASE_URL`, applies no migrations and writes nothing.
 Exit 0 means the census passed, 1 means the report found a refusal, and 2 means the census could not complete.
 It is one `repeatable read, read only` transaction on a connection of its own, so everything it reports is one snapshot.
@@ -120,7 +120,7 @@ Two writes can state one fact twice by design and nothing reads wrong for it —
 ## Growth and backlog
 
 `envoy-dispatch census --store --sizing` adds a growth report over the same snapshot.
-It measures the write rate by event kind, the row count and total relation size of each monitored table, and the projected growth of `graph_tuples` and `graph_nodes` against `pgmigrate.CensusTableLimit`.
+It measures the write rate by event kind, the row count and total relation size of each monitored table, and the projected growth of `graph_tuples` and `graph_nodes`.
 Each `census: sizing tuples-a-write` and `census: sizing share` line reports a kind's write rate and share of projected daily tuples.
 The [`graphcensus` sizing code](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/graphcensus/sizing.go) defines the window and monitored tables.
 The `moved_by=` field on each `census: sizing share` line names the change that projects those rows into the graph store.
@@ -147,8 +147,6 @@ It last prints the block-index reconciliation's backlog on two `census: sizing b
 No column dates a null version, so a debt is dated by the write that owed it — the `created_at` of the latest markdown version the document holds, or the document's own `created_at` where it holds no version — and a document holding the backfill's mark is dated the same way, and the line says so under `dated_by=`.
 The age is measured against the newest write the database recorded (the `created_at` of its highest `events` id) and not against `now()`, so two runs print one age; a database that recorded no event prints `none` and an age of zero.
 Size and backlog measurements do not cause a refusal.
-The [pre-deploy census](/legion/dispatch/server/pre-deploy-census/) applies the bounded-write rule to pending migrations, not to a store's growth report.
-For each table already at or above the limit, or projected to reach it within a year, a `census: sizing bounded-writes` line reports its current and projected verdict and the bounded-write rule.
 `--store --sizing` exits 1 when the store census refuses and 2 when it cannot complete a read.
 A completed growth report ends with `census: sizing ok` even if the store census refuses.
 Use the backlog together with the write rate to decide whether reconciliation is keeping pace.

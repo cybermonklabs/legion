@@ -28,7 +28,8 @@
 --
 -- Two new tables no earlier release names: nothing existing is read or rewritten, no foreign key
 -- reaches another table, and the release before this one neither reads nor writes them, so this
--- rolls (`internal/dispatch/store/README.md`) and the census answers 0.
+-- rolls (`internal/dispatch/store/README.md`).
+-- replaces: 20261116235202_workflow_nodes.up.sql sha256:42e6c34256bc27d404f2a4263746adb5cdf8403e7a04ae2c67e950bbe3ddd8a0
 
 create table workflow_nodes (
   kind text not null,

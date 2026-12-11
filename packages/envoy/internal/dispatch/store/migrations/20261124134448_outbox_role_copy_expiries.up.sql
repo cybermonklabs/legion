@@ -47,7 +47,8 @@
 -- `postUndeliveredNotes` is in `internal/dispatch/outbox/role_undelivered_notes.go`.
 -- `outbox_role_undelivered_notes` also has a non-partial index on the issue, role and window. No
 -- statement names another table, so the plain `create table` and `create index` statements lock
--- only the new tables, and the census answers `0`.
+-- only the new tables.
+-- replaces: 20261124134448_outbox_role_copy_expiries.up.sql sha256:fc64c734efb02a97d41ac49452b89dc32354ceb02d6b42c5a6bdc91d06d5d15c
 --
 -- The previous release reads no notices. Those the listeners store meanwhile remain in the stream;
 -- the first process of the release that shipped this migration reads from its first notice, so a

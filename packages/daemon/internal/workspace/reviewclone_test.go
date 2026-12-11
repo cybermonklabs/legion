@@ -147,8 +147,6 @@ var objectNotFound = regexp.MustCompile(`Object [0-9a-f]+ of type \w+ not found`
 
 // jjReads fails the test where jj, run as the reviewer runs it in its clone at dir, does not answer
 // `diff --git -r` and `show` of each of commits, by name, or prints an error in its default log.
-// jj fetches no object the clone lacks, so a read that needs one exits 255 naming an object not
-// found (objectNotFound), and the log prints that error in place of a merge's `(empty)`.
 func (f reviewFixture) jjReads(t *testing.T, dir string, commits map[string]string) {
 	t.Helper()
 	for name, commit := range commits {
@@ -224,10 +222,9 @@ func (f reviewFixture) padAt(t *testing.T, n int, at int64) {
 }
 
 // archive commits on origin's current branch a file under archive/ for each content f.txt has
-// held in origin's history, merges' included, and answers the commit. A checkout fetches the
-// blobs of its head's tree alone, and jj reads no blob its checkout lacks, so with this commit as
-// the head every checkout holds each blob of f.txt that jj's reads of the review read, and what
-// those reads answer is what the checkout's history makes of them.
+// held in origin's history, merges' included, and answers the commit. With this commit as the head,
+// every checkout holds each blob of f.txt that jj's reads of the review read, and what those reads
+// answer is what the checkout's history makes of them.
 func (f reviewFixture) archive(t *testing.T) string {
 	t.Helper()
 	files := map[string]string{}
@@ -747,9 +744,8 @@ func TestNoGitOfTheReviewCloneStartsAutomaticMaintenance(t *testing.T) {
 }
 
 // A review clone holds the history the review reads, here every commit of the shared clone, and, of
-// the trees, only those of the commits jj's reads of the review read. jj fetches no object a clone
-// lacks, and a merge's diff, and the log's `(empty)` mark of it, read the trees of its parents and
-// of their common ancestor, which jj merges. Here main is
+// the trees, only those of the commits jj's reads of the review read. A merge's diff and the log's
+// `(empty)` mark of it read the trees of its parents and their common ancestor, which jj merges. Here main is
 // base, m1, m2 and m3, and the issue's branch is first, a child of base, then merge, m3 merged into
 // it, the head given. The clone holds every commit, m1 included; the trees of merge, first, m3 (the
 // merge base), m2 (m3's parent) and base (the common ancestor of merge's parents); and not m1's
@@ -808,8 +804,8 @@ func TestAReviewCloneHoldsTheTreesJJReadsOfAMergedHead(t *testing.T) {
 // The trees of the commits from the merge base to the head are fetched only up to the limit,
 // nearest the head first, with a line that says so: with a limit of 1 and three commits past the
 // merge base, the line names the head and the limit, the head's tree is fetched, and the
-// tree of the farthest of the three is not, so jj could not read that commit. The clone is a review
-// clone made at the merge base, which the bounding of its history to the three commits' head
+// tree of the farthest of the three is not. The clone is a review clone made at the merge base,
+// which the bounding of its history to the three commits' head
 // (boundReviewHistory) brings the three commits to, without their trees.
 func TestAReviewClonesTreesStopAtTheLimitOfCommitsPastTheMergeBase(t *testing.T) {
 	t.Parallel()
@@ -1668,7 +1664,7 @@ func TestAPodReviewersCloneFetchesAHeadTheSharedCloneLacksWithItsOwnCredentialHe
 					t.Fatalf("git reads the parents of the head %s as %q, want %s alone, so this row tests no header git reads as no parent", second, parents, f.first)
 				}
 			}
-			f.setup.Run(f.origin, f.git, "push", "--quiet", github.remote, "HEAD:refs/heads/"+Bookmark("ACME-4"))
+			f.setup.Run(f.origin, f.git, "push", "--quiet", github.Remote, "HEAD:refs/heads/"+Bookmark("ACME-4"))
 			for _, commit := range []string{second, behind} {
 				if commit == "" {
 					continue
@@ -1703,7 +1699,7 @@ func TestAPodReviewersCloneFetchesAHeadTheSharedCloneLacksWithItsOwnCredentialHe
 					}
 				}
 			}
-			github.tokensPresented(t, podReviewerToken)
+			github.TokensPresented(t, podReviewerToken)
 		})
 	}
 }
@@ -1714,9 +1710,9 @@ const podReviewerToken = "reviewer-helper-token"
 // podReviewerGitHub is a GitHub stand-in that takes podReviewerToken alone, and a runner whose git
 // reaches it and finds first on PATH a stand-in `legion`, which answers `git-credential get` as the
 // reviewer's gh bundle does: with that token, for github.com and acme/widgets alone.
-func (f reviewFixture) podReviewerGitHub(t *testing.T) (Runner, *gitHubStandIn) {
+func (f reviewFixture) podReviewerGitHub(t *testing.T) (Runner, *fixturegit.GitHubStandIn) {
 	t.Helper()
-	github := newGitHubStandIn(t, false, podReviewerToken)
+	github := fixturegit.NewGitHubStandIn(t, localBareRemote(t), false, podReviewerToken)
 	bin := t.TempDir()
 	writeExecutable(t, filepath.Join(bin, "legion"), `#!/bin/sh
 [ "$1 $2" = "git-credential get" ] || exit 0
@@ -1725,7 +1721,7 @@ printf '%s\n' "$request" | grep -qx 'host=github.com' || exit 0
 printf '%s\n' "$request" | grep -qx 'path=acme/widgets' || exit 0
 printf 'username=x-access-token\npassword=%s\n' '`+podReviewerToken+`'
 `)
-	env := slices.Concat(f.setup.Env, github.env, []string{"PATH=" + bin + ":" + filepath.Dir(f.git) + ":/usr/bin:/bin"})
+	env := slices.Concat(f.setup.Env, github.Env, []string{"PATH=" + bin + ":" + filepath.Dir(f.git) + ":/usr/bin:/bin"})
 	return NewRunnerIn(procgroup.NoReaper, env, testTimeout, map[string]string{"git": f.git, "jj": f.jj}), github
 }
 
@@ -1763,15 +1759,15 @@ func TestAPodReviewerStartsOnTheHeadOfAMergedPullRequestWhoseBranchIsGone(t *tes
 	// The branch, rebased on main, changes one line of the file, and only GitHub takes it.
 	f.setup.Run(f.origin, f.git, "checkout", "--quiet", "-B", branch, "main")
 	head := f.commit(t, strings.Replace(file, "line 200 ", changed, 1))
-	f.setup.Run(f.origin, f.git, "push", "--quiet", "--force", github.remote, "main:refs/heads/main", "HEAD:refs/heads/"+branch, "HEAD:refs/pull/7/head")
+	f.setup.Run(f.origin, f.git, "push", "--quiet", "--force", github.Remote, "main:refs/heads/main", "HEAD:refs/heads/"+branch, "HEAD:refs/pull/7/head")
 
 	// The pull request merges as GitHub squashes it, and GitHub deletes the branch.
 	f.setup.Run(f.origin, f.git, "checkout", "--quiet", "main")
 	f.setup.Run(f.origin, f.git, "merge", "--quiet", "--squash", branch)
 	f.setup.Run(f.origin, f.git, "commit", "--quiet", "--message", "the pull request (#7)")
 	f.setup.Run(f.origin, f.git, "branch", "--quiet", "--delete", "--force", branch)
-	f.setup.Run(f.origin, f.git, "push", "--quiet", github.remote, "main:refs/heads/main", ":refs/heads/"+branch)
-	if out, err := f.setup.Try(github.remote, f.git, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+	f.setup.Run(f.origin, f.git, "push", "--quiet", github.Remote, "main:refs/heads/main", ":refs/heads/"+branch)
+	if out, err := f.setup.Try(github.Remote, f.git, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
 		t.Fatalf("GitHub still holds %s (%s), so this test reads no deleted branch", branch, out)
 	}
 
@@ -1797,7 +1793,7 @@ func TestAPodReviewerStartsOnTheHeadOfAMergedPullRequestWhoseBranchIsGone(t *tes
 	if lacking := f.lacking(t, f.request.Dir); slices.Contains(lacking, base) || !slices.Contains(lacking, older) {
 		t.Errorf("the review clone lacks %v: it must hold %s, the parent's version of the file, which only a delta of GitHub's pack against it needed, and lack %s, an older version nothing read; else this test met no thin pack", lacking, base, older)
 	}
-	github.tokensPresented(t, podReviewerToken)
+	github.TokensPresented(t, podReviewerToken)
 
 	gone := strings.Repeat("cd", 20)
 	request.Head = gone
@@ -1833,9 +1829,9 @@ func TestAPodReviewersRequestFetchesFromTheRecordedRepository(t *testing.T) {
 // head of now, not the one its clone was first made at. The request gives no head, as a daemon
 // that records no pull request head for the issue gives none, so the head is the one the shared
 // clone records. What the reviewer wrote in it before stays in a change of its own, and the
-// working copy holds the new head's tree, whose blob the clone lacked until the refresh fetched it,
-// since jj reads no blob a partial clone lacks; a lock a reviewer's git killed mid-write left in
-// the clone does not stop it, and an origin the reviewer's git pointed elsewhere is set back to the
+// working copy holds the new head's tree, whose blob the clone lacked until the refresh fetched it.
+// A lock a reviewer's git killed mid-write left in the clone does not stop it, and an origin the
+// reviewer's git pointed elsewhere is set back to the
 // shared clone.
 // Once origin no longer holds the issue's branch and the shared clone has pruned it, the clone
 // stands on the default branch instead, never on the branch's stale head; and with neither branch
@@ -2041,10 +2037,12 @@ func TestAReviewCloneWhoseExcludeFileCannotBeWrittenIsMadeAgain(t *testing.T) {
 // stale, as `jj status` then says. The next provision, at a third head, stands the clone on that
 // head with a working copy jj no longer finds stale. In the first row @ moves onto the first head,
 // whose files the clone holds, and the refresh updates the working copy. In the second it moves
-// onto the default branch's commit, whose file the clone lacks and jj never fetches, as git's
-// `rev-list --missing=print` of that commit shows before the next provision (a row whose commit
-// holds no blob the clone lacks would test nothing), so jj cannot update the working copy, and
-// the clone is made again, with a log line naming the stale working copy.
+// onto the default branch's commit, whose file the clone lacks, as git's `rev-list
+// --missing=print` of that commit shows before the next provision (a row whose commit holds no
+// blob the clone lacks would test nothing). Provisioning's jj cannot fetch that file: its runner
+// allows jj's git https alone (transportEnvironment), and the shared clone is a local path. So jj
+// cannot update the working copy, and the clone is made again, with a log line naming the stale
+// working copy.
 func TestAReviewCloneWhoseJJWorkingCopyIsStaleIsBroughtToTheNextHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -26,8 +26,9 @@
 -- release confirmed dead during the roll held no identity, and got the new release's attempts once.
 --
 -- Migrations `0118_embeddings_pending_since` and `0119_drop_embeddings_backfill_progress` moved
--- meaning search's coverage into the server (`internal/dispatch/embedqueue`). Both censuses answer
--- `0`: `0118`'s updates write only the columns it adds, and `0119` drops nothing a running build
+-- replaces: 0118_embeddings_pending_since.up.sql sha256:a70f517589dc4608e441ac5a75eae818fc72f1d26f00f27972ef7566c1cbff02
+-- meaning search's coverage into the server (`internal/dispatch/embedqueue`).
+-- `0118`'s updates write only the columns it adds, and `0119` drops nothing a running build
 -- still reads.
 alter table embeddings
   add column pending_since timestamptz not null default now(),

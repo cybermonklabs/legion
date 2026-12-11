@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -50,13 +51,22 @@ const (
 	batchStatementBase  = 10 * time.Second
 	batchStatementPerMB = time.Second
 	// rereadFirst and rereadMax pace the reads of the horizon a fill makes while the horizon
-	// stands below an id an observation saw: 1 s, doubling to 8 s.
+	// stands below an id an observation saw: 1 s, doubling to 8 s (rereadBackoff). rereadFirst,
+	// the base, is how soon the fill reads again a horizon whose writer ends at once, so such a
+	// hold costs it about a second. rereadMax, the cap, bounds how long after the horizon passes
+	// an event the fill can take to write its rows, and what a horizon held for long costs, one
+	// pass every 8 s for as long as the writer stays open.
 	rereadFirst = time.Second
 	rereadMax   = 8 * time.Second
 	// progressEvery bounds the fill's progress line while it catches up, and the spec vector
 	// pass's while its first sweep works (runner.sweptBatch), to one each 30 s.
 	progressEvery = 30 * time.Second
 )
+
+// rereadBackoff is the schedule of a fill's reads of the horizon while it stands below an id an
+// observation saw, read by the wait it last used (Next): rereadFirst doubling to rereadMax. Both
+// toHorizon and a serving fill's passes under its hold (runner.fillUnder) read it.
+var rereadBackoff = retry.Backoff{Base: rereadFirst, Cap: rereadMax}
 
 // fillHoldName is the name of the duty hold the fill runs under in a serving process, one process
 // at a time (duty.TryHold): each batch of a holder checks that duty_holds still names it.
@@ -145,11 +155,13 @@ type filler struct {
 	// version each new one replaced from them (specVectors). Only a fill that runs the pass keeps
 	// them (newRunner); nil keeps none. A reset of the log forgets them with the rows.
 	kept map[string]struct{}
-	// maxSweepRows bounds one batch of the pass (sweepRows), maxStaleMarks the marks of a table a
-	// reset emptied that one batch of a first sweep deletes (sweepStaleMarks), and sweepWritten,
-	// when set, is called in each batch of the pass once it has written, before it commits, with
-	// its transaction and what it did: a test reads the batch's locks and writes there.
+	// maxSweepRows and maxSweepBytes bound one batch of the pass and of the restore (sweepRows,
+	// sweepBytes; filler.batchFull), maxStaleMarks the marks of a table a reset emptied that one
+	// batch of a first sweep deletes (sweepStaleMarks), and sweepWritten, when set, is called in
+	// each batch of the pass once it has written, before it commits, with its transaction and what
+	// it did: a test reads the batch's locks and writes there.
 	maxSweepRows  int
+	maxSweepBytes int64
 	maxStaleMarks int
 	sweepWritten  func(ctx context.Context, tx pgx.Tx, result sweepResult)
 }
@@ -175,6 +187,7 @@ func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMar
 		reachMargin:   reachMargin,
 		rules:         &currentRules,
 		maxSweepRows:  sweepRows,
+		maxSweepBytes: sweepBytes,
 		maxStaleMarks: sweepStaleMarks,
 	}
 }
@@ -185,7 +198,7 @@ func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMar
 // clock, doubling to 8 s. The horizon waits on every event write of this database, and one that
 // rolls back ends with no notification, so nothing else says when to read it again.
 func (f *filler) toHorizon(ctx context.Context) error {
-	wait := rereadFirst
+	wait := rereadBackoff.Next(0)
 	for {
 		safe, err := f.pass(ctx)
 		if err != nil {
@@ -197,7 +210,7 @@ func (f *filler) toHorizon(ctx context.Context) error {
 		if err := f.clock.Sleep(ctx, wait); err != nil {
 			return err
 		}
-		wait = min(2*wait, rereadMax)
+		wait = rereadBackoff.Next(wait)
 	}
 }
 
@@ -458,7 +471,10 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	if err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: begin a batch: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	// The rollback runs on the batch's context: once that has ended, pgx closes the connection
+	// rather than wait on a database that may not answer, and Postgres rolls back the transaction
+	// of a connection that is gone.
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, batchBoundsQuery, statementTimeout(0)); err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: bound the batch: %w", err)
 	}

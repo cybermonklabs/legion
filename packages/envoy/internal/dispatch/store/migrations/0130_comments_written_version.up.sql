@@ -15,7 +15,8 @@
 -- trigger reads artifact_versions only when it fires, which this transaction does not.
 --
 -- The graph read that uses `written_version` for `parent_version` is `refs.loadCommentNodes`. It
--- refuses and rewrites no row; its census answers `0`.
+-- refuses and rewrites no row.
+-- replaces: 0130_comments_written_version.up.sql sha256:846f97b877c3f49400523cee76740b9c6e4d25deb2db32187a4fc5d5b4cbe704
 alter table comments add column written_version integer;
 
 create function comments_written_version() returns trigger language plpgsql as $$

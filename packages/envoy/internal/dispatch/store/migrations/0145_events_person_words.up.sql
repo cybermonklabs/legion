@@ -30,8 +30,8 @@
 -- CPUs, `maintenance_work_mem` 64 MB), `0145` built in 0.66–1.13 s over three runs with `events`
 -- seeded to 1,000,000 rows (421 MB with indexes, 126,541 rows in this index).
 --
--- Both censuses answer `0`: neither build refuses or rewrites a row. The census report already
--- counts and sizes their tables.
+-- Neither index build in `0145`–`0146` refuses or rewrites a row.
+-- replaces: 0145_events_person_words.up.sql sha256:71baf46a23d3e89114418b26c3f12a11c6a9c065c6bb9d19e8716103945625df
 create index events_person_words on events (created_at desc, id desc)
   where actor->>'kind' = 'user'
     and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered');

@@ -691,9 +691,12 @@ async function theReaderClicksIn(view: EditorView): Promise<Text> {
 /** The first block's text on the page. */
 function firstBlocksText(view: EditorView): Text {
   const block = view.dom.querySelector("[data-block-id]");
-  const text = block?.firstChild?.firstChild ?? block?.firstChild ?? null;
-  expect(text?.nodeType, "the first block holds no text").toBe(3);
-  return text as Text;
+  if (!block) throw new Error("the editor holds no first block");
+  const walker = view.dom.ownerDocument.createTreeWalker(block, window.NodeFilter.SHOW_TEXT);
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    if (text.parentElement?.isContentEditable === true) return text as Text;
+  }
+  throw new Error("the first block holds no text a caret can enter");
 }
 
 /** The browser's reports of a selection change, which a row holds back until the write it
@@ -1009,15 +1012,8 @@ describe("an act of the reader the browser has not reported, at each write of th
     });
   });
 
-  // The adoption writes nothing to the page: the plugins `collabService.connect()` adds - the
-  // sync plugin, its undo plugin and its keymap - bring no node view and no decoration, and the
-  // sync plugin, given the batches' mapping, draws nothing. Given no mapping, it rerenders the
-  // editor from the fragment, and the document it makes equals the editor's, with the selection
-  // kept. Either way ProseMirror's `updateState` neither redraws the editor nor writes its
-  // selection (`updateStateInner`), so these two rows pass with or without the adoption's read
-  // of the page. An adoption that changes what the editor draws - a plugin among those
-  // `connect()` adds that puts a node decoration on the first block - redraws the editor and
-  // writes its selection to the page: these two rows fail without that read, and pass with it.
+  // These rows cover adoption without a new node view or decoration.
+  // They do not cover an adoption that redraws the page because a new plugin adds a decoration.
   test("keeps a caret move the browser has not yet reported when the binding adopts", async () => {
     const update = await theDocumentAsAnUpdate();
     await withAPage(async (window) => {

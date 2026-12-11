@@ -1,4 +1,5 @@
 -- replaces: 20261203165022_question_revisions_comments_triggers.up.sql sha256:32351e3e979f8568903558b2d88aee067794826dd5e75fb5dc346d09364953f1
+-- replaces: 20261203165022_question_revisions_comments_triggers.up.sql sha256:83049c5ba60af82e1006029f35a90d98873af297f52fda5cc0220c96051edfe0
 -- 20261203165022_question_revisions_comments_triggers.up.sql — the question map's two revision
 -- triggers on `comments`, which run comments_question_revisions() (20261203165018) and move the
 -- owner each side of a change of a comment's reply chain names, and the owner of a comment
@@ -7,9 +8,8 @@
 -- Shared revision rules, split rationale and supported schema histories:
 -- 20261203165018_question_map_revisions.up.sql.
 --
--- Locks and pre-deploy census: every statement here is a `set` or a `create or replace trigger`,
--- so the pre-deploy census exempts this migration from `pgmigrate.CensusTableLimit`
--- (catalog-only: no row of any existing table is read or rewritten). `create or replace trigger`
+-- Locks: every statement is a `set` or `create or replace trigger`; no existing row is read or
+-- rewritten. `create or replace trigger`
 -- takes SHARE ROW EXCLUSIVE on `comments` alone (waits for writers only, never for readers), under
 -- a 500ms `lock_timeout`. While its lock request waits for a writer already in flight, every later
 -- writer of `comments` queues behind it. The bound keeps that queue to half a second, and the
@@ -17,7 +17,7 @@
 -- already holds these triggers, and `create or replace trigger` replaces each with the same
 -- definition, so it boots.
 --
--- Its census is select 0: it refuses and rewrites no stored row.
+-- It refuses and rewrites no stored row.
 
 set local lock_timeout = '500ms';
 

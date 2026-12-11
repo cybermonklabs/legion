@@ -1,4 +1,5 @@
 -- replaces: 20261205103102_issue_resolved_fill.up.sql sha256:1868e1937004a4dbed5401f02956b7ba5b0096fd0fddf111c8d9369f48742302
+-- replaces: 20261205103102_issue_resolved_fill.up.sql sha256:90ca1f6e48cdbda6997ddf75f1f4e4087cebc7df4ce73706dd422a8de7fb1253
 -- 20261205103102_issue_resolved_fill.up.sql — the single progress row for the batched boot fill
 -- of `issue_resolved` (store.FillIssueResolved).
 --
@@ -15,17 +16,14 @@
 --      therefore strictly before `migration_xid`. Waiting until
 --      `pg_snapshot_xmin(pg_current_snapshot()) > migration_xid` before filling guarantees every
 --      such transaction has ended before the first fill batch reads any row.
---   2. Pre-deploy census exemption: keeping the `insert` of this singleton row out of the two
---      trigger migrations leaves them made purely of catalog-only statements, so the census exempts
---      their locks on `issues` and `issue_components` from `pgmigrate.CensusTableLimit`. This
---      migration touches only the new table `issue_resolved_fill` and locks no existing table.
+-- This migration touches only the new table `issue_resolved_fill` and locks no existing table.
 --
 -- `cursor` is the last `issues.key` the fill processed in keyset order (empty before the first
 -- batch). `done` stays false until the last batch commits; the listing keeps the walk for the
 -- values these rows hold until `done` reads true.
 --
 -- Projection, trigger locks, reader cutover, census comparison and rollback:
--- 20261205103100_issue_resolved.up.sql. This migration's census answers `0`.
+-- 20261205103100_issue_resolved.up.sql.
 --
 -- The fill, `store.FillIssueResolved`, writes the row of every issue stored before the triggers
 -- existed; every process runs it in the background from boot (`api.RunIssueResolvedFill`), with no

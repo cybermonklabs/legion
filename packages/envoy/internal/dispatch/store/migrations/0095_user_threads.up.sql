@@ -28,7 +28,8 @@
 -- `0095` creates the partial `user_threads_unread` and `(thread_id)` indexes; its functions are
 -- `user_threads_login`, `user_threads_record`, `user_threads_comment` and `user_threads_message`.
 --
--- All five censuses answer `0`: `0095`–`0097` create functions and triggers and refuse or rewrite
+-- replaces: 0095_user_threads.up.sql sha256:a704d186a9b6bf1db5f0c0f040c6527bf2d958b2b477cc319850e5422b03861f
+-- `0095`–`0097` create functions and triggers and refuse or rewrite
 -- no row, and `0098` and `0099` write only the table `0095` creates.
 create table user_threads (
   login         text not null,

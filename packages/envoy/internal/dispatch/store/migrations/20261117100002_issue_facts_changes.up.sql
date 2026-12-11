@@ -42,7 +42,7 @@
 -- As the delivery tables' triggers do, it writes no change row when nothing a reader cares about
 -- moved: updated_at is ignored, so a write that moved a row's time alone logs nothing.
 --
--- The census answers 0: one function and one trigger, reading and rewriting no row.
+-- One function and one trigger, reading and rewriting no row.
 --
 -- `issue_facts_changed` logs one pending `issue_facts` change per changed row; a repository change
 -- can also log the filing change described above.
@@ -51,7 +51,7 @@
 -- `20261117100001_delivery_changes_pending` drops and adds the `delivery_changes` check `not
 -- valid`: no row is scanned, and `ACCESS EXCLUSIVE` covers only the catalog change. The previous
 -- release neither reads nor writes the new tables and writes only the kinds the old check admitted.
--- All the census queries answer `0`.
+-- replaces: 20261117100002_issue_facts_changes.up.sql sha256:6ec52bfff46f49edca4828994bc6bdd1eda10d673772adf4d75c897dddd807a7
 create function issue_facts_changed() returns trigger language plpgsql as $$
 declare
   ignored constant text[] := array['updated_at'];

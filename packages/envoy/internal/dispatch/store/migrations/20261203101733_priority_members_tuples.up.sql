@@ -1,5 +1,6 @@
 -- replaces: 20261203101733_priority_members_tuples.up.sql sha256:008760f3210a3d83ede58b81ad9a017d3b611aec7bca45d179ffec3a849d3542
 -- replaces: 20261203101733_priority_members_tuples.up.sql sha256:96bd7950a614170d402333e4675bda8c935ad75379b5ebf56178d227bca552c2
+-- replaces: 20261203101733_priority_members_tuples.up.sql sha256:d9f2667056d1197db578dfdaa8537e01f30203dae89f3cd4b8acc7533a7bb3cd
 --
 -- 20261203101733_priority_members_tuples.up.sql — the deferred constraint trigger on
 -- `priority_tuples` that keeps 20261203101732's `priority_members` equal to its `advances` facts.
@@ -10,9 +11,8 @@
 -- and under the advisory lock every writer of the table takes (20261203101732 says why it is
 -- deferred and locked).
 --
--- Locks and pre-deploy census: every statement here is a `set`, `create function` or
--- `create trigger`, so the pre-deploy census exempts this migration from
--- `pgmigrate.CensusTableLimit` (catalog-only: no row of any existing table is read or rewritten).
+-- Locks: every statement here is a `set`, `create function` or `create trigger`;
+-- no existing row is read or rewritten.
 -- `create constraint trigger` takes SHARE ROW EXCLUSIVE on `priority_tuples` (waits for writers
 -- only, never for readers), under a 500ms `lock_timeout` shorter than `deadlock_timeout`, and this
 -- migration locks no other existing table. It is a migration of its own, apart from the trigger on
@@ -25,7 +25,6 @@
 -- Membership model, read cutover, census comparison and rollback:
 -- 20261203101732_priority_members.up.sql. Fill operation:
 -- 20261203101734_priority_members_fill.up.sql.
--- This migration's census answers `0`.
 
 set local lock_timeout = '500ms';
 

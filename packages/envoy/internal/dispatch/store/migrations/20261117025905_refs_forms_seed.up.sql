@@ -16,8 +16,9 @@
 -- statement's order (comments, asks, messages, documents) can deadlock with it (40P01), which the
 -- migration runner does not retry.
 --
--- Its census answers `0`: `20261117025900` creates the queue empty at deploy, and the seed inserts
--- new work rather than rewriting a stored row.
+-- `20261117025900` creates the queue empty at deploy, and the seed inserts new work rather
+-- than rewriting a stored row.
+-- replaces: 20261117025905_refs_forms_seed.up.sql sha256:c996b44a49ce179d836a3a27fce7e17be736cf614cf5ce6be868e8a4f6a1b42a
 insert into refs_forms_owed (kind, id)
 select 'comment', id from comments
 union all

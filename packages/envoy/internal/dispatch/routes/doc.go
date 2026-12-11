@@ -51,6 +51,8 @@
 //
 // Dispatch records the person and refresh token before it issues the session cookie. Google domain
 // sign-in also records sub and ends sessions if a different account previously used that email.
+// Sign-in also records the issuer's verified name claim. An empty claim keeps the stored name,
+// except that a Google sign-in with a changed subject clears it.
 //
 // Any process with the signing key can finish a sign-in that another process started.
 //

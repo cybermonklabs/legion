@@ -30,7 +30,8 @@
 -- this one neither reads nor writes them, so it rolls beside this one
 -- (`internal/dispatch/store/README.md`); a link a process of that
 -- release writes owes the window nothing, and the delivery reconcile reads that pull request's
--- head row. The census answers 0.
+-- head row.
+-- replaces: 20261202010918_pull_request_link_reads.up.sql sha256:e27bff2f1050546a243340f40be6e3dd6948ddb4c90ca60281f6fe724270508c
 --
 -- The repository rename pass moves the pending read to the new name and folds it into any entry
 -- already present, assigning a new generation for a collision and retaining the earlier due time.

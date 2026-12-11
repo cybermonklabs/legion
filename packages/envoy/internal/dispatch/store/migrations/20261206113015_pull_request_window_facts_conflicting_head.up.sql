@@ -29,7 +29,7 @@
 -- columns unread. A pull request such a release reads leaves the record as this release last
 -- wrote it, and the window reads it only at that same head and base, so it is GitHub's own answer
 -- for that pair until a read of this release answers again.
--- Its census answers `0`.
+-- replaces: 20261206113015_pull_request_window_facts_conflicting_head.up.sql sha256:6a9445f1bc4615358c6c61a3515191cda6af55e2e7239d7d8ad09d88f2dc40ca
 
 alter table pull_request_window_facts
     add column conflicting_head text,

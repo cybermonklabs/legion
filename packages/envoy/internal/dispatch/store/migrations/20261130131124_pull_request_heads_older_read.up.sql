@@ -23,11 +23,12 @@
 -- `create function` and `create or replace function` lock no table: the latter takes the
 -- function's own catalogue row, and the trigger that calls it runs the new body from its next
 -- statement. `create trigger` takes SHARE ROW EXCLUSIVE on pull_request_heads until the commit, so
--- a write of a head row waits for that moment while a read does not, and it reads no row; the
--- census admits all three as catalog-only statements. Both triggers do nothing on an update whose
+-- a write of a head row waits for that moment while a read does not, and it reads no row.
+-- Both triggers do nothing on an update whose
 -- old and new github_read_at are both null, and the release before this migration names neither
 -- github_read_at nor pull_request_reads_owed in its statements. Rolling back past this migration
 -- is an image rollback alone.
+-- replaces: 20261130131124_pull_request_heads_older_read.up.sql sha256:0747143861ef02764e50227bf502f8cd6dab8ce6cc124a33e4b13321acead9a4
 create function pull_request_heads_older_read() returns trigger language plpgsql as $$
 begin
   if (new.github_read_at is not null and old.github_read_at is null and old.event_at > new.event_at)

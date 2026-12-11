@@ -31,7 +31,8 @@
 --
 -- A new table and sequence: nothing existing is read, locked or rewritten, and the release before
 -- this one neither reads nor writes them, so it rolls beside this one
--- (`internal/dispatch/store/README.md`). The census answers 0.
+-- (`internal/dispatch/store/README.md`).
+-- replaces: 20261129073743_pull_request_window_facts.up.sql sha256:feb4b3348f96981583ff6be153a393bbd495d67b3c2e57e3e77e120db9a26473
 create sequence merge_window_queue_requests;
 
 create table pull_request_window_facts (

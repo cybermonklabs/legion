@@ -26,7 +26,8 @@
 -- empties session_titles and events with it) owes no fill. The singleton primary key keeps it
 -- one row, as 20261101182501's does.
 --
--- The census answers `0`. Boot runs `store.FillSessionTitles` after `store.FillDocumentSearch`.
+-- Boot runs `store.FillSessionTitles` after `store.FillDocumentSearch`.
+-- replaces: 20261117100016_session_titles_backfill.up.sql sha256:359e4c142db455a1cc4b1fc5879018f6210f68a39c787ac69f424a18687d3fea
 --
 -- Production used two replicas under `strategy: RollingUpdate` for this release. A new pod listens
 -- only after migrating and filling, so the old pods serve during that work. The old build read

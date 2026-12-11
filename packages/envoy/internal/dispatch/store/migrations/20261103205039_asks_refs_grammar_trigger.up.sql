@@ -42,7 +42,8 @@
 -- The release that shipped these migrations settled the source's own row in the write's transaction
 -- (`refs.replaceRefs`), so only earlier builds left that source row owed. A scope row is separate.
 --
--- These migrations touch no stored row; each census answers `0`.
+-- These migrations touch no stored row.
+-- replaces: 20261103205039_asks_refs_grammar_trigger.up.sql sha256:412afd1c0cf016dc859814971a1af9e97bb9abcab712abaf5e56e710609a37b1
 create trigger asks_refs_grammar_owed_insert after insert on asks
   for each row execute function refs_grammar_owe('ask');
 create trigger asks_refs_grammar_owed_update

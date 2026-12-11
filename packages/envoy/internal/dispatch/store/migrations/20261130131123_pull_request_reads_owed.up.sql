@@ -25,8 +25,9 @@
 -- A new table and the sequence of its revision, which name no other: the transaction locks only
 -- them, which no other session can reach before the commit, and nothing existing is read, locked
 -- or rewritten. The release before this migration neither reads nor writes them, so it rolls
--- beside this one (`internal/dispatch/store/README.md`). The census
--- answers 0. Rolling back past it is an image rollback alone.
+-- beside this one (`internal/dispatch/store/README.md`).
+-- Rolling back past it is an image rollback alone.
+-- replaces: 20261130131123_pull_request_reads_owed.up.sql sha256:59955e31b2683fcc9d439bb472b5c4a1e96cf3ee46490b3a9206b414892f6ae3
 create table pull_request_reads_owed (
     repo text not null,
     number integer not null,

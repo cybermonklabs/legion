@@ -30,7 +30,8 @@
 -- behind that ROW SHARE. Postgres aborts one of the two, and a migration aborted with 40P01 fails
 -- the boot, since the runner retries a lock timeout alone. Dropping first takes the strongest lock
 -- at once, with nothing to upgrade from, so the migration only waits.
--- The census answers 0: this migration refuses and rewrites no row.
+-- This migration refuses and rewrites no row.
+-- replaces: 20261128191029_pull_request_heads_merged_unread_any_issue.up.sql sha256:f7434d5fce11b09845898f76de1413d9295524be75a384a21cb6a964d1e7d06b
 --
 -- Before this repair, an incomplete merge envelope could keep both the earlier issue and the
 -- time of that earlier read, so the unread arm never offered the merged row again.

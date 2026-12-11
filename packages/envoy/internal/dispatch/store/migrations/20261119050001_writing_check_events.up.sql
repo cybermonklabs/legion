@@ -19,8 +19,9 @@
 --
 -- A new table no earlier release names: nothing existing is read or rewritten, and the release
 -- before this one neither reads nor writes it, so it rolls (internal/dispatch/store/README.md,
--- "A migration must leave the release before it able to read and write the schema") and the
--- census answers 0. Its identifier is a UTC timestamp; `migrationid` requires one, not an order:
+-- replaces: 20261119050001_writing_check_events.up.sql sha256:a267fb2452d5be9c8339b1f5a870b24fdb3624b4b660afa90c7dba810bef13f4
+-- "A migration must leave the release before it able to read and write the schema").
+-- Its identifier is a UTC timestamp; `migrationid` requires one, not an order:
 -- migrations main took since sort after it, and the runner applies every version
 -- schema_migrations does not record, so a database that ran those first applies this one at its
 -- next boot (internal/dispatch/store/migrate_out_of_order_test.go).

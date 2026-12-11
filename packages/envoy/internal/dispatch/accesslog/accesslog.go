@@ -136,6 +136,8 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
+	// route is the registered pattern, shared by access and handler-error lines.
+	route string
 	// mu guards optional request facts and the caller, which other goroutines can note or read.
 	mu   sync.Mutex
 	kind string
@@ -379,12 +381,13 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	start := clk.Now()
 	rec := &recorder{
 		ResponseWriter: w,
+		route:          route,
 		kind:           KindAnonymous,
 		request:        r.Context(),
 		browserTiming:  wantsBrowserTiming(r, route),
 	}
 	completed := false
-	defer func() { rec.write(route, r, address(r), clk.Now().Sub(start), !completed) }()
+	defer func() { rec.write(r, address(r), clk.Now().Sub(start), !completed) }()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
 	if rec.browserTiming && rec.status == 0 {
 		// net/http will write an implicit 200 for a handler that returned without an answer.
@@ -456,6 +459,16 @@ func Caller(ctx context.Context) (kind, id string) {
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	return rec.kind, rec.id
+}
+
+// RouteOf returns the request's registered route pattern, never its path or path values.
+// A context with no recorder, or one Detached masks, returns an empty string.
+func RouteOf(ctx context.Context) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	return rec.route
 }
 
 // MarkedClosedByClient reports whether ctx's request was marked closed by its client
@@ -862,6 +875,19 @@ const (
 	// documented by Note. The broker token proves its session; other session IDs are caller-written.
 	fieldCredential = "credential"
 
+	// fieldMessageID is the server-assigned message ID noted by NoteDirectSend or NoteDeliveryAccept.
+	fieldMessageID = "message_id"
+
+	// fieldEnvoyEnvelopeID is the settled attempt's server-assigned envelope ID, when NoteDirectSend has one.
+	fieldEnvoyEnvelopeID = "envoy_envelope_id"
+
+	// fieldEnvoyStoredAt is the parsed store time noted by NoteDeliveryAccept, omitted when zero.
+	fieldEnvoyStoredAt = "envoy_stored_at"
+
+	// fieldPluginReceiptToAcceptMS is NoteDeliveryAccept's validated elapsed duration in milliseconds,
+	// emitted only with fieldEnvoyStoredAt.
+	fieldPluginReceiptToAcceptMS = "plugin_receipt_to_accept_ms"
+
 	// fieldSearchKey counts repeated route searches without query text.
 	// api.searchRequestKey in internal/dispatch/api/search.go owns its hash inputs and encoding.
 	fieldSearchKey = "search_key"
@@ -870,6 +896,8 @@ const (
 	// internal/dispatch/api/search.go owns the values. "meaning-every" searches all projects,
 	// "meaning-scoped" searches selected projects after the project fill, and "meaning-joined"
 	// uses joins for filters or before the fill.
+	// "keyword" also covers a present-time search restricted to comments or documents on an
+	// embedder-enabled server, since those kinds have no meaning arm of their own.
 	fieldSearchShape = "search_shape"
 
 	// fieldSearchFallback names a keyword read beside or after the meaning statement without
@@ -890,13 +918,56 @@ const (
 	// name, as with agents, the CLI or older dashboard pages, it is omitted.
 	fieldWebBuild = "web_build"
 
+	// fieldRequestID is the timing ID sent in contracts.DispatchTimingIDHeader for an eligible
+	// person's response (startResponse). Aborted, closed or cancelled requests omit it.
+	fieldRequestID = "request_id"
+
+	// fieldUploadSource marks the file-picker upload NoteFilePickerUpload recorded, only on a
+	// signed-in person's 201. NoteFilePickerUpload also defines when a keyed replay notes it.
+	fieldUploadSource = "upload_source"
+
+	// fieldArtifactID is the committed upload's artifact ID recorded by NoteFilePickerUpload.
+	fieldArtifactID = "artifact_id"
+
+	// fieldArtifactVersion is the committed upload's original version recorded by NoteFilePickerUpload,
+	// even when a newer version exists.
+	fieldArtifactVersion = "artifact_version"
+
+	// fieldDispatchMessageID is the stored message ID NoteDirectMessage recorded for a direct Send
+	// on v1 or v2, including a keyed replay, only on a signed-in person's 201.
+	fieldDispatchMessageID = "dispatch_message_id"
+
+	// fieldMessageSource is the live-view marker NoteDirectMessage recorded, never raw header text.
+	// A replay notes it only when both the original and retry carried that marker.
+	fieldMessageSource = "message_source"
+
+	// fieldInboxDismissed is the number of threads NoteInboxDismissed recorded as dismissed,
+	// including zero, only on a signed-in person's successful request.
+	fieldInboxDismissed = "inbox_dismissed"
+
+	// fieldInboxState is the replies read's state recorded by NoteInboxState, only on a
+	// signed-in person's successful request.
+	fieldInboxState = "inbox_state"
+
+	// fieldInboxPage is the replies read's page recorded by NoteInboxPage, without a cursor or
+	// offset, only on a signed-in person's successful request.
+	fieldInboxPage = "inbox_page"
+
+	// fieldInboxGated is the number of rows NoteInboxGated recorded with an approval gate,
+	// including zero, only on a signed-in person's successful request.
+	fieldInboxGated = "inbox_gated"
+
+	// fieldInboxQuoted is the number of rows NoteInboxQuoted recorded as comments anchored to
+	// document text, including zero, only on a signed-in person's successful request.
+	fieldInboxQuoted = "inbox_quoted"
+
 	// fieldAborted is true only when the handler panics, as an artifact download does if
 	// streaming from its store fails after it starts the response. The line is still written
 	// and the panic still reaches net/http.
 	fieldAborted = "aborted"
 )
 
-func (rec *recorder) write(route string, r *http.Request, address string, elapsed time.Duration, aborted bool) {
+func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
@@ -926,7 +997,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	// Keep the fixed fields in the declaration order above, before every optional field.
 	attrs := []any{
 		fieldMethod, Clip(r.Method),
-		fieldRoute, route,
+		fieldRoute, rec.route,
 		fieldPath, Clip(r.URL.EscapedPath()),
 		fieldCallerKind, kind,
 		fieldCaller, Clip(id),
@@ -946,13 +1017,13 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 		attrs = append(attrs, fieldCredential, credential)
 	}
 	if messageID != "" {
-		attrs = append(attrs, "message_id", messageID)
+		attrs = append(attrs, fieldMessageID, messageID)
 	}
 	if envelopeID != "" {
-		attrs = append(attrs, "envoy_envelope_id", envelopeID)
+		attrs = append(attrs, fieldEnvoyEnvelopeID, envelopeID)
 	}
 	if !storedAt.IsZero() {
-		attrs = append(attrs, "envoy_stored_at", storedAt.Format(time.RFC3339Nano), "plugin_receipt_to_accept_ms", elapsedMs)
+		attrs = append(attrs, fieldEnvoyStoredAt, storedAt.Format(time.RFC3339Nano), fieldPluginReceiptToAcceptMS, elapsedMs)
 	}
 	if searchKey != "" {
 		attrs = append(attrs, fieldSearchKey, searchKey)
@@ -966,20 +1037,20 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	if word := cut.word(); word != "" {
 		attrs = append(attrs, fieldCut, word)
 	}
-	if build := pageBuild(route, r); build != "" {
+	if build := pageBuild(rec.route, r); build != "" {
 		attrs = append(attrs, fieldWebBuild, Clip(build))
 	}
 	if rec.browserTimingID != "" && kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {
-		attrs = append(attrs, "request_id", rec.browserTimingID)
+		attrs = append(attrs, fieldRequestID, rec.browserTimingID)
 	}
 	if kind == KindUser && status == http.StatusCreated && !aborted {
 		if uploadArtifactID != "" {
-			attrs = append(attrs, "upload_source", contracts.DispatchFilePickerUploadSource, "artifact_id", uploadArtifactID, "artifact_version", uploadArtifactVersion)
+			attrs = append(attrs, fieldUploadSource, contracts.DispatchFilePickerUploadSource, fieldArtifactID, uploadArtifactID, fieldArtifactVersion, uploadArtifactVersion)
 		}
 		if directMessageID != "" {
-			attrs = append(attrs, "dispatch_message_id", directMessageID)
+			attrs = append(attrs, fieldDispatchMessageID, directMessageID)
 			if liveViewMessage {
-				attrs = append(attrs, "message_source", contracts.DispatchLiveViewMessageSource)
+				attrs = append(attrs, fieldMessageSource, contracts.DispatchLiveViewMessageSource)
 			}
 		}
 	}
@@ -988,19 +1059,19 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	// handler noted.
 	if kind == KindUser && status >= http.StatusOK && status < http.StatusMultipleChoices && !aborted {
 		if inboxDismissedSet {
-			attrs = append(attrs, "inbox_dismissed", inboxDismissed)
+			attrs = append(attrs, fieldInboxDismissed, inboxDismissed)
 		}
 		if word := inboxState.word(); word != "" {
-			attrs = append(attrs, "inbox_state", word)
+			attrs = append(attrs, fieldInboxState, word)
 		}
 		if word := inboxPage.word(); word != "" {
-			attrs = append(attrs, "inbox_page", word)
+			attrs = append(attrs, fieldInboxPage, word)
 		}
 		if inboxGatedSet {
-			attrs = append(attrs, "inbox_gated", inboxGated)
+			attrs = append(attrs, fieldInboxGated, inboxGated)
 		}
 		if inboxQuotedSet {
-			attrs = append(attrs, "inbox_quoted", inboxQuoted)
+			attrs = append(attrs, fieldInboxQuoted, inboxQuoted)
 		}
 	}
 	if aborted {

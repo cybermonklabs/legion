@@ -11,6 +11,6 @@
 -- the table; reads are not held.
 --
 -- This creates `ask_followers_session_id` on `ask_followers (session_id)`. The build scans the
--- small table. Its census answers `0`: an index on an existing column refuses and rewrites no
--- stored row.
+-- small table. An index on an existing column refuses and rewrites no stored row.
+-- replaces: 20261101182419_ask_followers_session.up.sql sha256:a627c56ffb2e108c22485d004348bf379ab5364e03a7341859fb9b0ff1a8ec3b
 create index ask_followers_session_id on ask_followers (session_id);

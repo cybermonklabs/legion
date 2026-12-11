@@ -85,7 +85,8 @@
 -- The release before this one writes none of the five kinds and never reads the outbox. This
 -- migration locks
 -- delivery_changes alone, for milliseconds (0073's reason): the outbox and the two functions are
--- new, and creating them locks no table that exists. It reads no row, and the census answers 0.
+-- new, and creating them locks no table that exists. It reads no row.
+-- replaces: 20261117100001_delivery_changes_pending.up.sql sha256:ebce374f3174ba1e82719cb80626ff8295c52412140bd0b87c54d93b4e13d6dd
 --
 -- The three eval kinds have triggers added by later migrations. The two statements dropping and
 -- adding `delivery_changes_kind_check` run in one transaction, so other writers never see a missing

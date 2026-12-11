@@ -12,7 +12,8 @@
 -- serving through the roll.
 --
 -- Migrations `0118_embeddings_pending_since` and `0119_drop_embeddings_backfill_progress` moved
--- meaning search's coverage into the server (`internal/dispatch/embedqueue`). Both censuses answer
--- `0`: `0118`'s updates write only the columns it adds, and `0119` drops nothing a running build
+-- replaces: 0119_drop_embeddings_backfill_progress.up.sql sha256:baa9dc14ca0b3a5d96beca771b78ccdf1a0208de09f2e60e7b2841b22c92d4d9
+-- meaning search's coverage into the server (`internal/dispatch/embedqueue`).
+-- `0118`'s updates write only the columns it adds, and `0119` drops nothing a running build
 -- still reads.
 drop table embeddings_backfill_progress;

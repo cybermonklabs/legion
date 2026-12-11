@@ -1,5 +1,6 @@
 -- 0065_comments_created_at_insert_time.up.sql
 -- replaces: 0065_comments_created_at_insert_time.up.sql sha256:a8ffe8f8edb6c431f2ae0711100710597e566946fb54862090024b1dd048d5e4
+-- replaces: 0065_comments_created_at_insert_time.up.sql sha256:75e7c36fa7479845ddb2cc5836b36f2ef0eb76f2a6a2fcde19357f3e30f14140
 -- A comment's created_at is when its insert ran. Every comment insert first takes the issue or
 -- document owner row, so the clock at the insert orders an owner's comments as they commit, and an
 -- ask's newest reply, which decides whose turn the ask is (api/ask_rows.go), is the one that
@@ -16,6 +17,6 @@
 -- `replyComment` read `clock_timestamp()` under the owner lock before the insert, plan their writes
 -- on it and write it explicitly, so their comments take the same order.
 --
--- Every census answers `0`: `0053`'s check guarantees every approval ask a `version` to backfill
--- from, and the other two migrations change no row.
+-- `0053`'s check guarantees every approval ask a `version` to backfill from; the other two
+-- migrations in `0064`–`0066` change no row.
 alter table comments alter column created_at set default clock_timestamp();

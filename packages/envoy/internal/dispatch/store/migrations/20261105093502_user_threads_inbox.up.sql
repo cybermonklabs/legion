@@ -12,7 +12,7 @@
 -- of 0095-0097, so every comment, answer and issue message waits for the build - and no reader. A
 -- plain create index scans the table and sorts every row the predicate keeps, which is every
 -- undismissed row carrying a replied_at, read rows included. The window is therefore one scan and
--- sort of user_threads, with no row rewritten and none refused, and the census answers 0.
+-- sort of user_threads, with no row rewritten and none refused.
 -- This unmarked migration runs in one transaction, so create index concurrently cannot run
 -- here; it is a plain create index, as 0148's is.
 --
@@ -30,7 +30,7 @@
 -- `user_threads_inbox` is on `(login, replied_at desc, thread_id desc) where replied_at is not null
 -- and dismissed_at is null`.
 --
--- Every census in the run answers `0`, and each up-file names the lock it takes and the row count
--- its window was judged against.
+-- Each up-file names the lock it takes and the measured row count.
+-- replaces: 20261105093502_user_threads_inbox.up.sql sha256:7862d994cf8b64f070e542811f7480495cc462d5cc5145beb3e13193016ad1af
 create index user_threads_inbox on user_threads (login, replied_at desc, thread_id desc)
   where replied_at is not null and dismissed_at is null;

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -38,7 +39,7 @@ func dispatchHandler(handler http.Handler, registry *metrics.Registry, database 
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads)
-	return refuseContentSniffing(mux)
+	return refuseContentSniffing(routes.ServiceDescLink(mux))
 }
 
 func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
@@ -258,7 +259,7 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 		var filesOK *bool
 		filesProbed := make(chan struct{})
 		if fileStore != nil {
-			// Per-process worker scoped to this request.
+			// Request-scoped probe, joined before the response; not a process background loop.
 			go func() {
 				defer close(filesProbed)
 				reachable := true

@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRoute(routeDecl{
@@ -25,8 +25,9 @@ var _ = declareRoute(routeDecl{
 		"\"answered\", answer} with the latest answer. For resolved it gives {state: \"resolved\", resolution, " +
 		"answer?}. The last answer is absent if nobody answered. The excerpt comes from the ask's indexed " +
 		"text. A meaning hit can name block_id for the highest-ranking matching block or ask part. It can " +
-		"identify a document, comment, or message block, or an ask question, option, or answer part. Issue " +
-		"hits and keyword-only hits omit block_id. A query with only stop words returns 200 with no results. " +
+		"identify a message block or an ask question, option, or answer part, and at a past time a document " +
+		"or comment block. Issue hits and keyword-only hits omit block_id. A query with only stop words " +
+		"returns 200 with no results. " +
 		routeDescriptionNumbers.Sprintf("The server measures q after trimming. It returns 400 CAP_EXCEEDED over %d UTF-16 code units ",
 			contracts.SearchQueryMax) +
 		"because q travels in the URL. A malformed project key returns 400 INVALID_PROJECT. If no project is " +
@@ -39,7 +40,8 @@ var _ = declareRoute(routeDecl{
 		"web app does not repeat a search just because the answer says meaning_timeout. " +
 		fmt.Sprintf("A simultaneous meaning search beyond the limit of %d returns 503 SEARCH_BUSY with Retry-After: %d. ",
 			meaningSearchLimit, searchBusyRetryAfterSeconds) +
-		"The web app and CLI use that header to wait before retrying. Keyword-only searches take no meaning slot. " +
+		"The web app uses that header to wait before retrying; the CLI sends the search once and tells the agent to " +
+		"continue without it. Keyword-only searches take no meaning slot. " +
 		"Related-item checks can use at most " + countWord(meaningSearchLimit-1) + " of the " + countInWords(meaningSearchLimit, "meaning slot") +
 		". GET /api/v1/search/results declares number_project, status, " +
 		"author, updated_since, keywords_only, and kind. Send those filters there. This route still reads " +
@@ -50,11 +52,13 @@ var _ = declareRoute(routeDecl{
 	Handler:   (*server).search,
 	Successor: deletedFor(http.MethodGet, "/search-results"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
-	Shape:     routeShape{Status: http.StatusOK, Response: model.SearchResponse{}, Params: searchRouteQuery{}},
+	Shape:     routeShape{Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchRouteQuery{}},
 })
 
+// searchTimingDescription states the deployment's bounds: a server the deployment builds sets no
+// searchCutKeywordBudget, so the zero server's split at a cut is the one it searches under.
 func searchTimingDescription() string {
-	meaning, keyword := searchBoundsAtACut(SearchStatementBound)
+	meaning, keyword := (&server{}).searchBoundsAtACut(SearchStatementBound)
 	return fmt.Sprintf(
 		"A regular search statement has a %d-second limit. At a cut the meaning statement has %s. "+
 			"Search scans check every %s whether the client disconnected. When a "+

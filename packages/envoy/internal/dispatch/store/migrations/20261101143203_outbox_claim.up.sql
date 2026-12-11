@@ -39,9 +39,9 @@
 -- `events.publish_error` is nullable text with no default. The release's measured claim scans on
 -- Postgres 17, with the last 100 of 1,000,000 events unpublished, visited all 19,231 pages without
 -- the old index. A rollback to that release paid the same full-scan cost. On Postgres 17 with two
--- cores, the three builds took 1.1 s on 1,000,000 rows and 7.2 s on 5,000,000. The census answers
--- `0`: the migration refuses and rewrites no row, and the report names `events`, the table it
--- locks, with row count and size.
+-- cores, the three builds took 1.1 s on 1,000,000 rows and 7.2 s on 5,000,000.
+-- The migration refuses and rewrites no row and locks events.
+-- replaces: 20261101143203_outbox_claim.up.sql sha256:b5f56bb4223e4f326c00e9e8979a3183f22aa846ef7394ec2b70f3863cbd9550
 --
 -- From the release that shipped `20261101143203_outbox_claim`, an unpublished event holds back its
 -- owner's later events from each destination it has not reached. The rows that changed at deploy

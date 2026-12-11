@@ -33,8 +33,8 @@
 -- Adding the columns holds `ACCESS EXCLUSIVE` on `comments` and `messages`; restating `graph_edges`
 -- holds `ACCESS EXCLUSIVE` on the view for the same short transaction. Comment and message reads
 -- and writes, and reference reads through the view, wait behind these locks. This migration writes
--- no row; the trigger migrations seed the new state. It refuses and rewrites no existing row, and
--- its census answers `0`.
+-- no row; the trigger migrations seed the new state. It refuses and rewrites no existing row.
+-- replaces: 0142_item_blocks.up.sql sha256:623c2fe4c6aa90d5bc8c541ad1a4a9bf82935fbec584cdeda5cc6d03dd42696e
 create table comment_blocks (
   comment_id uuid not null references comments (id) on delete cascade,
   block_id text not null,

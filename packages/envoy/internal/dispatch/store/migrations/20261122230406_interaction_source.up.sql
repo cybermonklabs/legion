@@ -19,10 +19,8 @@
 -- interaction type declares no block type, so the block schema the server installs reads past the
 -- node and its version does not move.
 --
--- Each statement is one insert of literal `values` rows, every row written out whole, as
--- 20261123174710 writes its own: graph_nodes and graph_tuples are above the census's size limit in
--- production, and on a table above it the census admits only literal `values` rows, each statement
--- with a fixed row count. So no row is read back off another (no `select`, no CTE) and none is
+-- Each statement inserts literal VALUES rows written out whole, as 20261123174710 does, with a
+-- fixed row count. No row is read back off another (no SELECT or CTE), and none is
 -- skipped where the store already holds it (no `on conflict`, no `not exists`): the file runs
 -- once, as the runner runs every migration, and a second run is refused on graph_nodes' primary
 -- key and writes nothing. The node stands before its tuples, and the tuples in the order of their
@@ -33,7 +31,7 @@
 
 -- The attribute node, holding its kind, its name, its store name and its position.
 --
--- Its census answers `0`.
+-- replaces: 20261122230406_interaction_source.up.sql sha256:7e9bd39e895c43ac03e5426ec5d08fc43b067f3e0fbc1e0cb1cd2c7384503e96
 
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values

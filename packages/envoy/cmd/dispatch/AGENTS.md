@@ -11,7 +11,8 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
 
 - A setting is a row declared through `declareSettingGroup` in its `cmd/dispatch/settings_<feature>.go` file, never an `os.Getenv`.
 
-- A route is a file of its own in `internal/dispatch/api`, `route_<path>+<method>.go`, holding one `declareRoute(routeDecl{...})` that states every fact of the route (`routeDecl` in `routes_table.go`);
+- A route is a file of its own in `internal/dispatch/api`, `route_<path>+<method>.go`, that states every fact of the route:
+  an `/api/v1` route file holds one `declareRoute(routeDecl{...})` (`routeDecl` in `routes_table.go`), and an `/api/v2` route file holds one `declareRow(func(s *server) routeRow {...})` (`declareRow` in `routes_table.go`, `routeRow` in `routes_versions.go`);
   `internal/dispatch/routefile` names the file.
   A branch made before routes moved into files adopts the layout with `go run ./cmd/dispatch-route-adopt -C <that worktree>`, run from `packages/envoy` of a checkout that holds the command, on a clean tree:
   it makes the merge of main itself (`origin/main`, or `main@origin` under jj, unless it is given a revision), and refuses a tree that is mid-merge, naming the commands that return it (`git merge --abort`;

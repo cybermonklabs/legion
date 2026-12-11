@@ -11,7 +11,8 @@
 -- `ACCESS EXCLUSIVE`, so reads and writes wait while the index builds. The rebuild is a plain
 -- `create index`, not `concurrently`, which cannot run inside this unmarked migration's transaction
 -- (`internal/pgmigrate`). How long the wait lasts under production-scale data is unmeasured here as
--- well. It refuses and rewrites no row; its census answers `0`.
+-- well. It refuses and rewrites no row.
+-- replaces: 0128_comments_anchor_block_id_key.up.sql sha256:19554d02192cfee7407c20c4efc61abc4a72890d1e12ce3ec14d3ea26418195b
 drop index comments_anchor_block_id_idx;
 create index comments_anchor_block_id_idx
   on comments ((anchor->>'artifact_id'), block_id_key(anchor->>'block_id'))

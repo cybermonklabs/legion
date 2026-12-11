@@ -26,7 +26,8 @@
 -- migration ran in 0.11 s under the server's own runner and moved no row. It took `ROW EXCLUSIVE`
 -- only on `user_threads`.
 --
--- All five censuses answer `0`: `0095`–`0097` create functions and triggers and refuse or rewrite
+-- replaces: 0099_user_threads_catch_up.up.sql sha256:374a3862223e133cb69e1cd0ff51256862ec6c060b7ae074644a8e590f6efa71
+-- `0095`–`0097` create functions and triggers and refuse or rewrite
 -- no row, and `0098` and `0099` write only the table `0095` creates.
 with recursive message_walk as (
   select id, id as ancestor, in_reply_to as parent, 0 as depth

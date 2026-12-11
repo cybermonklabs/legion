@@ -294,10 +294,9 @@ type ExclusiveFunc func(ctx context.Context, logger *slog.Logger, leases Leases,
 // pass has not already done. Nothing here is leadership: no process holds the loop, and a process
 // that dies mid-pass costs that loop one period rather than a hand-over.
 //
-// It opens no transaction. A pass runs for as long as its work takes, and the pre-deploy census
-// refuses a session holding a lock on a table a pending migration touches whose transaction has
-// been open a minute (docs/site/src/content/docs/dispatch/server/pre-deploy-census.md), so a pass that held its lease
-// inside a transaction would fail a deploy taken while it ran.
+// It opens no transaction. A pass runs for as long as its work takes, and a pass that held its
+// lease inside a transaction could hold a lock a booting migration waits behind until that
+// migration's lock timeout ends its attempt.
 //
 // Because the lock belongs to the session, Postgres drops it when that session's backend exits: a
 // process killed in the middle of a pass - a task replaced by a deploy, an out-of-memory kill -

@@ -30,7 +30,8 @@
 -- writes a version it deletes the document's row, so neither a reopen inside the quiet time nor the
 -- first notice after the reopen reports the edits it saved (`docs/settlement.go`). The migration
 -- also adds nullable `doc_settlements_pending.last_person`, the known latest person sender of the
--- pending edits. Its census answers `0`.
+-- pending edits.
+-- replaces: 0129_document_edit_notices.up.sql sha256:6e9e522823424e212f4ceaa72ecbce78b38451778d5b1a4d3103b248709104f8
 create table document_edit_notices (
   artifact_id uuid primary key references artifacts(id) on delete cascade,
   from_version integer not null,

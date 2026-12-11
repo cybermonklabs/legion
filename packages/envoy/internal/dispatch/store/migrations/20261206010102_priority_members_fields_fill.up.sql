@@ -1,4 +1,5 @@
 -- replaces: 20261206010102_priority_members_fields_fill.up.sql sha256:8373ebfefdb007e9ac5b2fee092b4bf24cfd2c2a62111056f020e78c8a444248
+-- replaces: 20261206010102_priority_members_fields_fill.up.sql sha256:6a3ea6ea503eaa68088dc42fb2964cc9382012defdbddaec15ac7fd39729e569
 -- 20261206010102_priority_members_fields_fill.up.sql — the single progress row for the batched
 -- boot fill of the fields 20261206010100 stores on `priority_members`
 -- (store.FillPriorityMembersFields).
@@ -18,8 +19,7 @@
 -- committed, so a recompute that ran 20261203101732's function, and an update of a field that
 -- fired no trigger, took its transaction id before then. The fill waits until
 -- `pg_snapshot_xmin(pg_current_snapshot()) > migration_xid` before its first batch, so every such
--- transaction has ended and its rows are visible to the fill. Keeping the insert of this row out
--- of the two other migrations also leaves them catalog-only, so the census exempts their locks.
+-- transaction has ended and its rows are visible to the fill.
 -- This migration touches only the new table `priority_members_fields_fill` and locks no existing
 -- table.
 --
@@ -43,7 +43,6 @@
 -- It logs `dispatch: the priority_members fields fill began`, `… is filling`, `… finished`, `… is
 -- waiting for transactions older than the migration` and `… has nothing to do: every row stored
 -- before this release has its issue's fields`.
--- This migration's census answers `0`.
 
 create table priority_members_fields_fill (
   singleton boolean primary key default true check (singleton),

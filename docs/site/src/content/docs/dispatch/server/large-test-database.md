@@ -82,7 +82,7 @@ The seed writes `artifact_versions`, the block index and the reference rows, and
 Two things follow, and a measurement has to work around both:
 an upload over a seeded document (`POST /api/v1/issues/{key}/artifacts` under its name) answers `404`, where an upload over a document the API itself made answers `201`;
 and `GET /api/v1/issues/{key}/artifacts/{slug}/text` answers an empty markdown for one, however large its latest version is.
-`dispatch census` and every statement this tool exists to measure read the rows and are unaffected.
+Every statement this tool exists to measure reads the rows and is unaffected.
 A write-route measurement therefore creates its own document through the API on the seeded database and writes over that;
 the triggers a version insert fires, which is what such a measurement is about, do not depend on who wrote the document's earlier versions.
 

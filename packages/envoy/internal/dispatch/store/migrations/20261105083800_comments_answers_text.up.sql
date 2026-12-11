@@ -6,8 +6,9 @@
 -- `answers::text` used by graph reads and backlink counts, retaining the UUID index for foreign-key
 -- checks.
 --
--- It holds `comments` in `SHARE` while the index builds, refuses and rewrites no row, and its
--- census answers `0`. This file does not re-state `graph_edges`. The release's
+-- replaces: 20261105083800_comments_answers_text.up.sql sha256:a2a6629adc7a324af95aff8c02c08002001071e48b53aa70a6fd8456f4113947
+-- It holds `comments` in `SHARE` while the index builds and refuses and rewrites no row.
+-- This file does not re-state `graph_edges`. The release's
 -- `20261105014808_comments_answers` migration re-states the view from the arm list of
 -- `20261101183525_graph_edges_ask_parts_and_block_pointers`, with `answers` beside the comment
 -- reply arm. It holds `graph_edges` in `ACCESS EXCLUSIVE` until commit, so a reference read waits.

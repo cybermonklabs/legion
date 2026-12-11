@@ -27,9 +27,10 @@
 -- newest first, as agent_tokens_owner_created_at serves it there.
 --
 -- A new table that no earlier release names: nothing existing is read or rewritten, so it rolls
--- (`internal/dispatch/store/README.md`) and the census answers 0. The
+-- (`internal/dispatch/store/README.md`). The
 -- identifier is the UTC moment this was written, as `migrationid` requires of every migration
 -- past the numbered series.
+-- replaces: 20261120023712_agent_read_tokens.up.sql sha256:adeb88924474386040b57bdfa38f8c84af1dc0f181a3b4cbf7b520f3aef2c014
 create table agent_read_tokens (
   id uuid primary key default gen_random_uuid(),
   owner text not null,

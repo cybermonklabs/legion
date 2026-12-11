@@ -15,7 +15,8 @@
 -- A nullable column with no default writes the catalog alone and rewrites no row; each ALTER holds
 -- ACCESS EXCLUSIVE on deploys for that write, and the index holds SHARE on it while it reads the
 -- table, which holds one row per deploy and no generation yet. The release before this one names
--- its columns in each insert and reads none of these. The census answers 0.
+-- its columns in each insert and reads none of these.
+-- replaces: 20261203074732_deploy_generation.up.sql sha256:c0378db7abb0eca4e7fc95253a2c1f98aa6732c7e25762aff047213f18e09d3c
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving:
 --
