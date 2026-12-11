@@ -203,9 +203,9 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 				return pgrelay.Steering{Rewrite: func(k byte, b []byte) (byte, []byte, bool) {
 					if k == 'D' {
 						cols, err := pgrelay.DataRowColumns(b)
-						if err == nil && len(cols) == 22 && len(cols[20]) == 8 {
-							v := binary.BigEndian.Uint64(cols[20])
-							binary.BigEndian.PutUint64(cols[20], v+1)
+						if err == nil && len(cols) == resourceColumns && len(cols[resourceColumnCounts+6]) == 8 {
+							count := cols[resourceColumnCounts+6]
+							binary.BigEndian.PutUint64(count, binary.BigEndian.Uint64(count)+1)
 							seeded.mark(s.Conn, s.Ordinal)
 							return k, pgrelay.EncodeDataRow(cols), false
 						}
@@ -622,15 +622,16 @@ func installResourceReplayRewrite(relay *pgrelay.Relay, changed *resourceSeedRew
 				return pgrelay.Steering{Rewrite: func(k byte, b []byte) (byte, []byte, bool) {
 					if k == 'D' {
 						cols, err := pgrelay.DataRowColumns(b)
-						if err == nil && len(cols) == 22 && len(cols[13]) > 0 {
-							// place is the payload through column 8: the column count, then the
-							// row's identity and span coordinates, each with its length.
+						if err == nil && len(cols) == resourceColumns && len(cols[resourceColumnData]) > 0 {
+							// place is the payload through resourceColumnOffset: the column count,
+							// then the row's identity and span coordinates, each with its length.
 							place := 2
-							for _, col := range cols[:9] {
+							for _, col := range cols[:resourceColumnOffset+1] {
 								place += 4 + len(col)
 							}
 							if changed.targets(b[:place]) {
-								cols[13][len(cols[13])-1] ^= 1
+								data := cols[resourceColumnData]
+								data[len(data)-1] ^= 1
 								changed.mark(s.Conn, s.Ordinal)
 								return k, pgrelay.EncodeDataRow(cols), false
 							}

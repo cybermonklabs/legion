@@ -189,7 +189,7 @@ func exportBatchFrom(t *testing.T, s *exportStorage, sinceCall int, start audit.
 		}
 	}
 	b.RecordsAreRows = slices.EqualFunc(records, rows, func(a, c audit.Cursor) bool { return a.Compare(c) == 0 })
-	b.Held = b.Objects == 1 && b.End == rows[len(rows)-1].Position() && b.RecordsAreRows && b.CreatedInRun
+	b.Held = b.End == rows[len(rows)-1].Position() && b.RecordsAreRows && b.CreatedInRun
 	return b
 }
 

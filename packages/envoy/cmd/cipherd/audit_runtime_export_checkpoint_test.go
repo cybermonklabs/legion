@@ -88,9 +88,10 @@ func (r *exportRig) judgeHeldBatch(residual exportResidualCheckpoint, old audit.
 	drained, settled, heldBatch := residual.drained, residual.settled, batch.Held
 	createdAfter := exportCreatedCount(r.storage)
 	rows := exportRecords(r.t, r.storage)
+	once := exportAllOnce(rows, append(expected, newRows...))
 	observed := map[string]any{
 		"cursor_old_before_crash": beforeCAS, "drained": replayed, "failed_round_classes": r.failedRoundClasses(),
-		"creates_before": createdBefore, "creates_after": createdAfter, "once": exportAllOnce(rows, append(expected, newRows...)),
+		"creates_before": createdBefore, "creates_after": createdAfter, "once": once,
 		"saved_cursor": old.Position(),
 		"held_batch": map[string]any{
 			"objects": batch.Objects, "key": batch.Key, "start": batch.Start, "end": batch.End, "rows": batch.Rows,
@@ -106,7 +107,7 @@ func (r *exportRig) judgeHeldBatch(residual exportResidualCheckpoint, old audit.
 		observed["held_batch_is_new_rows"] = heldBatch
 		x.unknownWith("replay-reconciles", "index-confirmed-before-cas", "restart reconciles the recorded deterministic index, uploads no new object and archives each identity once", "the premise that the held CAS is the CAS of the batch holding newRows was not established: the drain did not settle on the generation's newest row, or, when the CAS was held, the one index object starting at the saved cursor did not end at newRows' last row holding newRows alone, created by this run", observed)
 	} else {
-		x.judge("replay-reconciles", "index-confirmed-before-cas", drained && beforeCAS && replayed && createdAfter == createdBefore && exportAllOnce(rows, append(expected, newRows...)), "restart reconciles the recorded deterministic index, uploads no new object and archives each identity once", observed)
+		x.judge("replay-reconciles", "index-confirmed-before-cas", drained && beforeCAS && replayed && createdAfter == createdBefore && once, "restart reconciles the recorded deterministic index, uploads no new object and archives each identity once", observed)
 	}
 }
 

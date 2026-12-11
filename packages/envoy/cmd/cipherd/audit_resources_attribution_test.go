@@ -201,9 +201,9 @@ func (p *resourcePortal) step(q string, rows int) (from int64, moved, fetched bo
 	return from, false, true
 }
 
-// resourceFetch is one FETCH of a source operation's portal: its statement ordinal; move, the
-// index in the operation's Moves of the MOVE ABSOLUTE that was the portal's step right before it,
-// -1 where there was none; and the native rows whose kept heads decoded, in order.
+// resourceFetch is one FETCH of a per-row fill's portal: its statement ordinal; move, the index in
+// the operation's Moves of the MOVE ABSOLUTE that was the portal's step right before it, -1 where
+// there was none; and the native rows whose kept heads decoded, in order.
 type resourceFetch struct {
 	ordinal int
 	move    int
@@ -234,8 +234,9 @@ type resourceSourceObservation struct {
 	Moves        []resourceNativeMove `json:"moves,omitempty"`
 	Closed       bool                 `json:"closed"`
 	Joined       bool                 `json:"joined"`
-	// answered holds each FETCH of the portal with the native rows it answered (resourceFetch),
-	// which resourceObservedRewind reads; the evidence does not keep it.
+	// answered holds each FETCH of a per-row fill's portal with the native rows it answered
+	// (resourceFetch), which resourceObservedRewind reads; a run keeps none, and the evidence does
+	// not keep it.
 	answered []resourceFetch
 }
 
@@ -361,9 +362,13 @@ func resourceFillObservations(log string, txs []pgrelay.Transaction) resourceAtt
 					continue
 				}
 				op.Fetched = resourceAppendRow(op.Fetched, head.row)
-				fetch.rows = append(fetch.rows, resourceFetchedRow{position: from + int64(i) + 1, head: head})
+				if kind == "fill" {
+					fetch.rows = append(fetch.rows, resourceFetchedRow{position: from + int64(i) + 1, head: head})
+				}
 			}
-			op.answered = append(op.answered, fetch)
+			if kind == "fill" {
+				op.answered = append(op.answered, fetch)
+			}
 		}
 		if labelled {
 			byLabel[op.resourceFillKey] = append(byLabel[op.resourceFillKey], len(out.Sources))

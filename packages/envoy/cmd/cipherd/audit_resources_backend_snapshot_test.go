@@ -24,26 +24,36 @@ import (
 
 func TestResourceAttributionUnknownPreservesMeasurements(t *testing.T) {
 	t.Parallel()
+	// refusal names the step of resourceBackendReport that refuses a case's mutation. The log
+	// costing and the row attribution are also run alone; the operation check has no function of
+	// its own.
+	type refusal int
+	const (
+		refusedByOperationCheck refusal = iota
+		refusedByLogCosts
+		refusedByAttribution
+	)
 	for _, c := range []struct {
-		name   string
-		mutate func([]backendOperation, *resourceAttribution, *[]auditPGLog)
-		reason string
+		name    string
+		mutate  func([]backendOperation, *resourceAttribution, *[]auditPGLog)
+		refused refusal
+		reason  string
 	}{
 		{"later log", func(_ []backendOperation, _ *resourceAttribution, logs *[]auditPGLog) {
 			*logs = append(*logs, auditPGLog{PID: 103, At: (*logs)[0].At.Add(4 * time.Millisecond), Kind: "temp", Bytes: 31})
-		}, "0 operation candidates"},
+		}, refusedByLogCosts, "0 operation candidates"},
 		{"later join", func(ops []backendOperation, _ *resourceAttribution, _ *[]auditPGLog) {
 			ops[1].CloseOrdinal++
-		}, "no unique native row membership"},
+		}, refusedByAttribution, "no unique native row membership"},
 		{"missing coverage", func(_ []backendOperation, a *resourceAttribution, _ *[]auditPGLog) {
 			source := a.Sources[1]
 			source.Native.DeclareOrdinal += 20
 			source.Selected = []resourceRowIdentity{resourceIdentity(attributionIdentity(8, 1))}
 			a.Sources = append(a.Sources, source)
-		}, "has no backend operation"},
+		}, refusedByAttribution, "has no backend operation"},
 		{"incomplete operation", func(ops []backendOperation, _ *resourceAttribution, _ *[]auditPGLog) {
 			ops[1].End = time.Time{}
-		}, "lacks reset, end or memory-context observation"},
+		}, refusedByOperationCheck, "lacks reset, end or memory-context observation"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -71,12 +81,13 @@ func TestResourceAttributionUnknownPreservesMeasurements(t *testing.T) {
 			}
 			c.mutate(measured, &a, &logs)
 			want := slices.Clone(measured)
-			if c.name == "later log" {
+			switch c.refused {
+			case refusedByLogCosts:
 				costed := slices.Clone(measured)
 				if err := resourceBackendLogCosts(costed, a.Sources, boundary, logs); err == nil || !reflect.DeepEqual(costed, want) {
 					t.Errorf("failed log attribution changed measured operations: %+v / %v", costed, err)
 				}
-			} else if c.name != "incomplete operation" {
+			case refusedByAttribution:
 				joined, rows, err := resourceBackendAttribution(measured, a, boundary)
 				if err == nil || joined != nil || rows != nil {
 					t.Errorf("failed row attribution returned a joined view: %+v / %+v / %v", joined, rows, err)
@@ -463,8 +474,16 @@ func (backendSnapshotRow) Scan(dest ...any) error {
 func TestResourceAttributionOpenSourceCompletion(t *testing.T) {
 	// Not parallel: the observation capture path is a process-wide environment variable.
 	t.Setenv(auditEvidenceFileEnv, filepath.Join(t.TempDir(), "evidence.json"))
-	for _, completion := range []string{"close " + auditFillCursor, "rollback", "missing completion"} {
-		t.Run(completion, func(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		// sql is the statement that completes the open source; empty, the source never completes.
+		sql string
+	}{
+		{"close " + auditFillCursor, "close " + auditFillCursor},
+		{"rollback", "rollback"},
+		{"missing completion", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var order []string
 				db := &backendSnapshotDB{t: t, order: &order}
@@ -476,7 +495,7 @@ func TestResourceAttributionOpenSourceCompletion(t *testing.T) {
 				r.stop = func() {
 					r.mu.Lock()
 					defer r.mu.Unlock()
-					if completion != "missing completion" && (r.operations[0].End.IsZero() || r.operations[0].CloseOrdinal != 5 || len(r.current) != 0 || r.hooks != 0) {
+					if c.sql != "" && (r.operations[0].End.IsZero() || r.operations[0].CloseOrdinal != 5 || len(r.current) != 0 || r.hooks != 0) {
 						t.Error("hook detached before the admitted source completed")
 					}
 					order = append(order, "hook detach")
@@ -504,8 +523,8 @@ func TestResourceAttributionOpenSourceCompletion(t *testing.T) {
 					late := declare
 					late.Ordinal = 22
 					r.steer(ctx, late)
-					if completion != "missing completion" {
-						r.steer(ctx, pgrelay.StatementStart{Conn: 3, PID: 103, Ordinal: 5, SQL: completion})
+					if c.sql != "" {
+						r.steer(ctx, pgrelay.StatementStart{Conn: 3, PID: 103, Ordinal: 5, SQL: c.sql})
 					}
 				}()
 				r.Cut(start.Add(2 * time.Second))
@@ -521,7 +540,7 @@ func TestResourceAttributionOpenSourceCompletion(t *testing.T) {
 				r.boundary.finish([]pgrelay.Transaction{{Statements: []pgrelay.Statement{{Conn: 3, Ordinal: 2, Start: op.Begin}}}}, r.cutAt)
 				logs := []auditPGLog{{PID: 103, At: start.Add(time.Second), Kind: "memory-contexts", Bytes: 100}}
 				report, err := resourceBackendReport(r.operations, resourceAttribution{Sources: []resourceSourceObservation{source}}, r.boundary, logs)
-				if completion == "missing completion" {
+				if c.sql == "" {
 					if r.err == "" || !op.End.IsZero() || err == nil || report["row_attribution"] != "UNKNOWN" || time.Since(start) != 2*time.Second {
 						t.Fatalf("missing source end did not remain UNKNOWN at the original deadline: %+v / %v / %q / elapsed=%v", report, err, r.err, time.Since(start))
 					}

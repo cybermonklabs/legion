@@ -314,7 +314,7 @@ type resourceRewindObservation struct {
 
 // resourceObservedRewind is the largest backward reposition of row's measured scalar inside one
 // per-row fill joined to row alone, read from the native rows and portal positions
-// resourceFillObservations kept on each source. It is known only when such a fill joined, every
+// resourceFillObservations kept for each fill. It is known only when such a fill joined, every
 // span row of row bound to a valid descriptor, and attribution has no problem.
 func resourceObservedRewind(row resourceRowIdentity, attribution resourceAttribution) (resourceRewindObservation, bool) {
 	out := resourceRewindObservation{Row: row, ScalarBytes: resourceMeasuredScalarBytes}

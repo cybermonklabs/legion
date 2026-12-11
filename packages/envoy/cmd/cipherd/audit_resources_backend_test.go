@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -319,9 +320,6 @@ func (r *backendResources) end(ctx context.Context, s pgrelay.StatementStart) {
 }
 func (r *backendResources) Close() {
 	r.closeOnce.Do(func() {
-		if r.cancel == nil {
-			return
-		}
 		r.mu.Lock()
 		deadline := r.cutDeadline
 		r.mu.Unlock()
@@ -427,8 +425,6 @@ func (r *backendResources) Report(ctx context.Context, attribution resourceAttri
 	if code != 0 {
 		return nil, fmt.Errorf("database kernel/headroom observations unavailable")
 	}
-	for key, value := range map[string]any{"row_cost_rule": "full operation costs across all measured reads/retries; every selected run member includes the full SHARED cost, including prefetch/drop/fallback; overlapping row totals must not be added", "database_temp_bytes": tempAfter - r.tempBefore, "settings": settings, "headroom_capture": "pg-kernel-and-headroom.txt", "residual_temp": tmp, "aggregate_verdict": "not-decided-here", "consumer": "the staging headroom check", "predicate": "sum(live RssAnon + temp) + sum(orphan RssAnon + temp for configured lifetime) + overlapping retries + shared_buffers once <= measured free database memory and temporary-storage headroom"} {
-		report[key] = value
-	}
+	maps.Copy(report, map[string]any{"row_cost_rule": "full operation costs across all measured reads/retries; every selected run member includes the full SHARED cost, including prefetch/drop/fallback; overlapping row totals must not be added", "database_temp_bytes": tempAfter - r.tempBefore, "settings": settings, "headroom_capture": "pg-kernel-and-headroom.txt", "residual_temp": tmp, "aggregate_verdict": "not-decided-here", "consumer": "the staging headroom check", "predicate": "sum(live RssAnon + temp) + sum(orphan RssAnon + temp for configured lifetime) + overlapping retries + shared_buffers once <= measured free database memory and temporary-storage headroom"})
 	return report, nil
 }
