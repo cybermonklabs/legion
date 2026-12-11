@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
-// The push step with the head's own consumer (c-6618-automatic of INFRA-6606's verification):
+// The push step with the head's own consumer:
 // TestPushStepRunsTheHeadsConsumer pushes, through the kit's copies of the pod's git and jj
 // wrappers, its pre-push hook and the head's push step (harnessKit), commits whose tree holds the
 // head's real bazel/prepush.sh, and the selection it runs (bazel/bazel-select.sh, bazel_patterns.py,
@@ -34,19 +34,19 @@ import (
 // failed. Q's main holds the fixture and then a tip that moved on from it, so each pushed commit's
 // merge base with Q's default branch is the fixture's commit, not the tip.
 //
-// The cases are those of c-6618-automatic whose outcome comes from the consumer, each through both
-// clients: (a) a commit that holds FAIL, (b) a clean commit from a checkout with an uncommitted FAIL,
-// (c) and (d) two refs, the FAIL first and second, (e) two refs at one commit, (f) and (g) a
-// deletion alone and beside a clean ref, (i) a commit cut before the Bazel workspace and its
-// bazel/prepush.sh, (j) a repository with no remote-tracking ref of Q's default branch, (k) a commit
-// that holds PREPFAIL and FAIL, and (n) the caller's Git context exported. The rest decide the push
-// before any commit's bazel/prepush.sh is read, so prepush_step_test.go's tests of the same pushes
-// with the stand-in are those cases: (h), refused by the leak check
+// Of the pushes (a) to (n), the cases are those whose outcome comes from the consumer, each
+// through both clients: (a) a commit that holds FAIL, (b) a clean commit from a checkout with an
+// uncommitted FAIL, (c) and (d) two refs, the FAIL first and second, (e) two refs at one commit,
+// (f) and (g) a deletion alone and beside a clean ref, (i) a commit cut before the Bazel workspace
+// and its bazel/prepush.sh, (j) a repository with no remote-tracking ref of Q's default branch, (k)
+// a commit that holds PREPFAIL and FAIL, and (n) the caller's Git context exported. The rest decide
+// the push before any commit's bazel/prepush.sh is read, so prepush_step_test.go's tests of the
+// same pushes with the stand-in are those cases: (h), refused by the leak check
 // (TestPushStepRunsNothingWhenTheLeakCheckRefuses), (l) and (m), cleared as local
 // (TestPushStepRunsNothingForALocalPush), each skip attempt
 // (TestPushStepCannotBeSkippedThroughTheWrappers) and the pushes outside the wrappers
-// (TestPushesOutsideTheWrappersReachNoStep). The real pinned Bazel and real check targets need
-// Bazel's download and a graph: c-6618-automatic-pod and c-pushed-commit run them.
+// (TestPushesOutsideTheWrappersReachNoStep). No case here runs the real pinned Bazel or real check
+// targets, which need Bazel's download and a graph.
 
 // prepushRoot is the root of the repository the test runs in, from the package's directory: the
 // test's working directory under go test, and under Bazel its runfiles, which hold the files of the
@@ -141,7 +141,6 @@ jobs:
           unit: checks
           workflow: ${{ job.workflow_file_path }}
           changes: ${{ inputs.ci-ok-changes }}
-          flags: --config=quality
 `,
 }
 

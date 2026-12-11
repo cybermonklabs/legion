@@ -76,7 +76,7 @@
 #   2  usage.
 # It prints on standard error alone: H and B, or why there is no B; each group with its target
 # count and verdict, and each target's native verdict; each target left to CI and the builds;
-# each target and step not run; the evidence directory; and the verdict.
+# each target and step not run; the evidence directory, once it names one; and the verdict.
 #
 # Its environment: PREPUSH_SCRATCH_PARENT (default $TMPDIR, else /tmp) holds this run's directory,
 # prepush.<random>, whose tmp is every child's TMPDIR; PREPUSH_FAILURE_MARKER (default
@@ -259,10 +259,9 @@ import sys
 scratch, head, base, no_base = sys.argv[1:]
 scratch = Path(scratch)
 workspace = scratch / "worktrees/head"
-cache = Path(os.environ.get("PREPUSH_CACHE") or (Path(os.environ.get("XDG_CACHE_HOME") or
-             str(Path.home() / ".cache")) / "legion-prepush")).absolute()
-marker = Path(os.environ.get("PREPUSH_FAILURE_MARKER") or scratch / "native-failures").absolute()
-evidence = Path(os.environ.get("PREPUSH_EVIDENCE_DIR") or cache / "evidence" / head / scratch.name).absolute()
+# main() names the cache, the failure marker and the evidence directory inside the try below, so a
+# run that cannot name one (Path.home() with no home directory) is incomplete, not an exit 1.
+cache = marker = evidence = None
 select_dir, reached_dir, affected_dir = scratch / "select", scratch / "reached", scratch / "affected"
 active = set()
 incomplete = bool(no_base)
@@ -362,6 +361,9 @@ def end_children():
 
 def aggregate():
     global failed
+    if marker is None:
+        # main() names the marker before any group runs, so no group's record awaits it.
+        return
     for path in sorted((scratch / "groups").glob("*/native-failures")):
         if path in aggregated:
             continue
@@ -452,6 +454,15 @@ def words(value):
     return isinstance(value, list) and all(isinstance(word, str) and word.split() == [word] for word in value)
 
 
+def label_list(pair):
+    """A pair's labels where effective.json holds them as a resolved list of labels; None otherwise."""
+    labels = pair.get("labels")
+    if (isinstance(labels, list) and all(isinstance(label, str) and label for label in labels)
+            and "labels" not in (pair.get("unresolved") or [])):
+        return labels
+    return None
+
+
 # The tag of a test target that is a quality check, and the tag of one that runs Docker as it runs,
 # which .bazelrc's test:quality leaves out.
 QUALITY_TAG = "quality"
@@ -471,12 +482,13 @@ def tags_of(labels):
     tags, why = {}, f"exited {status}"
     if status == 0:
         try:
-            for line in answer.read_text().splitlines():
-                rule = (json.loads(line).get("rule") or {}) if line.strip() else {}
-                if rule.get("name"):
-                    # An empty list is no stringListValue in Bazel's JSON.
-                    tags[rule["name"]] = next((attribute.get("stringListValue", []) for attribute in rule.get("attribute", [])
-                                               if attribute.get("name") == "tags"), [])
+            with answer.open() as handle:
+                for line in handle:
+                    rule = (json.loads(line).get("rule") or {}) if line.strip() else {}
+                    if rule.get("name"):
+                        # An empty list is no stringListValue in Bazel's JSON.
+                        tags[rule["name"]] = next((attribute.get("stringListValue", []) for attribute in rule.get("attribute", [])
+                                                   if attribute.get("name") == "tags"), [])
             left = sorted(set(labels) - set(tags))
             why = f"answered for no rule {', '.join(left)}" if left else None
         except ValueError as error:
@@ -514,10 +526,7 @@ def groups_of(record, runner_temp):
     go_caches = set()
     tags = tags_of(sorted({label for pair in pairs if pair.get("admitted") is not False
                            and (pair.get("inputs") or {}).get("command") == "test"
-                           and isinstance(pair.get("labels"), list)
-                           and all(isinstance(label, str) and label for label in pair["labels"])
-                           and "labels" not in (pair.get("unresolved") or [])
-                           for label in pair["labels"]}))
+                           for label in label_list(pair) or []}))
     for pair in pairs:
         name = f"{pair['job']}/{pair['unit']} leg {pair.get('leg')}"
         admitted = pair.get("admitted")
@@ -526,10 +535,7 @@ def groups_of(record, runner_temp):
             continue
         inputs = pair.get("inputs") or {}
         labels = pair.get("labels")
-        unresolved = pair.get("unresolved") or []
-        readable_labels = (isinstance(labels, list)
-                           and all(isinstance(label, str) and label for label in labels)
-                           and "labels" not in unresolved)
+        readable_labels = label_list(pair) is not None
         if inputs.get("command") == "test" and readable_labels:
             if not labels:
                 say(f"{name}: its leg takes no target ({pair.get('why') or pair.get('source')})")
@@ -594,9 +600,14 @@ def groups_of(record, runner_temp):
             # setup-bazel exports the host go's GOCACHE, GOMODCACHE and GOROOT for such a job.
             key = json.dumps(started, sort_keys=True)
             if key not in go_environments:
-                read = subprocess.run(["go", "env", "-json", "GOCACHE", "GOMODCACHE", "GOROOT"], cwd=workspace,
-                                      env=started, stdin=subprocess.DEVNULL, capture_output=True)
-                go_environments[key] = json.loads(read.stdout) if read.returncode == 0 else {}
+                try:
+                    read = subprocess.run(["go", "env", "-json", "GOCACHE", "GOMODCACHE", "GOROOT"], cwd=workspace,
+                                          env=started, stdin=subprocess.DEVNULL, capture_output=True)
+                except OSError:
+                    # No go on the pair's PATH: no host go answers, as when one fails.
+                    go_environments[key] = {}
+                else:
+                    go_environments[key] = json.loads(read.stdout) if read.returncode == 0 else {}
             go_env = go_environments[key]
             if not all(isinstance(go_env.get(field), str) and go_env[field] for field in ("GOCACHE", "GOMODCACHE", "GOROOT")):
                 missing(f"{name}: setup-bazel exports the host go's environment, and no host go answers here")
@@ -832,11 +843,15 @@ def execute(groups):
 
 
 def main():
-    # Keep the lock until process exit, including finally's child cleanup and evidence retention
-    # after main() returns.
-    global runner_temp_lock
+    global cache, marker, evidence, runner_temp_lock
+    cache = Path(os.environ.get("PREPUSH_CACHE") or (Path(os.environ.get("XDG_CACHE_HOME") or
+                 str(Path.home() / ".cache")) / "legion-prepush")).absolute()
+    marker = Path(os.environ.get("PREPUSH_FAILURE_MARKER") or scratch / "native-failures").absolute()
+    evidence = Path(os.environ.get("PREPUSH_EVIDENCE_DIR") or cache / "evidence" / head / scratch.name).absolute()
     cache.mkdir(parents=True, exist_ok=True)
     runner_temp_lock_path = cache / "runner-temp.lock"
+    # A global: keep the lock until process exit, including finally's child cleanup and evidence
+    # retention after main() returns.
     runner_temp_lock = runner_temp_lock_path.open("a")
     try:
         fcntl.flock(runner_temp_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -858,13 +873,13 @@ def main():
     setup = affected = "skipped"
     if mode == "query":
         setup = "success" if tool_root is not None else "failure"
-    if mode == "query" and tool_root is not None:
-        affected_dir.mkdir(exist_ok=True)
-        with (affected_dir / "reached.txt").open("wb") as output:
-            affected_status = run(["bash", workspace / "bazel/affected.sh", base, head], output=output)
-        affected = "success" if affected_status == 0 else "failure"
-        if affected_status:
-            missing(f"bazel/affected.sh exited {affected_status}")
+        if tool_root is not None:
+            affected_dir.mkdir(exist_ok=True)
+            with (affected_dir / "reached.txt").open("wb") as output:
+                affected_status = run(["bash", workspace / "bazel/affected.sh", base, head], output=output)
+            affected = "success" if affected_status == 0 else "failure"
+            if affected_status:
+                missing(f"bazel/affected.sh exited {affected_status}")
     env["OUTCOMES"] = f"plan={'success' if plan_status == 0 else 'failure'} setup={setup} affected={affected}"
     answer_status = select("answer") if event_status == 0 else None
     effective_status = (select("effective", "--runner-temp", str(runner_temp))
@@ -906,16 +921,17 @@ finally:
     except OSError as error:
         keep_scratch()
         missing(f"native failure aggregation failed: {error}")
-    try:
-        evidence.mkdir(parents=True, exist_ok=True)
-        preserve_selection()
-        for directory in sorted((scratch / "groups").iterdir()):
-            if directory.is_dir():
-                preserve_group(directory)
-    except OSError as error:
-        keep_scratch()
-        missing(f"native evidence could not be retained: {error}; left {scratch}")
-    say(f"native evidence: {evidence}")
+    if evidence is not None:
+        try:
+            evidence.mkdir(parents=True, exist_ok=True)
+            preserve_selection()
+            for directory in sorted((scratch / "groups").iterdir()):
+                if directory.is_dir():
+                    preserve_group(directory)
+        except OSError as error:
+            keep_scratch()
+            missing(f"native evidence could not be retained: {error}; left {scratch}")
+        say(f"native evidence: {evidence}")
 # An interruption issues no verdict of its own, but a failure confirmed before it is still FAIL.
 if failed or not interrupted:
     say("FAIL" if failed else "INCOMPLETE" if incomplete else "PASS")

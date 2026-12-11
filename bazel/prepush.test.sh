@@ -20,6 +20,8 @@
 # //later:quality; slow, a lane a pull request without its label holds back, holds //slow:suite.
 # In the plain-step case lint runs a step with no mark and a step its env: marks a quality check
 # (CHECK_CLASS: quality), and text-checks and slow each run a marked step.
+# In the no-host-go case text-checks also sets Bazel up with export-go-env: 'true'; lint's
+# setup-bazel exports nothing.
 # bazel-diff (the stand-in affected.sh) reaches //later:quality and //slow:suite. The default
 # branch's tip (tag tip) has moved on from H's merge base (tag base).
 #
@@ -36,6 +38,9 @@
 #     no commit and a ref with no common history | export no CI_COMPARISON_KIND
 #   a failed preparation (the bootstrap, bazel-diff, the reader's build) is incomplete, not FAIL,
 #     and runs no check | read the bootstrap's failure as FAIL
+#   a setup that cannot name the cache (no HOME and no passwd entry for the uid) or make it (a file
+#     in its place) is incomplete, not FAIL, and runs no Bazel command | name the cache before the
+#     consumer's try
 #   Bazel's exit 1 with no failed check in complete passing build events is incomplete | read it as
 #     FAIL
 #   a FAIL with another group incomplete stays FAIL | let incomplete outrank FAIL
@@ -62,6 +67,9 @@
 #   an untagged pair's unresolved invocation or admission changes no verdict | require its facts
 #     before reading its targets' tags
 #   a quality pair's unresolved step output stays incomplete and names the expression | guess it
+#   a pair whose setup-bazel exports the host go's environment is incomplete where no go is on
+#     PATH, and the independent pair beside it still runs and passes | let a missing go end the
+#     reading of every pair
 #   runner.temp resolves in a quality pair's env to <cache>/runner-temp, the same path across runs,
 #     emptied at the start and locked for the whole run, never exported as RUNNER_TEMP; the
 #     caller's RUNNER_TEMP stays untouched | use a per-run path, keep old files, or omit the lock
@@ -512,6 +520,12 @@ YAML
         with:
           path: $root/cache/runner-temp-outside"
       ;;
+    no-host-go)
+      text_steps="      - uses: ./.github/actions/setup-bazel
+        with:
+          job: text-checks
+          export-go-env: 'true'"
+      ;;
   esac
   if [ "$mode" = runner-temp-restored ] || [ "$mode" = runner-temp-late-restore ]; then
     local restore='      - uses: actions/cache/restore@0123456789abcdef
@@ -642,6 +656,29 @@ tag_queries() { rows "[row['query'] for row in rows if row['command'] == 'query'
 runtime_id() { (cd "$root" && "${fixture_env[@]}" bash bazel/bazel-select.sh runtime-id "$1"); }
 marker_label() { if [ -s "$root/failures" ]; then jq -r .label "$root/failures" | sort -u | paste -sd ' '; fi; }
 is_true() { "$@" && echo true || echo false; }
+# without_go: this PATH with go taken off it: each directory of PATH that holds no go, and in place
+# of one that does, a directory of links to its other commands.
+without_go() {
+  python3 - "$work/no-go" <<'PY'
+import os
+import sys
+
+entries = []
+for number, directory in enumerate(os.environ["PATH"].split(os.pathsep)):
+    go = os.path.join(directory, "go")
+    if not (os.path.isfile(go) and os.access(go, os.X_OK)):
+        entries.append(directory)
+        continue
+    links = os.path.join(sys.argv[1], str(number))
+    os.makedirs(links)
+    for name in os.listdir(directory):
+        path = os.path.join(directory, name)
+        if name != "go" and os.path.isfile(path) and os.access(path, os.X_OK):
+            os.symlink(os.path.abspath(path), os.path.join(links, name))
+    entries.append(links)
+print(os.pathsep.join(entries))
+PY
+}
 
 echo "case: clean H passes from a caller whose working tree, index, Git context and CI_COMPARISON_KIND are not H's"
 repo pass
@@ -740,6 +777,40 @@ for kind in failed-setup failed-affected failed-reader; do
   check 'exits 3 with its reason, and no FAIL' \
     "$(is "$status/$(contains "$out" "^prepush: INCOMPLETE: $reason\$")/$(contains "$out" 'FAIL')/$(marker_label)" 3/true/false/)"
   check 'no check ran' "$(is "$(executed)" '[]')"
+done
+
+for kind in no-home cache-file; do
+  echo "case: $kind: a setup that cannot name or make the cache is incomplete, not FAIL, and runs no Bazel command"
+  repo "$kind" pass
+  case "$kind" in
+    no-home)
+      # A Python with no home directory: no HOME and no passwd entry for its uid, so Path.home()
+      # raises, as it does for a container's uid with no such entry.
+      mkdir -p "$work/no-home-python"
+      cat > "$work/no-home-python/sitecustomize.py" <<'PY'
+import os
+import pwd
+
+
+def getpwuid(uid):
+    raise KeyError(f"getpwuid(): uid not found: {uid}")
+
+
+os.environ.pop("HOME", None)
+pwd.getpwuid = getpwuid
+PY
+      run_case tip PREPUSH_CACHE= XDG_CACHE_HOME= "PYTHONPATH=$work/no-home-python"
+      error=RuntimeError
+      ;;
+    cache-file)
+      printf 'a file where the cache directory would be\n' > "$root/cache-file"
+      run_case tip "PREPUSH_CACHE=$root/cache-file"
+      error=FileExistsError
+      ;;
+  esac
+  check 'exits 3 with its reason, and no FAIL' \
+    "$(is "$status/$(contains "$out" "^prepush: INCOMPLETE: $error: ")/$(contains "$out" '^prepush: INCOMPLETE$')/$(contains "$out" 'FAIL')" 3/true/true/false)"
+  check 'no Bazel command ran' "$(rows 'rows == []')"
 done
 
 echo "case: Bazel's exit 1 with no failed check in complete, passing build events is incomplete"
@@ -843,6 +914,18 @@ check 'quality-output: names the unresolved expression and its pair' \
   "$(contains "$out" 'text-checks/text-checks leg 1: CI runs it, and its invocation is not known here:.*steps.other.outputs.filter')"
 check 'quality-output: the unresolved pair did not run, the independent quality pair did' \
   "$(is "$(executed)" "[$lint_call]")"
+
+echo "case: no-host-go: a pair whose setup-bazel exports the host go's environment is incomplete with no go on PATH, and the independent pair still runs"
+repo no-host-go
+no_go_path=$(without_go)
+run_case tip "PATH=$work/bin:$no_go_path"
+check "no-host-go: the run's PATH holds no go" "$(is "$(PATH=$no_go_path; command -v go || true)" '')"
+check 'no-host-go: exits 3, INCOMPLETE, never PASS or FAIL for the commit' \
+  "$(is "$status/$(contains "$out" '^prepush: INCOMPLETE$')/$(contains "$out" '^prepush: PASS$\|FAIL')" 3/true/false)"
+check "no-host-go: names the pair whose setup-bazel exports the host go's environment" \
+  "$(contains "$out" "^prepush: INCOMPLETE: text-checks/text-checks leg 1: setup-bazel exports the host go's environment, and no host go answers here\$")"
+check 'no-host-go: the independent pair ran and passed, and the other ran no Bazel command' \
+  "$(is "$(executed)/$(contains "$out" '^prepush: group 1: PASS$')/$(contains "$out" '^prepush: group 2:')" "[$lint_call]/true/false")"
 
 echo "case: runner-temp: a quality pair uses one empty, locked cache directory without exporting RUNNER_TEMP"
 repo runner-temp

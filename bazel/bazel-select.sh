@@ -243,8 +243,8 @@
 #                   the checks CI runs outside Bazel: each step that is no
 #                   .github/actions/bazel-test step and whose env: marks it CHECK_CLASS: quality,
 #                   a variable no step reads, which the workflows give each step that runs a
-#                   quality check a run outside CI can run too, and no step that only prepares
-#                   one, nor a check that reads GitHub, a secret or the event. Each job of ci.yaml
+#                   quality check outside Bazel, whether or not a run outside CI can run it, and
+#                   no step that only prepares one. Each job of ci.yaml
 #                   that runs such a step, admitted or not, with its ci-ok class, if: and admitted
 #                   as the jobs section reads them, and each sub-job of the workflows it runs that
 #                   holds such a step: workflow, job, admission, admitted, env and each such step
@@ -402,6 +402,11 @@ def is_steps_target(label):
     return label.startswith(STEPS_PREFIX) and label.endswith(STEPS_SUFFIX)
 
 
+def uses_action(step, name):
+    """Whether a step runs the action <name>, one of .github/actions."""
+    return str(step.get("uses", "")).endswith(f"/actions/{name}")
+
+
 class Failed(Exception):
     """The first job cannot answer, so the selector fails open. <prefix>, where given, starts the
     refusal's ::error:: line in place of the verb's own `::error::bazel-select <verb>:`."""
@@ -409,6 +414,13 @@ class Failed(Exception):
     def __init__(self, message, prefix=None):
         super().__init__(message)
         self.prefix = prefix
+
+
+class FailingParser(argparse.ArgumentParser):
+    """A verb's argument parser: a refusal fails the verb (Failed) rather than exiting."""
+
+    def error(self, message):
+        raise Failed(message)
 
 
 def unit_command(command):
@@ -563,9 +575,8 @@ def run_contexts(path, sub, owner, decision=None):
     for step in sub.get("steps") or []:
         if not isinstance(step, dict):
             continue
-        uses = str(step.get("uses", ""))
         for action, fields in RUN_SHAPE_FIELDS.items():
-            if uses.endswith(f"/actions/{action}"):
+            if uses_action(step, action):
                 shape.extend((step.get("with") or {}).get(field, "") for field in fields)
                 break
     needed = set(re.findall(r"\bmatrix\.([A-Za-z0-9_-]+)", json.dumps(shape), re.I))
@@ -657,7 +668,7 @@ def read_units(runs=None, decision=None):
                 # if the step's if: reads the unit in bazel_units, the step never runs; if it has
                 # no if:, it finds no leg file and no unit to run whole, and fails.
                 for step in (sub or {}).get("steps") or []:
-                    if not isinstance(step, dict) or not str(step.get("uses", "")).endswith("/actions/bazel-test"):
+                    if not isinstance(step, dict) or not uses_action(step, "bazel-test"):
                         continue
                     unit = str((step.get("with") or {}).get("unit", ""))
                     if unit not in declared:
@@ -689,7 +700,7 @@ def run_of(path, sub_id, sub, unit, owner, context, unresolved):
                 for name, default in RUN_SHAPE_FIELDS[action].items()}
 
     steps = [(index, step) for index, step in enumerate(sub.get("steps") or [], 1) if isinstance(step, dict)]
-    setup_steps = [step for _, step in steps if str(step.get("uses", "")).endswith("/actions/setup-bazel")]
+    setup_steps = [step for _, step in steps if uses_action(step, "setup-bazel")]
     setup_calls = []
     for step in setup_steps:
         given = fields_of(step, "setup-bazel")
@@ -698,7 +709,7 @@ def run_of(path, sub_id, sub, unit, owner, context, unresolved):
                             "restore_disk_cache": input_enabled(value(given["restore-disk-cache"]))})
     runs_unit, read_steps = [], []
     for index, step in steps:
-        if not str(step.get("uses", "")).endswith("/actions/bazel-test"):
+        if not uses_action(step, "bazel-test"):
             continue
         given = fields_of(step, "bazel-test")
         if (value(given["unit"]) == unit
@@ -1317,25 +1328,28 @@ def run_detail(run, read):
         # The action exports the Go environment only for the exact text true.
         export = loose((step.get("with") or {}).get("export-go-env", "false"))
         calls.append({**call, "export_go_env": None if "${{" in export else export == "true"})
+    # Each admitted actions/cache/restore step with its resolved positive paths, each written line
+    # resolved once, so one unknown path cannot hide the others. A step reads those restored before it.
+    restored = []
+    for restore_index, restore_step in read["cache_restore_steps"]:
+        if gate(restore_step, context, f"step {restore_index} of job {sub_id} of {path}")["admitted"] is not True:
+            continue
+        resolved_paths = set()
+        for line in text_of((restore_step.get("with") or {}).get("path", "")).splitlines():
+            for resolved in loose(line).splitlines():
+                resolved = resolved.strip()
+                if resolved and not resolved.startswith("!") and "${{" not in resolved:
+                    resolved_paths.add(resolved)
+        restored.append((restore_index, resolved_paths))
     steps = []
     for entry, (index, step, flags) in zip(run["steps"], read["steps"], strict=True):
         written = step.get("with") or {}
         texts = {"command": entry["command"], "flags": flags,
                  **{name: loose(written.get(name, INVOCATION_FIELDS[name])) for name in ("startup-flags", "go-cpu-exec")}}
-        restore_paths = set()
-        for restore_index, restore_step in read["cache_restore_steps"]:
-            if (restore_index >= index
-                    or gate(restore_step, context, f"step {restore_index} of job {sub_id} of {path}")["admitted"] is not True):
-                continue
-            paths = (restore_step.get("with") or {}).get("path", "")
-            # Resolve each written line once, so one unknown path cannot hide the others.
-            for line in text_of(paths).splitlines():
-                for resolved in loose(line).splitlines():
-                    resolved = resolved.strip()
-                    if resolved and not resolved.startswith("!") and "${{" not in resolved:
-                        restore_paths.add(resolved)
         steps.append({**entry, "flags": flag_words(flags), "startup-flags": flag_words(texts["startup-flags"]),
-                      "go-cpu-exec": texts["go-cpu-exec"], "cache_restore_paths": sorted(restore_paths),
+                      "go-cpu-exec": texts["go-cpu-exec"],
+                      "cache_restore_paths": sorted(set().union(*(paths for restore_index, paths in restored
+                                                                   if restore_index < index))),
                       "unresolved": [name for name, text in texts.items() if "${{" in text],
                       "detail": {"index": index, "id": step.get("id"), "name": step.get("name"),
                                  "gate": gate(step, context, f"step {index} of job {sub_id} of {path}"),
@@ -1409,7 +1423,7 @@ def is_plain_check(step):
     env: holds CHECK_CLASS: quality as written, a mark no step reads (the header's plain_checks)."""
     env = step.get("env") if isinstance(step, dict) else None
     return (isinstance(env, dict) and str(env.get("CHECK_CLASS", "")) == "quality"
-            and not str(step.get("uses", "")).endswith("/actions/bazel-test"))
+            and not uses_action(step, "bazel-test"))
 
 
 def plain_checks(decision, jobs):
@@ -1464,11 +1478,7 @@ def plain_checks(decision, jobs):
 def effective(arguments):
     from ci_ok_classes import Unreadable, classes
 
-    class Parser(argparse.ArgumentParser):
-        def error(self, message):
-            raise Failed(message)
-
-    parser = Parser(add_help=False, allow_abbrev=False)
+    parser = FailingParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--runner-temp")
     options = parser.parse_args(arguments)
     if options.runner_temp is not None and (not options.runner_temp or "${{" in options.runner_temp):
@@ -1541,11 +1551,7 @@ def effective(arguments):
 
 # ------------------------------------------------------------------ invocation
 def invocation(arguments):
-    class Parser(argparse.ArgumentParser):
-        def error(self, message):
-            raise Failed(message)
-
-    parser = Parser(add_help=False, allow_abbrev=False)
+    parser = FailingParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--workspace", required=True)
     parser.add_argument("--go-cpu-dir")
     parser.add_argument("--bep-file", required=True)
