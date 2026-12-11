@@ -61,6 +61,10 @@ type RemovalEvent struct {
 type RunFailures struct {
 	Files     [][]byte
 	Cancelled bool
+	// SetupOnly maps file positions to jobs that failed only in a known setup
+	// step and uploaded no target file. Queue outcomes keep their nil entries;
+	// staging recovery can distinguish them from unexplained test failures.
+	SetupOnly map[int]string
 }
 
 // GroupRun is one workflow run of a merge group's commit: its id, its attempt, whether it

@@ -122,6 +122,12 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	failures.Files = make([][]byte, len(failed))
 	for k, job := range failed {
 		artifact, uploaded := byName[mergebot.FailedTargetsArtifactPrefix+strconv.FormatInt(job.CheckRunID, 10)]
+		if job.CheckRunID != 0 && !uploaded && failedInSetup(job) {
+			if failures.SetupOnly == nil {
+				failures.SetupOnly = map[int]string{}
+			}
+			failures.SetupOnly[k] = job.Name
+		}
 		if job.CheckRunID == 0 || !uploaded || !explains(job) {
 			continue
 		}
@@ -132,6 +138,29 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		failures.Files[k] = data
 	}
 	return failures, nil
+}
+
+func failedInSetup(job delivery.FetchedJob) bool {
+	if job.Status != "completed" || job.Conclusion == nil || *job.Conclusion != "failure" {
+		return false
+	}
+	failed := false
+	for _, step := range job.Steps {
+		if step.Status != "completed" || step.Conclusion == nil {
+			return false
+		}
+		switch *step.Conclusion {
+		case "success", "neutral", "skipped":
+		case "failure":
+			if !mergebot.StagingSetupStep(step.Name) {
+				return false
+			}
+			failed = true
+		default:
+			return false
+		}
+	}
+	return failed
 }
 
 // explains is whether job's failed-target file explains its failure: GitHub completed the job with

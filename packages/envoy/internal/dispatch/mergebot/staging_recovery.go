@@ -14,8 +14,8 @@ type Recovery struct {
 	Works   []string // sorted job names
 }
 
-func recoveryOf(jobs []RunJob) Recovery {
-	restart := false
+func recoveryOf(jobs []RunJob, setupOnly map[int]string) Recovery {
+	restart, setup, test := false, false, false
 	for _, job := range jobs {
 		if job.Conclusion == "failure" && job.FailedInGroupsStep {
 			return Recovery{}
@@ -23,8 +23,21 @@ func recoveryOf(jobs []RunJob) Recovery {
 		if job.Conclusion == "cancelled" || lostStagingRunner(job) {
 			restart = true
 		}
+		if job.Conclusion != "failure" || job.Name == CIOKCheck || lostStagingRunner(job) {
+			continue
+		}
+		knownSetup := false
+		for _, name := range setupOnly {
+			knownSetup = knownSetup || name == job.Name
+		}
+		setup = setup || knownSetup
+		test = test || !knownSetup
 	}
-	if !restart {
+	// A setup failure must not turn an unexplained test failure into a rerun.
+	if setup && test {
+		return Recovery{}
+	}
+	if !restart && !setup {
 		return Recovery{}
 	}
 	var works []string
@@ -40,6 +53,73 @@ func recoveryOf(jobs []RunJob) Recovery {
 
 func lostStagingRunner(job RunJob) bool {
 	return job.Conclusion == "failure" && (job.Steps == 0 || job.FailedSteps == 0)
+}
+
+// These are workflow step identities, not words searched in a failure message.
+// Unnamed actions use GitHub's "Run <uses>" name, with the pinned ref removed.
+// Sources: ci.yaml and its ci-job-*, dispatch-browser and ci-image-build calls.
+var stagingSetupSteps = [...]string{
+	"Run actions/checkout",
+	"Run actions/setup-go",
+	"Run actions/setup-node",
+	"Run actions/cache/restore",
+	"Run actions/download-artifact",
+	"Run docker/login-action",
+	"Run ./.github/actions/setup-bun",
+	"Run ./.github/actions/setup-bazel",
+	"Run ./.github/actions/install-changie",
+	"Run ./.github/actions/install-claude-code",
+	"Run ./.github/actions/install-crane",
+	"Run ./.github/actions/install-docker-plugin",
+	"Run ./.github/actions/install-elan",
+	"Run ./.github/actions/install-gotestsum",
+	"Run ./.github/actions/install-helm",
+	"Run ./.github/actions/install-jj",
+	"Run ./.github/actions/install-omp",
+	"Run ./.github/actions/install-pulumi",
+	"Run ./.github/actions/install-uv",
+	"Set up Bazel",
+	"Set up Bazel for the selector harnesses",
+	"Setup Bun",
+	"Install dependencies",
+	"Install pinned Quint for model replay",
+	"Install Playwright Chromium",
+	"Install PostgreSQL 18, pgvector and pg_textsearch (the launcher's TestPGDisk tests)",
+	"Install the PostgreSQL 18 client (the API's restore test)",
+	"Install the Pulumi CLI",
+	"Install tmux",
+	"Install zsh",
+	"Install bazelisk and the Bazel .bazelversion names",
+	"Ensure patch and jq are installed",
+	"Run bun install --frozen-lockfile",
+	"Run bun install --frozen-lockfile --ignore-scripts",
+	"Pull test container images",
+	"Pull the NATS test container images",
+	"Pull the NATS and Postgres test container images",
+	"Pull the NATS, PgBouncer and PostgreSQL 16 test container images",
+	"Pre-pull the NATS image the reply-grant row runs",
+	"Pre-pull the NATS image the credential tests run",
+	"Download the binaries again, after a first attempt that did not complete",
+	"Download the dashboard again, after a first attempt that did not complete",
+	"Download every leg's blob report",
+	"Download the legs' Bazel test logs",
+	"Download the Go workspace's modules for legion-carry's offline build",
+	"Download the docker provider plugin the live tests install",
+	"Check out again, after a first attempt that did not complete",
+	"Fetch history for HEAD's contract entries in main's merge order",
+	"Fetch main's history and the release tags, without their files",
+	"Restore the Go fuzz corpus",
+	"Restore the first-rollout build",
+	"Restore the previous build",
+	"Fetch the base commits the daemon API contract check, ShellCheck and the quality report read",
+}
+
+// StagingSetupStep recognizes only the infrastructure steps recovery owns.
+func StagingSetupStep(name string) bool {
+	if strings.HasPrefix(name, "Run ") {
+		name, _, _ = strings.Cut(name, "@")
+	}
+	return slices.Contains(stagingSetupSteps[:], name)
 }
 
 // stagingRefOf admits only this staging's canonical two-level ref and a positive
