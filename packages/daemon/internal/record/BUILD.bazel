@@ -115,6 +115,7 @@ go_test(
         "defects_test.go",
         "design_news_store_test.go",
         "design_news_test.go",
+        "design_steps_value_test.go",
         "dispatch_issues_test.go",
         "export_test.go",
         "fact_writes_test.go",

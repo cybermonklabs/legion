@@ -532,7 +532,7 @@ func stepRef(key string, step record.DesignStep) string {
 // how a sender that holds only a decision's reference (record.ParkedDecision.Ref,
 // record.Notice.Ref) finds the step SupersedingApproval asks of (RefSuperseded).
 func refStep(key, ref string) (record.DesignStep, bool) {
-	for _, step := range record.DesignSteps {
+	for _, step := range record.DesignSteps() {
 		if stepRef(key, step) == ref {
 			return step, true
 		}

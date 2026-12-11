@@ -1031,7 +1031,7 @@ func (r *versionNewsLive) gatedSteps(key string) map[record.DesignStep]api.Gated
 // versionNewsSteps is gated steps as a note says them.
 func versionNewsSteps(views map[record.DesignStep]api.GatedStepView) string {
 	var said []string
-	for _, step := range record.DesignSteps {
+	for _, step := range record.DesignSteps() {
 		view, ok := views[step]
 		if !ok {
 			continue

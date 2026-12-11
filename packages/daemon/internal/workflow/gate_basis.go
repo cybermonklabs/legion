@@ -468,7 +468,7 @@ func (e *Engine) leaveBases(ctx context.Context, tx pgx.Tx, root record.Issue, s
 	if err := e.tellRestingLeft(ctx, tx, root, gates, status); err != nil {
 		return err
 	}
-	for _, step := range record.DesignSteps {
+	for _, step := range record.DesignSteps() {
 		gate, ok := gates[step]
 		if !ok || !e.gatesStep(step) || !gate.PendingOnBasis() {
 			continue
@@ -505,7 +505,7 @@ func (e *Engine) tellRestingLeft(ctx context.Context, tx pgx.Tx, root record.Iss
 	}
 	rests := map[string]*rest{}
 	var ancestors []string
-	for _, step := range record.DesignSteps {
+	for _, step := range record.DesignSteps() {
 		gate, ok := gates[step]
 		if !ok {
 			continue

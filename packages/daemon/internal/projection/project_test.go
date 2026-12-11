@@ -248,7 +248,7 @@ func (s projectionStore) AncestorsOf(_ context.Context, _ pgx.Tx, project string
 func (s projectionStore) GatesRestingOn(_ context.Context, _ pgx.Tx, ancestors ...string) ([]record.DesignGate, error) {
 	var resting []record.DesignGate
 	for _, issue := range slices.Sorted(maps.Keys(s.gates)) {
-		for _, step := range record.DesignSteps {
+		for _, step := range record.DesignSteps() {
 			gate, held := s.gates[issue][step]
 			if held && slices.ContainsFunc(ancestors, gate.RestsOnIssue) {
 				resting = append(resting, gate)
