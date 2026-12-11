@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -334,13 +336,19 @@ type childRun struct {
 // does, so a helper that outlived the stop would hold Run open the way git-remote-https does.
 func startChild(t *testing.T, script string, args ...string) childRun {
 	t.Helper()
+	return startChildWithConfigure(t, Configure, script, args...)
+}
+
+// startChildWithConfigure starts a child with the process-group configuration the caller supplies.
+func startChildWithConfigure(t *testing.T, configureCmd func(*exec.Cmd) func() bool, script string, args ...string) childRun {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, "sh", append([]string{"-c", script, "sh"}, args...)...)
 	cmd.Dir = filepath.Dir(args[0])
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
-	killed := Configure(cmd)
+	killed := configureCmd(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start the child: %v", err)
 	}
@@ -443,30 +451,45 @@ func TestAStoppedCommandGetsSIGTERMThenSIGKILLOverItsGroup(t *testing.T) {
 	}
 }
 
-// This is the issue itself, through the one package that stops a command. A git holds .git/index.lock
-// while it writes the index and removes it from its own signal handler; SIGKILL runs no handler, so
-// a git killed outright leaves that lock behind and every later git and jj of the repository fails
-// on it (dispatch://INFRA-3098). The child here stands in for that git: it takes a lock before it
-// reports that it is running, removes it on SIGTERM and leaves. The lock must be gone by the time
-// the run ends, and the run must end well inside the grace rather than at the end of it, which is
-// what tells a grace that ends as soon as the group is gone from one slept in full on every stop.
+// A git removes its index.lock from its SIGTERM handler; SIGKILL runs no handler. The child here
+// takes a lock before reporting that it is running, removes it on SIGTERM and exits. The lock must
+// be gone when the run ends, and the grace must end without sleeping its whole span. The fake
+// sleep holds the grace's own clock until the group is gone so a loaded machine's scheduling is
+// not counted as grace time.
 func TestAChildThatHandlesSIGTERMRemovesItsLockBeforeTheRunEnds(t *testing.T) {
 	dir := t.TempDir()
 	ready, lock := filepath.Join(dir, "ready"), filepath.Join(dir, "index.lock")
-	child := startChild(t, `: >"$2"; trap 'rm -f "$2"; exit 0' TERM; : >"$1"; `+childLives, ready, lock)
+	start := time.Unix(0, 0)
+	var fakeElapsed atomic.Int64
+	now := func() time.Time { return start.Add(time.Duration(fakeElapsed.Load())) }
+	child := startChildWithConfigure(t, func(cmd *exec.Cmd) func() bool {
+		var waitForGroup sync.Once
+		sleep := func(d time.Duration) {
+			waitForGroup.Do(func() {
+				deadline := time.Now().Add(StopGrace)
+				for !errors.Is(syscall.Kill(-cmd.Process.Pid, 0), syscall.ESRCH) {
+					if !time.Now().Before(deadline) {
+						t.Errorf("the child's group still exists after waiting %s of real time with the fake grace clock held", StopGrace)
+						return
+					}
+					time.Sleep(time.Millisecond)
+				}
+			})
+			fakeElapsed.Add(int64(d))
+		}
+		return configure(cmd, now, sleep)
+	}, `: >"$2"; trap 'rm -f "$2"; exit 0' TERM; : >"$1"; `+childLives, ready, lock)
 
-	stopped := time.Now()
 	child.stop()
 	err := child.wait(t, StopGrace+WaitDelay+loadSlack)
-	took := time.Since(stopped)
 
 	// The child took the lock before it reported that it was running, which startChild waited for,
 	// so a lock that is gone here is one the child's own SIGTERM handler removed.
 	if _, statErr := os.Stat(lock); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("the lock the child held is still there (%v) after the run ended: the stop gave it no SIGTERM to remove it on (Run = %v)", statErr, err)
 	}
-	if took > StopGrace/2 {
-		t.Errorf("the run ended %s after the stop, which is no sooner than half the %s grace: a child that leaves on its SIGTERM must end the grace, not sit out its whole span (Run = %v)", took, StopGrace, err)
+	if spent := time.Duration(fakeElapsed.Load()); spent >= StopGrace/2 {
+		t.Errorf("the grace spent %s on the fake clock, want less than half the %s grace: a child that leaves on its SIGTERM must end the grace, not sit out its whole span (Run = %v)", spent, StopGrace, err)
 	}
 	if !child.killed() {
 		t.Errorf("killed() = false for a command the end of its context stopped (Run = %v)", err)
