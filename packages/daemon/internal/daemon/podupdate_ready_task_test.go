@@ -206,6 +206,31 @@ func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
 	if held := rig.claimOf(worker).Pending; held == nil || held.Task != task {
 		t.Fatalf("the replacement holds %+v, want the unfinished phase task %q", held, task)
 	}
+	t.Run("an answer after the assignment retired preserves its completion", func(t *testing.T) {
+		rig, _ := aWorkerWithItsPhasesTask(t)
+		worker := claim.RoleImplementer
+		token := rig.tokens[worker]
+		delivery := rig.claimOf(worker).Pending.ID
+		rig.handle(worker, supervise.StreamTurnStart{Claim: token})
+		rig.handle(worker, supervise.StreamTurnEnd{Claim: token})
+		rig.handle(worker, supervise.StreamPromptResult{Claim: token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"})
+		rig.awaitClaim(worker, "the completed assignment to retire", func(c supervise.Claim) bool { return c.Pending == nil })
+		before, found, err := rig.st.ReadClaim(rig.ctx, token)
+		if err != nil || !found || !before.CompletedPhase.Matches(before.Session, 1, phase.Implementing, "", silenceEntry, before.WorkRevision) {
+			t.Fatalf("before the answer, stored claim = %+v, found %v, error %v; want the current completion", before, found, err)
+		}
+		rig.drifts(podUpdateDrift)
+		rig.tick()
+		rig.awaitRound(worker, podUpdateRound)
+		rig.signal(worker, "a1b2c3d")
+		after, found, err := rig.st.ReadClaim(rig.ctx, token)
+		if err != nil || !found || after.Pending != nil || after.WorkRevision != before.WorkRevision ||
+			after.CompletedPhase != before.CompletedPhase ||
+			!after.CompletedPhase.Matches(after.Session, 1, phase.Implementing, "", silenceEntry, after.WorkRevision) {
+			t.Fatalf("after the answer, stored claim = %+v, found %v, error %v; want the unchanged current completion %+v",
+				after, found, err, before.CompletedPhase)
+		}
+	})
 }
 
 // A completed assignment does not turn a worker waiting on another issue into a silent one,
