@@ -251,12 +251,16 @@ class _SearchDispatch(ReadOnlyDispatch):
             raise RunRefused("search answered 200 without an object")
         body = body or {}
         results = body.get("results") or []
+        candidate_receipt = None
         if status == 200 and result_hook is not None and not parameters.get("keywords_only") and results:
-            results = result_hook(parameters["q"], parameters.get("project"), results)
-        return started, {
+            results, candidate_receipt = result_hook(parameters["q"], parameters.get("project"), results)
+        receipt = {
             "at": at, "status": status, "took_ms": body.get("took_ms"), "wall_ms": wall_ms,
             "degraded": body.get("degraded"), "error": error_name,
-        }, [_result(row, rank) for rank, row in enumerate(results, 1)]
+        }
+        if candidate_receipt is not None:
+            receipt["candidate"] = candidate_receipt
+        return started, receipt, [_result(row, rank) for rank, row in enumerate(results, 1)]
 
 
 def _result(row, rank):

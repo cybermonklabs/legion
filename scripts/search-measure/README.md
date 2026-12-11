@@ -280,7 +280,7 @@ The run counts and names unjudged pairs under the same rules as refused pairs.
 
 ## Candidate result hooks
 
-Python callers of `quality_run.run_set` can pass the keyword-only `result_hook=quality_rerank.measurement_hook(candidate)`.
+Python callers of `quality_run.run_set` can pass the keyword-only `result_hook=quality_rerank.measurement_hook(candidate, model=..., deployment=..., timeout_ms=...)`.
 The default is `None`; the command-line actions do not select or call a candidate.
 The runner calls a hook only for a successful, nonempty full-search response, before removing result text.
 Keyword-only responses, empty results and failed attempts never call the hook.
@@ -292,13 +292,63 @@ Issue-owned hits use `owner.key` and `owner.title`; an issue document uses `arti
 Absent issue fields are empty strings, with no legacy issue-title fallback or extra reads.
 The candidate receives no result IDs, raw response object, caller context or judge context.
 
-The candidate returns a list of positions; omitted hits follow in their original order.
-An empty list, malformed container, duplicate, out-of-bounds position, boolean or other noninteger keeps the whole original order.
-A callback timeout, `OSError` or HTTP transport error also keeps the whole original order without recording the exception body.
+The candidate returns a list of positions or `quality_rerank.CandidateAnswer(positions, usage, request_count, http_status)`.
+Omitted hits follow in their original order.
+An empty list keeps the fused order; a malformed container, duplicate, out-of-bounds position, boolean or other noninteger records `invalid_order` and keeps the whole fused order.
+`usage` saves only finite nonnegative `billed_units`, `input_tokens`, `output_tokens`, `total_tokens` and `search_units`.
+Other usage fields are excluded.
+The hook takes the billed unit's name as explicit `billing_unit` metadata.
+Bare lists and raised exceptions have unknown usage and request count, not invented zero usage.
+Malformed numeric evidence records `invalid_response`; malformed positions and late answers still retain valid usage evidence.
+
+The hook returns `(results, receipt)` to the runner; a custom hook with no measurement receipt returns `(results, None)`.
 The runner maps positions back to the original hits, preserves identity, owner, score and block ID, then saves each hit through its existing text-free result serializer.
-The saved-run shape is unchanged, and query text, project call inputs and candidate payloads are not saved.
-This adapter includes no provider client or timeout enforcement and records no candidate timing, cost or failure receipt.
-Saved request times still describe the search request, not the candidate call; they are not complete candidate measurement evidence.
+It stores the receipt under that search request's `candidate` member, through the same `write_saved_run` and `read_saved_run` path as the ranked answers.
+Each receipt keeps model, deployment, capture timeout, observed wall time, outcome, a fixed safe error class, HTTP status/class, censoring, usage, request count and the applied positions.
+Exception messages, bodies, type names, URLs, credentials and candidate payloads are never copied into a receipt.
+Model, deployment and billing unit are caller-supplied metadata identifiers, not values extracted from an endpoint.
+Query text, project call inputs, titles, snippets, searcher context and judge context are not saved.
+With no hook, the saved-run shape is unchanged.
+Saved request times still describe only the search request; the nested candidate receipt times the candidate call separately.
+
+The callback owns its transport timeout enforcement.
+The hook records the explicit capture bound and keeps fused order on a callback timeout, a return at or beyond the bound, HTTP failure, other transport error or candidate exception.
+It does not interrupt a synchronous callback or register any provider client.
+
+`search_receipt(record)` selects only `id`, `embedder`, `text_version`, every step's `name`/`us`/`outcome`, `total_us`, `embed_us`, `less_embed_us`, `pipeline_version`, `status` and `http_status` from the existing search-record read shape.
+A caller can attach that result as a request's `search_record` member before saving the run.
+Private record fields, including words, callers, filters, results and opened hits, are excluded.
+The selector performs no network, item or database read.
+Receipt retrieval and correlation through a qualified runner are not implemented here; the selector and synthetic fixtures do not qualify a real copy response.
+
+`timing_summary(run)` reads saved candidate receipts and reports outcome counts, capture bounds and censoring.
+Its p95 uses successful uncapped observed times and the shared sorted-input nearest-rank helper, `analyze.percentile`.
+The helper interprets percentile fractions as decimal values and selects a sample without interpolation.
+The summary reports `complete: false` and `p95_ms: null` if any attempt was censored or no successful uncapped sample exists.
+Such a run is not a completed timing measurement.
+
+`replay_timeout(run, timeout_ms)` returns a separate in-memory saved run, never calls a candidate, and refuses a timeout above any capture bound or a second replay.
+Calls at or beyond the selected timeout use fused order; other failed calls retain fused order.
+The original positions reconstruct fused order without scores or item reads.
+Each receipt retains its measured outcome, observed time, HTTP status, usage and request count, with the applied timeout and outcome under `replay`.
+The result uses the existing saved-run writer and reader.
+A later selection caller must apply this replay before comparing saved tuning outcomes.
+
+`cost_summary(run, usage_source=..., price=..., volume=...)` uses actual `usage.billed_units` across every measured attempt, including failed, timed-out and replayed calls.
+`usage_source` identifies the saved measurement; `price` supplies `model`, `deployment`, `unit`, `usd`, `units` and `source`.
+The model, deployment and billing unit must match the receipts.
+`volume` supplies measured eligible candidate invocations as `calls`, the observation window in `window_s`, and `source`.
+Those calls are candidate invocations, not HTTP requests; a receipt's reported request count can include several HTTP requests.
+The cost per invocation is measured billed units times the supplied unit price, divided by measured attempts.
+Window and daily costs scale that value by the supplied calls and window; neither price nor daily traffic has a default.
+Unknown billing or request counts remain counted and make the estimate incomplete; partial costs are lower bounds.
+Timeout replay never removes billed units or requests.
+
+`capture(transport, model=..., deployment=..., timeout_ms=...)` records a callback returning `(http_status, decoded_body)`.
+The callback owns authentication, transport and decoding.
+The recorder keeps status/class, timing, safe failure class, model/deployment and nested JSON types only, with no object keys or scalar values.
+Type-only evidence cannot qualify a provider response parser.
+There is no provider registry, provider parser, capture CLI request, model selection or gate logic in this interface.
 
 ## Candidates for part (c)
 

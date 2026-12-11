@@ -14,6 +14,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+from measure_test import FakeClock
+
 import quality_judge
 import quality_score
 import score_set
@@ -25,8 +27,314 @@ from quality_score_test import STAMP, FixtureReads, answer
 from quality_set import read_set
 from quality_set_test import ISSUE, ITEM, agent, data, held_out, json_lines
 
+MEASUREMENT = {"model": "synthetic-model", "deployment": "synthetic-deployment", "timeout_ms": 60000}
+
 
 class CandidateMeasurementTest(unittest.TestCase):
+    def _measured_run(self, cases, *, timeout_ms=1000):
+        from quality_rerank import measurement_hook
+        from quality_run import run_set
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        qids = [qid for n in range(1, 1000) if not held_out(qid := f"A{n:03d}")][:len(cases)]
+        payload = data(*(agent(qid, text="PRIVATE_QUERY_SENTINEL", pool={ITEM: 3},
+                               opened=[ITEM], unreadable=[], **{"class": "exact"}) for qid in qids))
+        query_set = read_set(payload, ISSUE)
+        set_path, bearer, out = directory / "set.gz", directory / "bearer", directory / "run.gz"
+        set_path.write_bytes(payload)
+        bearer.write_text("PRIVATE_CREDENTIAL_SENTINEL", encoding="utf-8")
+        hits = [{"kind": "issue", "id": f"ACME-{number}", "rank": number,
+                 "owner": {"key": f"ACME-{number}", "title": "PRIVATE_TITLE_SENTINEL"},
+                 "snippet": "PRIVATE_SNIPPET_SENTINEL"} for number in (1, 2, 3)]
+        server = HTTPServer(("127.0.0.1", 0), SearchHandler)
+        self.addCleanup(server.server_close)
+        server.requests, server.answers = [], [(200, {"results": hits}) for _ in cases]
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        clock, calls = FakeClock(), []
+        attempts = iter(cases)
+
+        def candidate(query, project, documents):
+            seconds, answer = next(attempts)
+            calls.append(len(documents))
+            clock.sleep(seconds)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        hook = measurement_hook(candidate, model="synthetic-model", deployment="synthetic-deployment",
+                                timeout_ms=timeout_ms, billing_unit="search_unit", clock=clock.monotonic)
+        with patch.dict(os.environ, no_proxy="127.0.0.1"):
+            live = run_set(set_path, f"http://127.0.0.1:{server.server_port}", bearer, "full", 0,
+                           "candidate", out, limit=3, half="tuning", set_issue=ISSUE, result_hook=hook)
+        saved = read_saved_run(out, query_set=query_set)
+        self.assertEqual(saved, live)
+        self.assertEqual(calls, [3] * len(cases))
+        self.assertEqual(len(server.requests), len(cases))
+        self.assertEqual(server.answers, [])
+        self.assertEqual(set_path.read_bytes(), payload)
+        for sentinel in ("PRIVATE_QUERY_SENTINEL", "PRIVATE_CREDENTIAL_SENTINEL",
+                         "PRIVATE_TITLE_SENTINEL", "PRIVATE_SNIPPET_SENTINEL"):
+            self.assertNotIn(sentinel.encode(), gzip.decompress(out.read_bytes()))
+        return saved, out, calls
+
+    def test_timeout_errors_and_usage_survive_replay(self):
+        import urllib.error
+
+        from quality_rerank import CandidateAnswer, replay_timeout, timing_summary
+        from quality_run import RunRefused
+
+        private = "PRIVATE_PROVIDER_SECRET_SENTINEL"
+        saved, out, calls = self._measured_run([
+            (.125, CandidateAnswer([2, 0], {"billed_units": 2, "input_tokens": 100,
+                                          "output_tokens": 20, private: private}, 1, 200)),
+            (.75, CandidateAnswer([2, 0], {"billed_units": 4}, 2, 200)),
+            (.5, TimeoutError(private)),
+            (.25, OSError(private)),
+            (.25, CandidateAnswer([2, 2], {"billed_units": 6}, 1, 200)),
+            (.125, urllib.error.HTTPError(f"https://example.invalid/{private}", 429, private,
+                                          {"Authorization": private}, io.BytesIO(private.encode()))),
+            (.25, CandidateAnswer([2, 0], {"billed_units": 8}, 1, 503)),
+            (.125, RuntimeError(private)),
+            (1.25, CandidateAnswer([2, 0], {"billed_units": 10}, 1, 200)),
+        ])
+        receipts = [line["requests"][0]["candidate"] for line in saved.lines]
+        self.assertEqual([receipt["outcome"] for receipt in receipts],
+                         ["ok", "ok", "timeout", "transport_error", "invalid_order",
+                          "http_error", "http_error", "candidate_error", "timeout"])
+        self.assertEqual([receipt["wall_ms"] for receipt in receipts],
+                         [125, 750, 500, 250, 250, 125, 250, 125, 1250])
+        self.assertEqual([receipt["http_class"] for receipt in receipts],
+                         ["2xx", "2xx", None, None, "2xx", "4xx", "5xx", None, "2xx"])
+        self.assertEqual(receipts[0]["usage"], {"billed_units": 2, "input_tokens": 100, "output_tokens": 20})
+        self.assertEqual([receipt["error_class"] for receipt in receipts],
+                         [None, None, "timeout", "transport", "invalid_order", "http", "http", "candidate", None])
+        self.assertEqual([receipt["positions"] for receipt in receipts],
+                         [[2, 0, 1], [2, 0, 1], *([[0, 1, 2]] * 7)])
+        fused = ["ACME-1", "ACME-2", "ACME-3"]
+        self.assertEqual([[hit["id"] for hit in line["results"]] for line in saved.lines],
+                         [["ACME-3", "ACME-1", "ACME-2"]] * 2 + [fused] * 7)
+        self.assertEqual(timing_summary(saved), {
+            "attempts": 9, "successful_uncapped": 2, "censored": 2, "capture_bounds_ms": [1000],
+            "outcomes": {"candidate_error": 1, "http_error": 2, "invalid_order": 1,
+                         "ok": 2, "timeout": 2, "transport_error": 1},
+            "complete": False, "p95_ms": None,
+        })
+        replayed = replay_timeout(saved, 500)
+        replay_path = out.with_name("replayed.gz")
+        write_saved_run(replay_path, replayed.header, replayed.lines)
+        replayed = read_saved_run(replay_path)
+        self.assertEqual([[hit["id"] for hit in line["results"]] for line in replayed.lines],
+                         [["ACME-3", "ACME-1", "ACME-2"]] + [fused] * 8)
+        for before, line in zip(receipts, replayed.lines):
+            after = line["requests"][0]["candidate"]
+            self.assertEqual({key: after[key] for key in before}, before)
+            self.assertEqual([hit["rank"] for hit in line["results"]], [1, 2, 3])
+            self.assertEqual(after["replay"]["timeout_ms"], 500)
+        self.assertEqual([line["requests"][0]["candidate"]["replay"]["outcome"] for line in replayed.lines],
+                         ["ok", "timeout", "timeout", "transport_error", "invalid_order",
+                          "http_error", "http_error", "candidate_error", "timeout"])
+        self.assertEqual(timing_summary(replayed), timing_summary(saved))
+        self.assertEqual(calls, [3] * 9, "timeout replay called the candidate")
+        self.assertEqual(read_saved_run(out), saved, "replay changed the measured run")
+        self.assertNotIn(private.encode(), gzip.decompress(replay_path.read_bytes()))
+        with self.assertRaises(RunRefused):
+            replay_timeout(saved, 1001)
+        with self.assertRaises(RunRefused):
+            replay_timeout(replayed, 250)
+
+        complete, _, _ = self._measured_run([((number + 1) / 32, [2, 0]) for number in range(21)])
+        # Sorted times are 31.25, 62.5, ..., 656.25 ms; rank ceil(.95 * 21) = 20 is 625 ms.
+        self.assertEqual(timing_summary(complete), {
+            "attempts": 21, "successful_uncapped": 21, "censored": 0, "capture_bounds_ms": [1000],
+            "outcomes": {"ok": 21}, "complete": True, "p95_ms": 625,
+        })
+        failed, _, _ = self._measured_run([(.125, OSError(private))])
+        self.assertEqual(timing_summary(failed), {
+            "attempts": 1, "successful_uncapped": 0, "censored": 0, "capture_bounds_ms": [1000],
+            "outcomes": {"transport_error": 1}, "complete": False, "p95_ms": None,
+        })
+
+    def test_timing_summary_uses_nearest_rank_for_twenty_successful_calls(self):
+        from quality_rerank import timing_summary
+
+        saved, _, _ = self._measured_run([(number / 32, [2, 0]) for number in range(1, 21)])
+        # Sorted times are 31.25, 62.5, ..., 625 ms; rank 19 is 593.75 ms.
+        self.assertEqual(timing_summary(saved), {
+            "attempts": 20, "successful_uncapped": 20, "censored": 0, "capture_bounds_ms": [1000],
+            "outcomes": {"ok": 20}, "complete": True, "p95_ms": 593.75,
+        })
+
+    def test_receipts_include_vector_set_and_all_step_times(self):
+        from quality_rerank import replay_timeout, search_receipt
+        from quality_run import RunRefused
+
+        private = "PRIVATE_SEARCH_RECORD_SENTINEL"
+        steps = [
+            {"name": "keys", "us": 5, "outcome": "ok"},
+            {"name": "numnode", "us": 7, "outcome": "ok"},
+            {"name": "embed", "us": 100, "outcome": "ok"},
+            {"name": "statement", "us": 500, "outcome": "timed_out"},
+            {"name": "keyword_fallback", "us": 200, "outcome": "ok"},
+            {"name": "rarest_words", "us": 11, "outcome": "ok"},
+            {"name": "broadened_statement", "us": 150, "outcome": "ok"},
+            {"name": "post_marks", "us": 13, "outcome": "ok"},
+            {"name": "asks_at_cut", "us": 17, "outcome": "ok"},
+            {"name": "display", "us": 19, "outcome": "ok"},
+        ]
+        record = {
+            "id": "00000000-0000-0000-0000-000000000001", "embedder": "synthetic-vector-set",
+            "text_version": 7, "steps": [dict(step, private=private) for step in steps],
+            "total_us": 1200, "embed_us": 100, "less_embed_us": 1100,
+            "pipeline_version": "synthetic-pipeline-v1", "status": "ok", "http_status": 200,
+            "words": private, "caller_id": private, "caller_kind": private, "client": private,
+            "filters": {"project": private}, "results": [{"title": private}], "opened_hits": [private],
+        }
+        saved, out, _ = self._measured_run([(.125, [2, 0])])
+        saved.lines[0]["requests"][0]["search_record"] = search_receipt(record)
+        write_saved_run(out, saved.header, saved.lines)
+        saved = read_saved_run(out)
+        replayed = replay_timeout(saved, 500)
+        replay_path = out.with_name("search-replay.gz")
+        write_saved_run(replay_path, replayed.header, replayed.lines)
+        receipt = read_saved_run(replay_path).lines[0]["requests"][0]["search_record"]
+        self.assertEqual(receipt, {
+            "id": "00000000-0000-0000-0000-000000000001", "embedder": "synthetic-vector-set",
+            "text_version": 7, "steps": steps, "total_us": 1200, "embed_us": 100,
+            "less_embed_us": 1100, "pipeline_version": "synthetic-pipeline-v1",
+            "status": "ok", "http_status": 200,
+        })
+        self.assertEqual(sum(step["us"] for step in receipt["steps"]), 1022)
+        self.assertEqual(receipt["total_us"] - receipt["embed_us"], receipt["less_embed_us"])
+        self.assertNotIn(private.encode(), gzip.decompress(replay_path.read_bytes()))
+        for invalid in (-1, True, float("nan"), float("inf")):
+            with self.subTest(step_time=invalid), self.assertRaises(RunRefused):
+                search_receipt(dict(record, steps=[dict(steps[0], us=invalid)]))
+
+    def test_cost_uses_billed_units_volume_window_and_price_source(self):
+        from quality_rerank import CandidateAnswer, cost_summary, replay_timeout
+        from quality_run import RunRefused
+
+        saved, out, _ = self._measured_run([
+            (.125, CandidateAnswer([2, 0], {"billed_units": 2, "input_tokens": 99999}, 1, 200)),
+            (.75, CandidateAnswer([2, 0], {"billed_units": 6}, 2, 200)),
+            (.25, CandidateAnswer([2, 2], {"billed_units": 4}, 1, 200)),
+            (.25, CandidateAnswer([2, 0], {"billed_units": 8}, 1, 429)),
+        ])
+        price = {"unit": "search_unit", "usd": 3, "units": 1000, "source": "synthetic-price-v1",
+                 "model": "synthetic-model", "deployment": "synthetic-deployment"}
+        volume = {"calls": 1200, "window_s": 172800, "source": "synthetic-two-day-window"}
+        options = {"price": price, "volume": volume, "usage_source": "synthetic-saved-run-v1"}
+        cost = cost_summary(saved, **options)
+        self.assertEqual({key: cost[key] for key in (
+            "attempts", "request_count", "unknown_request_counts", "unknown_billed_units",
+            "billed_units", "complete", "price", "volume", "usage_source")}, {
+                "attempts": 4, "request_count": 5, "unknown_request_counts": 0, "unknown_billed_units": 0,
+                "billed_units": 20, "complete": True, **options,
+            })
+        # 20 units * $3/1000 = $.06; $.06/4 attempts * 1200 calls = $18 in two days, $9/day.
+        self.assertAlmostEqual(cost["measured_usd"], .06)
+        self.assertAlmostEqual(cost["usd_per_call"], .015)
+        self.assertAlmostEqual(cost["usd_per_window"], 18)
+        self.assertAlmostEqual(cost["usd_per_day"], 9)
+        replayed = replay_timeout(saved, 500)
+        replay_path = out.with_name("cost-replay.gz")
+        write_saved_run(replay_path, replayed.header, replayed.lines)
+        self.assertEqual(cost_summary(read_saved_run(replay_path), **options), cost)
+        changed_price = cost_summary(saved, **(options | {"price": dict(price, usd=6, source="synthetic-price-v2")}))
+        self.assertAlmostEqual(changed_price["usd_per_day"], 18)
+        self.assertEqual(changed_price["price"]["source"], "synthetic-price-v2")
+        one_day = cost_summary(saved, **(options | {"volume": dict(volume, window_s=86400)}))
+        self.assertAlmostEqual(one_day["usd_per_day"], 18)
+        unknown, _, _ = self._measured_run([(.125, TimeoutError("PRIVATE_FAILURE"))])
+        partial = cost_summary(unknown, **options)
+        self.assertEqual((partial["attempts"], partial["unknown_billed_units"],
+                          partial["unknown_request_counts"], partial["complete"]), (1, 1, 1, False))
+        for field, values in (("usd", (-1, True, float("nan"), float("inf"))), ("units", (0, -1))):
+            for invalid in values:
+                with self.subTest(price_field=field, value=invalid), self.assertRaises(RunRefused):
+                    cost_summary(saved, **(options | {"price": dict(price, **{field: invalid})}))
+        for changes in ({"calls": -1}, {"calls": True}, {"calls": float("inf")},
+                        {"window_s": 0}, {"window_s": float("nan")}, {"source": ""}):
+            with self.subTest(volume=changes), self.assertRaises(RunRefused):
+                cost_summary(saved, **(options | {"volume": volume | changes}))
+        for changes in ({"source": ""}, {"unit": "different_unit"}, {"model": "different-model"}):
+            with self.subTest(price=changes), self.assertRaises(RunRefused):
+                cost_summary(saved, **(options | {"price": price | changes}))
+
+    def test_capture_records_status_timing_without_credentials(self):
+        import urllib.error
+
+        from quality_rerank import CandidateAnswer, capture, measurement_hook
+        from quality_run import RunRefused
+
+        private = "PRIVATE_CAPTURE_CREDENTIAL_SENTINEL"
+        clock, calls = FakeClock(), []
+
+        def transport():
+            # A closure may hold credentials and endpoints; the recorder must never inspect it.
+            headers, endpoint = {"Authorization": private}, f"https://example.invalid/{private}"
+            calls.append((headers, endpoint))
+            clock.sleep(.25)
+            return 429, {private: private, "results": [{"index": 1, "text": private}]}
+
+        options = {"model": "synthetic-model", "deployment": "synthetic-deployment",
+                   "timeout_ms": 1000, "clock": clock.monotonic}
+        receipt = capture(transport, **options)
+        self.assertEqual(receipt, {
+            "model": "synthetic-model", "deployment": "synthetic-deployment", "timeout_ms": 1000,
+            "wall_ms": 250, "http_status": 429, "http_class": "4xx", "outcome": "http_error",
+            "error_class": "http", "censored": False, "usage": {}, "request_count": None,
+            "response_shape": {"type": "object", "items": [
+                {"type": "array", "items": [{"type": "object", "items": [
+                    {"type": "number"}, {"type": "string"}]}]}, {"type": "string"}]},
+        })
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn(private, json.dumps(receipt))
+        for error, outcome, status, elapsed in (
+            (TimeoutError(private), "timeout", None, 125),
+            (OSError(private), "transport_error", None, 125),
+            (urllib.error.HTTPError(f"https://example.invalid/{private}", 503, private,
+                                    {"Authorization": private}, io.BytesIO(private.encode())),
+             "http_error", 503, 125),
+        ):
+            def fault():
+                clock.sleep(.125)
+                raise error
+
+            failed = capture(fault, **options)
+            self.assertEqual((failed["outcome"], failed["http_status"], failed["wall_ms"],
+                              failed["censored"], failed["response_shape"]),
+                             (outcome, status, elapsed, outcome == "timeout", None))
+            self.assertNotIn(private, json.dumps(failed))
+        for invalid in (0, -1, True, float("nan"), float("inf")):
+            with self.subTest(timeout=invalid), self.assertRaises(RunRefused):
+                capture(transport, **(options | {"timeout_ms": invalid}))
+        for field in ("billed_units", "request_count"):
+            for invalid in (-1, True, float("nan"), float("inf")):
+                def malformed(_query, _project, _documents):
+                    return CandidateAnswer([1], {field: invalid} if field == "billed_units" else {},
+                                           invalid if field == "request_count" else 1, 200)
+
+                hook = measurement_hook(malformed, **options)
+                results, failed = hook("PRIVATE_QUERY", None, [{"kind": "issue"}, {"kind": "issue"}])
+                self.assertEqual((failed["outcome"], failed["usage"], failed["positions"]),
+                                 ("invalid_response", {}, [0, 1]))
+                self.assertEqual(results, [{"kind": "issue"}, {"kind": "issue"}])
+
+        def partially_malformed(_query, _project, _documents):
+            return CandidateAnswer([1], {"billed_units": 3, "total_tokens": float("nan")}, 2, 429)
+
+        hook = measurement_hook(partially_malformed, **options)
+        _, failed = hook("PRIVATE_QUERY", None, [{"kind": "issue"}, {"kind": "issue"}])
+        self.assertEqual((failed["outcome"], failed["usage"], failed["request_count"],
+                          failed["http_status"], failed["http_class"], failed["positions"]),
+                         ("invalid_response", {"billed_units": 3}, 2, 429, "4xx", [0, 1]))
+        with self.assertRaises(RunRefused):
+            capture(lambda: (200, {}), **(options | {"clock": iter((1, 0)).__next__}))
+
     def test_exact_live_payload_and_sanitized_saved_answers(self):
         from quality_rerank import measurement_hook
         from quality_run import run_set
@@ -110,7 +418,7 @@ class CandidateMeasurementTest(unittest.TestCase):
         with patch.dict(os.environ, no_proxy="127.0.0.1"):
             live = run_set(set_path, f"http://127.0.0.1:{server.server_port}", bearer, "full", 0,
                            "candidate", out, limit=4, half="tuning", set_issue=ISSUE,
-                           result_hook=measurement_hook(candidate))
+                           result_hook=measurement_hook(candidate, **MEASUREMENT))
         saved = read_saved_run(out, query_set=query_set)
         self.assertEqual(saved, live)
         self.assertEqual(calls, [("parcel delivery", "ACME", expected_payload)])
@@ -203,7 +511,7 @@ class CandidateMeasurementTest(unittest.TestCase):
                 out = directory / f"{name}.gz"
                 live = run_set(set_path, f"http://127.0.0.1:{server.server_port}", bearer, "full", 0,
                                "candidate", out, limit=4, half="tuning", set_issue=ISSUE,
-                               result_hook=measurement_hook(candidate))
+                               result_hook=measurement_hook(candidate, **MEASUREMENT))
                 saved = read_saved_run(out, query_set=query_set)
                 self.assertEqual(saved, live)
                 self.assertEqual(calls, ["parcel delivery"])
@@ -261,7 +569,7 @@ class CandidateMeasurementTest(unittest.TestCase):
 
                 def result_hook(query, project, results):
                     calls.append((query, project, list(results)))
-                    return list(reversed(results))
+                    return list(reversed(results)), None
 
                 server.requests.clear()
                 server.answers = list(answers)
@@ -352,7 +660,7 @@ class CandidateMeasurementTest(unittest.TestCase):
                 with redirect_stdout(stdout), redirect_stderr(stderr):
                     live = run_set(set_path, f"http://127.0.0.1:{server.server_port}", bearer, "full", 0,
                                    "candidate", out, limit=2, half="tuning", set_issue=ISSUE,
-                                   result_hook=measurement_hook(candidate))
+                                   result_hook=measurement_hook(candidate, **MEASUREMENT))
                 saved = read_saved_run(out, query_set=query_set)
                 self.assertEqual(saved, live)
                 self.assertEqual(calls, [("parcel delivery", "ACME")])
