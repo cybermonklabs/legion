@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // Build mode is the only path that invokes a compiler. Each run owns its stack,
@@ -75,6 +76,9 @@ func TestCipherdPageAccountingProcess(t *testing.T) {
 	if admin == "" {
 		t.Fatal("PAGE_ACCOUNTING_POSTGRES_URL or LEGION_TEST_PG_DSN must name a disposable PostgreSQL server")
 	}
+	if label == "head" {
+		pageAccountingEpochPreflight(t, e, inputs, out, admin)
+	}
 	t.Setenv("PENDING_POSTGRES_URL", admin)
 	unjudged := false
 	front := pendingNewFront(t)
@@ -103,6 +107,7 @@ func TestCipherdPageAccountingProcess(t *testing.T) {
 	e.write(t, map[string]any{"kind": "postgres", "version": version})
 	access := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{"PRIV": {Visibility: "private", Owner: "carol@example.com"}}, map[string]string{"alice@example.com": "full", "ada@example.com": "full", "carol@example.com": "full", "hidden-viewer@example.com": "full", "boundary-viewer@example.com": "full", "terminal-viewer@example.com": "full", "queue-viewer@example.com": "full", "restricted-viewer@example.com": "restricted", wiredMember: "full", wiredOutsider: "full"})
 	s := &pageAccountingSuite{e: e, stack: stack, db: db, inputs: inputs, out: out, access: access, pods: pods, pod: pod, public: stack.exports["AGENT_SECRETS_URL"], dsn: dsn}
+	s.sourcePID = pid
 	s.configure(t)
 	s.source(t)
 	s.corpus(t)
@@ -231,6 +236,11 @@ type pageAccountingSuite struct {
 	accessURL                                                                       string
 	visibilityActive                                                                atomic.Bool
 	visibilityOpen                                                                  atomic.Bool
+	peerStarted                                                                     time.Time
+	epoch                                                                           *pageAccountingEpoch
+	guard                                                                           *pageAccountingGuard
+	configuration                                                                   string
+	sourcePID                                                                       int
 	visibilityChecks                                                                atomic.Int64
 	// complete is the in-process complete reader of the measured broker (completeReader), built
 	// from completeEnv, closeComplete releases it, and approveURL is the approve_url that broker
@@ -259,11 +269,16 @@ func (s *pageAccountingSuite) start(t *testing.T, dsn string) {
 	t.Helper()
 	env := s.brokerEnv(pageAccountingDSN(t, dsn, "page-accounting-reader"))
 	cmd := exec.Command(filepath.Join(s.inputs, "bin/broker"))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Env = pendingEnv(t)
 	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
+	if err := s.db.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&s.peerStarted); err != nil {
+		t.Fatal(err)
+	}
 	s.broker = &brokerProcess{Process: cmdtest.Start(t, "page-accounting actual broker", cmd)}
+	s.e.write(t, map[string]any{"kind": "peer-process-started", "driver": pageAccountingProcessIdentity(t, os.Getpid()), "peer": pageAccountingProcessIdentity(t, s.broker.Cmd.Process.Pid)})
 	p := s.broker
 	t.Cleanup(func() {
 		select {
@@ -320,8 +335,16 @@ func (s *pageAccountingSuite) completeReader(t *testing.T, env map[string]string
 }
 func (s *pageAccountingSuite) stop(t *testing.T) {
 	t.Helper()
+	s.releaseGuard(t)
 	if s.broker != nil {
+		driver := pageAccountingProcessIdentity(t, os.Getpid())
+		peer := pageAccountingProcessIdentity(t, s.broker.Cmd.Process.Pid)
+		s.e.write(t, map[string]any{"kind": "peer-process-stopping", "driver": driver, "parent": pageAccountingProcessIdentity(t, os.Getppid()), "peer": peer})
+		if peer["pgid"] != strconv.Itoa(s.broker.Cmd.Process.Pid) || peer["pgid"] == driver["pgid"] {
+			t.Fatal("owned peer must have a process group separate from the driver")
+		}
 		membershipStopBroker(t, s.broker)
+		s.e.write(t, map[string]any{"kind": "peer-process-stopped", "pid": s.broker.Cmd.Process.Pid, "native_exit": s.broker.Cmd.ProcessState.ExitCode(), "output": s.broker.Log()})
 		s.broker = nil
 	}
 	if s.nonce != nil {
@@ -347,40 +370,52 @@ func (s *pageAccountingSuite) migrate(t *testing.T) {
 	}
 }
 func (s *pageAccountingSuite) measureScale(t *testing.T, scale string) {
+	t.Helper()
 	s.scale = scale
-	u, err := url.Parse(s.dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.relay, err = pgrelay.StartCapture(t, s.dsn, strings.TrimPrefix(u.Path, "/"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	relayURL, err := s.relay.URL(s.dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.start(t, relayURL)
-	s.nonce = membershipConnect(t, relayURL)
-	s.awaitSweep(t)
-	s.restoreSource(t)
-	for _, phase := range []string{"post_write_pre_vacuum", "post_vacuum"} {
-		s.physical = phase
-		if phase == "post_vacuum" {
-			s.vacuum(t)
+	// Each peer may commit real expiry work after its guard is released. Never
+	// restore that polluted database for another configuration or scale.
+	template := s.copySource(t)
+	sourceDSN, sourceDB := s.dsn, s.db
+	for _, configuration := range []string{"primary", "anyone_queue"} {
+		s.configuration = configuration
+		s.dsn = testdb.DatabaseOn(t, sourceDSN, template, "page_accounting_epoch")
+		s.db = membershipConnect(t, s.dsn)
+		// The boot sweep must finish successfully, not roll back on the obsolete
+		// cancellation events that staging will narrowly normalize.
+		membershipSQL(t, s.db, `update requests r set state='cancelled',decided_at=coalesce(r.decided_at,clock_timestamp()) from page_accounting_source_checkpoint c where r.id=c.id and r.state='pending'`)
+		s.reader(t)
+		s.stageEpoch(t)
+		s.acquireGuard(t)
+		for _, phase := range []string{"post_write_pre_vacuum", "post_vacuum"} {
+			s.physical = phase
+			if phase == "post_vacuum" {
+				s.vacuum(t)
+			}
+			if s.e.label == "head" {
+				s.matrix(t)
+			} else if configuration == "primary" && !slices.Contains([]string{"delete_overdue_membership_on_dismiss", "delay_interval_until_sweep", "disable_old_writer_trigger", "stale_backfill_resurrect"}, s.e.label) {
+				s.controlPage(t)
+			}
 		}
-		if s.e.label == "head" {
-			s.matrix(t)
-		} else if !slices.Contains([]string{"delete_overdue_membership_on_dismiss", "delay_interval_until_sweep", "disable_old_writer_trigger", "stale_backfill_resurrect"}, s.e.label) {
-			s.controlPage(t)
+		s.releaseGuard(t)
+		s.epoch = nil
+		s.stop(t)
+		ctx, cancel := testdb.DropContext(t)
+		if err := s.db.Close(ctx); err != nil {
+			t.Fatal(err)
 		}
+		cancel()
 	}
-	s.stop(t)
+	s.dsn, s.db, s.configuration = sourceDSN, sourceDB, ""
 }
 
 func (s *pageAccountingSuite) call(t *testing.T, scenario, login string, states []string, after string, limit int) (wire.PendingResponse, pageAccountingBatch, float64, bool) {
 	t.Helper()
 	s.e.calls++
+	witnessBefore, witnessOK := s.observeEpoch(t, "before")
+	if !witnessOK {
+		return wire.PendingResponse{}, pageAccountingBatch{}, 0, false
+	}
 	physicalBefore := s.physicalState(t)
 	query := pendingQuery(login, states, strconv.Itoa(limit))
 	if after != "" {
@@ -407,6 +442,7 @@ func (s *pageAccountingSuite) call(t *testing.T, scenario, login string, states 
 	if _, err := s.nonce.Exec(t.Context(), end); err != nil {
 		t.Fatal(err)
 	}
+	witnessAfter, witnessOK := s.observeEpoch(t, "after")
 	capture, err := s.relay.Snapshot().Window(begin, end)
 	if err != nil {
 		t.Fatal("incomplete nonce-bounded capture: ", err)
@@ -423,13 +459,13 @@ func (s *pageAccountingSuite) call(t *testing.T, scenario, login string, states 
 		s.e.fail(t, "relayed_deadline", fmt.Sprintf("call %d took %g seconds", s.e.calls, elapsed))
 	}
 	batch, traceErr := pageAccountingTrace(capture, limit)
-	ok := s.e.check(t, traceErr)
+	ok := s.e.check(t, traceErr) && witnessOK
 	if s.visibilityOpen.Load() {
 		s.e.fail(t, "visibility_snapshot", "a visibility RPC overlapped an open broker transaction")
 		ok = false
 	}
 	s.e.write(t, map[string]any{"kind": "visibility-transaction-boundary", "call": s.e.calls, "external_questions": s.visibilityChecks.Load(), "transaction_closed": !s.visibilityOpen.Load()})
-	s.e.write(t, map[string]any{"kind": "http-page", "call": s.e.calls, "scenario": scenario, "scale": s.scale, "physical": s.physical, "physical_before": physicalBefore, "physical_after": s.physicalState(t), "query": query, "status": status, "transport_failed": fetchErr != nil, "response": json.RawMessage(raw), "response_seconds": elapsed, "wire_file": packet + "-wire.json", "batch": batch})
+	s.e.write(t, map[string]any{"kind": "http-page", "call": s.e.calls, "scenario": scenario, "scale": s.scale, "configuration": s.configuration, "physical": s.physical, "physical_before": physicalBefore, "physical_after": s.physicalState(t), "witness_before": witnessBefore, "witness_after": witnessAfter, "query": query, "status": status, "transport_failed": fetchErr != nil, "response": json.RawMessage(raw), "response_seconds": elapsed, "wire_file": packet + "-wire.json", "batch": batch})
 	if fetchErr != nil || status != 200 || !decoded || !relayed && answer.NextAfter == nil || relayed && answer.NextAfter != nil {
 		s.e.fail(t, "http_page", "actual explicit page did not return a complete successful envelope")
 		ok = false
@@ -455,6 +491,8 @@ func (s *pageAccountingSuite) call(t *testing.T, scenario, login string, states 
 		s.e.write(t, map[string]any{"kind": "page-accounting", "call": s.e.calls, "scenario": scenario, "scale": s.scale, "physical": s.physical, "mode": mode.name, "warmups": mode.warmups, "approver_fanout": len(batch.Approvers), "group_fanout": max(0, len(batch.Approvers)-2), "response_seconds": elapsed, "counts": counts})
 		reportedTotal = max(reportedTotal, counts.T)
 	}
+	_, finalWitnessOK := s.observeEpoch(t, "after-accounting-replay")
+	ok = finalWitnessOK && ok
 	return answer, batch, reportedTotal, ok
 }
 

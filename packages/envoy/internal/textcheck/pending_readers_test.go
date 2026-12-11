@@ -191,8 +191,8 @@ var pendingReaderContracts = []callerRow{
 		why:   "not readers: schema names/query declarations, v1-only route compatibility fixture and visual-shot allowlist describe the complete Dispatch relay without fetching or truncating it",
 	},
 	{
-		files: pendingFiles("packages/envoy/cmd/cipherd/", `page_accounting_process_test.go page_accounting_process_matrix_test.go`),
-		tests: []namedTest{goTest("packages/envoy/cmd/cipherd", "TestCipherdPageAccountingProcess")},
+		files: pendingFiles("packages/envoy/cmd/cipherd/", `page_accounting_process_test.go page_accounting_process_matrix_test.go page_accounting_process_writers_test.go`),
+		tests: []namedTest{goTest("packages/envoy/cmd/cipherd", "TestCipherdPageAccountingProcess"), goTest("packages/envoy/cmd/cipherd", "TestPageAccountingEpochControls")},
 		why:   "tagged actual-process accounting readers: nonce-bounded wire capture, distinct candidate and full loading-envelope budgets, independent authoritative visibility/cursor equality, hidden-prefix traversal and same-head membership-migrate reference; no deployed reader",
 	},
 	{

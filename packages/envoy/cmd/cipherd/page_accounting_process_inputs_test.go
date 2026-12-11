@@ -138,3 +138,24 @@ func pageAccountingLoad(t *testing.T, root, inputs, label string) pageAccounting
 	}
 	return m
 }
+
+// The retained real-peer controls run before loading the large corpus. A build
+// or numeric-validator pass cannot stand in for their runtime evidence.
+func pageAccountingEpochPreflight(t *testing.T, e *pageAccountingEvidence, inputs, out, admin string) {
+	t.Helper()
+	controlOut := filepath.Join(out, "epoch-controls")
+	cmd := exec.Command(filepath.Join(inputs, "bin/driver"), "-test.run=^TestPageAccountingEpochControls$", "-test.count=1", "-test.parallel=1", "-test.timeout=150s", "-test.v")
+	cmd.Env = append(pendingEnv(t), "AUDIT_BINARIES="+filepath.Join(inputs, "bin"), "PAGE_ACCOUNTING_GUARD_CAPTURE="+controlOut, "BROKER_TEST_DATABASE_URL="+admin)
+	raw, err := cmd.CombinedOutput()
+	exit := -1
+	if cmd.ProcessState != nil {
+		exit = cmd.ProcessState.ExitCode()
+	}
+	if writeErr := os.WriteFile(filepath.Join(out, "epoch-controls.log"), raw, 0600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	e.write(t, map[string]any{"kind": "epoch-validity-controls", "command": cmd.Args, "exit_code": exit, "output_file": "epoch-controls.log", "raw_evidence": filepath.Join(controlOut, "epoch-controls.jsonl")})
+	if err != nil {
+		t.Fatal("real-peer epoch validity controls failed; retained output: ", filepath.Join(out, "epoch-controls.log"))
+	}
+}
