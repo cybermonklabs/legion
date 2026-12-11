@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
-// daily compares only native test evidence from two BEP files. The first invocation may
+// daily compares only native test evidence from two different BEP invocations. The first may
 // read a cache and, as a normal CI invocation, may test targets outside the list; the second
 // must execute every requested test and nothing else. Neither the uploader's input keys and
 // index nor execution logs and downloaded test reports are inputs to this command.
@@ -35,10 +35,11 @@ func newDaily(stdout io.Writer) *cobra.Command {
 		Use:   "daily --cached-bep FILE --fresh-bep FILE --suite NAME --target LABEL [--target LABEL ...] --artifacts DIR",
 		Short: "Compare two BEP files and keep each target's cached and fresh evidence",
 		Long: "Compare the native test summaries and every run, shard and attempt of the authoritative, repeatable --target list in two JSON-lines BEP files. " +
+			"The files must have different BuildStarted UUIDs; replaying one invocation fails. " +
 			"The first invocation may read a cache and may also test targets outside the list; any test outside the list or any local or remote test-result reuse in the second invocation fails the comparison. " +
 			"Matching non-pass statuses may agree. Missing, malformed or incomplete evidence fails. " +
 			"--suite is an artifact namespace, not a target selector. Targets must be explicit main-workspace labels (//package:target). " +
-			"Keep each pair and its comparison at DIR/NAME/<package>/<target>/{cached.json,fresh.json,comparison.json}, even on a difference or reuse. " +
+			"Keep each pair and its comparison at DIR/NAME/<package>/<target>/{cached.json,fresh.json,comparison.json}, even on a difference, reuse or same-invocation replay. " +
 			"The caller keeps the raw BEP files separately; no bucket, uploader index or execution log is read.",
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(_ *cobra.Command, _ []string) error {
@@ -348,6 +349,9 @@ func compareDailyTarget(cached, fresh *dailyEvidence) dailyComparison {
 		for _, problem := range side.e.Problems {
 			c.Problems = append(c.Problems, side.name+": "+problem)
 		}
+	}
+	if a, b := cached.BEP.Started, fresh.BEP.Started; a != nil && b != nil && a.UUID != "" && a.UUID == b.UUID {
+		c.Problems = append(c.Problems, fmt.Sprintf("same BuildStarted UUID %q in cached and fresh BEPs; two different invocations are required", a.UUID))
 	}
 	// Cache-policy flags such as --nocache_test_results change Bazel's configuration
 	// checksum. Each side must have one unambiguous configuration, but those checksums

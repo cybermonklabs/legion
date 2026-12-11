@@ -7,8 +7,7 @@ import (
 	"testing"
 )
 
-// These canonical bytes and digests were produced by the Python encoder, before its removal,
-// from exactly the JSON text in value. Decode with UseNumber, as the command does.
+// These fixtures decode the JSON text in value with UseNumber, as the command does.
 func TestPythonFixtures(t *testing.T) {
 	for _, c := range []struct {
 		name, value, canonical, identity string

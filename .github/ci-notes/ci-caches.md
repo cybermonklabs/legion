@@ -961,6 +961,7 @@ The additional service-input contract uses three variables, each `v1:sha256:<64 
 The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact separators and ASCII escaping, including a `schema: 1` field.
 `//tools/bazelci/inputidentity` exports the shared Go encoder (`Canonical` and `Identity`).
 `//tools/bazelci/cmd/runtime-inputs` projects the runner and service inputs using it:
+Service JSON must be well-formed Unicode: invalid UTF-8 and unpaired UTF-16 surrogate escapes are refused before decoding can replace them.
 
 - After restoring the caches and starting the remote cache, `setup-bazel` builds the program once with Bazel's pinned Go SDK and copies it to `$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs`.
   It calls `runner` once and writes `LEGION_RUNNER_TOOLS` plus empty service identities to `GITHUB_ENV`.
@@ -981,7 +982,7 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   Those declarations name immutable image bytes and effective settings, never connection coordinates.
   Names must not duplicate a job service.
 
-- The daily fresh invocation reads the service keys retained by the first invocation, or computes them with the same encoder if that step did not write them.
+- The daily fresh invocation reads the service keys retained by the first invocation.
   `.bazelrc` passes all three keys under `--config=ci`; the API targets also declare that environment inheritance.
 
 These keys invalidate inputs but confer no cache eligibility.
