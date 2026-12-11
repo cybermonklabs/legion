@@ -483,12 +483,24 @@ func (p *lockProbe) reset(t *testing.T) {
 	})
 }
 
-// stalledPendingList is GET /v1/pending, as Dispatch's client asks for it, with the
-// credential_requests table locked for the row's whole run.
+// stalledPendingList is GET /v1/pending with limit=100, as Dispatch's client asks for it,
+// with the pending_memberships selection table locked for the row's whole run.
+// The current membership generation must already be ready: a lock wait alone does not
+// prove that the explicit page reader was selected.
 func stalledPendingList(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
 	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
-	probe := newLockProbe(t, ts, "credential_requests")
+	var generation int64
+	var ready bool
+	if err := ts.Store.Pool.QueryRow(t.Context(), `select v.generation,coalesce(g.ready,false)
+		from (select pending_membership_version() as generation) v
+		left join pending_membership_generations g on g.generation=v.generation`).Scan(&generation, &ready); err != nil {
+		t.Fatalf("read the current pending membership generation's readiness: %v", err)
+	}
+	if !ready {
+		t.Fatalf("pending membership generation %d is not ready; the stalled pending-list fixture requires the explicit page reader", generation)
+	}
+	probe := newLockProbe(t, ts, "pending_memberships")
 	dispatch := ts.dispatchClient(t)
 	if dispatch.HTTP.Transport != nil {
 		t.Fatalf("dispatch.HTTP.Transport = %T, want nil before wrapping with startedTransport", dispatch.HTTP.Transport)
