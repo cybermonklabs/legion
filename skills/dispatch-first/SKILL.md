@@ -6,6 +6,7 @@ description: "Use when a session has the dispatch command."
 # Dispatch first
 
 1. **Dispatch is the work record.** Keep accepted requests, decisions and outcomes with the work they concern.
+   Legion owners and workers use plan tasks, not new issues, as `skill://using-dispatch` says.
 2. **Search before you act.** Search Dispatch first, as `skill://using-dispatch` says.
 3. **Reach a person only through Dispatch.** Use an ask when work needs their answer or approval.
 4. **Keep an answered ask's thread for the person.** Once a person answers an ask, write in its thread only an answer to what a person asked there, your own question to them, a disagreement, a correction, a fact they need to decide or act, or a record line whose form a skill fixes for a program to read, with any mention that form names. Each write puts the thread back in the Inbox of each person in it, so post no acknowledgement and no status update nobody asked for. Write to another agent by Envoy, never there: a request there whose author is a session is an agent's, even when it says to reply in the thread.

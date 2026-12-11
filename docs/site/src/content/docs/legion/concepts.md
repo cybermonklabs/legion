@@ -108,17 +108,21 @@ is not the status of the phase it stands in, so a longer interval slows that rep
 slot is never a reason for the controller to take an issue: it takes only what a person hands over
 and the clear defects Legion's agents report.
 
-No Legion agent files an issue for a problem it finds outside its own issue. The agent fixes a
-defect with a clear fix itself, in a separate pull request of its tree, from the repository's
-default branch, in whichever repository the defect is.
+Legion owners and workers file no Dispatch issue, including a child issue.
+They divide work into tasks of their issue's plan.
+They retain plan and task management, comments, permitted asks, takeover and contribution to existing work.
+They fix a defect with a clear fix in a separate pull request of their tree.
+The pull request starts from the repository's default branch, in whichever repository holds the defect.
+For work outside the plan, the agent tells the owner.
+The owner adds a task to its plan.
 When its token does not reach the repository, the controller
 files the issue with the `legion` label, so Legion works it without
 asking you; the controller passes no message from one agent to another. A problem that needs a
 decision of yours goes into a Dispatch ask instead, naming the
 issue it came from and where the fix belongs (the repository or layer, and saying so when it is
 not Legion), with its evidence and a recommendation, and you decide whether it needs an issue.
-The controller files that issue, with the `legion` label only when your answer asks Legion to work
-it. An architect also files the children of its own issue.
+The controller files that issue, with the `legion` label only when your answer asks Legion to work it.
+A person or the controller files the children of an issue.
 
 The only statuses the controller sets are `todo`, `backlog` and `icebox` (`triage` is set by
 whoever files an issue). It reads pull requests as the review App.
@@ -132,7 +136,9 @@ admission to close. The architect:
 2. extends your issue's spec in place, writing each open question as an ask block for you to
    answer;
 3. asks you to approve the spec (the [design gate](#the-design-gate));
-4. decides how many pull requests deliver the work best, files any child issues that takes, and releases them with their dependencies;
+4. decides how many pull requests deliver the work best.
+   It divides work into tasks of the issue's plan.
+   It releases existing children with their dependencies.
 5. decides what to do when a phase gets stuck, a review round cap is reached, or CI keeps failing;
 6. accepts the issue once the step before its acceptance passes (in the default steps, the reviewer's approval), reading the evidence of the steps that ran, or sends it back; the merge and the retro beside it then start together. After the last merge, the issue closes when its checks pass ([the close](#the-close)). An issue whose [plan](#the-plan-of-an-issue) has no acceptance step goes on to its merge and its retro without one.
 
@@ -146,20 +152,23 @@ Many small pull requests each cost a workspace, an admission wait, review, CI, a
 They can conflict with each other, and dependent slices run in sequence.
 A child may wait on a sibling's merge in the same repository: release it with `--blocked-by` that sibling, and Legion holds it until the sibling is `done`.
 
-**Each child gets an architect of its own.** When the daemon starts a child's first phase, it also
-starts an architect on that child; no agent starts one. That architect owns the child to its close
-as the root's architect owns the root: it files the child's own children under the child, releases
-them, decides when a phase of the child gets stuck, and accepts the child. It registers no design
-gate and asks you nothing. The architect above it reviews each version of the child's spec, and a
-question only you can answer goes up to the root's architect, which asks it on the root. Until the
-child's first phase starts, the architect above it keeps the child.
+**Each child gets an architect of its own.**
+When the daemon starts a child's first phase, it also starts an architect on that child.
+No agent starts one.
+A person or the controller files any further children under the child.
+That architect owns the child to its close, as the root's architect owns the root.
+It divides the child's work into plan tasks.
+It releases existing children, decides when a phase of the child gets stuck, and accepts the child.
+It registers no design gate and asks you nothing.
+The architect above it reviews each version of the child's spec.
+A question only you can answer goes to the root's architect, which asks it on the root.
+Until the child's first phase starts, the architect above it keeps the child.
 
-**The children do the work first.** An issue starts no phase of its own while Dispatch shows an
-open child under it, a child the architect has filed and not released yet included. Before its
-first phase, the architect is told so once, with a notice naming each open child and the Dispatch
-status that holds it. A parent's own first phase can start once each of them has left the workflow
-or merged and stands in `verifying`, and its pull request then builds on a base that already
-carries their merges.
+**The children do the work first.**
+An issue starts no phase of its own while Dispatch shows an open child under it, including an unreleased child.
+Before its first phase, the architect is told so once, with a notice naming each open child and its Dispatch status.
+A parent's own first phase can start once each child has left the workflow or merged and stands in `verifying`.
+Its pull request then builds on a base that already carries their merges.
 
 The rule holds after the first phase too. A child filed under an issue whose phases have started
 holds its next phase, and the daemon stops a phase that is under way and tells its worker to push
@@ -184,10 +193,10 @@ If the parent already merged, no backward move is needed merely for its last rou
 Independent evidence must still satisfy each check's current placement rules.
 A default-tip run names that actual commit, not a different final PR head required by a `before_merge` check.
 Other-repository proof also needs the architect's assessment of freshness since the needed children closed and of any required deployment.
-The daemon also refuses a parent's acceptance while an issue beneath it is still in the workflow
-and not in `verifying`. An issue's close waits for every issue beneath it in the workflow, one in
-`verifying` included ([the close](#the-close)). A child's own architect starts with the child's
-first phase, so a child it files stops the child's phase in this way.
+The daemon also refuses a parent's acceptance while an issue beneath it is still in the workflow and not in `verifying`.
+An issue's close waits for every issue beneath it in the workflow, one in `verifying` included ([the close](#the-close)).
+A child's own architect starts with the child's first phase.
+A new child filed by a person or the controller stops that phase in the same way.
 
 ## Phase workers
 
@@ -390,8 +399,7 @@ carrying the row it held there, which the line starts whatever its links say.
 Such a wait is a wait by design, in any project, when nothing in the issue's own tree moves it:
 a `blocked_by` link to an issue that is not `done`, in another project or in this one, run by a
 Legion tree or by none, or an open child the daemon has released into the tree and runs.
-A wait on an open child the architect filed and has not released is not one, because releasing
-that child is the tree's own work.
+A wait on an unreleased open child is not one, because releasing that child is the tree's own work.
 A parent whose phases started and that an open child holds is different: its phase stops, and it
 waits in `awaiting_children` with no slot and in no line until no child under it is open, as
 "The children do the work first" above says.
@@ -962,8 +970,8 @@ A merged issue that waits only for an issue beneath it stands in `verifying` too
 tree still runs waits there for the rest of its tree.
 A child held at `admitted` under its root starts at the root's merge, and the root's close waits
 for it.
-Each read of the checks also reads the issue's children from Dispatch, so a child that the
-architect files holds the close as soon as Dispatch holds it.
+Each read of the checks also reads the issue's children from Dispatch.
+A child filed by a person or the controller holds the close as soon as Dispatch holds it.
 A role's word that the issue is done closes nothing: the close reads the checks.
 
 An `after_merge` read counts when its first matching repository and base-branch basis names the recorded merge.

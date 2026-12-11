@@ -16,12 +16,30 @@ Keep the request, decisions and outcome in the work's record, so another reader 
 3. Read related records suggested by a write's answer.
 4. Use the existing issue when it covers the work. Record what you found or fixed there.
 5. Cite an answered ask when it settles the question. Ask again only when its underlying facts changed.
-6. Create an issue only when no existing issue covers the deliverable. Link the nearest issue you ruled out.
+6. Route uncovered work by role, as below.
+
+Only these actors may create a Dispatch issue:
+
+- A person's session.
+
+- The project's controller, within its authorized intake.
+
+- An actor with a person's grant.
+
+Legion architects, sub-owners, planners, implementers, testers, reviewers and mergers file no issue or child issue.
+These roles divide work into tasks of their issue's plan.
+They retain plan and task management, comments, permitted asks, takeover and contribution to existing work.
+Work outside the change goes in one of the issue's pull requests.
+For work outside the plan, tell the owner.
+The owner adds a task to its plan.
+
+An authorized creator files an issue only when no existing issue covers the deliverable.
+Link the nearest issue you ruled out.
 
 An existing issue is not, by itself, a reason to wait or leave a defect unfixed.
 Coordinate with an agent working on the same files through its supported message route.
 
-For duplicates, keep the issue with the spec.
+For existing duplicates, keep the issue with the spec.
 Copy what only the duplicate holds before closing it with a link to the kept issue.
 For an issue under managed workflow or another holder's claim, report the duplicate there instead of closing it yourself.
 
@@ -43,7 +61,7 @@ Use the API only for an operation the command does not offer.
 
 Record each accepted request before work starts.
 For work on an issue, add or update its plan task.
-For a separate deliverable, use an issue.
+For a separate deliverable, follow section 1's route for your role.
 Use an ask only when a person's answer is needed.
 Attach architectural work to its components, the root issue first.
 Update a component's note front matter (`paths`, `parent`, `depends_on`) when its code layout or dependencies change.

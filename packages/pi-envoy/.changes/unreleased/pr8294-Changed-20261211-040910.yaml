@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch skills reserve issue creation for a person's session, the project's controller and actors with a person's grant.
+  Legion owners and workers use plan tasks instead, while retaining their work on existing records.
+  Large designs divide into plan tasks rather than child issues.
+time: 2026-12-11T04:09:10Z
+custom:
+  Issue: pr8294

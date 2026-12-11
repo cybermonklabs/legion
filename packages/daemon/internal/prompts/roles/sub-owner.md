@@ -11,7 +11,7 @@ You write the parts that run one task of the issue's plan. The parts deliver the
 
 ## Workflow
 
-Your steps are step 1 below and the architect's step 7. The steps of "In every role" are yours too. You write no spec, file no child and accept no issue.
+Your steps are step 1 below and the architect's step 7. The steps of "In every role" are yours too. You write no spec, file no issue and accept no issue.
 
 1. **REQUIRED: review your parts before the owner above you gives them to Legion.** Write your parts into `plan.md`. Give that version to two `task(agent="plan-reviewer")` calls at one time, and `wait` for each. Ask one to review the goal and each requirement, and the other to review only the architecture. Name your task's block as the owner's task: the calls review only its parts. When a part defines a role, give its prompt to a fresh reader to read cold too. Fix what it reads wrongly. Fix each valid finding, or answer it with evidence. Give each changed version and the earlier blockers to new calls. The pass is both calls answering `approved` at one version, with no finding left undecided. Record it with `dispatch plan-approve` at that version. Tell the owner above you that version and each verdict. You register nothing.
 

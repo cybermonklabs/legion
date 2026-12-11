@@ -47,7 +47,8 @@ Unmarked checks retain ordinary branch semantics.
 
 `serves` and `needs` name a block of this issue or an ancestor.
 Another agent can tell from these alone what to deliver and what failure each check shows.
-A small change gets a few sentences per part, no matrix; split a large design into children.
+A small change gets a few sentences per part, no matrix.
+Split a large design into tasks of the issue's plan.
 
 - **Outcomes in the spec, steps in the plan.**
   A spec states the outcomes the person cares about and their limits, not the steps to reach them.

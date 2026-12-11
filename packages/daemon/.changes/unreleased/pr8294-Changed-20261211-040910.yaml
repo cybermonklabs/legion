@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Owners, sub-owners and phase workers divide work into plan tasks instead of filing Dispatch issues.
+  The controller retains its authorized intake and issue creation.
+  Existing children retain their release, review and acceptance paths.
+time: 2026-12-11T04:09:10Z
+custom:
+  Issue: pr8294
