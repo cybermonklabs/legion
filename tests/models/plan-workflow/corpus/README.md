@@ -38,7 +38,7 @@ of that document: 14 plans, 8 normal and 6 optimized for speed.
 
 ## The modules that check each plan, and its last measured run
 
-The approved target is root spec v47, issue spec v44, Verification v42 and plan v77.
+The approved target is root spec v48, issue spec v44, Verification v42 and plan v77.
 The only production text remains `approved`. The Modules column names configured inputs, not completed results for this candidate.
 INFRA-1232 normal is in `plan_workflow.qnt` and `deep.qnt`.
 The `checks-test` leg of `model-plan-workflow` also runs its `shapeTest`.

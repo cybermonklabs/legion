@@ -2889,7 +2889,7 @@ function renderFamilyModule(
 
 /**
  * The model's texts, each the text of a main module: the approved text alone, which states
- * dispatch://INFRA-3570/spec at version 47. `plan` writes a plan's module under it, and gen/deadends.ts counts
+ * dispatch://INFRA-3570/spec at version 48. `plan` writes a plan's module under it, and gen/deadends.ts counts
  * under it.
  */
 export const TEXTS = ["approved"] as const;

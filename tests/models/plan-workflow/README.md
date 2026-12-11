@@ -1,6 +1,6 @@
-# The plan workflow — dispatch://INFRA-3570/spec, approved version 47
+# The plan workflow — dispatch://INFRA-3570/spec, approved version 48
 
-A Quint model targeting dispatch://INFRA-3570/spec at its newest approved version, v47.
+A Quint model targeting dispatch://INFRA-3570/spec at its newest approved version, v48.
 The only production text is `approved`.
 It represents tasks, canonical child workflows, qualified needs, steps and sessions, attestation, returns, CI fixes, merges, retros, later plans, retained work and external interruption.
 The issue is dispatch://INFRA-6542, approved spec v44, Verification v42 and execution plan v77.
@@ -28,7 +28,7 @@ No model-to-daemon refinement check is claimed.
 Version 37 remains only in the fixed-action tests of historical findings 1–7.
 No production run selects v37 or any of the four deleted variants.
 All prior measurements, revisions, traces, plans and links remain in the historical sections below.
-Those results do not transfer to v47 or to this candidate.
+Those results do not transfer to v48 or to this candidate.
 
 ## Run it
 
@@ -464,7 +464,7 @@ No history-only action is added, and no measured state-count increase is claimed
 ## The approved text
 
 `plan_form.isV40`, `workflow.v40` and `v40Rule` are retained helper names.
-The approved target is root v47. These retained helper names do not select a second production text.
+The approved target is root v48. These retained helper names do not select a second production text.
 The `v-`, `v2-`, `v3-` and `v4-` rule prefixes retain historical rule identity, not runtime variants.
 The three main modules and generated facades bind only `approved`.
 The detailed v40 return/replay/fix explanations remain below as source history.
@@ -963,7 +963,7 @@ No input corpus plan was rewritten as a new foreign-composition example.
 
 ## The root spec's requirements
 
-The clause map retains the original root-v44 inventory and adds the R32 delta of dispatch://INFRA-3570/spec at approved version 45.
+The clause map retains the original root-v44 inventory and adds the R32 delta of dispatch://INFRA-3570/spec at approved version 45 and the R33 delta at approved version 48.
 The original v44 source body SHA-256 remains `3a447d2d8ed45f03de7021f179a880539be0fa64b738bcb782f0db4edf2a5fac`.
 Its 812 stable IDs retain their original slices: 555 requirement clauses and 257 operational Design clauses.
 A split clause retains its parent sentence's conditions. Read the cited sentence when the quote starts mid-sentence.
@@ -973,8 +973,10 @@ No test or coverage gate is added for this prose.
 A source ID `R22.L151.S6.C1` means requirement R22, line 151, sentence 6, clause 1 of that exact approved body.
 The 169 original supplemental Design IDs also retain their v44 line anchors.
 R32 uses the separate `V45.R32` namespace below: 24 new normative clause IDs and eight consequence-mapping row IDs.
+R33 uses the separate `V48.R33` namespace below: 22 new normative clause IDs, with no consequence-mapping rows.
 These additions do not renumber the original 981 rows or change the original counter's expected counts.
 The existing original-row counter checks those 981 rows only. R32's 32 rows are counted separately.
+R33's 22 rows are counted separately from both.
 Design prefixes identify “Waits in a circle” (D-WAITS), “When an issue is done, and a defect after the last step” (D-DONE), and “One work graph, issue and task views” (D-GRAPH).
 Action/helper symbols are in workflow.qnt unless prefixed otherwise.
 `targets`, `original`, `resolveWork`, `issueDefs`, `composedPlan`, `blockedEvents`, `waitCycleWith`, `waitCycle`, `mergesBy`, `repositoryMerges`, `repositoryPlan`, `workIssue` and `workRepository` are in plan_form.qnt.
@@ -1760,6 +1762,61 @@ It also explains the `external` exception and the unchanged-input assumption beh
 The model consumes the resulting check/head verdict. It does not prove Bazel input declarations or parse `test-results.jsonl`.
 The Design assigns R32's implementation to its child after #7710. This mapping adds no model merge dependency or claim of merged implementation.
 
+### R33 — who creates an issue
+
+Source: dispatch://INFRA-3570/spec#b-w-issue-create@v48, lines 231, 233 and 235 of the approved root-v48 source copy.
+That version's served content SHA-256 is `79d6d011bc62753d968f56d933cf90ee0a195bdfed4bd66fec548e5efb4194e2`.
+Dispatch's enforcement of who can create an issue, by credential, scope, route, client and grant, is an external permission boundary.
+The model has no Dispatch credential, `issue-create` scope, HTTP create route or client-authorization state.
+No action of the model creates an issue: `initialGraph` fixes `graph.issues` from the input composition and the plan's inline sub-workflows (`issueDefs`).
+The named issue-creation procedures are [v-issue-create-scope], [v-issue-create-production], [c-issue-create-receiver], [c-issue-create-clients] and [c-issue-create-rollout] in dispatch://INFRA-4117/artifact/verification-md@v39.
+They are approved checks, not a claim that the enforcement merged or was turned on, or that any of them passed.
+
+R33's clauses on a role's own plans and tasks, on existing work and on the child view of a selected sub-workflow name behavior that R16 and R28–R31 already require.
+Their rows reuse those requirements' existing mappings, and name each row they reuse.
+R33 adds no model action, property, permission monitor or planted fault.
+That the scope does not hold back a selected child view is a Dispatch rule: [v-issue-create-scope]'s plan-selection case is its agreed proof, and no model property checks it.
+
+The 22 normative IDs below form the v48 inventory delta.
+`L` is the source line of each of R33's three paragraphs. `S` numbers the sentences of each line from 1: three on line 231, five on line 233 and two on line 235.
+`C` splits a sentence without dropping its conditions.
+The source attribution after `L235.S2` is not a normative clause.
+
+| New clause ID and exact source text | Boundary or actual model action | Property / planted fault | Source mapping or agreed external proof |
+| --- | --- | --- | --- |
+| `V48.R33.L231.S1` — Only a person, the project's controller and an actor that a person grants can create a Dispatch issue. | External Dispatch permission boundary | — | [v-issue-create-scope], [v-issue-create-production], [c-issue-create-receiver]. No model action creates an issue, so the model has no creator to restrict. |
+| `V48.R33.L231.S2` — An architect, a planner, an implementer, a tester, a reviewer and a merger cannot. | External Dispatch permission boundary | — | [v-issue-create-scope] expects refusals of A's architect (creates 1 and 2) and implementer (create 3); [v-issue-create-production] expects an architect's refusal in production. These roles trade under the issue pods' account: [c-issue-create-receiver] expects that account's broker token to be refused (case 3), and [c-issue-create-rollout] requires that no issue-pod account hold the marker. The planner, tester, reviewer and merger are not separate cases. |
+| `V48.R33.L231.S3.C1` — They manage their own plans and tasks | `canProposeVersion` / `ownerRepairReady` / `versionRefusals` / `doProposeVersion`; `canStop` / `doStop` / `command` / `commandAllowed` | `versionEditable`, `versionOwned`, `versionReferences`, `completion`, `doneStays`, `handoverAndClaims` / `version-task-editable`, `version-task-owner`, `version-references`, `action-owner-defect`, `preserve-done`, `management-fence` | Existing R16 behavior, with the mappings of `R16.L123.S1` (a later version of the owner's plan) and `R16.L123.S4` (a stop of a task it wrote). R33 changes neither. [c-issue-create-rollout] requires the deployed instructions to keep ordinary task management. |
+| `V48.R33.L231.S3.C2` — comment and ask | External Dispatch credential and permission mechanism | — | Gap: Dispatch's `issue-create` rule refuses a create while leaving comment and ask operations available. The model represents no Dispatch credential or API permission. |
+| `V48.R33.L231.S3.C3` — and claim, execute, take over or contribute to existing work under R29 and R30 | `takeover` / `takeoverAllowed` / `currentAck` / `sameExecution`; `claim` / `claimAllowed`; `executors` / `admit`; `resolveAlias` / `resolveWork` / `compositionRefusals` / `composedPlan` / `waitCycle` | `handoverAndClaims`, `identity`, `composedWaits` / `reparent-supported`, `handover-preserves`, `handover-ack`, `ack-current`, `claim-source`, `claim-exclusive`, `canonical-admission`, `composition-resolves`, `composition-cycle` | Existing R29 and R30 behavior, with the mappings of `R30.L207.S1`–`R30.L207.S4` (takeover), `R30.L209.S1`–`R30.L209.S5` (a claim of, and contribution to, a ready subset), `R30.L211.S4` (one execution of each unit) and `R30.L213.S1` (R29's relationships). R33 changes none of these actions, and none of them creates an issue. |
+| `V48.R33.L233.S1.C1` — Dispatch enforces the rule on every route that creates an issue | External route enforcement | — | [v-issue-create-scope] sends each create to `POST /api/v1/issues` and `POST /api/v2/issues`, with a negative control that bypasses each route alone. [c-issue-create-receiver] adds the external-reference create. The model has no HTTP issue-creation route. |
+| `V48.R33.L233.S1.C2` — for every client | External client paths | — | [c-issue-create-clients] uses the real sign-in and agent-token flows, and checks that old clients keep their behavior while enforcement is off. [c-issue-create-receiver] covers a person's sign-in, a personal agent token and a broker token. |
+| `V48.R33.L233.S1.C3` — with the scope `issue-create` | External scope definition | — | [c-issue-create-receiver] and [c-issue-create-clients]. The model does not validate `issue-create`. |
+| `V48.R33.L233.S2.C1` — A credential that holds `person` or `issue-create` creates an issue as today | External credential check | — | [v-issue-create-scope] expects creates 4 and 6–9 to answer 201 on both routes. [c-issue-create-receiver] expects case 1, a person's sign-in, to answer 201 with the setting on; its negative control (d) requires `issue-create` alone and must fail the check. |
+| `V48.R33.L233.S2.C2` — within the access its holder already has | External access rule | — | [c-issue-create-clients] expects the grant to give no P0, approval or token-mint authority, and the read-only write fence to stay effective. [v-issue-create-scope] expects each 201 create to make one issue, in the project it names. |
+| `V48.R33.L233.S3.C1` — Dispatch refuses a create from any other credential | External credential check | — | [v-issue-create-scope] creates 1, 2, 3, 5 and 10 on both routes; [c-issue-create-receiver] cases 2 and 3 on each path; [v-issue-create-production] the architect's probe. |
+| `V48.R33.L233.S3.C2` — names the missing scope | External refusal answer | — | Each of those checks expects the refusal to answer `403 ISSUE_CREATE_SCOPE_REQUIRED` and name `issue-create`. |
+| `V48.R33.L233.S3.C3` — and creates nothing | External refusal atomicity | — | [v-issue-create-scope] expects neither project's issue list to hold a new issue; [c-issue-create-receiver] expects no issue, parent link or event; [v-issue-create-production] expects no issue of the probe's title. |
+| `V48.R33.L233.S4` — A person grants the scope to an agent token or a sign-in. | External grant paths | — | [c-issue-create-clients]: browser consent through the real sign-in path, and the agent-token mint and edit APIs, including removal and restoration of the grant. [v-issue-create-scope] create 8 uses such a token. |
+| `V48.R33.L233.S5.C1` — A deployment grants it to its controller's credential | External broker and deployment grant | — | [v-issue-create-scope] creates 4, 6 and 9, the last after a resume and after a replacement; [c-issue-create-rollout] inspects each controller's service account and broker entry; [v-issue-create-production] reads the controller's first issue after the switch. |
+| `V48.R33.L233.S5.C2` — for that controller's own project only | External project limit | — | [v-issue-create-scope] expects create 5, A's controller in B, to be refused; its negative control (c) lets the marker cover every project that the credential covers and must fail the check. |
+| `V48.R33.L233.S5.C3` — and to no other Legion role | External role limit | — | [v-issue-create-scope] expects creates 1, 2, 3 and 10 to be refused, and its negative control (d) marks the issue pods' account; [c-issue-create-rollout] requires that no issue-pod account hold the marker and that an unmarked fallback account receive no grant. |
+| `V48.R33.L235.S1.C1` — An owner divides its work into sub-workflows of its plan (R29) | `resolveAlias` / `resolveWork` / `compositionRefusals` / `composedPlan` / `waitCycle`; `childIssue` / `sourceIssue` / `issueDefs` / `original` | `composedWaits`, `identity` / `composition-resolves`, `composition-cycle`, `declaration-admission` | Existing R29 and R31 behavior, with the mappings of `R29.L193.S1` and `R31.L217.S3`. An inline sub-workflow is a task of the owner's plan with `sub` set. |
+| `V48.R33.L235.S1.C2` — not into issues that it files | No model action creates an issue | — | `initialGraph` fixes `graph.issues`, so the model has no owner create to refuse. `fileChild` makes an input issue a filed child of the root and records no creator. [c-issue-create-rollout] requires the deployed owner instructions to use plans and sub-workflows rather than filing issues; [v-issue-create-scope] and [v-issue-create-production] expect an architect's create to be refused. |
+| `V48.R33.L235.S2.C1` — The child view of a selected sub-workflow is a view of that plan's work | `childIssue` / `sourceIssue` / `issueDefs` / `original` | `identity` / `declaration-admission` | Existing R31 behavior, with the mapping of `R31.L217.S3`. |
+| `V48.R33.L235.S2.C2` — not an issue that the owner creates | `original` / `issueDefs` / `initialGraph` / `admit` | `identity` / `canonical-admission`, `start-reservation` | Existing R28 behavior, with the mappings of `R28.L185.S1` and `R28.L185.S3`: the child view is the sub-workflow that its parent includes, and a parent reference starts no independent copy. |
+| `V48.R33.L235.S2.C3` — so the scope does not hold back its creation | External Dispatch permission boundary; the model has no `issue-create` scope to apply | — | [v-issue-create-scope]: an architect that holds neither `person` nor `issue-create` selects a plan with a new inline sub-workflow, and the check expects one child view, with no independent admission or second execution; its negative control (f) applies the caller's create scope to the child view and must fail the check. [c-issue-create-rollout] observes child-view selection without either scope before enforcement. No model property checks this. |
+
+The new Design section, “Who creates an issue” (root-v48 source lines 479–490), places the same boundary in Dispatch.
+Both create routes share one refusal, which the setting `DISPATCH_ISSUE_CREATE_SCOPE`, off by default, turns on.
+A deployment puts the broker's grant marker only on its controller's own service account, and the grant covers creates in that controller's own project alone.
+The rollout deploys readers before writers: Dispatch with the setting off, then the clients, then the broker's grant and the controller accounts, then the skills and role prompts that tell an owner to file no issue.
+The setting turns on last, once owners in production can declare sub-workflows; until then, the rule holds by instruction alone.
+The child view of a selected sub-workflow (R31) follows the rules of the plan that selects it, not the create scope of a caller.
+The model does not implement credentials, HTTP create routes, grants or deployment order.
+Its existing child-view identity is mapped above.
+This mapping adds no model merge dependency, and claims neither merged enforcement nor an active setting.
+
 
 ### D-WAITS
 
@@ -2468,7 +2525,7 @@ Historical tables retain their measured sources and do not supply these results.
 | --- | --- |
 | Five fast job definitions, with fifteen generated fixture facades in nineteen fixture legs | Candidate outcomes and hosted checker times for the configured jobs. Every ordinary hold must check all 34 properties. F-INTERRUPTION-DEFECT remains pre-v40 measured evidence. |
 | Deep setups and family | Final-head 34-property grouped holds, states, elapsed times and measured limits. No standalone approved-text expected loss. |
-| Configured 512 family shards | Measure at the final v47 candidate; a shard part that passes four hours splits the family further. Keep every plan; no new cutoff or successful result is claimed. |
+| Configured 512 family shards | Measure at the final v48 candidate; a shard part that passes four hours splits the family further. Keep every plan; no new cutoff or successful result is claimed. |
 | Three standalone corpus parts | Final-head grouped 34-property results, states, elapsed times and measured limits. |
 | Other ten corpus plans | New approved-source sizing and samples. Historical bounds establish no new cutoff. |
 | sim_deep.qnt | Final-head grouped 34-property sampled hold, trace on failure, elapsed time and limit; no TLC expected-loss fallback. |
@@ -2480,7 +2537,7 @@ The provisional pilot is not that evidence.
 ## Approved external verification checks
 
 These are approved procedures, not run results.
-The original citations identify dispatch://INFRA-3570/artifact/verification-md at version 35. R32 names its owning-child checks separately below.
+The original citations identify dispatch://INFRA-3570/artifact/verification-md at version 35. R32 and R33 name their owning-child checks separately below.
 The quoted procedure lead-in preserves the check identity. Read the full check for its cases and negative control.
 A row above that marks an omitted case does not claim that this approved procedure proves that case.
 
@@ -2567,6 +2624,22 @@ No existing merged implementation or completed result is asserted.
 | [v-ci-target] | Before merge: reporting and selection records compared with a copied real run; eleven derivation cases against a real Dispatch store; daemon failure/fix and CI-owned testing cases; four independent negative controls. |
 | [v-ci-target-production] | After the implementing child's last merge: two real production heads compared with their run or selection/base records; a flipped target-status copy must produce a mismatch. |
 
+### Issue-creation permission verification
+
+These are the agreed checks of dispatch://INFRA-4117, Verification v39, which serve R33.
+That document copies `v-issue-create-scope` and `v-issue-create-production` from root Verification v37 word for word.
+Their results there stand only on that issue's own required heads and deployed subjects; the root repeats both checks at its own subjects.
+Its content SHA-256 is `0fbb682f0b99c731ca8f3f7f1bcde35179ad6e794bf5eeb4cb7750e945f41938`.
+No merged enforcement, active setting or completed result is asserted.
+
+| Agreed check | Approved proof scope |
+| --- | --- |
+| [v-issue-create-scope] | Before merge, whole at the complete implementation carrier head: with the setting on, ten creates on both issue APIs across two public projects, from roles, controllers in and outside their own project, a person's sign-in, an `issue-create` agent token, a resumed and a replaced controller and a controller on the issue pods' account; an architect's selection of a plan with a new inline sub-workflow; create 1 again with the setting off; six negative controls. |
+| [v-issue-create-production] | After deployment and activation in production: an architect's create probe must be refused, and the controller's first issue after the switch must have the controller's session as its actor; the same probe on a development Dispatch of the release before the scope must read as a fail. |
+| [c-issue-create-receiver] | Before merge, at the receiver head and the complete implementation carrier head: boots with the setting unset, off, on and `yes`; three credentials on both issue APIs and an external-reference create; token rows read before and after migration; five negative controls. |
+| [c-issue-create-clients] | Before merge, from the first head that lets a real client request or grant the scope, and at the complete implementation carrier head: real sign-in consent; agent-token mint, edit, removal and restoration; Settings saves; refused read-plus-`issue-create` mints; P0, token-mint and read-only limits; old clients with enforcement off; eight negative controls. |
+| [c-issue-create-rollout] | After deployment and activation: released commits and applies in the approved order before the enforcement apply; each controller's account and broker entry; unmarked issue-pod entries; deployed owner, phase-worker and controller instructions; child-view selection without either scope before enforcement; the broker production script where a broker program changed; four planted development faults. |
+
 
 [v-steps]: dispatch://INFRA-3570/artifact/verification-md@v35#b-v-steps
 [v-return]: dispatch://INFRA-3570/artifact/verification-md@v35#b-v-return
@@ -2613,6 +2686,11 @@ No existing merged implementation or completed result is asserted.
 [v-work-disposition]: dispatch://INFRA-3570/artifact/verification-md@v35#b-v-work-disposition
 [v-ci-target]: dispatch://INFRA-8642/artifact/verification-md#b-v-ci-target@v2
 [v-ci-target-production]: dispatch://INFRA-8642/artifact/verification-md#b-v-ci-target-production@v2
+[v-issue-create-scope]: dispatch://INFRA-4117/artifact/verification-md#b-v-issue-create-scope@v39
+[v-issue-create-production]: dispatch://INFRA-4117/artifact/verification-md#b-v-issue-create-production@v39
+[c-issue-create-receiver]: dispatch://INFRA-4117/artifact/verification-md#b-c-issue-create-receiver@v39
+[c-issue-create-clients]: dispatch://INFRA-4117/artifact/verification-md#b-c-issue-create-clients@v39
+[c-issue-create-rollout]: dispatch://INFRA-4117/artifact/verification-md#b-c-issue-create-rollout@v39
 
 
 ## Historical results
@@ -2756,7 +2834,7 @@ the guards, so that a state where nothing can happen is visible to an invariant.
 
 ##### The approved text
 
-`plan_form.isV40` and `workflow.v40` take their names from root spec version 40 and identify `approved`, which states root spec version 47.
+`plan_form.isV40` and `workflow.v40` take their names from root spec version 40 and identify `approved`, which states root spec version 48.
 `v40Rule` applies its rules unless a test drops one.
 The `v-`, `v2-`, `v3-` and `v4-` prefixes are retained rule names, not runtime variants.
 `v37` is a test-only text in `workflow_test.qnt` for findings 1 to 7.
