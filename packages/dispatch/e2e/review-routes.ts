@@ -621,7 +621,8 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "machine",
     path: (seed) => `/machines/${encodeURIComponent(seed.machine)}`,
     pattern: "/machines/:machine",
-    ready: (page) => [page.getByRole("heading", { level: 1 })],
+    // The route placeholder also has a heading; this root mounts after the agents query settles.
+    ready: (page) => [page.getByTestId("machine-page")],
   },
   {
     kind: "excluded",
