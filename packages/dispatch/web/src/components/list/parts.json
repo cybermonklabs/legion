@@ -388,16 +388,36 @@
       "file": "features/project/IssueBoard.tsx",
       "part": "status",
       "rule": "outside-the-set",
-      "reason": "The keyboard move's placed callback announces the destination and position after optimistic placement. The sentence feeds the board's screen-reader live region, not a visible status mark. The parent-status move confirmation dialog is outside the list and describes the pending move and choices, not a shared list status mark.",
+      "reason": "The keyboard move's placed callback announces the destination and position after optimistic placement. The sentence feeds the board's screen-reader live region, not a visible status mark.",
       "elements": [
         {
           "kind": "CallExpression",
           "text": "setAnnouncement(announceMove(key, target.status, position + 1, column.length))",
           "within": "placed"
-        },
+        }
+      ]
+    },
+    {
+      "file": "features/project/IssueBoard.tsx",
+      "part": "status",
+      "rule": "outside-the-set",
+      "reason": "The parent-status move confirmation dialog is outside the list and describes the pending move and choices, not a shared list status mark.",
+      "elements": [
         {
           "kind": "JsxSelfClosingElement",
           "text": "<ParentStatusDialog question={question} />"
+        }
+      ]
+    },
+    {
+      "file": "features/project/IssueBoard.tsx",
+      "part": "status",
+      "rule": "outside-the-set",
+      "reason": "This destructuring takes the board's move actions, error and confirmation question. The nested keyed-write label `${key} set to ${statusText(input.status)}` describes a write notice, not a list status mark.",
+      "elements": [
+        {
+          "kind": "VariableDeclaration",
+          "text": "{ error, moveCard, moveCardToLane, question } = useBoardMoves(project, labels, isVisible)"
         }
       ]
     },

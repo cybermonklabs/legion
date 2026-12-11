@@ -332,8 +332,8 @@ export function statusWordRules({
     };
     const helpersWithWords = new Set<ts.FunctionLikeDeclaration>();
     /** Whether a written, synchronous non-generator helper's body has a words source outside
-     *  the accepted positions. Read the selected body and further lexical helper calls, without
-     *  entering nested functions or classes or interpreting parameters, writes or state. Only
+     *  the accepted positions. Read the selected body, every nested written body except classes,
+     *  and further lexical helper calls, without interpreting parameters, writes or state. Only
      *  positive answers are cached: a cycle can hide a source on the current route. */
     const helperWords = (node: ts.Node, seen = new Set<ts.Node>()): boolean => {
       const fn = functionOf(node);
@@ -354,8 +354,7 @@ export function statusWordRules({
       if (helpersWithWords.has(fn)) return true;
       seen.add(fn);
       const readsWords = (child: ts.Node): boolean | undefined => {
-        if (ts.isFunctionLike(child) || ts.isClassDeclaration(child) || ts.isClassExpression(child))
-          return undefined;
+        if (ts.isClassDeclaration(child) || ts.isClassExpression(child)) return undefined;
         if (wordSource(child) && !functionAccepted(child, new Set())) return true;
         if (
           ts.isCallExpression(child) &&

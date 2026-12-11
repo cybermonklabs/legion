@@ -248,8 +248,10 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
     return undefined;
   };
   /** A written declaration or immutable initializer behind a lexical name or resolved export.
-   *  Member reads select only object-literal methods and static class methods, never instances,
-   *  fields, calls or writes. Imports and barrels use written origins, not import types. */
+   *  Member reads select only object-literal methods, static class methods and directly written
+   *  arrow/function initializers of object properties or static class fields, never instances,
+   *  getters, calls or writes. Shorthand properties and non-function member initializers are not
+   *  followed. Imports and barrels use written origins, not import types. */
   const written = (input: ts.Node | undefined, seen: Set<ts.Node>): ts.Node | undefined => {
     if (!input || seen.has(input)) return undefined;
     seen.add(input);
@@ -271,21 +273,31 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
       const name = fieldOf(inner);
       const container = written(inner.expression, seen);
       if (!name || !container) return undefined;
-      if (ts.isObjectLiteralExpression(container))
-        return container.properties.find(
-          (member) =>
-            ts.isMethodDeclaration(member) &&
-            fieldOf(member.name) === name &&
-            member.body !== undefined
-        );
-      if (ts.isClassDeclaration(container) || ts.isClassExpression(container))
-        return container.members.find(
-          (member) =>
-            ts.isMethodDeclaration(member) &&
-            fieldOf(member.name) === name &&
-            member.body !== undefined &&
-            (ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Static) !== 0
-        );
+      const member = ts.isObjectLiteralExpression(container)
+        ? container.properties.find(
+            (member) =>
+              ((ts.isMethodDeclaration(member) && member.body !== undefined) ||
+                ts.isPropertyAssignment(member)) &&
+              fieldOf(member.name) === name
+          )
+        : ts.isClassDeclaration(container) || ts.isClassExpression(container)
+          ? container.members.find(
+              (member) =>
+                ((ts.isMethodDeclaration(member) && member.body !== undefined) ||
+                  ts.isPropertyDeclaration(member)) &&
+                fieldOf(member.name) === name &&
+                (ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Static) !== 0
+            )
+          : undefined;
+      if (member && ts.isMethodDeclaration(member) && member.body) return member;
+      if (member && (ts.isPropertyAssignment(member) || ts.isPropertyDeclaration(member))) {
+        const initializer = member.initializer && unwrapped(member.initializer);
+        if (
+          initializer &&
+          (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))
+        )
+          return initializer;
+      }
       return undefined;
     }
     const binding = origin(inner);

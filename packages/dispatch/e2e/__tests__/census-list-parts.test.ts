@@ -162,7 +162,13 @@ function fixture(ledger = false): Fixture {
     files["features/issue/parent-status/ParentStatusDialog.tsx"] =
       'import { statusText } from "../../project/board-model";\nexport function ParentStatusDialog({question}) { return <span>{statusText(question.status)}</span>; }\n';
     files["features/project/IssueBoard.tsx"] +=
-      '\nimport { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";\nexport const BoardQuestion = ({question}) => <ParentStatusDialog question={question} />;\n';
+      '\nimport { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";\nexport const BoardQuestion = ({question}) => <><ParentStatusDialog question={question} /></>;\n';
+    files["features/issue/parent-status/useParentStatusMove.ts"] =
+      'import { statusText } from "../../project/board-model";\nimport { useKeyedWrite } from "../../writes/useKeyedWrite";\nexport function useParentStatusMove() {\nconst change = useKeyedWrite({ label: ({ input, key }) => key + " set to " + statusText(input.status) });\nreturn { move: change.mutateAsync, question: undefined };\n}\n';
+    files["features/project/board-moves.ts"] =
+      'import { useParentStatusMove } from "../issue/parent-status/useParentStatusMove";\nexport function useBoardMoves(project, labels, isVisible) {\nconst parentStatus = useParentStatusMove();\nreturn { error: null, moveCard: parentStatus.move, moveCardToLane: parentStatus.move, question: parentStatus.question };\n}\n';
+    files["features/project/IssueBoard.tsx"] +=
+      '\nimport { useBoardMoves } from "./board-moves";\nexport function BoardMoveActions({project, labels, isVisible}) {\nconst { error, moveCard, moveCardToLane, question } = useBoardMoves(project, labels, isVisible);\nreturn null;\n}\n';
     files["features/inbox/Inbox.tsx"] +=
       `\nimport { ListFrame } from "../../components/list/ListFrame";\nimport { ShortRowFrame } from "../../components/list/InboxRowFrame";\nexport const Inbox = () => <ListFrame box={${INBOX_FRAME_BOX}}><ShortRowFrame/></ListFrame>;\n`;
     files["components/list/status.tsx"] +=
@@ -3729,6 +3735,128 @@ for (const [name, body, refused] of [
     rowLimit("short")
   );
 
+// Nested callback and returned-callable bodies use the same positions as the selected helper.
+for (const [name, body, call, refused] of [
+  [
+    "a helper's uncalled nested function containing status words, drawn privately by a view, fails",
+    'function nested(s: string) { return statusLabel(s as never); } return "plain";',
+    "label(column.status)",
+    true,
+  ],
+  [
+    "a helper's uncalled nested function comparing status words, drawn by a view, passes",
+    'function nested(s: string) { return statusLabel(s as never) === "Done" ? "closed" : "open"; } return "plain";',
+    "label(column.status)",
+    false,
+  ],
+  [
+    "a helper's uncalled nested object method containing status words, drawn privately by a view, fails",
+    'const nested = { words(s: string) { return statusLabel(s as never); } }; return "plain";',
+    "label(column.status)",
+    true,
+  ],
+  [
+    "a helper's uncalled nested object method comparing status words, drawn by a view, passes",
+    'const nested = { words(s: string) { return statusLabel(s as never) === "Done" ? "closed" : "open"; } }; return "plain";',
+    "label(column.status)",
+    false,
+  ],
+  [
+    "status words in a helper's nested object accessor, drawn privately by a view, fail",
+    "const nested = { get words() { return statusLabel(status as never); } }; return nested.words;",
+    "label(column.status)",
+    true,
+  ],
+  [
+    "a helper's nested object accessor comparing status words, drawn by a view, passes",
+    'const nested = { get words() { return statusLabel(status as never) === "Done" ? "closed" : "open"; } }; return nested.words;',
+    "label(column.status)",
+    false,
+  ],
+  [
+    "nested class bodies do not make a plain helper's private drawing a status source",
+    'class Hidden { words() { return statusLabel(status as never); } } const HiddenExpression = class { static words() { return statusLabel(status as never); } }; return "plain";',
+    "label(column.status)",
+    false,
+  ],
+  [
+    "status words in a helper's nested arrow callback, drawn privately by a view, fail",
+    'return [status].map(s => statusLabel(s as never)).join(", ");',
+    "label(column.status)",
+    true,
+  ],
+  [
+    "status words in a helper's nested function-expression callback, drawn privately by a view, fail",
+    'return [status].map(function(s) { return statusLabel(s as never); }).join(", ");',
+    "label(column.status)",
+    true,
+  ],
+  [
+    "a helper's nested arrow callback comparing status words, drawn by a view, passes",
+    'return [status].map(s => statusLabel(s as never) === "Done" ? "closed" : "open").join(", ");',
+    "label(column.status)",
+    false,
+  ],
+  [
+    "a helper's nested function-expression callback comparing status words, drawn by a view, passes",
+    'return [status].map(function(s) { return statusLabel(s as never) === "Done" ? "closed" : "open"; }).join(", ");',
+    "label(column.status)",
+    false,
+  ],
+  [
+    "status words in an arrow callable a helper returns, drawn privately by a view, fail",
+    "return (s: string) => statusLabel(s as never);",
+    "label(column.status)(column.status)",
+    true,
+  ],
+  [
+    "status words in a function-expression callable a helper returns, drawn privately by a view, fail",
+    "return function(s: string) { return statusLabel(s as never); };",
+    "label(column.status)(column.status)",
+    true,
+  ],
+  [
+    "an arrow callable a helper returns comparing status words, drawn by a view, passes",
+    'return (s: string) => statusLabel(s as never) === "Done" ? "closed" : "open";',
+    "label(column.status)(column.status)",
+    false,
+  ],
+  [
+    "a function-expression callable a helper returns comparing status words, drawn by a view, passes",
+    'return function(s: string) { return statusLabel(s as never) === "Done" ? "closed" : "open"; };',
+    "label(column.status)(column.status)",
+    false,
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      const board = "features/project/IssueBoard.tsx";
+      built.table.inventory = [{ file: board, parts: ["status"] }];
+      built.files["features/project/words.ts"] =
+        `import { statusLabel } from "./board-model";\nexport function words(status: string) { ${body} }\n`;
+      const others = viewOf(built.table, "board").expected.filter((part) => part !== "status");
+      built.files[board] =
+        imports(built.table, board, others) +
+        'import { StatusPill } from "../../components/list/status";\nimport { words as label } from "./words";\n' +
+        `export const ColumnHead = ({ column }) => <header><StatusPill>{column.status}</StatusPill><span>{${call}}</span></header>;\n`;
+      const result = await census(treeOf(built));
+      if (refused) {
+        expect(result.code, result.output).toBe(1);
+        expect(result.hits, result.output).toEqual([
+          expect.stringMatching(
+            /^hit features\/project\/IssueBoard\.tsx:\d+: outside-the-set status:/
+          ),
+        ]);
+      } else {
+        expect(result.hits, result.output).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      }
+    },
+    rowLimit("short")
+  );
+
 // A helper a declared view calls is a source wherever its body uses status words outside the
 // accepted positions: a method of an exported `const` object literal or a static method of an
 // exported class is read as the body the name selects, and a body that returns plain text after
@@ -3763,6 +3891,54 @@ for (const [name, helper, call, refused] of [
     'const seen: string[] = [];\nexport function words(status: string) { seen.push(statusLabel(status as never)); return "plain"; }',
     "words(column.status)",
     true,
+  ],
+  [
+    "status words an exported object's arrow property returns, drawn privately by a view, fail",
+    "export const h = { words: (status: string) => statusLabel(status as never) };",
+    "h.words(column.status)",
+    true,
+  ],
+  [
+    "status words an exported object's arrow property returns, drawn in the status mark by a view, pass",
+    "export const h = { words: (status: string) => statusLabel(status as never) };",
+    "h.words(column.status)",
+    false,
+  ],
+  [
+    "status words an exported object's function property returns, drawn privately by a view, fail",
+    "export const h = { words: function(status: string) { return statusLabel(status as never); } };",
+    "h.words(column.status)",
+    true,
+  ],
+  [
+    "status words an exported object's function property returns, drawn in the status mark by a view, pass",
+    "export const h = { words: function(status: string) { return statusLabel(status as never); } };",
+    "h.words(column.status)",
+    false,
+  ],
+  [
+    "status words an exported class's static arrow field returns, drawn privately by a view, fail",
+    "export class H { static words = (status: string) => statusLabel(status as never); }",
+    "H.words(column.status)",
+    true,
+  ],
+  [
+    "status words an exported class's static arrow field returns, drawn in the status mark by a view, pass",
+    "export class H { static words = (status: string) => statusLabel(status as never); }",
+    "H.words(column.status)",
+    false,
+  ],
+  [
+    "status words an exported class's static function field returns, drawn privately by a view, fail",
+    "export class H { static words = function(status: string) { return statusLabel(status as never); }; }",
+    "H.words(column.status)",
+    true,
+  ],
+  [
+    "status words an exported class's static function field returns, drawn in the status mark by a view, pass",
+    "export class H { static words = function(status: string) { return statusLabel(status as never); }; }",
+    "H.words(column.status)",
+    false,
   ],
 ] as const)
   test(
@@ -3810,6 +3986,18 @@ for (const [name, helper, call, taken] of [
     "H.plain()",
     "H",
   ],
+  [
+    "plain text from the selected function property of an exported object with a status-words sibling passes",
+    'export const h = { words: (status: string) => statusLabel(status as never), plain: function() { return "plain"; } };',
+    "h.plain()",
+    "h",
+  ],
+  [
+    "plain text from the selected static arrow field of an exported class with a status-words sibling passes",
+    'export class H { static words = function(status: string) { return statusLabel(status as never); }; static plain = () => "plain"; }',
+    "H.plain()",
+    "H",
+  ],
 ] as const)
   test(
     name,
@@ -3827,6 +4015,43 @@ for (const [name, helper, call, taken] of [
       const result = await census(treeOf(built));
       expect(result.hits, result.output).toEqual([]);
       expect(result.code, result.output).toBe(0);
+    },
+    rowLimit("short")
+  );
+
+// A rendered component outside the inventory is selected like any other imported helper.
+for (const [name, tag, refused] of [
+  ["an imported component drawing status words privately, rendered by a view, fails", "span", true],
+  [
+    "an imported component drawing status words in the canonical mark, rendered by a view, passes",
+    "StatusPill",
+    false,
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      const board = "features/project/IssueBoard.tsx";
+      built.table.inventory = [{ file: board, parts: ["status"] }];
+      built.files["features/project/Caption.tsx"] =
+        'import { statusLabel } from "./board-model";\n' +
+        'import { StatusPill } from "../../components/list/status";\n' +
+        `export function Caption({status}) { return <${tag}>{statusLabel(status)}</${tag}>; }\n`;
+      built.files[board] +=
+        'import { Caption } from "./Caption";\nexport const ColumnHead = ({ column }) => <Caption status={column.status}/>;\n';
+      const result = await census(treeOf(built));
+      if (refused) {
+        expect(result.code, result.output).toBe(1);
+        expect(result.hits, result.output).toEqual([
+          expect.stringMatching(
+            /^hit features\/project\/IssueBoard\.tsx:\d+: outside-the-set status:/
+          ),
+        ]);
+      } else {
+        expect(result.hits, result.output).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      }
     },
     rowLimit("short")
   );
@@ -3939,7 +4164,11 @@ for (const [name, change, expected] of [
 
 for (const exception of productionTable.exceptions)
   test(
-    `stale-exception: ${exception.file}`,
+    `stale-exception: ${exception.file}${
+      productionTable.exceptions.find((item) => item.file === exception.file) === exception
+        ? ""
+        : ` (${exception.elements[0].kind})`
+    }`,
     async () => {
       const built = fixture(true);
       built.files[exception.file] = built.files[exception.file].replace(
@@ -3951,6 +4180,8 @@ for (const exception of productionTable.exceptions)
         built.files[exception.file] = "export const Surface = () => <div/>;";
       if (exception.file === "components/list/holder.tsx")
         built.files[exception.file] = built.files[exception.file].replace("date</time>", "");
+      if (exception.elements[0].kind === "VariableDeclaration")
+        built.files[exception.file] = built.files[exception.file].replace("const ;", "");
       const result = await census(treeOf(built));
       expect(result.code, result.output).toBe(1);
       expect(
@@ -4505,11 +4736,40 @@ test(
     const file = "features/project/IssueBoard.tsx";
     built.files[file] +=
       '\nimport { ParentStatusDialog as MoveConfirmation } from "../issue/parent-status/ParentStatusDialog";\nexport const OtherQuestion = ({question}) => <MoveConfirmation question={question} />;\n';
+    const line =
+      built.files[file].split("\n").findIndex((line) => line.includes("<MoveConfirmation ")) + 1;
+    expect(line).toBeGreaterThan(0);
     const result = await census(treeOf(built));
     expect(result.code, result.output).toBe(1);
     expect(result.hits, result.output).toEqual([
-      expect.stringMatching(/^hit features\/project\/IssueBoard\.tsx:\d+: outside-the-set status:/),
+      expect.stringMatching(
+        new RegExp(`^hit features/project/IssueBoard\\.tsx:${line}: outside-the-set status:`)
+      ),
     ]);
+  },
+  rowLimit("short")
+);
+
+test(
+  "the board-move binder exception does not permit a private span using the same hook result",
+  async () => {
+    const built = fixture(true);
+    const file = "features/project/IssueBoard.tsx";
+    built.files[file] +=
+      "\nexport const PrivateBoardMove = ({project, labels, isVisible}) => <span>{useBoardMoves(project, labels, isVisible).error}</span>;\n";
+    const line =
+      built.files[file]
+        .split("\n")
+        .findIndex((line) => line.includes("export const PrivateBoardMove")) + 1;
+    expect(line).toBeGreaterThan(0);
+    const result = await census(treeOf(built));
+    expect(result.code, result.output).toBe(1);
+    expect(result.hits, result.output).toEqual([
+      expect.stringMatching(
+        new RegExp(`^hit features/project/IssueBoard\\.tsx:${line}: outside-the-set status:`)
+      ),
+    ]);
+    expect(result.output).toContain(`count exceptions used: ${built.table.exceptions.length}`);
   },
   rowLimit("short")
 );

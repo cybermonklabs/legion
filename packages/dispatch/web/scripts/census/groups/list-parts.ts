@@ -85,14 +85,19 @@
  *  where its selected written body uses status words outside the accepted positions above,
  *  even if it returns plain text. This includes entry and member files, but not view files
  *  outside that inventory. The lexical origin resolver follows imports, barrels and immutable
- *  aliases to functions, methods of const object literals and static methods of classes.
+ *  aliases to functions, methods of const object literals, static methods of classes, and
+ *  directly written arrow/function initializers of object properties or static class fields.
+ *  Rendered imported JSX components can also be helper sources: their selected bodies are read
+ *  by the same rule, and their tag references use the same accepted positions.
  *  A body in a declared-view inventory member held to this part is judged by that file's own
  *  source walk, not expanded again at callers. Inventory membership outside declared views
  *  does not stop expansion.
- *  Only synchronous non-generator bodies outside the part's own files are read, without entering
- *  nested functions or classes. Further lexical helper calls select their own bodies. Unselected
- *  sibling methods are not read. A recursive route stops at a repeated function. No call arguments
- *  or parameters are substituted, and no returns, writes, state or instances are interpreted.
+ *  Only synchronous non-generator helper bodies outside the part's own files are selected.
+ *  Nested written bodies are read, except class declarations and class expressions. Further
+ *  lexical helper calls select their own bodies. Member selection does not read unselected
+ *  siblings, instance fields or getters, and does not follow shorthand properties or non-function
+ *  initializers. A recursive route stops at a repeated function. No call arguments or parameters
+ *  are substituted, and no returns, writes, state or instances are interpreted.
  *  Each helper reference uses the same positions above. Its call is not thereby a known scalar
  *  for positions 4 and 5: its body could return a function or object.
  *  Outside declared views, another module's helper bodies remain a documented limit.
