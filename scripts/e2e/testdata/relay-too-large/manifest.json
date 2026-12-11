@@ -1,6 +1,6 @@
 {
   "schema": "relay-too-large-fixtures/1",
-  "note": "Excerpts of two real captures of scripts/e2e/relay-too-large-sessions.sh --capture-fixtures, one at the head and one with --build-from the main baseline. Each fixture is a whole file the capture kept, or whole lines of one, byte for byte, as files names it. The values under sides and expected come from each capture's inputs and its independent reads (the stream's copies, curl's status codes, the sockets' holders, the run's own command and pid), never from scripts/e2e/lib/relay-too-large-parser.ts, which bun scripts/e2e/lib/relay-too-large-parser.ts --check-fixtures scripts/e2e/testdata/relay-too-large holds to them.",
+  "note": "Excerpts of two real captures of scripts/e2e/relay-too-large-sessions.sh --capture-fixtures, one at the head and one with --build-from the main baseline, which ran an Oh My Pi and a Claude Code session. Each fixture of those captures is a whole file the capture kept, or whole lines of one, byte for byte, as files names it. The values under sides.head, sides.baseline and their expected values come from each capture's inputs and its independent reads (the stream's copies, curl's status codes, the sockets' holders, the run's own command and pid), never from scripts/e2e/lib/relay-too-large-parser.ts, which bun scripts/e2e/lib/relay-too-large-parser.ts --check-fixtures scripts/e2e/testdata/relay-too-large holds to them. The Codex fixtures (files whose source says composed, and sides.codex) are composed, not captured: no capture of a run with a Codex session is committed yet. Their records take the shapes of the real Codex 0.171.0 rollouts and the banner lines envoy-session-delivery.sh prints, as each file's source names, and their expected values are what each was composed to hold.",
   "provenance": {
     "job": "job/<capture-job>",
     "route": "one isolated build Job per real capture; the Job evidence retains every raw file",
@@ -225,6 +225,31 @@
       "side": "baseline",
       "source": "pi/probe-00.body",
       "excerpt": "the whole file"
+    },
+    "codex-notice.jsonl": {
+      "side": "head",
+      "source": "composed, not captured: the records of packages/claude-envoy/tests/fixtures/codex/smoke/rollout-0.171.0-tui.jsonl (session_meta; a queued turn's response_item user copy and its event_msg item_completed UserMessage; AgentMessage; an assistant response_item; a custom_tool_call) and the PostToolUse hook record of packages/claude-envoy/tests/fixtures/codex/rollout-0.154.0.jsonl (a developer response_item of content kind hooks.additional_context), whose text is inboxContext's (packages/claude-envoy/src/codex/codex-inbox.ts); each card's text in the form claude-notice.jsonl holds it, for the session of sides.codex.head",
+      "excerpt": "13 lines: session_meta; the harness's first prompt queued; the notice queued (user copy, then UserMessage); a tool call and the hook record carrying the later message; the assistant's answer; the calibration queued"
+    },
+    "codex-notice-hook.jsonl": {
+      "side": "head",
+      "source": "composed, not captured: the records codex-notice.jsonl names, for the session of sides.codex.head",
+      "excerpt": "9 lines: session_meta; the harness's first prompt queued; a tool call of that turn and one hook record carrying the notice, then the later message; the assistant's answer; the calibration queued"
+    },
+    "codex-baseline.jsonl": {
+      "side": "baseline",
+      "source": "composed, not captured: the records codex-notice.jsonl names, for the session of sides.codex.baseline",
+      "excerpt": "10 lines: session_meta; the harness's first prompt queued; the later message queued; the calibration queued; each with its user copy and the assistant's answer, and no notice"
+    },
+    "serve-banner-all.txt": {
+      "side": "head",
+      "source": "composed, not captured: serve-banner-head.txt with the Codex session's three lines as envoy-session-delivery.sh prints them (Codex session, CODEX_HOME, transcript) after Claude Code's, and its Dispatch line for all three sessions",
+      "excerpt": "its lines from == serve to the serving line, each whole"
+    },
+    "serve-banner-codex.txt": {
+      "side": "head",
+      "source": "composed, not captured: serve-banner-head.txt as envoy-session-delivery.sh prints it for --sessions codex: the Codex session's three lines in place of the Oh My Pi and Claude Code ones, no restart line, and its Dispatch lines for one session that follows no issue",
+      "excerpt": "its lines from == serve to the serving line, each whole"
     }
   },
   "sides": {
@@ -237,6 +262,7 @@
         "admitted_band_probes": "k: the band probes curl's %{http_code} answered 2xx (probe-08.status, 413 for both)"
       },
       "independent": {
+        "sessions": ["pi", "cc"],
         "piSession": "01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
         "ccSession": "ccb9fea2-5821-47bb-879f-685053f67e60",
         "piTranscript": "/scratch/evidence/relay-fixtures/head/stack/sessions/pi/sessions/2026-12-10T05-30-32-563Z_01a25e6e-8af3-7572-8f51-a21bf4cf54ab.jsonl",
@@ -311,6 +337,7 @@
         "admitted_band_probes": "k: the band probes curl's %{http_code} answered 2xx (probe-08.status, 200 for both), so main's silent-acknowledgement WARN line stands once per session after step 1 and 1 + k = 2 times after the probes"
       },
       "independent": {
+        "sessions": ["pi", "cc"],
         "piSession": "01a25e6e-6bf6-7014-823b-43d32d781396",
         "ccSession": "ccfeb416-3502-45e4-8cfa-2c05572b788c",
         "piTranscript": "/scratch/evidence/relay-fixtures/baseline/stack/sessions/pi/sessions/2026-12-10T05-30-24-630Z_01a25e6e-6bf6-7014-823b-43d32d781396.jsonl",
@@ -375,28 +402,132 @@
         "pi": 1,
         "cc": 1
       }
+    },
+    "codex": {
+      "basis": {
+        "composed": "nothing here was captured: each value is what the Codex fixtures were composed to hold, in the form the head and baseline captures record them for Oh My Pi and Claude Code",
+        "head": "the Codex session of codex-notice.jsonl and codex-notice-hook.jsonl, as a head run that requested pi, cc and codex would record it: its inputs named with the head capture's run id, at the stream sequences after Claude Code's",
+        "baseline": "the Codex session of codex-baseline.jsonl, as the baseline run would record it",
+        "banners": "the run's own record behind each composed banner: the sessions it requested, each session's id and transcript, CODEX_HOME <evidenceDir>/sessions/codex/codex-home and CLAUDE_CONFIG_DIR <evidenceDir>/sessions/cc/config, the evidence directory and the harness pid"
+      },
+      "head": {
+        "sessionId": "01a25e6e-9d41-7a3c-8e52-6b1f0c4d2e7a",
+        "subject": "notifications.agent.01a25e6e-9d41-7a3c-8e52-6b1f0c4d2e7a",
+        "consumer": "s-01a25e6e-9d41-7a3c-8e52-6b1f0c4d2e7a",
+        "stream": "ENVOY_NOTIFICATIONS",
+        "injectEventId": "rtl-0483c4da0382-codex",
+        "injectSeq": 10,
+        "injectBytes": 1048476,
+        "laterText": "relay capture later message 0483c4da0382-codex",
+        "laterSeq": 11,
+        "laterEventId": "3f6a9c2e81d74b05a9e7c4d1b2f08e63",
+        "calibrationLine": "relay capture calib 0483c4da0382-codex",
+        "probeLine": "relay capture probe 0483c4da0382-codex"
+      },
+      "baseline": {
+        "sessionId": "01a25e6e-8b07-7f19-a6c4-3d2e5f8a9b60",
+        "subject": "notifications.agent.01a25e6e-8b07-7f19-a6c4-3d2e5f8a9b60",
+        "consumer": "s-01a25e6e-8b07-7f19-a6c4-3d2e5f8a9b60",
+        "stream": "ENVOY_NOTIFICATIONS",
+        "injectEventId": "rtl-8e372680caed-codex",
+        "injectSeq": 10,
+        "injectBytes": 1048476,
+        "laterText": "relay capture later message 8e372680caed-codex",
+        "laterSeq": 11,
+        "laterEventId": "b81e4d2a7c3f45e9906d1a2b3c4e5f70",
+        "calibrationLine": "relay capture calib 8e372680caed-codex",
+        "probeLine": "relay capture probe 8e372680caed-codex"
+      },
+      "banners": {
+        "serve-banner-all.txt": {
+          "sessions": ["pi", "cc", "codex"],
+          "piSession": "01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
+          "piTranscript": "/scratch/evidence/relay-fixtures/head/stack/sessions/pi/sessions/2026-12-10T05-30-32-563Z_01a25e6e-8af3-7572-8f51-a21bf4cf54ab.jsonl",
+          "ccSession": "ccb9fea2-5821-47bb-879f-685053f67e60",
+          "ccConfigDir": "/scratch/evidence/relay-fixtures/head/stack/sessions/cc/config",
+          "ccTranscript": "/scratch/evidence/relay-fixtures/head/stack/sessions/cc/config/projects/-scratch-evidence-relay-fixtures-head-stack-sessions-cc-cwd/ccb9fea2-5821-47bb-879f-685053f67e60.jsonl",
+          "codexSession": "01a25e6e-9d41-7a3c-8e52-6b1f0c4d2e7a",
+          "codexHome": "/scratch/evidence/relay-fixtures/head/stack/sessions/codex/codex-home",
+          "codexTranscript": "/scratch/evidence/relay-fixtures/head/stack/sessions/codex/codex-home/sessions/2026/12/10/rollout-2026-12-10T05-30-20-01a25e6e-9d41-7a3c-8e52-6b1f0c4d2e7a.jsonl",
+          "evidenceDir": "/scratch/evidence/relay-fixtures/head/stack",
+          "harnessPid": 2055
+        },
+        "serve-banner-codex.txt": {
+          "sessions": ["codex"],
+          "codexSession": "01a25e6e-9d41-7a3c-8e52-6b1f0c4d2e7a",
+          "codexHome": "/scratch/evidence/relay-fixtures/head/stack/sessions/codex/codex-home",
+          "codexTranscript": "/scratch/evidence/relay-fixtures/head/stack/sessions/codex/codex-home/sessions/2026/12/10/rollout-2026-12-10T05-30-20-01a25e6e-9d41-7a3c-8e52-6b1f0c4d2e7a.jsonl",
+          "evidenceDir": "/scratch/evidence/relay-fixtures/head/stack",
+          "harnessPid": 2055
+        }
+      }
     }
   },
   "expected": {
     "serve-banner-head.txt": {
-      "piSession": "01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
-      "piTranscript": "/scratch/evidence/relay-fixtures/head/stack/sessions/pi/sessions/2026-12-10T05-30-32-563Z_01a25e6e-8af3-7572-8f51-a21bf4cf54ab.jsonl",
-      "ccSession": "ccb9fea2-5821-47bb-879f-685053f67e60",
-      "ccConfigDir": "/scratch/evidence/relay-fixtures/head/stack/sessions/cc/config",
-      "ccTranscript": "/scratch/evidence/relay-fixtures/head/stack/sessions/cc/config/projects/-scratch-evidence-relay-fixtures-head-stack-sessions-cc-cwd/ccb9fea2-5821-47bb-879f-685053f67e60.jsonl",
+      "dispatchUrl": "http://127.0.0.1:51503",
+      "sessions": {
+        "pi": {
+          "id": "01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
+          "transcript": "/scratch/evidence/relay-fixtures/head/stack/sessions/pi/sessions/2026-12-10T05-30-32-563Z_01a25e6e-8af3-7572-8f51-a21bf4cf54ab.jsonl"
+        },
+        "cc": {
+          "id": "ccb9fea2-5821-47bb-879f-685053f67e60",
+          "home": "/scratch/evidence/relay-fixtures/head/stack/sessions/cc/config",
+          "transcript": "/scratch/evidence/relay-fixtures/head/stack/sessions/cc/config/projects/-scratch-evidence-relay-fixtures-head-stack-sessions-cc-cwd/ccb9fea2-5821-47bb-879f-685053f67e60.jsonl"
+        }
+      },
       "evidenceDir": "/scratch/evidence/relay-fixtures/head/stack",
-      "harnessPid": 2055,
-      "dispatchUrl": "http://127.0.0.1:51503"
+      "harnessPid": 2055
     },
     "serve-banner-baseline.txt": {
-      "piSession": "01a25e6e-6bf6-7014-823b-43d32d781396",
-      "piTranscript": "/scratch/evidence/relay-fixtures/baseline/stack/sessions/pi/sessions/2026-12-10T05-30-24-630Z_01a25e6e-6bf6-7014-823b-43d32d781396.jsonl",
-      "ccSession": "ccfeb416-3502-45e4-8cfa-2c05572b788c",
-      "ccConfigDir": "/scratch/evidence/relay-fixtures/baseline/stack/sessions/cc/config",
-      "ccTranscript": "/scratch/evidence/relay-fixtures/baseline/stack/sessions/cc/config/projects/-scratch-evidence-relay-fixtures-baseline-stack-sessions-cc-cwd/ccfeb416-3502-45e4-8cfa-2c05572b788c.jsonl",
+      "dispatchUrl": "http://127.0.0.1:33625",
+      "sessions": {
+        "pi": {
+          "id": "01a25e6e-6bf6-7014-823b-43d32d781396",
+          "transcript": "/scratch/evidence/relay-fixtures/baseline/stack/sessions/pi/sessions/2026-12-10T05-30-24-630Z_01a25e6e-6bf6-7014-823b-43d32d781396.jsonl"
+        },
+        "cc": {
+          "id": "ccfeb416-3502-45e4-8cfa-2c05572b788c",
+          "home": "/scratch/evidence/relay-fixtures/baseline/stack/sessions/cc/config",
+          "transcript": "/scratch/evidence/relay-fixtures/baseline/stack/sessions/cc/config/projects/-scratch-evidence-relay-fixtures-baseline-stack-sessions-cc-cwd/ccfeb416-3502-45e4-8cfa-2c05572b788c.jsonl"
+        }
+      },
       "evidenceDir": "/scratch/evidence/relay-fixtures/baseline/stack",
-      "harnessPid": 2089,
-      "dispatchUrl": "http://127.0.0.1:33625"
+      "harnessPid": 2089
+    },
+    "serve-banner-all.txt": {
+      "dispatchUrl": "http://127.0.0.1:51503",
+      "sessions": {
+        "pi": {
+          "id": "01a25e6e-8af3-7572-8f51-a21bf4cf54ab",
+          "transcript": "/scratch/evidence/relay-fixtures/head/stack/sessions/pi/sessions/2026-12-10T05-30-32-563Z_01a25e6e-8af3-7572-8f51-a21bf4cf54ab.jsonl"
+        },
+        "cc": {
+          "id": "ccb9fea2-5821-47bb-879f-685053f67e60",
+          "home": "/scratch/evidence/relay-fixtures/head/stack/sessions/cc/config",
+          "transcript": "/scratch/evidence/relay-fixtures/head/stack/sessions/cc/config/projects/-scratch-evidence-relay-fixtures-head-stack-sessions-cc-cwd/ccb9fea2-5821-47bb-879f-685053f67e60.jsonl"
+        },
+        "codex": {
+          "id": "01a25e6e-9d41-7a3c-8e52-6b1f0c4d2e7a",
+          "home": "/scratch/evidence/relay-fixtures/head/stack/sessions/codex/codex-home",
+          "transcript": "/scratch/evidence/relay-fixtures/head/stack/sessions/codex/codex-home/sessions/2026/12/10/rollout-2026-12-10T05-30-20-01a25e6e-9d41-7a3c-8e52-6b1f0c4d2e7a.jsonl"
+        }
+      },
+      "evidenceDir": "/scratch/evidence/relay-fixtures/head/stack",
+      "harnessPid": 2055
+    },
+    "serve-banner-codex.txt": {
+      "dispatchUrl": "http://127.0.0.1:51503",
+      "sessions": {
+        "codex": {
+          "id": "01a25e6e-9d41-7a3c-8e52-6b1f0c4d2e7a",
+          "home": "/scratch/evidence/relay-fixtures/head/stack/sessions/codex/codex-home",
+          "transcript": "/scratch/evidence/relay-fixtures/head/stack/sessions/codex/codex-home/sessions/2026/12/10/rollout-2026-12-10T05-30-20-01a25e6e-9d41-7a3c-8e52-6b1f0c4d2e7a.jsonl"
+        }
+      },
+      "evidenceDir": "/scratch/evidence/relay-fixtures/head/stack",
+      "harnessPid": 2055
     },
     "ports/keep-listener-shared-head.port": 43865,
     "ports/keep-dispatch-head.port": 51503,
@@ -618,6 +749,54 @@
       "recipient": "01a25e6e-6bf6-7014-823b-43d32d781396",
       "topic": "notifications.agent.01a25e6e-6bf6-7014-823b-43d32d781396",
       "payloadSummary": "relay capture probe 8e372680caed-pi"
+    },
+    "codex-notice.jsonl": {
+      "lines": 13,
+      "conversation": 4,
+      "notice": [6],
+      "noticeLike": [6],
+      "later": [8],
+      "calibration": [12],
+      "probe": [],
+      "places": {
+        "notice": [{ "line": 6, "offset": 150, "route": "queue" }],
+        "noticeLike": [{ "line": 6, "offset": 150, "route": "queue" }],
+        "later": [{ "line": 8, "offset": 236, "route": "hook" }],
+        "calibration": [{ "line": 12, "offset": 150, "route": "queue" }],
+        "probe": []
+      }
+    },
+    "codex-notice-hook.jsonl": {
+      "lines": 9,
+      "conversation": 3,
+      "notice": [5],
+      "noticeLike": [5],
+      "later": [5],
+      "calibration": [8],
+      "probe": [],
+      "places": {
+        "notice": [{ "line": 5, "offset": 237, "route": "hook" }],
+        "noticeLike": [{ "line": 5, "offset": 237, "route": "hook" }],
+        "later": [{ "line": 5, "offset": 845, "route": "hook" }],
+        "calibration": [{ "line": 8, "offset": 150, "route": "queue" }],
+        "probe": []
+      }
+    },
+    "codex-baseline.jsonl": {
+      "lines": 10,
+      "conversation": 3,
+      "notice": [],
+      "noticeLike": [],
+      "later": [6],
+      "calibration": [9],
+      "probe": [],
+      "places": {
+        "notice": [],
+        "noticeLike": [],
+        "later": [{ "line": 6, "offset": 149, "route": "queue" }],
+        "calibration": [{ "line": 9, "offset": 150, "route": "queue" }],
+        "probe": []
+      }
     }
   }
 }

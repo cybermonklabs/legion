@@ -1,7 +1,9 @@
 import {
+  bannerFailures,
   type ClientFacts,
   consumerAfterFailures,
   consumerBeforeFailures,
+  type IndependentBanner,
   type IndependentDiscovery,
   laterSendFailures,
   laterStoredFailures,
@@ -26,13 +28,17 @@ import {
 import {
   answerFacts,
   asObject,
+  type BannerSession,
   countOf,
   fault,
   type HealthzKind,
+  LABELS,
   type Label,
+  labelOf,
   objectOf,
   parseConsumerInfo,
   parseJson,
+  parseServeBanner,
   parseSharedListenerLog,
   parseStoredPublish,
   parseStreamGet,
@@ -44,9 +50,14 @@ import {
 // that hold each output shape the check reads, the manifest.json that names each one's source and
 // expected value, and the judgment of a set of them. The head's fixtures must read as manifest.json
 // expects and pass every criterion of relay-too-large-criteria.ts; the baseline's must read as it
-// expects and fail those criteria for the reasons main's code gives them.
+// expects and fail those criteria for the reasons main's code gives them. The head and baseline
+// captures ran an Oh My Pi and a Claude Code session; the Codex fixtures beside them are composed
+// (sides.codex), and their head rollouts and banners are held to the same criteria.
 
 const FIXTURE_SCHEMA = "relay-too-large-fixtures/1";
+
+/** The composed banners: of a run that requested all three sessions, and of a Codex-only run. */
+export const CODEX_BANNERS = ["serve-banner-all.txt", "serve-banner-codex.txt"] as const;
 
 /** Each output shape the check reads, under the name a missing fixture's diagnostic gives it (the
  *  outputs of the live check's steps, then the last five: the further formats its discovery and
@@ -74,6 +85,10 @@ export const FIXTURE_ROWS: readonly { row: string; files: readonly string[] }[] 
     ],
   },
   {
+    row: "Codex rollouts of the notice and the later message by either route, and main's",
+    files: ["codex-notice.jsonl", "codex-notice-hook.jsonl", "codex-baseline.jsonl"],
+  },
+  {
     row: "head and baseline listener shared WARN logs",
     files: ["shared-head.log", "shared-baseline.log"],
   },
@@ -88,6 +103,10 @@ export const FIXTURE_ROWS: readonly { row: string; files: readonly string[] }[] 
   {
     row: "harness --serve startup banner, head and baseline",
     files: ["serve-banner-head.txt", "serve-banner-baseline.txt"],
+  },
+  {
+    row: "harness --serve banner of all three sessions and of a Codex session alone",
+    files: CODEX_BANNERS,
   },
   {
     row: "harness listener port files read through port-file.sh",
@@ -155,24 +174,42 @@ export const EXPECTED_KEYS: readonly string[] = [
   "relay-413",
   "baseline-physical-413",
   "baseline-admitted",
+  "codex-notice.jsonl",
+  "codex-notice-hook.jsonl",
+  "codex-baseline.jsonl",
+  "serve-banner-all.txt",
+  "serve-banner-codex.txt",
 ];
 
 /** What the head's rejection of the baseline must name: main's behaviour, each in its words. */
 const BASELINE_REASONS: readonly string[] = [
   "pi transcript holds 0 notice records",
   "cc transcript holds 0 notice records",
+  "codex transcript holds 0 notice records",
   "0 notice WARN lines for session pi",
   "0 notice WARN lines for session cc",
   "silent-acknowledgement WARN lines",
   "was answered 200, not 413",
 ];
 
+/** The sessions the two real captures ran. */
+type Captured = "pi" | "cc";
+const CAPTURED: readonly Captured[] = ["pi", "cc"];
+
 interface SideFacts {
   independent: IndependentDiscovery;
-  clients: Record<Label, ClientFacts>;
+  clients: Record<Captured, ClientFacts>;
   probes: { first: ProbeFacts; last: ProbeFacts };
   sharedAfterLaterLines: number;
-  admittedBandProbes: Record<Label, number>;
+  admittedBandProbes: Record<Captured, number>;
+}
+
+/** The composed Codex fixtures' facts: the Codex session of the head's rollouts and of the
+ *  baseline's, and the run's own record behind each composed banner, by its fixture's name. */
+interface CodexFacts {
+  head: ClientFacts;
+  baseline: ClientFacts;
+  banners: Record<(typeof CODEX_BANNERS)[number], IndependentBanner>;
 }
 
 export interface FixtureManifest {
@@ -182,20 +219,55 @@ export interface FixtureManifest {
   expected: Record<string, unknown>;
   head: SideFacts;
   baseline: SideFacts;
+  codex: CodexFacts;
+}
+
+/** The keys of an independent record that name each session's fields. */
+const RECORD_KEYS: Readonly<Record<Label, { id: string; transcript: string; home?: string }>> = {
+  pi: { id: "piSession", transcript: "piTranscript" },
+  cc: { id: "ccSession", transcript: "ccTranscript", home: "ccConfigDir" },
+  codex: { id: "codexSession", transcript: "codexTranscript", home: "codexHome" },
+};
+
+/** An independent record of a banner: the sessions it requested (sessions), each one's fields,
+ *  and no field of a session it did not request. */
+function readIndependentBanner(value: unknown, where: string): IndependentBanner {
+  const record = objectOf(value, where);
+  const listed = record.sessions;
+  if (!Array.isArray(listed) || listed.length === 0) {
+    fault(`${where} has no sessions that name one`);
+  }
+  const sessions: Partial<Record<Label, BannerSession>> = {};
+  for (const name of listed) {
+    const label = labelOf(name);
+    if (label === null) fault(`${where}.sessions names ${JSON.stringify(name)}, no session`);
+    if (sessions[label] !== undefined) fault(`${where}.sessions names ${label} twice`);
+    const keys = RECORD_KEYS[label];
+    const id = textOf(record, keys.id, where);
+    const transcript = textOf(record, keys.transcript, where);
+    sessions[label] =
+      keys.home === undefined
+        ? { id, transcript }
+        : { id, home: textOf(record, keys.home, where), transcript };
+  }
+  for (const label of LABELS) {
+    if (sessions[label] !== undefined) continue;
+    for (const key of Object.values(RECORD_KEYS[label])) {
+      if (key in record) fault(`${where} names ${key}, and its sessions do not request ${label}`);
+    }
+  }
+  return {
+    sessions,
+    evidenceDir: textOf(record, "evidenceDir", where),
+    harnessPid: countOf(record, "harnessPid", where),
+  };
 }
 
 function readIndependent(value: unknown, where: string): IndependentDiscovery {
   const record = objectOf(value, where);
-  const text = (key: string) => textOf(record, key, where);
   const count = (key: string) => countOf(record, key, where);
   return {
-    piSession: text("piSession"),
-    ccSession: text("ccSession"),
-    piTranscript: text("piTranscript"),
-    ccConfigDir: text("ccConfigDir"),
-    ccTranscript: text("ccTranscript"),
-    evidenceDir: text("evidenceDir"),
-    harnessPid: count("harnessPid"),
+    ...readIndependentBanner(value, where),
     listenerPort: count("listenerPort"),
     dispatchPort: count("dispatchPort"),
     natsdClientPort: count("natsdClientPort"),
@@ -259,6 +331,20 @@ function readSide(value: unknown, where: string): SideFacts {
   };
 }
 
+function readCodex(value: unknown, where: string): CodexFacts {
+  const side = objectOf(value, where);
+  const banners = objectOf(side.banners, `${where}.banners`);
+  const [all, alone] = CODEX_BANNERS;
+  return {
+    head: readClient(side.head, "codex", `${where}.head`),
+    baseline: readClient(side.baseline, "codex", `${where}.baseline`),
+    banners: {
+      [all]: readIndependentBanner(banners[all], `${where}.banners.${all}`),
+      [alone]: readIndependentBanner(banners[alone], `${where}.banners.${alone}`),
+    },
+  };
+}
+
 export function readFixtureManifest(value: unknown): FixtureManifest {
   const root = objectOf(value, MANIFEST);
   if (root.schema !== FIXTURE_SCHEMA) fault(`its schema is not ${FIXTURE_SCHEMA}`);
@@ -271,6 +357,7 @@ export function readFixtureManifest(value: unknown): FixtureManifest {
     expected: objectOf(root.expected, "its expected"),
     head: readSide(sides.head, "sides.head"),
     baseline: readSide(sides.baseline, "sides.baseline"),
+    codex: readCodex(sides.codex, "sides.codex"),
   };
 }
 
@@ -322,10 +409,19 @@ function headFixtureFailures(r: Reader, m: FixtureManifest, failures: string[]):
   const transcripts: [string, ClientFacts][] = [
     ["pi-notice.jsonl", pi],
     ["claude-notice.jsonl", cc],
+    ["codex-notice.jsonl", m.codex.head],
+    ["codex-notice-hook.jsonl", m.codex.head],
   ];
   for (const [name, facts] of transcripts) {
     const reading = transcriptOf(r, name, facts);
     if (reading !== null) failures.push(...transcriptFailures(facts, reading));
+  }
+  for (const name of CODEX_BANNERS) {
+    const banner = r.parsed(name, parseServeBanner);
+    if (banner === null) continue;
+    for (const failure of bannerFailures(banner, m.codex.banners[name])) {
+      failures.push(`${name}: ${failure}`);
+    }
   }
   const shared = r.parsed("shared-head.log", parseSharedListenerLog);
   if (shared !== null) {
@@ -355,6 +451,7 @@ function baselineFixtureFailures(r: Reader, m: FixtureManifest, failures: string
   const transcripts: [string, ClientFacts][] = [
     ["pi-baseline.jsonl", pi],
     ["claude-baseline.jsonl", cc],
+    ["codex-baseline.jsonl", m.codex.baseline],
   ];
   for (const [name, facts] of transcripts) {
     const reading = transcriptOf(r, name, facts);
@@ -365,10 +462,11 @@ function baselineFixtureFailures(r: Reader, m: FixtureManifest, failures: string
     const early = side.sharedAfterLaterLines;
     rejection.push(...sharedLogFailures(shared, [pi, cc], "after the later message", early));
     rejection.push(...sharedLogFailures(shared, [pi, cc], "after the probes"));
-    for (const facts of [pi, cc]) {
+    for (const label of CAPTURED) {
+      const facts = side.clients[label];
       const own = shared.legacy.filter((warn) => warn.sessionId === facts.sessionId);
       const afterLater = own.filter((warn) => warn.line <= early).length;
-      const k = side.admittedBandProbes[facts.label];
+      const k = side.admittedBandProbes[label];
       const who = `shared-baseline.log: session ${facts.label} has`;
       if (afterLater !== 1) {
         failures.push(

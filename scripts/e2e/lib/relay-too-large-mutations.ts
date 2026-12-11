@@ -2,8 +2,8 @@ import { discoveryMutations } from "./relay-too-large-discovery-mutations";
 import { MANIFEST } from "./relay-too-large-files";
 import { EXPECTED_KEYS, FIXTURE_ROWS } from "./relay-too-large-fixtures";
 import {
+  CODEX_INBOX_HEADER,
   endedLines,
-  type Label,
   LEGACY_WARN,
   NOTICE_SUMMARY,
   NOTICE_WARN,
@@ -59,7 +59,7 @@ function missingShapeMutations(): Mutation[] {
 
 /** LABEL's transcript, FILE: its lines are the notice, a bookkeeping record, the later message
  *  and the calibration. */
-function transcriptMutations(file: string, label: Label): Mutation[] {
+function transcriptMutations(file: string, label: "pi" | "cc"): Mutation[] {
   const who = `${label} transcript`;
   const changes: [string, string, Change][] = [
     ["no notice record", `${who} holds 0 notice records`, drop(1)],
@@ -94,6 +94,153 @@ function transcriptMutations(file: string, label: Label): Mutation[] {
       expect: `${who} holds 1 records reading "${NOTICE_SUMMARY}" that name no`,
       apply: (copy) => {
         const { injectEventId } = manifestOf(copy).head.clients[label];
+        rewrite(copy, file, swapAll(injectEventId, `${injectEventId.slice(0, -2)}zz`));
+      },
+    },
+  ];
+}
+
+/** The fields of a Codex rollout record the mutations below read or change: a queued turn's
+ *  item, or a hook record's content. */
+interface RolloutRecord {
+  type: string;
+  payload: {
+    item: { type: string; id: string; content: { text: string }[] };
+    content: { text: string }[];
+  };
+}
+
+/** A change of line LINE of a JSON lines file: the record CHANGE makes of the one it reads
+ *  there. */
+function recordAt(line: number, change: (record: RolloutRecord) => unknown): Change {
+  return relines((lines) => {
+    return lines.map((text, index) => {
+      return index === line - 1 ? JSON.stringify(change(JSON.parse(text))) : text;
+    });
+  });
+}
+
+/** The Codex rollout codex-notice.jsonl: line 1 its session_meta, 3 the harness's first prompt
+ *  queued, 5 and 6 the notice's user copy and its UserMessage, 8 the hook record carrying the later
+ *  message, 9 and 10 the assistant's answer, 11 and 12 the calibration's user copy and its
+ *  UserMessage; and codex-notice-hook.jsonl, whose line 5 is one hook record carrying the notice,
+ *  then the later message. */
+function codexTranscriptMutations(): Mutation[] {
+  const file = "codex-notice.jsonl";
+  const who = "codex transcript";
+  const recordOf = (copy: Map<string, string>, line: number): RolloutRecord =>
+    JSON.parse(endedLines(fixtureText(copy, file))[line - 1]);
+  // Appends the queued UserMessage of LINE as another item, holding the text TEXT makes of its own.
+  const queued = (copy: Map<string, string>, line: number, text: (own: string) => string) => {
+    const record = recordOf(copy, line);
+    record.payload.item.id = other(record.payload.item.id);
+    record.payload.item.content[0].text = text(record.payload.item.content[0].text);
+    rewrite(copy, file, relines((lines) => [...lines, JSON.stringify(record)]));
+  };
+  return [
+    edit(
+      "codex: the notice's UserMessage gone, its user copy kept",
+      `${who} holds 0 notice records`,
+      file,
+      drop(6)
+    ),
+    edit(
+      "codex: an AgentMessage echo in place of the notice's UserMessage",
+      `${who} holds 0 notice records`,
+      file,
+      recordAt(6, (record) => {
+        record.payload.item.type = "AgentMessage";
+        return record;
+      })
+    ),
+    edit(
+      "codex: an assistant message echo in place of the notice's UserMessage",
+      `${who} holds 0 notice records`,
+      file,
+      recordAt(6, (record) => ({
+        ...record,
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: record.payload.item.content[0].text }],
+        },
+      }))
+    ),
+    {
+      name: "codex: the notice delivered twice",
+      expect: `${who} holds 2 notice records`,
+      apply: (copy) => queued(copy, 6, (own) => own),
+    },
+    {
+      name: "codex: the later message by both routes",
+      expect: `${who} holds 2 later-message records`,
+      apply: (copy) => {
+        const hook = recordOf(copy, 8).payload.content[0].text;
+        queued(copy, 6, () => hook.slice(`${CODEX_INBOX_HEADER}\n\n`.length));
+      },
+    },
+    edit(
+      "codex: a hook record without the inbox header",
+      `${who} holds 0 later-message records`,
+      file,
+      swap(CODEX_INBOX_HEADER, "Context a hook added:")
+    ),
+    edit(
+      "codex: a developer record of another content kind",
+      `${who} holds 0 later-message records`,
+      file,
+      swap(
+        '"content_item_kinds":["hooks.additional_context"]',
+        '"content_item_kinds":["user.text"]'
+      )
+    ),
+    {
+      name: "codex: a probe's text reaches the session",
+      expect: `${who} holds 1 probe records`,
+      apply: (copy) => {
+        const { calibrationLine, probeLine } = manifestOf(copy).codex.head;
+        queued(copy, 12, (own) => own.replace(calibrationLine, probeLine));
+      },
+    },
+    {
+      name: "codex: the rollout of another session",
+      expect: (m) => {
+        const id = m.codex.head.sessionId;
+        return `the codex transcript is the rollout of session ${other(id)}, not ${id}`;
+      },
+      apply: (copy) => {
+        const { sessionId } = manifestOf(copy).codex.head;
+        rewrite(copy, file, swap(`"id":"${sessionId}"`, `"id":"${other(sessionId)}"`));
+      },
+    },
+    edit(
+      "codex: no session_meta record first",
+      "the codex transcript does not open with its session_meta record",
+      file,
+      drop(1)
+    ),
+    edit(
+      "codex: the later message before the notice",
+      `${who}'s notice (line 8, character`,
+      file,
+      exchange(6, 8)
+    ),
+    edit(
+      "codex: the later message before the notice in one hook record",
+      `does not come before its later message (line 5, character`,
+      "codex-notice-hook.jsonl",
+      recordAt(5, (record) => {
+        const [header, notice, later] = record.payload.content[0].text.split("\n\n");
+        record.payload.content[0].text = [header, later, notice].join("\n\n");
+        return record;
+      })
+    ),
+    {
+      name: "codex: the notice names another event",
+      expect: `${who} holds 1 records reading "${NOTICE_SUMMARY}" that name no`,
+      apply: (copy) => {
+        const { injectEventId } = manifestOf(copy).codex.head;
         rewrite(copy, file, swapAll(injectEventId, `${injectEventId.slice(0, -2)}zz`));
       },
     },
@@ -446,6 +593,21 @@ function baselineMutations(): Mutation[] {
         rewrite(copy, "shared-baseline.log", swapAll('"subject":', '"topic":'));
       },
     },
+    {
+      name: "baseline: a notice in main's Codex rollout",
+      expect:
+        'the head\'s criteria reject the baseline without "codex transcript holds 0 notice records"',
+      apply: (copy) => {
+        const { injectEventId, subject, injectBytes } = manifestOf(copy).codex.baseline;
+        const summary = `${NOTICE_SUMMARY} ${injectEventId} on ${subject}, ${injectBytes} bytes`;
+        const file = "codex-baseline.jsonl";
+        const later: RolloutRecord = JSON.parse(endedLines(fixtureText(copy, file))[5]);
+        later.payload.item.id = other(later.payload.item.id);
+        later.payload.item.content[0].text = `summary: "${summary}"`;
+        const notice = JSON.stringify(later);
+        rewrite(copy, file, relines((lines) => [...lines.slice(0, 5), notice, ...lines.slice(5)]));
+      },
+    },
   ];
 }
 
@@ -454,6 +616,7 @@ export const MUTATIONS: readonly Mutation[] = [
   ...missingShapeMutations(),
   ...transcriptMutations("pi-notice.jsonl", "pi"),
   ...transcriptMutations("claude-notice.jsonl", "cc"),
+  ...codexTranscriptMutations(),
   ...physical413Mutations(),
   ...relay413Mutations(),
   ...laterSendMutations(),

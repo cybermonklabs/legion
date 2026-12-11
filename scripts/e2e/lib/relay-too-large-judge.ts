@@ -25,11 +25,12 @@ import {
 import {
   answerFacts,
   asObject,
+  type BannerSession,
   at,
   fault,
   type HealthzKind,
-  LABELS,
   type Label,
+  labelOf,
   objectOf,
   type Path,
   parseConsumerInfo,
@@ -40,7 +41,9 @@ import {
 } from "./relay-too-large-formats";
 
 // The judge of a run directory relay-too-large-sessions.sh wrote: its manifest.json and the raw
-// outputs beside it, both sessions held to every criterion of relay-too-large-criteria.ts.
+// outputs beside it, every session the run requested (sessions.requested) held to every criterion
+// of relay-too-large-criteria.ts. A requested session whose record or outputs are missing fails
+// the run; a session the run did not request is no participant.
 
 const RUN_SCHEMA = "relay-too-large-capture/1";
 
@@ -81,9 +84,42 @@ function keptPort(root: unknown, label: string): { port: number; kept: boolean }
 interface RunFacts {
   maxPayload: number;
   ladderStep: number;
+  requested: Label[];
   independent: IndependentDiscovery;
   keepers: { listener: boolean; dispatch: boolean };
   natsdLaunched: boolean;
+}
+
+/** Where the harness keeps the transcript of a Claude Code and of a Codex session, below its
+ *  evidence directory: the directory the banner prints under the session's line. */
+const SESSION_HOMES: Partial<Record<Label, string>> = {
+  cc: "sessions/cc/config",
+  codex: "sessions/codex/codex-home",
+};
+
+/** The sessions the run requested (sessions.requested): each one the harness can start, named
+ *  once; and no clients record of a session outside them. */
+function requestedOf(root: unknown): Label[] {
+  const list = at(root, ["sessions", "requested"]);
+  if (!Array.isArray(list) || list.length === 0) {
+    fault("it has no sessions.requested that names a session");
+  }
+  const requested: Label[] = [];
+  for (const value of list) {
+    const label = labelOf(value);
+    if (label === null) {
+      fault(`its sessions.requested names ${JSON.stringify(value)}, no session the harness starts`);
+    }
+    if (requested.includes(label)) fault(`its sessions.requested names ${label} twice`);
+    requested.push(label);
+  }
+  for (const key of Object.keys(asObject(at(root, ["clients"])) ?? {})) {
+    const label = labelOf(key);
+    if (label === null || !requested.includes(label)) {
+      fault(`it records clients.${key}, a session the run did not request`);
+    }
+  }
+  return requested;
 }
 
 /** What the run's manifest records of its discovery by reads other than the banner, the port files
@@ -91,18 +127,24 @@ interface RunFacts {
 function runFactsOf(root: unknown): RunFacts {
   if (at(root, ["schema"]) !== RUN_SCHEMA) fault(`it is no ${RUN_SCHEMA} manifest`);
   const evidenceDir = textAt(root, ["command", "harness", "env", "SESSION_DELIVERY_EVIDENCE_DIR"]);
+  const requested = requestedOf(root);
+  const sessions: Partial<Record<Label, BannerSession>> = {};
+  for (const label of requested) {
+    const id = textAt(root, ["clients", label, "session_id"]);
+    const transcript = textAt(root, ["clients", label, "transcript"]);
+    const home = SESSION_HOMES[label];
+    sessions[label] =
+      home === undefined ? { id, transcript } : { id, home: `${evidenceDir}/${home}`, transcript };
+  }
   const listener = keptPort(root, "keep-listener-shared");
   const dispatch = keptPort(root, "keep-dispatch");
   const maxPayload = countAt(root, ["constants", "max_payload"]);
   return {
     maxPayload,
     ladderStep: countAt(root, ["constants", "ladder_step"]),
+    requested,
     independent: {
-      piSession: textAt(root, ["clients", "pi", "session_id"]),
-      ccSession: textAt(root, ["clients", "cc", "session_id"]),
-      piTranscript: textAt(root, ["clients", "pi", "transcript"]),
-      ccConfigDir: `${evidenceDir}/sessions/cc/config`,
-      ccTranscript: textAt(root, ["clients", "cc", "transcript"]),
+      sessions,
       evidenceDir,
       harnessPid: countAt(root, ["harness", "pid"]),
       listenerPort: listener.port,
@@ -152,7 +194,9 @@ function runProbesOf(root: unknown, label: Label): ProbeFacts[] {
   });
 }
 
-/** Every criterion of one session; returns what the verdict's summary keeps of it. */
+/** Every criterion of one session; returns what the verdict's summary keeps of it. For a Codex
+ *  session that is also the route of each occurrence of the notice, the later message and the
+ *  calibration (routes: the line of its record, its offset there, and queue or hook). */
 function judgeClient(
   r: Reader,
   root: unknown,
@@ -192,9 +236,15 @@ function judgeClient(
   const probes = r.read(`${MANIFEST} (${label}'s probes)`, () => runProbesOf(root, label)) ?? [];
   const answers = probes.map((probe) => r.read(probe.name, () => httpOf(r, probe.name)));
   failures.push(...probeLadderFailures(label, probes, answers, run.maxPayload, run.ladderStep));
+  const places = transcript?.places;
+  const routes =
+    places === undefined
+      ? {}
+      : { routes: { notice: places.notice, later: places.later, calibration: places.calibration } };
   return {
     session_id: facts.sessionId,
     transcript,
+    ...routes,
     ack_floors: floors,
     probes: probes.map((probe, index) => ({
       probe: probe.name,
@@ -234,6 +284,7 @@ export function judgeRun(dir: string): Verdict {
   if (root === null) return verdictOf(failures, summary);
   summary.mode = at(root, ["mode"]) ?? null;
   summary.sources = at(root, ["sources"]) ?? null;
+  summary.requested = at(root, ["sessions", "requested"]) ?? null;
   if (at(root, ["complete"]) !== true) {
     failures.push(`the run did not complete: ${JSON.stringify(at(root, ["failure"]) ?? null)}`);
   }
@@ -247,7 +298,7 @@ export function judgeRun(dir: string): Verdict {
   failures.push(...discoveryFailures(r, RUN_DISCOVERY, run.independent));
   healthzFailures(r, RUN_HEALTHZ, failures);
   const clients: ClientFacts[] = [];
-  for (const label of LABELS) {
+  for (const label of run.requested) {
     const facts = r.read(`${MANIFEST} (${label})`, () => runClientOf(root, label));
     if (facts !== null) clients.push(facts);
   }

@@ -1,14 +1,23 @@
 #!/usr/bin/env bash
-# relay-too-large-sessions.sh — the live check of a message too large to relay
-# against a real Oh My Pi session and a real Claude Code session, the capture of every external
-# output that check reads, and the check of its reader against committed captures of them.
+# relay-too-large-sessions.sh — the live check of a message too large to relay against the real
+# sessions it starts (an Oh My Pi, a Claude Code and a Codex session by default), the capture of
+# every external output that check reads, and the check of its reader against committed captures
+# of them.
 #
 # Usage:
-#   bash scripts/e2e/relay-too-large-sessions.sh [--evidence <dir>]
+#   bash scripts/e2e/relay-too-large-sessions.sh [--evidence <dir>] [--sessions <pi,cc,codex>]
 #       [--build-from <full sha> | --plugins-from <full sha>]
-#   bash scripts/e2e/relay-too-large-sessions.sh --capture-fixtures <dir>
+#   bash scripts/e2e/relay-too-large-sessions.sh --capture-fixtures <dir> [--sessions <pi,cc,codex>]
 #       [--build-from <full sha> | --plugins-from <full sha>]
 #   bash scripts/e2e/relay-too-large-sessions.sh --check-fixtures <dir>
+#
+# --sessions names the sessions the run starts and judges: pi (Oh My Pi), cc (Claude Code) and
+# codex (the Codex CLI), each at most once, separated by commas; pi,cc,codex by default. It goes on
+# to the harness as its own --sessions, and the run requests exactly those: the manifest records
+# them (sessions.requested), every step below runs for each of them in that order (pi, cc, codex),
+# and the judge holds each to every criterion, so a requested session whose banner lines, record
+# or outputs are missing fails the run rather than leaving it. A run of codex alone, as a Codex
+# plugin release's compatibility run is, is judged on its Codex session alone.
 #
 # --check-fixtures runs `bun scripts/e2e/lib/relay-too-large-parser.ts --check-fixtures <dir>` and
 # nothing else (scripts/e2e/testdata/relay-too-large holds the committed fixtures): it needs bun
@@ -23,16 +32,20 @@
 # `bun scripts/e2e/lib/relay-too-large-parser.ts --judge <dir>`, which writes <dir>/verdict.json;
 # the manifest keeps that verdict, and the run exits with the judge's status.
 #
-# The stack is the one `envoy-session-delivery.sh --serve` starts, run unchanged as a process of
-# its own with SESSION_DELIVERY_EVIDENCE_DIR=<dir>/stack and ENVOY_CONSUMER_NAMES=fixed, its stdout
-# and stderr kept whole in <dir>/serve.stdout; --build-from and --plugins-from go on to it as they
-# are given (the listener and both plugins of that commit, or this checkout's listener with that
-# commit's plugins). Once the harness prints its serving line, the run reads what it needs from
-# three sources alone, each kept raw and checked by another route than its own text:
-#   the banner         both session ids and transcripts, CLAUDE_CONFIG_DIR, the Dispatch URL, the
-#                      evidence directory and the harness's pid: the ids against GET /v1/sessions,
-#                      the transcripts against the files, the URL against the Dispatch port file
-#                      and its /healthz, the directory and the pid against what this run started
+# The stack is the one `envoy-session-delivery.sh --serve --sessions <list>` starts, run unchanged
+# as a process of its own with SESSION_DELIVERY_EVIDENCE_DIR=<dir>/stack and
+# ENVOY_CONSUMER_NAMES=fixed, its stdout and stderr kept whole in <dir>/serve.stdout; --build-from
+# and --plugins-from go on to it as they are given (the listener and the plugins of that commit, or
+# this checkout's listener with that commit's plugins). Once the harness prints its serving line,
+# the run reads what it needs from three sources alone, each kept raw and checked by another route
+# than its own text:
+#   the banner         each requested session's id and transcript and no line of another session,
+#                      CLAUDE_CONFIG_DIR and CODEX_HOME where cc and codex run, the Dispatch URL,
+#                      the evidence directory and the harness's pid (its `stop it with` line): the
+#                      ids against GET /v1/sessions, the transcripts against the files (a Codex
+#                      rollout a regular file under CODEX_HOME/sessions whose name holds its id),
+#                      the URL against the Dispatch port file and its /healthz, the directory and
+#                      the pid against what this run started
 #   the port files     stack/ports/keep-listener-shared.port and keep-dispatch.port, waited for with
 #                      lib/port-file.sh's read_port_file, each one decimal port in 1..65535 on one
 #                      line, the one socket listening there read from the kernel (lib/rig.sh's
@@ -47,8 +60,8 @@
 # and the head's bound on the relay frame's headers (bus.RelayFrameHeaderBytes), each the
 # listener's own code's.
 #
-# For each session, pi then cc, every input is written under <dir>/inputs and into the manifest
-# before it is sent:
+# For each requested session, in the order pi, cc, codex, every input is written under
+# <dir>/inputs and into the manifest before it is sent:
 #   1  `nats consumer info` of the session's consumer, then a JetStream publish with natscli
 #      v0.5.2 (`nats pub --jetstream --force-stdin -H Nats-Msg-Id:<id>`) of one valid envelope of
 #      exactly M - 100 bytes onto notifications.agent.<session> (source agent, a new short event id
@@ -59,7 +72,7 @@
 #      the stream's copy read back the same way
 # then each session's consumer is waited for, up to RELAY_CAPTURE_SETTLE_S, until nothing is
 # pending or unacknowledged and its ack floor is at the later message's sequence, RELAY_CAPTURE_HOLD_S
-# more pass, and the consumer, listener shared's log and both transcripts are kept as they are.
+# more pass, and the consumer, listener shared's log and each transcript are kept as they are.
 # Then, for each session again:
 #   3  a calibration send (a first line, then 512 letters), read back from the stream: its stored
 #      envelope's bytes less its text's give the envelope's overhead, and its stored headers' bytes
@@ -87,7 +100,12 @@
 #   LEGION_TEST_PG_DSN               required: the harness's loopback Postgres with pgvector
 #   SESSION_DELIVERY_MODEL_KEY_FILE  required: a readable, non-empty file holding the sessions'
 #                                    model key; this script never reads it, the harness does
-#   ANTHROPIC_BASE_URL               required: the model gateway that key is for
+#   ANTHROPIC_BASE_URL               required with pi or cc: the model gateway that key is for
+#   SESSION_DELIVERY_CODEX_BASE_URL  required with codex: the OpenAI Responses-compatible base URL
+#                                    (its /v1 included) the Codex session's provider calls with
+#                                    that key; the manifest records it (inputs_env)
+#   SESSION_DELIVERY_CODEX_MODEL     required with codex: the model the Codex session runs, which
+#                                    the harness requires that endpoint to list; recorded too
 #   RELAY_CAPTURE_SERVE_S            how long the harness may take to its serving line (3600)
 #   RELAY_CAPTURE_SETTLE_S           each wait for the consumers (300)
 #   RELAY_CAPTURE_HOLD_S             the pause after each wait, before the keeping (30)
@@ -107,8 +125,8 @@
 # --build-from or --plugins-from names (a shallow clone holds only its own head).
 #
 # Exit status: --check-fixtures exits with the parser's (0 the fixtures pass, 1 they do not).
-# --capture-fixtures: 0 the capture is complete. The live proof: 0 the judge passed both sessions,
-# 1 it did not (`FAIL <criterion>` lines, and <dir>/verdict.json). Either: 1 a step failed
+# --capture-fixtures: 0 the capture is complete. The live proof: 0 the judge passed every requested
+# session, 1 it did not (`FAIL <criterion>` lines, and <dir>/verdict.json). Either: 1 a step failed
 # (`FAIL <step>: …`, also the manifest's `failure`); 2 this script refused the run (an argument,
 # input or tool it checks is missing or wrong, or a prebuilt part is given); 130, 143 on SIGINT,
 # SIGTERM. A harness that exits before its serving line, for a prerequisite of its own among other
@@ -147,6 +165,7 @@ check_dir=""
 evidence_dir=""
 build_from=""
 plugins_from=""
+sessions_given=""
 driver_argv=("$0" "$@")
 # Each option's value must be given and not empty: an empty value names nothing, and reading it as
 # no option would run another mode than the command line asked for.
@@ -157,13 +176,35 @@ while (($#)); do
   --evidence) [[ -n "${2:-}" ]] || refuse "--evidence needs a directory"; evidence_dir=$2; shift 2 ;;
   --build-from) [[ -n "${2:-}" ]] || refuse "--build-from needs a full commit SHA"; build_from=$2; shift 2 ;;
   --plugins-from) [[ -n "${2:-}" ]] || refuse "--plugins-from needs a full commit SHA"; plugins_from=$2; shift 2 ;;
+  --sessions) [[ -n "${2:-}" ]] || refuse "--sessions needs a list of sessions: pi, cc and codex separated by commas"; sessions_given=$2; shift 2 ;;
   -h | --help) usage; exit 0 ;;
   *) refuse "unknown argument '$1' (--help lists them)" ;;
   esac
 done
+# The sessions the run requests: --sessions', in the harness's own grammar (pi, cc and codex, each
+# named once, separated by commas), or all three. labels holds them in the order the harness
+# starts them, which every step below takes them in.
+readonly default_sessions=pi,cc,codex
+sessions_list=${sessions_given:-$default_sessions}
+[[ "$sessions_list" =~ ^(pi|cc|codex)(,(pi|cc|codex))*$ ]] ||
+  refuse "--sessions takes pi, cc and codex separated by commas, not '$sessions_list'"
+IFS=, read -r -a listed_sessions <<<"$sessions_list"
+labels=()
+for label in pi cc codex; do
+  named=0
+  for listed in "${listed_sessions[@]}"; do
+    [[ "$listed" != "$label" ]] || named=$((named + 1))
+  done
+  ((named <= 1)) || refuse "--sessions names $label more than once in '$sessions_list': name each session once"
+  ((named == 0)) || labels+=("$label")
+done
+sessions_option=$(IFS=,; printf '%s' "${labels[*]}")
+readonly sessions_given labels sessions_option
+# selected LABEL: the run requests the session LABEL.
+selected() { [[ " ${labels[*]} " == *" $1 "* ]]; }
 # The fixture check reads committed files and starts nothing: no stack, Postgres or model key.
 if [[ -n "$check_dir" ]]; then
-  [[ -z "$capture_dir$evidence_dir$build_from$plugins_from" ]] ||
+  [[ -z "$capture_dir$evidence_dir$build_from$plugins_from$sessions_given" ]] ||
     refuse "--check-fixtures runs alone: it reads committed fixtures and starts nothing, so it takes no other argument"
   [[ -d "$check_dir" ]] || refuse "--check-fixtures takes a directory of fixtures, and '$check_dir' is none"
   command -v bun >/dev/null 2>&1 || refuse "bun is required and is not on PATH"
@@ -199,8 +240,20 @@ done < <(compgen -e)
   refuse "SESSION_DELIVERY_MODEL_KEY_FILE is required: the file holding the key the sessions' model gateway takes"
 [[ -f "$SESSION_DELIVERY_MODEL_KEY_FILE" && -r "$SESSION_DELIVERY_MODEL_KEY_FILE" && -s "$SESSION_DELIVERY_MODEL_KEY_FILE" ]] ||
   refuse "SESSION_DELIVERY_MODEL_KEY_FILE=$SESSION_DELIVERY_MODEL_KEY_FILE is not a readable, non-empty file"
-[ -n "${ANTHROPIC_BASE_URL:+set}" ] ||
-  refuse "ANTHROPIC_BASE_URL is required: the model gateway the key in SESSION_DELIVERY_MODEL_KEY_FILE is for"
+# The Oh My Pi and Claude Code sessions reach their model through ANTHROPIC_BASE_URL, and the Codex
+# session through the Responses endpoint the harness takes from SESSION_DELIVERY_CODEX_BASE_URL,
+# with SESSION_DELIVERY_CODEX_MODEL; the harness reads them from this run's environment, which it
+# inherits, and the manifest records the Codex endpoint and model (inputs_env), never the key.
+if selected pi || selected cc; then
+  [ -n "${ANTHROPIC_BASE_URL:+set}" ] ||
+    refuse "ANTHROPIC_BASE_URL is required with --sessions naming pi or cc: the model gateway the key in SESSION_DELIVERY_MODEL_KEY_FILE is for"
+fi
+if selected codex; then
+  [ -n "${SESSION_DELIVERY_CODEX_BASE_URL:-}" ] ||
+    refuse "SESSION_DELIVERY_CODEX_BASE_URL is required with --sessions naming codex: the OpenAI Responses-compatible base URL, its /v1 included, the Codex session's provider calls with the key"
+  [ -n "${SESSION_DELIVERY_CODEX_MODEL:-}" ] ||
+    refuse "SESSION_DELIVERY_CODEX_MODEL is required with --sessions naming codex: the model the Codex session runs"
+fi
 # The manifest names the commit each part of the stack is built from (sources), so the harness
 # builds every part itself: a prebuilt part is its caller's build, from a commit this run cannot
 # tell. The harness reads an empty one as none.
@@ -288,7 +341,8 @@ mkdir -p "$run_dir"
 out=$(cd -- "$run_dir" && pwd -P)
 readonly out
 mkdir -p "$out/bin" "$out/build" "$out/logs" "$out/discovery/ports" "$out/discovery/sockets" "$out/inputs" \
-  "$out/snapshots" "$out/natscli-home/config" "$out/pi" "$out/cc" "$out/stack"
+  "$out/snapshots" "$out/natscli-home/config" "$out/stack"
+for label in "${labels[@]}"; do mkdir -p "$out/$label"; done
 stack=$(cd -- "$out/stack" && pwd -P)
 readonly stack
 
@@ -297,7 +351,6 @@ readonly inject_bytes=$((max_payload - 100))
 readonly msg_id_limit=40
 readonly ladder_step=20
 readonly calibration_letters=512
-readonly labels=(pi cc)
 run=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
 readonly run
 
@@ -322,12 +375,24 @@ if [[ "$mode" == capture-fixtures ]]; then
 else
   mode_note="Live proof: the probes follow c-real-sessions' stop rule, and once the run is complete, verdict is the judge's (verdict.json, from scripts/e2e/lib/relay-too-large-parser.ts --judge); complete: true says the run reached its end, not that it passed."
 fi
+# The model inputs the run's sessions take: ANTHROPIC_BASE_URL for Oh My Pi and Claude Code, the
+# Codex endpoint and model for Codex, each recorded only where a requested session takes it.
+anthropic_used=false
+if selected pi || selected cc; then anthropic_used=true; fi
+codex_base_url="" codex_model=""
+if selected codex; then
+  codex_base_url=$SESSION_DELIVERY_CODEX_BASE_URL
+  codex_model=$SESSION_DELIVERY_CODEX_MODEL
+fi
 jq -n --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg out "$out" --arg variant "$variant" --arg role "$role" \
   --arg run "$run" --arg head "$head_sha" --arg build_from "$build_from" --arg plugins_from "$plugins_from" \
   --arg listener_tree "$listener_tree" --arg plugins_tree "$plugins_tree" --arg mode "$mode" --arg note "$mode_note" \
   --argjson max_payload "$max_payload" --argjson inject_bytes "$inject_bytes" --argjson msg_id_limit "$msg_id_limit" \
   --argjson ladder_step "$ladder_step" --argjson calibration_letters "$calibration_letters" \
   --argjson serve_s "$serve_s" --argjson settle_s "$settle_s" --argjson hold_s "$hold_s" --arg consumer_names "$consumer_names" \
+  --argjson requested "$(jq -nc '$ARGS.positional' --args -- "${labels[@]}")" --arg sessions_given "$sessions_given" \
+  --arg default_sessions "$default_sessions" --argjson anthropic_used "$anthropic_used" \
+  --arg codex_base_url "$codex_base_url" --arg codex_model "$codex_model" \
   '{
     schema: "relay-too-large-capture/1",
     mode: $mode,
@@ -336,13 +401,19 @@ jq -n --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg out "$out" --arg vari
     complete: false,
     run: {id: $run, started: $started, capture_dir: $out, variant: $variant, expected_role: $role,
       waits: {serve_s: $serve_s, settle_s: $settle_s, hold_s: $hold_s}},
+    sessions: {requested: $requested,
+      given: (if $sessions_given == "" then null else $sessions_given end), default: $default_sessions,
+      basis: "the sessions --sessions names, or its default, in the order the harness starts them; the harness is given them as its own --sessions (command.harness.argv), and the judge holds each of them, and no other, to every criterion"},
     sources: {checkout_head: $head, checkout_tracked_changes: 0,
       build_from: (if $build_from == "" then null else $build_from end),
       plugins_from: (if $plugins_from == "" then null else $plugins_from end),
       listener_and_bridge: $listener_tree, plugins: $plugins_tree,
       natsd_dispatch_issuer_and_harness: $head, sizes_helper: $head},
-    inputs_env: {LEGION_TEST_PG_DSN: "set", SESSION_DELIVERY_MODEL_KEY_FILE: "a readable, non-empty file (never read here)",
-      ANTHROPIC_BASE_URL: "set", ENVOY_CONSUMER_NAMES: ($consumer_names + ", set by this run whatever the caller set (command.harness.env)")},
+    inputs_env: ({LEGION_TEST_PG_DSN: "set", SESSION_DELIVERY_MODEL_KEY_FILE: "a readable, non-empty file (never read here)",
+      ENVOY_CONSUMER_NAMES: ($consumer_names + ", set by this run whatever the caller set (command.harness.env)")}
+      + (if $anthropic_used then {ANTHROPIC_BASE_URL: "set"} else {} end)
+      + (if $codex_base_url == "" then {} else
+          {SESSION_DELIVERY_CODEX_BASE_URL: $codex_base_url, SESSION_DELIVERY_CODEX_MODEL: $codex_model} end)),
     constants: {max_payload: $max_payload,
       max_payload_basis: "natsd'"'"'s default max payload, which the harness'"'"'s natsd does not change; held to natsd'"'"'s /varz below",
       inject_bytes: $inject_bytes, nats_msg_id_limit: $msg_id_limit, ladder_step: $ladder_step,
@@ -427,7 +498,7 @@ note "natscli: $nats_version; sizes helper built from lib/relay-capture-sizes.go
 
 # ---- the stack --------------------------------------------------------------------------------
 begin serve
-harness_options=(--serve)
+harness_options=(--serve --sessions "$sessions_option")
 [[ -z "$build_from" ]] || harness_options+=(--build-from "$build_from")
 [[ -z "$plugins_from" ]] || harness_options+=(--plugins-from "$plugins_from")
 mset '["command","harness"]' "$(jq -nc --arg evidence "$stack" --arg consumer_names "$consumer_names" \
@@ -458,7 +529,7 @@ note "the harness serves"
 begin discovery
 # The banner is the block the harness prints between `== serve` and its serving line. Each label
 # below is the harness's own printf text, so a field is the rest of the one line that starts with
-# it; the two transcript lines are told apart by the line before each.
+# it; each transcript line is told apart by the line before it, the last of its session's lines.
 banner=$(awk -v line="$serving_line" '/^== serve$/ { on = 1; next } on && index($0, line) { exit } on' "$out/serve.stdout")
 readonly banner
 # banner_field VAR LABEL: VAR is the rest of the one banner line that starts with LABEL.
@@ -480,33 +551,87 @@ banner_after() {
     fail "the serve banner has no single '$3' line right after its '$2' line"
   printf -v "$1" '%s' "$_value"
 }
-dispatch_url="" pi_sid="" cc_sid="" cc_config="" cc_config_after="" banner_evidence="" banner_pid="" pi_transcript="" cc_transcript=""
+# banner_count LABEL: how many banner lines start with LABEL.
+banner_count() { awk -v p="$1" 'index($0, p) == 1 { n++ } END { print n + 0 }' <<<"$banner"; }
+# Each session's banner lines: its own, the line under it naming the directory its transcript lies
+# under, where it has one, and its transcript line after those; and where the harness keeps that
+# directory. The harness's pid is the one its `stop it with` line names, which every run prints;
+# the Claude Code restart line, printed only with cc, names the same pid.
+declare -A session_line=([pi]='Oh My Pi session     ' [cc]='Claude Code session  ' [codex]='Codex session        ')
+declare -A home_line=([cc]='  CLAUDE_CONFIG_DIR  ' [codex]='  CODEX_HOME         ')
+declare -A home_path=([cc]="$stack/sessions/cc/config" [codex]="$stack/sessions/codex/codex-home")
+readonly transcript_line='  transcript         '
+readonly restart_line='restart Claude Code  kill -USR1 '
+readonly stop_pattern='^Ctrl-C, or kill ([1-9][0-9]*): '
+dispatch_url="" banner_evidence="" banner_stop="" banner_pid="" restart_pid="" value="" home_after=""
+declare -A sid=() transcript=() home=()
 banner_field dispatch_url 'Dispatch             '
-banner_field pi_sid 'Oh My Pi session     '
-banner_field cc_sid 'Claude Code session  '
-banner_field cc_config '  CLAUDE_CONFIG_DIR  '
 banner_field banner_evidence 'evidence             '
-banner_field banner_pid 'restart Claude Code  kill -USR1 '
-banner_after pi_transcript 'Oh My Pi session     ' '  transcript         '
-banner_after cc_transcript '  CLAUDE_CONFIG_DIR  ' '  transcript         '
-banner_after cc_config_after 'Claude Code session  ' '  CLAUDE_CONFIG_DIR  '
-[[ "$cc_config_after" == "$cc_config" ]] || fail "the serve banner's CLAUDE_CONFIG_DIR line does not follow Claude Code session"
-transcript_lines=$(awk -v p='  transcript         ' 'index($0, p) == 1' <<<"$banner" | wc -l)
-((transcript_lines == 2)) || fail "the serve banner holds $transcript_lines transcript lines, not two"
-declare -A sid=([pi]=$pi_sid [cc]=$cc_sid) transcript=([pi]=$pi_transcript [cc]=$cc_transcript)
+banner_field banner_stop 'stop it with         '
+[[ "$banner_stop" =~ $stop_pattern ]] || fail "the serve banner's 'stop it with' line names no process id: '$banner_stop'"
+banner_pid=${BASH_REMATCH[1]}
+for label in pi cc codex; do
+  if ! selected "$label"; then
+    # A session the run did not request has no line in the banner.
+    lines=$(banner_count "${session_line[$label]}")
+    [[ -z "${home_line[$label]:-}" ]] || lines=$((lines + $(banner_count "${home_line[$label]}")))
+    ((lines == 0)) ||
+      fail "the serve banner holds $lines lines of a $label session, and --sessions $sessions_option requests none"
+    continue
+  fi
+  banner_field value "${session_line[$label]}"
+  sid[$label]=$value
+  last=${session_line[$label]}
+  if [[ -n "${home_line[$label]:-}" ]]; then
+    banner_field value "${home_line[$label]}"
+    banner_after home_after "${session_line[$label]}" "${home_line[$label]}"
+    [[ "$home_after" == "$value" ]] ||
+      fail "the serve banner's '${home_line[$label]}' line does not follow its '${session_line[$label]}' line"
+    [[ "$value" == "${home_path[$label]}" ]] ||
+      fail "the banner's '${home_line[$label]}' is $value, not the harness's ${home_path[$label]}"
+    home[$label]=$value
+    last=${home_line[$label]}
+  fi
+  banner_after value "$last" "$transcript_line"
+  transcript[$label]=$value
+done
+transcript_lines=$(banner_count "$transcript_line")
+((transcript_lines == ${#labels[@]})) ||
+  fail "the serve banner holds $transcript_lines transcript lines, not ${#labels[@]}, one for each requested session"
+if selected cc; then
+  banner_field restart_pid "$restart_line"
+  [[ "$restart_pid" == "$banner_pid" ]] ||
+    fail "the serve banner's restart line names pid $restart_pid, and its 'stop it with' line $banner_pid"
+else
+  restarts=$(banner_count "$restart_line")
+  ((restarts == 0)) ||
+    fail "the serve banner holds a Claude Code restart line, and --sessions $sessions_option requests no Claude Code session"
+fi
 [[ "$banner_evidence" == "$stack" ]] ||
   fail "the banner's evidence directory is $banner_evidence, not $stack, the SESSION_DELIVERY_EVIDENCE_DIR this run gave"
 [[ "$banner_pid" == "$serve_pid" ]] ||
   fail "the banner's harness pid is $banner_pid, not $serve_pid, the process this run started"
-[[ "$cc_config" == "$stack/sessions/cc/config" ]] ||
-  fail "the banner's CLAUDE_CONFIG_DIR is $cc_config, not the harness's $stack/sessions/cc/config"
-[[ "$pi_transcript" == "$stack/sessions/pi/sessions/"* && -f "$pi_transcript" && ! -L "$pi_transcript" ]] ||
-  fail "the banner's Oh My Pi transcript $pi_transcript is no regular file under $stack/sessions/pi/sessions"
-cc_found=()
-for file in "$cc_config/projects"/*/"$cc_sid.jsonl"; do [[ -f "$file" ]] && cc_found+=("$file"); done
-[[ ${#cc_found[@]} -eq 1 && "${cc_found[0]}" == "$cc_transcript" && ! -L "$cc_transcript" ]] ||
-  fail "the banner's Claude Code transcript $cc_transcript is not the one file $cc_config/projects/*/$cc_sid.jsonl (found: ${cc_found[*]:-none})"
-note "banner: pi ${sid[pi]}, cc ${sid[cc]}, Dispatch $dispatch_url"
+# Each transcript is the file the harness keeps it in: Oh My Pi's a regular file under its sessions
+# directory, Claude Code's the one <CLAUDE_CONFIG_DIR>/projects/*/<session>.jsonl, and Codex's
+# rollout a regular file under <CODEX_HOME>/sessions whose name holds the session id.
+if selected pi; then
+  [[ "${transcript[pi]}" == "$stack/sessions/pi/sessions/"* && -f "${transcript[pi]}" && ! -L "${transcript[pi]}" ]] ||
+    fail "the banner's Oh My Pi transcript ${transcript[pi]} is no regular file under $stack/sessions/pi/sessions"
+fi
+if selected cc; then
+  cc_found=()
+  for file in "${home[cc]}/projects"/*/"${sid[cc]}.jsonl"; do [[ -f "$file" ]] && cc_found+=("$file"); done
+  [[ ${#cc_found[@]} -eq 1 && "${cc_found[0]}" == "${transcript[cc]}" && ! -L "${transcript[cc]}" ]] ||
+    fail "the banner's Claude Code transcript ${transcript[cc]} is not the one file ${home[cc]}/projects/*/${sid[cc]}.jsonl (found: ${cc_found[*]:-none})"
+fi
+if selected codex; then
+  codex_file=${transcript[codex]}
+  [[ "$codex_file" == "${home[codex]}/sessions/"* && "${codex_file##*/}" == *"${sid[codex]}"* && -f "$codex_file" && ! -L "$codex_file" ]] ||
+    fail "the banner's Codex transcript $codex_file is no regular file under ${home[codex]}/sessions whose name holds ${sid[codex]}"
+fi
+banner_named=""
+for label in "${labels[@]}"; do banner_named+="$label ${sid[$label]}, "; done
+note "banner: ${banner_named}Dispatch $dispatch_url"
 
 # read_kept_port LABEL VAR: VAR is the port in stack/ports/LABEL.port, waited for as the harness
 # waits for it (read_port_file, while the harness lives), kept raw, and held to one decimal port in
@@ -671,10 +796,11 @@ mset '["discovery","sockets"]' '{"proc_net_tcp": "discovery/proc-net-tcp.txt", "
 http_call discovery/sessions "$listener_url/v1/sessions"
 sessions_call=$http_record
 [[ "$http_status" == 200 ]] || fail "listener shared answered GET /v1/sessions $http_status"
-jq -e --arg pi "${sid[pi]}" --arg cc "${sid[cc]}" \
-  'any(.[]; .session_id == $pi and .delivery == "consumer") and any(.[]; .session_id == $cc and .delivery == "consumer")' \
-  "$out/discovery/sessions.body" >/dev/null ||
-  fail "GET /v1/sessions does not show both banner sessions (${sid[pi]}, ${sid[cc]}) with delivery consumer"
+session_ids=()
+for label in "${labels[@]}"; do session_ids+=("${sid[$label]}"); done
+jq -ne 'all($ARGS.positional[]; . as $id | any($rows[0][]; .session_id == $id and .delivery == "consumer"))' \
+  --slurpfile rows "$out/discovery/sessions.body" --args -- "${session_ids[@]}" >/dev/null ||
+  fail "GET /v1/sessions does not show every requested session (${session_ids[*]}) with delivery consumer"
 
 declare -A subject=() consumer=() relay_header=()
 stream=""
@@ -692,20 +818,30 @@ for label in "${labels[@]}"; do
     fail "relay-capture-sizes printed no stream, consumer or relay header bound: discovery/sizes-$label.json"
 done
 readonly stream
-mset '["discovery","banner"]' "$(jq -nc --arg file serve.stdout --arg dispatch "$dispatch_url" --arg pi "${sid[pi]}" \
-  --arg pit "${transcript[pi]}" --arg cc "${sid[cc]}" --arg cct "${transcript[cc]}" --arg ccc "$cc_config" \
-  --arg evidence "$banner_evidence" --argjson pid "$banner_pid" --argjson sessions "$sessions_call" \
+banner_sessions='{}'
+for label in "${labels[@]}"; do
+  banner_sessions=$(jq -c --arg label "$label" --arg sid "${sid[$label]}" --arg transcript "${transcript[$label]}" \
+    --arg home "${home[$label]:-}" --arg home_line "${home_line[$label]:-}" \
+    '.[$label] = ({session: $sid, transcript: $transcript}
+      + (if $home == "" then {} else {home: $home, home_line: ($home_line | ltrimstr("  ") | rtrimstr(" "))} end))' \
+    <<<"$banner_sessions")
+done
+mset '["discovery","banner"]' "$(jq -nc --arg file serve.stdout --arg dispatch "$dispatch_url" \
+  --argjson banner_sessions "$banner_sessions" --arg evidence "$banner_evidence" --argjson pid "$banner_pid" \
+  --argjson sessions "$sessions_call" \
   '{file: $file, block: "between `== serve` and the serving line",
-    fields: {dispatch_url: $dispatch, pi_session: $pi, pi_transcript: $pit, cc_session: $cc, cc_claude_config_dir: $ccc,
-      cc_transcript: $cct, evidence: $evidence, harness_pid: $pid},
+    fields: {dispatch_url: $dispatch, sessions: $banner_sessions, evidence: $evidence, harness_pid: $pid},
     checks: {
+      selection: "the banner names each session of sessions.requested, each line once, with one transcript line each, and no line of another session",
       evidence: "equals the SESSION_DELIVERY_EVIDENCE_DIR this run gave (command.harness.env)",
-      harness_pid: "equals harness.pid, the process this run started",
+      harness_pid: "its stop it with line names it, equal to harness.pid, the process this run started, and to the Claude Code restart line where cc runs",
       dispatch_url: "is http://127.0.0.1:<the port in discovery/ports/keep-dispatch.port>, which answered /healthz",
-      sessions: "both ids are rows of GET /v1/sessions with delivery consumer",
+      sessions: "each requested id is a row of GET /v1/sessions with delivery consumer",
       pi_transcript: "a regular file under <evidence>/sessions/pi/sessions",
       cc_transcript: "the one file <CLAUDE_CONFIG_DIR>/projects/*/<cc session>.jsonl",
-      cc_claude_config_dir: "<evidence>/sessions/cc/config"},
+      cc_home: "CLAUDE_CONFIG_DIR is <evidence>/sessions/cc/config",
+      codex_transcript: "a regular file under <CODEX_HOME>/sessions whose name holds the codex session id",
+      codex_home: "CODEX_HOME is <evidence>/sessions/codex/codex-home"},
     sessions_read: $sessions}')"
 for label in "${labels[@]}"; do
   mset "$(mpath clients "$label")" "$(jq -nc --arg sid "${sid[$label]}" --arg transcript "${transcript[$label]}" \
@@ -800,7 +936,16 @@ else
       "band": {"status": 200, "admitted": true, "counts_in": "k"}}
   }'
 fi
-mset '["expected"]' "$(jq -c . <<<"$expected")"
+# The records of each requested session's transcript the reading counts, each one message the
+# session was shown; for Codex, the canonical record of each route the plugin delivers by.
+transcript_records='{
+  "pi": "envoy-message cards and user messages",
+  "cc": "non-meta user messages and prompts queued mid-turn",
+  "codex": "each event_msg item_completed UserMessage with an id, once per item id (route queue: codex queue), and each response_item developer message of content kind hooks.additional_context whose text opens with the plugin'"'"'s inbox header (route hook: the PostToolUse hook); each occurrence of a target counted at its record and offset; never a response_item user copy or an assistant record"
+}'
+mset '["expected"]' "$(jq -c --argjson records "$transcript_records" \
+  '. + {transcript_records: ($records | with_entries(select(.key | IN($ARGS.positional[]))))}' \
+  --args -- "${labels[@]}" <<<"$expected")"
 
 # ---- the inputs -------------------------------------------------------------------------------
 begin inputs
@@ -908,7 +1053,8 @@ settle() {
   done
   sleep "$hold_s"
 }
-# keep PHASE: listener shared's log, both transcripts and both consumers as they are now.
+# keep PHASE: listener shared's log, and each requested session's transcript and consumer, as they
+# are now.
 keep() {
   local phase=$1 label lines
   harness_up
@@ -1136,7 +1282,7 @@ cat >"$formats" <<'EOF'
   {"format": "curl %{http_code}", "raw": ["<label>/*.status"], "read_here": ["the three digits"], "independent": "the answer's own status line in <name>.headers, which this run does not read"},
   {"format": "nats pub --jetstream stdout and stderr", "raw": ["<label>/stored-publish.stdout", "<label>/stored-publish.stderr"], "read_here": [], "independent": "clients.<label>.stored.inject-stored (stream, seq)"},
   {"format": "POST /v1/messages/send answers (later, calibration, probes)", "raw": ["<label>/later-send.*", "<label>/calibration-send.*", "<label>/probe-NN.*"], "read_here": [], "independent": "expected, clients.<label>.later.delivered, clients.<label>.probes[]"},
-  {"format": "Oh My Pi and Claude Code transcripts", "raw": ["snapshots/<label>.<phase>.jsonl", "the banner's transcript paths under stack/"], "read_here": [], "independent": "expected.per_session_transcript"},
+  {"format": "Oh My Pi and Claude Code transcripts, and the Codex rollout", "raw": ["snapshots/<label>.<phase>.jsonl", "the banner's transcript paths under stack/"], "read_here": [], "independent": "expected.per_session_transcript, expected.transcript_records"},
   {"format": "listener shared log", "raw": ["snapshots/listener-shared.<phase>.log", "stack/logs/listener-shared.log"], "read_here": ["its line count (wc -l) at each phase"], "independent": "expected.listener_shared_warn, clients.<label>.k"}
 ]
 EOF

@@ -88,6 +88,7 @@ export function transcriptOf(
   facts: ClientFacts
 ): TranscriptReading | null {
   const targets: TranscriptTargets = {
+    sessionId: facts.sessionId,
     eventId: facts.injectEventId,
     topic: facts.subject,
     size: facts.injectBytes,

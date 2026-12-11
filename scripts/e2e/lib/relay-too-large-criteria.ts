@@ -1,6 +1,8 @@
 import {
   type AnswerFacts,
+  type BannerSession,
   type ConsumerInfo,
+  LABELS,
   type Label,
   LEGACY_WARN,
   type NatsdPorts,
@@ -12,6 +14,7 @@ import {
   type StoredMessage,
   type StoredPublish,
   type TranscriptReading,
+  type TranscriptTarget,
 } from "./relay-too-large-formats";
 
 // The criteria of the live check of a message too large to relay. Each holds what the readers
@@ -38,8 +41,30 @@ export interface ClientFacts {
   probeLine: string;
 }
 
+/** Where the first occurrence of TARGET lies in READING: its record's line, then its offset in
+ *  that record's text. An Oh My Pi or Claude Code record is one message, at offset 0; a Codex hook
+ *  record quotes each message it carries at an offset of its own (places). */
+function firstPlace(reading: TranscriptReading, target: TranscriptTarget): [number, number] {
+  const place = reading.places?.[target][0];
+  return place === undefined ? [reading[target][0], 0] : [place.line, place.offset];
+}
+
+function comesBefore(reading: TranscriptReading, a: TranscriptTarget, b: TranscriptTarget) {
+  const [first, second] = [firstPlace(reading, a), firstPlace(reading, b)];
+  return first[0] < second[0] || (first[0] === second[0] && first[1] < second[1]);
+}
+
+/** Where the first occurrence of TARGET lies, in words: its line, and in a Codex rollout its
+ *  character in that line's record. */
+function placeWords(reading: TranscriptReading, target: TranscriptTarget): string {
+  const place = reading.places?.[target][0];
+  if (place === undefined) return `line ${reading[target][0]}`;
+  return `line ${place.line}, character ${place.offset}`;
+}
+
 /** One notice of the injection, then the later message, then the calibration, each once and in a
- *  separate record; nothing of a probe. */
+ *  separate record, or in a Codex hook record at separate places in that order; nothing of a
+ *  probe. */
 export function transcriptFailures(facts: ClientFacts, reading: TranscriptReading): string[] {
   const failures: string[] = [];
   const who = `${facts.label} transcript`;
@@ -60,10 +85,9 @@ export function transcriptFailures(facts: ClientFacts, reading: TranscriptReadin
       `${who} holds ${later.length} later-message records ("${facts.laterText}"), not one`
     );
   }
-  if (notice.length === 1 && later.length === 1 && notice[0] >= later[0]) {
-    failures.push(
-      `${who}'s notice (line ${notice[0]}) does not come before its later message (line ${later[0]})`
-    );
+  if (notice.length === 1 && later.length === 1 && !comesBefore(reading, "notice", "later")) {
+    const [from, to] = [placeWords(reading, "notice"), placeWords(reading, "later")];
+    failures.push(`${who}'s notice (${from}) does not come before its later message (${to})`);
   }
   if (probe.length > 0) {
     failures.push(
@@ -74,10 +98,9 @@ export function transcriptFailures(facts: ClientFacts, reading: TranscriptReadin
     failures.push(
       `${who} holds ${calibration.length} calibration records ("${facts.calibrationLine}"), not one`
     );
-  } else if (later.length === 1 && calibration[0] <= later[0]) {
-    failures.push(
-      `${who}'s calibration (line ${calibration[0]}) does not come after its later message (line ${later[0]})`
-    );
+  } else if (later.length === 1 && !comesBefore(reading, "later", "calibration")) {
+    const [from, to] = [placeWords(reading, "calibration"), placeWords(reading, "later")];
+    failures.push(`${who}'s calibration (${from}) does not come after its later message (${to})`);
   }
   return failures;
 }
@@ -352,21 +375,72 @@ export function probeLadderFailures(
   return failures;
 }
 
-/** What the run's discovery is known to be from reads other than the banner, the port files and
- *  natsd's log: the processes holding each socket, the files the run copied, its own inputs. */
-export interface IndependentDiscovery {
-  piSession: string;
-  ccSession: string;
-  piTranscript: string;
-  ccConfigDir: string;
-  ccTranscript: string;
+/** The run's own record of the sessions it requested, by label, and of where the harness keeps
+ *  each (its session id, its transcript and the directory that holds it), with the harness's
+ *  evidence directory and pid: what the serve banner must name, and nothing else. */
+export interface IndependentBanner {
+  sessions: Partial<Record<Label, BannerSession>>;
   evidenceDir: string;
   harnessPid: number;
+}
+
+/** What the run's discovery is known to be from reads other than the banner, the port files and
+ *  natsd's log: the processes holding each socket, the files the run copied, its own inputs. */
+export interface IndependentDiscovery extends IndependentBanner {
   listenerPort: number;
   dispatchPort: number;
   natsdClientPort: number;
   natsdMonitorPort: number;
   maxPayload: number;
+}
+
+/** How the banner's diagnostics name each session's fields; an Oh My Pi session's banner names no
+ *  directory. */
+type BannerWords = { session: string; transcript: string; home?: string };
+const BANNER_WORDS: Readonly<Record<Label, BannerWords>> = {
+  pi: { session: "Oh My Pi session", transcript: "Oh My Pi transcript" },
+  cc: {
+    session: "Claude Code session",
+    transcript: "Claude Code transcript",
+    home: "CLAUDE_CONFIG_DIR",
+  },
+  codex: { session: "Codex session", transcript: "Codex transcript", home: "CODEX_HOME" },
+};
+
+/** The sessions the banner names, against those the run requested: the same set, each with the
+ *  id, transcript and directory the run's own record holds; and the evidence directory and pid. */
+export function bannerFailures(banner: ServeBanner, want: IndependentBanner): string[] {
+  const failures: string[] = [];
+  const pairs: [string, string | number | undefined, string | number | undefined][] = [];
+  for (const label of LABELS) {
+    const seen = banner.sessions[label];
+    const asked = want.sessions[label];
+    const words = BANNER_WORDS[label];
+    if (asked === undefined) {
+      if (seen !== undefined) {
+        const named = `the serve banner names ${words.session} ${seen.id}`;
+        failures.push(`${named}, which the run did not request`);
+      }
+      continue;
+    }
+    if (seen === undefined) {
+      failures.push(`the serve banner names no ${words.session}, and the run requested one`);
+      continue;
+    }
+    pairs.push([words.session, seen.id, asked.id]);
+    pairs.push([words.transcript, seen.transcript, asked.transcript]);
+    if (words.home !== undefined) pairs.push([words.home, seen.home, asked.home]);
+  }
+  pairs.push(
+    ["evidence directory", banner.evidenceDir, want.evidenceDir],
+    ["harness pid", banner.harnessPid, want.harnessPid]
+  );
+  for (const [what, seen, expected] of pairs) {
+    if (seen !== expected) {
+      failures.push(`the banner's ${what} is ${seen}, and the independent record is ${expected}`);
+    }
+  }
+  return failures;
 }
 
 /** What discovery read from the banner, the port files, natsd's log, GET /v1/sessions and natsd's
@@ -396,20 +470,7 @@ export function checkDiscoveryAgreement(found: Discovered, want: IndependentDisc
   const failures: string[] = [];
   const { banner, listenerPort, dispatchPort, natsd, sessions, varz } = found;
   if (banner !== null) {
-    const pairs: [string, string | number, string | number][] = [
-      ["Oh My Pi session", banner.piSession, want.piSession],
-      ["Claude Code session", banner.ccSession, want.ccSession],
-      ["Oh My Pi transcript", banner.piTranscript, want.piTranscript],
-      ["CLAUDE_CONFIG_DIR", banner.ccConfigDir, want.ccConfigDir],
-      ["Claude Code transcript", banner.ccTranscript, want.ccTranscript],
-      ["evidence directory", banner.evidenceDir, want.evidenceDir],
-      ["harness pid", banner.harnessPid, want.harnessPid],
-    ];
-    for (const [what, seen, expected] of pairs) {
-      if (seen !== expected) {
-        failures.push(`the banner's ${what} is ${seen}, and the independent record is ${expected}`);
-      }
-    }
+    failures.push(...bannerFailures(banner, want));
     if (dispatchPort !== null && banner.dispatchUrl !== `http://127.0.0.1:${dispatchPort}`) {
       failures.push(
         `the banner's Dispatch URL is ${banner.dispatchUrl}, and the Dispatch port file names ${dispatchPort}`
@@ -428,7 +489,8 @@ export function checkDiscoveryAgreement(found: Discovered, want: IndependentDisc
     }
   }
   if (sessions !== null) {
-    failures.push(...sessionsFailures(sessions, [want.piSession, want.ccSession]));
+    const ids = LABELS.flatMap((label) => want.sessions[label]?.id ?? []);
+    failures.push(...sessionsFailures(sessions, ids));
   }
   if (varz !== null && varz.maxPayload !== want.maxPayload) {
     failures.push(

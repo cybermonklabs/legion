@@ -3,8 +3,9 @@
 // are all the formats the check reads: the harness's serve banner, a held-port.py port file,
 // natsd's log, a curl -D header block and its JSON body, natscli's publish output,
 // `nats consumer info --json`, `nats stream get --json`, GET /v1/sessions, natsd's /varz, the three
-// /healthz bodies, both clients' transcripts and listener shared's log, each with its fixture
-// (scripts/e2e/testdata/relay-too-large/). A reader throws a ParseError naming the fault.
+// /healthz bodies, the Oh My Pi and Claude Code transcripts, the Codex rollout and listener
+// shared's log, each with its fixture (scripts/e2e/testdata/relay-too-large/). A reader throws a
+// ParseError naming the fault.
 
 /** The first words of the summary of every notice of a message too large to relay. */
 export const NOTICE_SUMMARY = "a message too large to deliver:";
@@ -20,8 +21,14 @@ export const LEGACY_WARN =
 /** The words the harness's serving line ends with, after its timestamp. */
 const SERVING = "] serving; this run publishes nothing and judges nothing until it is stopped";
 
-export type Label = "pi" | "cc";
-export const LABELS: readonly Label[] = ["pi", "cc"];
+export type Label = "pi" | "cc" | "codex";
+/** Every session the harness can start, in the order it starts them. */
+export const LABELS: readonly Label[] = ["pi", "cc", "codex"];
+
+/** VALUE as a label of a session the harness can start, or null where it names none. */
+export function labelOf(value: unknown): Label | null {
+  return LABELS.find((label) => label === value) ?? null;
+}
 
 /** A fault in what a reader was given: why it is not the reader's format. */
 class ParseError extends Error {}
@@ -106,29 +113,52 @@ function jsonRecords(text: string, what: string): Record<string, unknown>[] {
 
 // ---- the serve banner ---------------------------------------------------------------------------
 
+/** One session the serve banner names: its id, the directory its transcript lies under where the
+ *  banner prints one (a Claude Code session's CLAUDE_CONFIG_DIR, a Codex session's CODEX_HOME; an
+ *  Oh My Pi session has none), and its transcript. */
+export interface BannerSession {
+  id: string;
+  home?: string;
+  transcript: string;
+}
+
 /** What envoy-session-delivery.sh --serve prints of its run between `== serve` and its serving
- *  line, field by field. */
+ *  line, field by field: the sessions are those the banner names, by label, whichever they are. */
 export interface ServeBanner {
   dispatchUrl: string;
-  piSession: string;
-  piTranscript: string;
-  ccSession: string;
-  ccConfigDir: string;
-  ccTranscript: string;
+  sessions: Partial<Record<Label, BannerSession>>;
   evidenceDir: string;
   harnessPid: number;
 }
 
-/** The harness's own label of each banner line it prints (its printf text). */
+/** The harness's own label of each banner line it prints (its printf text). The `stop it with`
+ *  line is printed in every run and names the harness's pid; the `restart Claude Code` line only
+ *  where a Claude Code session runs, and it names the same pid. */
 export const BANNER = {
   dispatch: "Dispatch             ",
   pi: "Oh My Pi session     ",
   cc: "Claude Code session  ",
   config: "  CLAUDE_CONFIG_DIR  ",
+  codex: "Codex session        ",
+  codexHome: "  CODEX_HOME         ",
   evidence: "evidence             ",
   pid: "restart Claude Code  kill -USR1 ",
+  stop: "stop it with         ",
   transcript: "  transcript         ",
 } as const;
+
+/** The banner lines of each session: its own line, and the line under it that names the directory
+ *  its transcript lies under, where the harness prints one. */
+const SESSION_LINES: Readonly<Record<Label, { session: string; home: string | null }>> = {
+  pi: { session: BANNER.pi, home: null },
+  cc: { session: BANNER.cc, home: BANNER.config },
+  codex: { session: BANNER.codex, home: BANNER.codexHome },
+};
+
+/** The pid the `stop it with` line names: `Ctrl-C, or kill <pid>: the teardown ...`. */
+const STOP_PID = /^Ctrl-C, or kill ([1-9][0-9]*): /;
+
+const COUNT_WORDS = ["none", "one", "two", "three"];
 
 /** The lines between the one `== serve` line of TEXT and the serving line after it. */
 function bannerBlock(text: string): string[] {
@@ -139,6 +169,11 @@ function bannerBlock(text: string): string[] {
   const end = lines.findIndex((line, index) => index > start && line.includes(SERVING));
   if (end < 0) fault("the serve output has no serving line after its '== serve' line");
   return lines.slice(start + 1, end);
+}
+
+/** How many lines of BLOCK start with LABEL. */
+function bannerCount(block: string[], label: string): number {
+  return block.filter((line) => line.startsWith(label)).length;
 }
 
 /** The rest of the one line of BLOCK that starts with LABEL. */
@@ -169,30 +204,64 @@ function bannerAfter(block: string[], before: string, label: string): string {
   return values[0];
 }
 
+/** The sessions BLOCK names: each whose own line, or a line only its session has (the directory
+ *  line under it, and for Claude Code its restart line), the banner holds. Such a session must
+ *  have its own line once, not empty. */
+function namedSessions(block: string[]): Label[] {
+  const named: Label[] = [];
+  for (const label of LABELS) {
+    const { session, home } = SESSION_LINES[label];
+    let lines = bannerCount(block, session);
+    if (home !== null) lines += bannerCount(block, home);
+    if (label === "cc") lines += bannerCount(block, BANNER.pid);
+    if (lines === 0) continue;
+    bannerField(block, session);
+    named.push(label);
+  }
+  if (named.length === 0) fault("the serve banner names no session");
+  return named;
+}
+
 export function parseServeBanner(text: string): ServeBanner {
   const block = bannerBlock(text);
   const dispatchUrl = bannerField(block, BANNER.dispatch);
-  const piSession = bannerField(block, BANNER.pi);
-  const ccSession = bannerField(block, BANNER.cc);
-  const ccConfigDir = bannerField(block, BANNER.config);
+  const named = namedSessions(block);
+  for (const label of named) {
+    const home = SESSION_LINES[label].home;
+    if (home !== null) bannerField(block, home);
+  }
   const evidenceDir = bannerField(block, BANNER.evidence);
-  const pid = bannerField(block, BANNER.pid);
-  const transcripts = block.filter((line) => line.startsWith(BANNER.transcript)).length;
-  if (transcripts !== 2) fault(`the serve banner holds ${transcripts} transcript lines, not two`);
-  bannerAfter(block, BANNER.cc, BANNER.config);
-  const piTranscript = bannerAfter(block, BANNER.pi, BANNER.transcript);
-  const ccTranscript = bannerAfter(block, BANNER.config, BANNER.transcript);
-  if (!/^[1-9][0-9]*$/.test(pid)) fault(`the serve banner's harness pid '${pid}' is no process id`);
-  return {
-    dispatchUrl,
-    piSession,
-    piTranscript,
-    ccSession,
-    ccConfigDir,
-    ccTranscript,
-    evidenceDir,
-    harnessPid: Number(pid),
-  };
+  const stop = bannerField(block, BANNER.stop);
+  const stopPid = STOP_PID.exec(stop)?.[1];
+  if (stopPid === undefined) {
+    fault(`the serve banner's 'stop it with' line names no process id: '${stop}'`);
+  }
+  if (named.includes("cc")) {
+    const pid = bannerField(block, BANNER.pid);
+    if (!/^[1-9][0-9]*$/.test(pid)) fault(`the serve banner's harness pid '${pid}' is no process id`);
+    if (pid !== stopPid) {
+      fault(
+        `the serve banner's 'restart Claude Code' line names pid ${pid}, and its 'stop it with' line ${stopPid}`
+      );
+    }
+  }
+  const transcripts = bannerCount(block, BANNER.transcript);
+  if (transcripts !== named.length) {
+    const want = COUNT_WORDS[named.length];
+    fault(`the serve banner holds ${transcripts} transcript lines, not ${want}`);
+  }
+  const sessions: Partial<Record<Label, BannerSession>> = {};
+  for (const label of named) {
+    const { session, home } = SESSION_LINES[label];
+    const id = bannerField(block, session);
+    if (home === null) {
+      sessions[label] = { id, transcript: bannerAfter(block, session, BANNER.transcript) };
+      continue;
+    }
+    const directory = bannerAfter(block, session, home);
+    sessions[label] = { id, home: directory, transcript: bannerAfter(block, home, BANNER.transcript) };
+  }
+  return { dispatchUrl, sessions, evidenceDir, harnessPid: Number(stopPid) };
 }
 
 // ---- port files and natsd's log -----------------------------------------------------------------
@@ -503,8 +572,10 @@ export function healthzHealthy(health: Healthz): boolean {
 // ---- transcripts and listener shared's log ------------------------------------------------------
 
 /** The texts a transcript is searched for: the injection the notice names, and the first lines of
- *  the later message, the calibration and the probes. */
+ *  the later message, the calibration and the probes; and the session whose transcript it is, which
+ *  a Codex rollout names in its first line. */
 export interface TranscriptTargets {
+  sessionId: string;
   eventId: string;
   topic: string;
   size: number;
@@ -513,9 +584,27 @@ export interface TranscriptTargets {
   probeLine: string;
 }
 
+export type TranscriptTarget = "notice" | "noticeLike" | "later" | "calibration" | "probe";
+
+/** The route the Codex plugin put a message into the conversation by: `queue`, a turn `codex queue`
+ *  started while the session was idle, and `hook`, the PostToolUse hook's additional context in a
+ *  turn that ran (packages/claude-envoy/src/codex/codex-delivery.ts). */
+export type CodexRoute = "queue" | "hook";
+
+/** One occurrence of a target in a Codex rollout: the line of its record, the character offset of
+ *  the match in that record's text, and the route the record came by. */
+export interface CodexPlace {
+  line: number;
+  offset: number;
+  route: CodexRoute;
+}
+
 /** The line (1-based) of each conversation record of a transcript that holds each target: for
  *  notice, the whole summary of the injection's notice; for noticeLike, the first words of any
- *  notice's summary (NOTICE_SUMMARY). */
+ *  notice's summary (NOTICE_SUMMARY). An Oh My Pi or Claude Code record is one message, so it is
+ *  listed once whatever it holds. A Codex hook record can quote several messages, so a Codex
+ *  rollout lists each occurrence of a target, and places holds each one's offset and route, in the
+ *  same order. */
 export interface TranscriptReading {
   lines: number;
   conversation: number;
@@ -524,7 +613,14 @@ export interface TranscriptReading {
   later: number[];
   calibration: number[];
   probe: number[];
+  places?: Record<TranscriptTarget, CodexPlace[]>;
 }
+
+/** The first line of the text the Codex plugin's PostToolUse hook hands the model for the messages
+ *  it took mid-turn (inboxContext, packages/claude-envoy/src/codex/codex-inbox.ts): a hook record
+ *  that opens with it carries Envoy deliveries. */
+export const CODEX_INBOX_HEADER =
+  "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):";
 
 /** The text of a content field: a string, or the text of each of its blocks (each `text` block
  *  alone where TYPED), as envoy-session-delivery.sh reads them. */
@@ -544,7 +640,7 @@ function contentText(content: unknown, typed: boolean): string {
  *  envoy-message cards and user messages; Claude Code's user messages (not meta lines) and the
  *  prompts it queued mid-turn. Every other record (an assistant turn, a custom bookkeeping entry,
  *  last-prompt, a system line) is null. */
-function conversationText(kind: Label, record: Record<string, unknown>): string | null {
+function conversationText(kind: "pi" | "cc", record: Record<string, unknown>): string | null {
   const message = asObject(record.message);
   if (kind === "pi") {
     if (record.type === "custom_message" && record.customType === "envoy-message") {
@@ -567,13 +663,108 @@ function conversationText(kind: Label, record: Record<string, unknown>): string 
   return null;
 }
 
-/** An Oh My Pi (`pi`) or Claude Code (`cc`) session's JSON lines transcript. */
+/** A Codex rollout record that is the session's one canonical record of a message put into its
+ *  conversation, and the route it came by: a `queue` turn as Codex records it, an `event_msg`
+ *  `item_completed` whose item is a `UserMessage` with an id (the record
+ *  packages/claude-envoy/src/codex/codex-transcript.ts reads as a user turn), and a `hook` record,
+ *  a `developer` message of the hook's additional context (content kind `hooks.additional_context`)
+ *  that opens with CODEX_INBOX_HEADER. Every other record is null: the model-facing `user` copy of
+ *  a queued turn and every assistant record among them, so no copy or echo of a message counts. */
+function codexEntry(
+  record: Record<string, unknown>
+): { route: CodexRoute; item?: string; text: string } | null {
+  const payload = asObject(record.payload);
+  if (payload === null) return null;
+  if (record.type === "event_msg" && payload.type === "item_completed") {
+    const item = asObject(payload.item);
+    if (item === null || item.type !== "UserMessage") return null;
+    if (typeof item.id !== "string" || item.id === "") return null;
+    return { route: "queue", item: item.id, text: contentText(item.content, false) };
+  }
+  if (record.type !== "response_item" || payload.type !== "message") return null;
+  if (payload.role !== "developer") return null;
+  const kinds = asObject(payload.internal_chat_message_metadata_passthrough)?.content_item_kinds;
+  if (!Array.isArray(kinds) || !kinds.includes("hooks.additional_context")) return null;
+  const text = contentText(payload.content, false);
+  return text.startsWith(CODEX_INBOX_HEADER) ? { route: "hook", text } : null;
+}
+
+/** A Codex rollout: its first record must be its session_meta naming the session, and each target
+ *  is counted at each occurrence in each canonical record (codexEntry), a queued item once however
+ *  many times its record recurs. */
+function codexReading(
+  records: Record<string, unknown>[],
+  summary: string,
+  targets: TranscriptTargets
+): TranscriptReading {
+  const first = records.at(0);
+  if (first?.type !== "session_meta") {
+    fault("the codex transcript does not open with its session_meta record");
+  }
+  const session = asObject(first.payload)?.id;
+  if (session !== targets.sessionId) {
+    const named = `the rollout of session ${String(session)}, not ${targets.sessionId}`;
+    fault(`the codex transcript is ${named}`);
+  }
+  const places: Record<TranscriptTarget, CodexPlace[]> = {
+    notice: [],
+    noticeLike: [],
+    later: [],
+    calibration: [],
+    probe: [],
+  };
+  const searched: [TranscriptTarget, string][] = [
+    ["notice", summary],
+    ["noticeLike", NOTICE_SUMMARY],
+    ["later", targets.laterText],
+    ["calibration", targets.calibrationLine],
+    ["probe", targets.probeLine],
+  ];
+  const items = new Set<string>();
+  let conversation = 0;
+  for (const [index, record] of records.entries()) {
+    const entry = codexEntry(record);
+    if (entry === null) continue;
+    if (entry.item !== undefined) {
+      if (items.has(entry.item)) continue;
+      items.add(entry.item);
+    }
+    conversation += 1;
+    for (const [target, words] of searched) {
+      let offset = entry.text.indexOf(words);
+      while (offset >= 0) {
+        places[target].push({ line: index + 1, offset, route: entry.route });
+        offset = entry.text.indexOf(words, offset + words.length);
+      }
+    }
+  }
+  const lines = (target: TranscriptTarget) => places[target].map((place) => place.line);
+  return {
+    lines: records.length,
+    conversation,
+    notice: lines("notice"),
+    noticeLike: lines("noticeLike"),
+    later: lines("later"),
+    calibration: lines("calibration"),
+    probe: lines("probe"),
+    places,
+  };
+}
+
+/** An Oh My Pi (`pi`) or Claude Code (`cc`) session's JSON lines transcript, or a Codex session's
+ *  (`codex`) rollout. */
 export function parseTranscript(
   kind: Label,
   text: string,
   targets: TranscriptTargets
 ): TranscriptReading {
   const records = jsonRecords(text, `the ${kind} transcript`);
+  // The injection's notice holds the summary the relay writes of it (tooLargeMessage.notice in
+  // packages/envoy/cmd/listener/relay_too_large.go). Its event id, its topic and its size are
+  // each bounded by the words around them, so a record that holds one of them only inside a longer
+  // event id, topic or size holds no such summary.
+  const summary = `${NOTICE_SUMMARY} ${targets.eventId} on ${targets.topic}, ${targets.size} bytes`;
+  if (kind === "codex") return codexReading(records, summary, targets);
   const reading: TranscriptReading = {
     lines: records.length,
     conversation: 0,
@@ -583,11 +774,6 @@ export function parseTranscript(
     calibration: [],
     probe: [],
   };
-  // The injection's notice holds the summary the relay writes of it (tooLargeMessage.notice in
-  // packages/envoy/cmd/listener/relay_too_large.go). Its event id, its topic and its size are
-  // each bounded by the words around them, so a record that holds one of them only inside a longer
-  // event id, topic or size holds no such summary.
-  const summary = `${NOTICE_SUMMARY} ${targets.eventId} on ${targets.topic}, ${targets.size} bytes`;
   for (const [index, record] of records.entries()) {
     const entry = conversationText(kind, record);
     if (entry === null) continue;
