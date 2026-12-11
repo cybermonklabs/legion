@@ -146,6 +146,7 @@ go_test(
         "outbox_awaits_pod_test.go",
         "outbox_claim_validate_test.go",
         "outbox_due_plan_test.go",
+        "outbox_production_profile_test.go",
         "outbox_project_index_test.go",
         "outbox_project_measure_test.go",
         "outbox_queued_again_test.go",

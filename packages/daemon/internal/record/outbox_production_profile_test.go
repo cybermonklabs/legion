@@ -84,30 +84,33 @@ func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, ou
 	resumes := max(p.Infra.Resumes, p.Linux.Resumes)
 	pauses := max(p.Infra.Pauses, p.Linux.Pauses)
 	// Two issues and slots belong to the measured calls. The other slots use issues spread over
-	// the same OTHER projects as the outbox; those issues exist to satisfy the slots foreign key.
+	// the same projects as the outbox; those issues exist to satisfy the slots foreign key.
 	queries := []struct {
 		sql  string
 		args []any
 	}{
 		{`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		 select 'OTHER' || (i % 99 + 1) || '-' || (100000 + i), 'OTHER' || (i % 99 + 1) || '-' || (100000 + i),
-		 'OTHER' || (i % 99 + 1), 'fixture', 'implementing', 1, 'in_progress', lpad(i::text, 8, '0'), 0
-		 from generate_series(1, $1::int) i`, []any{p.Slots - 2}},
+		 select project || '-' || (100000 + i), project || '-' || (100000 + i),
+		 project, 'fixture', 'implementing', 1, 'in_progress', lpad(i::text, 8, '0'), 0
+		 from (select i, case when i % 100 = 0 then 'LEGION' else 'OTHER' || (i % 100) end as project
+		       from generate_series(1, $1::int) i) fixture`, []any{p.Slots - 2}},
 		{`insert into slots (issue, index, admitted_at)
-		 select key, row_number() over (order by key) + 2, now() from issues where key like 'OTHER%-%'`, nil},
+		 select key, row_number() over (order by key) + 2, now() from issues where key not in ('LEGION-100', 'OTHR-100')`, nil},
 		{`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		 select 'legion-other' || (i % 99 + 1) || '-other' || (i % 99 + 1) || '-' || (200000 + i) || '-implementer',
-		 'other' || (i % 99 + 1), 'OTHER' || (i % 99 + 1) || '-' || (200000 + i),
-		 'OTHER' || (i % 99 + 1) || '-' || (200000 + i), 'implementer', 1, '', '',
+		 select 'legion-' || lower(project) || '-' || lower(project) || '-' || (200000 + i) || '-implementer',
+		 lower(project), project || '-' || (200000 + i), project || '-' || (200000 + i), 'implementer', 1, '', '',
 		 case when i <= $2::int then 'idle' else 'retired' end, 0, 0, 0, 0
-		 from generate_series(1, $1::int) i`, []any{claims, live}},
+		 from (select i, case when i % 100 = 0 then 'LEGION' else 'OTHER' || (i % 100) end as project
+		       from generate_series(1, $1::int) i) fixture`, []any{claims, live}},
 		{`insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at)
 		 select token, 'fixture-' || token, 'fixture', now() from claims where state <> 'retired' order by token limit $1`, []any{p.Deliveries}},
 		{`insert into pod_resumes (release_id, project, issue, role, claim, kind, at, closed_at)
-		 select 0, 'other' || (i % 99 + 1), 'OTHER' || (i % 99 + 1) || '-' || (200000 + i),
-		 'implementer', 'legion-other' || (i % 99 + 1) || '-other' || (i % 99 + 1) || '-' || (200000 + i) || '-implementer',
-		 'checks', now() - interval '1 day', now() from generate_series(1, $1::int) i`, []any{resumes}},
+		 select 0, lower(project), project || '-' || (200000 + i),
+		 'implementer', 'legion-' || lower(project) || '-' || lower(project) || '-' || (200000 + i) || '-implementer',
+		 'checks', now() - interval '1 day', now() from
+		 (select i, case when i % 100 = 0 then 'LEGION' else 'OTHER' || (i % 100) end as project
+		  from generate_series(1, $1::int) i) fixture`, []any{resumes}},
 		{`insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
 		 select 'OTHER' || i, now() - interval '1 day', 'operator', 'fixture', now(), 'operator', ''
 		 from generate_series(1, $1::int) i`, []any{pauses - 1}},
