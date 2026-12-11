@@ -145,15 +145,24 @@ function resultDetails(record: WitnessRecord): string {
  *  writer's. */
 function topologyText(record: WitnessRecord): string {
   const writers = Object.entries(record.topology.writers)
-    .map(([writer, process]) => `${writer} on ${process}`)
+    .map(([writer, process]) => {
+      const page = record.topology.pages?.[writer as "A" | "B"];
+      return page === undefined || page === process
+        ? `${writer} on ${process}`
+        : `${writer} page from ${page}, socket/API on ${process}`;
+    })
     .join(", ");
-  return `${record.topology.processes} process(es): ${writers}`;
+  const variant = record.topology.name ?? "default";
+  const suffix = variant === "default" ? "" : ` @${variant}`;
+  return `${record.topology.processes} process(es)${suffix}: ${writers}`;
 }
 
 /** A record's topology as its summary table is headed. */
 function topologyName(record: WitnessRecord): string {
-  if (acrossBuilds(record)) return "two processes on two builds";
-  return record.topology.processes === 1 ? "one process" : "two processes";
+  const builds = acrossBuilds(record) ? "two processes on two builds" : undefined;
+  const base = builds ?? (record.topology.processes === 1 ? "one process" : "two processes");
+  const variant = record.topology.name ?? "default";
+  return variant === "default" ? base : `${base} @${variant}`;
 }
 
 /** The commits every record of `records` names, each once: the sources, the harnesses, and each
@@ -193,7 +202,9 @@ function headerLines(
 /** What a record's heading in its document reads: its case, order and process count, and when a
  *  transaction made a step, rather than a reader's gesture or an agent's API write. */
 function headingText(record: WitnessRecord): string {
-  const run = `${record.case.id} ${record.order.id}, ${record.topology.processes} process(es)`;
+  const variant = record.topology.name ?? "default";
+  const suffix = variant === "default" ? "" : ` @${variant}`;
+  const run = `${record.case.id} ${record.order.id}${suffix}, ${record.topology.processes} process(es)`;
   if (record.judgement?.verdict === "not producible") {
     return `${run} — not producible (no transaction or raw Yjs frame attempted)`;
   }
@@ -225,6 +236,7 @@ function recordOrder(a: WitnessRecord, b: WitnessRecord): number {
   return (
     a.case.id.localeCompare(b.case.id) ||
     a.topology.processes - b.topology.processes ||
+    (a.topology.name ?? "default").localeCompare(b.topology.name ?? "default") ||
     a.order.id.localeCompare(b.order.id) ||
     a.startedAt - b.startedAt
   );
@@ -279,9 +291,11 @@ function groupedBy<T>(items: readonly T[], key: (item: T) => string): [string, T
 /** The document a record goes in: its class's on its process count, or the one of the runs across
  *  two builds, in numbered parts where it passes `DOCUMENT_LIMIT`. */
 function documentGroup(record: WitnessRecord): string {
-  if (acrossBuilds(record)) return CROSS_BUILD;
+  const variant = record.topology.name ?? "default";
+  const suffix = variant === "default" ? "" : `-${variant}`;
+  if (acrossBuilds(record)) return `${CROSS_BUILD}${suffix}`;
   const processes = record.topology.processes === 1 ? "one-process" : "two-processes";
-  return `witness-${record.case.className}-${processes}`;
+  return `witness-${record.case.className}-${processes}${suffix}`;
 }
 
 /** The documents of `held` under `name`: one where it fits, else as few numbered parts as hold it

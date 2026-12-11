@@ -1,23 +1,24 @@
-/** What both witness specs drive from the same table. Producer qualification runs before the
- *  concurrent run, whose seed and contexts are fresh. Content runs assert preservation, never
- *  an expected loss but the delete an order makes on purpose of a word its placement names
- *  (`PlacementExpectation.deleted`), and then, where the case names a placement for the order,
- *  where its text stands on each surface the record holds (`placementOf`); a schema-impossible
- *  request instead asserts its distinct schema result. */
+/** Both specs use the same driver and row assertions. Producer qualification starts from fresh
+ *  contexts. Each row records its release/topology classification before running, then checks
+ *  the judgement and, for carried/deletion rows, placement on every recorded surface.
+ *  Compatibility limits and merge-base controls use expectations.ts; rollback reads the stored
+ *  shape again with only the previous release serving. */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { type Browser, expect, type TestInfo } from "../test";
 import type { OrderId, WitnessCase } from "./cases";
+import { keptRetypeIdFailures } from "./control-ids";
+import { crossBuildRun, mergeBaseMode, resultFailures, rowExpectation } from "./expectations";
 import { prepareSteps } from "./gestures";
 import type { SurfaceRead } from "./judge";
 import { placementOf } from "./placement";
 import type { PageRead, WitnessRecord } from "./record";
 import { runWitness } from "./run";
-import { topologyOf } from "./run-plan";
+import { rollbackTopologyOf, type TopologyName, topologyOf } from "./run-plan";
 import { markdownTree } from "./surfaces";
 
-export const witnessMode = process.env.DISPATCH_E2E_WITNESS === "1";
+export const witnessMode = process.env.DISPATCH_E2E_WITNESS === "1" || mergeBaseMode;
 
 /** Producer trials, two live writers, ordered appends, settlement, the schema re-check, reloads
  *  and fresh readers all share this bound. The harness reserves its last 20 s to attach evidence.
@@ -71,42 +72,60 @@ export async function witnessRow(
   fixtures: { readonly browser: Browser; readonly testInfo: TestInfo },
   witnessCase: WitnessCase,
   order: OrderId,
-  processes: 1 | 2
+  processes: 1 | 2,
+  variant: TopologyName | "rollback" = "default"
 ): Promise<void> {
   const rowStartedAt = Date.now();
-  const prepared = await prepareSteps(fixtures, witnessCase, topologyOf(witnessCase, processes));
+  const name = variant === "rollback" ? rollbackTopologyOf(witnessCase) : variant;
+  const prepared = await prepareSteps(
+    fixtures,
+    witnessCase,
+    topologyOf(witnessCase, processes, name)
+  );
   // The whole-table control can select an API producer instead of a page gesture. Record that
   // actual writer and its topology rather than pretending the API write came from page A.
   const actual = { ...witnessCase, steps: prepared.steps.map(({ step }) => step) };
+  const topology = topologyOf(actual, processes, name);
+  const expectation = rowExpectation({
+    case: actual,
+    crossBuild: crossBuildRun,
+    mergeBase: mergeBaseMode,
+    order,
+    topology,
+  });
   const record = await runWitness(
     { ...fixtures, rowStartedAt },
-    { ...prepared, case: actual, order, topology: topologyOf(actual, processes) }
+    { ...prepared, case: actual, expectation, order, rollback: variant === "rollback", topology }
   );
-  const { judgement } = record;
-  expect(judgement, "the attached record has no judgement").not.toBeNull();
-  const judged = JSON.stringify(judgement, null, 2);
-  if (witnessCase.expected === "not producible") {
-    expect(judgement?.verdict, judged).toBe("not producible");
-    return;
+  const failures = resultFailures(expectation, record.judgement);
+  expect(failures, JSON.stringify(record.judgement)).toEqual([]);
+  if (variant === "rollback") {
+    const rollback = record.rollback;
+    expect(rollback, "the record has no rollback observations").toBeDefined();
+    expect(rollback?.findings).toEqual([]);
+    expect(rollback?.judgement.verdict, JSON.stringify(rollback?.judgement)).toBe("no loss");
+    if (rollback !== undefined && rollback.judgement.verdict !== "not producible") {
+      expect(rollback.judgement.duplicated).toEqual([]);
+    }
   }
-  const placement = witnessCase.placement?.[order];
-  const deleted = placement?.deleted ?? [];
-  if (deleted.length === 0) {
-    expect(judgement?.verdict, judged).toBe("no loss");
-  } else if (judgement?.verdict === "loss") {
-    // The judge holds every surface to every word a step adds, so a word this order deletes on
-    // purpose is lost on each surface it judged; nothing else may be.
-    const lost = judgement.lost.map(({ kind, surface, what }) => `${surface}: ${kind} ${what}`);
-    const wanted = judgement.surfaces.flatMap((surface) =>
-      deleted.map((word) => `${surface}: word ${word}`)
-    );
-    expect(lost.sort(), judged).toEqual(wanted.sort());
-  } else {
-    expect(judgement?.verdict, judged).toBe("loss");
-  }
+  if (!mergeBaseMode) expect(keptRetypeIdFailures(record)).toEqual([]);
+  const placement = expectation.placement;
   if (placement === undefined) return;
   const budget = fixtures.testInfo.timeout > 0 ? fixtures.testInfo.timeout : 600_000;
   const surfaces = await recordedSurfaces(record, rowStartedAt + budget);
+  if (record.rollback !== undefined) {
+    const rollback = record.rollback;
+    const reads = await recordedSurfaces(
+      {
+        ...record,
+        markdown: { b: rollback.markdown },
+        reloaded: { pages: rollback.pages, readers: { b: rollback.reader } },
+        stored: { ...record.stored, final: rollback.stored },
+      },
+      rowStartedAt + budget
+    );
+    surfaces.push(...reads.map((read) => ({ ...read, name: `rollback:${read.name}` })));
+  }
   const misplaced = surfaces.flatMap(({ name, refused, tree }) =>
     tree === undefined
       ? [`${name}: no tree to read (${refused ?? "none recorded"})`]

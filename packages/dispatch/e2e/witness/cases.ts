@@ -12,10 +12,10 @@
  *  (`e2e/witness/gestures.ts` drives each), the edit each of them must make, which the writer's
  *  own tree must show before the run takes the producer (`step-edits.ts`), what it deletes on
  *  purpose and the words it adds. The judge (`judge.ts`) holds every surface to the seed's words,
- *  marks and box states less what the steps deleted and with what they added. Content cases and
- *  controls expect no loss: no row asserts a loss but the delete an order makes on purpose of a
- *  word another writer typed (`PlacementExpectation.deleted`), and a measured loss on `main` is
- *  marked in `knownLoss` (`known-losses.ts`) from its record. The two-paragraph cell request and
+ *  marks and box states less what the steps deleted and with what they added. The table names
+ *  the intended preserved result and deliberate deletions (`PlacementExpectation.deleted`);
+ *  expectations.ts chooses the row's release-limit or merge-base result. Remaining measured
+ *  baseline losses skip outside witness mode through knownLoss. The two-paragraph cell request and
  *  its writer-alone controls instead record that the live schema cannot produce the step, with no
  *  content-loss conclusion. The drag onto a cell makes the table-shape change a person's drag
  *  makes, a new cell and the empty cells table repair adds, which its record names apart from the

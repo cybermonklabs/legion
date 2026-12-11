@@ -1,0 +1,123 @@
+/** bun e2e/witness/compare-controls.ts <head records dir> <merge-base records dir>
+ *  Compare each control's stored tree (block IDs masked) and each surface's Markdown bytes.
+ *  Retype controls also compare head's kept IDs, unmasked, with head's own seed IDs: main
+ *  deliberately used fresh IDs and each run's seed IDs are random. */
+import { readFileSync } from "node:fs";
+
+import { keptRetypeIdFailures, maskBlockIds } from "./control-ids";
+import type { WitnessRecord } from "./record";
+import { recordFiles } from "./report";
+
+export interface ControlComparison {
+  readonly control: string;
+  /** null where it is the same; otherwise the first difference. */
+  readonly difference: string | null;
+}
+
+/** The first different byte/field, with its path. Object key order is not document content. */
+function firstDifference(a: unknown, b: unknown, path: string): string | null {
+  if (Object.is(a, b)) return null;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return `${path}.length: ${a.length} != ${b.length}`;
+    for (let index = 0; index < a.length; index += 1) {
+      const different = firstDifference(a[index], b[index], `${path}[${index}]`);
+      if (different !== null) return different;
+    }
+    return null;
+  }
+  if (typeof a === "object" && a !== null && typeof b === "object" && b !== null) {
+    const left = a as Record<string, unknown>;
+    const right = b as Record<string, unknown>;
+    for (const key of [...new Set([...Object.keys(left), ...Object.keys(right)])].sort()) {
+      if (!Object.hasOwn(left, key) || !Object.hasOwn(right, key)) return `${path}.${key}: missing`;
+      const different = firstDifference(left[key], right[key], `${path}.${key}`);
+      if (different !== null) return different;
+    }
+    return null;
+  }
+  if (typeof a === "string" && typeof b === "string") {
+    const left = Buffer.from(a);
+    const right = Buffer.from(b);
+    let byte = 0;
+    while (byte < left.length && byte < right.length && left[byte] === right[byte]) byte += 1;
+    return `${path}: byte ${byte}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`;
+  }
+  return `${path}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`;
+}
+
+/** Key each control by its case, order and topology. A rerun's latest record wins; Playwright's
+ *  attachment copies are already excluded by recordFiles. */
+function controls(records: readonly WitnessRecord[]): Map<string, WitnessRecord> {
+  const held = new Map<string, WitnessRecord>();
+  for (const record of records) {
+    if (record.case.control === null || record.rollback !== undefined) continue;
+    const key =
+      `${record.case.id} ${record.order.id} ${record.topology.processes} process(es)` +
+      ` @${record.topology.name ?? "default"}`;
+    const previous = held.get(key);
+    if (previous === undefined || previous.startedAt < record.startedAt) held.set(key, record);
+  }
+  return held;
+}
+
+/** One line's result for every control present on either side, missing controls included. */
+export function compareControls(
+  head: readonly WitnessRecord[],
+  base: readonly WitnessRecord[]
+): ControlComparison[] {
+  const left = controls(head);
+  const right = controls(base);
+  return [...new Set([...left.keys(), ...right.keys()])].sort().map((control) => {
+    const a = left.get(control);
+    const b = right.get(control);
+    let difference: string | null = null;
+    if (a === undefined || b === undefined) {
+      difference = `missing from ${a === undefined ? "head" : "merge-base"}`;
+    } else if (a.errors.length > 0 || b.errors.length > 0) {
+      difference = `record errors: head ${a.errors.join("; ")}; merge-base ${b.errors.join("; ")}`;
+    } else if (a.stored.final === null || b.stored.final === null) {
+      difference = "stored.final: missing";
+    } else {
+      difference = keptRetypeIdFailures(a)[0] ?? null;
+      difference ??= firstDifference(
+        maskBlockIds(a.stored.final.tree),
+        maskBlockIds(b.stored.final.tree),
+        "stored.final.tree"
+      );
+      for (const target of [...new Set([...Object.keys(a.markdown), ...Object.keys(b.markdown)])]) {
+        for (const surface of ["live", "newest"] as const) {
+          const process = target as "a" | "b";
+          const before = a.markdown[process]?.[surface]?.markdown;
+          const after = b.markdown[process]?.[surface]?.markdown;
+          difference ??=
+            before === undefined || after === undefined
+              ? `markdown.${target}.${surface}: missing`
+              : firstDifference(before, after, `markdown.${target}.${surface}`);
+        }
+      }
+      if (Object.keys(a.markdown).length === 0) difference ??= "markdown: no surface recorded";
+    }
+    return { control, difference };
+  });
+}
+
+if (import.meta.main) {
+  const [head, base, ...extra] = process.argv.slice(2);
+  if (head === undefined || base === undefined || extra.length > 0) {
+    console.error(
+      "usage: bun e2e/witness/compare-controls.ts <head records dir> <merge-base records dir>"
+    );
+    process.exit(2);
+  }
+  const read = (directory: string) =>
+    recordFiles(directory)
+      .map((path) => JSON.parse(readFileSync(path, "utf8")) as WitnessRecord)
+      .filter((record) => record.witness === 1);
+  const compared = compareControls(read(head), read(base));
+  for (const { control, difference } of compared)
+    console.log(`${control}: ${difference ?? "same"}`);
+  if (compared.length === 0) console.error("no control in either records directory");
+  process.exit(
+    compared.length > 0 && compared.every(({ difference }) => difference === null) ? 0 : 1
+  );
+}
