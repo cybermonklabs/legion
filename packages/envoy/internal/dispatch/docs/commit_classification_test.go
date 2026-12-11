@@ -918,7 +918,7 @@ func (r *classifiedRoom) connect(t *testing.T, login string) *docstest.Peer {
 	if r.server == nil {
 		r.server = newTestServer(t, r.service)
 	}
-	peer := connectPeer(t, r.server.URL, r.artifactID, login)
+	peer := connectWriter(t, r.server.URL, r.artifactID, login)
 	if err := peer.AwaitText(t, peerMarkdown, roomMarkdown(t, r.service, r.artifactID)); err != nil {
 		t.Fatalf("the browser never held the room's document: %v", err)
 	}
