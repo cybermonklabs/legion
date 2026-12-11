@@ -80,6 +80,7 @@ usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
                                    [--production-io FILE]
                                    [--historical-fixes GROUP=COMMIT,...] [--listen-limit S]
                                    [--fill-limit S] [--keep-database]
+                                   [--meaning-catalog-command PATH | --meaning-catalog-test PATH]
        short-transactions.sh cold-case --case restart|failover --pgbin DIR --dir DIR
                                        [--event-at-s N] [--reconnect-limit S]
                                        --admin-dsn-env NAME --app-dsn-env NAME --fixture-dir DIR
@@ -89,6 +90,8 @@ usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
                                        [--duration-s N] [--sample-interval-ms N] [--match-run DIR]
                                        [--expect head|control|none] [--production-io FILE]
                                        [--listen-limit S] [--fill-limit S] [--keep-database]
+                                       [--meaning-catalog-command PATH |
+                                        --meaning-catalog-test PATH]
        short-transactions.sh analyze --run DIR [--expect baseline|head|control|none]
                                      [--historical-fixes GROUP=COMMIT,...]
                                      [--production-io FILE] [--compared-run DIR]
@@ -98,7 +101,9 @@ the administrative role creates and drops the recipe's databases, and the applic
 one Dispatch, the seed and the sampler connect as, owns them. --server-commit is the commit the
 server was built from, which its /healthz must report; --server-binary boots a binary built and
 stamped from it (go build -ldflags "-X main.buildCommit=<commit>") instead of building one.
-packages/envoy/loadtest/README.md, "The transaction recipe", gives every flag's meaning.
+--meaning-catalog-test runs the meaning catalog generator of the api package's test binary built
+from the same checkout (go test -c -o api.test ./internal/dispatch/api), or records that it holds
+none. packages/envoy/loadtest/README.md, "The transaction recipe", gives every flag's meaning.
 USAGE
 }
 
@@ -133,6 +138,8 @@ st_work=""
 st_out=""
 st_stub_pid=""
 st_sampler_pid=""
+# The run's second sampler (short-transactions.ts clock-sample), its own process beside the first.
+st_clock_pid=""
 # The lock-wait phase's NATS server and Envoy listener (st_start_listener), and the listener's URL.
 st_natsd_pid=""
 st_listener_pid=""
@@ -152,6 +159,9 @@ st_keep_databases=""
 # The editable documents' ids, comma-separated, which the fixture waits for the windows of.
 st_doc_ids=""
 st_admin_env=""
+# The api package's test that is also the meaning catalog's generator
+# (internal/dispatch/api/meaning_scan_catalog_test.go), which --meaning-catalog-test runs.
+st_meaning_catalog_test_name=TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID
 # A cold case (st_cold_case): its case, PostgreSQL's bin directory and the directory postgres-start
 # or restore made, the seconds into the measured load the stop comes, the most seconds Dispatch
 # may take to reach its database again, and the measured load running in the background.
@@ -163,6 +173,8 @@ st_reconnect_limit=300
 st_load_pid=""
 # Set while a cold case holds the stub embedder paused (SIGSTOP), for st_cleanup to resume it.
 st_stub_paused=""
+# Private credentials and exact auth/config backups for the isolated recovery snapshot.
+st_barrier_state=""
 
 st_refuse() {
   printf 'short-transactions.sh: %s\n' "$*" >&2
@@ -315,24 +327,21 @@ st_stop_pid() {
   wait "$pid" 2>/dev/null || true
 }
 
-# st_copy_server_logs: copies each server log the harness wrote into $st_out/logs, under the name
-# the run gives it (st_log_names), each second boot's log (boot-<site>.log, which the lock-wait
-# phase's boots write through st_write_boot_script's program) and each command's log
-# (command-<site>.log, an `envoy-dispatch <command>` the phase runs through that program) under
-# its own name, before baseline_stop removes the harness's directory. Only the boot-*.log are
-# servers' logs, which R3's reading reads: a command runs no transaction observer.
+# st_copy_server_logs: copies the named server logs and every second boot and command log,
+# including earlier attempts preserved by st_write_boot_script before another invocation reuses
+# a name. R3 reads every serving-process log, and command logs that contain an observer start.
 declare -A st_log_names=()
 st_copy_server_logs() {
   local name log
   [[ -n "$baseline_work" && -n "$st_out" ]] || return 0
   for name in "${!st_log_names[@]}"; do
     if [[ -f "$baseline_work/logs/$name.log" ]]; then
-      cp "$baseline_work/logs/$name.log" "$st_out/logs/${st_log_names[$name]}"
+      cp "$baseline_work/logs/$name.log" "$st_out/logs/${st_log_names[$name]}" || return 1
     fi
   done
   for log in "$baseline_work"/logs/boot-*.log "$baseline_work"/logs/command-*.log; do
     [[ -f "$log" ]] || continue
-    cp "$log" "$st_out/logs/" || return 0
+    cp "$log" "$st_out/logs/" || return 1
   done
   return 0
 }
@@ -361,12 +370,25 @@ BASELINE_ENVOY_URL=""
 BASELINE_NATS_URL=""
 name=$1
 shift
+# A retry or another invocation can reuse NAME. Preserve the completed process's whole log
+# before baseline_boot or the command's redirection can truncate it. The current invocation
+# keeps NAME.log because the site's proof reads that path.
+if [[ -f "$baseline_work/logs/$name.log" ]]; then
+  attempt=1
+  while [[ -e "$baseline_work/logs/$name-paused-attempt-$attempt.log" ]]; do
+    attempt=$((attempt + 1))
+  done
+  mv "$baseline_work/logs/$name.log" "$baseline_work/logs/$name-paused-attempt-$attempt.log"
+fi
 if [[ "${1:-}" == --command ]]; then
   shift
   case "${1:-}" in
     backfill-block-ids) [[ "$#" == 1 ]] || exit 2; application=short-transactions-backfill ;;
     project-owner) [[ "$#" == 3 ]] || exit 2; application=short-transactions-project-owner ;;
     lens-kind-add) [[ "$#" == 9 ]] || exit 2; application=short-transactions-lens-kind-add ;;
+    backfill-graph-store) [[ "$#" == 1 ]] || exit 2; application=short-transactions-backfill-graph-store ;;
+    backfill-anchor-blocks) [[ "$#" == 1 ]] || exit 2; application=short-transactions-backfill-anchor-blocks ;;
+    restore-answered-asks) [[ "$#" == 3 && "$2" == --project ]] || exit 2; application=short-transactions-restore-answered-asks ;;
     *) exit 2 ;;
   esac
   exec env -i PATH="$PATH" HOME=/nonexistent TMPDIR="$baseline_work" \
@@ -472,22 +494,41 @@ st_start_listener() {
   st_nats_url="nats://127.0.0.1:$nats_port"
 }
 
+# st_stop_samplers stops the activity sampler and the clock sampler, each writing its record as it
+# stops, and ends the drive where either failed.
+st_stop_samplers() {
+  local sampler_status=0 clock_status=0
+  kill -TERM "$st_sampler_pid" "$st_clock_pid" 2>/dev/null || true
+  wait "$st_sampler_pid" || sampler_status=$?
+  wait "$st_clock_pid" || clock_status=$?
+  st_sampler_pid=""
+  st_clock_pid=""
+  [[ "$sampler_status" -eq 0 ]] || st_die "the sampler failed: $(tail -n 5 "$st_out/logs/sampler.log")"
+  [[ "$clock_status" -eq 0 ]] ||
+    st_die "the clock sampler failed: $(tail -n 5 "$st_out/logs/clock-sampler.log")"
+}
+
 st_cleanup() {
   local rc=$1 name
   trap - EXIT INT TERM
   set +e
   st_stop_pid "$st_sampler_pid"
+  st_stop_pid "$st_clock_pid"
   st_stop_pid "$st_load_pid"
   st_stop_pid "$st_listener_pid"
   st_stop_pid "$st_oidc_pid"
   st_stop_pid "$st_natsd_pid"
   baseline_stop_server
-  st_copy_server_logs
+  st_copy_server_logs || rc=1
   baseline_stop
   [[ -z "$st_stub_paused" || -z "$st_stub_pid" ]] || kill -CONT "$st_stub_pid" 2>/dev/null
   st_stop_pid "$st_stub_pid"
   if [[ -n "$st_out" && -n "$st_work" && -f "$st_work/stub-embed.log" ]]; then
     cp "$st_work/stub-embed.log" "$st_out/logs/stub-embed.log"
+  fi
+  if [[ -n "$st_barrier_state" && -f "$st_barrier_state" ]]; then
+    bun "$st_ts" recovery-barrier --action restore --state "$st_barrier_state" \
+      --out "$st_out/recovery-snapshot.json" || rc=1
   fi
   [[ -z "$st_stats_database" ]] || st_drop_database "$st_stats_database"
   if [[ -z "$st_keep_databases" ]]; then
@@ -617,7 +658,9 @@ select coalesce(json_agg(json_build_object('queryid', queryid::text, 'userid', u
   'total_exec_time', total_exec_time, 'max_exec_time', max_exec_time,
   'mean_exec_time', mean_exec_time, 'rows', rows, 'shared_blks_hit', shared_blks_hit,
   'shared_blks_read', shared_blks_read, 'shared_blk_read_time', shared_blk_read_time,
-  'query', query) order by total_exec_time desc), '[]')
+  'query', case when query ~* '^[[:space:]]*(create|alter)[[:space:]]+role[[:space:]]'
+    then regexp_replace(query, $$password '[^']*'$$, $$password '<redacted>'$$, 'i')
+    else query end) order by total_exec_time desc), '[]')
 from pg_stat_statements
 where dbid = (select oid from pg_database where datname = :'name');
 SQL
@@ -687,6 +730,37 @@ select json_build_object(
                                    order by s.indexrelname)
                      from pg_statio_user_indexes s where s.relid = 'embeddings'::regclass));
 SQL
+}
+
+# st_database_blocks CONNINFO OUT: as the administrative role, on the run's copy CONNINFO names,
+# writes to OUT the database's block hits and reads as pg_stat_database counts them now. A backend
+# adds its counts as it exits, so it first waits, at most 30 s, until no other client backend is
+# connected to the database, and records how many still were. The counts are every session's, so
+# a difference around a step bounds that step's own reads of this database from above, and of no
+# other. Beside them, for observation only, it records the sums of blks_hit and blks_read over
+# every row of pg_stat_database (a database dropped between two reads takes its counts with it, so
+# their difference bounds nothing) and pg_current_wal_lsn().
+st_database_blocks() {
+  local waited=0 others
+  while :; do
+    others="$(st_psql "$1" -tAc "select count(*) from pg_stat_activity where datname = current_database() and backend_type = 'client backend' and pid <> pg_backend_pid()")" ||
+      st_die "could not read the database's other client backends"
+    [[ "$others" == 0 || "$waited" -ge 30 ]] && break
+    sleep 1
+    waited=$((waited + 1))
+  done
+  PGAPPNAME=short-transactions-database-blocks st_psql "$1" -tA >"$2" <<'SQL' ||
+select json_build_object('blks_hit', blks_hit, 'blks_read', blks_read,
+  'other_client_backends', (select count(*) from pg_stat_activity
+                             where datname = current_database() and backend_type = 'client backend'
+                               and pid <> pg_backend_pid()),
+  'cluster_blks_hit', (select sum(blks_hit) from pg_stat_database)::bigint,
+  'cluster_blks_read', (select sum(blks_read) from pg_stat_database)::bigint,
+  'wal_lsn', pg_current_wal_lsn()::text,
+  'taken_us', (extract(epoch from clock_timestamp()) * 1000000)::bigint)
+from pg_stat_database where datname = current_database();
+SQL
+    st_die "could not read pg_stat_database ($2)"
 }
 
 # st_resources FILE: writes what the drive ran on to FILE: the processors this machine reports
@@ -1324,10 +1398,104 @@ CONF
 
 # --- drive -----------------------------------------------------------------------------------------
 
+# st_meaning_catalog_wrapper TEST_BINARY SCRIPT LIST_LOG: where TEST_BINARY, the api package's
+# test binary built from the tested checkout (go test -c ./internal/dispatch/api), lists
+# st_meaning_catalog_test_name, writes SCRIPT, the recipe's own meaning catalog generator, and
+# returns 0; where it lists none, a tree without the generator (such as 605c67fb), writes nothing
+# and returns 1. The list (-test.list, which runs TestMain and no test, and makes no database) goes
+# to LIST_LOG; a binary that cannot list its tests stops the drive. SCRIPT holds no credential: it
+# maps the variables the recipe gives every generator (st_meaning_catalog_generation) to the ones
+# the test reads, the run's database through its administrative DSN, the run's server through its
+# own administrative DSN for the database storetest makes its callers' runs on, and runs that one
+# test, whose status and output are the generator's.
+st_meaning_catalog_wrapper() {
+  local binary=$1 script=$2 list_log=$3 listed
+  listed="$("$binary" -test.list "^${st_meaning_catalog_test_name}\$" 2>"$list_log")" ||
+    st_die "$binary could not list its tests ($list_log)"
+  printf '%s\n' "$listed" >>"$list_log" || st_die "could not write $list_log"
+  grep -qxF "$st_meaning_catalog_test_name" <<<"$listed" || return 1
+  {
+    cat <<'WRAPPER'
+#!/usr/bin/env bash
+# The transaction recipe's meaning catalog generator (short-transactions.sh --meaning-catalog-test):
+# the api package's catalog test, built from the tested checkout, run under the variables the
+# recipe gives a generator. storetest reads DISPATCH_TEST_DATABASE_URL_FROM before
+# DISPATCH_TEST_DATABASE_URL, so it is unset here.
+set -euo pipefail
+unset DISPATCH_TEST_DATABASE_URL_FROM
+export DISPATCH_TEST_DATABASE_URL="$ST_MEANING_CATALOG_ADMIN_SERVER"
+export DISPATCH_MEANING_CATALOG_DATABASE_URL="$ST_MEANING_CATALOG_ADMIN_DATABASE"
+export DISPATCH_MEANING_CATALOG_OUT="$ST_MEANING_CATALOG_OUT"
+export DISPATCH_MEANING_CATALOG_COMMIT="$ST_MEANING_CATALOG_COMMIT"
+export DISPATCH_MEANING_CATALOG_BINARY_SHA256="$ST_MEANING_CATALOG_BINARY_SHA256"
+WRAPPER
+    printf 'export DISPATCH_MEANING_CATALOG_GENERATOR="packages/envoy/internal/dispatch/api %s at %s"\n' \
+      "^${st_meaning_catalog_test_name}\\\$" "\$ST_MEANING_CATALOG_COMMIT"
+    printf 'exec %q -test.run %q -test.v -test.timeout=20m\n' "$binary" "^${st_meaning_catalog_test_name}\$"
+  } >"$script" || st_die "could not write $script"
+  chmod 700 "$script" || st_die "could not make $script executable"
+}
+
+# st_meaning_catalog_generation COMMAND TEST_BINARY TEST_SHA256 ADMIN_SERVER ADMIN APP COMMIT
+# SERVER_SHA256: the meaning catalog generation hook, after the first boot's stop and before the
+# measured boot. COMMAND is the generator, the caller's (--meaning-catalog-command) or the recipe's
+# own (st_meaning_catalog_wrapper, of TEST_BINARY, whose sha256 is TEST_SHA256); none means no
+# generated catalog. It runs with the run's application and administrative DSNs
+# (ST_MEANING_CATALOG_DATABASE, ST_MEANING_CATALOG_ADMIN_DATABASE), the server's administrative DSN
+# (ST_MEANING_CATALOG_ADMIN_SERVER), the tested commit and the tested server binary's sha256
+# (ST_MEANING_CATALOG_COMMIT, ST_MEANING_CATALOG_BINARY_SHA256) and the catalog's path
+# (ST_MEANING_CATALOG_OUT), its output in logs/meaning-catalog.log. The generator reads the run's
+# database, so it can warm shared_buffers and the page cache the cold phase and the measured
+# window start from: meaning-catalog-generation.json records, ran or not, whether it ran (with the
+# reason where a test binary lists no generator) and, where it ran, the command and its sha256, its
+# status and times, the sha256 of the catalog it left (the one file analyze reads) and the
+# run database's block hits and reads just before and after it (st_database_blocks, with the
+# cluster's sums and WAL position beside them, observation only); and TEST_BINARY and TEST_SHA256
+# where given. The analysis holds a head that ran one its base did not to the base's read-share floor
+# (short-transactions.ts, generationFloorReason), and a catalog only from a generation that ran and
+# exited 0 can exclude anything.
+st_meaning_catalog_generation() {
+  local command=$1 test_binary=$2 test_sha256=$3 admin_server=$4 admin=$5 app=$6 commit=$7
+  local server_sha256=$8 status=0 generation=("ran:b=false") tested=()
+  [[ -z "$test_binary" ]] || tested=("test_binary:s=$test_binary" "test_binary_sha256:s=$test_sha256")
+  if [[ -z "$command" && -n "$test_binary" ]]; then
+    generation+=("reason:s=the test binary lists no $st_meaning_catalog_test_name: the tested tree holds no meaning catalog generator")
+  elif [[ -n "$command" ]]; then
+    local started ended command_sha256 catalog_sha256=""
+    command_sha256="$(st_sha256 "$command")" || st_die "could not hash the meaning catalog command"
+    st_database_blocks "$admin" "$st_work/meaning-catalog-blocks-before.json"
+    started="$(st_now_us)"
+    ST_MEANING_CATALOG_DATABASE="$app" ST_MEANING_CATALOG_ADMIN_DATABASE="$admin" \
+      ST_MEANING_CATALOG_ADMIN_SERVER="$admin_server" \
+      ST_MEANING_CATALOG_COMMIT="$commit" ST_MEANING_CATALOG_BINARY_SHA256="$server_sha256" \
+      ST_MEANING_CATALOG_OUT="$st_out/meaning-catalog.json" \
+      "$command" >"$st_out/logs/meaning-catalog.log" 2>&1 || status=$?
+    ended="$(st_now_us)"
+    st_database_blocks "$admin" "$st_work/meaning-catalog-blocks-after.json"
+    if [[ -f "$st_out/meaning-catalog.json" ]]; then
+      catalog_sha256="$(st_sha256 "$st_out/meaning-catalog.json")" || st_die "could not hash the meaning catalog"
+    fi
+    generation=(
+      "ran:b=true"
+      "command:s=$command" "command_sha256:s=$command_sha256"
+      "status:n=$status"
+      "started_us:n=$started" "ended_us:n=$ended"
+      "catalog_sha256:s=$catalog_sha256"
+      "blocks_before:json=$st_work/meaning-catalog-blocks-before.json"
+      "blocks_after:json=$st_work/meaning-catalog-blocks-after.json"
+    )
+    st_log "meaning catalog generator exited $status (logs/meaning-catalog.log)"
+  fi
+  bun "$st_ts" manifest --out "$st_out/meaning-catalog-generation.json" -- "${generation[@]}" "${tested[@]}" ||
+    st_die "could not record meaning-catalog generation"
+}
+
 st_drive() {
   local admin_env="" app_env="" fixture_dir="" database="" commit="" binary="" loadgen="" out=""
   local rates="" concurrency="" cold="" duration="" interval="" match="" r3="" expect=none fixes=""
   local production_io=""
+  local meaning_catalog_command="" meaning_catalog_test="" meaning_catalog_test_sha256=""
+  local server_binary_sha256=""
   local listen_limit=3600 fill_limit=3600 keep="" natsd="" listener="" oidc_issuer=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -1344,6 +1512,8 @@ st_drive() {
       --out) out=${2:-}; st_value "$1" "$out"; shift 2 ;;
       --historical-fixes) fixes=${2:-}; st_value "$1" "$fixes"; shift 2 ;;
       --production-io) production_io=${2:-}; st_value "$1" "$production_io"; shift 2 ;;
+      --meaning-catalog-command) meaning_catalog_command=${2:-}; st_value "$1" "$meaning_catalog_command"; shift 2 ;;
+      --meaning-catalog-test) meaning_catalog_test=${2:-}; st_value "$1" "$meaning_catalog_test"; shift 2 ;;
       --rate) rates=${2:-}; st_value "$1" "$rates"; shift 2 ;;
       --concurrency) concurrency=${2:-}; st_value "$1" "$concurrency"; shift 2 ;;
       --cold-s) cold=${2:-}; st_value "$1" "$cold"; shift 2 ;;
@@ -1372,6 +1542,10 @@ st_drive() {
   st_database_name --database "$database"
   st_commit --server-commit "$commit"
   [[ -z "$binary" ]] || st_executable --server-binary "$binary"
+  [[ -z "$meaning_catalog_command" ]] || st_executable --meaning-catalog-command "$meaning_catalog_command"
+  [[ -z "$meaning_catalog_test" ]] || st_executable --meaning-catalog-test "$meaning_catalog_test"
+  [[ -z "$meaning_catalog_command" || -z "$meaning_catalog_test" ]] ||
+    st_refuse "--meaning-catalog-command and --meaning-catalog-test each name the generator: give one"
   st_executable --loadgen-binary "$loadgen"
   [[ -z "$natsd" ]] || st_executable --natsd-binary "$natsd"
   [[ -z "$listener" ]] || st_executable --listener-binary "$listener"
@@ -1411,6 +1585,19 @@ st_drive() {
   st_work="$(mktemp -d "${TMPDIR:-/tmp}/short-transactions.XXXXXXXX")"
   st_keep_databases="$keep"
   st_arm_cleanup
+  # The recipe's own generator, decided before the first boot so the hook's window holds the
+  # generator's run alone: the test binary is built beforehand from the tested checkout, and a
+  # binary that lists no generator test (a tree without it) runs nothing and records ran false.
+  if [[ -n "$meaning_catalog_test" ]]; then
+    meaning_catalog_test_sha256="$(st_sha256 "$meaning_catalog_test")" ||
+      st_die "could not hash the meaning catalog test binary"
+    if st_meaning_catalog_wrapper "$meaning_catalog_test" "$st_out/meaning-catalog-generator" \
+      "$st_out/logs/meaning-catalog-list.log"; then
+      meaning_catalog_command="$st_out/meaning-catalog-generator"
+    else
+      st_log "$meaning_catalog_test lists no $st_meaning_catalog_test_name, so this run generates no meaning catalog"
+    fi
+  fi
 
   local comment
   comment="$(st_admin_psql -tA -v name="$fixture" <<<"select shobj_description(oid, 'pg_database') from pg_database where datname = :'name'")" ||
@@ -1500,6 +1687,20 @@ st_drive() {
     --out "$st_out/fills.json" ||
     st_die "the first boot's fills did not all run (fills.json): $(bun "$st_ts" get --file "$st_out/fills.json" --key verdict 2>/dev/null || printf 'no record')"
   baseline_stop_server
+  server_binary_sha256="$(st_sha256 "$baseline_binary")" || st_die "could not hash the tested server binary"
+  st_psql "$admin_conninfo" -tA >"$st_out/database-identity.json" 2>"$st_out/logs/database-identity.log" <<'SQL' ||
+select json_build_object('name', current_database(), 'system_identifier', c.system_identifier::text,
+  'oid', d.oid::text)
+from pg_control_system() c join pg_database d on d.datname = current_database();
+SQL
+    {
+      printf '%s\n' null >"$st_out/database-identity.json"
+      st_log "database identity is unavailable. A meaning catalog cannot exclude transactions."
+    }
+  # Meaning-catalog generation hook: after the first boot's stop, before the measured boot.
+  st_meaning_catalog_generation "$meaning_catalog_command" "$meaning_catalog_test" \
+    "$meaning_catalog_test_sha256" "${!st_admin_env}" "$admin_conninfo" "$st_conninfo" "$commit" \
+    "$server_binary_sha256"
   # A drive's write capture (short-transactions.ts installWriteCapture) is made now, with no
   # Dispatch process running: making a trigger while the load writes would queue that table's
   # writers behind it, and the lock-wait phase runs inside the measured load. It is removed once
@@ -1522,6 +1723,20 @@ st_drive() {
     sleep 0.2
     waited=$((waited + 1))
   done
+  # The second sampler, a process of its own reading the server's clock alone, through the whole
+  # run, so a gap both show at one moment tells a pause of the node from one sampler's.
+  ST_SAMPLE_DATABASE="$st_conninfo" bun "$st_ts" clock-sample --database-env ST_SAMPLE_DATABASE \
+    --interval-ms "$interval_ms" --out "$st_out/clock-samples.ndjson.gz" --ready "$st_work/clock-sampler.ready" \
+    >"$st_out/logs/clock-sampler.log" 2>&1 &
+  st_clock_pid=$!
+  waited=0
+  until [[ -s "$st_work/clock-sampler.ready" ]]; do
+    kill -0 "$st_clock_pid" 2>/dev/null ||
+      st_die "the clock sampler exited: $(tail -n 5 "$st_out/logs/clock-sampler.log")"
+    [[ "$waited" -lt 300 ]] || st_die "the clock sampler took no sample within 60 s"
+    sleep 0.2
+    waited=$((waited + 1))
+  done
   st_psql "$stats_conninfo" -tAc 'select pg_stat_statements_reset()' >/dev/null ||
     st_die "could not reset pg_stat_statements"
 
@@ -1531,6 +1746,7 @@ st_drive() {
   local lock_start_us="" lock_end_us="" lock_status=0
   local stop_us="" stopped_us="" postmaster_start_us="" ready_us="" statements_start_us="" reconnected_us=""
   local embedder_paused_us="" embedder_resumed_us="" primed_calls=0
+  local client_release_us="" setup_load_start_us="" setup_load_end_us=""
   if [[ -n "$st_case" ]]; then
     st_cold_window
   else
@@ -1539,11 +1755,12 @@ st_drive() {
 
   local manifest=(
     "server_commit:s=$commit"
-    "server_binary_sha256:s=$(st_sha256 "$baseline_binary")"
+    "server_binary_sha256:s=$server_binary_sha256"
     "recipe_commit:s=$(git -C "$st_root" rev-parse HEAD 2>/dev/null || printf 'none')"
     "fixture:s=$fixture"
     "fixture_fingerprint:s=$fingerprint"
     "database:s=$database"
+    "database_identity:json=$st_out/database-identity.json"
     "app_role:s=$st_app_role"
     "app_role_superuser:s=$st_app_super"
     "boot1_start_us:n=$boot1_start"
@@ -1582,6 +1799,16 @@ st_drive() {
       "cold_case.recovery:s=recovery.txt"
       "logs.postgresql_before:s=logs/postgresql-before.log"
     )
+    if [[ "$st_case" == failover ]]; then
+      manifest+=(
+        "cold_case.recovery_snapshot:s=recovery-snapshot.json"
+        "cold_case.client_release_us:n=$client_release_us"
+        "cold_case.setup_load_start_us:n=$setup_load_start_us"
+        "cold_case.setup_load_end_us:n=$setup_load_end_us"
+        "cold_case.validation_load_start_us:n=$load_start_us"
+        "cold_case.validation_load_end_us:n=$load_end_us"
+      )
+    fi
   else
     manifest+=(
       "lock_waits_start_us:n=$lock_start_us"
@@ -1589,6 +1816,11 @@ st_drive() {
       "lock_waits_status:n=$lock_status"
     )
   fi
+  manifest+=(
+    "meaning_catalog_generation:json=$st_out/meaning-catalog-generation.json"
+    "r3_sources:json=$st_out/r3-sources.json"
+  )
+  [[ -z "$meaning_catalog_command" ]] || manifest+=("meaning_catalog:s=meaning-catalog.json")
   bun "$st_ts" manifest --out "$st_out/run.json" -- "${manifest[@]}" ||
     st_die "could not write run.json"
 
@@ -1692,11 +1924,7 @@ st_drive_window() {
   sleep "$st_tail_s"
   st_statements "$stats_conninfo" "$database" "$st_out/statements.json"
   sleep "$st_settle_s"
-  local sampler_status=0
-  kill -TERM "$st_sampler_pid" 2>/dev/null || true
-  wait "$st_sampler_pid" || sampler_status=$?
-  st_sampler_pid=""
-  [[ "$sampler_status" -eq 0 ]] || st_die "the sampler failed: $(tail -n 5 "$st_out/logs/sampler.log")"
+  st_stop_samplers
   baseline_stop_server
   # No Dispatch process writes any more, so the capture's triggers come off without queueing one.
   ST_CAPTURE_DATABASE="$admin_conninfo" bun "$st_ts" capture remove --database-env ST_CAPTURE_DATABASE \
@@ -1721,26 +1949,56 @@ st_drive_window() {
   # restart between the two boots is a stretch no process
   # covers, which the reader never passes. Each writes its verdict as JSON and as text, and exits
   # 0 only on a pass.
+  local observed cold_from="" cold_to="" measured_from="" to=""
   if [[ -n "$r3" ]]; then
-    local observed cold_from cold_to measured_from to
     observed="$(sed -n '/msg="dispatch: transaction observer started"/{s/^time=\([^ ]*\) .*/\1/p;q;}' "$st_out/logs/measured.log")"
     cold_from="${observed:-$(date -u -d "@$((window_start / 1000000))" +%Y-%m-%dT%H:%M:%SZ)}"
     cold_to="$(date -u -d "@$(((load_start_us / 1000000) + 1))" +%Y-%m-%dT%H:%M:%SZ)"
     measured_from="$(date -u -d "@$((load_start_us / 1000000))" +%Y-%m-%dT%H:%M:%SZ)"
     to="$(date -u -d "@$(((load_end_us > lock_end_us ? load_end_us : lock_end_us) / 1000000 + st_tail_s + 1))" +%Y-%m-%dT%H:%M:%SZ)"
-    local r3_logs=("$st_out/logs/boot1.log" "$st_out/logs/measured.log")
-    # The auxiliary server and each boot site's server have observers of their own. Include their
-    # lifecycle and transaction records, too; only measured.log's process served the whole span.
-    # A command's log (command-*.log) is no source: a command is no server and starts no
-    # observer at either build, so the reader would read its log as a process with none.
-    local boot_log
-    for boot_log in "$st_out"/logs/boot-*.log; do
-      [[ -f "$boot_log" ]] || continue
-      r3_logs+=("$boot_log")
-    done
-    st_r3_reading "$r3" r3-cold "$cold_from" "$cold_to" "${r3_logs[@]}"
-    st_r3_reading "$r3" r3 "$measured_from" "$to" "${r3_logs[@]}"
   fi
+  st_r3_drive_readings "$r3" "$cold_from" "$cold_to" "$measured_from" "$to"
+}
+
+# st_r3_drive_readings READER COLD_FROM COLD_TO FROM TO: records every serving-process log as
+# an R3 source, including boots preserved before retries, even if its observer start is missing.
+# A command log becomes a source only when it contains an observer start. Other command logs are
+# recorded as "no R3 observer", not submitted to R3, and remain subject to the site's own witness.
+# r3-sources.json records each source's kind and every excluded command log. If READER is empty,
+# record the inventory without running the readings; otherwise read each span as JSON and text.
+st_r3_drive_readings() {
+  local reader=$1 cold_from=$2 cold_to=$3 from=$4 to=$5 log status
+  local serving="$st_work/r3-serving.list" commands="$st_work/r3-commands.list"
+  local unobserved="$st_work/r3-unobserved-commands.list"
+  local r3_logs=("$st_out/logs/boot1.log" "$st_out/logs/measured.log")
+  printf '%s\n' logs/boot1.log logs/measured.log >"$serving" || st_die "could not record serving R3 sources"
+  : >"$commands" || st_die "could not record command R3 sources"
+  : >"$unobserved" || st_die "could not record commands with no R3 observer"
+  for log in "$st_out"/logs/boot-*.log; do
+    [[ -f "$log" ]] || continue
+    r3_logs+=("$log")
+    printf 'logs/%s\n' "${log##*/}" >>"$serving" || st_die "could not record serving R3 source $log"
+  done
+  for log in "$st_out"/logs/command-*.log; do
+    [[ -f "$log" ]] || continue
+    status=0
+    grep -Eq '(^|[[:space:]])msg="dispatch: transaction observer started"|"msg"[[:space:]]*:[[:space:]]*"dispatch: transaction observer started"' "$log" || status=$?
+    case "$status" in
+      0)
+        r3_logs+=("$log")
+        printf 'logs/%s\n' "${log##*/}" >>"$commands" || st_die "could not record command R3 source $log"
+        ;;
+      1) printf 'logs/%s\n' "${log##*/}" >>"$unobserved" || st_die "could not record command with no R3 observer $log" ;;
+      *) st_die "could not read command observer evidence $log" ;;
+    esac
+  done
+  bun "$st_ts" manifest --out "$st_out/r3-sources.json" -- \
+    "sources.serving:lines=$serving" "sources.command:lines=$commands" \
+    "not_sources.command:lines=$unobserved" "not_sources.reason:s=no R3 observer" ||
+    st_die "could not write R3 source inventory"
+  [[ -n "$reader" ]] || return 0
+  st_r3_reading "$reader" r3-cold "$cold_from" "$cold_to" "${r3_logs[@]}"
+  st_r3_reading "$reader" r3 "$from" "$to" "${r3_logs[@]}"
 }
 
 # st_cold_window: a cold case's window, inside st_drive, whose locals it reads and sets. The measured
@@ -1769,15 +2027,29 @@ st_cold_window() {
   ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
     --inputs "$st_out/inputs.json" --fixture "$fixture_json" --phase cold --out "$st_out/load/cold" ||
     st_die "the cold phase's load failed"
-  st_log "the measured load runs for ${duration_s} s; PostgreSQL stops ${st_event_at} s into it (logs/load-measured.log)"
+  local setup_dir=measured setup_args=()
+  if [[ "$st_case" == failover ]]; then
+    setup_dir=setup
+    setup_args=(--setup-stop "$st_work/setup.done")
+  fi
+  st_log "the pre-event load runs; PostgreSQL stops after ${st_event_at} s (logs/load-$setup_dir.log)"
   ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
     --inputs "$st_out/inputs.json" --fixture "$fixture_json" --phase measured \
-    --revisions "$st_out/load/cold/summary.json" --out "$st_out/load/measured" \
-    >"$st_out/logs/load-measured.log" 2>&1 &
+    --revisions "$st_out/load/cold/summary.json" --out "$st_out/load/$setup_dir" \
+    "${setup_args[@]}" >"$st_out/logs/load-$setup_dir.log" 2>&1 &
   st_load_pid=$!
   sleep "$st_event_at"
   kill -0 "$st_load_pid" 2>/dev/null ||
     st_die "the measured load ended before the stop: $(tail -n 5 "$st_out/logs/load-measured.log")"
+  if [[ "$st_case" == failover ]]; then
+    : >"$st_work/setup.done"
+    wait "$st_load_pid" || st_die "the pre-crash setup load failed"
+    st_load_pid=""
+    local setup_keys
+    setup_keys="$(bun "$st_ts" get --file "$st_out/load/setup/summary.json" --keys load_start_us,load_end_us)" ||
+      st_die "could not read the setup load's boundaries"
+    { read -r setup_load_start_us; read -r setup_load_end_us; } <<<"$setup_keys"
+  fi
   # The barrier that keeps the window's pair of statement reads whole: the stub embedder stops
   # answering (SIGSTOP) before the stop and answers again only after the baseline read below. An
   # embedding commit needs its vectors, and Dispatch waits for them outside any transaction, so no
@@ -1791,16 +2063,31 @@ st_cold_window() {
   local shared_buffers before_log after_log oid
   shared_buffers="$(st_admin_psql -tAc 'show shared_buffers')" || st_die "could not read shared_buffers"
   before_log="$(st_admin_psql -tAc 'select pg_current_logfile()')" || before_log=""
+  local before_log_size=0 before_log_inode=""
+  if [[ -n "$before_log" && -f "$before_log" ]]; then
+    before_log_size="$(stat -c %s "$before_log")"
+    before_log_inode="$(stat -c %i "$before_log")"
+  fi
   oid="$(st_admin_psql -tA -v name="$database" <<<"select oid from pg_database where datname = :'name'")" ||
     st_die "could not read the oid of $database"
   st_psql "$admin_conninfo" -tA >"$st_work/relations.json" <<'SQL' ||
 select coalesce(json_agg(json_build_object('relation', c.relname, 'filenode', pg_relation_filenode(c.oid)::text)), '[]')
   from pg_class c
  where c.oid = 'embeddings'::regclass
-    or c.oid in (select indexrelid from pg_index where indrelid = 'embeddings'::regclass);
+    or c.oid in (select indexrelid from pg_index where indrelid = 'embeddings'::regclass)
+    or c.oid = 'document_search'::regclass
+    or c.oid in (select indexrelid from pg_index where indrelid = 'document_search'::regclass);
 SQL
     st_die "could not read the filenodes of embeddings and its indexes"
   st_statements "$stats_conninfo" "$database" "$st_out/statements-before-stop.json"
+  if [[ "$st_case" == failover ]]; then
+    st_barrier_state="$st_work/recovery-barrier.json"
+    ST_RECOVERY_DATABASE="$admin_conninfo" ST_RECOVERY_APP="$st_conninfo" \
+      bun "$st_ts" recovery-barrier --action prepare --database-env ST_RECOVERY_DATABASE \
+      --app-database-env ST_RECOVERY_APP --data "$data" --state "$st_barrier_state" \
+      --out "$st_out/recovery-snapshot.json" >"$st_out/logs/recovery-barrier.log" 2>&1 ||
+      st_die "the isolated recovery barrier could not be prepared"
+  fi
   st_log "PostgreSQL stops (pg_ctl stop -m $mode) under the load"
   stop_us="$(st_now_us)"
   "$st_case_pgbin/pg_ctl" -D "$data" -m "$mode" -w -t 600 stop >"$st_out/logs/pg-stop.log" 2>&1 ||
@@ -1813,21 +2100,39 @@ SQL
   "$st_case_pgbin/pg_ctl" -D "$data" -l "$st_case_dir/postmaster.log" -w -t 900 \
     -o "-c shared_buffers=$shared_buffers" start >"$st_out/logs/pg-start.log" 2>&1 ||
     st_die "PostgreSQL did not start: $(tail -n 20 "$st_case_dir/postmaster.log")"
-  postmaster_start_us="$(st_admin_psql -tAc 'select (extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint')" ||
-    st_die "could not read PostgreSQL's start time"
-  # The priming execution: the embedding commit's statement run once, with every parameter NULL so
-  # it updates no row, as the application role Dispatch connects as and in the form whose queryid is
-  # the entry's in the read before the stop (short-transactions.ts prime, prime.json); then the
-  # baseline read, and only then the embedder.
+  if [[ "$st_case" == failover ]]; then
+    bun "$st_ts" recovery-barrier --action snapshot --state "$st_barrier_state" \
+      --out "$st_out/recovery-snapshot.json" >>"$st_out/logs/recovery-barrier.log" 2>&1 ||
+      st_die "the post-recovery buffer snapshot was not isolated"
+    bun "$st_ts" recovery-barrier --action release --state "$st_barrier_state" \
+      --out "$st_out/recovery-snapshot.json" >>"$st_out/logs/recovery-barrier.log" 2>&1 ||
+      st_die "the recovery barrier did not restore the original auth/config"
+    local recovery_keys
+    recovery_keys="$(bun "$st_ts" get --file "$st_out/recovery-snapshot.json" \
+      --keys postmaster_start_us,recovery_ready_us,statements_started_us,client_release_us)" ||
+      st_die "could not read the recovery snapshot's boundaries"
+    { read -r postmaster_start_us; read -r ready_us; read -r statements_start_us; read -r client_release_us; } <<<"$recovery_keys"
+  else
+    postmaster_start_us="$(st_admin_psql -tAc 'select (extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint')" ||
+      st_die "could not read PostgreSQL's start time"
+  fi
+  # Restart retains its no-row prime, whose planning can read index metadata.
+  # Failover preserves the actual isolated pre-prime counter row and performs no prime:
+  # a missing row is a real collection gap, never replaced with fabricated zero counters.
   primed_calls=0
-  if ST_PRIME_DATABASE="$st_conninfo" bun "$st_ts" prime --database-env ST_PRIME_DATABASE \
+  if [[ "$st_case" == failover ]]; then
+    printf '%s\n' '{"primed":false,"not_run":true,"reason":"no priming or planning warm-up in the emulated failover"}' \
+      >"$st_out/prime.json"
+  elif ST_PRIME_DATABASE="$st_conninfo" bun "$st_ts" prime --database-env ST_PRIME_DATABASE \
     --statements "$st_out/statements-before-stop.json" --out "$st_out/prime.json" >"$st_out/logs/prime.log" 2>&1; then
     primed_calls=1
   else
     st_log "the embedding commit's entry was not primed (prime.json): the window's pair stands on the entry as the start left it"
   fi
-  statements_start_us="$(st_now_us)"
-  st_statements "$stats_conninfo" "$database" "$st_out/statements-measured-start.json"
+  if [[ "$st_case" != failover ]]; then
+    statements_start_us="$(st_now_us)"
+    st_statements "$stats_conninfo" "$database" "$st_out/statements-measured-start.json"
+  fi
   st_cache_state "$admin_conninfo" measured-start
   kill -CONT "$st_stub_pid" || st_die "could not resume the stub embedder"
   st_stub_paused=""
@@ -1836,8 +2141,14 @@ SQL
   if [[ -n "$after_log" && -r "$after_log" ]]; then
     # The startup process's own lines: the shutdown it found, the recovery it ran and when it began
     # to accept connections; the refusals of clients that connected before then are left out.
-    grep -E 'LOG: +(database system (was|is ready)|redo |checkpoint (starting|complete): end-of-recovery)' \
-      "$after_log" >"$st_out/recovery.txt" || true
+    local recovery_offset=1
+    if [[ "$after_log" == "$before_log" && "$(stat -c %i "$after_log")" == "$before_log_inode" &&
+      "$(stat -c %s "$after_log")" -ge "$before_log_size" ]]; then
+      recovery_offset=$((before_log_size + 1))
+    fi
+    tail -c "+$recovery_offset" "$after_log" |
+      grep -E 'LOG: +(database system (was|is ready)|redo |checkpoint (starting|complete): end-of-recovery)' \
+        >"$st_out/recovery.txt" || true
   else
     st_log "the new start's log is not readable here ('$after_log'): the case keeps no recovery lines"
   fi
@@ -1846,7 +2157,7 @@ SQL
   # is missing the postmaster's start does, a wider bound.
   local ready_line=""
   [[ ! -f "$st_out/recovery.txt" ]] ||
-    ready_line="$(grep -m 1 'database system is ready to accept connections' "$st_out/recovery.txt" || true)"
+    ready_line="$(grep 'database system is ready to accept connections' "$st_out/recovery.txt" | tail -n 1 || true)"
   ready_us="$postmaster_start_us"
   if [[ -n "$ready_line" ]]; then
     # %m is "YYYY-MM-DD HH:MM:SS.mmm UTC"; the milliseconds are added apart, since not every date
@@ -1868,6 +2179,15 @@ SQL
     waited=$((waited + 1))
   done
   reconnected_us="$(st_now_us)"
+  if [[ "$st_case" == failover ]]; then
+    # This fresh full-length load is the validation load. The margin and I/O window still begin
+    # at postmaster_start_us and include every background/reconnect transaction before it.
+    ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
+      --inputs "$st_out/inputs.json" --fixture "$fixture_json" --phase measured \
+      --revisions "$st_out/load/setup/summary.json" --out "$st_out/load/measured" \
+      >"$st_out/logs/load-measured.log" 2>&1 &
+    st_load_pid=$!
+  fi
   local load_status=0
   wait "$st_load_pid" || load_status=$?
   st_load_pid=""
@@ -1884,11 +2204,7 @@ SQL
   sleep "$st_tail_s"
   st_statements "$stats_conninfo" "$database" "$st_out/statements.json"
   sleep "$st_settle_s"
-  local sampler_status=0
-  kill -TERM "$st_sampler_pid" 2>/dev/null || true
-  wait "$st_sampler_pid" || sampler_status=$?
-  st_sampler_pid=""
-  [[ "$sampler_status" -eq 0 ]] || st_die "the sampler failed: $(tail -n 5 "$st_out/logs/sampler.log")"
+  st_stop_samplers
   baseline_stop_server
   st_copy_server_logs
   st_stop_pid "$st_stub_pid"
@@ -1904,8 +2220,7 @@ SQL
   cold_to="$(date -u -d "@$(((postmaster_start_us / 1000000) + 1))" +%Y-%m-%dT%H:%M:%SZ)"
   measured_from="$(date -u -d "@$((postmaster_start_us / 1000000))" +%Y-%m-%dT%H:%M:%SZ)"
   to="$(date -u -d "@$(((load_end_us / 1000000) + st_tail_s + 1))" +%Y-%m-%dT%H:%M:%SZ)"
-  st_r3_reading "$r3" r3-cold "$cold_from" "$cold_to" "$st_out/logs/boot1.log" "$st_out/logs/measured.log"
-  st_r3_reading "$r3" r3 "$measured_from" "$to" "$st_out/logs/boot1.log" "$st_out/logs/measured.log"
+  st_r3_drive_readings "$r3" "$cold_from" "$cold_to" "$measured_from" "$to"
 }
 
 # st_cold_case: a cold case (packages/envoy/loadtest/README.md, "The cold cases"): its own flags,
@@ -1946,6 +2261,7 @@ st_analyze() {
       --historical-fixes) fixes=${2:-}; st_value "$1" "$fixes"; shift 2 ;;
       --production-io) production_io=${2:-}; st_value "$1" "$production_io"; shift 2 ;;
       --compared-run) compared=${2:-}; st_value "$1" "$compared"; shift 2 ;;
+      --meaning-catalog) st_refuse "analyze reads only the run's own meaning catalog, whose sha256 run.json records; --meaning-catalog is refused" ;;
       *) st_refuse "analyze does not take $1" ;;
     esac
   done

@@ -10,15 +10,32 @@
 // R1, R2 and R3 are the requirements of dispatch://LINUX-2878/spec, as short-transactions.ts
 // names them: R1's groups, R2's 5 s bound and R3's long-transaction log.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
   browserParagraphUpdate,
+  type ContentionRecord,
   changedWindowMarkdown,
+  driveNeedsRetry,
   fillsSettled,
+  type MeaningCatalog,
+  type NodePauseInput,
+  postgresScramVerifier,
+  type RecoverySnapshot,
+  runSiteCleanups,
   SampleOutput,
+  type WaitRecord,
 } from "./short-transactions";
 
 const SCRIPT = join(import.meta.dir, "short-transactions.ts");
@@ -35,6 +52,7 @@ interface PlannedSite {
   expected_answer?: { status: number; wait_ms: number; reason: string };
   contention?: { release_after_ms: number; deadline_ms: number; reason: string };
   base_bound?: { bound_ms: number; bound: string };
+  read_witness?: string;
 }
 /** The inputs `short-transactions.ts inputs` writes, the lock-wait plan among them. */
 let inputs: Record<string, unknown> & {
@@ -102,6 +120,20 @@ interface Tx {
   query: string;
   waitType?: string;
   application?: string;
+  queryId?: string | null;
+  idleStateChangeUs?: number;
+  statementRuns?: {
+    from: number;
+    to: number;
+    queryId: string;
+    query: string;
+    queryStartUs?: number;
+  }[];
+  /**
+   * Its backend's row in the sample after its last sighting reports this xact_start and no vxid,
+   * as when pg_stat_activity was read before it ended and pg_locks after (SAMPLE_QUERY).
+   */
+  tailXactStart?: number;
 }
 
 /** R3's long-transaction record, as longtx.Transaction marshals it. */
@@ -309,6 +341,29 @@ interface Case {
   waits?: Record<string, unknown>[];
   /** The run's inputs; by default the ones `inputs` wrote. */
   inputs?: typeof inputs;
+  /**
+   * run.json's meaning_catalog_generation; by default `{ ran: false }`, as a drive with no
+   * --meaning-catalog-command records it, and null leaves it out, as a run of an older recipe.
+   */
+  catalogGeneration?: Record<string, unknown> | null;
+  /** The sampler took no sample in this span, as when its loop was held off. */
+  missedSamples?: { from: number; to: number };
+  missedSpans?: { from: number; to: number }[];
+  extraTimeUs?: number;
+  activityEvidence?: false | Record<string, unknown>;
+  /** Change a sample's due/woke/sent/answered record to exercise timing causes. */
+  activityTiming?: (times: TestPaced) => TestPaced;
+  sampleTime?: (time: number) => number;
+  /** The second sampler's omitted spans; null leaves out its record. */
+  clock?: {
+    gaps: { from: number; to: number }[];
+    timing?: (times: TestPaced) => TestPaced;
+    pid?: number;
+    evidence?: false | Record<string, unknown>;
+    errors?: { t_us: number; paced: TestPaced; message: string }[];
+    errorTotal?: number;
+    truncated?: boolean;
+  } | null;
   /** A cold case's run (short-transactions.sh cold-case) in place of a drive's. */
   coldCase?: ColdCase;
 }
@@ -329,6 +384,7 @@ interface ColdCase {
   beforeStopStatements?: readonly StatementRow[];
   primedCalls?: number;
   embedderResumedUs?: number;
+  recoverySnapshot?: ((snapshot: RecoverySnapshot) => void) | null;
 }
 
 const COLD_STOP = LOAD_START + 0.3 * S;
@@ -336,6 +392,72 @@ const COLD_STOPPED = COLD_STOP + 0.1 * S;
 const COLD_START = COLD_STOP + 0.4 * S;
 const COLD_STATEMENTS = COLD_START + 0.05 * S;
 const COLD_RECONNECT = COLD_START + 0.2 * S;
+const CLIENT_RELEASE = COLD_START + 0.03 * S;
+const VALIDATION_START = COLD_RECONNECT + 0.05 * S;
+const VALIDATION_END = VALIDATION_START + S;
+
+/** The emulation's independent raw barrier, relation-roster and block-level evidence. */
+function recoverySnapshot(): RecoverySnapshot {
+  const endpoints = [
+    { type: "local", address: null, netmask: null },
+    { type: "host", address: "0.0.0.0", netmask: "0.0.0.0" },
+    { type: "host", address: "::", netmask: "::" },
+  ];
+  return {
+    schema: "short-transactions/recovery-snapshot/v1",
+    data_directory: "/fixture/data",
+    snapshot_role: "snapshot_fixture",
+    snapshot_pid: 2901,
+    snapshot_backend_start_us: COLD_START + 0.005 * S,
+    postmaster_start_us: COLD_START,
+    recovery_ready_us: COLD_START + 0.01 * S,
+    statements_started_us: COLD_START + 0.015 * S,
+    statements_completed_us: COLD_START + 0.018 * S,
+    snapshot_started_us: COLD_START + 0.02 * S,
+    snapshot_completed_us: COLD_START + 0.025 * S,
+    client_release_us: CLIENT_RELEASE,
+    release_verified_us: COLD_START + 0.04 * S,
+    hba_before_sha256: "a".repeat(64),
+    hba_restored_sha256: "a".repeat(64),
+    auto_before_sha256: "b".repeat(64),
+    auto_restored_sha256: "b".repeat(64),
+    recovery_in_progress: false,
+    autovacuum: "off",
+    autoprewarm: null,
+    rules: [...endpoints, ...endpoints].map((endpoint, n) => ({
+      ...endpoint,
+      database: ["all"],
+      user_name: [n < 3 ? "snapshot_fixture" : "all"],
+      auth_method: n < 3 ? "scram-sha-256" : "reject",
+      error: null,
+    })),
+    // Both real-login probes may use the same role; exclusion does not depend on names differing.
+    probes: [
+      { role: "postgres", blocked: true, code: "28000" },
+      { role: "postgres", blocked: true, code: "28000" },
+    ],
+    other_sessions_before: [],
+    other_sessions_after: [],
+    prewarms: [],
+    relations: [
+      ["embeddings", "embeddings", "heap"],
+      ["embeddings_cosine", "embeddings", "hnsw"],
+      ["embeddings_pkey", "embeddings", "btree"],
+      ["document_search", "document_search", "heap"],
+      ["document_search_vector", "document_search", "gin"],
+      ["document_search_pkey", "document_search", "btree"],
+    ].map(([relation, table, method], n) => ({
+      relation: relation ?? "",
+      table: table ?? "",
+      method: method ?? "",
+      oid: `${16400 + n}`,
+      filenode: `${16400 + n}`,
+      bytes: 819200,
+      options: method === "gin" ? ["fastupdate=off"] : null,
+      blocks: [],
+    })),
+  };
+}
 
 /** The page-cache hint's record as page-cache writes it: every file hinted and measured. */
 const RESIDENCY = {
@@ -377,42 +499,101 @@ const R1_STATEMENTS = [
   "select 1 from artifacts a where a.ref_key > $1 limit $2",
 ];
 
+type TestPaced = [number, number, number, number];
+
+/** Zero is a reading; null or a missing field is not. */
+const PRESSURE = {
+  steal_ms: 0,
+  throttled_ms: 0,
+  self_cpu_ms: 0,
+  major_faults: 0,
+  cpu_stall_ms: 0,
+  memory_stall_ms: 0,
+  io_stall_ms: 0,
+};
+
+/** Four timestamps for every scheduled sample, including a late wake after an omitted span. */
+function pacedSamples(
+  from: number,
+  to: number,
+  gaps: { from: number; to: number }[] = []
+): TestPaced[] {
+  const samples: TestPaced[] = [];
+  let due = from;
+  for (let t = from; t <= to; t += 50_000) {
+    if (gaps.some((gap) => gap.from < t && t < gap.to)) continue;
+    samples.push([due, t, t, t]);
+    due = t + 50_000;
+  }
+  return samples;
+}
+
 /**
  * The contention sampler's record of a drive: each waiter's request of the held advisory key (or,
- * on the cursor and a claim, of the holder's transaction), and its first write after it under that
- * key, in another virtualtransaction ("separate", the head's form) or the same one ("shared", the
- * base's form). A claim's write is its committed claim row (claimOf).
+ * on the cursor, a claim and a held row, of the holder's transaction), and its first write after
+ * it under that key, in another virtualtransaction ("separate", the head's form) or the same one
+ * ("shared", the base's form). A claim's write is its committed claim row (claimOf), a held row's
+ * its committed write of that row (rowLockOf).
  */
 function contentionOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "shared") {
-  const cursor = site.lock === "cursor" || site.lock === "claim";
+  const cursor = site.lock === "cursor" || site.lock === "claim" || site.lock in ROW_TABLES;
+  // A read-only site's protected SELECT: its relation lock request on the table it reads, which
+  // the holder's lock kept standing after the release, in place of a write.
+  const reads =
+    site.read_witness === undefined
+      ? []
+      : waiters.map((tx) => ({
+          pid: tx.pid,
+          backend_start_us: BACKEND_START,
+          vxid: pairing === "shared" ? tx.vxid : `${tx.vxid}1`,
+          locktype: "relation",
+          mode: "AccessShareLock",
+          classid: null,
+          objid: null,
+          objsubid: null,
+          application_name: "",
+          relation: site.read_witness,
+          query: `select * from ${site.read_witness} where id = $1`,
+          query_start_us: tx.to,
+          first_us: tx.to,
+          last_us: tx.to + 0.1 * S,
+          sightings: 3,
+        }));
   return {
     samples: 600,
     first_us: LOAD_END + 0.5 * S,
     last_us: LOAD_END + 28.5 * S,
     max_gap_ms: 50,
-    requests: waiters.map((tx) => ({
-      pid: tx.pid,
-      backend_start_us: BACKEND_START,
-      vxid: tx.vxid,
-      locktype: cursor ? "transactionid" : "advisory",
-      mode: cursor ? "ShareLock" : "ExclusiveLock",
-      classid: cursor ? null : 1,
-      objid: cursor ? null : 2,
-      objsubid: cursor ? null : 1,
-      application_name: "",
-      first_us: tx.from,
-      last_us: tx.to,
-      sightings: 10,
-    })),
-    writes: waiters.map((tx) => ({
-      at_us: tx.to + 0.05 * S,
-      pid: tx.pid,
-      backend_start_us: BACKEND_START,
-      vxid: pairing === "shared" ? tx.vxid : `${tx.vxid}1`,
-      relation: cursor ? "suggestion_outcome_cursor" : "events",
-      operation: cursor ? "UPDATE" : "INSERT",
-      advisory: cursor ? [] : [[1, 2, 1]],
-    })),
+    reads: pacedSamples(LOAD_END + 0.5 * S, LOAD_END + 28.5 * S),
+    requests: [
+      ...waiters.map((tx) => ({
+        pid: tx.pid,
+        backend_start_us: BACKEND_START,
+        vxid: tx.vxid,
+        locktype: cursor ? "transactionid" : "advisory",
+        mode: cursor ? "ShareLock" : "ExclusiveLock",
+        classid: cursor ? null : 1,
+        objid: cursor ? null : 2,
+        objsubid: cursor ? null : 1,
+        application_name: "",
+        first_us: tx.from,
+        last_us: tx.to,
+        sightings: 10,
+      })),
+      ...reads,
+    ],
+    writes:
+      site.read_witness !== undefined
+        ? []
+        : waiters.map((tx) => ({
+            at_us: tx.to + 0.05 * S,
+            pid: tx.pid,
+            backend_start_us: BACKEND_START,
+            vxid: pairing === "shared" ? tx.vxid : `${tx.vxid}1`,
+            relation: cursor ? "suggestion_outcome_cursor" : "events",
+            operation: cursor ? "UPDATE" : "INSERT",
+            advisory: cursor ? [] : [[1, 2, 1]],
+          })),
     problems: [] as string[],
   };
 }
@@ -442,6 +623,35 @@ function claimOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "shared
               row: { delivery_id: "delivery-1", effect: "pull_request_head" },
             },
           ],
+  };
+}
+
+/** The table each held row lock's rows are in (short-transactions.ts ROW_HOLDS). */
+const ROW_TABLES: Record<string, string> = {
+  "legion-position": "legion_event_cursors",
+  "legion-setting": "legion_settings",
+};
+
+/**
+ * A row lock site's captured writes of the held row: each waiter's committed write of it after
+ * its request, in its own virtualtransaction ("shared", the base's write inside the transaction
+ * that waited) or another ("separate", the head's attempt after its tries).
+ */
+function rowLockOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "shared") {
+  const table = ROW_TABLES[site.lock];
+  if (table === undefined) return null;
+  return {
+    table,
+    key: "LWHELD",
+    rows: waiters.map((tx) => ({
+      at_us: tx.to + 0.05 * S,
+      pid: tx.pid,
+      backend_start_us: BACKEND_START,
+      vxid: pairing === "shared" ? tx.vxid : `${tx.vxid}1`,
+      relation: table,
+      operation: "UPDATE",
+      row: { project: "LWHELD" },
+    })),
   };
 }
 
@@ -510,9 +720,10 @@ function wait(
       detail: "found an event written after the hold",
       t_us: LOAD_END + 28 * S,
     },
-    failures: [],
+    failures: [] as string[],
     contention: contentionOf(site, waiters, pairing),
     claim: claimOf(site, waiters, pairing),
+    row_lock: rowLockOf(site, waiters, pairing),
     contention_drive: null as unknown,
   };
   if (mode === "hold" && site.contention !== undefined) {
@@ -546,6 +757,15 @@ const HEAD_STATEMENTS: Record<string, string> = {
   claim:
     "insert into applied_deliveries (delivery_id, effect) values ($1, $2) on conflict (delivery_id, effect) do nothing",
   "change-log": "select pg_advisory_lock(6900, 0)",
+  queue: "select pg_advisory_lock($1, hashtext($2)) as conditional_edit_queue_hold",
+  copy: "select pg_advisory_lock($1, hashtext($2)) as copy_lock_hold",
+  "spec-terms": "select pg_advisory_lock(hashtext('spec-terms:' || $1))",
+  observations: "select pg_advisory_lock($1, 0)",
+  "legion-position": "select 1 from legion_event_cursors where project = $1 for update",
+  "legion-setting": "select 1 from legion_settings where project = $1 for update",
+  "head-link-read":
+    "select pg_advisory_lock(hashtextextended('pull-request-link-read:' || lower($1) || '#' || $2::bigint::text, 0))",
+  "merge-window": "select pg_advisory_lock($1,hashtext($2))",
 };
 
 /** sites is the plan's sites; the plan is read once the inputs are written. */
@@ -564,16 +784,19 @@ function site(id: string): PlannedSite {
  * headTry is the head's waiter of the plan's nth site: one try of its lock, its own transaction
  * of under 2 s. For the cursor it is a pass that waits for the row outside the transaction that
  * writes it, the form whose contention evidence pairs; the head's own pass skips the held row,
- * which pairs nothing (the skipped-attempt test).
+ * which pairs nothing (the skipped-attempt test). The tries stand in 13 slots of 2 s; the
+ * cursor's no-wait drive reads its request between its hold and its release, so its try takes
+ * the first slot wherever the cursor stands in the plan.
  */
 function headTry(n: number): Tx | null {
   const planned = sites()[n];
   if (planned === undefined) return null;
+  const slot = planned.lock === "cursor" ? 0 : n % 13;
   return {
     pid: 1000 + n,
     vxid: `5/${10 + n}`,
-    from: LOAD_END + (2 + (n % 13) * 2) * S,
-    to: LOAD_END + (3.9 + (n % 13) * 2) * S,
+    from: LOAD_END + (2 + slot * 2) * S,
+    to: LOAD_END + (3.9 + slot * 2) * S,
     query:
       planned.lock === "cursor"
         ? "select event_id from suggestion_outcome_cursor for update"
@@ -655,6 +878,16 @@ function noWaitWait(change: (noWait: NoWaitFixture) => void = () => {}) {
         operation: "UPDATE",
         row: { event_id: 10 },
       },
+      // The same pass marks the suggestion swept in the same transaction, as the head's does.
+      {
+        at_us: LOAD_END + 12.02 * S,
+        pid: 1900,
+        backend_start_us: BACKEND_START,
+        vxid: "6/1",
+        relation: "write_suggestions",
+        operation: "UPDATE",
+        row: { outcome: "overridden", outcome_at: outcomeAt, swept: true },
+      },
       {
         at_us: LOAD_END + 20 * S,
         pid: 1901,
@@ -688,6 +921,12 @@ function writeRun(c: Case): string {
   const dir = join(work, `run-${runs++}`);
   mkdirSync(join(dir, "load"), { recursive: true });
   const transactions = c.transactions ?? (c.coldCase === undefined ? headTries() : []);
+  const extra = c.extraTimeUs ?? 0;
+  const failover = c.coldCase?.case === "failover";
+  const loadStart = failover ? VALIDATION_START : LOAD_START;
+  const loadEnd = failover
+    ? VALIDATION_END + extra
+    : LOAD_END + (c.coldCase === undefined ? 0 : extra);
   const columns = [
     "pid",
     "backend_type",
@@ -703,37 +942,76 @@ function writeRun(c: Case): string {
     "backend_xid",
     "migration_lock",
     "cpu_ticks",
+    "query_id",
   ];
-  const lines: unknown[] = [{ type: "header", version: 3, columns, clock_ticks: null }];
+  const lines: unknown[] = [
+    { type: "header", version: 3, process_pid: 9001, columns, clock_ticks: null },
+  ];
+  let due = T0;
   for (const tx of transactions) {
     lines.push({ type: "text", key: `${tx.pid}:${BACKEND_START}:${tx.from}`, query: tx.query });
+    for (const run of tx.statementRuns ?? [])
+      lines.push({
+        type: "text",
+        key: `${tx.pid}:${BACKEND_START}:${run.queryStartUs ?? run.from}`,
+        query: run.query,
+      });
   }
-  for (let t = T0; t <= WINDOW_END + 2 * S; t += 50_000) {
+  const tailed = new Set<Tx>();
+  for (let t = T0; t <= WINDOW_END + extra + 2 * S; t += 50_000) {
     // A cold case's PostgreSQL is down from just after the stop to just after the start: the
     // sampler records an error for each sample it could not take.
     if (c.coldCase !== undefined && t > COLD_STOP && t < COLD_START + 0.03 * S) {
       lines.push({ type: "error", t_us: t, message: "connection refused" });
       continue;
     }
-    const rows = transactions
-      .filter((tx) => tx.from <= t && t <= tx.to)
-      .map((tx) => [
+    if (
+      [...(c.missedSamples === undefined ? [] : [c.missedSamples]), ...(c.missedSpans ?? [])].some(
+        (gap) => t > gap.from && t < gap.to
+      )
+    )
+      continue;
+    const tails = transactions.filter(
+      (tx) => tx.tailXactStart !== undefined && tx.to < t && !tailed.has(tx)
+    );
+    for (const tx of tails) tailed.add(tx);
+    const rows = [
+      ...transactions
+        .filter((tx) => tx.from <= t && t <= tx.to)
+        .map((tx) => ({ tx, vxid: tx.vxid, xactStart: tx.from })),
+      ...tails.map((tx) => ({ tx, vxid: "", xactStart: tx.tailXactStart })),
+    ].map(({ tx, vxid, xactStart }) => {
+      const running = tx.statementRuns?.find((run) => run.from <= t && t <= run.to);
+      const latest = running ?? tx.statementRuns?.filter((run) => run.from <= t).at(-1);
+      const active = tx.statementRuns === undefined || running !== undefined;
+      return [
         tx.pid,
         "client backend",
         tx.application ?? "",
-        "active",
-        tx.from,
-        tx.from,
-        tx.from,
+        active ? "active" : "idle in transaction",
+        xactStart,
+        latest?.queryStartUs ?? latest?.from ?? tx.from,
+        active ? (latest?.from ?? tx.from) : (tx.idleStateChangeUs ?? latest?.to ?? tx.from),
         BACKEND_START,
-        tx.vxid,
+        vxid,
         tx.waitType ?? "",
         tx.waitType === undefined ? "" : "advisory",
         "",
         false,
         null,
-      ]);
-    lines.push({ type: "sample", t_us: t, rows });
+        latest?.queryId ?? tx.queryId ?? "",
+      ];
+    });
+    const paced: TestPaced = [due, t, t, t];
+    lines.push({
+      type: "sample",
+      t_us: c.sampleTime?.(t) ?? t,
+      rows,
+      paced: c.activityTiming?.(paced) ?? paced,
+    });
+    if (t > T0 && c.activityEvidence !== false)
+      lines.push({ type: "held_off", ended_us: t, ...PRESSURE, ...c.activityEvidence });
+    due = t + 50_000;
   }
   writeFileSync(
     join(dir, "samples.ndjson.gz"),
@@ -743,16 +1021,21 @@ function writeRun(c: Case): string {
     join(dir, "run.json"),
     JSON.stringify({
       server_commit: "f".repeat(40),
+      server_binary_sha256: "c".repeat(64),
+      database_identity: { name: "st_run", system_identifier: "1234567890123456789", oid: "16385" },
       database: "st_run",
+      ...(c.catalogGeneration === null
+        ? {}
+        : { meaning_catalog_generation: c.catalogGeneration ?? { ran: false } }),
       boot1_start_us: T0,
       window_start_us: WINDOW_START,
       cold_load_start_us: COLD_LOAD_START,
       cold_load_end_us: COLD_LOAD_END,
-      load_start_us: LOAD_START,
+      load_start_us: loadStart,
       // A drive's measured load runs on until its lock-wait phase has ended inside it.
-      load_end_us: c.coldCase === undefined ? (c.loadEndUs ?? LOCK_END) : LOAD_END,
+      load_end_us: c.coldCase === undefined ? (c.loadEndUs ?? LOCK_END + extra) : loadEnd,
       ...(c.coldCase === undefined
-        ? { lock_waits_start_us: c.lockStartUs ?? LOAD_END, lock_waits_end_us: LOCK_END }
+        ? { lock_waits_start_us: c.lockStartUs ?? LOAD_END, lock_waits_end_us: LOCK_END + extra }
         : {
             cold_case: {
               case: c.coldCase.case,
@@ -761,7 +1044,7 @@ function writeRun(c: Case): string {
               stopped_us: COLD_STOPPED,
               postmaster_start_us: COLD_START,
               ready_us: COLD_START + 0.01 * S,
-              statements_start_us: COLD_STATEMENTS,
+              statements_start_us: failover ? COLD_START + 0.015 * S : COLD_STATEMENTS,
               reconnected_us:
                 c.coldCase.reconnectedUs === undefined ? COLD_RECONNECT : c.coldCase.reconnectedUs,
               embedder_paused_us: COLD_STOP - 5 * S,
@@ -769,6 +1052,16 @@ function writeRun(c: Case): string {
               primed_calls: c.coldCase.primedCalls ?? 0,
               residency: "residency.json",
               recovery: "recovery.txt",
+              ...(failover
+                ? {
+                    recovery_snapshot: "recovery-snapshot.json",
+                    client_release_us: CLIENT_RELEASE,
+                    setup_load_start_us: LOAD_START,
+                    setup_load_end_us: COLD_STOP - 0.01 * S,
+                    validation_load_start_us: VALIDATION_START,
+                    validation_load_end_us: loadEnd,
+                  }
+                : {}),
             },
           }),
       tail_s: 1,
@@ -778,7 +1071,7 @@ function writeRun(c: Case): string {
   );
   for (const [phase, from, to] of [
     ["cold", COLD_LOAD_START, COLD_LOAD_END],
-    ["measured", LOAD_START, LOAD_END],
+    ["measured", loadStart, loadEnd],
   ] as const) {
     mkdirSync(join(dir, "load", phase), { recursive: true });
     writeFileSync(
@@ -791,14 +1084,77 @@ function writeRun(c: Case): string {
     );
   }
   if (c.coldCase !== undefined) {
-    const residency = c.coldCase.residency === undefined ? RESIDENCY : c.coldCase.residency;
+    const targets = recoverySnapshot().relations;
+    const exact = failover
+      ? {
+          named_relations: targets.map((relation) => ({
+            relation: relation.relation,
+            filenode: relation.filenode,
+          })),
+          relations: Object.fromEntries(
+            targets.map((relation) => [
+              relation.relation,
+              {
+                files: 1,
+                pages: 100,
+                resident_before: 100,
+                resident_after: 0,
+                unmeasured_files: 0,
+              },
+            ])
+          ),
+          relation_files: targets.map((relation) => ({
+            relation: relation.relation,
+            file: `base/5/${relation.filenode}`,
+            pages: 100,
+            resident_before: 100,
+            resident_after: 0,
+          })),
+        }
+      : {};
+    const residency =
+      c.coldCase.residency === null ? null : { ...RESIDENCY, ...exact, ...c.coldCase.residency };
     if (residency !== null) writeFileSync(join(dir, "residency.json"), JSON.stringify(residency));
     const recovery =
       c.coldCase.recovery === undefined ? RECOVERY[c.coldCase.case] : c.coldCase.recovery;
     if (recovery !== null) writeFileSync(join(dir, "recovery.txt"), `${recovery.join("\n")}\n`);
-    const requests = c.coldCase.requests ?? [
-      { kind: "edit", sent_us: COLD_STOP + 0.1 * S, end_us: COLD_STOP + 0.2 * S, status: 503 },
-    ];
+    if (failover) {
+      if (c.coldCase.recoverySnapshot !== null) {
+        const snapshot = recoverySnapshot();
+        c.coldCase.recoverySnapshot?.(snapshot);
+        writeFileSync(join(dir, "recovery-snapshot.json"), JSON.stringify(snapshot));
+      }
+      writeFileSync(
+        join(dir, "prime.json"),
+        JSON.stringify({
+          primed: (c.coldCase.primedCalls ?? 0) > 0,
+          not_run: (c.coldCase.primedCalls ?? 0) === 0,
+          reason: "no failover priming or planning warm-up",
+        })
+      );
+      mkdirSync(join(dir, "load/setup"), { recursive: true });
+      writeFileSync(
+        join(dir, "load/setup/summary.json"),
+        JSON.stringify({
+          setup_only: true,
+          load_start_us: LOAD_START,
+          load_end_us: COLD_STOP - 0.01 * S,
+        })
+      );
+      writeFileSync(join(dir, "load/setup/requests.ndjson.gz"), gzipSync(""));
+    }
+    const requests =
+      c.coldCase.requests ??
+      (failover
+        ? []
+        : [
+            {
+              kind: "edit",
+              sent_us: COLD_STOP + 0.1 * S,
+              end_us: COLD_STOP + 0.2 * S,
+              status: 503,
+            },
+          ]);
     writeFileSync(
       join(dir, "load", "measured", "requests.ndjson.gz"),
       gzipSync(requests.map((request) => `${JSON.stringify(request)}\n`).join(""))
@@ -889,7 +1245,7 @@ function writeRun(c: Case): string {
   }
   for (const [name, from, to, given] of [
     ["r3-cold", WINDOW_START + 0.05 * S, LOAD_START + S, c.r3Cold],
-    ["r3", LOAD_START - 0.5 * S, WINDOW_END + S, c.r3],
+    ["r3", LOAD_START - 0.5 * S, WINDOW_END + extra + S, c.r3],
   ] as const) {
     const verdict = {
       From: new Date(from / 1000).toISOString(),
@@ -949,6 +1305,43 @@ function writeRun(c: Case): string {
       },
     })
   );
+  if (c.clock !== null) {
+    const outage = c.coldCase === undefined ? [] : [{ from: COLD_STOP, to: COLD_START + 0.05 * S }];
+    const samples = pacedSamples(T0, WINDOW_END + extra + 2 * S, [
+      ...(c.clock?.gaps ?? []),
+      ...outage,
+    ]).map((sample) => c.clock?.timing?.(sample) ?? sample);
+    const errors = c.clock?.errors ?? [];
+    writeFileSync(
+      join(dir, "clock-samples.ndjson.gz"),
+      gzipSync(
+        [
+          { type: "header", process_pid: c.clock?.pid ?? 9002 },
+          ...samples,
+          ...(c.clock?.evidence === false
+            ? []
+            : samples.slice(1).map((sample) => ({
+                type: "held_off",
+                answered_us: sample[3],
+                ...PRESSURE,
+                ...c.clock?.evidence,
+              }))),
+          ...errors.map((error) => ({ type: "error", ...error })),
+          ...(c.clock?.truncated
+            ? []
+            : [
+                {
+                  type: "end",
+                  samples: samples.length,
+                  errors: c.clock?.errorTotal ?? errors.length,
+                },
+              ]),
+        ]
+          .map((line) => `${JSON.stringify(line)}\n`)
+          .join("")
+      )
+    );
+  }
   return dir;
 }
 
@@ -965,9 +1358,26 @@ interface Analysis {
   verdict: string;
   protected_path_verdict: string;
   cold_case: Record<string, unknown> | null;
+  meaning_search: {
+    deciding_verdict: string;
+    catalog: { usable: boolean; reason: string | null };
+    phases: Record<
+      "cold" | "measured",
+      {
+        meaning_search: { count: number; transactions: Record<string, unknown>[] };
+        all_other_transactions: { count: number; transactions: Record<string, unknown>[] };
+      }
+    > & { failover_window: unknown };
+  };
   lock_waits_not_driven: { id: string; reason: string }[];
   lock_waits: { id: string; contention: { verdict: string | null } | null }[];
   failures: string[];
+  v12: {
+    verdict: string;
+    failures: string[];
+    node_pauses: { activity_gap_ms: number; clock_gap_ms: number; hidden: unknown[] }[];
+    drives_again: { site: string; pause: string; final: boolean }[];
+  } | null;
   census: { transactions: Record<string, unknown>[] };
   notes: string[];
   cold_phase: {
@@ -979,6 +1389,8 @@ interface Analysis {
   transactions: Record<string, unknown>;
   pressure: {
     index_to_shared_buffers: number | null;
+    cache_preparation: Record<string, unknown> | null;
+    meaning_catalog_floor: Record<string, unknown>;
     measured_window: {
       read_share: {
         valid: boolean;
@@ -1035,15 +1447,15 @@ function analyze(dir: string, expectation: "head" | "baseline", ...flags: string
 }
 
 /**
- * A pass of the driven paths is still incomplete while moved waits have no real-process drive:
- * every site the plan lists as not driven stays in the record, and the run does not pass.
+ * A pass of the driven paths is the run's pass: every moved wait has a real-process drive, so the
+ * plan lists none as not driven and none holds the run back.
  */
 function expectProtectedPathsPass(result: Analysis): void {
   expect(result.protected_path_verdict).toBe("pass");
-  expect(inputs.lock_waits.not_driven.length).toBeGreaterThan(0);
-  expect(result.lock_waits_not_driven).toEqual(inputs.lock_waits.not_driven);
-  expect(result.verdict).toBe("incomplete: undriven moved waits");
-  expect(result.exit).toBe(1);
+  expect(inputs.lock_waits.not_driven).toEqual([]);
+  expect(result.lock_waits_not_driven).toEqual([]);
+  expect(result.verdict).toBe("pass");
+  expect(result.exit).toBe(0);
 }
 
 const MEANING: Tx = {
@@ -1054,7 +1466,7 @@ const MEANING: Tx = {
   query: "with q as (select 1) select id from embeddings order by embedding <=> $1 limit 20",
 };
 
-test("driven head paths within 5 s pass their checks, but undriven waits keep the run nonpassing", () => {
+test("driven head paths within 5 s pass their checks, and with every moved wait driven the run passes", () => {
   const result = analyze(writeRun({}), "head");
   expect(result.failures).toEqual([]);
   expectProtectedPathsPass(result);
@@ -1088,18 +1500,78 @@ test("the moved-wait inventory includes the new loop and document-owner entry po
     "project-patch-v2",
     "backfill-asks",
     "block-index-comment-nodes",
-  ])
-    expect(driven.has(id)).toBe(true);
-  // The owner-lock audit's sites at 5e03e96a that no drive executes yet, each nonpassing.
-  expect(inputs.lock_waits.not_driven.map((site) => site.id)).toEqual([
     "deploy-fan-out",
     "pull-request-head-attribution",
-    "decisions-restore-issue",
     "orphaned-gone",
     "stale-lenses-gone",
-  ]);
-  expect(inputs.lock_waits.not_driven.every((site) => !driven.has(site.id))).toBe(true);
+    "census-object-batch",
+    "census-comment-batch",
+    "window-item",
+    "backfill-anchor-blocks",
+    "edit-queue",
+    "copy-carry",
+    "spec-terms-approval",
+    "spec-terms-form-carries",
+    "settlement-carry",
+    "legion-observations",
+    "legion-position",
+    "legion-settings",
+    "park-link-reads",
+    "merge-window-post-budget",
+    "decisions-restore-issue",
+  ])
+    expect(driven.has(id)).toBe(true);
+  // Every moved wait has a drive: none is listed as not driven.
+  expect(inputs.lock_waits.not_driven).toEqual([]);
 });
+
+for (const [problem, change, failure] of [
+  [
+    "its restore did not happen",
+    (record: ChangedWait) => {
+      Object.assign(record, {
+        completion: {
+          ok: false,
+          detail:
+            "found no the staged decisions document's ask block moved into the spec: the ask's row names the spec, and the spec has an artifact.version event after the hold",
+          t_us: LOAD_END + 28 * S,
+        },
+      });
+    },
+    "its work did not complete: found no the staged decisions document's ask block moved into the spec",
+  ],
+  [
+    "no witness reached the held owner",
+    (record: ChangedWait) => {
+      Object.assign(record, { reached: null, waiters: [] });
+    },
+    "no work reached the lock within",
+  ],
+  [
+    "the third-phase lock never passed to the command",
+    (record: ChangedWait) => {
+      Object.assign(record, {
+        failures: [
+          "the command did not wait for the decisions step's third-phase lock within 300 s",
+        ],
+      });
+    },
+    "the command did not wait for the decisions step's third-phase lock",
+  ],
+] as const) {
+  test(`review finding 1 (v18 review): the staged restore drive fails its site where ${problem}`, () => {
+    const result = analyze(
+      writeRun({ waits: withRecord("decisions-restore-issue", change) }),
+      "head"
+    );
+    expect(result.failures).toContainEqual(
+      expect.stringMatching(/^moved wait decisions-restore-issue was not driven: /)
+    );
+    expect(result.failures.join("\n")).toContain(failure);
+    expect(result.verdict).toBe("fail");
+    expect(result.exit).toBe(1);
+  });
+}
 
 test("the administrative staging connection is the recipe's, not a server transaction", () => {
   const staging: Tx = {
@@ -1135,6 +1607,59 @@ test("an unrelated path's confirmed long transaction goes into the census and fa
       r3: expect.objectContaining({ tx: `601@${BACKEND_START}#7/1`, age_ms: 7000 }),
     }),
   ]);
+});
+
+test("a row with no vxid that reports a sighted transaction's start as it ends is settled by that transaction", () => {
+  // The meaning search held 7/1 at the sample before; at this sample's read of pg_locks it had
+  // ended, while pg_stat_activity, read before, still reported its xact_start.
+  const result = analyze(
+    writeRun({
+      transactions: [...headTries(), { ...MEANING, tailXactStart: MEANING.from }],
+      r3: { Transactions: [r3Of(MEANING, 7000)] },
+    }),
+    "head"
+  );
+  expect(result.failures).toEqual([]);
+  expectProtectedPathsPass(result);
+  expect(result.transactions).toMatchObject({ rows_naming_none: 1, rows_naming_none_unsettled: 0 });
+  expect(result.census.transactions).toEqual([
+    expect.objectContaining({ path: "meaning-search", pid: 601, vxid: "7/1", sampled: "over 5 s" }),
+  ]);
+});
+
+test("a row with no vxid past a gap in the samples stays unsettled", () => {
+  // No sample stands within 100 ms before the row, so a transaction could have been open across
+  // the gap with no sighting.
+  const result = analyze(
+    writeRun({
+      transactions: [...headTries(), { ...MEANING, tailXactStart: MEANING.from }],
+      r3: { Transactions: [r3Of(MEANING, 7000)] },
+      missedSamples: { from: MEANING.to, to: MEANING.to + 0.3 * S },
+    }),
+    "head"
+  );
+  expect(result.exit).toBe(1);
+  expect(result.failures).toEqual([
+    expect.stringMatching(/^activity sampler: coverage gap 3\d\d(\.\d+)? ms .*not a node pause/),
+    expect.stringMatching(
+      /^pid 601 reported at .* a transaction open since .* with no vxid, which no sighting bounds$/
+    ),
+  ]);
+  expect(result.transactions).toMatchObject({ rows_naming_none_unsettled: 1 });
+});
+
+test("a row with no vxid that reports an idle backend's stale xact_start is settled by the sample before", () => {
+  // The backend held no transaction at the sample before; the row's xact_start is minutes old.
+  const result = analyze(
+    writeRun({
+      transactions: [...headTries(), { ...MEANING, tailXactStart: MEANING.from - 300 * S }],
+      r3: { Transactions: [r3Of(MEANING, 7000)] },
+    }),
+    "head"
+  );
+  expect(result.failures).toEqual([]);
+  expectProtectedPathsPass(result);
+  expect(result.transactions).toMatchObject({ rows_naming_none: 1, rows_naming_none_unsettled: 0 });
 });
 
 test("a long transaction of an R1 group fails the head, in the samples and in R3", () => {
@@ -1355,6 +1880,15 @@ const BASE_STATEMENTS: Record<string, string> = {
   claim:
     "insert into applied_deliveries (delivery_id, effect) values ($1, $2) on conflict (delivery_id, effect) do nothing",
   "change-log": "select pg_advisory_xact_lock(6900, 0)",
+  queue: "select pg_advisory_xact_lock($1, hashtext($2))",
+  copy: "select pg_advisory_xact_lock($1, hashtext($2))",
+  "spec-terms": "select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))",
+  observations: "select pg_advisory_xact_lock($1, 0)",
+  "legion-position": "select state_url from legion_event_cursors where project = $1 for update",
+  "legion-setting": "select state_url from legion_settings where project = $1 for update",
+  "head-link-read":
+    "select pg_advisory_xact_lock(key) from (select distinct hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0) as key from unnest($2::bigint[]) as pr(number) order by key offset 0) keys",
+  "merge-window": "select pg_advisory_xact_lock($1,hashtext($2))",
   cursor: "select event_id from suggestion_outcome_cursor for update",
 };
 
@@ -1367,14 +1901,19 @@ function baselineTransactions(): Tx[] {
     to: LOAD_START + 7 * S,
     query,
   }));
-  const waiters = sites().map((planned, n) => ({
-    pid: 710 + n,
-    vxid: `9/${n}`,
-    from: LOAD_END + (1 + (n % 3) * 7) * S,
-    to: LOAD_END + (7.5 + (n % 3) * 7) * S,
-    query: BASE_STATEMENTS[planned.lock] ?? "select 1",
-    waitType: "Lock",
-  }));
+  const waiters = sites().map((planned, n) => {
+    // The waiters stand in three slots of 7 s; the cursor's no-wait drive reads its request
+    // between its hold and its release, so its waiter takes the first slot wherever it stands.
+    const slot = planned.lock === "cursor" ? 0 : n % 3;
+    return {
+      pid: 710 + n,
+      vxid: `9/${n}`,
+      from: LOAD_END + (1 + slot * 7) * S,
+      to: LOAD_END + (7.5 + slot * 7) * S,
+      query: BASE_STATEMENTS[planned.lock] ?? "select 1",
+      waitType: "Lock",
+    };
+  });
   return [...groups, ...waiters];
 }
 
@@ -1757,6 +2296,7 @@ interface ChangedWait {
     }[];
   };
   contention_drive: unknown;
+  read_witness?: unknown;
 }
 
 /** withRecord is headWaits with the record of site id replaced by change of a fresh copy of it. */
@@ -1768,6 +2308,63 @@ function withRecord(id: string, change: (record: ChangedWait, waiter: Tx) => voi
   change(record, waiter);
   return headWaits().map((other, index) => (index === n ? record : other));
 }
+
+test("a write in the protected SELECT transaction fails even after the external trap is released", () => {
+  const result = analyze(
+    writeRun({
+      waits: withRecord("parent-status-fix", (record, waiter) => {
+        // The plan's read transaction rolls back; steps must write in their own transactions.
+        record.contention.writes.push({
+          pid: waiter.pid,
+          vxid: `${waiter.vxid}1`,
+          backend_start_us: BACKEND_START,
+          at_us: waiter.to + 0.2 * S,
+          advisory: [[1, 2, 1]],
+        });
+      }),
+    }),
+    "head"
+  );
+  expect(result.exit).toBe(1);
+  expect(result.failures.join("\n")).toContain("the held protected SELECT on issues wrote");
+});
+
+test("a read-only site whose waiting transaction held the table before its wait shares it", () => {
+  const result = analyze(
+    writeRun({
+      waits: withRecord("existing-external-issue", (record, waiter) => {
+        // The trap could not be taken: the waiter's transaction held issues before its wait.
+        record.contention.requests = record.contention.requests.filter(
+          (request) =>
+            !(typeof request === "object" && request !== null && "locktype" in request) ||
+            request.locktype !== "relation"
+        );
+        record.read_witness = {
+          table: "issues",
+          pid: waiter.pid,
+          backend_start_us: BACKEND_START,
+          vxid: waiter.vxid,
+          seen_us: waiter.from + 0.1 * S,
+          held_mode: "RowExclusiveLock",
+        };
+      }),
+      transactions: [
+        ...headTries(),
+        {
+          ...(headTry(sites().findIndex((site) => site.id === "existing-external-issue")) as Tx),
+          from: LOAD_END + S,
+          to: LOAD_END + 1.5 * S,
+          query: "select * from issues where id = $1",
+        },
+      ],
+    }),
+    "head"
+  );
+  expect(result.exit).toBe(1);
+  const site = result.lock_waits.find((wait) => wait.id === "existing-external-issue");
+  expect(site?.contention?.verdict).toBe("shared");
+  expect(result.failures.join("\n")).toContain("issues (RowExclusiveLock held before the wait)");
+});
 
 test("a head whose waiting request and protected writes share a virtualtransaction fails", () => {
   const separate = analyze(writeRun({}), "head");
@@ -2359,21 +2956,18 @@ test.each<[string, Case]>([
   }
 });
 
-test("production's pair counts by the same rule, and a head without it or without its base run does not pass", () => {
-  const productionFile = (read3: Record<string, unknown>) => {
+const { toplevel: _productionToplevel, ...withoutProductionToplevel } = PRODUCTION_READS.read3;
+for (const [read3, problem] of [
+  [{ ...PRODUCTION_READS.read3, stats_since: "2026-12-01T00:00:00Z" }, "stats_since changed"],
+  [withoutProductionToplevel, "lacks toplevel"],
+  [{ ...PRODUCTION_READS.read3, calls: 1 }, "'s calls fell"],
+] as const) {
+  test(`production's pair is invalid when ${problem}`, () => {
     const path = join(work, `production-${runs++}.json`);
     writeFileSync(path, JSON.stringify({ ...PRODUCTION_READS, read3 }));
-    return path;
-  };
-  const { toplevel: _, ...withoutToplevel } = PRODUCTION_READS.read3;
-  for (const [read3, problem] of [
-    [{ ...PRODUCTION_READS.read3, stats_since: "2026-12-01T00:00:00Z" }, "stats_since changed"],
-    [withoutToplevel, "lacks toplevel"],
-    [{ ...PRODUCTION_READS.read3, calls: 1 }, "'s calls fell"],
-  ] as const) {
     const result = analyzeRaw(writeRun({}), "head", [
       "--production-io",
-      productionFile(read3),
+      path,
       "--compared-run",
       BASE_RUN,
     ]);
@@ -2381,13 +2975,19 @@ test("production's pair counts by the same rule, and a head without it or withou
     expect(result.failures).toEqual([
       expect.stringMatching(new RegExp(`^production's two reads are no valid pair: .*${problem}`)),
     ]);
-  }
+  });
+}
+
+test("a head without production's pair or without its base run does not pass", () => {
   const noProduction = analyzeRaw(writeRun({}), "head", ["--compared-run", BASE_RUN]);
   expect(noProduction.exit).toBe(1);
   expect(noProduction.failures).toEqual([expect.stringMatching(/^no --production-io: /)]);
   const noBase = analyzeRaw(writeRun({}), "head", ["--production-io", PRODUCTION_IO]);
   expect(noBase.exit).toBe(1);
   expect(noBase.failures).toEqual([expect.stringMatching(/^no --compared-run: /)]);
+});
+
+test("a head requires a base run on the same processors and records the base's share", () => {
   // A base run on other processors is no base run of this head.
   const otherBase = join(work, `base-other-${runs++}`);
   writeBaseRun(otherBase, inputs, { ...RESOURCES, processors_online: "4" });
@@ -2406,6 +3006,9 @@ test("production's pair counts by the same rule, and a head without it or withou
     same: { "inputs.json": true, "resources.json": true, "postgres-settings.json": true },
     pressure: { measured_window: { read_share: { read_share: 0.6 } } },
   });
+});
+
+test("a head requires its base run to meet cache pressure and statement-pair rules", () => {
   // A base run that is no run under production's cache pressure, or whose time per block read
   // has no valid pair, is no base run of this head.
   for (const [given, failure] of [
@@ -2477,54 +3080,66 @@ test("a pass counts only on storage no faster than production's, and an I/O-wait
       /^the drive's storage is faster per block read than production's \(0\.333.* ms against 0\.6869.* ms\), so its pass does not count/
     ),
   ]);
-  const insert: Tx = {
-    pid: 620,
-    vxid: "7/9",
-    from: LOAD_END + 3 * S,
-    to: LOAD_END + 10 * S,
-    query: "insert into artifact_versions (artifact_id) values ($1)",
-    waitType: "IO",
-  };
-  const withInsert = (tx: Tx, given: Case = {}) =>
-    writeRun({
-      transactions: [...headTries(), tx],
-      r3: { Transactions: [r3Of(tx, 7000)] },
-      ...given,
-    });
-  // On the default run's slower storage, waiting on I/O at every sample: neither a pass nor a
-  // failure until a run on storage no slower than production's.
-  const slow = analyze(withInsert(insert), "head");
-  expect(slow.exit).toBe(1);
-  expect(slow.verdict).toBe("rerun on storage no slower than production's");
-  expect(slow.failures).toEqual([
-    expect.stringMatching(
-      /^on storage slower per block read than production's \(0\.8333.* ms against 0\.6869.* ms\), the long transactions of an R1 group or a moved wait below waited on I\/O at every sample/
-    ),
-    expect.stringMatching(
-      /^a version-insert transaction \(pid 620, vxid 7\/9, .*was open at least .* ms, waiting on I\/O at each of its \d+ samples$/
-    ),
-    `R3 confirmed a version-insert transaction long: 620@${BACKEND_START}#7/9, 7000 ms`,
-  ]);
-  // The same transaction with another wait among its samples fails.
-  const locked = analyze(withInsert({ ...insert, waitType: "Lock" }), "head");
-  expect(locked.verdict).toBe("fail");
-  expect(locked.io_wait_alone_on_slower_storage).toEqual([]);
-  // On faster storage the I/O-wait transaction fails: a rerun is only for slower storage.
-  const fastIO = analyze(withInsert(insert, faster), "head");
-  expect(fastIO.verdict).toBe("fail");
-  expect(fastIO.failures).toContainEqual(
-    expect.stringMatching(/^a version-insert transaction \(pid 620, .*was open at least/)
-  );
-  // Another failure beside it fails the run, and the I/O-wait lines stay in the notes.
-  const missingWait = analyze(
-    withInsert(insert, { waits: headWaits().filter((record) => record.id !== "ask-create") }),
-    "head"
-  );
-  expect(missingWait.verdict).toBe("fail");
-  expect(missingWait.notes).toContainEqual(
-    expect.stringMatching(/^on storage slower per block read than production's/)
-  );
 });
+
+test.each(["slow", "locked", "fastIO", "missingWait"] as const)(
+  "a long I/O transaction is judged under the %s storage case",
+  (caseName) => {
+    const faster: Case = { measuredEndStatements: wholeWith(commitRow(3, 6, 40, 15)) };
+    const insert: Tx = {
+      pid: 620,
+      vxid: "7/9",
+      from: LOAD_END + 3 * S,
+      to: LOAD_END + 10 * S,
+      query: "insert into artifact_versions (artifact_id) values ($1)",
+      waitType: "IO",
+    };
+    const withInsert = (tx: Tx, given: Case = {}) =>
+      writeRun({
+        transactions: [...headTries(), tx],
+        r3: { Transactions: [r3Of(tx, 7000)] },
+        ...given,
+      });
+    if (caseName === "slow") {
+      // On the default run's slower storage, waiting on I/O at every sample: neither a pass nor a
+      // failure until a run on storage no slower than production's.
+      const slow = analyze(withInsert(insert), "head");
+      expect(slow.exit).toBe(1);
+      expect(slow.verdict).toBe("rerun on storage no slower than production's");
+      expect(slow.failures).toEqual([
+        expect.stringMatching(
+          /^on storage slower per block read than production's \(0\.8333.* ms against 0\.6869.* ms\), the long transactions of an R1 group or a moved wait below waited on I\/O at every sample/
+        ),
+        expect.stringMatching(
+          /^a version-insert transaction \(pid 620, vxid 7\/9, .*was open at least .* ms, waiting on I\/O at each of its \d+ samples$/
+        ),
+        `R3 confirmed a version-insert transaction long: 620@${BACKEND_START}#7/9, 7000 ms`,
+      ]);
+    } else if (caseName === "locked") {
+      // The same transaction with another wait among its samples fails.
+      const locked = analyze(withInsert({ ...insert, waitType: "Lock" }), "head");
+      expect(locked.verdict).toBe("fail");
+      expect(locked.io_wait_alone_on_slower_storage).toEqual([]);
+    } else if (caseName === "fastIO") {
+      // On faster storage the I/O-wait transaction fails: a rerun is only for slower storage.
+      const fastIO = analyze(withInsert(insert, faster), "head");
+      expect(fastIO.verdict).toBe("fail");
+      expect(fastIO.failures).toContainEqual(
+        expect.stringMatching(/^a version-insert transaction \(pid 620, .*was open at least/)
+      );
+    } else {
+      // Another failure beside it fails the run, and the I/O-wait lines stay in the notes.
+      const missingWait = analyze(
+        withInsert(insert, { waits: headWaits().filter((record) => record.id !== "ask-create") }),
+        "head"
+      );
+      expect(missingWait.verdict).toBe("fail");
+      expect(missingWait.notes).toContainEqual(
+        expect.stringMatching(/^on storage slower per block read than production's/)
+      );
+    }
+  }
+);
 
 test("the base needs 0.521 of embeddings_cosine's accesses read from outside the buffer cache; the head records its share", () => {
   const floor =
@@ -2613,6 +3228,266 @@ test("the base needs 0.521 of embeddings_cosine's accesses read from outside the
   // Each case is an analysis process of its own, a dozen in all, so the test outruns bun's 5 s
   // default on a busy machine; nothing in it waits on a clock.
 }, 60_000);
+
+/** A head's record of a meaning catalog generator that ran, as a drive writes it into run.json. */
+const RAN_GENERATION = {
+  ran: true,
+  command: "/generator/meaning-catalog",
+  command_sha256: "a".repeat(64),
+  status: 0,
+  started_us: T0 + 50_000,
+  ended_us: T0 + 100_000,
+  catalog_sha256: "b".repeat(64),
+  blocks_before: { blks_hit: 10, blks_read: 5, other_client_backends: 0, taken_us: T0 + 40_000 },
+  blocks_after: { blks_hit: 910, blks_read: 405, other_client_backends: 0, taken_us: T0 + 110_000 },
+};
+
+test("review finding 2 (v18 review): a head that ran a meaning catalog generator its base did not is held to the base's 0.521 floor", () => {
+  const warmed = analyze(
+    writeRun({ indexAccesses: { read: 400, hit: 600 }, catalogGeneration: RAN_GENERATION }),
+    "head"
+  );
+  expect(warmed.exit).toBe(1);
+  expect(warmed.failures).toEqual([
+    // The default compared base leaves no run.json, so its generation is unknown, not "did not run".
+    "the head ran a meaning catalog generator against its database before the measured boot that the compared base is not shown to have run, which can warm the cache its window reads, so the window needs the base's floor of 0.521; it read 0.400 of embeddings_cosine's block accesses from outside the buffer cache",
+  ]);
+  expect(warmed.pressure.meaning_catalog_floor).toMatchObject({
+    binds: true,
+    head: {
+      recorded: true,
+      ran: true,
+      command_sha256: "a".repeat(64),
+      blks_hit: 900,
+      blks_read: 400,
+    },
+    compared_base: { recorded: false, ran: null, complete: false },
+  });
+  expect(warmed.pressure.cache_preparation).toMatchObject({
+    prewarms: [],
+    meaning_catalog_generation: { ran: true, catalog_sha256: "b".repeat(64) },
+  });
+  // At the floor the same head's window counts.
+  const atFloor = analyze(
+    writeRun({ indexAccesses: { read: 521, hit: 479 }, catalogGeneration: RAN_GENERATION }),
+    "head"
+  );
+  expect(atFloor.failures).toEqual([]);
+});
+
+test("a head whose run records no generation is held to the floor; one that records none ran is not", () => {
+  const unrecorded = analyze(
+    writeRun({ indexAccesses: { read: 400, hit: 600 }, catalogGeneration: null }),
+    "head"
+  );
+  expect(unrecorded.failures).toContainEqual(
+    expect.stringMatching(
+      /^the head's run records no meaning catalog generation, so it may have run one/
+    )
+  );
+  expect(unrecorded.exit).toBe(1);
+  const none = analyze(writeRun({ indexAccesses: { read: 400, hit: 600 } }), "head");
+  expect(none.failures).toEqual([]);
+  expect(none.pressure.meaning_catalog_floor).toMatchObject({ binds: false, head: { ran: false } });
+});
+
+test("review finding 1 (second v18 review): a generation record whose ran is missing is unknown and keeps the floor", () => {
+  // The previous recipe's shape: a command, its status and times, and no ran field at all.
+  const { ran: _ran, ...oldShape } = RAN_GENERATION;
+  for (const record of [oldShape, { ...RAN_GENERATION, ran: "false" }]) {
+    const result = analyze(
+      writeRun({ indexAccesses: { read: 400, hit: 600 }, catalogGeneration: record }),
+      "head"
+    );
+    expect(result.failures).toContainEqual(
+      expect.stringMatching(
+        /^the head's run records a meaning catalog generation whose ran is neither true nor false/
+      )
+    );
+    expect(result.pressure.meaning_catalog_floor).toMatchObject({
+      binds: true,
+      head: { recorded: true, ran: null, complete: false },
+    });
+    expect(result.exit).toBe(1);
+  }
+});
+
+test("a head and a base that ran the same generator command compare without the floor; another command is held to it", () => {
+  const base = join(work, `generated-base-${runs++}`);
+  writeBaseRun(base, inputs, RESOURCES);
+  writeFileSync(
+    join(base, "run.json"),
+    JSON.stringify({ meaning_catalog_generation: RAN_GENERATION })
+  );
+  const flags = ["--production-io", PRODUCTION_IO, "--compared-run", base];
+  const same = analyzeRaw(
+    writeRun({ indexAccesses: { read: 400, hit: 600 }, catalogGeneration: RAN_GENERATION }),
+    "head",
+    flags
+  );
+  expect(same.failures).toEqual([]);
+  const other = analyzeRaw(
+    writeRun({
+      indexAccesses: { read: 400, hit: 600 },
+      catalogGeneration: { ...RAN_GENERATION, command_sha256: "d".repeat(64) },
+    }),
+    "head",
+    flags
+  );
+  expect(other.failures).toContainEqual(
+    expect.stringMatching(
+      /^the head ran a meaning catalog generator .* floor of 0\.521; it read 0\.400/
+    )
+  );
+});
+
+test("review finding 2 (second v18 review): a failed base generator with the same command is no equal preparation", () => {
+  const base = join(work, `failed-generator-base-${runs++}`);
+  writeBaseRun(base, inputs, RESOURCES);
+  const counts = { blks_hit: 10, blks_read: 5, other_client_backends: 0, taken_us: T0 + 40_000 };
+  writeFileSync(
+    join(base, "run.json"),
+    JSON.stringify({
+      meaning_catalog_generation: {
+        ...RAN_GENERATION,
+        status: 1,
+        blocks_before: counts,
+        blocks_after: { ...counts, taken_us: T0 + 110_000 },
+      },
+    })
+  );
+  const flags = ["--production-io", PRODUCTION_IO, "--compared-run", base];
+  const failedBase = analyzeRaw(
+    writeRun({ indexAccesses: { read: 400, hit: 600 }, catalogGeneration: RAN_GENERATION }),
+    "head",
+    flags
+  );
+  expect(failedBase.failures).toContainEqual(
+    expect.stringMatching(
+      /^the head ran a meaning catalog generator .* do not both hold a complete, successful run of the same command/
+    )
+  );
+  expect(failedBase.pressure.meaning_catalog_floor).toMatchObject({
+    binds: true,
+    equal_preparation: false,
+    head: { complete: true, blks_read: 400 },
+    compared_base: { ran: true, complete: false, status: 1, blks_read: 0 },
+  });
+  expect(failedBase.exit).toBe(1);
+  // A base that records explicitly that no generator ran is named as such.
+  const notRun = join(work, `not-run-generator-base-${runs++}`);
+  writeBaseRun(notRun, inputs, RESOURCES);
+  writeFileSync(
+    join(notRun, "run.json"),
+    JSON.stringify({ meaning_catalog_generation: { ran: false } })
+  );
+  const notRunBase = analyzeRaw(
+    writeRun({ indexAccesses: { read: 400, hit: 600 }, catalogGeneration: RAN_GENERATION }),
+    "head",
+    ["--production-io", PRODUCTION_IO, "--compared-run", notRun]
+  );
+  expect(notRunBase.failures).toContainEqual(
+    expect.stringMatching(
+      /^the head ran a meaning catalog generator against its database before the measured boot that the compared base did not run, which/
+    )
+  );
+  expect(notRunBase.exit).toBe(1);
+});
+
+/**
+ * comparedOnTestBinary analyzes a head at a 0.400 read share beside a base, both recording
+ * RAN_GENERATION, the same wrapper by command_sha256, with the given test binary digests (none
+ * where undefined), as a drive with --meaning-catalog-test records them.
+ */
+function comparedOnTestBinary(head: string | undefined, base: string | undefined) {
+  const generation = (digest: string | undefined) =>
+    digest === undefined ? RAN_GENERATION : { ...RAN_GENERATION, test_binary_sha256: digest };
+  const dir = join(work, `test-binary-base-${runs++}`);
+  writeBaseRun(dir, inputs, RESOURCES);
+  writeFileSync(
+    join(dir, "run.json"),
+    JSON.stringify({ meaning_catalog_generation: generation(base) })
+  );
+  return analyzeRaw(
+    writeRun({ indexAccesses: { read: 400, hit: 600 }, catalogGeneration: generation(head) }),
+    "head",
+    ["--production-io", PRODUCTION_IO, "--compared-run", dir]
+  );
+}
+
+test("P3 (d9eed33b review): a head and a base whose wrapper ran the same test binary compare without the floor", () => {
+  const same = comparedOnTestBinary("e".repeat(64), "e".repeat(64));
+  expect(same.pressure.meaning_catalog_floor).toMatchObject({
+    binds: false,
+    equal_preparation: true,
+  });
+  expect(same.failures).toEqual([]);
+});
+
+test("P3 (d9eed33b review): the same wrapper running another test binary, or one arm's binary unrecorded, keeps the floor", () => {
+  for (const [head, base] of [
+    ["e".repeat(64), "f".repeat(64)],
+    ["e".repeat(64), undefined],
+    [undefined, "e".repeat(64)],
+  ]) {
+    const result = comparedOnTestBinary(head, base);
+    expect(result.pressure.meaning_catalog_floor).toMatchObject({
+      binds: true,
+      equal_preparation: false,
+    });
+    expect(result.failures).toContainEqual(
+      expect.stringMatching(
+        /do not both hold a complete, successful run of the same command .* floor of 0\.521; it read 0\.400/
+      )
+    );
+    expect(result.exit).toBe(1);
+  }
+});
+
+test("the cluster's summed counts and WAL position around a generation are reported and decide nothing", () => {
+  const observed = (hit: number, read: number, before: string, after: string) => ({
+    ...RAN_GENERATION,
+    blocks_before: {
+      ...RAN_GENERATION.blocks_before,
+      cluster_blks_hit: 1000,
+      cluster_blks_read: 100,
+      wal_lsn: before,
+    },
+    blocks_after: {
+      ...RAN_GENERATION.blocks_after,
+      cluster_blks_hit: 1000 + hit,
+      cluster_blks_read: 100 + read,
+      wal_lsn: after,
+    },
+  });
+  const base = join(work, `cluster-base-${runs++}`);
+  writeBaseRun(base, inputs, RESOURCES);
+  writeFileSync(
+    join(base, "run.json"),
+    JSON.stringify({ meaning_catalog_generation: observed(5, 1, "0/1000000", "0/1000100") })
+  );
+  // The head's sums fall, as when storetest drops its clone before the after read, and its WAL
+  // crosses a 4 GiB boundary; the floor is waived on equal preparation all the same.
+  const result = analyzeRaw(
+    writeRun({
+      indexAccesses: { read: 400, hit: 600 },
+      catalogGeneration: observed(-700, -50, "0/FFFFFF00", "1/00000100"),
+    }),
+    "head",
+    ["--production-io", PRODUCTION_IO, "--compared-run", base]
+  );
+  expect(result.failures).toEqual([]);
+  expect(result.pressure.meaning_catalog_floor).toMatchObject({
+    binds: false,
+    head: {
+      complete: true,
+      cluster_observation: { blks_hit_difference: -700, blks_read_difference: -50, wal_bytes: 512 },
+    },
+    compared_base: {
+      cluster_observation: { blks_hit_difference: 5, blks_read_difference: 1, wal_bytes: 256 },
+    },
+  });
+});
 
 test("a fixture's embeddings_cosine under 2.58 times shared_buffers, or a run without track_io_timing, is no run", () => {
   const exact = analyze(writeRun({ indexBytes: (8192 * 1000 * 258) / 100 }), "head");
@@ -2721,18 +3596,32 @@ const KILLED_COMMIT: Tx = {
 };
 
 /** analyzeCold runs a cold case's analysis as cold-case runs it, beside production's pair. */
-function analyzeCold(dir: string, expectation: "head" | "control"): Analysis {
+function analyzeCold(dir: string, expectation: "head" | "control", ...flags: string[]): Analysis {
   return analyzeRaw(dir, expectation, [
     "--production-io",
     PRODUCTION_IO,
     ...(expectation === "head" ? ["--compared-run", BASE_RUN] : []),
+    ...flags,
   ]);
 }
 
 test("a cold case's head passes past its outage: the stop's gap, the sampler's errors and the transaction it ended count against nothing", () => {
   for (const kind of ["restart", "failover"] as const) {
     const result = analyzeCold(
-      writeRun({ coldCase: { case: kind }, transactions: [KILLED_COMMIT] }),
+      writeRun({
+        coldCase: {
+          case: kind,
+          requests: [
+            {
+              kind: "edit",
+              sent_us: COLD_STOP + 0.1 * S,
+              end_us: COLD_STOP + 0.2 * S,
+              status: 503,
+            },
+          ],
+        },
+        transactions: [KILLED_COMMIT],
+      }),
       "head"
     );
     expect(result.failures).toEqual([]);
@@ -2785,11 +3674,12 @@ test("a cold case's head fails on an embedding commit open past 5 s after the st
 });
 
 test("a cold case on storage faster per block read than production's does not pass", () => {
-  // 30 blocks read in 10 ms after the start: 0.333 ms a block, below production's 0.687.
+  // 30 blocks read in 10 ms after the start: 0.333 ms a block, below production's 0.687. The
+  // failover case's pair ends after the tail (statements.json), and here the load's end reads alike.
   const result = analyzeCold(
     writeRun({
       coldCase: { case: "failover" },
-      measuredEndStatements: wholeWith(commitRow(3, 6, 40, 15)),
+      statements: wholeWith(commitRow(3, 6, 40, 15)),
     }),
     "head"
   );
@@ -2799,6 +3689,32 @@ test("a cold case on storage faster per block read than production's does not pa
   expect(result.failures).toEqual([
     expect.stringMatching(/^the drive's storage is faster per block read than production's/),
   ]);
+});
+
+test("review finding 3 (v18 review): the failover pair ends at the judged window's end, so tail commits count; restart keeps the load's end", () => {
+  // At the load's end 10 blocks were read in 15 ms (1.5 ms a block, slower than production's
+  // 0.687); the commits that drain in the tail read 90 blocks more in 20 ms, so the whole window
+  // from the new postmaster's start reads 100 blocks in 35 ms, 0.35 ms a block: faster.
+  const tail: Case = {
+    measuredEndStatements: wholeWith(commitRow(2, 4, 20, 20)),
+    statements: wholeWith(commitRow(4, 8, 110, 40)),
+  };
+  const failover = analyzeCold(writeRun({ ...tail, coldCase: { case: "failover" } }), "head");
+  expect(failover.pressure.time_per_block_read.measured_window).toMatchObject({
+    valid: true,
+    ms_per_block_read: 0.35,
+  });
+  expect(failover.cold_case).toMatchObject({ storage: { valid: true, storage: "faster" } });
+  expect(failover.failures).toContainEqual(
+    expect.stringMatching(/^the drive's storage is faster per block read than production's/)
+  );
+  expect(failover.exit).toBe(1);
+  const restart = analyzeCold(writeRun({ ...tail, coldCase: { case: "restart" } }), "head");
+  expect(restart.pressure.time_per_block_read.measured_window).toMatchObject({
+    valid: true,
+    ms_per_block_read: 1.5,
+  });
+  expect(restart.cold_case).toMatchObject({ storage: { valid: true, storage: "slower" } });
 });
 
 test("a control that does not reproduce the cold long transaction is reported, never passed", () => {
@@ -2884,7 +3800,7 @@ test.each([
   ],
   [
     "an embedder resumed before the window's first read",
-    { case: "failover", embedderResumedUs: COLD_STATEMENTS - 0.01 * S },
+    { case: "failover", embedderResumedUs: COLD_START + 0.005 * S },
     /^the stub embedder is not recorded paused before the stop and resumed after/,
   ],
   [
@@ -2919,7 +3835,7 @@ test("a missing entry of the window's first read leaves no pair, whatever stats_
     writeRun({
       coldCase: { case: "failover", beforeStopStatements: [] },
       measuredStartStatements: [],
-      measuredEndStatements: wholeWith({
+      statements: wholeWith({
         ...commitRow(2, 4, 30, 25),
         stats_since: "2027-01-15 08:00:11.300000+00",
       }),
@@ -2989,4 +3905,2244 @@ test("a cold case's head fails on a census path's transaction past 5 s after the
   );
   // The drive keeps its census: the same path's long transaction in a drive's measured window
   // fails nothing there ("an unrelated path's confirmed long transaction goes into the census").
+});
+
+// Verification v12: samples prove a node pause only through their four recorded timestamps.
+const PAUSE_FROM = LOAD_START + 0.2 * S;
+const PAUSE_TO = PAUSE_FROM + 0.3 * S;
+const PAUSE = { from: PAUSE_FROM, to: PAUSE_TO };
+
+test("v12: clean samples and a shared late wake pass under the approved rule", () => {
+  const clean = analyze(writeRun({}), "head");
+  expectProtectedPathsPass(clean);
+  expect(clean.v12?.node_pauses).toEqual([]);
+  const result = analyze(writeRun({ missedSamples: PAUSE, clock: { gaps: [PAUSE] } }), "head");
+  expect(result.failures).toEqual([]);
+  expectProtectedPathsPass(result);
+  expect(result.v12?.node_pauses).toMatchObject([
+    { activity_gap_ms: 300, clock_gap_ms: 300, common_late_wake_ms: 250 },
+  ]);
+});
+
+test("v12: a gap in either sampler alone is a coverage failure", () => {
+  for (const c of [{ missedSamples: PAUSE }, { clock: { gaps: [PAUSE] } }]) {
+    const result = analyze(writeRun(c), "head");
+    expect(result.verdict).toBe("fail");
+    expect(result.v12?.node_pauses).toEqual([]);
+    expect(result.failures).toEqual([
+      expect.stringMatching(/^(activity|clock) sampler: coverage gap 300 ms .*not a node pause/),
+    ]);
+  }
+});
+
+test("v12: two sampler files must identify separate processes and span the whole run", () => {
+  const one = analyze(writeRun({ clock: null }), "head");
+  expect(one.failures).toContainEqual(expect.stringMatching(/^one sampler:/));
+  const same = analyze(writeRun({ clock: { gaps: [], pid: 9001 } }), "head");
+  expect(same.failures).toContain(
+    "the activity and clock samplers do not identify two separate processes"
+  );
+  const short = analyze(
+    writeRun({
+      clock: { gaps: [{ from: T0 - S, to: LOAD_START }] },
+    }),
+    "head"
+  );
+  expect(short.failures).toContain("the clock sampler did not sample the whole window");
+});
+
+test("v12: 500 ms is the largest node-pause gap, not 600 ms", () => {
+  for (const ms of [500, 600]) {
+    const gap = { from: PAUSE_FROM, to: PAUSE_FROM + ms * 1000 };
+    const result = analyze(writeRun({ missedSamples: gap, clock: { gaps: [gap] } }), "head");
+    expect(result.v12?.node_pauses.length).toBe(ms === 500 ? 1 : 0);
+    expect(result.verdict).toBe(ms === 500 ? "pass" : "fail");
+  }
+});
+
+test("v12: coincident slow queries are not late wakes", () => {
+  const slow = (sample: TestPaced): TestPaced =>
+    sample[3] === PAUSE_TO ? [sample[0], sample[0], sample[0], sample[3]] : sample;
+  const result = analyze(
+    writeRun({
+      missedSamples: PAUSE,
+      activityTiming: slow,
+      clock: { gaps: [PAUSE], timing: slow },
+    }),
+    "head"
+  );
+  expect(result.v12?.node_pauses).toEqual([]);
+  expect(result.failures.filter((failure) => failure.includes("coverage gap 300 ms"))).toHaveLength(
+    2
+  );
+});
+
+test("v12: late wakes must have one common interval", () => {
+  const earlyWake = (sample: TestPaced): TestPaced =>
+    sample[3] === PAUSE_TO
+      ? [PAUSE_FROM, PAUSE_FROM + 40_000, PAUSE_FROM + 40_000, PAUSE_TO]
+      : sample;
+  const result = analyze(
+    writeRun({
+      missedSamples: PAUSE,
+      clock: { gaps: [PAUSE], timing: earlyWake },
+    }),
+    "head"
+  );
+  expect(result.v12?.node_pauses).toEqual([]);
+  expect(result.verdict).toBe("fail");
+});
+
+test("v12: a shared late wake cannot explain more than 100 ms of extra gap", () => {
+  const littleLate = (sample: TestPaced): TestPaced =>
+    sample[3] === PAUSE_TO ? [PAUSE_TO - 60_000, PAUSE_TO, PAUSE_TO, PAUSE_TO] : sample;
+  const result = analyze(
+    writeRun({
+      missedSamples: PAUSE,
+      clock: { gaps: [PAUSE], timing: littleLate },
+    }),
+    "head"
+  );
+  expect(result.v12?.node_pauses).toEqual([]);
+  expect(result.verdict).toBe("fail");
+});
+
+test("v12: lateness caused by a sampler's previous query is not a node pause", () => {
+  // The previous query answers just before the next sample wakes. Due is old, but the late
+  // interval begins at that previous answer, not at due.
+  const backlog = (sample: TestPaced): TestPaced => {
+    if (sample[3] === PAUSE_FROM) return [sample[0], sample[1], sample[2], PAUSE_TO - 10_000];
+    if (sample[3] === PAUSE_TO) return [PAUSE_FROM, PAUSE_TO, PAUSE_TO, PAUSE_TO];
+    return sample;
+  };
+  const result = analyze(
+    writeRun({
+      missedSamples: PAUSE,
+      activityTiming: backlog,
+      clock: { gaps: [PAUSE], timing: backlog },
+    }),
+    "head"
+  );
+  expect(result.v12?.node_pauses).toEqual([]);
+  expect(result.verdict).toBe("fail");
+});
+
+test("v12: a hidden target transaction's lifetime upper bound over 5 s fails the head", () => {
+  const hidden: Tx = {
+    pid: 640,
+    vxid: "7/40",
+    from: PAUSE_FROM - 4.8 * S,
+    to: PAUSE_FROM,
+    query: HEAD_STATEMENTS.owner ?? "",
+    waitType: "Lock",
+  };
+  // Sending the last query 20 ms before its answer must add that 20 ms to the bound.
+  const timing = (sample: TestPaced): TestPaced =>
+    sample[3] === PAUSE_FROM
+      ? [sample[0] - 20_000, sample[1] - 20_000, sample[2] - 20_000, sample[3]]
+      : sample;
+  const result = analyze(
+    writeRun({
+      transactions: [...headTries(), hidden],
+      missedSamples: PAUSE,
+      activityTiming: timing,
+      clock: { gaps: [PAUSE] },
+    }),
+    "head"
+  );
+  expect(result.v12?.node_pauses).toMatchObject([
+    {
+      hidden: [
+        {
+          pid: 640,
+          vxid: "7/40",
+          observed_age_last_seen_ms: 4800,
+          age_upper_bound_last_seen_ms: 4850,
+          lifetime_upper_bound_ms: 5170,
+        },
+      ],
+    },
+  ]);
+  expect(result.failures).toContainEqual(
+    expect.stringMatching(/lifetime upper bound 5170 ms .*not as an observed age/)
+  );
+  expect(result.verdict).toBe("fail");
+});
+
+test("v12: a hidden census transaction is listed, not failed as a target", () => {
+  const hidden: Tx = {
+    pid: 640,
+    vxid: "7/40",
+    from: PAUSE_FROM - 4.8 * S,
+    to: PAUSE_FROM,
+    query: "select 1 from issues where key = $1",
+  };
+  const result = analyze(
+    writeRun({
+      transactions: [...headTries(), hidden],
+      missedSamples: PAUSE,
+      clock: { gaps: [PAUSE] },
+    }),
+    "head"
+  );
+  expect(result.failures).toEqual([]);
+  expect(result.census.transactions).toContainEqual(
+    expect.objectContaining({
+      pid: 640,
+      sampled: "indeterminate",
+      node_pause_lifetime_upper_bound: expect.objectContaining({ lifetime_upper_bound_ms: 5150 }),
+    })
+  );
+});
+
+test("v12: a hidden cold-phase transaction's bound is listed with the cold transactions", () => {
+  const gap = { from: T0 + 5.8 * S, to: T0 + 6.1 * S };
+  const hidden: Tx = {
+    pid: 640,
+    vxid: "7/40",
+    from: T0 + S,
+    to: gap.from,
+    query: HEAD_STATEMENTS.owner ?? "",
+    waitType: "Lock",
+  };
+  const result = analyze(
+    writeRun({
+      transactions: [...headTries(), hidden],
+      missedSamples: gap,
+      clock: { gaps: [gap] },
+    }),
+    "head"
+  );
+  expect(result.failures).toEqual([]);
+  expect(result.cold_phase.transactions).toContainEqual(
+    expect.objectContaining({
+      pid: 640,
+      sampled: "indeterminate",
+      node_pause_lifetime_upper_bound: expect.objectContaining({ lifetime_upper_bound_ms: 5150 }),
+    })
+  );
+});
+
+function pausedWait(
+  record: Record<string, unknown>,
+  gap: { from: number; to: number }
+): Record<string, unknown> {
+  return {
+    ...record,
+    contention:
+      typeof record.contention === "object" && record.contention !== null
+        ? {
+            ...record.contention,
+            reads: pacedSamples(LOAD_END + 0.5 * S, LOAD_END + 28.5 * S, [gap]),
+          }
+        : null,
+    contention_drive:
+      typeof record.contention_drive === "object" && record.contention_drive !== null
+        ? pausedWait({ ...record.contention_drive }, gap)
+        : null,
+  };
+}
+
+test("v12: a final drive whose window holds a node pause never passes", () => {
+  const gap = { from: LOAD_END + S, to: LOAD_END + 1.3 * S };
+  const result = analyze(
+    writeRun({
+      waits: headWaits().map((record) => pausedWait(record, gap)),
+      missedSamples: gap,
+      clock: { gaps: [gap] },
+    }),
+    "head"
+  );
+  const first = sites()[0]?.id ?? "";
+  expect(result.v12?.node_pauses).toHaveLength(1);
+  expect(result.v12?.drives_again).toContainEqual({
+    site: first,
+    pause: expect.any(String),
+    final: true,
+  });
+  expect(result.verdict).toBe("fail");
+});
+
+test("v12: a contention sampler that reads through the other samplers' stall prevents a node pause", () => {
+  const gap = { from: LOAD_END + S, to: LOAD_END + 1.3 * S };
+  const result = analyze(writeRun({ missedSamples: gap, clock: { gaps: [gap] } }), "head");
+  expect(result.v12?.node_pauses).toEqual([]);
+  expect(result.verdict).toBe("fail");
+});
+
+/** Shift a complete attempt and its sampled transactions without changing any intervals. */
+function shifted<T>(value: T, us: number): T {
+  if (typeof value === "number") return (value >= T0 ? value + us : value) as T;
+  if (typeof value === "string" && /^\d+\/\d+$/.test(value)) {
+    const [backend, transaction] = value.split("/");
+    return `${backend}/${Number(transaction) + 1_000_000}` as T;
+  }
+  if (Array.isArray(value)) return value.map((item) => shifted(item, us)) as T;
+  if (value !== null && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, shifted(item, us)])
+    ) as T;
+  return value;
+}
+
+/** A paused earlier attempt followed by the same site's complete clean attempt. */
+function retriedRun(id: string, change: (record: Record<string, unknown>) => void): Case {
+  const gap = { from: LOAD_END + S, to: LOAD_END + 1.3 * S };
+  const records = headWaits();
+  const found = records.find((record) => record.id === id);
+  if (found === undefined) throw new Error(`missing site ${id}`);
+  const prior = structuredClone(found);
+  change(prior);
+  const paused = pausedWait(prior, gap);
+  return {
+    extraTimeUs: 30 * S,
+    missedSamples: gap,
+    clock: { gaps: [gap] },
+    transactions: [...headTries(), ...shifted(headTries(), 30 * S)],
+    waits: shifted(records, 30 * S).map((record) =>
+      record.id === id ? { ...record, paused_attempts: [paused] } : record
+    ),
+  };
+}
+
+test("review retry control: a paused earlier separate attempt and clean later attempt pass", () => {
+  const result = analyze(writeRun(retriedRun("edit-owner", () => {})), "head");
+  expect(result.failures).toEqual([]);
+  expect(result.v12?.drives_again).toContainEqual({
+    site: "edit-owner",
+    pause: expect.any(String),
+    final: false,
+  });
+});
+
+test("review finding 3: a paused earlier shared transaction fails despite a clean separate retry", () => {
+  const c = retriedRun("edit-owner", (record) => {
+    const evidence = record.contention as ContentionRecord;
+    for (const write of evidence.writes) write.vxid = evidence.requests[0]?.vxid ?? "";
+  });
+  const result = analyze(writeRun(c), "head");
+  expect(result.failures.join("\n")).toContain(
+    "moved wait edit-owner earlier attempt 1: the waiting request and protected operation share a virtualtransaction"
+  );
+});
+
+test("review finding 3: a paused earlier cursor waiter fails despite a clean no-wait retry", () => {
+  const c = retriedRun("suggestion-cursor", (record) => {
+    const waiter = headTry(sites().findIndex((site) => site.id === "suggestion-cursor")) as Tx;
+    Object.assign(record, wait(site("suggestion-cursor"), [waiter], "blocked waiter", "shared"));
+  });
+  const result = analyze(writeRun(c), "head");
+  expect(result.failures.join("\n")).toContain(
+    "moved wait suggestion-cursor earlier attempt 1: a pass asked for the held cursor row and waited"
+  );
+});
+
+test("review finding 3: earlier waiters keep their moved-wait path even when their SQL is a census SELECT", () => {
+  const prior: Tx = {
+    pid: 2900,
+    vxid: "29/1",
+    from: LOAD_END + 2 * S,
+    to: LOAD_END + 9 * S,
+    query: "select 1 from issues where key = $1",
+  };
+  const c = retriedRun("edit-owner", (record) => {
+    Object.assign(record, wait(site("edit-owner"), [prior]));
+  });
+  c.transactions = [...(c.transactions ?? []), prior];
+  const result = analyze(writeRun(c), "head");
+  expect(result.failures).toContainEqual(
+    expect.stringMatching(/an? owner-lock transaction \(pid 2900, .*was open at least/)
+  );
+});
+
+for (const id of ["existing-external-issue", "parent-status-fix", "room-history-replaced"]) {
+  test(`review finding 2: baseline rejects a separate protected SELECT for ${id} despite its confirmed long waiter`, () => {
+    const transactions = baselineTransactions();
+    const waiters = transactions.slice(R1_STATEMENTS.length);
+    const result = analyze(
+      baselineRun(() => true, {
+        waits: sites().map((planned, n) =>
+          wait(
+            planned,
+            waiters.slice(n, n + 1),
+            "blocked waiter",
+            planned.id === id ? "separate" : "shared"
+          )
+        ),
+      }),
+      "baseline"
+    );
+    expect(result.exit).toBe(1);
+    expect(result.failures).toEqual([
+      expect.stringMatching(
+        new RegExp(`^moved wait ${id}: the baseline waiting request.*protected SELECT must share`)
+      ),
+    ]);
+  });
+}
+
+test("review finding 2: a later write in a different transaction does not replace or invalidate the protected SELECT", () => {
+  const result = analyze(
+    writeRun({
+      waits: withRecord("parent-status-fix", (record, waiter) => {
+        record.contention.writes.push({
+          pid: waiter.pid,
+          backend_start_us: BACKEND_START,
+          vxid: `${waiter.vxid}2`,
+          at_us: waiter.to + 0.2 * S,
+          advisory: [[1, 2, 1]],
+        });
+      }),
+    }),
+    "head"
+  );
+  expect(result.failures).toEqual([]);
+});
+
+for (const [name, change] of [
+  [
+    "not an actual SELECT",
+    (request: Record<string, unknown>) => {
+      request.query = "update issues set status = $1";
+    },
+  ],
+  [
+    "another invocation",
+    (request: Record<string, unknown>) => {
+      request.query_start_us = LOAD_END;
+    },
+  ],
+  [
+    "a reused PID",
+    (request: Record<string, unknown>) => {
+      request.backend_start_us = BACKEND_START + 1;
+    },
+  ],
+] as const) {
+  test(`review finding 2: a protected-read witness from ${name} fails`, () => {
+    const result = analyze(
+      writeRun({
+        waits: withRecord("existing-external-issue", (record) => {
+          for (const request of record.contention.requests as Record<string, unknown>[])
+            if (request.locktype === "relation") change(request);
+        }),
+      }),
+      "head"
+    );
+    expect(result.failures.join("\n")).toContain(
+      "no read of pg_locks saw a waiting backend's protected SELECT"
+    );
+  });
+}
+
+test("review finding 2: an owned read from a reused PID is not the waiting backend-session", () => {
+  const result = analyze(
+    writeRun({
+      waits: withRecord("existing-external-issue", (record, waiter) => {
+        record.contention.requests = (
+          record.contention.requests as Record<string, unknown>[]
+        ).filter((request) => request.locktype !== "relation");
+        record.read_witness = {
+          table: "issues",
+          pid: waiter.pid,
+          backend_start_us: BACKEND_START + 1,
+          vxid: waiter.vxid,
+          seen_us: waiter.from,
+          held_mode: "AccessShareLock",
+        };
+      }),
+    }),
+    "head"
+  );
+  expect(result.failures.join("\n")).toContain(
+    "no read of pg_locks saw a waiting backend's protected SELECT"
+  );
+});
+
+/** Read the same raw fixture records that final analysis reads, for runtime retry selection. */
+function pauseInput(dir: string): NodePauseInput {
+  const read = (name: string): Record<string, unknown>[] =>
+    gunzipSync(readFileSync(join(dir, name)))
+      .toString()
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+  const activity = read("samples.ndjson.gz");
+  const clock = read("clock-samples.ndjson.gz");
+  return {
+    windowStart: WINDOW_START,
+    windowEnd: WINDOW_END,
+    activityPid: 9001,
+    activity: activity
+      .filter((line) => line.type === "sample")
+      .map((line) => line.paced as TestPaced),
+    activityTimes: activity
+      .filter((line) => line.type === "sample")
+      .map((line) => line.t_us as number),
+    activityHeldOff: activity.filter(
+      (line) => line.type === "held_off"
+    ) as NodePauseInput["activityHeldOff"],
+    unpaced: 0,
+    hidden: new Map(),
+    waits: [],
+    outage: null,
+    clock: {
+      pid: 9002,
+      samples: clock.filter(Array.isArray) as unknown as TestPaced[],
+      heldOff: clock.filter((line) => line.type === "held_off") as NonNullable<
+        NodePauseInput["clock"]
+      >["heldOff"],
+      errors: 0,
+      failures: [],
+      ended: true,
+    },
+  };
+}
+
+/** 95 ms members share a 45 ms late interval with one 105 ms seed gap. */
+function shortMembers(seed: "contention" | "activity"): Case {
+  const from = LOAD_END + S;
+  const short = (sample: TestPaced): TestPaced =>
+    sample[3] === from + 50_000
+      ? [from + 50_000, from + 95_000, from + 95_000, from + 95_000]
+      : sample;
+  const long = (sample: TestPaced): TestPaced =>
+    sample[3] === from
+      ? [sample[0] - 10_000, from - 10_000, from - 10_000, from - 10_000]
+      : short(sample);
+  const transform = (record: Record<string, unknown>): Record<string, unknown> => ({
+    ...record,
+    contention: {
+      ...(record.contention as object),
+      reads: pacedSamples(LOAD_END + 0.5 * S, LOAD_END + 28.5 * S).map(
+        seed === "contention" ? long : short
+      ),
+      max_gap_ms: seed === "contention" ? 105 : 95,
+    },
+    contention_drive:
+      record.contention_drive === null
+        ? null
+        : transform(record.contention_drive as Record<string, unknown>),
+  });
+  return {
+    activityTiming: seed === "activity" ? long : short,
+    clock: { gaps: [], timing: short },
+    waits: headWaits().map(transform),
+  };
+}
+
+test("review finding 4: 105 ms contention and 95 ms activity/clock members retain pressure evidence", () => {
+  const result = analyze(writeRun(shortMembers("contention")), "head");
+  expect(result.v12?.node_pauses).toMatchObject([
+    {
+      activity_gap_ms: 95,
+      clock_gap_ms: 95,
+      common_late_wake_ms: 45,
+      held_off: { activity: PRESSURE, clock: PRESSURE },
+    },
+  ]);
+  expect(result.failures.join("\n")).not.toContain("lacks CPU steal");
+  expect(result.verdict).toBe("fail"); // A final drive must still rerun, not pass this pause.
+});
+
+for (const missing of ["activity", "clock", "null steal"] as const) {
+  test(`review finding 4: an excused pause cannot omit ${missing} pressure evidence`, () => {
+    const c = shortMembers("contention");
+    if (missing === "activity") c.activityEvidence = false;
+    else if (missing === "clock" && c.clock) c.clock.evidence = false;
+    else c.activityEvidence = { steal_ms: null };
+    const result = analyze(writeRun(c), "head");
+    expect(result.v12?.node_pauses).toEqual([]);
+    expect(result.failures.join("\n")).toContain(
+      "lacks CPU steal, throttling or pressure readings"
+    );
+  });
+}
+
+test("review finding 5: runtime retries a 95 ms contention member of another sampler's 105 ms pause", () => {
+  const c = shortMembers("activity");
+  const dir = writeRun(c);
+  const record = c.waits?.[0] as unknown as WaitRecord;
+  expect(record.contention?.max_gap_ms).toBe(95);
+  expect(driveNeedsRetry(record, pauseInput(dir))).toBe(true);
+  expect(analyze(dir, "head").v12?.drives_again).toContainEqual({
+    site: record.id,
+    pause: expect.any(String),
+    final: true,
+  });
+});
+
+test("review finding 5: runtime does not retry clean reads or coincident slow queries as a node pause", () => {
+  const record = headWaits()[0] as unknown as WaitRecord;
+  expect(driveNeedsRetry(record, pauseInput(writeRun({})))).toBe(false);
+  const c = shortMembers("activity");
+  const slow = (sample: TestPaced): TestPaced => {
+    const changed = c.activityTiming?.(sample) ?? sample;
+    return [changed[0], changed[0], changed[0], changed[3]];
+  };
+  const dir = writeRun({ ...c, activityTiming: slow });
+  expect(driveNeedsRetry(c.waits?.[0] as unknown as WaitRecord, pauseInput(dir))).toBe(false);
+});
+
+test("review finding 4: raw pressure evidence after the summary's 200-gap bound is not dropped", () => {
+  const gaps = Array.from({ length: 205 }, (_, n) => ({
+    from: T0 + (1 + n * 0.2) * S,
+    to: T0 + (1.15 + n * 0.2) * S,
+  }));
+  const dir = writeRun({
+    missedSpans: gaps,
+    clock: { gaps },
+    extraTimeUs: 90 * S,
+    waits: shifted(headWaits(), 60 * S),
+    transactions: shifted(headTries(), 60 * S),
+  });
+  writeFileSync(
+    join(dir, "samples.ndjson.gz.summary.json"),
+    JSON.stringify({
+      wide_gap_count: 205,
+      wide_gaps: gaps.slice(0, 200).map((gap) => ({
+        ended_us: gap.to,
+        gap_ms: 150,
+        ...PRESSURE,
+      })),
+    })
+  );
+  const result = analyze(dir, "head");
+  expect(result.v12?.node_pauses).toHaveLength(205);
+  expect(result.failures).toEqual([]);
+});
+
+test("review finding 6: clock failures wholly inside the deliberate outage remain explicit and allowed", () => {
+  const at = COLD_STOP + 0.2 * S;
+  const result = analyzeCold(
+    writeRun({
+      coldCase: { case: "restart" },
+      clock: {
+        gaps: [],
+        errors: [{ t_us: at, paced: [at, at, at, at], message: "connection refused" }],
+      },
+    }),
+    "head"
+  );
+  expect(result.failures).toEqual([]);
+});
+
+for (const side of ["before", "after", "straddling"] as const) {
+  test(`review finding 6: a clock failure ${side} the outage is not suppressed by that outage`, () => {
+    const at = side === "before" ? COLD_STOP - 50_000 : COLD_START + 100_000;
+    const result = analyzeCold(
+      writeRun({
+        coldCase: { case: "restart" },
+        clock: {
+          gaps: [],
+          errors: [
+            {
+              t_us: at,
+              paced:
+                side === "straddling"
+                  ? [COLD_STOP + 0.1 * S, COLD_STOP + 0.1 * S, COLD_STOP + 0.1 * S, at]
+                  : [at, at, at, at],
+              message: "connection failed",
+            },
+          ],
+        },
+      }),
+      "head"
+    );
+    expect(result.failures.join("\n")).toContain("clock sampler failed 1 times outside");
+  });
+}
+
+test("review finding 6: a clock error total without individual failures cannot be excused", () => {
+  const result = analyzeCold(
+    writeRun({
+      coldCase: { case: "restart" },
+      clock: { gaps: [], errorTotal: 1 },
+    }),
+    "head"
+  );
+  expect(result.failures.join("\n")).toContain(
+    "error total does not match its individual failed queries"
+  );
+});
+
+/** Execute the actual shell functions against log fixtures, without starting a server or database. */
+function recipeShell(names: string[], body: string, args: string[], env: Record<string, string>) {
+  const source = readFileSync(join(import.meta.dir, "short-transactions.sh"), "utf8");
+  const functions = names
+    .map((name) => {
+      const start = source.indexOf(`\n${name}() {`);
+      const closer = name === "st_write_boot_script" ? "\nBOOT\n}" : "\n}";
+      const end = source.indexOf(closer, start);
+      if (start < 0 || end < 0) throw new Error(`missing shell function ${name}`);
+      return source.slice(start, end + closer.length);
+    })
+    .join("\n");
+  return Bun.spawnSync(["bash", "-c", `${functions}\n${body}`, "fixture", ...args], {
+    env: { ...process.env, ...env },
+  });
+}
+
+test("review finding 1: a retried BOOT retains both observer starts and the first attempt's bad records for collection", () => {
+  const root = join(work, `retry-logs-${runs++}`);
+  const logs = join(root, "harness", "logs");
+  const output = join(root, "out");
+  mkdirSync(logs, { recursive: true });
+  mkdirSync(join(output, "logs"), { recursive: true });
+  const fixture = JSON.parse(
+    readFileSync(
+      join(import.meta.dir, "../internal/dispatch/longtx/testdata/cloud-logging-export.json"),
+      "utf8"
+    )
+  ) as {
+    resource: { labels: { pod_name: string } };
+    textPayload: string;
+  }[];
+  const first = fixture
+    .filter((line) => line.resource.labels.pod_name === "dispatch-hardening-pod")
+    .map((line) => line.textPayload)
+    .join("\n");
+  const second = fixture
+    .filter((line) => line.resource.labels.pod_name === "dispatch-quiet-pod")
+    .map((line) => line.textPayload)
+    .join("\n");
+  const log = join(root, "fixture.log");
+  const library = join(root, "lib.sh");
+  const script = join(root, "boot.sh");
+  writeFileSync(
+    library,
+    `
+baseline_read_listen_limit() { :; }
+baseline_read_extra_env() { :; }
+baseline_boot() {
+  cat "$ST_FIXTURE_LOG" >"$baseline_work/logs/$1.log"
+  baseline_boot_pid=""
+  baseline_boot_url="http://127.0.0.1:1"
+}
+`
+  );
+  const env = {
+    ST_BOOT_LIB: library,
+    ST_BOOT_WORKSPACE: root,
+    ST_BOOT_WORK: join(root, "harness"),
+    ST_BOOT_TOKEN: "",
+    ST_BOOT_SIGNIN_KEY: "",
+    ST_BOOT_LISTEN_LIMIT: "1",
+    ST_BOOT_EXTRA_ENV: "",
+    ST_BOOT_BINARY: "/bin/echo",
+    ST_BOOT_DATABASE_URL: "",
+    ST_FIXTURE_LOG: log,
+  };
+  const made = recipeShell(["st_write_boot_script"], 'st_write_boot_script "$1"', [script], env);
+  expect(made.exitCode).toBe(0);
+  writeFileSync(log, first);
+  expect(Bun.spawnSync(["bash", script, "boot-parent-status-fix"], { env }).exitCode).toBe(0);
+  writeFileSync(log, second);
+  expect(Bun.spawnSync(["bash", script, "boot-parent-status-fix"], { env }).exitCode).toBe(0);
+  const collected = recipeShell(
+    ["st_copy_server_logs"],
+    `
+declare -A st_log_names=()
+baseline_work="$1"
+st_out="$2"
+st_copy_server_logs
+`,
+    [join(root, "harness"), output],
+    env
+  );
+  expect(collected.exitCode).toBe(0);
+  expect(
+    readFileSync(join(output, "logs/boot-parent-status-fix-paused-attempt-1.log"), "utf8")
+  ).toBe(first);
+  expect(readFileSync(join(output, "logs/boot-parent-status-fix.log"), "utf8")).toBe(second);
+  expect(first).toContain('msg="dispatch: transaction observer started"');
+  expect(second).toContain('msg="dispatch: transaction observer started"');
+  expect(first).toContain('msg="dispatch: transaction open longer than 5s"');
+  expect(first).toContain('msg="dispatch: transaction observation incomplete"');
+  // Commands reuse the same preservation path; observer-bearing command logs are R3 sources too.
+  writeFileSync(join(logs, "command-project-owner.log"), "first command\n");
+  expect(
+    Bun.spawnSync(
+      ["bash", script, "command-project-owner", "--command", "project-owner", "LW", "fixture"],
+      { env }
+    ).exitCode
+  ).toBe(0);
+  expect(readFileSync(join(logs, "command-project-owner-paused-attempt-1.log"), "utf8")).toBe(
+    "first command\n"
+  );
+});
+
+test("the boot script runs restore-answered-asks for one project under its own application name, and refuses any other shape", () => {
+  const root = join(work, `restore-command-${runs++}`);
+  const harness = join(root, "harness");
+  mkdirSync(join(harness, "logs"), { recursive: true });
+  // The binary stands in for envoy-dispatch: it prints the name and the database it was given.
+  const binary = join(root, "envoy-dispatch");
+  writeFileSync(binary, `#!/bin/sh\nprintf '%s|%s|%s\\n' "$PGAPPNAME" "$DATABASE_URL" "$*"\n`);
+  chmodSync(binary, 0o755);
+  const library = join(root, "lib.sh");
+  writeFileSync(library, "baseline_read_listen_limit() { :; }\nbaseline_read_extra_env() { :; }\n");
+  const script = join(root, "boot.sh");
+  const env = {
+    ST_BOOT_LIB: library,
+    ST_BOOT_WORKSPACE: root,
+    ST_BOOT_WORK: harness,
+    ST_BOOT_TOKEN: "",
+    ST_BOOT_SIGNIN_KEY: "",
+    ST_BOOT_LISTEN_LIMIT: "1",
+    ST_BOOT_EXTRA_ENV: "",
+    ST_BOOT_BINARY: binary,
+    ST_BOOT_DATABASE_URL: "postgres://fixture",
+  };
+  expect(
+    recipeShell(["st_write_boot_script"], 'st_write_boot_script "$1"', [script], env).exitCode
+  ).toBe(0);
+  const name = "command-decisions-restore-issue";
+  const ran = Bun.spawnSync(
+    ["bash", script, name, "--command", "restore-answered-asks", "--project", "LWABCDEF"],
+    { env }
+  );
+  expect(ran.exitCode).toBe(0);
+  expect(readFileSync(join(harness, "logs", `${name}.log`), "utf8")).toBe(
+    "short-transactions-restore-answered-asks|postgres://fixture|restore-answered-asks --project LWABCDEF\n"
+  );
+  for (const args of [
+    ["restore-answered-asks", "LWABCDEF"],
+    ["restore-answered-asks", "--project", "LWABCDEF", "--dry-run"],
+    ["convert-decisions", "--project", "LWABCDEF"],
+  ]) {
+    expect(
+      Bun.spawnSync(["bash", script, "command-refused", "--command", ...args], { env }).exitCode
+    ).toBe(2);
+  }
+});
+
+test("an R3 confirmed-long record fails the head whichever source log, a preserved paused attempt's included, holds it", () => {
+  const c = retriedRun("edit-owner", () => {});
+  c.r3 = {
+    Transactions: [
+      {
+        ...r3Of(headTry(sites().findIndex((site) => site.id === "edit-owner")) as Tx),
+        Source: "boot-edit-owner-paused-attempt-1.log",
+      },
+    ],
+  };
+  const result = analyze(writeRun(c), "head");
+  expect(result.failures).toContainEqual(
+    expect.stringMatching(/^R3 confirmed an? owner-lock transaction long/)
+  );
+});
+
+test("an R3 coverage record fails the head whichever source log, a preserved paused attempt's included, holds it", () => {
+  const c = retriedRun("edit-owner", () => {});
+  c.r3 = {
+    Coverage: [
+      {
+        Source: "boot-edit-owner-paused-attempt-1.log",
+        Kind: "coverage",
+        Reason: "unresolved",
+      },
+    ],
+  };
+  const result = analyze(writeRun(c), "head");
+  expect(result.failures.join("\n")).toContain("R3 reports 1 coverage records");
+});
+
+test("review finding 4 (v18 review): R3 receives preserved serving logs and observed command logs, but lists unobserved commands separately", () => {
+  const root = join(work, `r3-sources-${runs++}`);
+  const out = join(root, "out");
+  mkdirSync(join(out, "logs"), { recursive: true });
+  for (const name of [
+    "boot1.log",
+    "measured.log",
+    "boot-parent-status-fix.log",
+    "boot-parent-status-fix-paused-attempt-1.log",
+    "boot-edit-owner-contention-paused-attempt-2.log",
+    "command-project-owner.log",
+    "command-project-owner-paused-attempt-1.log",
+  ])
+    writeFileSync(join(out, "logs", name), `${name}\n`);
+  for (const name of ["command-observed.log", "command-observed-paused-attempt-1.log"])
+    writeFileSync(
+      join(out, "logs", name),
+      name.includes("paused")
+        ? '{"msg": "dispatch: transaction observer started", "process": "command"}\n'
+        : 'time=2026-12-10T00:00:00Z level=INFO msg="dispatch: transaction observer started" process=command\n'
+    );
+  // The reader stands in for R3's: it records the arguments of each call, one per line.
+  const reader = join(root, "reader.sh");
+  writeFileSync(
+    reader,
+    `#!/bin/sh\nprintf '%s\\n' "$@" >>"${join(root, "calls.txt")}"\nprintf '%s\\n' '{}'\n`
+  );
+  chmodSync(reader, 0o755);
+  const ran = recipeShell(
+    ["st_r3_drive_readings", "st_r3_reading"],
+    'st_log() { :; }\nst_die() { printf "%s\\n" "$*" >&2; exit 1; }\nst_out="$1"\nst_work="$1"\nst_ts="$3"\nst_r3_drive_readings "$2" 2026-12-10T00:00:00Z 2026-12-10T00:01:00Z 2026-12-10T00:01:00Z 2026-12-10T00:02:00Z',
+    [out, reader, SCRIPT],
+    {}
+  );
+  expect(ran.exitCode).toBe(0);
+  const calls = readFileSync(join(root, "calls.txt"), "utf8").split("\n");
+  // Each of the two readings runs the reader twice (JSON, then text), each over every source.
+  for (const name of [
+    "boot1.log",
+    "measured.log",
+    "boot-parent-status-fix.log",
+    "boot-parent-status-fix-paused-attempt-1.log",
+    "boot-edit-owner-contention-paused-attempt-2.log",
+    "command-observed.log",
+    "command-observed-paused-attempt-1.log",
+  ])
+    expect(calls.filter((arg) => arg === join(out, "logs", name)).length).toBeGreaterThanOrEqual(4);
+  expect(calls.some((arg) => arg.includes("command-project-owner"))).toBe(false);
+  expect(JSON.parse(readFileSync(join(out, "r3-sources.json"), "utf8"))).toMatchObject({
+    sources: {
+      command: ["logs/command-observed-paused-attempt-1.log", "logs/command-observed.log"],
+    },
+    not_sources: {
+      command: [
+        "logs/command-project-owner-paused-attempt-1.log",
+        "logs/command-project-owner.log",
+      ],
+      reason: "no R3 observer",
+    },
+  });
+  for (const name of ["r3-cold", "r3"])
+    expect(readFileSync(join(out, `${name}.status`), "utf8")).toBe("0\n");
+});
+
+/**
+ * Replay native R3 verdict fixtures at the reader boundary only if the shell supplied their source
+ * log. The selector and the final analysis are the actual recipe code; R3 parsing itself belongs
+ * to longtx's real-log tests. This lets a missing source cause a false pass in the negative control.
+ */
+function analyzeSelectedR3Source(kind: "observed-command" | "unobserved-command" | "serving") {
+  const name = kind === "serving" ? "boot-unobserved.log" : `command-${kind}-paused-attempt-1.log`;
+  const source = `logs/${name}`;
+  const waiter = headTry(sites().findIndex((planned) => planned.id === "decisions-restore-issue"));
+  if (waiter === null) throw new Error("the restore drive has no waiter fixture");
+  const dir = writeRun({
+    r3:
+      kind === "observed-command"
+        ? { Transactions: [{ ...r3Of(waiter), Source: source }] }
+        : { Coverage: [{ Source: source, Kind: "coverage", Reason: "no observer start" }] },
+  });
+  const root = join(work, `r3-selected-${runs++}`);
+  mkdirSync(root);
+  mkdirSync(join(dir, "logs"), { recursive: true });
+  for (const serving of ["boot1.log", "measured.log"])
+    writeFileSync(
+      join(dir, "logs", serving),
+      'time=2026-12-10T00:00:00Z level=INFO msg="dispatch: transaction observer started" process=serving\n'
+    );
+  writeFileSync(
+    join(dir, source),
+    kind === "observed-command"
+      ? 'time=2026-12-10T00:00:00Z level=INFO msg="dispatch: transaction observer started" process=command\n'
+      : "operator output with no observer\n"
+  );
+  const bad = readFileSync(join(dir, "r3.json"), "utf8");
+  writeFileSync(join(root, "selected.json"), bad);
+  writeFileSync(
+    join(root, "clean.json"),
+    JSON.stringify({ ...JSON.parse(bad), Pass: true, Transactions: [], Coverage: [] })
+  );
+  writeFileSync(join(root, "cold.json"), readFileSync(join(dir, "r3-cold.json")));
+  const reader = join(root, "reader.sh");
+  writeFileSync(
+    reader,
+    `#!/bin/sh
+if [ "$3" = cold-fixture ]; then cat "${join(root, "cold.json")}"; exit 0; fi
+for arg do
+  if [ "$arg" = "${join(dir, source)}" ]; then cat "${join(root, "selected.json")}"; exit 1; fi
+done
+cat "${join(root, "clean.json")}"
+`
+  );
+  chmodSync(reader, 0o755);
+  const collected = recipeShell(
+    ["st_r3_drive_readings", "st_r3_reading"],
+    'st_log() { :; }\nst_die() { printf "%s\\n" "$*" >&2; exit 1; }\nst_out="$1"\nst_work="$2"\nst_ts="$3"\nst_r3_drive_readings "$4" cold-fixture cold-end measured-fixture measured-end',
+    [dir, root, SCRIPT, reader],
+    {}
+  );
+  expect(collected.exitCode).toBe(0);
+  const inventory = JSON.parse(readFileSync(join(dir, "r3-sources.json"), "utf8"));
+  const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+  run.r3_sources = inventory;
+  writeFileSync(join(dir, "run.json"), JSON.stringify(run));
+  return { inventory, source, result: analyze(dir, "head") };
+}
+
+test("an observed command's confirmed-long R3 record is forwarded and fails the run", () => {
+  const { source, inventory, result } = analyzeSelectedR3Source("observed-command");
+  expect(inventory.sources.command).toContain(source);
+  expect(result.failures).toContainEqual(
+    expect.stringMatching(/^R3 confirmed an? owner-lock transaction long/)
+  );
+  expect(result.verdict).toBe("fail");
+  expect(result.exit).toBe(1);
+});
+
+test("an unobserved operator command is listed as no R3 observer and creates no coverage failure", () => {
+  const { source, inventory, result } = analyzeSelectedR3Source("unobserved-command");
+  expect(inventory.sources.command).toEqual([]);
+  expect(inventory.not_sources).toEqual({ command: [source], reason: "no R3 observer" });
+  expect(result.failures).toEqual([]);
+  expectProtectedPathsPass(result);
+});
+
+test("a serving process with no observer start remains an R3 source and fails coverage", () => {
+  const { source, inventory, result } = analyzeSelectedR3Source("serving");
+  expect(inventory.sources.serving).toContain(source);
+  expect(inventory.not_sources.command).toEqual([]);
+  expect(result.failures.join("\n")).toContain("R3 reports 1 coverage records");
+  expect(result.verdict).toBe("fail");
+  expect(result.exit).toBe(1);
+});
+
+test("review finding 6: a clock record without its final counts is not complete evidence", () => {
+  const result = analyze(writeRun({ clock: { gaps: [], truncated: true } }), "head");
+  expect(result.failures.join("\n")).toContain("clock sampler has no final counts");
+});
+
+test("recovery authentication uses a PostgreSQL SCRAM verifier, never plaintext credential DDL", () => {
+  // Independent hashlib/hmac SHA-256 reference for this fixed, non-secret test password and salt.
+  expect(postgresScramVerifier("test-password", Buffer.from("fixed-test-salt"))).toBe(
+    "SCRAM-SHA-256$4096:Zml4ZWQtdGVzdC1zYWx0$t9UsBPKG4u0bu1u1dvI4Xpnk1SvZuSVZ0Zkre/3/Ywo=:RMi/amGohXc+hUOyC4l682mTlXB7jrzPf3Gb+WfxnpI="
+  );
+});
+
+test("v18: emulation records distinct HNSW and document_search GIN evidence without claiming a Cloud SQL failover", () => {
+  const result = analyzeCold(writeRun({ coldCase: { case: "failover" } }), "head");
+  expect(result.failures).toEqual([]);
+  expect(result.cold_case).toMatchObject({
+    interpretation: "owner's accepted emulation stand-in; not an observed Cloud SQL failover",
+    failover_margin_ms: 2500,
+    judged_window: { from: new Date(COLD_START / 1000).toISOString() },
+    relation_cases: {
+      hnsw_insert_limits: expect.arrayContaining([expect.objectContaining({ method: "hnsw" })]),
+      version_insert_gin_setting: expect.arrayContaining([
+        expect.objectContaining({ method: "gin", options: ["fastupdate=off"] }),
+      ]),
+    },
+  });
+});
+
+/** This transaction's ordinary sampling lifetime upper bound is 2450 ms before the one change. */
+const MARGIN_TX: Tx = {
+  pid: 2902,
+  vxid: "29/2",
+  from: COLD_START + 0.25 * S,
+  to: COLD_START + 2.55 * S,
+  query: "select 1 from issues where key = $1",
+};
+
+for (const bound of [2499, 2500, 2501]) {
+  test(`v18: a ${bound} ms lifetime upper bound ${bound < 2500 ? "passes" : "fails"} the strict emulated-failover margin`, () => {
+    const result = analyzeCold(
+      writeRun({
+        coldCase: { case: "failover" },
+        transactions: [MARGIN_TX],
+        sampleTime: (time) => {
+          if (time === MARGIN_TX.from - 0.05 * S)
+            return time - Math.min(50_000, (bound - 2450) * 1000);
+          if (bound > 2500 && time === MARGIN_TX.to + 0.1 * S) return time + 1000;
+          return time;
+        },
+      }),
+      "head"
+    );
+    if (bound < 2500) expect(result.failures).toEqual([]);
+    else expect(result.failures.join("\n")).toContain(`lifetime upper bound ${bound} ms`);
+    expect(result.exit).toBe(bound < 2500 ? 0 : 1);
+  });
+}
+
+test("v18: an untied observed 2.7 s server transaction fails without a fabricated R3 long record", () => {
+  const result = analyzeCold(
+    writeRun({
+      coldCase: { case: "failover" },
+      transactions: [{ ...MARGIN_TX, to: MARGIN_TX.from + 2.7 * S }],
+    }),
+    "head"
+  );
+  expect(result.failures.join("\n")).toContain("emulated failover margin:");
+  expect(result.failures.join("\n")).toContain("observed age 2700 ms");
+  expect(result.failures.join("\n")).not.toContain("R3 confirmed");
+});
+
+test("v18: restart still permits the same 2.7 s transaction below its unchanged 5 s bound", () => {
+  const result = analyzeCold(
+    writeRun({
+      coldCase: { case: "restart" },
+      transactions: [{ ...MARGIN_TX, to: MARGIN_TX.from + 2.7 * S }],
+    }),
+    "head"
+  );
+  expect(result.failures).toEqual([]);
+});
+
+test("v18: a hidden upper bound of 2.5 s fails without an observed 2.5 s age", () => {
+  const from = COLD_START + 2.4 * S;
+  const gap = { from, to: from + 0.3 * S };
+  const result = analyzeCold(
+    writeRun({
+      coldCase: { case: "failover" },
+      missedSamples: gap,
+      clock: { gaps: [gap] },
+      extraTimeUs: 3 * S,
+      transactions: [{ ...MARGIN_TX, from: from - 2.15 * S, to: from }],
+    }),
+    "head"
+  );
+  expect(result.failures.join("\n")).toContain("emulated failover margin:");
+  expect(result.failures.join("\n")).toContain("observed age 2150 ms");
+  expect(result.v12?.node_pauses).toContainEqual(
+    expect.objectContaining({
+      hidden: expect.arrayContaining([
+        expect.objectContaining({
+          observed_age_last_seen_ms: 2150,
+          lifetime_upper_bound_ms: 2500,
+        }),
+      ]),
+    })
+  );
+  expect(result.failures.join("\n")).not.toContain("counts as open more than 5 s");
+});
+
+test("v18: a transaction before client release is not hidden by moving the margin to release", () => {
+  const result = analyzeCold(
+    writeRun({
+      coldCase: {
+        case: "failover",
+        recoverySnapshot: (snapshot) => {
+          snapshot.snapshot_started_us = COLD_START + 0.2 * S;
+          snapshot.snapshot_completed_us = COLD_START + 3 * S;
+          snapshot.client_release_us = COLD_START + 3.1 * S;
+          snapshot.release_verified_us = COLD_START + 3.2 * S;
+          snapshot.other_sessions_before = [{ pid: MARGIN_TX.pid }];
+        },
+      },
+      transactions: [{ ...MARGIN_TX, from: COLD_START + 0.05 * S, to: COLD_START + 2.75 * S }],
+    }),
+    "head"
+  );
+  expect(result.failures.join("\n")).toContain("emulated failover margin:");
+  expect(result.exit).toBe(1);
+});
+
+for (const [name, change] of [
+  [
+    "an admitted real-login probe",
+    (snapshot: RecoverySnapshot) => {
+      if (snapshot.probes[0]) snapshot.probes[0].blocked = false;
+    },
+  ],
+  [
+    "a concurrent session",
+    (snapshot: RecoverySnapshot) => {
+      snapshot.other_sessions_after = [{ pid: 99 }];
+    },
+  ],
+  [
+    "a general trust rule",
+    (snapshot: RecoverySnapshot) => {
+      if (snapshot.rules[3]) snapshot.rules[3].auth_method = "trust";
+    },
+  ],
+  [
+    "release before snapshot completion",
+    (snapshot: RecoverySnapshot) => {
+      snapshot.snapshot_completed_us = CLIENT_RELEASE + 1;
+    },
+  ],
+  [
+    "a first counter read after release",
+    (snapshot: RecoverySnapshot) => {
+      snapshot.statements_completed_us = CLIENT_RELEASE + 1;
+    },
+  ],
+  [
+    "an un-restored configuration",
+    (snapshot: RecoverySnapshot) => {
+      snapshot.hba_restored_sha256 = "c".repeat(64);
+    },
+  ],
+  [
+    "an extra prewarm",
+    (snapshot: RecoverySnapshot) => {
+      snapshot.prewarms = ["embeddings_cosine"];
+    },
+  ],
+] as const) {
+  test(`v18: ${name} makes the emulation incomplete`, () => {
+    const result = analyzeCold(
+      writeRun({
+        coldCase: { case: "failover", recoverySnapshot: change },
+      }),
+      "head"
+    );
+    expect(result.verdict).toBe("incomplete");
+    expect(result.exit).toBe(1);
+  });
+}
+
+test("v18: a missing isolated snapshot is no emulated failover evidence", () => {
+  const result = analyzeCold(
+    writeRun({ coldCase: { case: "failover", recoverySnapshot: null } }),
+    "head"
+  );
+  expect(result.cold_case).toMatchObject({
+    incomplete: [expect.stringMatching(/isolated post-recovery buffer snapshot is missing/)],
+  });
+  expect(result.exit).toBe(1);
+});
+
+test("v18: whole-database mincore tolerance cannot hide a resident target file", () => {
+  const result = analyzeCold(
+    writeRun({
+      coldCase: {
+        case: "failover",
+        residency: {
+          relation_files: recoverySnapshot().relations.map((relation) => ({
+            relation: relation.relation,
+            pages: 100,
+            resident_after: relation.relation === "document_search_vector" ? 1 : 0,
+          })),
+        },
+      },
+    }),
+    "head"
+  );
+  expect(result.cold_case?.incomplete).toContainEqual(
+    expect.stringMatching(/mincore does not show every named/)
+  );
+});
+
+test("v18: accidental failover priming is rejected rather than hidden outside the counter pair", () => {
+  const result = analyzeCold(
+    writeRun({
+      coldCase: { case: "failover", primedCalls: 1 },
+    }),
+    "head"
+  );
+  expect(result.cold_case?.incomplete).toContainEqual(
+    expect.stringMatching(/the emulated failover ran a priming\/planning warm-up/)
+  );
+});
+
+test("v18: an absent pre-prime entry remains nonpassing even if a later prime could create it", () => {
+  const result = analyzeCold(
+    writeRun({
+      coldCase: { case: "failover" },
+      measuredStartStatements: [],
+    }),
+    "head"
+  );
+  expect(result.pressure.time_per_block_read.measured_window.valid).toBe(false);
+  expect(result.exit).toBe(1);
+});
+
+test("a site's cleanup exception is recorded without discarding later cleanups or later site records", async () => {
+  const n = sites().findIndex((planned) => planned.id === "edit-owner");
+  const record = wait(site("edit-owner"), [headTry(n) as Tx]);
+  let laterCleanup = false;
+  await runSiteCleanups(record, [
+    () => {
+      throw new Error("cannot call populate_composite on a scalar");
+    },
+    () => {
+      laterCleanup = true;
+    },
+  ]);
+  expect(laterCleanup).toBe(true);
+  expect(record.failures).toContain(
+    "site cleanup failed: cannot call populate_composite on a scalar"
+  );
+  const result = analyze(
+    writeRun({
+      waits: headWaits().map((other) => (other.id === record.id ? record : other)),
+    }),
+    "head"
+  );
+  expect(result.exit).toBe(1);
+  expect(result.lock_waits).toHaveLength(sites().length);
+  expect(result.failures).toEqual([
+    expect.stringMatching(/^moved wait edit-owner was not driven: site cleanup failed:/),
+  ]);
+});
+
+test("an unexplained contention gap is retried but a clean retry cannot erase that coverage failure", () => {
+  const c = retriedRun("edit-owner", () => {});
+  delete c.missedSamples;
+  c.clock = { gaps: [] };
+  const dir = writeRun(c);
+  const final = c.waits?.find((record) => record.id === "edit-owner");
+  const prior = (final?.paused_attempts as WaitRecord[] | undefined)?.[0];
+  if (prior === undefined) throw new Error("the retry fixture has no prior attempt");
+  expect(driveNeedsRetry(prior, pauseInput(dir))).toBe(true);
+  const result = analyze(dir, "head");
+  expect(result.failures.join("\n")).toContain("coverage gap 300 ms");
+  expect(result.failures.join("\n")).toContain("not a node pause proved by every sampler");
+  expect(result.exit).toBe(1);
+});
+
+test("a clock query in flight at the planned stop is classified by its bounded failure time", () => {
+  const at = COLD_STOP + 0.01 * S;
+  const result = analyzeCold(
+    writeRun({
+      coldCase: { case: "restart" },
+      clock: {
+        gaps: [],
+        errors: [
+          {
+            t_us: at,
+            paced: [COLD_STOP - 20_000, COLD_STOP - 20_000, COLD_STOP - 20_000, at],
+            message: "connection ended at the deliberate stop",
+          },
+        ],
+      },
+    }),
+    "head"
+  );
+  expect(result.failures).toEqual([]);
+});
+
+const MEANING_STACK = (caller: string) =>
+  `dispatch/api.(*server).beginSearchScan search.go:1223 < dispatch/api.(*server).beginMeaningScan < dispatch/api.(*server).${caller}`;
+
+/**
+ * This catalog is synthetic test evidence, not a catalog for a real server build or run. It is
+ * written where a drive's generation leaves it, with the generation recorded as having run and the
+ * catalog's sha256 as the drive records it once the generator ends, unless change sets one.
+ */
+function syntheticMeaningCatalog(
+  dir: string,
+  tx: Tx,
+  change: (catalog: MeaningCatalog, run: Record<string, unknown>) => void = () => {}
+): string {
+  const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+  const text = tx.statementRuns?.[0]?.query ?? tx.query;
+  const catalog: MeaningCatalog = {
+    commit: run.server_commit,
+    binary_sha256: run.server_binary_sha256,
+    database: { ...run.database_identity },
+    generator: `synthetic-fixture@${"f".repeat(40)}`,
+    meaning_statement_bound_ms: 15000,
+    entries: [
+      {
+        function: "runMeaningSearch",
+        opened_by: "beginMeaningScan",
+        query_id: tx.statementRuns?.[0]?.queryId ?? tx.queryId ?? "42",
+        text,
+        text_sha256: createHash("sha256").update(text).digest("hex"),
+      },
+    ],
+  };
+  run.meaning_catalog = "meaning-catalog.json";
+  const generation: Record<string, unknown> = {
+    ran: true,
+    command: "synthetic test fixture",
+    command_sha256: "e".repeat(64),
+    status: 0,
+    started_us: T0 + 50_000,
+    ended_us: T0 + 100_000,
+  };
+  run.meaning_catalog_generation = generation;
+  change(catalog, run);
+  const path = join(dir, "meaning-catalog.json");
+  const written = JSON.stringify(catalog);
+  if (!("catalog_sha256" in generation))
+    generation.catalog_sha256 = createHash("sha256").update(written).digest("hex");
+  writeFileSync(path, written);
+  writeFileSync(join(dir, "run.json"), JSON.stringify(run));
+  return path;
+}
+
+function meaningR3(tx: Tx, caller = "runMeaningSearch") {
+  return {
+    ...r3Of(tx, 5100),
+    Path: MEANING_STACK(caller),
+    End: "rollback",
+    LengthMs: Math.round((tx.to - tx.from) / 1000),
+    LengthMinMs: Math.round((tx.to - tx.from) / 1000),
+  };
+}
+
+function meaningCase(tx: Tx, kind: "restart" | "failover" = "failover"): Case {
+  return { coldCase: { case: kind }, extraTimeUs: 10 * S, transactions: [tx] };
+}
+
+test("v18: a catalogued 2.7 s meaning statement is excluded using a lifetime upper bound, not a fabricated R3 record", () => {
+  const tx: Tx = {
+    ...MARGIN_TX,
+    query: MEANING.query,
+    queryId: "42",
+    to: MARGIN_TX.from + 2.7 * S,
+  };
+  const dir = writeRun(meaningCase(tx));
+  syntheticMeaningCatalog(dir, tx);
+  const result = analyzeCold(dir, "head");
+  expect(result.failures).toEqual([]);
+  expect(result.exit).toBe(0);
+  expect(result.meaning_search.deciding_verdict).toBe("pass");
+  expect(result.meaning_search.phases.measured.meaning_search).toMatchObject({
+    count: 1,
+    transactions: [
+      expect.objectContaining({
+        tie: "catalog query_id",
+        ended: "unknown",
+        opening_proved: true,
+        meaning_statement_proved: true,
+        transaction_bound_source: "sampled lifetime upper bound",
+        excluded: true,
+        outside_statement_limit_ms: 2500,
+      }),
+    ],
+  });
+  expect(result.failures.join("\n")).not.toContain("R3 confirmed");
+});
+
+for (const caller of ["runMeaningSearch", "relatedMeaningSearch", "relatedOtherProjects"]) {
+  test(`v18: the R3 beginSearchScan/beginMeaningScan stack from ${caller} also needs its catalogued statement and outside bound`, () => {
+    const tx: Tx = {
+      ...MARGIN_TX,
+      query: MEANING.query,
+      queryId: "42",
+      to: MARGIN_TX.from + 7 * S,
+    };
+    const c = meaningCase(tx);
+    c.r3 = { Transactions: [meaningR3(tx, caller)] };
+    const dir = writeRun(c);
+    syntheticMeaningCatalog(dir, tx);
+    const result = analyzeCold(dir, "head");
+    expect(result.exit).toBe(0);
+    expect(result.meaning_search.phases.measured.meaning_search.transactions).toContainEqual(
+      expect.objectContaining({ tie: "R3 stack", caller, ended: "rollback", excluded: true })
+    );
+  });
+}
+
+test("v18: a proved R3 meaning opening without a catalog stays in the check", () => {
+  const tx: Tx = { ...MARGIN_TX, query: MEANING.query, queryId: "42", to: MARGIN_TX.from + 7 * S };
+  const c = meaningCase(tx);
+  c.r3 = { Transactions: [meaningR3(tx)] };
+  const result = analyzeCold(writeRun(c), "head");
+  expect(result.exit).toBe(1);
+  expect(result.meaning_search.phases.measured.all_other_transactions.transactions).toContainEqual(
+    expect.objectContaining({
+      opening_proved: true,
+      excluded: false,
+      reason: "meaning catalog not supplied",
+    })
+  );
+});
+
+test("v18: an untied transaction overlapping an excluded meaning statement still fails the failover margin", () => {
+  const tx: Tx = {
+    ...MARGIN_TX,
+    query: MEANING.query,
+    queryId: "42",
+    to: MARGIN_TX.from + 2.7 * S,
+  };
+  const c = meaningCase(tx);
+  c.transactions?.push({
+    ...tx,
+    pid: tx.pid + 1,
+    vxid: "29/3",
+    query: "select 1 from issues",
+    queryId: null,
+  });
+  const dir = writeRun(c);
+  syntheticMeaningCatalog(dir, tx);
+  const result = analyzeCold(dir, "head");
+  expect(result.exit).toBe(1);
+  expect(result.meaning_search.phases.measured.meaning_search.count).toBe(1);
+  expect(result.meaning_search.phases.measured.all_other_transactions.count).toBe(1);
+  expect(result.failures.join("\n")).toContain(`pid ${tx.pid + 1}`);
+});
+
+for (const [problem, change] of [
+  [
+    "another commit",
+    (catalog: MeaningCatalog) => {
+      catalog.commit = "a".repeat(40);
+    },
+  ],
+  [
+    "another binary",
+    (catalog: MeaningCatalog) => {
+      catalog.binary_sha256 = "b".repeat(64);
+    },
+  ],
+  [
+    "another database name",
+    (catalog: MeaningCatalog) => {
+      catalog.database.name = "other_db";
+    },
+  ],
+  [
+    "another cluster",
+    (catalog: MeaningCatalog) => {
+      catalog.database.system_identifier = "999";
+    },
+  ],
+  [
+    "another database oid",
+    (catalog: MeaningCatalog) => {
+      catalog.database.oid = "999";
+    },
+  ],
+  [
+    "a missing statement",
+    (catalog: MeaningCatalog) => {
+      catalog.entries = [];
+    },
+  ],
+  [
+    "an invalid text digest",
+    (catalog: MeaningCatalog) => {
+      if (catalog.entries[0]) catalog.entries[0].text_sha256 = "0".repeat(64);
+    },
+  ],
+  [
+    "a keyword opening",
+    (catalog: MeaningCatalog) => {
+      if (catalog.entries[0]) catalog.entries[0].opened_by = "beginKeywordScan";
+    },
+  ],
+] as const) {
+  test(`v18: ${problem} cannot authorize a meaning exclusion`, () => {
+    const tx: Tx = {
+      ...MARGIN_TX,
+      query: MEANING.query,
+      queryId: "42",
+      to: MARGIN_TX.from + 2.7 * S,
+    };
+    const dir = writeRun(meaningCase(tx));
+    syntheticMeaningCatalog(dir, tx, change);
+    const result = analyzeCold(dir, "head");
+    expect(result.exit).toBe(1);
+    expect(result.meaning_search.phases.measured.meaning_search.count).toBe(0);
+    expect(
+      result.meaning_search.phases.measured.all_other_transactions.transactions
+    ).toContainEqual(expect.objectContaining({ excluded: false, reason: expect.any(String) }));
+  });
+}
+
+for (const queryId of [undefined, null, "0", "123"]) {
+  test(`v18: a missing or uncatalogued sampled query_id (${String(queryId)}) stays in`, () => {
+    const tx: Tx = { ...MARGIN_TX, query: MEANING.query, queryId, to: MARGIN_TX.from + 2.7 * S };
+    const dir = writeRun(meaningCase(tx));
+    syntheticMeaningCatalog(dir, { ...tx, queryId: "42" });
+    const result = analyzeCold(dir, "head");
+    expect(result.exit).toBe(1);
+    expect(result.meaning_search.phases.measured.meaning_search.count).toBe(0);
+  });
+}
+
+test("v18: a keyword R3 stack is not rescued by a catalog statement match", () => {
+  const tx: Tx = { ...MARGIN_TX, query: MEANING.query, queryId: "42", to: MARGIN_TX.from + 7 * S };
+  const c = meaningCase(tx);
+  const log = meaningR3(tx);
+  log.Path = log.Path.replace("beginMeaningScan", "beginKeywordScan");
+  c.r3 = { Transactions: [log] };
+  const dir = writeRun(c);
+  syntheticMeaningCatalog(dir, tx);
+  const result = analyzeCold(dir, "head");
+  expect(result.exit).toBe(1);
+  expect(result.meaning_search.phases.measured.all_other_transactions.transactions).toContainEqual(
+    expect.objectContaining({ excluded: false, opening_proved: false })
+  );
+});
+
+for (const [kind, lengthMs, meaningMs, limitMs] of [
+  ["restart", 7200, 2000, 5000],
+  ["failover", 5600, 3000, 2500],
+] as const) {
+  test(`v18: time outside meaning of at least ${lengthMs - meaningMs} ms stays in the ${kind} check`, () => {
+    const tx: Tx = {
+      ...MARGIN_TX,
+      query: MEANING.query,
+      queryId: "42",
+      to: MARGIN_TX.from + lengthMs * 1000,
+      statementRuns: [
+        {
+          from: MARGIN_TX.from,
+          to: MARGIN_TX.from + meaningMs * 1000,
+          queryId: "42",
+          query: MEANING.query,
+        },
+      ],
+    };
+    const c = meaningCase(tx, kind);
+    c.r3 = { Transactions: [meaningR3(tx)] };
+    const dir = writeRun(c);
+    syntheticMeaningCatalog(dir, tx);
+    const result = analyzeCold(dir, "head");
+    expect(result.exit).toBe(1);
+    expect(
+      result.meaning_search.phases.measured.all_other_transactions.transactions
+    ).toContainEqual(
+      expect.objectContaining({
+        excluded: false,
+        outside_statement_limit_ms: limitMs,
+        outside_statement_upper_bound_ms: expect.any(Number),
+        reason: `time outside the meaning statement is not below ${limitMs} ms`,
+      })
+    );
+  });
+}
+
+test("v18: state_change cannot shorten the outside-statement upper bound", () => {
+  const tx: Tx = {
+    ...MARGIN_TX,
+    query: MEANING.query,
+    queryId: "42",
+    to: MARGIN_TX.from + 6 * S,
+    idleStateChangeUs: MARGIN_TX.from + 1.049 * S,
+    statementRuns: [
+      { from: MARGIN_TX.from, to: MARGIN_TX.from + S, queryId: "42", query: MEANING.query },
+    ],
+  };
+  const c = meaningCase(tx, "restart");
+  c.r3 = { Transactions: [meaningR3(tx)] };
+  const dir = writeRun(c);
+  syntheticMeaningCatalog(dir, tx);
+  const result = analyzeCold(dir, "head");
+  expect(result.exit).toBe(1);
+  expect(result.meaning_search.phases.measured.all_other_transactions.transactions).toContainEqual(
+    expect.objectContaining({
+      excluded: false,
+      statement_least_duration_ms: 1000,
+      outside_statement_upper_bound_ms: 5001,
+    })
+  );
+});
+
+test("v18: repeated meaning statements count only their own non-overlapping query_start spans", () => {
+  const tx: Tx = {
+    ...MARGIN_TX,
+    query: MEANING.query,
+    queryId: "42",
+    to: MARGIN_TX.from + 7.2 * S,
+    statementRuns: [
+      { from: MARGIN_TX.from, to: MARGIN_TX.from + S, queryId: "42", query: MEANING.query },
+      {
+        from: MARGIN_TX.from + 6 * S,
+        to: MARGIN_TX.from + 7 * S,
+        queryId: "42",
+        query: MEANING.query,
+      },
+    ],
+  };
+  const c = meaningCase(tx, "restart");
+  c.r3 = { Transactions: [meaningR3(tx)] };
+  const dir = writeRun(c);
+  syntheticMeaningCatalog(dir, tx);
+  const result = analyzeCold(dir, "head");
+  expect(result.exit).toBe(1);
+  expect(result.meaning_search.phases.measured.all_other_transactions.transactions).toContainEqual(
+    expect.objectContaining({
+      excluded: false,
+      statement_least_duration_ms: 2000,
+      outside_statement_upper_bound_ms: 5201,
+    })
+  );
+});
+
+for (const [problem, change] of [
+  [
+    "missing database identity",
+    (_catalog: MeaningCatalog, run: Record<string, unknown>) => {
+      delete run.database_identity;
+    },
+  ],
+  [
+    "missing tested binary digest",
+    (_catalog: MeaningCatalog, run: Record<string, unknown>) => {
+      delete run.server_binary_sha256;
+    },
+  ],
+  [
+    "missing generator provenance",
+    (catalog: MeaningCatalog) => {
+      catalog.generator = "";
+    },
+  ],
+  [
+    "generation after the measured boot",
+    (_catalog: MeaningCatalog, run: Record<string, unknown>) => {
+      (run.meaning_catalog_generation as Record<string, unknown>).ended_us = WINDOW_START + 1;
+    },
+  ],
+  [
+    "a generation not recorded as having run",
+    (_catalog: MeaningCatalog, run: Record<string, unknown>) => {
+      (run.meaning_catalog_generation as Record<string, unknown>).ran = false;
+    },
+  ],
+  [
+    "no catalog sha256 recorded at generation",
+    (_catalog: MeaningCatalog, run: Record<string, unknown>) => {
+      (run.meaning_catalog_generation as Record<string, unknown>).catalog_sha256 = "";
+    },
+  ],
+  [
+    "no meaning statement bound in the catalog",
+    (catalog: MeaningCatalog) => {
+      delete catalog.meaning_statement_bound_ms;
+    },
+  ],
+  [
+    "a catalog statement bound over 15 s",
+    (catalog: MeaningCatalog) => {
+      catalog.meaning_statement_bound_ms = 15001;
+    },
+  ],
+] as const) {
+  test(`v18: ${problem} keeps catalogued transactions in the check`, () => {
+    const tx: Tx = {
+      ...MARGIN_TX,
+      query: MEANING.query,
+      queryId: "42",
+      to: MARGIN_TX.from + 2.7 * S,
+    };
+    const dir = writeRun(meaningCase(tx));
+    syntheticMeaningCatalog(dir, tx, change);
+    const result = analyzeCold(dir, "head");
+    expect(result.meaning_search.catalog.usable).toBe(false);
+    expect(result.meaning_search.catalog.reason).toEqual(expect.any(String));
+    expect(result.meaning_search.phases.measured.meaning_search.count).toBe(0);
+    expect(result.exit).toBe(1);
+  });
+}
+
+test("review finding 5 (v18 review): a catalog file put in place of the generated one authorizes no exclusion", () => {
+  const tx: Tx = {
+    ...MARGIN_TX,
+    query: MEANING.query,
+    queryId: "42",
+    to: MARGIN_TX.from + 2.7 * S,
+  };
+  const dir = writeRun(meaningCase(tx));
+  const path = syntheticMeaningCatalog(dir, tx);
+  // Another run's catalog of the same restored archive: the same commit, binary, database identity
+  // and entries, from another generator build, so a valid catalog in every field but its digest.
+  const replaced = JSON.parse(readFileSync(path, "utf8")) as MeaningCatalog;
+  replaced.generator = `another-run@${"0".repeat(40)}`;
+  writeFileSync(path, JSON.stringify(replaced));
+  const result = analyzeCold(dir, "head");
+  expect(result.meaning_search.catalog.usable).toBe(false);
+  expect(result.meaning_search.catalog.reason).toContain(
+    "is not the one this run's generation recorded"
+  );
+  expect(result.meaning_search.phases.measured.meaning_search.count).toBe(0);
+  expect(result.exit).toBe(1);
+});
+
+test("review finding 5 (v18 review): analyze refuses a --meaning-catalog override", () => {
+  const tx: Tx = {
+    ...MARGIN_TX,
+    query: MEANING.query,
+    queryId: "42",
+    to: MARGIN_TX.from + 2.7 * S,
+  };
+  const dir = writeRun(meaningCase(tx));
+  const path = syntheticMeaningCatalog(dir, tx);
+  const refused = Bun.spawnSync([
+    process.execPath,
+    SCRIPT,
+    "analyze",
+    "--run",
+    dir,
+    "--expect",
+    "head",
+    "--meaning-catalog",
+    path,
+  ]);
+  expect(refused.exitCode).toBe(2);
+  expect(refused.stderr.toString()).toContain("--meaning-catalog is refused");
+  expect(existsSync(join(dir, "analysis.json"))).toBe(false);
+});
+
+/** The api package's test that is also the meaning catalog's generator. */
+const GENERATOR_TEST = "TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID";
+const RUN_SERVER_ADMIN = "postgres://postgres@127.0.0.1:55432/postgres?sslmode=disable";
+const RUN_ADMIN = "postgres://postgres@127.0.0.1:55432/st_head?sslmode=disable";
+const RUN_APP = "postgres://dispatch@127.0.0.1:55432/st_head?sslmode=disable";
+const TESTED_COMMIT = "0123456789abcdef0123456789abcdef01234567";
+const SERVER_SHA256 = "d".repeat(64);
+
+function fileSha256(path: string): string {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+/**
+ * catalogGeneration runs the recipe's own generator as st_drive does, through short-transactions.sh's
+ * functions: st_meaning_catalog_wrapper before the first boot, then st_meaning_catalog_generation
+ * at the hook, with a fake api test binary whose bash body is fake. Its environment names another
+ * storetest server through DISPATCH_TEST_DATABASE_URL_FROM, which the wrapper must drop. It returns
+ * the shell's result and the generation the run records, null where it recorded none.
+ */
+function catalogGeneration(fake: string) {
+  const root = join(work, `catalog-generation-${runs++}`);
+  const out = join(root, "out");
+  const scratch = join(root, "work");
+  mkdirSync(join(out, "logs"), { recursive: true });
+  mkdirSync(scratch);
+  const binary = join(root, "api.test");
+  writeFileSync(binary, `#!/usr/bin/env bash\nset -eu\n${fake}\n`);
+  chmodSync(binary, 0o755);
+  const shell = recipeShell(
+    ["st_sha256", "st_now_us", "st_meaning_catalog_wrapper", "st_meaning_catalog_generation"],
+    `set -euo pipefail
+st_meaning_catalog_test_name=${GENERATOR_TEST}
+st_out=$1 st_work=$2 st_ts=$3
+bun() { "$ST_BUN" "$@"; }
+st_log() { printf 'log: %s\\n' "$*" >&2; }
+st_die() { printf 'die: %s\\n' "$*" >&2; exit 1; }
+st_database_blocks() {
+  printf '{"blks_hit":10,"blks_read":5,"other_client_backends":0,"taken_us":%s}\\n' "$(st_now_us)" >"$2"
+}
+# st_drive's own steps: the generator decided before the first boot, then run at the hook.
+command=""
+if st_meaning_catalog_wrapper "$4" "$st_out/meaning-catalog-generator" "$st_out/logs/meaning-catalog-list.log"; then
+  command="$st_out/meaning-catalog-generator"
+fi
+st_meaning_catalog_generation "$command" "$4" "$(st_sha256 "$4")" "$5" "$6" "$7" "$8" "$9"`,
+    [
+      out,
+      scratch,
+      SCRIPT,
+      binary,
+      RUN_SERVER_ADMIN,
+      RUN_ADMIN,
+      RUN_APP,
+      TESTED_COMMIT,
+      SERVER_SHA256,
+    ],
+    {
+      ST_BUN: process.execPath,
+      FAKE_RECORD: join(root, "fake"),
+      DISPATCH_TEST_DATABASE_URL_FROM: "ANOTHER_STORETEST_SERVER",
+      ANOTHER_STORETEST_SERVER: "postgres://postgres@127.0.0.1:1/other?sslmode=disable",
+    }
+  );
+  const recorded = join(out, "meaning-catalog-generation.json");
+  const generation = existsSync(recorded)
+    ? (JSON.parse(readFileSync(recorded, "utf8")) as Record<string, unknown>)
+    : null;
+  return { root, out, binary, shell, generation };
+}
+
+/** A fake api test binary that lists the generator test and answers each run with body. */
+const listingFake = (body: string) =>
+  `if [[ "$1" == -test.list ]]; then printf '%s\\n' ${GENERATOR_TEST}; exit 0; fi\n${body}`;
+
+test("the recipe's meaning catalog generator maps the recipe's variables to the generator test's and records the test binary's digest apart", () => {
+  const { root, out, binary, shell, generation } = catalogGeneration(
+    // Only the variables the generator test reads; the pod's own DISPATCH_* stay out of the record.
+    listingFake(`env | grep -E '^DISPATCH_(TEST_DATABASE_URL|MEANING_CATALOG_)' >"$FAKE_RECORD.env"
+printf '%s\\n' "$@" >"$FAKE_RECORD.args"
+printf '{"fake":true}\\n' >"$DISPATCH_MEANING_CATALOG_OUT"
+echo "--- PASS: ${GENERATOR_TEST} (fake)"`)
+  );
+  expect(shell.stderr.toString()).not.toContain("die:");
+  expect(shell.exitCode).toBe(0);
+  const environment = Object.fromEntries(
+    readFileSync(join(root, "fake.env"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)])
+  );
+  // The catalog's binary_sha256 is the tested server's, never the test binary's; storetest's
+  // server is the run's, with DISPATCH_TEST_DATABASE_URL_FROM gone.
+  expect(environment).toEqual({
+    DISPATCH_TEST_DATABASE_URL: RUN_SERVER_ADMIN,
+    DISPATCH_MEANING_CATALOG_DATABASE_URL: RUN_ADMIN,
+    DISPATCH_MEANING_CATALOG_OUT: join(out, "meaning-catalog.json"),
+    DISPATCH_MEANING_CATALOG_COMMIT: TESTED_COMMIT,
+    DISPATCH_MEANING_CATALOG_BINARY_SHA256: SERVER_SHA256,
+    DISPATCH_MEANING_CATALOG_GENERATOR: `packages/envoy/internal/dispatch/api ^${GENERATOR_TEST}$ at ${TESTED_COMMIT}`,
+  });
+  expect(readFileSync(join(root, "fake.args"), "utf8").trim().split("\n")).toEqual([
+    "-test.run",
+    `^${GENERATOR_TEST}$`,
+    "-test.v",
+    "-test.timeout=20m",
+  ]);
+  const wrapper = join(out, "meaning-catalog-generator");
+  expect(generation).toMatchObject({
+    ran: true,
+    status: 0,
+    command: wrapper,
+    command_sha256: fileSha256(wrapper),
+    test_binary: binary,
+    test_binary_sha256: fileSha256(binary),
+    catalog_sha256: fileSha256(join(out, "meaning-catalog.json")),
+    blocks_before: expect.objectContaining({ blks_hit: 10, blks_read: 5 }),
+    blocks_after: expect.objectContaining({ blks_hit: 10, blks_read: 5 }),
+  });
+  expect(generation?.test_binary_sha256).not.toBe(SERVER_SHA256);
+  // The kept wrapper holds no credential: the DSNs reach it only through its environment.
+  expect(readFileSync(wrapper, "utf8")).not.toContain("postgres://");
+  expect(readFileSync(join(out, "logs", "meaning-catalog.log"), "utf8")).toContain("--- PASS");
+  expect(readFileSync(join(out, "logs", "meaning-catalog-list.log"), "utf8")).toContain(
+    GENERATOR_TEST
+  );
+});
+
+test("a failing generator leaves no catalog and its status, and every transaction stays in the check", () => {
+  const { out, shell, generation } = catalogGeneration(
+    listingFake(`echo "--- FAIL: ${GENERATOR_TEST} (fake)"\nexit 3`)
+  );
+  expect(shell.exitCode).toBe(0);
+  expect(generation).toMatchObject({ ran: true, status: 3, catalog_sha256: "" });
+  expect(existsSync(join(out, "meaning-catalog.json"))).toBe(false);
+  expect(readFileSync(join(out, "logs", "meaning-catalog.log"), "utf8")).toContain("--- FAIL");
+  // That generation, in a run whose 2.7 s failover transaction R3 ties to beginMeaningScan, and
+  // whose run.json names the catalog a drive with a generator names: nothing is excluded.
+  const tx: Tx = {
+    ...MARGIN_TX,
+    query: MEANING.query,
+    queryId: "42",
+    to: MARGIN_TX.from + 2.7 * S,
+  };
+  const c = meaningCase(tx);
+  c.r3 = { Transactions: [meaningR3(tx)] };
+  const dir = writeRun(c);
+  const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+  run.meaning_catalog = "meaning-catalog.json";
+  run.meaning_catalog_generation = generation;
+  writeFileSync(join(dir, "run.json"), JSON.stringify(run));
+  const result = analyzeCold(dir, "head");
+  expect(result.meaning_search.catalog.usable).toBe(false);
+  expect(result.meaning_search.phases.measured.meaning_search.count).toBe(0);
+  expect(result.meaning_search.phases.measured.all_other_transactions.transactions).toContainEqual(
+    expect.objectContaining({ excluded: false })
+  );
+  expect(result.exit).toBe(1);
+});
+
+test("a test binary of a tree without the generator test runs nothing and records ran false", () => {
+  const { root, out, binary, shell, generation } = catalogGeneration(
+    `if [[ "$1" == -test.list ]]; then exit 0; fi\ntouch "$FAKE_RECORD.ran"`
+  );
+  expect(shell.exitCode).toBe(0);
+  expect(generation).toEqual({
+    ran: false,
+    reason: `the test binary lists no ${GENERATOR_TEST}: the tested tree holds no meaning catalog generator`,
+    test_binary: binary,
+    test_binary_sha256: fileSha256(binary),
+  });
+  expect(existsSync(join(out, "meaning-catalog-generator"))).toBe(false);
+  expect(existsSync(join(root, "fake.ran"))).toBe(false);
+  expect(existsSync(join(out, "logs", "meaning-catalog.log"))).toBe(false);
+  // A binary that cannot list its tests stops the drive, recording nothing.
+  const broken = catalogGeneration("exit 2");
+  expect(broken.shell.exitCode).toBe(1);
+  expect(broken.shell.stderr.toString()).toContain("could not list its tests");
+  expect(broken.generation).toBeNull();
+});
+
+/**
+ * The meaning catalog generator's real output, byte for byte: the api package's
+ * TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID (meaning_scan_catalog_test.go,
+ * the same file at the jj snapshot dc4d0dac it ran at and at 01d80b75) wrote it in Job
+ * linux2878-meaning-catalog-bound-b5s8z for the seeded database meaning_run. That file's comment
+ * gives the command that writes it again.
+ */
+const GENERATED_CATALOG = join(import.meta.dir, "fixtures", "meaning-catalog-generated.json");
+const GENERATED_CATALOG_SHA256 = "735fa447278d955d513427665ae7eeb835f4cbaf0c0a17af3a959d29e2354813";
+
+/**
+ * generatedCatalogRun is a failover run whose 2.7 s transaction ran the real catalog's
+ * runMeaningSearch statement, which R3 ties to beginMeaningScan, with the real catalog where the
+ * run's generation leaves it: as generated, or with only what must be the run's changed (the
+ * tested commit, the server binary's digest and the database identity).
+ */
+function generatedCatalogRun(runIdentity: boolean) {
+  const text = readFileSync(GENERATED_CATALOG, "utf8");
+  expect(createHash("sha256").update(text).digest("hex")).toBe(GENERATED_CATALOG_SHA256);
+  const real = JSON.parse(text) as MeaningCatalog;
+  const search = real.entries.find((entry) => entry.function === "runMeaningSearch");
+  if (search === undefined) throw new Error("the generated catalog has no runMeaningSearch entry");
+  const tx: Tx = {
+    ...MARGIN_TX,
+    query: search.text,
+    queryId: search.query_id,
+    to: MARGIN_TX.from + 2.7 * S,
+  };
+  const c = meaningCase(tx);
+  c.r3 = { Transactions: [meaningR3(tx)] };
+  const dir = writeRun(c);
+  const path = syntheticMeaningCatalog(dir, tx, (catalog) => {
+    const { commit, binary_sha256, database } = catalog;
+    Object.assign(catalog, real, runIdentity ? { commit, binary_sha256, database } : {});
+  });
+  return { real, search, written: JSON.parse(readFileSync(path, "utf8")), dir };
+}
+
+test("the generator's real catalog is usable where only its commit, server digest and database identity are the run's", () => {
+  const { real, search, written, dir } = generatedCatalogRun(true);
+  expect(Object.keys(real)).toEqual([
+    "commit",
+    "binary_sha256",
+    "generator",
+    "database",
+    "meaning_statement_bound_ms",
+    "entries",
+  ]);
+  expect(real.meaning_statement_bound_ms).toBe(15000);
+  expect({
+    ...written,
+    commit: real.commit,
+    binary_sha256: real.binary_sha256,
+    database: real.database,
+  }).toEqual(real);
+  const result = analyzeCold(dir, "head");
+  expect(result.meaning_search.catalog).toMatchObject({ usable: true, reason: null });
+  expect(result.meaning_search.phases.measured.meaning_search.transactions).toContainEqual(
+    expect.objectContaining({
+      excluded: true,
+      tie: "R3 stack",
+      caller: "runMeaningSearch",
+      statement_runs: [expect.objectContaining({ text_sha256s: [search.text_sha256] })],
+    })
+  );
+  expect(result.failures).toEqual([]);
+  expect(result.exit).toBe(0);
+});
+
+test("the generator's real catalog as generated, for another run's commit and database, excludes nothing", () => {
+  const { dir } = generatedCatalogRun(false);
+  const result = analyzeCold(dir, "head");
+  expect(result.meaning_search.catalog).toMatchObject({
+    usable: false,
+    reason: "meaning catalog commit differs from the tested server",
+  });
+  expect(result.meaning_search.phases.measured.meaning_search.count).toBe(0);
+  expect(result.exit).toBe(1);
+});
+
+test("review finding 6 (v18 review): a meaning statement seen active past the 15 s bound plus slack is not excluded", () => {
+  // Seen active for 20 s in a transaction R3 measured at 21 s: only about 1 s lies outside the
+  // statement, under the 2.5 s failover margin, but no statement under a 15 s bound runs 20 s.
+  const tx: Tx = {
+    ...MARGIN_TX,
+    query: MEANING.query,
+    queryId: "42",
+    to: MARGIN_TX.from + 21 * S,
+    statementRuns: [
+      { from: MARGIN_TX.from, to: MARGIN_TX.from + 20 * S, queryId: "42", query: MEANING.query },
+    ],
+  };
+  const c = meaningCase(tx);
+  c.extraTimeUs = 30 * S;
+  c.r3 = { Transactions: [meaningR3(tx)] };
+  const dir = writeRun(c);
+  syntheticMeaningCatalog(dir, tx);
+  const result = analyzeCold(dir, "head");
+  expect(result.exit).toBe(1);
+  expect(result.meaning_search.phases.measured.all_other_transactions.transactions).toContainEqual(
+    expect.objectContaining({
+      excluded: false,
+      reason: expect.stringContaining(
+        "exceeds the 15000 ms statement bound plus 0 ms of accepted node pause inside it and 100 ms of sampling slack"
+      ),
+    })
+  );
+});
+
+test("a meaning statement within the 15 s bound plus slack stays excludable", () => {
+  const tx: Tx = {
+    ...MARGIN_TX,
+    query: MEANING.query,
+    queryId: "42",
+    to: MARGIN_TX.from + 15.5 * S,
+    statementRuns: [
+      { from: MARGIN_TX.from, to: MARGIN_TX.from + 15.05 * S, queryId: "42", query: MEANING.query },
+    ],
+  };
+  const c = meaningCase(tx);
+  c.extraTimeUs = 30 * S;
+  c.r3 = { Transactions: [meaningR3(tx)] };
+  const dir = writeRun(c);
+  syntheticMeaningCatalog(dir, tx);
+  const result = analyzeCold(dir, "head");
+  expect(result.meaning_search.phases.measured.meaning_search.transactions).toContainEqual(
+    expect.objectContaining({ excluded: true, tie: "R3 stack" })
+  );
+});
+
+/**
+ * pausedMeaningStatement analyzes a failover run whose one catalogued meaning statement runs from
+ * MARGIN_TX.from for statementS seconds, in a 15.5 s transaction R3 confirms, with an omitted span
+ * of samples from pause.from to pause.to seconds after the statement's start: in every sampler,
+ * an accepted node pause, or in the clock sampler's alone, a gap no node pause explains. It
+ * returns the analysis and that transaction's attribution, excluded or not.
+ */
+function pausedMeaningStatement(
+  statementS: number,
+  pause: { from: number; to: number },
+  missed: "every sampler" | "clock sampler" = "every sampler"
+) {
+  const tx: Tx = {
+    ...MARGIN_TX,
+    query: MEANING.query,
+    queryId: "42",
+    to: MARGIN_TX.from + 15.5 * S,
+    statementRuns: [
+      {
+        from: MARGIN_TX.from,
+        to: MARGIN_TX.from + statementS * S,
+        queryId: "42",
+        query: MEANING.query,
+      },
+    ],
+  };
+  const gap = { from: MARGIN_TX.from + pause.from * S, to: MARGIN_TX.from + pause.to * S };
+  const c = meaningCase(tx);
+  c.extraTimeUs = 30 * S;
+  if (missed === "every sampler") c.missedSamples = gap;
+  c.clock = { gaps: [gap] };
+  c.r3 = { Transactions: [meaningR3(tx)] };
+  const dir = writeRun(c);
+  syntheticMeaningCatalog(dir, tx);
+  const result = analyzeCold(dir, "head");
+  const { measured } = result.meaning_search.phases;
+  const attribution = [
+    ...measured.meaning_search.transactions,
+    ...measured.all_other_transactions.transactions,
+  ].find((entry) => Array.isArray(entry.statement_runs)) as
+    | {
+        excluded: boolean;
+        tie: string | null;
+        reason: string;
+        statement_runs: { least_duration_ms: number; accepted_pause_ms: number }[];
+      }
+    | undefined;
+  return { result, attribution, run: attribution?.statement_runs[0] };
+}
+
+test("review finding 3 (second v18 review): a bounded statement whose cancel an accepted node pause delayed stays excludable", () => {
+  // Moved for the P3 rule: the pause now starts at the 15 s deadline (it was 14.8 s to 15.1 s), so
+  // all of its common late-wake interval, 15.05 s to 15.2 s, counts. The statement is seen active
+  // for 15.2 s; R3 measured 15.5 s, so about 301 ms lies outside it, under the 2.5 s margin.
+  const { result, attribution, run } = pausedMeaningStatement(15.2, { from: 15, to: 15.2 });
+  expect(result.v12?.node_pauses).toHaveLength(1);
+  expect(attribution).toMatchObject({ excluded: true, tie: "R3 stack" });
+  expect(run?.least_duration_ms).toBeGreaterThan(15100);
+  expect(run?.accepted_pause_ms).toBe(150);
+});
+
+test("P3 (v18 approval): an accepted pause 1 s into a 15.35 s statement cannot delay its cancel, so counts 0 ms", () => {
+  const { result, attribution, run } = pausedMeaningStatement(15.35, { from: 1, to: 1.3 });
+  expect(result.v12?.node_pauses).toHaveLength(1);
+  expect(run?.accepted_pause_ms).toBe(0);
+  expect(attribution?.excluded).toBe(false);
+  expect(attribution?.reason).toContain(
+    "exceeds the 15000 ms statement bound plus 0 ms of accepted node pause inside it"
+  );
+  expect(result.exit).toBe(1);
+});
+
+test("P3 (v18 approval): an accepted pause straddling the 15 s deadline counts only its part after it", () => {
+  // The common late-wake interval runs 14.85 s to 15.1 s; only 15.0 s to 15.1 s is after the deadline.
+  const { result, attribution, run } = pausedMeaningStatement(15.35, { from: 14.8, to: 15.1 });
+  expect(result.v12?.node_pauses).toHaveLength(1);
+  expect(run?.accepted_pause_ms).toBe(100);
+  expect(attribution?.excluded).toBe(false);
+  expect(attribution?.reason).toContain("plus 100 ms of accepted node pause inside it");
+});
+
+test("P3 (v18 approval): an accepted pause after the statement's last sighting counts 0 ms", () => {
+  const { result, attribution, run } = pausedMeaningStatement(15.35, { from: 15.4, to: 15.7 });
+  expect(result.v12?.node_pauses).toHaveLength(1);
+  expect(run?.accepted_pause_ms).toBe(0);
+  expect(attribution?.excluded).toBe(false);
+});
+
+test("P3 (v18 approval): a sampler gap that is no accepted node pause counts 0 ms", () => {
+  // Only the clock sampler misses 15.0 s to 15.3 s: no node pause, so nothing past the bound is allowed.
+  const { result, attribution, run } = pausedMeaningStatement(
+    15.35,
+    { from: 15, to: 15.3 },
+    "clock sampler"
+  );
+  expect(result.v12?.node_pauses).toEqual([]);
+  expect(run?.accepted_pause_ms).toBe(0);
+  expect(attribution?.excluded).toBe(false);
+  expect(result.exit).toBe(1);
+});
+
+test("v18: overlapping statement intervals cannot authorize an exclusion", () => {
+  const tx: Tx = {
+    ...MARGIN_TX,
+    query: MEANING.query,
+    queryId: "42",
+    to: MARGIN_TX.from + 4 * S,
+    statementRuns: [
+      { from: MARGIN_TX.from, to: MARGIN_TX.from + S, queryId: "42", query: MEANING.query },
+      {
+        from: MARGIN_TX.from + 2 * S,
+        to: MARGIN_TX.from + 3 * S,
+        queryStartUs: MARGIN_TX.from + 0.5 * S,
+        queryId: "42",
+        query: MEANING.query,
+      },
+    ],
+  };
+  const dir = writeRun(meaningCase(tx));
+  syntheticMeaningCatalog(dir, tx);
+  const result = analyzeCold(dir, "head");
+  expect(result.exit).toBe(1);
+  expect(result.meaning_search.phases.measured.all_other_transactions.transactions).toContainEqual(
+    expect.objectContaining({
+      excluded: false,
+      reason: "meaning statement intervals overlap or have invalid timestamps",
+    })
+  );
+});
+
+for (const ratio of [3, 5.2]) {
+  test(`the result text reports the actual fixture ratio ${ratio} beside production's 2.58`, () => {
+    const dir = writeRun({ indexBytes: 8192 * 1000 * ratio });
+    const result = analyze(dir, "head");
+    expect(result.pressure.index_to_shared_buffers).toBeCloseTo(ratio);
+    const ratioLine =
+      /fixture embeddings_cosine\/shared_buffers ratio ([0-9.]+), production ([0-9.]+)/.exec(
+        readFileSync(join(dir, "analysis.md"), "utf8")
+      );
+    expect(Number(ratioLine?.[1])).toBeCloseTo(ratio);
+    expect(Number(ratioLine?.[2])).toBeCloseTo(2.58);
+  });
+}
+
+test("server-log collection fails rather than silently accepting an incomplete copy", () => {
+  const root = join(work, `failed-log-copy-${runs++}`);
+  const harness = join(root, "harness");
+  const output = join(root, "output");
+  mkdirSync(join(harness, "logs"), { recursive: true });
+  mkdirSync(output, { recursive: true });
+  writeFileSync(join(harness, "logs/boot-prior.log"), "preserved observer evidence\n");
+  writeFileSync(join(output, "logs"), "not a directory");
+  const result = recipeShell(
+    ["st_copy_server_logs"],
+    `
+declare -A st_log_names=()
+baseline_work="$1"
+st_out="$2"
+st_copy_server_logs
+`,
+    [harness, output],
+    {}
+  );
+  expect(result.exitCode).toBe(1);
+  expect(readFileSync(join(harness, "logs/boot-prior.log"), "utf8")).toBe(
+    "preserved observer evidence\n"
+  );
 });

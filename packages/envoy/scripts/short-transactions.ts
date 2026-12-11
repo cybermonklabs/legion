@@ -33,9 +33,10 @@
 // `envoy-dispatch long-transactions` reads.
 
 import { dlopen, FFIType, ptr } from "bun:ffi";
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, pbkdf2Sync, randomBytes } from "node:crypto";
 import {
   accessSync,
+  appendFileSync,
   closeSync,
   createReadStream,
   createWriteStream,
@@ -45,7 +46,9 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createInterface } from "node:readline";
@@ -78,8 +81,9 @@ const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
   preflight --url URL --token-env NAME --fixture FILE --commit SHA --out FILE [--server-log FILE]
   fills     --log FILE --pid N --limit-s N --out FILE
   sample    --database-env NAME --interval-ms N --out FILE --ready FILE
+  clock-sample --database-env NAME --interval-ms N --out FILE --ready FILE
   load      --url URL --token-env NAME --inputs FILE --fixture FILE --phase cold|measured
-            --out DIR [--revisions FILE] [--until FILE] [--ready FILE]
+            --out DIR [--revisions FILE] [--until FILE] [--ready FILE] [--setup-stop FILE]
   capture   install|remove --database-env NAME --record FILE
   lock-waits --url URL --token-env NAME --database-env NAME --stats-env NAME --inputs FILE
             --fixture FILE --capture FILE --out FILE [--boot-script FILE] [--listener-url URL]
@@ -89,9 +93,12 @@ const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
             [--production-io FILE] [--compared-run DIR]
   page-cache --data DIR --database-oid OID --relations FILE --out FILE
   prime     --database-env NAME --statements FILE --out FILE
+  recovery-barrier --action prepare|snapshot|release|restore --state FILE --out FILE
+                   [--database-env NAME --app-database-env NAME --data DIR]
   manifest  --out FILE [--fingerprint yes] -- KEY:TYPE=VALUE...
-            TYPE is s (string), n (number), lines (a file's lines), json (a file's JSON) or
-            json-member (FILE:MEMBER, one member of a file's JSON object); a dotted KEY nests
+            TYPE is s (string), n (number), b (true or false), lines (a file's lines), json (a
+            file's JSON) or json-member (FILE:MEMBER, one member of a file's JSON object); a
+            dotted KEY nests
   get       --file FILE (--key KEY [--join FIELD] | --keys KEY,...)
 
 Kinds of load: ${KINDS.join(", ")}.
@@ -116,12 +123,14 @@ function main(argv: string[]): Promise<number> {
     preflight: runPreflight,
     fills: runFills,
     sample: runSample,
+    "clock-sample": runClockSample,
     load: runLoad,
     prime: runPrime,
     "lock-waits": runLockWaits,
     capture: runCapture,
     analyze: runAnalyze,
     "page-cache": runPageCache,
+    "recovery-barrier": runRecoveryBarrier,
     manifest: runManifest,
     get: runGet,
   };
@@ -303,6 +312,15 @@ function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
+/** Encode the run's generated ASCII password without putting its plaintext in credential DDL. */
+export function postgresScramVerifier(password: string, salt = randomBytes(16)): string {
+  const salted = pbkdf2Sync(password, salt, 4096, 32, "sha256");
+  const client = createHmac("sha256", salted).update("Client Key").digest();
+  const stored = createHash("sha256").update(client).digest("base64");
+  const server = createHmac("sha256", salted).update("Server Key").digest("base64");
+  return `SCRAM-SHA-256$4096:${salt.toString("base64")}$${stored}:${server}`;
+}
+
 // --- inputs ---------------------------------------------------------------------------------------
 
 /** Inputs are what a baseline run and a head run must share: the shell compares their bytes. */
@@ -384,12 +402,16 @@ const MAX_COLD_S = 3600;
  * the window starts from and each prewarm it runs, with its mode and the blocks it selects. It
  * runs none: a fixture's embeddings_cosine is at least 2.58 times shared_buffers
  * (st_index_ratio), as production's is, and the measured window reads it under that pressure.
+ * The one step that may still read the run's database before the window is a caller's meaning
+ * catalog generator, which each run records whether it ran (Run.meaning_catalog_generation).
  */
 const CACHE_PREPARATION = {
   cold_state:
-    "PostgreSQL as the restore and postgres-start left it, never restarted after; the run's copy made from the fixture by create database with strategy file_copy; then the first boot's migrations, fills and preflight, and the measured boot",
+    "PostgreSQL as the restore and postgres-start left it, never restarted after; the run's copy made from the fixture by create database with strategy file_copy; then the first boot's migrations, fills and preflight, any --meaning-catalog-command, and the measured boot",
   page_cache: "not controlled: neither read nor dropped",
   prewarms: [] as { relation: string; mode: string; blocks: string }[],
+  meaning_catalog_generator:
+    "a --meaning-catalog-command, where the caller gives one, reads the run's database after the first boot's stop and before the measured boot, so it can warm shared_buffers and the page cache; run.json's meaning_catalog_generation records whether it ran, its command and sha256, the catalog's sha256 and the database's block hits and reads around it, and a head that ran one the compared base did not run is held to the base's 0.521 read-share floor",
 } as const;
 
 /** The widest sampling interval: twice it stays within the 100 ms gap the analysis allows. */
@@ -400,6 +422,22 @@ const DEFAULT_SAMPLE_INTERVAL_MS = MAX_SAMPLE_INTERVAL_MS;
 
 /** The widest gap between two samples the analysis accepts, in microseconds. */
 const MAX_GAP_US = 100_000;
+
+/**
+ * Verification v18's bound on the excluded search's meaning statement: it runs under a statement
+ * bound of at most 15 s. The bound itself comes from the catalog (meaning_statement_bound_ms, which
+ * its generator reads from api's searchBounds at the tested commit); a catalog whose bound is
+ * missing or above this one excludes nothing.
+ */
+const MEANING_STATEMENT_BOUND_LIMIT_MS = 15_000;
+
+/**
+ * The slack over the catalog's statement bound a statement run's least duration may show, beside
+ * the accepted node-pause time inside that run's span: one widest accepted sampling gap
+ * (MAX_GAP_US), for the sampler's time beside the server's query_start and for the statement
+ * timeout's cancel reaching the statement.
+ */
+const MEANING_STATEMENT_SLACK_US = MAX_GAP_US;
 
 /** R2's bound: a transaction seen open longer than this is a long transaction. */
 const LONG_US = 5_000_000;
@@ -1304,27 +1342,84 @@ function throttledUs(): number | null {
   return null;
 }
 
-/** selfTicks is this process's own utime plus stime in clock ticks (/proc/self/stat), or null. */
-function selfTicks(): number | null {
-  const stat = readIfPresent("/proc/self/stat");
-  if (stat === undefined) return null;
-  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-  const total = Number(fields[11]) + Number(fields[12]);
-  return Number.isFinite(total) ? total : null;
+/**
+ * ProcessState is what a sampler reads of its own process and its cgroup at each of its reads, so
+ * that a gap between two reads says what held the sampler off: its own CPU time and major page
+ * faults (/proc/self/stat utime, stime and majflt, every thread of the process counted), the
+ * cgroup's CPU-quota throttling (throttledUs), and the cumulative time some task of the container
+ * waited for a CPU, for memory (reclaim, a refault, a cgroup's memory.high or memory.max) and for
+ * I/O, from the cgroup's pressure stall information (cpu.pressure, memory.pressure and io.pressure
+ * `some` totals, microseconds), or the host's where the cgroup has none. Each is null where this
+ * machine does not say.
+ */
+interface ProcessState {
+  selfTicks: number | null;
+  majorFaults: number | null;
+  throttledUs: number | null;
+  cpuStallUs: number | null;
+  memoryStallUs: number | null;
+  ioStallUs: number | null;
+  /** The node's CPU steal (/proc/stat's aggregate steal), in clock ticks. */
+  stealTicks: number | null;
 }
 
-/**
- * cpuStallUs is the cumulative time some task of this container waited for a CPU, from its
- * cgroup's pressure stall information (cpu.pressure's `some` total, microseconds), or the host's
- * where the cgroup has none, or null where neither is there. It rises across a gap exactly while
- * runnable work, the sampler's or another process's, waited for a CPU.
- */
-function cpuStallUs(): number | null {
-  for (const path of ["/sys/fs/cgroup/cpu.pressure", "/proc/pressure/cpu"]) {
+function stallUs(resource: "cpu" | "memory" | "io"): number | null {
+  for (const path of [`/sys/fs/cgroup/${resource}.pressure`, `/proc/pressure/${resource}`]) {
     const match = /^some .*\btotal=(\d+)$/m.exec(readIfPresent(path) ?? "");
     if (match?.[1] !== undefined) return Number(match[1]);
   }
   return null;
+}
+
+function processState(): ProcessState {
+  const stat = readIfPresent("/proc/self/stat");
+  // After the name: state is field 3; majflt is field 12, utime and stime fields 14 and 15.
+  const fields = stat === undefined ? [] : stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  const ticks = Number(fields[11]) + Number(fields[12]);
+  const majorFaults = Number(fields[9]);
+  const steal = Number((readIfPresent("/proc/stat") ?? "").split("\n", 1)[0]?.split(/\s+/)[8]);
+  return {
+    selfTicks: Number.isFinite(ticks) ? ticks : null,
+    majorFaults: Number.isFinite(majorFaults) ? majorFaults : null,
+    throttledUs: throttledUs(),
+    cpuStallUs: stallUs("cpu"),
+    memoryStallUs: stallUs("memory"),
+    ioStallUs: stallUs("io"),
+    stealTicks: Number.isFinite(steal) ? steal : null,
+  };
+}
+
+/**
+ * HeldOff is what held a sampler off across one gap, between two of its ProcessState reads: the
+ * cgroup's throttling, the sampler's own CPU and major faults, the container's CPU, memory and
+ * I/O stalls, and the node's CPU steal, each null where either read does not say. Throttling as
+ * long as the gap names the quota; the sampler's own CPU as long as the gap names its own work (a
+ * garbage collection among it); a major fault or a memory stall across a gap with no CPU of its
+ * own names reclaim or a refault; a CPU stall names CPUs the container's other work had taken;
+ * steal names a hypervisor that ran another guest on the node's CPUs.
+ */
+interface HeldOff {
+  throttled_ms: number | null;
+  self_cpu_ms: number | null;
+  major_faults: number | null;
+  cpu_stall_ms: number | null;
+  memory_stall_ms: number | null;
+  io_stall_ms: number | null;
+  steal_ms: number | null;
+}
+
+function heldOff(before: ProcessState, after: ProcessState, ticks: number | null): HeldOff {
+  const delta = (a: number | null, b: number | null, scale: number) =>
+    a === null || b === null ? null : (b - a) * scale;
+  return {
+    throttled_ms: delta(before.throttledUs, after.throttledUs, 1 / 1000),
+    self_cpu_ms: ticks === null ? null : delta(before.selfTicks, after.selfTicks, 1000 / ticks),
+    major_faults: delta(before.majorFaults, after.majorFaults, 1),
+    cpu_stall_ms: delta(before.cpuStallUs, after.cpuStallUs, 1 / 1000),
+    memory_stall_ms: delta(before.memoryStallUs, after.memoryStallUs, 1 / 1000),
+    io_stall_ms: delta(before.ioStallUs, after.ioStallUs, 1 / 1000),
+    steal_ms: ticks === null ? null : delta(before.stealTicks, after.stealTicks, 1000 / ticks),
+  };
 }
 
 /** GzipLines writes one JSON value a line into a gzip file, waiting whenever the stream is full. */
@@ -1530,6 +1625,7 @@ async function runSample(flags: Flags): Promise<number> {
   await lines.write({
     type: "header",
     version: SAMPLE_VERSION,
+    process_pid: process.pid,
     database: conninfo.dbname,
     interval_ms: intervalMs,
     columns: SAMPLE_COLUMNS,
@@ -1548,29 +1644,20 @@ async function runSample(flags: Flags): Promise<number> {
   let maxGapUs = 0;
   let maxQueryMs = 0;
   let maxPrepareMs = 0;
-  // What held the sampler off across each gap, from the sample that ended it: how late it was sent
-  // and how long its statement took, the cgroup's CPU-quota throttling, the sampler's own CPU time
-  // and the time some task of the container waited for a CPU (cpuStallUs), each null where this
-  // machine does not say. Throttling as long as the gap names the quota; the sampler's own CPU as
-  // long as the gap names its own work; a CPU stall across it names CPUs the container's other
-  // work had taken. The widest gap is kept, and every gap past MAX_GAP_US up to WIDE_GAPS_KEPT.
-  type GapCause = {
-    late_ms: number;
-    query_ms: number;
-    throttled_ms: number | null;
-    self_cpu_ms: number | null;
-    cpu_stall_ms: number | null;
-  };
+  // The summary bounds its diagnostic list; the raw stream keeps every gap's readings.
+  type GapCause = { late_ms: number; query_ms: number } & HeldOff;
   const WIDE_GAPS_KEPT = 200;
   let widest: GapCause | null = null;
   const wideGaps: ({ ended_us: number; gap_ms: number } & GapCause)[] = [];
   let wideGapCount = 0;
-  let lastThrottledUs = throttledUs();
-  let lastSelfTicks = selfTicks();
-  let lastStallUs = cpuStallUs();
+  let lastState = processState();
+  const live = `${out}.live.ndjson`;
+  writeFileSync(live, `${JSON.stringify({ pid: process.pid })}\n`);
   let next = performance.now();
   while (!stopping) {
     try {
+      // When the loop woke for this sample, against when it was due (next), on the Job's clock.
+      const woke = performance.now();
       if (!configured) {
         await configure();
         configured = true;
@@ -1611,12 +1698,13 @@ async function runSample(flags: Flags): Promise<number> {
         t_us: tUs,
         late_ms: Math.round(lateMs * 1000) / 1000,
         query_ms: Math.round(queryMs * 1000) / 1000,
+        // When the sample was due, when the loop woke for it, and when its query was sent and
+        // answered, on the Job's one clock (Verification v12's sampler record, pacedGaps).
+        paced: [jobMicros(next), jobMicros(woke), jobMicros(sent), jobMicros(answered)],
         rows: sampleRows,
       });
       maxPrepareMs = Math.max(maxPrepareMs, performance.now() - answered);
-      const nowThrottledUs = throttledUs();
-      const nowSelfTicks = selfTicks();
-      const nowStallUs = cpuStallUs();
+      const nowState = processState();
       if (samples === 0) {
         firstUs = tUs;
         writeFileSync(ready, `${tUs}\n`);
@@ -1625,30 +1713,30 @@ async function runSample(flags: Flags): Promise<number> {
         const cause: GapCause = {
           late_ms: Math.round(lateMs * 1000) / 1000,
           query_ms: Math.round(queryMs * 1000) / 1000,
-          throttled_ms:
-            nowThrottledUs === null || lastThrottledUs === null
-              ? null
-              : (nowThrottledUs - lastThrottledUs) / 1000,
-          self_cpu_ms:
-            nowSelfTicks === null || lastSelfTicks === null || ticks === null
-              ? null
-              : ((nowSelfTicks - lastSelfTicks) * 1000) / ticks,
-          cpu_stall_ms:
-            nowStallUs === null || lastStallUs === null ? null : (nowStallUs - lastStallUs) / 1000,
+          ...heldOff(lastState, nowState, ticks),
         };
         if (gapUs > maxGapUs) {
           maxGapUs = gapUs;
           widest = cause;
         }
+        // A member of another sampler's pause can itself have a gap at most 100 ms.
+        // Keep every reading in the raw stream, not only the summary's first 200 wide gaps.
+        await lines.write({ type: "held_off", ended_us: tUs, ...cause });
         if (gapUs > MAX_GAP_US) {
           wideGapCount++;
           if (wideGaps.length < WIDE_GAPS_KEPT)
             wideGaps.push({ ended_us: tUs, gap_ms: gapUs / 1000, ...cause });
         }
       }
-      lastThrottledUs = nowThrottledUs;
-      lastSelfTicks = nowSelfTicks;
-      lastStallUs = nowStallUs;
+      appendFileSync(
+        live,
+        `${JSON.stringify({
+          paced: [jobMicros(next), jobMicros(woke), jobMicros(sent), jobMicros(answered)],
+          t_us: tUs,
+          held_off: samples === 0 ? null : heldOff(lastState, nowState, ticks),
+        })}\n`
+      );
+      lastState = nowState;
       lastUs = tUs;
       samples++;
     } catch (error) {
@@ -1681,10 +1769,233 @@ async function runSample(flags: Flags): Promise<number> {
       max_gap_ended_by: widest,
       wide_gap_count: wideGapCount,
       wide_gaps: wideGaps,
+      wide_gaps_omitted: wideGapCount - wideGaps.length,
       writer_peak_pending_bytes: lines.peakPendingBytes,
     })
   );
+  unlinkSync(live);
   return samples > 0 ? 0 : 1;
+}
+
+/**
+ * jobMicros is a performance.now() reading on the Job's one clock, the wall clock in microseconds,
+ * which every sampler's record keeps (Paced).
+ */
+function jobMicros(ms: number): number {
+  return Math.round((performance.timeOrigin + ms) * 1000);
+}
+
+/**
+ * Paced is one sample's record on the Job's one clock, which Verification v12 asks of every
+ * sampler: when the sample was due, when its sampler woke for it, and when its query was sent and
+ * answered, in microseconds. A sampler's gap is the time between two of its consecutive answers.
+ */
+type Paced = [due: number, woke: number, sent: number, answered: number];
+
+/**
+ * runClockSample is the run's second sampler, a process of its own beside runSample's: every
+ * --interval-ms on its own connection it reads the server's clock_timestamp() and nothing else.
+ * It writes to --out, a gzip file of one JSON value a line, a header, each sample as its Paced
+ * record and the server's time ([due, woke, sent, answered, t_us]), each gap's CPU and pressure
+ * readings (a "held_off" line: HeldOff and the answer that ended the gap), every failed query
+ * with its four timestamps, and at its stop (SIGTERM) an "end" line with its counts. With
+ * runSample's samples it is the pair of samplers whose gaps tell a node pause (judgeNodePauses).
+ */
+async function runClockSample(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--database-env", "--interval-ms", "--out", "--ready"]);
+  const conninfo = parseConninfo(secretFrom(flags, "--database-env"));
+  const intervalMs = integer(
+    required(flags, "--interval-ms"),
+    "--interval-ms",
+    10,
+    MAX_SAMPLE_INTERVAL_MS
+  );
+  const out = new GzipLines(required(flags, "--out"));
+  const ready = required(flags, "--ready");
+  const sql = connect(conninfo);
+  let stopping = false;
+  const stop = () => {
+    stopping = true;
+  };
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+  const ticks = clockTicks();
+  await out.write({
+    type: "header",
+    process_pid: process.pid,
+    interval_ms: intervalMs,
+    clock_ticks: ticks,
+  });
+  let samples = 0;
+  let errors = 0;
+  let lastAnswered: number | null = null;
+  let lastState = processState();
+  const live = `${required(flags, "--out")}.live.ndjson`;
+  writeFileSync(live, `${JSON.stringify({ pid: process.pid })}\n`);
+  let next = performance.now();
+  while (!stopping) {
+    const woke = performance.now();
+    const sent = performance.now();
+    try {
+      const rows: { t_us: number }[] =
+        await sql`select (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us`;
+      const answered = performance.now();
+      const nowState = processState();
+      await out.write([
+        jobMicros(next),
+        jobMicros(woke),
+        jobMicros(sent),
+        jobMicros(answered),
+        Math.round(rows[0]?.t_us ?? nowMicros()),
+      ]);
+      if (lastAnswered === null) {
+        writeFileSync(ready, `${jobMicros(answered)}\n`);
+      } else {
+        await out.write({
+          type: "held_off",
+          answered_us: jobMicros(answered),
+          ...heldOff(lastState, nowState, ticks),
+        });
+      }
+      appendFileSync(
+        live,
+        `${JSON.stringify({
+          paced: [jobMicros(next), jobMicros(woke), jobMicros(sent), jobMicros(answered)],
+          held_off: lastAnswered === null ? null : heldOff(lastState, nowState, ticks),
+        })}\n`
+      );
+      lastState = nowState;
+      lastAnswered = answered;
+      samples++;
+    } catch (error) {
+      errors++;
+      await out.write({
+        type: "error",
+        t_us: nowMicros(),
+        paced: [jobMicros(next), jobMicros(woke), jobMicros(sent), jobMicros(performance.now())],
+        message: messageOf(error),
+      });
+    }
+    next += intervalMs;
+    const wait = next - performance.now();
+    if (wait > 0) {
+      await Bun.sleep(wait);
+    } else {
+      next = performance.now();
+    }
+  }
+  await out.write({ type: "end", samples, errors });
+  await out.close();
+  await sql.close();
+  unlinkSync(live);
+  return samples > 0 ? 0 : 1;
+}
+
+/** ClockSamples is what the analysis reads of runClockSample's file (readClockSamples). */
+interface ClockSamples {
+  pid: number | null;
+  samples: Paced[];
+  errors: number;
+  failures: { t_us: number; paced: Paced; message: string }[];
+  ended: boolean;
+  heldOff: ({ answered_us: number } & Partial<HeldOff>)[];
+}
+
+/** readClockSamples reads runClockSample's file, or answers null where the run holds none. */
+async function readClockSamples(path: string): Promise<ClockSamples | null> {
+  if (!existsSync(path)) return null;
+  const read: ClockSamples = {
+    pid: null,
+    samples: [],
+    errors: 0,
+    failures: [],
+    ended: false,
+    heldOff: [],
+  };
+  for await (const line of gzipLines(path)) {
+    const value: unknown = JSON.parse(line);
+    if (Array.isArray(value)) {
+      const [due, woke, sent, answered] = value;
+      if ([due, woke, sent, answered].every((time) => typeof time === "number"))
+        read.samples.push([due, woke, sent, answered]);
+    } else if (member(value, "type") === "header") {
+      const pid = member(value, "process_pid");
+      read.pid = typeof pid === "number" ? pid : null;
+    } else if (member(value, "type") === "held_off") {
+      read.heldOff.push(value as { answered_us: number } & Partial<HeldOff>);
+    } else if (member(value, "type") === "error") {
+      read.failures.push(value as ClockSamples["failures"][number]);
+    } else if (member(value, "type") === "end") {
+      read.errors = Number(member(value, "errors") ?? 0);
+      read.ended = true;
+    }
+  }
+  return read;
+}
+
+/**
+ * LiveSamplerReader consumes only new complete lines of a sampler's temporary timing journal.
+ * The compressed raw stream remains the final evidence. The journal lets the lock-wait phase
+ * use that same evidence before the gzip closes; its memory holds only one drive at a time.
+ */
+class LiveSamplerReader {
+  private offset = 0;
+  private previous: { paced: Paced; t_us?: number; held_off: Partial<HeldOff> | null } | undefined;
+  private pid: number | null = null;
+
+  constructor(private readonly path: string) {}
+
+  private readNew(from: number) {
+    const samples = this.previous === undefined ? [] : [this.previous];
+    const fd = openSync(this.path, "r");
+    try {
+      const bytes = Buffer.alloc(fstatSync(fd).size - this.offset);
+      const count = readSync(fd, bytes, 0, bytes.length, this.offset);
+      const end = bytes.subarray(0, count).lastIndexOf(10);
+      if (end >= 0) {
+        this.offset += end + 1;
+        for (const line of bytes.subarray(0, end).toString().split("\n")) {
+          const value = JSON.parse(line);
+          if (typeof value.pid === "number") this.pid = value.pid;
+          else if (Array.isArray(value.paced)) samples.push(value);
+        }
+      }
+    } finally {
+      closeSync(fd);
+    }
+    this.previous = samples.at(-1);
+    const first = samples.findIndex((sample) => sample.paced[3] >= from);
+    return {
+      pid: this.pid,
+      samples: first < 0 ? samples.slice(-1) : samples.slice(Math.max(0, first - 1)),
+    };
+  }
+
+  async read(from: number, through: number, deadline: number) {
+    const window = this.readNew(from);
+    while ((window.samples.at(-1)?.paced[3] ?? 0) < through) {
+      if (performance.now() >= deadline)
+        throw new Error(`${this.path} has no answer through the drive's final contention read`);
+      await Bun.sleep(MAX_SAMPLE_INTERVAL_MS);
+      const more = this.readNew(from);
+      const last = window.samples.at(-1)?.paced[3] ?? 0;
+      for (const sample of more.samples) {
+        if (sample.paced[3] > last) window.samples.push(sample);
+      }
+    }
+    return window;
+  }
+}
+
+/** Both runtime selection and final analysis use judgeNodePauses, including short member gaps. */
+export function driveNeedsRetry(record: WaitRecord, input: NodePauseInput): boolean {
+  const judgement = judgeNodePauses({ ...input, waits: [record] });
+  return (
+    judgement.drives_again.some((drive) => drive.final) ||
+    allWaitDrives(record).some((drive) =>
+      pacedGaps(drive.contention?.reads ?? []).some((gap) => gap.us > MAX_GAP_US)
+    )
+  );
 }
 
 // --- page-cache -----------------------------------------------------------------------------------
@@ -1760,6 +2071,13 @@ async function runPageCache(flags: Flags): Promise<number> {
   const cluster = tally();
   const database = tally();
   const relations: Record<string, PageCacheTally> = {};
+  const relationFiles: {
+    relation: string;
+    file: string;
+    pages: number;
+    resident_before: number | null;
+    resident_after: number | null;
+  }[] = [];
   const errors: string[] = [];
   let hinted = 0;
   const databaseDir = `${data}/base/${oid}`;
@@ -1799,6 +2117,14 @@ async function runPageCache(flags: Flags): Promise<number> {
       }
       const inDatabase = directory === databaseDir;
       const relation = inDatabase ? relationOf.get(entry.name.split(/[._]/)[0] ?? "") : undefined;
+      if (relation !== undefined)
+        relationFiles.push({
+          relation,
+          file: path.slice(data.length + 1),
+          pages: Math.ceil(size / pageSize),
+          resident_before: before,
+          resident_after: after,
+        });
       const buckets = [cluster, ...(inDatabase ? [database] : [])];
       if (relation !== undefined) {
         const bucket = relations[relation] ?? tally();
@@ -1832,9 +2158,311 @@ async function runPageCache(flags: Flags): Promise<number> {
       cluster,
       database,
       relations,
+      named_relations: named,
+      relation_files: relationFiles,
     })
   );
   return errors.length === 0 && database.files > 0 ? 0 : 1;
+}
+
+/** Private recovery-barrier state never goes in the run's public evidence directory. */
+interface RecoveryBarrierState {
+  data: string;
+  hba: { path: string; text: string };
+  auto: { path: string; text: string; existed: boolean };
+  rules: string;
+  admin: Conninfo;
+  app: Conninfo;
+  snapshot: Conninfo;
+}
+
+export interface RecoverySnapshot {
+  schema: string;
+  data_directory: string;
+  snapshot_role: string;
+  snapshot_pid: number;
+  snapshot_backend_start_us: number;
+  recovery_ready_us: number;
+  postmaster_start_us: number;
+  statements_started_us: number;
+  statements_completed_us: number;
+  snapshot_started_us: number;
+  snapshot_completed_us: number;
+  client_release_us?: number;
+  release_verified_us?: number;
+  hba_before_sha256: string;
+  hba_restored_sha256?: string;
+  auto_before_sha256: string;
+  auto_restored_sha256?: string;
+  recovery_in_progress: boolean;
+  autovacuum: string;
+  autoprewarm: string | null;
+  rules: {
+    type: string;
+    database: string[];
+    user_name: string[];
+    address: string | null;
+    netmask: string | null;
+    auth_method: string;
+    error: string | null;
+  }[];
+  probes: { role: string; blocked: boolean; code: string }[];
+  other_sessions_before: unknown[];
+  other_sessions_after: unknown[];
+  relations: {
+    relation: string;
+    oid: string;
+    filenode: string;
+    method: string | null;
+    table: string;
+    bytes: number;
+    options: string[] | null;
+    blocks: { block: number; fork: number; dirty: boolean; usage_count: number }[];
+    buffers?: number;
+  }[];
+  prewarms: unknown[];
+}
+
+/** Restore exact bytes before any reload can open the barrier, including when PG is stopped. */
+function restoreRecoveryFiles(state: RecoveryBarrierState) {
+  writeFileSync(state.hba.path, state.hba.text);
+  if (state.auto.existed) writeFileSync(state.auto.path, state.auto.text);
+  else if (existsSync(state.auto.path)) unlinkSync(state.auto.path);
+}
+
+/**
+ * The crash kills every old backend. HBA then admits only a random, password-protected snapshot
+ * superuser, with autovacuum disabled in the private cluster. Every other role is rejected,
+ * including when the application and observers share a login. Capture retains rules, rejected
+ * real-login probes and both endpoint censuses. Release records its marker before restoring files.
+ */
+async function runRecoveryBarrier(flags: Flags): Promise<number> {
+  refuseUnknown(flags, [
+    "--action",
+    "--state",
+    "--out",
+    "--database-env",
+    "--app-database-env",
+    "--data",
+  ]);
+  const action = required(flags, "--action");
+  const path = required(flags, "--state");
+  const out = required(flags, "--out");
+  if (action === "prepare") {
+    const admin = parseConninfo(secretFrom(flags, "--database-env"));
+    const app = parseConninfo(secretFrom(flags, "--app-database-env"));
+    const data = realpathSync(required(flags, "--data"));
+    const sql = connect(admin);
+    let saved: RecoveryBarrierState | undefined;
+    try {
+      const rows: { data: string; hba: string }[] = await sql`
+        select current_setting('data_directory') as data, current_setting('hba_file') as hba`;
+      if (realpathSync(rows[0]?.data ?? "") !== data)
+        throw new Error("the recovery barrier's database is not the guarded run cluster");
+      const hba = realpathSync(rows[0]?.hba ?? "");
+      const auto = `${data}/postgresql.auto.conf`;
+      if (
+        !hba.startsWith(`${data}/`) ||
+        (existsSync(auto) && !realpathSync(auto).startsWith(`${data}/`))
+      )
+        throw new Error("the recovery barrier refuses auth/config files outside its own cluster");
+      const user = `st_snapshot_${crypto.randomUUID().replaceAll("-", "")}`;
+      const password = crypto.randomUUID() + crypto.randomUUID();
+      const rules = `local all ${user} scram-sha-256\nhost all ${user} 0.0.0.0/0 scram-sha-256\nhost all ${user} ::0/0 scram-sha-256\nlocal all all reject\nhost all all 0.0.0.0/0 reject\nhost all all ::0/0 reject\n`;
+      saved = {
+        data,
+        hba: { path: hba, text: readFileSync(hba, "utf8") },
+        auto: { path: auto, text: readIfPresent(auto) ?? "", existed: existsSync(auto) },
+        rules,
+        admin,
+        app,
+        snapshot: { ...admin, user, password },
+      };
+      writeFileSync(path, canonical(saved), { mode: 0o600, flag: "wx" });
+      await sql.unsafe(
+        `create role ${user} login superuser password '${postgresScramVerifier(password)}'`
+      );
+      await sql.unsafe("alter system set autovacuum = off");
+      // Expose the existing observation module in this private DB so one exclusive backend
+      // reads both counters and buffers; no production extension or setting is changed.
+      await sql.unsafe("create extension if not exists pg_stat_statements");
+      writeFileSync(hba, rules);
+    } catch (error) {
+      if (saved !== undefined) {
+        restoreRecoveryFiles(saved);
+        await sql.unsafe(`drop role if exists ${saved.snapshot.user}`).catch(() => undefined);
+      }
+      throw error;
+    } finally {
+      await sql.close();
+    }
+    return 0;
+  }
+  if (!["snapshot", "release", "restore"].includes(action))
+    throw new InputError("recovery-barrier --action takes prepare, snapshot, release or restore");
+  const state = readJSON<RecoveryBarrierState>(path);
+  if (action === "restore") restoreRecoveryFiles(state);
+  const sql = connect(state.snapshot);
+  try {
+    if (action === "snapshot") {
+      if (readFileSync(state.hba.path, "utf8") !== state.rules)
+        throw new Error("the exclusive recovery HBA changed before the snapshot");
+      const facts: {
+        pid: number;
+        backend_start_us: number;
+        ready_us: number;
+        postmaster_start_us: number;
+        recovery: boolean;
+        autovacuum: string;
+        autoprewarm: string | null;
+      }[] = await sql`
+        select pg_backend_pid() as pid,
+          (extract(epoch from backend_start) * 1000000)::float8 as backend_start_us,
+          (extract(epoch from clock_timestamp()) * 1000000)::float8 as ready_us,
+          (extract(epoch from pg_postmaster_start_time()) * 1000000)::float8 as postmaster_start_us,
+          pg_is_in_recovery() as recovery, current_setting('autovacuum') as autovacuum,
+          current_setting('pg_prewarm.autoprewarm', true) as autoprewarm
+        from pg_stat_activity where pid = pg_backend_pid()`;
+      const fact = facts[0];
+      if (fact === undefined || fact.recovery || fact.autovacuum !== "off")
+        throw new Error("recovery is incomplete or autovacuum is not excluded");
+      const census = async () =>
+        await sql`
+        select pid, backend_type, usename, datname, application_name
+        from pg_stat_activity where pid <> pg_backend_pid() and datid is not null`;
+      const before = await census();
+      const rules: RecoverySnapshot["rules"] = await sql`
+        select type, database, user_name, address, netmask, auth_method, error
+        from pg_hba_file_rules order by line_number`;
+      const probes: RecoverySnapshot["probes"] = [];
+      for (const conninfo of [state.admin, state.app]) {
+        const probe = connect(conninfo);
+        try {
+          await probe`select 1`;
+          probes.push({ role: conninfo.user, blocked: false, code: "connected" });
+        } catch (error) {
+          const code =
+            [member(error, "errno"), member(error, "code")]
+              .map(String)
+              .find((code) => code === "28000" || code === "28P01") ??
+            String(member(error, "code") ?? "");
+          probes.push({ role: conninfo.user, blocked: code === "28000" || code === "28P01", code });
+        } finally {
+          await probe.close();
+        }
+      }
+      // The actual first counters precede priming and every admitted application session.
+      // A missing entry stays missing; analysis cannot invent zero counters for its pair.
+      const statementsStarted = nowMicros();
+      const statements = await sql`
+        select queryid::text as queryid, userid::text as userid, dbid::text as dbid,
+          toplevel, stats_since::text as stats_since, calls::float8 as calls, total_exec_time, max_exec_time,
+          mean_exec_time, rows::float8 as rows, shared_blks_hit::float8 as shared_blks_hit,
+          shared_blks_read::float8 as shared_blks_read, shared_blk_read_time,
+          case when query ~* '^[[:space:]]*(create|alter)[[:space:]]+role[[:space:]]'
+            then regexp_replace(query, $$password '[^']*'$$, $$password '<redacted>'$$, 'i')
+            else query end as query
+        from pg_stat_statements
+        where dbid = (select oid from pg_database where datname = current_database())
+        order by total_exec_time desc`;
+      const statementsCompleted = nowMicros();
+      writeFileSync(
+        `${out.slice(0, out.lastIndexOf("/"))}/statements-measured-start.json`,
+        canonical(statements)
+      );
+      const started = nowMicros();
+      const relations: { relations: RecoverySnapshot["relations"] }[] = await sql`
+        with targets as (
+          select c.oid, c.relname, c.relam, c.reloptions, c.relname as source_table
+          from pg_class c where c.oid in ('embeddings'::regclass, 'document_search'::regclass)
+          union all
+          select c.oid, c.relname, c.relam, c.reloptions, t.relname
+          from pg_index i join pg_class c on c.oid = i.indexrelid
+          join pg_class t on t.oid = i.indrelid
+          where i.indrelid in ('embeddings'::regclass, 'document_search'::regclass)
+        ), buffers as materialized (
+          select * from pg_buffercache where reldatabase =
+            (select oid from pg_database where datname = current_database())
+        )
+        select json_agg(json_build_object(
+          'relation', t.relname, 'oid', t.oid::text,
+          'filenode', pg_relation_filenode(t.oid)::text, 'table', t.source_table,
+          'method', a.amname, 'options', t.reloptions, 'bytes', pg_relation_size(t.oid),
+          'blocks', (select coalesce(json_agg(json_build_object(
+            'block', b.relblocknumber, 'fork', b.relforknumber, 'dirty', b.isdirty,
+            'usage_count', b.usagecount) order by b.relforknumber, b.relblocknumber), '[]')
+            from buffers b where b.relfilenode = pg_relation_filenode(t.oid))
+        ) order by t.relname) as relations
+        from targets t left join pg_am a on a.oid = t.relam`;
+      const after = await census();
+      const snapshot: RecoverySnapshot = {
+        schema: "short-transactions/recovery-snapshot/v1",
+        data_directory: state.data,
+        snapshot_role: state.snapshot.user,
+        snapshot_pid: fact.pid,
+        snapshot_backend_start_us: fact.backend_start_us,
+        recovery_ready_us: fact.ready_us,
+        snapshot_started_us: started,
+        snapshot_completed_us: nowMicros(),
+        recovery_in_progress: fact.recovery,
+        autovacuum: fact.autovacuum,
+        autoprewarm: fact.autoprewarm,
+        rules,
+        probes,
+        hba_before_sha256: sha256(state.hba.text),
+        auto_before_sha256: sha256(state.auto.text),
+        other_sessions_before: before,
+        other_sessions_after: after,
+        relations: relations[0]?.relations ?? [],
+        prewarms: [],
+        postmaster_start_us: fact.postmaster_start_us,
+        statements_started_us: statementsStarted,
+        statements_completed_us: statementsCompleted,
+      };
+      for (const relation of snapshot.relations) relation.buffers = relation.blocks.length;
+      writeFileSync(out, canonical(snapshot));
+      if (before.length > 0 || after.length > 0 || probes.some((probe) => !probe.blocked))
+        throw new Error("the recovery barrier did not exclude every other database session");
+      return 0;
+    }
+    if (action === "release") {
+      const snapshot = readJSON<RecoverySnapshot>(out);
+      snapshot.client_release_us = nowMicros();
+      writeFileSync(out, canonical(snapshot));
+      restoreRecoveryFiles(state);
+    }
+    const reloadRequestedUs = nowMicros();
+    await sql`select pg_reload_conf()`;
+    const loadedBy = performance.now() + 10_000;
+    while (true) {
+      const loaded: { loaded: boolean }[] = await sql`
+        select pg_conf_load_time() >= to_timestamp(${reloadRequestedUs / 1_000_000}) as loaded`;
+      if (loaded[0]?.loaded) break;
+      if (performance.now() >= loadedBy)
+        throw new Error("the restored recovery configuration was not reloaded");
+      await Bun.sleep(50);
+    }
+  } catch (error) {
+    if (action !== "restore") throw error;
+    if (existsSync(`${state.data}/postmaster.pid`)) throw error;
+  } finally {
+    await sql.close();
+  }
+  const admin = connect(state.admin);
+  try {
+    await admin.unsafe(`drop role if exists ${state.snapshot.user}`);
+    if (action === "release") {
+      const snapshot = readJSON<RecoverySnapshot>(out);
+      snapshot.release_verified_us = nowMicros();
+      snapshot.hba_restored_sha256 = sha256(readFileSync(state.hba.path, "utf8"));
+      snapshot.auto_restored_sha256 = sha256(readIfPresent(state.auto.path) ?? "");
+      writeFileSync(out, canonical(snapshot));
+    }
+    unlinkSync(path);
+  } finally {
+    await admin.close();
+  }
+  return 0;
 }
 
 // --- prime ----------------------------------------------------------------------------------------
@@ -1843,7 +2471,8 @@ async function runPageCache(flags: Flags): Promise<number> {
  * runPrime makes the embedding commit's pg_stat_statements entry stand in a cold case's baseline
  * read without an embedding write: it runs the statement once, as the application role the
  * database environment variable names (Dispatch's), with every parameter NULL, so unnest yields no
- * row, no row is updated, no HNSW insert runs and the index is not read. pg_stat_statements keeps a
+ * row, no row is updated and no HNSW insert runs. Planning can read index metadata.
+ * pg_stat_statements keeps a
  * statement's text with its constants turned into parameters numbered after its own, and a
  * parameter where Dispatch wrote a constant is another queryid. So it prepares the text to learn
  * every parameter's type, then tries each cutoff from none down, the parameters from the cutoff on
@@ -2011,6 +2640,7 @@ async function runLoad(flags: Flags): Promise<number> {
     "--revisions",
     "--until",
     "--ready",
+    "--setup-stop",
   ]);
   const url = required(flags, "--url").replace(/\/+$/, "");
   const bearer = { bearer: secretFrom(flags, "--token-env") };
@@ -2029,6 +2659,11 @@ async function runLoad(flags: Flags): Promise<number> {
   const until = optional(flags, "--until");
   if (until !== undefined && phase !== "measured")
     throw new InputError("--until is the measured load's");
+  const setupStop = optional(flags, "--setup-stop");
+  if (setupStop !== undefined && phase !== "measured")
+    throw new InputError(
+      "--setup-stop is only for a pre-crash setup load, never the validation phase"
+    );
   // --ready gets the load's start, once it is about to send, for a caller that starts work inside it.
   const ready = optional(flags, "--ready");
   if (fixture.fingerprint !== inputs.fixture_fingerprint) {
@@ -2262,7 +2897,8 @@ async function runLoad(flags: Flags): Promise<number> {
     let count = 0;
     for (
       let index = 0;
-      index * intervalMs < durationMs || (until !== undefined && !existsSync(until));
+      (index * intervalMs < durationMs || (until !== undefined && !existsSync(until))) &&
+      (setupStop === undefined || !existsSync(setupStop));
       index++
     ) {
       const wait = startMs + index * intervalMs - performance.now();
@@ -2318,6 +2954,7 @@ async function runLoad(flags: Flags): Promise<number> {
       load_start_us: startUs,
       last_scheduled_us: lastScheduledUs,
       load_end_us: endUs,
+      setup_only: setupStop !== undefined,
       kinds,
       // Each editable document's revision as the load left it, which the next phase starts from.
       revisions: Object.fromEntries(docs.map((state) => [state.doc.artifact_id, state.revision])),
@@ -2381,7 +3018,14 @@ function quantiles(values: number[]): Record<string, number | null> {
  *   flight on another process holds it: a redelivery's claim of the same effect waits for that
  *   transaction (its transactionid), inside its own effect's transaction at the base and in the
  *   rollback-only probes after a 1 ms try at the head (delivery.claimEffect, waitForClaim). The
- *   holder rolls back, so the redelivery's effect is written.
+ *   holder rolls back, so the redelivery's effect is written;
+ * - queue: a document's conditional edit queue lock, "QUEU" and the hashtext of the document's id
+ *   (docs.conditionalEditQueueKey), which a conditional edit's admission takes;
+ * - copy: a project's copy lock, "COPY" and the hashtext of the project's key
+ *   (docs.ProjectCopiesKey), which the close of a block ask on a project's document takes;
+ * - spec-terms: the lock of a root's list of terms, the hashtext of `spec-terms:<root>`
+ *   (api.specTermsKey), which a person's approval of a covered document and the carry of an
+ *   approval to a new version take, on a server with DISPATCH_SPEC_ROOTS.
  */
 type LockKind =
   | "owner"
@@ -2403,7 +3047,15 @@ type LockKind =
   | "priority-rank"
   | "session-owners"
   | "claim"
-  | "change-log";
+  | "change-log"
+  | "queue"
+  | "copy"
+  | "spec-terms"
+  | "observations"
+  | "legion-position"
+  | "legion-setting"
+  | "head-link-read"
+  | "merge-window";
 
 /**
  * Dispatch's owner lock namespace ("OWNR", store.OwnerLockNamespace), the same in the baseline
@@ -2433,6 +3085,22 @@ const BLOCK_INDEX_LEASE = "block-index";
 const REGISTRY_LOCK = "4922524893101311303";
 const REPO_RENAME_NAMESPACE = 0x524e414d;
 
+/**
+ * A conditional edit's admission's lock namespace ("QUEU", docs.conditionalEditQueueLockNamespace,
+ * its second key the hashtext of the document's id) and a project's copy lock namespace ("COPY",
+ * docs.copiedAsksLockNamespace, its second key the hashtext of the project's key), the same in
+ * the baseline build, 605c67fb.
+ */
+const CONDITIONAL_EDIT_QUEUE_NAMESPACE = 0x51554555;
+const COPY_LOCK_NAMESPACE = 0x434f5059;
+
+/**
+ * An installation's check-write budget lock namespace ("MWRT", mergewindow.postBudgetLockClass,
+ * its second key the hashtext of the installation's scope), the same in the baseline build,
+ * 605c67fb.
+ */
+const POST_BUDGET_NAMESPACE = 0x4d575254;
+
 /** HoldStatements are the holder's statements for one advisory lock: take, and give back. */
 interface HoldStatements {
   take: string;
@@ -2450,7 +3118,7 @@ function advisoryHold(key: string, keyed: boolean): HoldStatements {
 }
 
 /** The holder's statements for each advisory lock kind: take, and give back answering `freed`. */
-const HOLDS: Record<Exclude<LockKind, "cursor" | "claim">, HoldStatements> = {
+const HOLDS: Record<Exclude<LockKind, "cursor" | "claim" | RowLockKind>, HoldStatements> = {
   owner: advisoryHold(`${OWNER_LOCK_NAMESPACE}, hashtext($1::text)`, true),
   room: advisoryHold("hashtext($1::text)", true),
   "project-dependencies": advisoryHold(
@@ -2475,7 +3143,36 @@ const HOLDS: Record<Exclude<LockKind, "cursor" | "claim">, HoldStatements> = {
   "priority-rank": advisoryHold("hashtext('priority-rank')", false),
   "session-owners": advisoryHold("hashtext('dispatch-session-owner'), hashtext($1::text)", true),
   "change-log": advisoryHold("6900, 0", false),
+  queue: advisoryHold(`${CONDITIONAL_EDIT_QUEUE_NAMESPACE}, hashtext($1::text)`, true),
+  copy: advisoryHold(`${COPY_LOCK_NAMESPACE}, hashtext($1::text)`, true),
+  "spec-terms": advisoryHold("hashtext('spec-terms:' || $1::text)", true),
+  // The Legion observations' lock (legion.ObservationsLockKey, 6901, and 0), the same in the
+  // baseline build, 605c67fb.
+  observations: advisoryHold("6901, 0", false),
+  // A pull request's head link read lock (delivery.headLinkReadKey): the hashtextextended of
+  // `pull-request-link-read:<repo>#<number>`, the repository lowercased, the same in the baseline
+  // build, 605c67fb.
+  "head-link-read": advisoryHold("hashtextextended($1::text, 0)", true),
+  "merge-window": advisoryHold(`${POST_BUDGET_NAMESPACE}, hashtext($1::text)`, true),
 };
+
+/**
+ * The row locks a holder takes in a transaction of its own, as another writer of the row holds
+ * it: a Legion project's cursor row (legion_event_cursors), which every write of the project's
+ * position locks, and its setting row (legion_settings), which a write of the setting locks, each
+ * keyed by the project. The head's writers take them without waiting and wait for them outside
+ * their transaction (legion's lockPosition, writeSetting, awaitPosition); the base's wait for them
+ * inside it (readPosition, writeSetting at 605c67fb).
+ */
+type RowLockKind = "legion-position" | "legion-setting";
+const ROW_HOLDS: Record<RowLockKind, { table: string }> = {
+  "legion-position": { table: "legion_event_cursors" },
+  "legion-setting": { table: "legion_settings" },
+};
+
+function isRowLock(lock: LockKind): lock is RowLockKind {
+  return lock in ROW_HOLDS;
+}
 
 /** The cursor's row lock, as pg_stat_statements holds the statement that takes it (an ARE). */
 const CURSOR_LOCK_STATEMENT = "from\\s+suggestion_outcome_cursor\\s+for\\s+(no\\s+key\\s+)?update";
@@ -2502,14 +3199,15 @@ interface SiteContext {
 }
 
 /**
- * SiteRequest is the real request that reaches a site: sent as the agent or as the person, or,
- * with the method BOOT, a second boot of the server under test on the run's database, with env
- * added to the harness's own settings (bootServer), whose answer is its listening.
+ * SiteRequest is the real request that reaches a site: sent as the agent, as the person, or as
+ * the reader, a person of the drive's own whose setup signed them in (c.o.readerCookie), or, with
+ * the method BOOT, a second boot of the server under test on the run's database, with env added to
+ * the harness's own settings (bootServer), whose answer is its listening.
  */
 interface SiteRequest {
   method: string;
   path: string;
-  as: "agent" | "person";
+  as: "agent" | "person" | "reader";
   body?: unknown;
   env?: Record<string, string>;
   /** A COMMAND's arguments after its name (runCommand). */
@@ -2532,6 +3230,7 @@ type SetupName =
   | "comment"
   | "resolved-comment"
   | "person-comment"
+  | "reader-comment"
   | "ask"
   | "snoozed-ask"
   | "message"
@@ -2539,6 +3238,7 @@ type SetupName =
   | "pre-mortem"
   | "document"
   | "verification"
+  | "production-check"
   | "role-holder"
   | "result"
   | "plan-document"
@@ -2551,7 +3251,6 @@ type SetupName =
   | "deferred-blocks"
   | "backfill-document"
   | "stop-session"
-  | "unsettleable-closed-document"
   | "last-actor-room"
   | "session-message"
   | "replaced-history-room"
@@ -2564,6 +3263,8 @@ type SetupName =
   | "owed-source"
   | "owed-scope"
   | "owed-item-blocks"
+  | "windowed-comment"
+  | "owed-comment-windows"
   | "due-edit-notice"
   | "excerpt-document"
   | "owed-excerpt"
@@ -2579,6 +3280,19 @@ type SetupName =
   | "empty-document"
   | "cursor-suggestion"
   | "closed-issue"
+  | "open-ask-on-closed-issue"
+  | "ask-open-after-close"
+  | "settled-documents"
+  | "orphaned-document-node"
+  | "stale-lens"
+  | "nodeless-document"
+  | "unmarked-comment"
+  | "anchored-comment"
+  | "unpinned-anchor"
+  | "restore-project"
+  | "restore-decisions-document"
+  | "decisions-role"
+  | "restore-gate"
   | "staged-coverage-delta"
   | "rename-pair"
   | "project-owner-target"
@@ -2586,11 +3300,21 @@ type SetupName =
   | "lens-kind-id"
   | "priorities"
   | "project-document"
+  | "document-token"
+  | "project-block-ask"
+  | "spec-tree"
+  | "approved-spec"
   | "intake-pull-request"
   | "intake-shipped"
   | "intake-run"
   | "published-controller"
-  | "change-log-free-write";
+  | "change-log-free-write"
+  | "legion-project"
+  | "legion-setting"
+  | "legion-state-event"
+  | "carry-ask"
+  | "window-link-read"
+  | "window-approved-pull";
 
 /**
  * Site is one wait the head moves out of its transaction, by the code that waits: the lock and
@@ -2622,7 +3346,13 @@ interface Site {
   request: (c: SiteContext) => SiteRequest;
   proof: (c: SiteContext, answer: unknown) => SiteProof;
   send?: "held" | "first";
-  reach?: "request" | "pass" | "boot";
+  /**
+   * What brings the work to the held lock: the request itself (the default), a later pass of a
+   * loop, a second boot of the server, or a second boot's census ("census"): the first
+   * block-index tick's object pass, orphan sweep and stale lens sweep, or the graph store
+   * backfill command, each of which reads the fixture's every row of its kind before its lock.
+   */
+  reach?: "request" | "pass" | "boot" | "census";
   eventual?: boolean;
   /** Read a transient write's proof before the enclosing HTTP operation finishes. */
   proofBeforeAnswer?: boolean;
@@ -2630,7 +3360,7 @@ interface Site {
    * The server the request goes to: the auxiliary server (AuxServer), or the phase's intake
    * server (IntakeServer), whose throwaway GitHub App answers a delivery write's GitHub reads.
    */
-  on?: "aux" | "intake";
+  on?: "aux" | "intake" | "spec";
   gate?: SiteGate;
   nats?: boolean;
   /** Restrict the reach witness when another process can wait on this room for settlement. */
@@ -2651,6 +3381,13 @@ interface Site {
    * which, committed with the effect's write, is the call's protected write.
    */
   claim?: (c: SiteContext) => string;
+  /**
+   * The table a read-only site's protected operation reads under its lock (Verification v11's
+   * read witness): docs.historyReplacedUnderLock's doc_updates. The drive holds an ACCESS
+   * EXCLUSIVE lock on it across the release, so the protected SELECT's relation lock request
+   * stands in pg_locks with its virtualtransaction until the sampler has read it (driveSite).
+   */
+  readWitness?: string;
 }
 
 interface ExpectedAnswer {
@@ -2692,11 +3429,14 @@ type SiteGate =
       artifact: (c: SiteContext) => string;
     };
 
-/** UndrivenSite is a moved wait no request of the recipe reaches, with the reason. */
+/**
+ * UndrivenSite is a moved wait no drive of the recipe executes yet, with the reason; lock names
+ * the lock it waits for, as the plan's lock kinds do where the recipe holds one, else in words.
+ */
 interface UndrivenSite {
   id: string;
   site: string;
-  lock: LockKind;
+  lock: string;
   reason: string;
 }
 
@@ -2812,6 +3552,21 @@ const INTAKE_PR_CHECKS_WORKFLOW = ".github/workflows/pr-checks.yml";
 const INTAKE_RELEASE_JOB = "lock-wait-release / lock-wait-release";
 const INTAKE_AUTHOR = "octocat";
 const INTAKE_APPLICATION = "short-transactions-intake";
+
+/**
+ * The merge window's boot (park-link-reads): its application name, the head commit of
+ * INTAKE_REPO's default branch the loopback GitHub answers, and the conflict worker it is told of,
+ * a host with nothing there, which the window's evaluator asks nothing of before a base is read.
+ */
+const WINDOW_APPLICATION = "short-transactions-window";
+const INTAKE_BASE_SHA = "5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e";
+const WINDOW_WORKER_URL = "http://127.0.0.1:9";
+
+/**
+ * The scope of the loopback GitHub App's installation (githubapp.InstallationScope of its id, 7),
+ * the key of its check-write budget (mergewindow.postBudgetKey).
+ */
+const INTAKE_INSTALLATION_SCOPE = "installation:7";
 
 /**
  * SITES is the lock-wait phase's table: every wait the head moves out of its transaction that the
@@ -3037,7 +3792,8 @@ const SITES: Site[] = [
     site: "api.respondWithExistingExternalIssue, the existing issue's owner (POST /api/v1/issues naming an external GitHub issue Dispatch holds; api/issue_create.go:870, 877 at 7401925d)",
     lock: "owner",
     key: issueKey,
-    setup: ["external-issue"],
+    // The new issue's own settlement settled first, so the create alone waits on its owner.
+    setup: ["external-issue", "settled-documents"],
     request: (c) => ({
       method: "POST",
       path: "/api/v1/issues",
@@ -3052,6 +3808,8 @@ const SITES: Site[] = [
       what: "the answer names the issue that already links the external issue",
       answered: stringMember(answer, "key") === c.o.key,
     }),
+    // Its protected operation under the owner is a read of the existing issue, no write.
+    readWitness: "issues",
   },
   {
     id: "issue-create-dependencies",
@@ -3318,6 +4076,234 @@ const SITES: Site[] = [
     }),
     proof: wrote("agent"),
   },
+  // A person's approval of a covered spec under a root of The Spec, which judges it against the
+  // root's list of terms (api.recordReviewAttempt, lockSpecTerms under withSpecTermsTry).
+  {
+    id: "spec-terms-approval",
+    site: "api.lockSpecTerms, a person's approval of a covered spec (POST /api/v1/artifacts/{id}/reviews; api/spec_terms.go: the try under withSpecTermsTry, then waitForSpecTerms before BeginHolding's transaction at 76b8381d; the lock taken inside the review's transaction at 605c67fb), on a server with DISPATCH_SPEC_ROOTS",
+    lock: "spec-terms",
+    key: (c) => c.o.root ?? "",
+    setup: ["spec-tree"],
+    on: "spec",
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/artifacts/${c.o.doc}/reviews`,
+      as: "person",
+      body: { state: "approved" },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the person's approval of the covered spec",
+        "select 1 from artifact_reviews where artifact_id = $1::uuid and state = 'approved'",
+        [c.o.doc ?? ""]
+      ),
+  },
+  // The carry of an approval to the new version an upload of the approved text makes, which
+  // judges it against the root's list of terms (api.retryingSpecTerms, carryHold).
+  {
+    id: "spec-terms-form-carries",
+    site: "api.retryingSpecTerms' carry of an approval, an upload of the approved spec's text (POST /api/v1/issues/{key}/artifacts; api/spec_terms.go tryCarryHold, then waitForSpecTerms outside the transaction at 76b8381d; the lock taken inside the upload's transaction at 605c67fb), on a server with DISPATCH_SPEC_ROOTS",
+    lock: "spec-terms",
+    key: (c) => c.o.root ?? "",
+    setup: ["spec-tree", "approved-spec", "document-token"],
+    on: "spec",
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/issues/${c.o.key}/artifacts`,
+      as: "agent",
+      body: withActor(c, {
+        name: "spec.md",
+        content: SPEC_TREE_TEXT,
+        precondition: { document: c.o.docToken ?? "" },
+      }),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the approval carried to the upload's new version",
+        "select 1 from artifact_reviews where artifact_id = $1::uuid and state = 'approved' and version > 1",
+        [c.o.doc ?? ""]
+      ),
+  },
+  // The settlement that a person's answer of a block ask on an approved covered spec arms, which
+  // writes the answer's version and carries the approval to it, judged against the root's list of
+  // terms (docs.settlementHold, tryCarry, waitForCarryHold; the carry's form gate).
+  {
+    id: "settlement-carry",
+    site: "docs.Service's settlement carry of an approval, the settlement a person's answer of a block ask on an approved covered spec arms (POST /api/v1/asks/{id}/answer; docs/settlement.go: settlementHold holds the lock of the list of terms last before BeginHolding's transaction, tryCarry tries it and claimRoom's waitForCarryHold waits for it outside any transaction at 76b8381d; the carry's form gate takes it inside the settlement's transaction at 605c67fb), on a server with DISPATCH_SPEC_ROOTS",
+    lock: "spec-terms",
+    key: (c) => c.o.root ?? "",
+    setup: ["spec-tree", "approved-spec", "carry-ask"],
+    on: "spec",
+    send: "first",
+    eventual: true,
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/asks/${c.o.ask}/answer`,
+      as: "person",
+      body: { selected: [SPEC_ASK_OPTION], expected_edited_at: null },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the approval carried to the version the answer's settlement wrote",
+        "select 1 from artifact_reviews where artifact_id = $1::uuid and state = 'approved' and version > $2::int",
+        [c.o.doc ?? "", c.o.approvedVersion ?? "0"]
+      ),
+  },
+  // A conditional edit's admission into its document's queue (docs.admitConditionalEdit): an edit
+  // with a document precondition, the token the document's text answered.
+  {
+    id: "edit-queue",
+    site: "docs.Service.admitConditionalEdit, a conditional edit's admission (POST /api/v1/artifacts/{id}/edits with a precondition; docs/conditional_edit_queue.go:193, the queue lock held before BeginHolding's transaction at 76b8381d; taken inside the admission's transaction, :163-168 at 605c67fb)",
+    lock: "queue",
+    key: (c) => c.o.doc ?? "",
+    setup: ["issue", "settled-documents", "document-token"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/artifacts/${c.o.doc}/edits`,
+      as: "agent",
+      body: {
+        ops: [{ op: "replace", find: revisionToken(0), with: revisionToken(1) }],
+        summary: "A conditional edit queued behind a held queue lock.",
+        actor: actor(c.session),
+        precondition: { document: c.o.docToken ?? "" },
+      },
+    }),
+    proof: wrote("agent"),
+  },
+  // The close of a block ask on a project's document, which settles the ask's copies under the
+  // project's copy lock (api.beginAskClosing, docs.SettleCopiesOf).
+  {
+    id: "copy-carry",
+    site: "api.beginAskClosing's copy lock, the resolve of a block ask on a project's document (POST /api/v1/asks/{id}/resolve; api/owner.go:301 holds docs.ProjectCopiesKey before the transaction at 76b8381d; docs.SettleCopiesOf takes it inside it, docs/copied_asks.go:548 at 605c67fb)",
+    lock: "copy",
+    key: (c) => c.project,
+    setup: ["project-block-ask"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/asks/${c.o.ask}/resolve`,
+      as: "agent",
+      body: withActor(c, { kind: "resolved", reason: "Resolved behind a held copy lock." }),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the project document's block ask resolved",
+        "select 1 from asks where id = $1::uuid and state = 'resolved'",
+        [c.o.ask ?? ""]
+      ),
+  },
+  // A unique state envelope through the real NATS intake, after a successful whole read has
+  // established the project's cursor. The event changes settings at sequence 2, so applyBatch
+  // must record its observations and advance that cursor.
+  {
+    id: "legion-observations",
+    site: "legion.applyBatch/writeObservations, a unique Legion state envelope over NATS; insertObservations tries (6901, 0), then holds it before BeginHolding at 76b8381d; QueueLockObservations takes it inside the event batch's transaction at 605c67fb",
+    lock: "observations",
+    key: () => "",
+    setup: ["legion-project", "legion-state-event"],
+    on: "intake",
+    eventual: true,
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the state event's unique settings observation and events read committed with cursor sequence 2",
+        "select 1 from legion_observations o join legion_event_cursors c using (project) where o.project = $1 and o.field = 'settings' and o.value->>'dispatch_url' = $2 and c.last_seq = 2 and exists(select 1 from legion_reads r where r.project = o.project and r.kind = 'events' and r.ok)",
+        [c.o.project ?? "", c.o.stateValue ?? ""]
+      ),
+  },
+  // The same state event, while another session holds the project's cursor row. The initial
+  // whole read has already committed, so its row wait cannot be mistaken for applyBatch's.
+  {
+    id: "legion-position",
+    site: "legion.applyBatch/writeObservations/lockPosition, a unique Legion state envelope over NATS; the cursor row is held before publication; lockPosition tries its row then awaitPosition waits outside the batch at 76b8381d; readPosition waits inside the event batch at 605c67fb",
+    lock: "legion-position",
+    key: (c) => c.o.project ?? "",
+    setup: ["legion-project", "legion-state-event"],
+    on: "intake",
+    eventual: true,
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the state event's unique settings observation and events read committed with cursor sequence 2",
+        "select 1 from legion_event_cursors c join legion_observations o using (project) where c.project = $1 and c.last_seq = 2 and o.field = 'settings' and o.value->>'dispatch_url' = $2 and exists(select 1 from legion_reads r where r.project = c.project and r.kind = 'events' and r.ok)",
+        [c.o.project ?? "", c.o.stateValue ?? ""]
+      ),
+  },
+  // A write of a project's Legion setting while another writer holds the setting's row
+  // (legion.PutSettings, writeSettingRows, writeSetting, awaitPosition).
+  {
+    id: "legion-settings",
+    site: "legion.writeSettingRows, a write of a project's Legion setting (PUT /api/v2/projects/{key}/legion/daemon; legion/store.go: writeSetting takes the setting's row for update nowait, then awaitPosition waits for it outside any transaction at 76b8381d; writeSetting's select for update waits inside the write's transaction at 605c67fb)",
+    lock: "legion-setting",
+    key: (c) => c.o.project ?? "",
+    setup: ["legion-project", "legion-setting"],
+    request: (c) => legionSettingWrite(c, LEGION_SETTING_MOVED),
+    proof: (c) =>
+      rowProof(
+        "the project's setting moved to the held write's URL",
+        "select 1 from legion_settings where project = $1 and state_url = $2",
+        [c.o.project ?? "", LEGION_SETTING_MOVED]
+      ),
+  },
+  // A complete pass of the merge window, which a boot with DISPATCH_MERGE_WINDOW_REPOS makes at
+  // once: after the repository's queue and rules, it parks the link reads owed for pull requests
+  // that have no head (delivery.WindowReconcile.parkLinkReads).
+  {
+    id: "park-link-reads",
+    site: "delivery.WindowReconcile.parkLinkReads, a complete pass's park of the link reads owed for pull requests with no head (a boot of the server with DISPATCH_MERGE_WINDOW_REPOS naming the intake's repository, its first complete pass reading the loopback GitHub's queue and rules; delivery/window_reconcile.go:1919-1976, the head link read locks held before BeginHolding's transaction at 76b8381d; lockParkableLinkReads takes them inside the park's transaction at 605c67fb)",
+    lock: "head-link-read",
+    key: (c) => `pull-request-link-read:${INTAKE_REPO}#${c.o.linkRead}`,
+    setup: ["window-link-read"],
+    on: "intake",
+    reach: "boot",
+    eventual: true,
+    request: (c) => ({
+      method: "BOOT",
+      path: "boot the merge window",
+      as: "agent",
+      env: parseJSON(c.o.windowEnv ?? "{}") as Record<string, string>,
+    }),
+    proof: (c) =>
+      rowProof(
+        "the owed link read parked",
+        "select 1 from pull_request_link_reads where repo = lower($1) and number = $2::bigint and due_at = 'infinity'",
+        [INTAKE_REPO, c.o.linkRead ?? ""]
+      ),
+  },
+  // A check run the merge window's evaluator posts at an open pull request's head, which a boot
+  // with DISPATCH_MERGE_WINDOW_REPOS judges at once: each post reserves an attempt of the
+  // installation's check-write budget first (mergewindow.Evaluator.post, reservePost).
+  {
+    id: "merge-window-post-budget",
+    site: "mergewindow.Evaluator.reservePost, the reservation of a check-write attempt before the evaluator posts a head's check run (a boot of the server with DISPATCH_MERGE_WINDOW_REPOS naming the intake's repository, whose first pass judges its open approved pull request and posts through the loopback GitHub; mergewindow/evaluator_state.go:139-184, the installation's budget lock held before BeginHolding's transaction at 76b8381d; taken inside the reservation's transaction, :119-130 at 605c67fb)",
+    lock: "merge-window",
+    key: () => INTAKE_INSTALLATION_SCOPE,
+    setup: ["window-approved-pull"],
+    on: "intake",
+    reach: "boot",
+    eventual: true,
+    request: (c) => ({
+      method: "BOOT",
+      path: "boot the merge window",
+      as: "agent",
+      env: parseJSON(c.o.windowEnv ?? "{}") as Record<string, string>,
+    }),
+    proof: (c) =>
+      rowProof(
+        "a check-write attempt of the installation reserved after the hold",
+        "select 1 from merge_window_post_attempts where installation = $1 and attempted_at >= to_timestamp($2::float8 / 1000000)",
+        [INTAKE_INSTALLATION_SCOPE, c.o.heldUs ?? "0"]
+      ),
+  },
   {
     id: "ask-reword",
     site: "api.beginAskHolding, rewordAskPrepared (PATCH /api/v1/asks/{id})",
@@ -3457,12 +4443,12 @@ const SITES: Site[] = [
     id: "inbox-read",
     site: "api.markInboxReadThreads, the marks lock (POST /api/v1/me/inbox/read)",
     lock: "marks",
-    key: (c) => c.login,
-    setup: ["issue", "person-comment"],
+    key: (c) => c.o.reader ?? "",
+    setup: ["issue", "reader-comment"],
     request: (c) => ({
       method: "POST",
       path: "/api/v1/me/inbox/read",
-      as: "person",
+      as: "reader",
       body: { read_through: c.o.readThrough, issue: c.o.key },
     }),
     proof: (_c, answer) => ({
@@ -3474,12 +4460,12 @@ const SITES: Site[] = [
     id: "inbox-dismiss",
     site: "api.dismissInboxThreads, the marks lock (POST /api/v1/me/inbox/dismiss)",
     lock: "marks",
-    key: (c) => c.login,
-    setup: ["issue", "person-comment"],
+    key: (c) => c.o.reader ?? "",
+    setup: ["issue", "reader-comment"],
     request: (c) => ({
       method: "POST",
       path: "/api/v1/me/inbox/dismiss",
-      as: "person",
+      as: "reader",
       body: { dismiss_through: c.o.readThrough, issue: c.o.key },
     }),
     proof: (_c, answer) => ({
@@ -3905,6 +4891,9 @@ const SITES: Site[] = [
         "select 1 from issues where key = $1 and status = 'in_progress' and exists (select 1 from parent_status_fix)",
         [c.o.key ?? ""]
       ),
+    // Its protected operation under the owner is the plan's read of the parent (Verification
+    // v11's read witness), paired whatever its transaction writes afterwards.
+    readWitness: "issues",
   },
   {
     id: "delivery-claim",
@@ -4103,6 +5092,10 @@ const SITES: Site[] = [
     lock: "room",
     key: (c) => c.o.doc ?? "",
     setup: ["issue", "block-ask"],
+    // The close's own write withdrew the ask in its document; its row open again under the hold,
+    // as a reopen of it between the close's commit and the sweep leaves it, gives the final sweep
+    // a block to write from the row as it stands.
+    afterHold: ["ask-open-after-close"],
     on: "aux",
     gate: { door: "document", point: "after-commit", artifact: (c) => c.o.doc ?? "" },
     request: (c) => ({
@@ -4113,11 +5106,11 @@ const SITES: Site[] = [
     }),
     proof: (c) =>
       rowProof(
-        "the issue closed and its block ask withdrawn; the close answers only after its final sweep",
-        `select 1 from issues i join asks a on a.issue_key = i.key
-       where i.key = $1 and i.closed_at is not null and a.block_id = 'lock-wait-question'
-         and a.state = 'resolved' and a.resolution->>'kind' = 'withdrawn'`,
-        [c.o.key ?? ""]
+        "the issue closed, and the final sweep's write of a document of the issue after the hold; the close answers only after its final sweep",
+        `select 1 from issues i where i.key = $1 and i.closed_at is not null
+           and exists (select 1 from doc_updates u join artifacts a on a.id = u.artifact_id
+                       where a.issue_key = $1 and u.created_at >= to_timestamp($2::float8 / 1000000))`,
+        [c.o.key ?? "", c.o.heldUs ?? "0"]
       ),
   },
   {
@@ -4161,10 +5154,11 @@ const SITES: Site[] = [
   },
   {
     id: "issue-ask-repair",
-    site: "api.repairIssueAsksOf, a boot's pass over a closed document whose settlement remains owed (api/issue_ask_repair.go:270, 282 at 7401925d)",
+    site: "api.repairIssueAsksOf, a boot's pass over a closed issue holding an open ask, which it withdraws (api/issue_ask_repair.go:270, 282 at 7401925d)",
     lock: "owner",
     key: issueKey,
-    setup: ["issue", "unsettleable-closed-document"],
+    setup: ["issue", "block-ask", "closed-issue"],
+    afterHold: ["open-ask-on-closed-issue"],
     on: "aux",
     reach: "boot",
     waitingApplication: "short-transactions-ask-repair",
@@ -4174,21 +5168,15 @@ const SITES: Site[] = [
       as: "agent",
       env: { DISPATCH_TEST_HOOKS: "1", PGAPPNAME: "short-transactions-ask-repair" },
     }),
-    proof: (c) =>
-      rowProof(
-        "the closed issue's owed document; the boot only listens once its repair pass has returned",
-        `select 1 from issues i join artifacts a on a.issue_key = i.key
-         join doc_settlements_pending p on p.artifact_id = a.id
-       where i.key = $1 and i.closed_at is not null and a.id = $2::uuid`,
-        [c.o.key ?? "", c.o.doc ?? ""]
-      ),
+    proof: askWithdrawnAgain,
   },
   {
     id: "issue-ask-repair-room",
     site: "api.repairIssueAsksOf's repairHold, the closed issue's document room, at a boot (api/issue_ask_repair.go:270, 282 at 7401925d)",
     lock: "room",
     key: (c) => c.o.doc ?? "",
-    setup: ["issue", "unsettleable-closed-document"],
+    setup: ["issue", "block-ask", "closed-issue"],
+    afterHold: ["open-ask-on-closed-issue"],
     on: "aux",
     reach: "boot",
     waitingApplication: "short-transactions-ask-repair",
@@ -4198,14 +5186,7 @@ const SITES: Site[] = [
       as: "agent",
       env: { DISPATCH_TEST_HOOKS: "1", PGAPPNAME: "short-transactions-ask-repair" },
     }),
-    proof: (c) =>
-      rowProof(
-        "the closed issue's owed document; the boot only listens once its repair pass has returned",
-        `select 1 from issues i join artifacts a on a.issue_key = i.key
-         join doc_settlements_pending p on p.artifact_id = a.id
-       where i.key = $1 and i.closed_at is not null and a.id = $2::uuid`,
-        [c.o.key ?? "", c.o.doc ?? ""]
-      ),
+    proof: askWithdrawnAgain,
   },
   {
     id: "room-last-actor",
@@ -4245,6 +5226,8 @@ const SITES: Site[] = [
     eventual: true,
     request: (c) => ({ method: "RESUME", path: `resume ${c.o.pausedPid ?? ""}`, as: "agent" }),
     proof: historyReplacedClosed,
+    // Its protected operation under the room lock is a read of the stored bounds, no write.
+    readWitness: "doc_updates",
   },
   {
     id: "undeliverable-mention",
@@ -4417,6 +5400,23 @@ const SITES: Site[] = [
          and a.block_id='lock-wait-question'
          and not exists(select 1 from refs_grammar_owed where kind='scope' and id=$3::uuid)`,
         [c.o.comment ?? "", c.o.key ?? "", c.o.doc ?? ""]
+      ),
+  },
+  {
+    id: "window-item",
+    site: "docs.Service.windowItem, the running block-index tick's window arm of a comment (docs/block_index.go:593, refs.ItemOwnerHold held before writeWindowSet's transactions at 76b8381d; store.LockOwner inside the window's transaction, docs/block_index.go:584 at 605c67fb)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "comment", "windowed-comment"],
+    afterHold: ["owed-comment-windows"],
+    reach: "boot",
+    eventual: true,
+    request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
+    proof: (c) =>
+      rowProof(
+        "the block-index tick rewrote the comment's windows and cleared its debt",
+        "select 1 from comment_block_state where comment_id=$1::uuid and revision>0 and windows_owed_at is null",
+        [c.o.comment ?? ""]
       ),
   },
   {
@@ -5085,6 +6085,208 @@ const SITES: Site[] = [
         [c.o.changeSeq ?? "0"]
       ),
   },
+  // The block-index tick's object pass, which a process's first tick owes: its sweep of a document
+  // node no row stands behind, and of a lens whose recorded row no longer stands at its
+  // document's address, each under the owner of the issue the address names. A boot's first tick
+  // runs it; so does any process's tick an interval after its last pass, which waits as well.
+  {
+    id: "orphaned-gone",
+    site: "graphcensus.StateOrphanedGone, the block-index tick's orphan sweep (docs/block_index_roll.go writeObjectNodesAnotherBuildWrote; graphcensus/orphans.go:101-104, the owner held before BeginFunc, at 76b8381d; events.LockOwnerRows inside pgx.BeginFunc, graphcensus/orphans.go:97, 107 at 605c67fb)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    afterHold: ["orphaned-document-node"],
+    reach: "census",
+    eventual: true,
+    request: () => ({
+      method: "BOOT",
+      path: "boot orphaned-gone",
+      as: "agent",
+      env: { PGAPPNAME: "short-transactions-object-pass" },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the orphaned document node stated gone",
+        "select 1 from graph_nodes where kind = 'artifact' and id = $1 and state = 'gone'",
+        [c.o.orphan ?? ""]
+      ),
+  },
+  {
+    id: "stale-lenses-gone",
+    site: "graphcensus.StateStaleLensesGone, the block-index tick's stale lens sweep (graphcensus/orphans.go:228, its owners held before inHeldBatch's transaction, at 76b8381d; events.LockOwnerRows inside pgx.BeginFunc, graphcensus/orphans.go:217-219 at 605c67fb)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "lens"],
+    afterHold: ["stale-lens"],
+    reach: "census",
+    eventual: true,
+    request: () => ({
+      method: "BOOT",
+      path: "boot stale-lenses-gone",
+      as: "agent",
+      env: { PGAPPNAME: "short-transactions-object-pass" },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the stale lens stated gone",
+        "select 1 from graph_nodes where kind = 'lens' and id = $1 and state = 'gone'",
+        [c.o.staleLens ?? ""]
+      ),
+  },
+  // The graph census's object pass, which a process's first block-index tick owes (and the
+  // decisions step's backfill runs): the node of each issue, document, ask and message whose row
+  // names none, a batch a transaction under its rows' owners.
+  {
+    id: "census-object-batch",
+    site: "graphcensus.writeObjectBatch, the object pass of a booted process's first block-index tick (graphcensus/projects_backfill.go backfillObjectNodes; the batch's owners held before its transaction at 76b8381d, taken inside it at 605c67fb)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "document"],
+    afterHold: ["nodeless-document"],
+    reach: "census",
+    eventual: true,
+    request: () => ({
+      method: "BOOT",
+      path: "boot census-object-batch",
+      as: "agent",
+      env: { PGAPPNAME: "short-transactions-object-pass" },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the document's node written again",
+        "select 1 from graph_nodes n join artifacts a on n.kind = 'artifact' and n.id = a.ref_key where a.id = $1::uuid and n.state <> 'gone'",
+        [c.o.document ?? ""]
+      ),
+  },
+  // The graph store backfill's comment pass (`envoy-dispatch backfill-graph-store`): the node of
+  // each comment whose row names none, a batch a transaction under its issues' owners.
+  {
+    id: "census-comment-batch",
+    site: "graphcensus.writeCommentBatch, `envoy-dispatch backfill-graph-store`'s comment pass (graphcensus/backfill_comments.go:139, commentOwners :176; the batch's owners held before its transaction at 76b8381d, taken inside it at 605c67fb)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "comment"],
+    afterHold: ["unmarked-comment"],
+    reach: "census",
+    waitingApplication: "short-transactions-backfill-graph-store",
+    request: () => ({ method: "COMMAND", path: "backfill-graph-store", as: "agent" }),
+    proof: (c) =>
+      rowProof(
+        "the backfill marked the comment's row again with its node",
+        "select 1 from comments where id = $1::uuid and node_kind is not null",
+        [c.o.comment ?? ""]
+      ),
+  },
+  // `envoy-dispatch backfill-anchor-blocks`: after the documents' block ids, the block of each
+  // legacy quote anchor of a comment or an ask, one row a transaction under its owner.
+  {
+    id: "backfill-anchor-blocks",
+    site: "docs.Service.backfillAnchorBlockOnce, `envoy-dispatch backfill-anchor-blocks`'s anchor pass (docs/anchor_blocks.go; refs.BeginUnderSourceOwner holds the owner before the transaction at 76b8381d, refs.LockItemOwner takes it inside it, docs/anchor_blocks.go:132-138 at 605c67fb)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "anchored-comment"],
+    afterHold: ["unpinned-anchor"],
+    reach: "census",
+    waitingApplication: "short-transactions-backfill-anchor-blocks",
+    request: () => ({ method: "COMMAND", path: "backfill-anchor-blocks", as: "agent" }),
+    proof: (c) =>
+      rowProof(
+        "the backfill pinned the comment's anchor to its block again",
+        "select 1 from comments where id = $1::uuid and nullif(anchor->>'block_id', '') is not null",
+        [c.o.comment ?? ""]
+      ),
+  },
+  // The decisions step's third phase as `envoy-dispatch restore-answered-asks` runs it: the restore
+  // of an issue's decisions document's ask block into the issue's spec, one issue a transaction
+  // under the issue's owner. This build stores no decisions document (409 DECISIONS_ARE_NODES), so
+  // the drive uploads an ordinary document holding an ask block, and under the hold gives it the
+  // role a build before stored its decisions document with (decisions-role), the one fact that
+  // build's write leaves apart from this one's. Before staging that role, the staging session
+  // holds the third phase's own lock until the command waits for it (restore-gate,
+  // passRestoreGate), so no server tick restores the staged document first.
+  {
+    id: "decisions-restore-issue",
+    site: "docs.DecisionStep.restoreIssue, `envoy-dispatch restore-answered-asks --project <KEY>` (DecisionStep.RunByHand, then RestoreAndConvert; docs/decision_step_restore.go beginRestore, the issue's owner and its documents' live writes held before BeginHolding, at 43f5d192; pool.Begin, then lockArtifactOwner inside restoreIssueDecisions, docs/decision_step_restore.go:193 and docs/decision_restore.go, at 605c67fb)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["restore-project", "restore-decisions-document"],
+    afterHold: ["restore-gate", "decisions-role"],
+    reach: "census",
+    waitingApplication: "short-transactions-restore-answered-asks",
+    request: (c) => ({
+      method: "COMMAND",
+      path: "restore-answered-asks",
+      as: "agent",
+      args: ["--project", c.o.project ?? ""],
+    }),
+    proof: (c) =>
+      rowProof(
+        "the staged decisions document's ask block moved into the spec: the ask's row names the spec, and the spec has an artifact.version event after the hold",
+        `select 1 from asks k
+         where k.id = $1::uuid and k.block_artifact_id = $2::uuid
+           and exists (select 1 from events e where e.id > $3::bigint and e.type = 'artifact.version'
+                       and e.payload->>'artifact_id' = $2::uuid::text)`,
+        [c.o.ask ?? "", c.o.doc ?? "", c.o.events ?? "0"]
+      ),
+  },
+  // A recorded deploy's fan-out: each open issue with a live production result of the deploy's
+  // repository and program gets a deploy.recorded event, one batch of issues a transaction under
+  // their owners. The deploy write wakes the fan-out worker at its commit.
+  {
+    id: "deploy-fan-out",
+    site: "delivery.fanOutBatch, a recorded deploy's fan-out of deploy.recorded (POST /api/v1/deploys, then delivery.RunDeployFanOut; delivery/deploy_fan_out.go fanOutBatchHolding, the batch's owners held before its transaction, at 76b8381d; pool.Begin then broker.LockOwners, delivery/deploy_fan_out.go:73, 101 at 605c67fb)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "production-check", "role-holder", "result"],
+    eventual: true,
+    request: (c) => {
+      c.o.deployCommit = Array.from(crypto.getRandomValues(new Uint8Array(20)), (byte) =>
+        byte.toString(16).padStart(2, "0")
+      ).join("");
+      return {
+        method: "POST",
+        path: "/api/v1/deploys",
+        as: "agent",
+        body: withActor(c, {
+          repo: LOCK_WAIT_DEPLOY_REPO,
+          program: LOCK_WAIT_DEPLOY_PROGRAM,
+          commit: c.o.deployCommit,
+        }),
+      };
+    },
+    proof: (c) =>
+      rowProof(
+        "the deploy announced on the issue: its deploy.recorded event after the hold",
+        "select 1 from events where id > $1::bigint and issue_key = $2 and type = 'deploy.recorded'",
+        [c.o.events ?? "0", c.o.key ?? ""]
+      ),
+  },
+  // A merged pull request's webhook through the intake, whose head write moves its attribution
+  // to the setup's issue (no issue before), which takes that issue's owner: the head tries it and
+  // waits outside its transaction, the base waits for it inside.
+  {
+    id: "pull-request-head-attribution",
+    site: "delivery.UpsertPullRequestHead's attribution move (delivery/pull_request_heads.go upsertPullRequestHeadOnce store.TryOwnerLocks, then passHeld outside the transaction, at 76b8381d; broker.LockOwners inside the transaction, delivery/pull_request_heads.go:308, 311, 460 at 605c67fb), a webhook through the intake",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "intake-pull-request"],
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        "the pull request's attribution moved to the issue, with its issue.pull_request_attribution_changed event after the hold",
+        `select 1 from pull_request_heads h where h.repo = $1 and h.number = $2::int and h.issue_key = $3
+           and exists (select 1 from events e where e.id > $4::bigint and e.issue_key = $3
+                       and e.type = 'issue.pull_request_attribution_changed')`,
+        [INTAKE_REPO, c.o.intakeNumber ?? "", c.o.key ?? "", c.o.events ?? "0"]
+      ),
+  },
 ];
 
 /**
@@ -5306,18 +6508,21 @@ interface IntakeServer {
   runs: Map<number, IntakeRun>;
   /** GitHub's calls the loopback answered, by method and path pattern, with their status. */
   answered: Map<string, number>;
+  /** The settings a boot reads the loopback GitHub with: the App's identity and the API's base. */
+  githubEnv: Record<string, string>;
   stopGitHub: () => void;
   /** Puts back the delivery settings that stood before the intake staged its own. */
   restoreSettings: () => Promise<void>;
 }
 
 /**
- * intakeServer is the phase's intake server (IntakeServer), booted the first time a claim site
- * asks for it. The auxiliary server with NATS is stopped first: it would hold the intake's durable
- * and leave this server standing by. The delivery settings are staged before the boot, because the
- * server reads them at its boot (delivery.SettingsCache): the deploy repository INTAKE_REPO, its
- * deploy workflow and production job, and INTAKE_AUTHOR as the population. It answers once the
- * server listens and its log says it took the intake's hold.
+ * intakeServer is the phase's intake server (IntakeServer), booted the first time a claim site or
+ * a Legion site asks for it. The auxiliary server with NATS is stopped first: it would hold the
+ * intakes' durables and leave this server standing by. The delivery settings are staged before the
+ * boot, because the server reads them at its boot (delivery.SettingsCache): the deploy repository
+ * INTAKE_REPO, its deploy workflow and production job, and INTAKE_AUTHOR as the population. It
+ * answers once the server listens and its log says it took the hold of both durables: the
+ * delivery intake's and the Legion state intake's.
  */
 async function intakeServer(phase: Phase): Promise<IntakeServer> {
   if (phase.intake !== null) return phase.intake;
@@ -5332,6 +6537,7 @@ async function intakeServer(phase: Phase): Promise<IntakeServer> {
   const answered = new Map<string, number>();
   const permissions = {
     actions: "read",
+    checks: "write",
     contents: "read",
     metadata: "read",
     pull_requests: "write",
@@ -5455,6 +6661,47 @@ async function intakeServer(phase: Phase): Promise<IntakeServer> {
         }
       } else if (path === "/search/issues") {
         body = { total_count: 0, incomplete_results: false, items: [] };
+      } else if (path === "/graphql" && request.method === "POST") {
+        // The merge window's read of the repository's default branch and merge queue
+        // (delivery.readQueue): main at INTAKE_BASE_SHA and no merge queue. Every other window
+        // query is answered with no data, which ends the pass's read of the repository after the
+        // park it makes before them.
+        const query = stringMember(parseJSON(await request.text()), "query") ?? "";
+        body = query.includes("mergeQueue")
+          ? {
+              data: {
+                repository: {
+                  nameWithOwner: INTAKE_REPO,
+                  defaultBranchRef: { name: "main", target: { oid: INTAKE_BASE_SHA } },
+                  mergeQueue: null,
+                },
+                rateLimit: { cost: 1 },
+              },
+            }
+          : {
+              data: null,
+              errors: [{ type: "NOT_FOUND", message: "No loopback answer for this GitHub query" }],
+            };
+      } else if (path === `${base}/rules/branches/main`) {
+        // The default branch's rules (delivery.readRules): none.
+        body = [];
+      } else if (path.startsWith(`${base}/commits/`) && path.endsWith("/check-runs")) {
+        // The check runs published at a head (mergewindow.Evaluator.observePublications): none.
+        body = { total_count: 0, check_runs: [] };
+      } else if (path === `${base}/check-runs` && request.method === "POST") {
+        // The merge window's check run at a head (mergewindow.Evaluator.post): made.
+        const posted = parseJSON(await request.text());
+        status = 201;
+        body = {
+          id: 900000 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) % 100000),
+          head_sha: stringMember(posted, "head_sha") ?? "",
+          name: stringMember(posted, "name") ?? "",
+          status: "completed",
+          conclusion: stringMember(posted, "conclusion") ?? "",
+        };
+      } else if (/\/check-runs\/[0-9]+$/.test(path) && request.method === "PATCH") {
+        pattern = `${base}/check-runs/{id}`;
+        body = { id: Number(path.slice(path.lastIndexOf("/") + 1)) };
       } else if (/\/actions\/workflows\/.+\/runs$/.test(path) || /\/actions\/runs$/.test(path)) {
         body = { total_count: 0, workflow_runs: [] };
       } else if (path.endsWith("/commits") || path.endsWith("/comments")) {
@@ -5484,13 +6731,7 @@ async function intakeServer(phase: Phase): Promise<IntakeServer> {
   const previous: { settings: unknown }[] = await phase.stage`
     select row_to_json(s) as settings from delivery_settings s`;
   const saved = previous[0]?.settings;
-  const restoreSettings = async (): Promise<void> => {
-    await phase.stage`delete from delivery_settings`;
-    if (saved !== undefined) {
-      await phase.stage`insert into delivery_settings
-        select * from json_populate_record(null::delivery_settings, ${JSON.stringify(saved)}::json)`;
-    }
-  };
+  const restoreSettings = () => restoreDeliverySettings(phase.stage, saved);
   await phase.stage`
     insert into delivery_settings(singleton, deploy_repo, deploy_workflow_path, production_job_names,
       pr_checks_workflow_path, population_authors, excluded_repos, updated_by)
@@ -5503,16 +6744,15 @@ async function intakeServer(phase: Phase): Promise<IntakeServer> {
       pr_checks_workflow_path = excluded.pr_checks_workflow_path,
       population_authors = excluded.population_authors, excluded_repos = excluded.excluded_repos`;
   const logName = `boot-intake-${phase.intakeStarts++}`;
+  const githubEnv = {
+    DISPATCH_APP_CLIENT_ID: "short-transactions",
+    DISPATCH_APP_PEM_B64: Buffer.from(key.privateKey).toString("base64"),
+    DISPATCH_GITHUB_API_BASE: `http://127.0.0.1:${server.port}`,
+  };
   const booted = bootServer(
     phase.bootScript,
     logName,
-    {
-      BASELINE_NATS_URL: phase.natsUrl,
-      DISPATCH_APP_CLIENT_ID: "short-transactions",
-      DISPATCH_APP_PEM_B64: Buffer.from(key.privateKey).toString("base64"),
-      DISPATCH_GITHUB_API_BASE: `http://127.0.0.1:${server.port}`,
-      PGAPPNAME: INTAKE_APPLICATION,
-    },
+    { ...githubEnv, BASELINE_NATS_URL: phase.natsUrl, PGAPPNAME: INTAKE_APPLICATION },
     phase.plan.boot_reach_limit_s
   );
   const stopAll = async (): Promise<void> => {
@@ -5525,25 +6765,29 @@ async function intakeServer(phase: Phase): Promise<IntakeServer> {
     await stopAll();
     throw new Error(`the intake server did not boot: ${answer.error ?? answer.status}`);
   }
-  // The intake handles nothing until it holds the durable (delivery.heldDurable.take).
+  // Each intake handles nothing until it holds its durable (delivery.heldDurable.take): the
+  // delivery intake's, which the claim sites' deliveries reach, and the Legion state intake's,
+  // which a Legion site's write of its project's setting wakes (legion.Intake.SettingsChanged).
   const heldBy = performance.now() + phase.plan.boot_reach_limit_s * 1000;
   const logPath = `${process.env.ST_BOOT_WORK ?? ""}/logs/${logName}.log`;
-  while (
-    !(readIfPresent(logPath) ?? "")
-      .split("\n")
-      .some(
-        (line) =>
-          line.includes(`msg="dispatch delivery: took the intake's hold"`) &&
-          line.includes("name=delivery-events")
-      )
-  ) {
-    if (performance.now() >= heldBy) {
-      await stopAll();
-      throw new Error(
-        `the intake server did not take the delivery intake's hold within ${phase.plan.boot_reach_limit_s} s`
-      );
+  for (const durable of ["delivery-events", "legion-state-events"]) {
+    while (
+      !(readIfPresent(logPath) ?? "")
+        .split("\n")
+        .some(
+          (line) =>
+            line.includes(`msg="dispatch delivery: took the intake's hold"`) &&
+            line.includes(`name=${durable}`)
+        )
+    ) {
+      if (performance.now() >= heldBy) {
+        await stopAll();
+        throw new Error(
+          `the intake server did not take the ${durable} durable's hold within ${phase.plan.boot_reach_limit_s} s`
+        );
+      }
+      await Bun.sleep(phase.plan.poll_ms);
     }
-    await Bun.sleep(phase.plan.poll_ms);
   }
   phase.intake = {
     url: stringMember(parseJSON(answer.text), "address") ?? "",
@@ -5554,8 +6798,19 @@ async function intakeServer(phase: Phase): Promise<IntakeServer> {
     answered,
     stopGitHub: () => server.stop(true),
     restoreSettings,
+    githubEnv,
   };
   return phase.intake;
+}
+
+/** Restore atomically; ::text prevents the driver encoding the saved JSON object twice. */
+export async function restoreDeliverySettings(sql: SQL, saved: unknown): Promise<void> {
+  await sql.begin(async (tx) => {
+    await tx`delete from delivery_settings`;
+    if (saved !== undefined)
+      await tx`insert into delivery_settings
+        select * from json_populate_record(null::delivery_settings, ${JSON.stringify(saved)}::text::json)`;
+  });
 }
 
 /** stopIntake stops the phase's intake server and its loopback, and puts the settings back. */
@@ -5726,6 +6981,205 @@ function intakeEnvelope(delivery: string, topic: string, payload: Record<string,
   });
 }
 
+export interface ReadTrapSample {
+  t_us: number;
+  blocking_pids: number[];
+  holder: Record<string, unknown> | null;
+  blockers: Record<string, unknown>[];
+  relation_holders: Record<string, unknown>[];
+}
+
+export interface ReadTrapRecord {
+  table: string;
+  pid: number;
+  backend_start_us: number;
+  budget_ms: number;
+  started_us: number;
+  ended_us: number;
+  taken: boolean;
+  samples: ReadTrapSample[];
+  timeout: ReadTrapSample | null;
+  error?: string;
+}
+
+/**
+ * One queued request, with the same total 5 s budget as the old ten 500 ms attempts.
+ * Cancelling and requeuing let fresh readers enter ahead of the trap. Every sampled blocker
+ * and the timeout's remaining relation holders stay evidence; no waiting work is excluded.
+ */
+export async function takeReadTrap(
+  holder: SQL,
+  watch: SQL,
+  table: string
+): Promise<ReadTrapRecord> {
+  const identity = await sessionOf(holder);
+  const record: ReadTrapRecord = {
+    table,
+    pid: identity.pid,
+    backend_start_us: identity.backend_start_us,
+    budget_ms: 5000,
+    started_us: nowMicros(),
+    ended_us: 0,
+    taken: false,
+    samples: [],
+    timeout: null,
+  };
+  const deadline = performance.now() + record.budget_ms;
+  const sample = async (): Promise<ReadTrapSample> => {
+    const rows: ReadTrapSample[] = await watch`
+      with waiting as materialized (
+        select pg_blocking_pids(${identity.pid}) as pids
+      ), backends as materialized (
+        select a.pid, (extract(epoch from a.backend_start) * 1000000)::float8 as backend_start_us,
+          coalesce((select l.virtualxid from pg_locks l where l.pid=a.pid
+            and l.locktype='virtualxid' and l.granted limit 1), '') as vxid,
+          (extract(epoch from a.xact_start) * 1000000)::float8 as xact_start_us,
+          a.state, a.wait_event_type, a.wait_event, a.query
+        from pg_stat_activity a
+      )
+      select (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us,
+        waiting.pids as blocking_pids,
+        (select row_to_json(a) from backends a where a.pid=${identity.pid}) as holder,
+        (select coalesce(json_agg(a), '[]') from backends a where a.pid=any(waiting.pids)) as blockers,
+        (select coalesce(json_agg(a), '[]') from backends a where a.pid<>${identity.pid}
+          and exists(select 1 from pg_locks l where l.pid=a.pid and l.locktype='relation'
+            and l.relation=${table}::regclass and l.granted)) as relation_holders
+      from waiting`;
+    const value = rows[0];
+    if (value === undefined) throw new Error("the read trap's blocker census returned no row");
+    // Bun returns int4[] as Int32Array; keep the journal's PID list a JSON array.
+    if (!Array.isArray(value.blocking_pids))
+      value.blocking_pids = Array.from<number>(value.blocking_pids);
+    return value;
+  };
+  await holder.unsafe("begin");
+  let failure: unknown;
+  let done = false;
+  let acquiring: Promise<unknown> | undefined;
+  try {
+    const remaining = Math.max(1, Math.floor(deadline - performance.now()));
+    await holder.unsafe(`set local lock_timeout = '${remaining}ms'`);
+    acquiring = holder
+      .unsafe(`lock table public.${table} in access exclusive mode`)
+      .then(
+        () => {
+          record.taken = true;
+        },
+        (error) => {
+          failure = error;
+        }
+      )
+      .finally(() => {
+        done = true;
+      });
+    while (!done) {
+      record.samples.push(await sample());
+      if (!done) await Bun.sleep(CONTENTION_INTERVAL_MS);
+    }
+    await acquiring;
+    if (failure !== undefined) {
+      record.error = messageOf(failure);
+      record.timeout = await sample();
+    }
+  } catch (error) {
+    record.error = messageOf(error);
+    await acquiring;
+    record.taken = false;
+  } finally {
+    record.ended_us = nowMicros();
+    if (!record.taken) await holder.unsafe("rollback");
+  }
+  return record;
+}
+
+/**
+ * RestoreGatePass is how the decisions step's third-phase lock passed from the staging session to
+ * the restore command (passRestoreGate): the command's backend, how long its try of the lock had
+ * waited when the staging session freed it, and when that backend was read holding it.
+ */
+interface RestoreGatePass {
+  pid: number;
+  backend_start_us: number;
+  try_waited_ms: number;
+  freed_us: number;
+  held_us: number;
+}
+
+/**
+ * passRestoreGate gives the decisions step's third-phase lock (RESTORE_LOCK), which the staging
+ * session stage holds from the restore-gate setup step, to the command whose backend shows
+ * application. A waiter for a session lock waits in tries of at most 2 s, queueing again after
+ * each (store.SessionLockTry), so stage frees the lock only while that backend waits in a try that
+ * began under 1.5 s before: Postgres grants a freed lock to the backend queued for it as it frees
+ * it, and a server tick's later try of the lock (DecisionStep.Tick) finds it held and skips the
+ * phase. It then reads that backend holding the lock. It throws where the command ends before it
+ * waits, or no backend of it waits within limitS, or the lock goes to any other backend.
+ */
+async function passRestoreGate(
+  stage: SQL,
+  watch: SQL,
+  application: string,
+  limitS: number,
+  pollMs: number,
+  ended: () => boolean
+): Promise<RestoreGatePass> {
+  const by = performance.now() + limitS * 1000;
+  let waiting: { pid: number; backend_start_us: number; try_ms: number } | undefined;
+  while (waiting === undefined) {
+    if (ended())
+      throw new Error(
+        "the command ended before it waited for the decisions step's third-phase lock"
+      );
+    const rows: { pid: number; backend_start_us: number; try_ms: number }[] = await watch`
+      select a.pid, (extract(epoch from a.backend_start) * 1000000)::float8 as backend_start_us,
+             (extract(epoch from clock_timestamp() - a.query_start) * 1000)::float8 as try_ms
+      from pg_locks l join pg_stat_activity a on a.pid = l.pid
+      where l.locktype = 'advisory' and not l.granted
+        and l.classid = ${RESTORE_LOCK_CLASSID}::oid and l.objid = ${RESTORE_LOCK_OBJID}::oid
+        and l.objsubid = 1 and a.application_name = ${application}`;
+    const row = rows[0];
+    if (row !== undefined && row.try_ms < 1500) {
+      waiting = row;
+    } else if (performance.now() >= by) {
+      throw new Error(
+        `the command did not wait for the decisions step's third-phase lock within ${limitS} s`
+      );
+    } else {
+      await Bun.sleep(pollMs);
+    }
+  }
+  const freed: { freed: boolean }[] =
+    await stage`select pg_advisory_unlock(${RESTORE_LOCK}::bigint) as freed`;
+  if (freed[0]?.freed !== true)
+    throw new Error("the staging session no longer held the decisions step's third-phase lock");
+  const freedUs = nowMicros();
+  const heldBy = performance.now() + limitS * 1000;
+  for (;;) {
+    const rows: { mine: boolean; other: boolean }[] = await watch`
+      select bool_or(l.pid = ${waiting.pid}) as mine, bool_or(l.pid <> ${waiting.pid}) as other
+      from pg_locks l
+      where l.locktype = 'advisory' and l.granted
+        and l.classid = ${RESTORE_LOCK_CLASSID}::oid and l.objid = ${RESTORE_LOCK_OBJID}::oid
+        and l.objsubid = 1`;
+    if (rows[0]?.other === true)
+      throw new Error(
+        "the decisions step's third-phase lock went to another backend than the command's"
+      );
+    if (rows[0]?.mine === true) {
+      return {
+        pid: waiting.pid,
+        backend_start_us: waiting.backend_start_us,
+        try_waited_ms: Math.round(waiting.try_ms),
+        freed_us: freedUs,
+        held_us: nowMicros(),
+      };
+    }
+    if (performance.now() >= heldBy)
+      throw new Error("the command's backend did not take the decisions step's third-phase lock");
+    await Bun.sleep(pollMs);
+  }
+}
+
 /**
  * claimSite is one claim site (lock "claim"): its setup stages the delivery the intake server
  * handles (intake-pull-request or intake-run, after which c.o.delivery names it), the holder holds
@@ -5797,46 +7251,79 @@ function threadRead(c: SiteContext): SiteProof {
 }
 
 /**
- * Every moved wait without an implemented real-process drive remains listed here. There are no
- * named-test exceptions: this list prevents a complete passing verdict. The entries below are the
- * owner-lock audit's at 5e03e96a: each takes an owner lock inside a transaction it has begun, its
- * fix is not integrated, and no drive of the recipe executes its call site. An existing site is
- * reused only for the same call site, which none of them shares.
+ * askWithdrawnAgain proves an ask repair's write (open-ask-on-closed-issue): the staged open ask
+ * of the closed issue withdrawn again, with an ask.resolved event of the issue after the hold. The
+ * boot only listens once its repair pass has returned.
  */
-const AUDIT_REASON =
-  "not driven: the owner-lock audit at 5e03e96a found this owner lock taken inside the transaction; no fix is integrated and no real-process drive executes this call site yet, so it holds the run nonpassing";
-const UNDRIVEN_SITES: UndrivenSite[] = [
-  {
-    id: "deploy-fan-out",
-    site: "delivery.fanOutBatch (delivery/deploy_fan_out.go:72, begin :73, broker.LockOwners :101)",
-    lock: "owner",
-    reason: AUDIT_REASON,
-  },
-  {
-    id: "pull-request-head-attribution",
-    site: "delivery.UpsertPullRequestHead when the attribution moves (delivery/pull_request_heads.go:308, begin :311, broker.LockOwners :460)",
-    lock: "owner",
-    reason: AUDIT_REASON,
-  },
-  {
-    id: "decisions-restore-issue",
-    site: "docs.DecisionStep.restoreIssue (docs/decision_step_restore.go:191, begin :193 and :228)",
-    lock: "owner",
-    reason: AUDIT_REASON,
-  },
-  {
-    id: "orphaned-gone",
-    site: "graphcensus.StateOrphanedGone (graphcensus/orphans.go:92, events.LockOwnerRows :107 inside pgx.BeginFunc)",
-    lock: "owner",
-    reason: `${AUDIT_REASON}; its fix is underway`,
-  },
-  {
-    id: "stale-lenses-gone",
-    site: "graphcensus.StateStaleLensesGone (graphcensus/orphans.go:217, events.LockOwnerRows :229 inside pgx.BeginFunc)",
-    lock: "owner",
-    reason: `${AUDIT_REASON}; its fix is underway`,
-  },
-];
+function askWithdrawnAgain(c: SiteContext): SiteProof {
+  return rowProof(
+    "the staged open ask withdrawn again, with the issue's ask.resolved event after the hold",
+    `select 1 from asks a where a.id = $1::uuid and a.state = 'resolved' and a.resolution->>'kind' = 'withdrawn'
+       and exists (select 1 from events e where e.id > $2::bigint and e.issue_key = $3 and e.type = 'ask.resolved')`,
+    [c.o.ask ?? "", c.o.events ?? "0", c.o.key ?? ""]
+  );
+}
+
+/** The covered spec of the spec sites' child issue, a text The Spec's form takes. */
+const SPEC_TREE_TEXT = "# The Spec\n\nThe covered design.\n";
+
+/**
+ * The covered spec of the settlement carry's child issue: the same text and a block ask, whose
+ * answer changes only the block's server-owned attributes, so the version the answer's settlement
+ * writes carries the person's approval (docs' carry of an answered block).
+ */
+const SPEC_ASK_BLOCK = "carry-region";
+const SPEC_ASK_OPTION = "East";
+const SPEC_ASK_TEXT = `${SPEC_TREE_TEXT}\n:::ask{#${SPEC_ASK_BLOCK} urgency="low" multiple="false"}\nWhich region goes first?\n\n- ${SPEC_ASK_OPTION}: The quiet one.\n- West: The busy one.\n:::\n`;
+
+/**
+ * The document the restore drive stages as a build before's decisions document: a section and a
+ * block ask in it, the form docs' restore fixtures give a decisions document
+ * (decision_restore_test.go), which the restore moves into the spec whatever its answer state.
+ */
+const RESTORE_ASK_BLOCK = "q-restore";
+const RESTORE_DECISIONS_TEXT = `# Decisions\n\n## Which region went first\n\n:::ask{#${RESTORE_ASK_BLOCK} urgency="low" multiple="false"}\nWhich region went first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n`;
+
+/**
+ * The decisions step's third-phase lock (docs' decisionRestoreLock, "DRESTORE", the same at
+ * 605c67fb and 43f5d192): one session-level advisory key, which pg_locks shows as classid
+ * RESTORE_LOCK_CLASSID and objid RESTORE_LOCK_OBJID with objsubid 1.
+ */
+const RESTORE_LOCK = "4923073566868460101";
+const RESTORE_LOCK_CLASSID = 1146242387;
+const RESTORE_LOCK_OBJID = 1414484549;
+
+/**
+ * The URL the held write of a Legion setting names: a host with no daemon, which the setting's
+ * rule takes (api's legionStateURL) and a read of which the intake records as failed.
+ */
+const LEGION_SETTING_MOVED = "http://127.0.0.1:9";
+
+/** legionSettingWrite is the agent's write of the drive's project's Legion daemon, naming url. */
+function legionSettingWrite(c: SiteContext, url: string): SiteRequest {
+  return {
+    method: "PUT",
+    path: `/api/v2/projects/${c.o.project}/legion/daemon`,
+    as: "agent",
+    body: withActor(c, { state_url: url }),
+  };
+}
+
+/**
+ * ownProjectKey is the key of a project a drive makes for itself: LW and six random capital
+ * letters, a key no fixture project and no earlier drive holds.
+ */
+function ownProjectKey(): string {
+  return `LW${Array.from(crypto.getRandomValues(new Uint8Array(6)), (byte) => String.fromCharCode(65 + (byte % 26))).join("")}`;
+}
+
+/**
+ * Every moved wait without an implemented real-process drive is listed here, with its reason; an
+ * entry holds every run nonpassing. There are no named-test exceptions: a site leaves this list
+ * only for a drive in SITES that executes the same call site. It lists none: the restore of an
+ * issue's decisions, the last entry, has its staged drive (decisions-restore-issue).
+ */
+const UNDRIVEN_SITES: UndrivenSite[] = [];
 
 /** LockPlan is the lock-wait phase every run of a comparison runs, which inputs.json holds. */
 interface LockPlan {
@@ -5847,6 +7334,8 @@ interface LockPlan {
     expected_answer?: ExpectedAnswer;
     contention?: SiteContention;
     base_bound?: BaseBound;
+    /** The table a read-only site's protected SELECT reads (Site.readWitness). */
+    read_witness?: string;
   }[];
   /** The sites no request reaches, each with its reason (UNDRIVEN_SITES). */
   not_driven: { id: string; reason: string }[];
@@ -5858,6 +7347,8 @@ interface LockPlan {
   pass_reach_limit_s: number;
   /** The same for a site a second boot of the server reaches (Site.reach "boot"). */
   boot_reach_limit_s: number;
+  /** The same for a site a second boot's census reaches (Site.reach "census"). */
+  census_reach_limit_s: number;
   /**
    * The longest the phase waits, after the release, for the cursor's work or a site's eventual
    * proof (Site.eventual) to complete, and for a second boot to listen.
@@ -5881,25 +7372,30 @@ interface LockPlan {
  * cursor can take two minutes past the release to pass the event that woke it. A second boot
  * reaches R25's fix just before its ask repair and its listen, after everything a boot does
  * before serving: the base's first boot of the fixture listened 106 s after it started, its ask
- * repair a tenth of a second before, so five minutes is ample. Eight seconds past the reach keeps a
+ * repair a tenth of a second before, so five minutes is ample. A second boot's census reads the
+ * fixture's every row of its kinds before its lock: at 605c67fb its first block-index tick reached
+ * the orphan sweep 150 s after the boot and the stale lens sweep after more than 300 s and within
+ * 390 s (linux2878-dr-b1-vl9sv), so fifteen minutes. Eight seconds past the reach keeps a
  * waiter inside a transaction open past R2's 5 s and R3's first read of it. A compaction queue
  * checks a noted document compactTail (2 minutes) after its note and folds once 16 rows after the
  * first have left that tail (compactMinRows), so five minutes holds the replaced-history site's
  * fold with room for the queue's backoff.
  */
 const LOCK_PLAN: LockPlan = {
-  sites: SITES.map(({ id, lock, expectedAnswer, contention, baseBound }) => ({
+  sites: SITES.map(({ id, lock, expectedAnswer, contention, baseBound, readWitness }) => ({
     id,
     lock,
     ...(expectedAnswer === undefined ? {} : { expected_answer: expectedAnswer }),
     ...(contention === undefined ? {} : { contention }),
     ...(baseBound === undefined ? {} : { base_bound: baseBound }),
+    ...(readWitness === undefined ? {} : { read_witness: readWitness }),
   })),
   not_driven: UNDRIVEN_SITES.map(({ id, reason }) => ({ id, reason })),
   hold_after_reached_s: 8,
   reach_limit_s: 20,
   pass_reach_limit_s: 150,
   boot_reach_limit_s: 300,
+  census_reach_limit_s: 900,
   complete_limit_s: 240,
   command_complete_limit_s: 3600,
   fold_limit_s: 300,
@@ -5921,6 +7417,16 @@ const LOCK_WAIT_DEPLOY_PROGRAM = "lock-wait";
 /** The Verification document of the check-result sites: one check, k1, which a result names. */
 const LOCK_WAIT_VERIFICATION =
   ':::check{#k1 surface="cli" run="bun test" negative_control="Hold the lock inside the transaction and watch the wait fail."}\n' +
+  "A write waits for its lock before its transaction begins.\n" +
+  ":::\n";
+
+/**
+ * The Verification document of the deploy fan-out site: k1 a check of production, of the
+ * deploy-record site's program, so a result recorded against it makes the issue one each deploy
+ * of that program is announced on (delivery.liveCheckIssues).
+ */
+const LOCK_WAIT_PRODUCTION_VERIFICATION =
+  `:::check{#k1 surface="cli" subject="production" program="${LOCK_WAIT_DEPLOY_PROGRAM}" run="bun test" negative_control="Hold the lock inside the transaction and watch the wait fail."}\n` +
   "A write waits for its lock before its transaction begins.\n" +
   ":::\n";
 
@@ -6012,6 +7518,12 @@ interface Waiter {
 const CONTENTION_INTERVAL_MS = 50;
 
 /**
+ * How many times the phase drives a site again whose window holds a shared node pause
+ * (runLockWaits, judgeNodePauses). Verification v12 never passes the paused attempt.
+ */
+const DRIVE_AGAINS = 2;
+
+/**
  * ContentionRequest is one lock request pg_locks showed not granted and blocked by the holder
  * (pg_blocking_pids names it), by the backend that asked and the virtualtransaction it asked in,
  * with what it asked for and the first and last reads that saw it.
@@ -6026,6 +7538,11 @@ interface ContentionRequest {
   objid: number | null;
   objsubid: number | null;
   application_name: string;
+  /** A relation lock's table (the read witness's protected SELECT waits on one), else absent. */
+  relation?: string;
+  /** The actual statement and its start, used to identify a protected SELECT. */
+  query?: string;
+  query_start_us?: number;
   first_us: number;
   last_us: number;
   sightings: number;
@@ -6054,13 +7571,18 @@ interface CapturedWrite {
  * the requests those reads saw the holder block, and the captured writes of those requests'
  * backends from the first read on.
  */
-interface ContentionRecord {
+export interface ContentionRecord {
   samples: number;
   first_us: number | null;
   last_us: number | null;
   max_gap_ms: number | null;
   /** What ended the widest gap: the read's lateness after its due time and its answer time. */
-  max_gap_ended_by?: { late_ms: number | null; query_ms: number };
+  max_gap_ended_by?: { late_ms: number | null; query_ms: number } & Partial<HeldOff>;
+  /**
+   * Every read's Paced record, in the order the sampler took them: its gaps are judged by the
+   * node-pause rule beside the run's other samplers (judgeNodePauses).
+   */
+  reads?: Paced[];
   requests: ContentionRequest[];
   writes: CapturedWrite[];
   problems: string[];
@@ -6110,7 +7632,8 @@ interface CaptureOverhead {
 }
 
 /** WaitRecord is what lock-waits.json keeps of one driven site. */
-interface WaitRecord {
+export interface WaitRecord {
+  read_trap?: ReadTrapRecord;
   id: string;
   site: string;
   /**
@@ -6124,7 +7647,7 @@ interface WaitRecord {
   /** Each setup request, made before the hold, and what it answered. */
   setup: { name: SetupName; status: number; detail: string }[];
   /** The real request that reaches the site. */
-  request: { method: string; path: string; as: "agent" | "person" };
+  request: { method: string; path: string; as: "agent" | "person" | "reader" };
   /** setup, held, sent, answered, reached, released and completed, as they happened. */
   marks: Mark[];
   /**
@@ -6156,6 +7679,12 @@ interface WaitRecord {
   contention: ContentionRecord | null;
   /** A site with Site.contention: its second drive, in which the waiting call succeeds. */
   contention_drive: WaitRecord | null;
+  /**
+   * Earlier attempts whose window held a shared node pause, each driven again
+   * (runLockWaits, DRIVE_AGAINS). Timings and positive bad sightings remain evidence;
+   * only the last attempt supplies the successful-drive proof.
+   */
+  paused_attempts?: WaitRecord[];
   /** The no-wait site's three invocations (the cursor's drive), null for every other site. */
   no_wait?: NoWaitRecord | null;
   /**
@@ -6167,10 +7696,34 @@ interface WaitRecord {
    */
   claim?: { delivery: string; effect: string; rows: CapturedRow[] } | null;
   /**
+   * A row lock site's table and key (ROW_HOLDS), and every committed write of that row the row
+   * capture recorded from the hold on: the call's protected write, whichever connection made it,
+   * which contentionVerdict pairs each waiting request with, a wait on the holder's transaction
+   * or on the row's tuple lock.
+   */
+  row_lock?: { table: string; key: string; rows: CapturedRow[] } | null;
+  /**
    * The change-log site's two settings writes, one with no holder and one under the hold, each
    * from its commit to its change row's arrival in delivery_changes (followChangeLog).
    */
   change_log?: { free: ChangeArrival | null; held: ChangeArrival } | null;
+  /**
+   * A read-only site's protected SELECT as the holder's lock on its table held it at the release
+   * (Site.readWitness): the waiting backend and the virtualtransaction its relation lock request
+   * stood in, first seen at seen_us; null where no such request came while the trap was held.
+   * Where the trap could not be taken because a waiting backend's transaction held a lock on the
+   * table (held_mode, its mode), the backend and the virtualtransaction holding it.
+   */
+  read_witness?: {
+    table: string;
+    pid: number | null;
+    backend_start_us: number | null;
+    vxid: string | null;
+    seen_us: number | null;
+    held_mode?: string;
+    /** An actual SELECT sighted in this session and vxid before its wait. */
+    select?: { query: string; query_start_us: number };
+  } | null;
 }
 
 /**
@@ -6268,10 +7821,18 @@ const CAPTURE_ROW_FUNCTION = "short_transactions_capture_row";
 /**
  * The tables whose every row write the capture records, whoever writes it (CapturedRow): the
  * suggestion outcome cursor and the suggestions it judges, the protected writes of the cursor's
- * no-wait drive, which no waiting backend makes; and the delivery claims, whose wait is on another
- * transaction rather than on a lock the holder names. Each is written a few times a minute.
+ * no-wait drive, which no waiting backend makes; the delivery claims, whose wait is on another
+ * transaction rather than on a lock the holder names; and a Legion project's cursor and setting,
+ * the rows the row lock sites hold (ROW_HOLDS), whose waits are on the holder's transaction too.
+ * Each is written a few times a minute at most.
  */
-const CAPTURE_ROW_TABLES = ["suggestion_outcome_cursor", "write_suggestions", "applied_deliveries"];
+const CAPTURE_ROW_TABLES = [
+  "suggestion_outcome_cursor",
+  "write_suggestions",
+  "applied_deliveries",
+  "legion_event_cursors",
+  "legion_settings",
+];
 
 /** How many probe statements each of the capture's calibration's means is over. */
 const CAPTURE_PROBE_STATEMENTS = 2000;
@@ -6564,14 +8125,19 @@ async function startContention(sql: SQL, holderPid: number): Promise<ContentionS
     first_us: null,
     last_us: null,
     max_gap_ms: null,
+    reads: [],
     requests: [],
     writes: [],
     problems: [],
   };
   const requests = new Map<string, ContentionRequest>();
   let stopping = false;
-  let lastSent: number | null = null;
-  const read = async (): Promise<void> => {
+  let lastAnswered: number | null = null;
+  const ticks = clockTicks();
+  let lastState = processState();
+  // Each read keeps its Paced record: when it was due (the loop's schedule, or at once for a
+  // read the drive asks for, mark), when the loop woke for it, and when it was sent and answered.
+  const read = async (due = performance.now(), woke = due): Promise<void> => {
     try {
       const sent = performance.now();
       const rows: ({ t_us: number } & Partial<
@@ -6580,7 +8146,9 @@ async function startContention(sql: SQL, holderPid: number): Promise<ContentionS
           with now as materialized (select clock_timestamp() as t),
           waiting as materialized (
             select l.pid, a.backend_start, coalesce(l.virtualtransaction, '') as vxid, l.locktype, l.mode,
-                   l.classid, l.objid, l.objsubid, coalesce(a.application_name, '') as application_name
+                   l.classid, l.objid, l.objsubid, coalesce(a.application_name, '') as application_name,
+                   coalesce(l.relation::regclass::text, '') as relation,
+                   a.query, (extract(epoch from a.query_start) * 1000000)::float8 as query_start_us
             from pg_locks l join pg_stat_activity a on a.pid = l.pid
             where not l.granted and a.datname = current_database()
               and ${holderPid}::int = any(pg_blocking_pids(l.pid))),
@@ -6588,6 +8156,7 @@ async function startContention(sql: SQL, holderPid: number): Promise<ContentionS
             insert into public.short_transactions_watched (pid, backend_start)
             select distinct on (pid) pid, backend_start from waiting order by pid
             on conflict (pid) do update set backend_start = excluded.backend_start
+            where short_transactions_watched.backend_start is distinct from excluded.backend_start
             returning pid),
           keyed as (
             insert into public.short_transactions_watched_keys (classid, objid, objsubid)
@@ -6599,25 +8168,31 @@ async function startContention(sql: SQL, holderPid: number): Promise<ContentionS
           from now left join lateral (
             select pid, (extract(epoch from backend_start) * 1000000)::float8 as backend_start_us,
                    vxid, locktype, mode, classid::int8::float8 as classid, objid::int8::float8 as objid,
-                   objsubid, application_name
+                   objsubid, application_name, relation, query, query_start_us
             from waiting) w on true`;
-      const queryMs = performance.now() - sent;
+      const answered = performance.now();
+      const queryMs = answered - sent;
+      record.reads?.push([jobMicros(due), jobMicros(woke), jobMicros(sent), jobMicros(answered)]);
       const at = rows[0]?.t_us;
       if (at === undefined) return;
       const atUs = Math.round(at);
-      if (record.last_us !== null && (atUs - record.last_us) / 1000 > (record.max_gap_ms ?? 0)) {
-        record.max_gap_ms = (atUs - record.last_us) / 1000;
-        // What ended the widest gap: how late this read began after its due time, and how long
-        // the read took to answer.
-        record.max_gap_ended_by = {
-          late_ms:
-            lastSent === null
-              ? null
-              : Math.round(Math.max(0, sent - lastSent - CONTENTION_INTERVAL_MS) * 1000) / 1000,
+      const nowState = processState();
+      if (lastAnswered !== null) {
+        const gapMs = answered - lastAnswered;
+        // What ended the gap: how late this read began after its due time, how long the read
+        // took to answer, and what the process and its cgroup report across it (HeldOff).
+        const endedBy = {
+          late_ms: Math.round(Math.max(0, woke - due) * 1000) / 1000,
           query_ms: Math.round(queryMs * 1000) / 1000,
+          ...heldOff(lastState, nowState, ticks),
         };
+        if (gapMs > (record.max_gap_ms ?? 0)) {
+          record.max_gap_ms = gapMs;
+          record.max_gap_ended_by = endedBy;
+        }
       }
-      lastSent = sent;
+      lastState = nowState;
+      lastAnswered = answered;
       record.first_us ??= atUs;
       record.last_us = atUs;
       record.samples++;
@@ -6633,6 +8208,8 @@ async function startContention(sql: SQL, holderPid: number): Promise<ContentionS
           objid: row.objid ?? null,
           objsubid: row.objsubid ?? null,
           application_name: row.application_name ?? "",
+          ...(row.relation ? { relation: row.relation } : {}),
+          ...(row.query ? { query: row.query, query_start_us: row.query_start_us } : {}),
         };
         const key = canonical(request);
         const known = requests.get(key);
@@ -6651,17 +8228,18 @@ async function startContention(sql: SQL, holderPid: number): Promise<ContentionS
   };
   // The first read completes before the drive goes on, so one stands before the holder's take.
   let started = performance.now();
-  await read();
+  await read(started);
   const loop = (async () => {
     while (!stopping) {
-      await Bun.sleep(Math.max(0, CONTENTION_INTERVAL_MS - (performance.now() - started)));
+      const due = started + CONTENTION_INTERVAL_MS;
+      await Bun.sleep(Math.max(0, due - performance.now()));
       if (stopping) break;
       started = performance.now();
-      await read();
+      await read(due, started);
     }
   })();
   return {
-    mark: read,
+    mark: () => read(),
     stop: async () => {
       stopping = true;
       await loop;
@@ -6786,6 +8364,10 @@ async function runContentionWorker(conninfo: Conninfo): Promise<void> {
   if (port === null) throw new Error("the contention sampler has no parent channel");
   const sql = connect(conninfo);
   await sql`select set_config('application_name', ${CONTENTION_APPLICATION}, false)`;
+  // Each read writes the watched backends and keys, which only the capture's triggers read while
+  // the phase runs: none needs to outlive a crash, so a read's commit does not wait for its WAL
+  // to reach the disk, where a busy disk once held a read 158 ms (linux2878-dr-h1).
+  await sql`select set_config('synchronous_commit', 'off', false)`;
   let sampler: ContentionSampler | null = null;
   const done = Promise.withResolvers<void>();
   let calls = Promise.resolve();
@@ -6849,6 +8431,7 @@ function reachLimitS(plan: LockPlan, id: string, lock: LockKind): number {
   if (lock === "cursor") return plan.pass_reach_limit_s;
   const reach = SITES.find((site) => site.id === id)?.reach;
   if (reach === "pass") return plan.pass_reach_limit_s;
+  if (reach === "census") return plan.census_reach_limit_s;
   return reach === "boot" ? plan.boot_reach_limit_s : plan.reach_limit_s;
 }
 
@@ -6898,7 +8481,7 @@ function answerProblems(record: WaitRecord, expected?: ExpectedAnswer): string[]
  * drive's contention evidence is incomplete (contentionVerdict). It is empty for a wait that was
  * driven whole. The phase's status and the analysis both read it.
  */
-function waitProblems(record: WaitRecord, plan: LockPlan): string[] {
+function waitProblems(record: WaitRecord, plan: LockPlan, readOnly = false): string[] {
   const problems = [...record.failures];
   const planned = plan.sites.find((site) => site.id === record.id);
   if (record.reached === null) {
@@ -6939,15 +8522,15 @@ function waitProblems(record: WaitRecord, plan: LockPlan): string[] {
     }
     if (record.contention_drive !== null) {
       problems.push(
-        ...waitProblems(record.contention_drive, plan).map(
+        ...waitProblems(record.contention_drive, plan, readOnly).map(
           (problem) => `its contention drive: ${problem}`
         )
       );
     } else {
-      problems.push(...contentionVerdict(record).problems);
+      problems.push(...contentionVerdict(record, planned?.read_witness, readOnly).problems);
     }
   } else {
-    problems.push(...contentionVerdict(record).problems);
+    problems.push(...contentionVerdict(record, planned?.read_witness, readOnly).problems);
   }
   return problems;
 }
@@ -6980,6 +8563,13 @@ interface ContentionVerdict {
   problems: string[];
 }
 
+/** Every hold/contention attempt, including retries, remains evidence of regressions. */
+function allWaitDrives(record: WaitRecord): WaitRecord[] {
+  return [...(record.paused_attempts ?? []), record].flatMap((attempt) => [
+    attempt,
+    ...(attempt.contention_drive === null ? [] : [attempt.contention_drive]),
+  ]);
+}
 /**
  * contentionVerdict pairs each lock request the contention sampler saw the holder block, from the
  * hold on, with the same call's protected writes: the first captured write of the request's
@@ -6997,7 +8587,12 @@ interface ContentionVerdict {
  * holder took the lock and on until the proof found the writes committed, with no two reads more
  * than MAX_GAP_US apart, and at least one request found its write.
  */
-function contentionVerdict(record: WaitRecord): ContentionVerdict {
+
+function contentionVerdict(
+  record: WaitRecord,
+  readTable?: string,
+  readOnly = false
+): ContentionVerdict {
   const evidence = record.contention;
   if (evidence === null) {
     return {
@@ -7052,6 +8647,96 @@ function contentionVerdict(record: WaitRecord): ContentionVerdict {
   }
   if (requests.length === 0)
     problems.push("no read of pg_locks saw a lock request the holder blocked");
+  // A read-only site (readTable): its protected operation is a read, so the waiting backend's
+  // protected SELECT, the relation lock request on the table it reads that the holder's lock kept
+  // standing (driveSite's read trap), takes the protected write's place (Verification v11). The
+  // pair is the request and that read, of the same backend-session. Its held read transaction
+  // must write nothing, even after the external read trap has let it through.
+  if (readTable !== undefined) {
+    const reads = requests.filter(
+      (request) =>
+        request.locktype === "relation" &&
+        request.relation === readTable &&
+        isProtectedSelect(request.query, readTable) &&
+        typeof request.query_start_us === "number" &&
+        request.query_start_us >= (record.answer?.sent_us ?? Number.POSITIVE_INFINITY)
+    );
+    // A waiting backend whose transaction held a lock on the table before its wait, which kept
+    // the trap out (driveSite), read it in that transaction: the base's form.
+    const owned = record.read_witness?.held_mode === undefined ? null : record.read_witness;
+    const pairs: ContentionPair[] = [];
+    for (const request of requests) {
+      if (request.locktype !== "advisory") continue;
+      const read = reads.find(
+        (candidate) =>
+          typeof request.backend_start_us === "number" &&
+          candidate.pid === request.pid &&
+          candidate.backend_start_us === request.backend_start_us &&
+          candidate.first_us >= request.first_us
+      );
+      if (read !== undefined) {
+        pairs.push({
+          pid: request.pid,
+          request_vxid: request.vxid,
+          request_first_seen: isoOf(request.first_us),
+          write_vxid: read.vxid,
+          write_at: isoOf(read.first_us),
+          relation: `${readTable} (read)`,
+        });
+      } else if (
+        owned !== null &&
+        owned.pid === request.pid &&
+        typeof owned.backend_start_us === "number" &&
+        owned.backend_start_us === request.backend_start_us &&
+        owned.seen_us !== null &&
+        isProtectedSelect(owned.select?.query, readTable) &&
+        (owned.select?.query_start_us ?? 0) >=
+          (record.answer?.sent_us ?? Number.POSITIVE_INFINITY) &&
+        (owned.select?.query_start_us ?? Number.POSITIVE_INFINITY) <= request.first_us
+      ) {
+        pairs.push({
+          pid: request.pid,
+          request_vxid: request.vxid,
+          request_first_seen: isoOf(request.first_us),
+          write_vxid: owned.vxid ?? "",
+          write_at: isoOf(owned.seen_us),
+          relation: `${readTable} (${owned.held_mode} held before the wait)`,
+        });
+      }
+    }
+    if (
+      pairs.length === 0 ||
+      pairs.length < requests.filter((request) => request.locktype === "advisory").length
+    ) {
+      problems.push(
+        `no read of pg_locks saw a waiting backend's protected SELECT on ${readTable} after its request`
+      );
+    }
+    if (pairs.some((pair) => pair.request_vxid === "" || pair.write_vxid === "")) {
+      problems.push("a waiting request or its protected SELECT has no virtualtransaction");
+    }
+    // The capture watches the same backend-session through completion. A later transaction
+    // may write; the protected read transaction itself may not.
+    for (const pair of readOnly ? pairs : []) {
+      const request = requests.find((candidate) => candidate.pid === pair.pid);
+      if (
+        evidence.writes.some(
+          (write) =>
+            write.pid === pair.pid &&
+            write.backend_start_us === request?.backend_start_us &&
+            write.vxid === pair.write_vxid
+        )
+      )
+        problems.push(`the held protected SELECT on ${readTable} wrote in ${pair.write_vxid}`);
+    }
+    const verdict =
+      problems.length > 0 || record.completion?.ok !== true
+        ? null
+        : pairs.some((pair) => pair.request_vxid === pair.write_vxid)
+          ? "shared"
+          : "separate";
+    return { verdict, pairs, samples: evidence.samples, max_gap_ms: evidence.max_gap_ms, problems };
+  }
   // A claim's protected write is the server's committed claim of the delivery's effect, whichever
   // connection wrote it: a waiting request is a wait for the holder's transaction (transactionid).
   const claimed =
@@ -7078,17 +8763,24 @@ function contentionVerdict(record: WaitRecord): ContentionVerdict {
         ? request.locktype === "transactionid"
           ? claimed
           : undefined
-        : (evidence.writes.find(
-            (candidate) =>
-              candidate.pid === request.pid &&
-              candidate.backend_start_us === request.backend_start_us &&
-              underKey(request, candidate)
-          ) ??
-          // The call waited on one connection and wrote on another (a try that rolled back and
-          // waited, then began again on the connection the pool handed it), the key its own.
-          evidence.writes.find(
-            (candidate) => candidate.pid !== request.pid && underKey(request, candidate)
-          ));
+        : isRowLock(record.holder.lock)
+          ? // A held row's protected write is the call's first committed write of that row at or
+            // after the request, whichever connection made it: a request is a wait for the
+            // holder's transaction or for the row's tuple lock (WaitRecord.row_lock).
+            request.locktype === "transactionid" || request.locktype === "tuple"
+            ? record.row_lock?.rows.find((row) => row.at_us >= request.first_us)
+            : undefined
+          : (evidence.writes.find(
+              (candidate) =>
+                candidate.pid === request.pid &&
+                candidate.backend_start_us === request.backend_start_us &&
+                underKey(request, candidate)
+            ) ??
+            // The call waited on one connection and wrote on another (a try that rolled back and
+            // waited, then began again on the connection the pool handed it), the key its own.
+            evidence.writes.find(
+              (candidate) => candidate.pid !== request.pid && underKey(request, candidate)
+            ));
     if (write !== undefined) {
       pairs.push({
         pid: request.pid,
@@ -7115,6 +8807,15 @@ function contentionVerdict(record: WaitRecord): ContentionVerdict {
         ? "shared"
         : "separate";
   return { verdict, pairs, samples: evidence.samples, max_gap_ms: evidence.max_gap_ms, problems };
+}
+
+/** Only the named table's actual SELECT can witness a protected read. */
+function isProtectedSelect(query: string | undefined, table: string): boolean {
+  return (
+    typeof query === "string" &&
+    /^\s*select\b/i.test(query) &&
+    new RegExp(`\\b(?:from|join)\\s+(?:public\\.)?${table}\\b`, "i").test(query)
+  );
 }
 
 /**
@@ -7161,8 +8862,13 @@ function noWaitProblems(
     problems.push("no further pass ran after the later pass");
     return problems;
   }
+  // The later pass's own transaction can write the row more than once (it judges the suggestion,
+  // then marks it swept); a write in any other transaction after it is a second judgement.
   const again = noWait.row_writes.filter(
-    (row) => row.relation === "write_suggestions" && row.at_us > later.at_us
+    (row) =>
+      row.relation === "write_suggestions" &&
+      row.at_us > later.at_us &&
+      !(row.pid === later.pid && row.vxid === later.vxid)
   );
   if (again.length > 0) {
     problems.push(
@@ -7375,15 +9081,19 @@ async function runLockWaits(flags: Flags): Promise<number> {
       `the inputs' plan names sites this recipe has none of: ${unknown.join(", ")}`
     );
   }
-  const booted = plan.sites.filter(
-    ({ id }) => SITES.find((site) => site.id === id)?.reach === "boot"
-  );
+  const booted = plan.sites.filter(({ id }) => {
+    const reach = SITES.find((site) => site.id === id)?.reach;
+    return reach === "boot" || reach === "census";
+  });
   if (booted.length > 0 && bootScript === undefined) {
     throw new InputError(
       `the inputs' plan holds sites a second boot reaches (${booted.map(({ id }) => id).join(", ")}), which need --boot-script`
     );
   }
-  const aux = plan.sites.filter(({ id }) => SITES.find((site) => site.id === id)?.on === "aux");
+  const aux = plan.sites.filter(({ id }) => {
+    const on = SITES.find((site) => site.id === id)?.on;
+    return on === "aux" || on === "spec";
+  });
   if (aux.length > 0 && (bootScript === undefined || listenerUrl === undefined)) {
     throw new InputError(
       `the inputs' plan holds sites the auxiliary server reaches (${aux.map(({ id }) => id).join(", ")}), which need --boot-script and --listener-url`
@@ -7468,14 +9178,91 @@ async function runLockWaits(flags: Flags): Promise<number> {
         `the write capture's triggers stand on ${standing[0]?.statement ?? 0} tables and ${standing[0]?.row ?? 0} row tables, not the ${installed.tables} and ${installed.row_tables.length} its install made`
       );
     }
+    const runDir = out.includes("/") ? out.slice(0, out.lastIndexOf("/")) : ".";
+    const activityLive = new LiveSamplerReader(`${runDir}/samples.ndjson.gz.live.ndjson`);
+    const clockLive = new LiveSamplerReader(`${runDir}/clock-samples.ndjson.gz.live.ndjson`);
     try {
       for (const { id } of plan.sites) {
         const site = SITES.find((candidate) => candidate.id === id) as Site;
-        const record = await driveSite(phase, site, "hold");
         // A site whose drive past 5 s ends in a refusal is driven again, its holder letting go
         // before the site's own deadline, so the waiting call succeeds (Site.contention).
-        if (site.contention !== undefined)
-          record.contention_drive = await driveSite(phase, site, "contention");
+        // All samplers' actual shared-pause rule selects retries, including a contention gap
+        // at most 100 ms that joins another sampler's wide gap. Every attempt remains evidence.
+        const drive = async (): Promise<WaitRecord> => {
+          const record = await driveSite(phase, site, "hold");
+          if (site.contention !== undefined)
+            record.contention_drive = await driveSite(phase, site, "contention");
+          return record;
+        };
+        const gapped = async (record: WaitRecord) => {
+          let start = Number.POSITIVE_INFINITY;
+          let end = Number.NEGATIVE_INFINITY;
+          for (const drive of allWaitDrives(record)) {
+            const reads = drive.contention?.reads;
+            start = Math.min(start, reads?.[0]?.[3] ?? Number.POSITIVE_INFINITY);
+            end = Math.max(end, reads?.at(-1)?.[3] ?? Number.NEGATIVE_INFINITY);
+          }
+          if (!Number.isFinite(start) || end <= start) return false;
+          // Read through the drive's final answer, rather than decide on an incomplete journal.
+          const deadline = performance.now() + plan.reach_limit_s * 1000;
+          try {
+            const [activity, clock] = await Promise.all([
+              activityLive.read(start, end, deadline),
+              clockLive.read(start, end, deadline),
+            ]);
+            return driveNeedsRetry(record, {
+              windowStart: start,
+              windowEnd: end,
+              activity: activity.samples.map((sample) => sample.paced),
+              activityTimes: activity.samples.map((sample) => sample.t_us ?? sample.paced[3]),
+              activityPid: activity.pid,
+              unpaced: 0,
+              hidden: new Map(),
+              activityHeldOff: activity.samples.flatMap((sample) =>
+                sample.held_off === null
+                  ? []
+                  : [
+                      {
+                        ended_us: sample.t_us ?? sample.paced[3],
+                        ...sample.held_off,
+                      },
+                    ]
+              ),
+              clock: {
+                pid: clock.pid,
+                samples: clock.samples.map((sample) => sample.paced),
+                heldOff: clock.samples.flatMap((sample) =>
+                  sample.held_off === null
+                    ? []
+                    : [
+                        {
+                          answered_us: sample.paced[3],
+                          ...sample.held_off,
+                        },
+                      ]
+                ),
+                errors: 0,
+                failures: [],
+                ended: true,
+              },
+              waits: [],
+              outage: null,
+            });
+          } catch (error) {
+            record.failures.push(`reading live pause evidence: ${messageOf(error)}`);
+            return false;
+          }
+        };
+        const paused: WaitRecord[] = [];
+        let record = await drive();
+        while (paused.length < DRIVE_AGAINS && (await gapped(record))) {
+          paused.push(record);
+          console.log(
+            `again ${id}: its drive has a proved node pause or a contention coverage gap over 100 ms; earlier evidence is retained`
+          );
+          record = await drive();
+        }
+        if (paused.length > 0) record.paused_attempts = paused;
         file.waits.push(record);
         // A later site can wait for a natural claim lapse or compaction. Preserve completed-site
         // evidence if the enclosing process is interrupted before the final record is written.
@@ -7555,6 +9342,8 @@ interface SiteResources {
    * sockets close and its servers stop, so their shutdown drains in full.
    */
   drains: (() => Promise<void>)[];
+  /** The stand-in Legion daemons a site's setup started (StandInDaemon), stopped as it ends. */
+  daemons: StandInDaemon[];
   cleanups: (() => void | Promise<void>)[];
 }
 
@@ -7573,7 +9362,7 @@ async function setupSite(
     name: SetupName,
     method: string,
     path: string,
-    as: "agent" | "person",
+    as: "agent" | "person" | "reader",
     body?: unknown,
     base: string = phase.url
   ): Promise<unknown> => {
@@ -7581,7 +9370,11 @@ async function setupSite(
       base,
       method,
       path,
-      as === "agent" ? phase.bearer : phase.person,
+      as === "agent"
+        ? phase.bearer
+        : as === "reader"
+          ? { cookie: c.o.readerCookie ?? "" }
+          : phase.person,
       body
     );
     const ok = answer.status >= 200 && answer.status < 300;
@@ -7693,12 +9486,24 @@ async function setupSite(
         "agent",
         withActor(c, {})
       );
-    } else if (name === "person-comment") {
+    } else if (name === "person-comment" || name === "reader-comment") {
       // The person's thread, and a reply to it by the agent, which puts the thread in the person's
-      // Inbox unread; the marks are sent through a second after the reply was answered.
-      const written = await send(name, "POST", `/api/v1/issues/${c.o.key}/comments`, "person", {
-        body: "A comment of the person's, whose thread the lock wait marks.",
-      });
+      // Inbox unread; the marks are sent through a second after the reply was answered. The reader
+      // is a person of the drive's own, signed in at the dev sign-in route: no request of the load
+      // names them, so nothing but the drive marks their threads or takes their marks lock (the
+      // load's Inbox presses are the fixture person's, and one queued behind the holder would mark
+      // the drive's thread first after the release).
+      if (name === "reader-comment") {
+        c.o.reader = `short-transactions-reader-${crypto.randomUUID().slice(0, 8)}`;
+        c.o.readerCookie = await signIn(phase.url, c.o.reader);
+      }
+      const written = await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/comments`,
+        name === "reader-comment" ? "reader" : "person",
+        { body: "A comment of the person's, whose thread the lock wait marks." }
+      );
       c.o.thread = id(stringMember(written, "id"), name);
       await send(
         name,
@@ -7788,28 +9593,6 @@ async function setupSite(
         status: 200,
         detail: "the block-id-less browser update is stored",
       });
-    } else if (name === "unsettleable-closed-document") {
-      const aux = await auxServer(phase);
-      await send(
-        name,
-        "POST",
-        `/api/v1/artifacts/${c.o.doc}/_test/outside-schema`,
-        "agent",
-        {},
-        aux.url
-      );
-      await send(
-        name,
-        "PATCH",
-        `/api/v1/issues/${c.o.key}`,
-        "agent",
-        withActor(c, { status: "done" }),
-        aux.url
-      );
-      const owed: { exists: boolean }[] = await phase.watch`
-        select exists(select 1 from doc_settlements_pending where artifact_id = ${c.o.doc}::uuid)`;
-      if (owed[0]?.exists !== true)
-        throw new Error("the closed document did not retain its owed settlement");
     } else if (name === "last-actor-room") {
       if (phase.bootScript === undefined) throw new Error("the live reader needs --boot-script");
       const server = bootServer(
@@ -8071,12 +9854,7 @@ async function setupSite(
         const previous: { settings: unknown }[] = await phase.stage`
           select row_to_json(s) as settings from delivery_settings s`;
         const saved = previous[0]?.settings;
-        resources.cleanups.push(async () => {
-          await phase.stage`delete from delivery_settings`;
-          if (saved !== undefined) {
-            await phase.stage`insert into delivery_settings select * from json_populate_record(null::delivery_settings, ${JSON.stringify(saved)}::json)`;
-          }
-        });
+        resources.cleanups.push(() => restoreDeliverySettings(phase.stage, saved));
         await phase.stage`
           insert into delivery_settings(singleton,deploy_repo,deploy_workflow_path,production_job_names,pr_checks_workflow_path,population_authors,excluded_repos,updated_by)
           values(true,${repo},'.github/workflows/deploy.yml',array['production'],'.github/workflows/checks.yml','{}','{}','{"kind":"system","id":"short-transactions"}'::jsonb)
@@ -8293,6 +10071,23 @@ async function setupSite(
         "agent",
         withActor(c, { name: "verification.md", content: LOCK_WAIT_VERIFICATION })
       );
+    } else if (name === "production-check") {
+      // The issue of the deploy repository, and its Verification document holding k1, a check of
+      // production of the deploy program (LOCK_WAIT_PRODUCTION_VERIFICATION).
+      await send(
+        name,
+        "PATCH",
+        `/api/v1/issues/${c.o.key}`,
+        "agent",
+        withActor(c, { repo: LOCK_WAIT_DEPLOY_REPO })
+      );
+      await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/artifacts`,
+        "agent",
+        withActor(c, { name: "verification.md", content: LOCK_WAIT_PRODUCTION_VERIFICATION })
+      );
     } else if (name === "role-holder") {
       // The phase's session holds the issue's implementer role, as the daemon publishes it.
       await send(
@@ -8360,6 +10155,36 @@ async function setupSite(
         name,
         status: 200,
         detail: `staged refs_grammar_owed(scope, ${c.o.doc}) and removed comment ${c.o.comment}'s question edge under the holder, as a moved question's preceding index can leave them`,
+      });
+    } else if (name === "windowed-comment") {
+      // The comment indexed and windowed by the running tick before the hold, so only the debt
+      // the hold stages brings the window arm to it.
+      const by = performance.now() + phase.plan.boot_reach_limit_s * 1000;
+      while (true) {
+        const rows: { ready: boolean }[] = await phase.watch`
+          select exists(select 1 from comment_block_state
+            where comment_id=${c.o.comment}::uuid and revision>0 and owed_at is null
+              and windows_owed_at is null) as ready`;
+        if (rows[0]?.ready === true) break;
+        if (performance.now() >= by)
+          throw new Error("the running tick did not index and window the comment");
+        await Bun.sleep(phase.plan.poll_ms);
+      }
+      record.setup.push({
+        name,
+        status: 200,
+        detail: "the comment indexed and windowed before the hold",
+      });
+    } else if (name === "owed-comment-windows") {
+      const owed: { comment_id: string }[] = await phase.stage`
+        update comment_block_state set windows_owed_at=clock_timestamp()
+        where comment_id=${c.o.comment}::uuid returning comment_id::text`;
+      if (owed.length !== 1)
+        throw new Error("the comment has no block-index state to owe windows on");
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged comment_block_state.windows_owed_at for ${c.o.comment} under the holder; the running block-index tick must rewrite its windows`,
       });
     } else if (name === "owed-item-blocks") {
       await phase.stage`update comment_block_state set owed_at=clock_timestamp() where comment_id=${c.o.comment}::uuid`;
@@ -8672,6 +10497,247 @@ async function setupSite(
         status: 200,
         detail: "the issue is closed, its block ask withdrawn and its documents settled",
       });
+    } else if (name === "open-ask-on-closed-issue") {
+      // Under the holder: the closed issue's withdrawn block ask open again, as a close by a
+      // process older than the withdrawal leaves it (api.closedIssueHoldingOpenAsk), so the
+      // boot's repair withdraws it again and writes the ask, its ask.resolved event and the
+      // document under the issue's owner. Staged under the hold, so no interval pass of a
+      // running server repairs it before the boot's pass reaches the lock.
+      const reopened: { id: string }[] = await phase.stage`
+        update asks set state = 'open', resolution = null
+        where issue_key = ${c.o.key} and block_id = 'lock-wait-question' and state = 'resolved'
+        returning id::text`;
+      c.o.ask = id(reopened[0]?.id, name);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ask ${c.o.ask} of the closed issue ${c.o.key} open again under the holder, because only a process older than the withdrawal closes an issue and leaves its asks open; the boot's repair must withdraw it and append its ask.resolved`,
+      });
+    } else if (name === "ask-open-after-close") {
+      // Under the holder, while the close is parked after its document write committed: the ask
+      // the close withdrew open again in its row, as a reopen of it between that commit and the
+      // close's final sweep leaves it, so the sweep, which writes each withdrawn ask's block from
+      // its row as it stands (api.sweepIssueAskBlocksTx), writes the document.
+      const reopened: { id: string }[] = await phase.stage`
+        update asks set state = 'open', resolution = null
+        where issue_key = ${c.o.key} and block_id = 'lock-wait-question' and state = 'resolved'
+        returning id::text`;
+      c.o.ask = id(reopened[0]?.id, name);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ask ${c.o.ask}, which the parked close withdrew, open again in its row under the holder, because no route reopens one ask between a close's commit and its final sweep; the sweep must write its block from the row`,
+      });
+    } else if (name === "settled-documents") {
+      // The issue's documents settled before the hold, so the only work that waits on its owner is
+      // the site's request, not the settlement its creation armed.
+      const by = performance.now() + phase.plan.complete_limit_s * 1000;
+      while (true) {
+        const rows: { settled: boolean }[] = await phase.watch`
+          select not exists (select 1 from doc_settlements_pending p join artifacts a on a.id = p.artifact_id
+                             where a.issue_key = ${c.o.key}) as settled`;
+        if (rows[0]?.settled === true) break;
+        if (performance.now() >= by)
+          throw new Error("the issue's documents did not settle before the hold");
+        await Bun.sleep(phase.plan.poll_ms);
+      }
+      record.setup.push({
+        name,
+        status: 200,
+        detail: "the issue's documents settled before the hold",
+      });
+    } else if (name === "orphaned-document-node") {
+      // Under the holder: the node of the issue's spec copied to an address of the issue no
+      // artifacts row holds, as a build before the graph store's removal leaves the node of a
+      // document it removed standing live behind no row (graphcensus.OrphanedDocumentNodes).
+      const slug = `lock-wait-orphan-${crypto.randomUUID().slice(0, 8)}`;
+      const staged: { id: string }[] = await phase.stage`
+        insert into graph_nodes
+        select (jsonb_populate_record(null::graph_nodes, to_jsonb(n) || jsonb_build_object('id', a.issue_key || '/' || ${slug}))).*
+        from artifacts a join graph_nodes n on n.kind = 'artifact' and n.id = a.ref_key
+        where a.id = ${c.o.doc}::uuid
+        returning id`;
+      c.o.orphan = id(staged[0]?.id, name);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: document node ${c.o.orphan} live with no artifacts row at its address, copied from the spec's node under the holder, because only a build before the graph store's removal leaves one; the block-index tick's orphan sweep must state it gone`,
+      });
+    } else if (name === "nodeless-document") {
+      // Under the holder: the document's node stated gone, as a build before this one that
+      // created a document at an address this build's removal stated gone leaves it, so the
+      // object pass owes the row a live node (graphcensus's unmarkedDocument, classGone).
+      const gone: { id: string }[] = await phase.stage`
+        update graph_nodes n set state = 'gone' from artifacts a
+        where n.kind = 'artifact' and n.id = a.ref_key and a.id = ${c.o.document}::uuid
+          and n.state <> 'gone'
+        returning n.id`;
+      if (gone.length !== 1) throw new Error("the document has no live node to state gone");
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: the node of document ${c.o.document} (${gone[0]?.id}) gone under the holder, because only a build before this one leaves a live row at an address whose node is gone; the object pass must write it live again`,
+      });
+    } else if (name === "anchored-comment") {
+      const written = await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/comments`,
+        "agent",
+        withActor(c, {
+          body: "A comment on the revision line, whose anchor the backfill pins again.",
+          anchor: { artifact: c.o.doc, quote: revisionToken(0) },
+        })
+      );
+      c.o.comment = id(stringMember(written, "id"), name);
+    } else if (name === "unpinned-anchor") {
+      // Under the holder: the comment's anchor without its block, as a build before stable block
+      // identities wrote every anchor, so the anchor backfill owes it its block.
+      const unpinned: { id: string }[] = await phase.stage`
+        update comments set anchor = anchor - 'block_id'
+        where id = ${c.o.comment}::uuid and anchor ? 'block_id' returning id::text`;
+      if (unpinned.length !== 1) throw new Error("the comment's anchor names no block to unpin");
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged comments.anchor without block_id for ${c.o.comment} under the holder, as a build before stable block identities wrote it`,
+      });
+    } else if (name === "unmarked-comment") {
+      // Under the holder: the comment's row unmarked, as the release before wrote every comment,
+      // so the graph store backfill's comment pass owes it its node.
+      const unmarked: { id: string }[] = await phase.stage`update comments set node_kind = null
+        where id = ${c.o.comment}::uuid returning id::text`;
+      if (unmarked.length !== 1) throw new Error("the comment's row is not there to unmark");
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged comments.node_kind null for ${c.o.comment} under the holder, as the release before wrote the row`,
+      });
+    } else if (name === "restore-project") {
+      // A project of the drive's own, so the command's --project names this issue's restore alone,
+      // and an issue of it, whose spec the restore writes the moved block into.
+      c.o.project = ownProjectKey();
+      await send(name, "POST", "/api/v1/projects", "person", {
+        key: c.o.project,
+        name: `Lock wait ${site.id}`,
+      });
+      const created = await send(
+        name,
+        "POST",
+        "/api/v1/issues",
+        "agent",
+        withActor(c, {
+          project: c.o.project,
+          title: `Lock wait ${site.id}`,
+          spec: lockWaitMarkdown(site.id),
+          force: true,
+        })
+      );
+      c.o.key = id(stringMember(created, "key"), name);
+      c.o.doc = id(stringMember(created, "primary_artifact_id"), name);
+    } else if (name === "restore-decisions-document") {
+      // This build's upload of an ordinary document holding a section and a block ask; its
+      // settlement opens the block's ask, bound to that document (asks.block_artifact_id).
+      const uploaded = await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/artifacts`,
+        "agent",
+        withActor(c, { name: "lock-wait-decisions.md", content: RESTORE_DECISIONS_TEXT })
+      );
+      c.o.decisions = id(stringMember(member(uploaded, "artifact"), "id"), name);
+      const by = performance.now() + phase.plan.complete_limit_s * 1000;
+      for (;;) {
+        const rows: { ask: string | null }[] = await phase.watch`
+          select (select k.id::text from asks k
+                  where k.block_artifact_id = ${c.o.decisions}::uuid
+                    and block_id_key(k.block_id) = block_id_key(${RESTORE_ASK_BLOCK})) as ask`;
+        const ask = rows[0]?.ask ?? null;
+        if (ask !== null) {
+          c.o.ask = ask;
+          break;
+        }
+        if (performance.now() >= by)
+          throw new Error("the uploaded document's settlement opened no ask of its block");
+        await Bun.sleep(phase.plan.poll_ms);
+      }
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `lock-wait-decisions.md ${c.o.decisions} holds the block ask ${c.o.ask} (${RESTORE_ASK_BLOCK})`,
+      });
+    } else if (name === "decisions-role") {
+      // Under the holder: the uploaded document given the role decisions, the role a build before
+      // DECISIONS_ARE_NODES stored its issue's decisions document with (artifacts_role_check,
+      // decisions_documents()). Its rows, versions, room, block index and ask stay as this build's
+      // upload wrote them, so the restore's finder owes its ask block a move into the spec
+      // (graphcensus.ReadRestoreWork's second shape), and nothing else changes.
+      const staged: { id: string }[] = await phase.stage`
+        update artifacts set role = 'decisions'
+        where id = ${c.o.decisions}::uuid and issue_key = ${c.o.key} and role is null and not is_primary
+        returning id::text`;
+      if (staged.length !== 1) throw new Error("the uploaded document is not there to stage");
+      const owed: { owed: number; commits: string }[] = await phase.stage`
+        select (select count(*) from decisions_documents() d
+                join document_blocks b on b.artifact_id = d.id and b.type = 'ask'
+                join asks k on k.block_artifact_id = d.id
+                  and block_id_key(k.block_id) = block_id_key(b.block_id)
+                where d.id = ${c.o.decisions}::uuid and k.id = ${c.o.ask}::uuid)::int as owed,
+               coalesce((select string_agg(distinct commit, ' ' order by commit) from server_processes
+                         where heartbeat_at > now() - interval '15 seconds'), '') as commits`;
+      const commits = (owed[0]?.commits ?? "").split(" ").filter((commit) => commit !== "");
+      if (owed[0]?.owed !== 1)
+        throw new Error("the staged document is no decisions document whose ask block is owed");
+      // The restore runs only on a fleet of one build (DecisionStep.anotherBuildLive, the processes
+      // whose heartbeat is within processes.LiveWindow): the command is the measured server's own
+      // binary, so one build live is the fleet it restores on.
+      if (commits.length !== 1)
+        throw new Error(
+          `the live fleet is ${commits.length === 0 ? "no build" : `the builds ${commits.join(", ")}`}, not one, so the restore would refuse it`
+        );
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: artifacts.role decisions for ${c.o.decisions} under the holder, because only a build before DECISIONS_ARE_NODES stores a decisions document; decisions_documents() lists it with its ask block ${c.o.ask} owed, and the live fleet is the one build ${commits[0]}`,
+      });
+    } else if (name === "restore-gate") {
+      // Under the holder: the decisions step's third-phase lock, on the staging session, until the
+      // command waits for it (passRestoreGate). A server's tick tries that lock once and skips the
+      // phase where it is held (DecisionStep.Tick, takeRestoreLock), so no tick restores the
+      // staged document before the command does.
+      const by = performance.now() + phase.plan.reach_limit_s * 1000;
+      for (;;) {
+        const rows: { taken: boolean }[] =
+          await phase.stage`select pg_try_advisory_lock(${RESTORE_LOCK}::bigint) as taken`;
+        if (rows[0]?.taken === true) break;
+        if (performance.now() >= by)
+          throw new Error("another session held the decisions step's third-phase lock");
+        await Bun.sleep(phase.plan.poll_ms);
+      }
+      resources.cleanups.push(async () => {
+        await phase.stage`select pg_advisory_unlock(${RESTORE_LOCK}::bigint)`;
+      });
+      record.setup.push({
+        name,
+        status: 200,
+        detail:
+          "staged: the staging session holds the decisions step's third-phase lock, because a server tick that took it first would restore the staged document itself; it passes to the command once the command waits for it",
+      });
+    } else if (name === "stale-lens") {
+      // Under the holder: the lens's recorded row (attributes.artifact_id) another id than the row
+      // at its document's address, as a build before this one that made a new document at the
+      // address leaves it (refs.StaleSQL).
+      const lens = (c.o.lens ?? "").replace(/^dispatch:\/\/lens\//, "");
+      const staged: { id: string }[] = await phase.stage`
+        update graph_nodes set attributes = jsonb_set(attributes, '{artifact_id}', to_jsonb(gen_random_uuid()::text))
+        where kind = 'lens' and id = ${lens} and attributes ? 'artifact_id'
+        returning id`;
+      c.o.staleLens = id(staged[0]?.id, name);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: lens ${c.o.staleLens} recording another row than the one at its document's address, under the holder, because only a build before this one that makes a new document at a removed one's address leaves it; the block-index tick's stale lens sweep must state it gone`,
+      });
     } else if (name === "staged-coverage-delta") {
       // Under the hold: a delta of nothing (0 items) on a class the counts already hold, as a
       // counting trigger appends one, so the fold that takes the counts lock after the release
@@ -8776,6 +10842,264 @@ async function setupSite(
       }
       c.o.firstPriority = `${stem}-first`;
       c.o.secondPriority = `${stem}-second`;
+    } else if (name === "spec-tree") {
+      // A project of the drive's own, its first issue the root of The Spec the spec server serves
+      // (DISPATCH_SPEC_ROOTS) and a child of it whose spec, a covered document, is settled.
+      c.o.project = ownProjectKey();
+      await send(name, "POST", "/api/v1/projects", "person", {
+        key: c.o.project,
+        name: `Lock wait ${site.id}`,
+      });
+      const issue = async (title: string, spec: string, parent?: string) =>
+        await send(
+          name,
+          "POST",
+          "/api/v1/issues",
+          "agent",
+          withActor(c, {
+            project: c.o.project,
+            title,
+            spec,
+            force: true,
+            ...(parent === undefined ? {} : { parent }),
+          })
+        );
+      c.o.root = id(
+        stringMember(await issue("The root of the lock wait", "# The Spec\n\nThe root.\n"), "key"),
+        name
+      );
+      // The settlement carry's child holds a block ask, whose answer the drive sends.
+      const child = await issue(
+        "A covered spec",
+        site.id === "settlement-carry" ? SPEC_ASK_TEXT : SPEC_TREE_TEXT,
+        c.o.root
+      );
+      c.o.key = id(stringMember(child, "key"), name);
+      c.o.doc = id(stringMember(child, "primary_artifact_id"), name);
+      const by = performance.now() + phase.plan.complete_limit_s * 1000;
+      for (;;) {
+        const rows: { ready: boolean }[] = await phase.watch`
+          select exists(select 1 from artifact_versions where artifact_id = ${c.o.doc}::uuid)
+             and not exists(select 1 from doc_settlements_pending where artifact_id = ${c.o.doc}::uuid)
+             as ready`;
+        if (rows[0]?.ready === true) break;
+        if (performance.now() >= by) throw new Error("the covered spec was not stored and settled");
+        await Bun.sleep(phase.plan.poll_ms);
+      }
+    } else if (name === "approved-spec") {
+      // The person's approval of the covered spec's first version, which a new version carries.
+      const spec = await auxServer(phase, false, c.o.root ?? "");
+      await send(
+        name,
+        "POST",
+        `/api/v1/artifacts/${c.o.doc}/reviews`,
+        "person",
+        { state: "approved" },
+        spec.url
+      );
+    } else if (name === "carry-ask") {
+      // The covered spec's block ask, which its settlement opened, and the newest version the
+      // person approved, past which the answer's settled version must carry the approval.
+      const by = performance.now() + phase.plan.reach_limit_s * 1000;
+      for (;;) {
+        const rows: { ask: string | null; approved: number | null }[] = await phase.watch`
+          select (select a.id::text from asks a
+                  where a.block_artifact_id = ${c.o.doc}::uuid and a.block_id = ${SPEC_ASK_BLOCK}
+                    and a.state = 'open') as ask,
+                 (select max(version) from artifact_reviews
+                  where artifact_id = ${c.o.doc}::uuid and state = 'approved')::int as approved`;
+        const ask = rows[0]?.ask ?? null;
+        const approved = rows[0]?.approved ?? null;
+        if (ask !== null && approved !== null) {
+          c.o.ask = ask;
+          c.o.approvedVersion = String(approved);
+          break;
+        }
+        if (performance.now() >= by)
+          throw new Error("the covered spec's block ask was not open beside the person's approval");
+        await Bun.sleep(phase.plan.poll_ms);
+      }
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `the covered spec's block ask ${c.o.ask} is open and the person approved version ${c.o.approvedVersion}`,
+      });
+    } else if (name === "legion-project") {
+      // A project of the drive's own, whose Legion setting no other process writes or reads, and
+      // a stand-in Legion daemon of it on a loopback port (StandInDaemon).
+      c.o.project = ownProjectKey();
+      await send(name, "POST", "/api/v1/projects", "person", {
+        key: c.o.project,
+        name: `Lock wait ${site.id}`,
+      });
+      const daemon = startStandInDaemon(c.o.project, phase.url);
+      resources.daemons.push(daemon);
+      c.o.daemonUrl = daemon.url;
+    } else if (name === "legion-state-event") {
+      const intake = await intakeServer(phase);
+      await send(
+        name,
+        "PUT",
+        `/api/v2/projects/${c.o.project}/legion/daemon`,
+        "agent",
+        withActor(c, { state_url: c.o.daemonUrl ?? "" }),
+        intake.url
+      );
+      const by = performance.now() + phase.plan.reach_limit_s * 1000;
+      let position: { run: string; state_id: string } | undefined;
+      while (position === undefined) {
+        const rows: { run: string; state_id: string }[] = await phase.watch`
+          select run, state_id from legion_event_cursors
+          where project = ${c.o.project} and last_seq = 1 and run is not null and state_id is not null
+            and exists(select 1 from legion_reads where project = ${c.o.project} and kind = 'read' and ok)`;
+        position = rows[0];
+        if (position !== undefined) break;
+        if (performance.now() >= by)
+          throw new Error(
+            "the intake did not commit a good whole read at sequence 1 before the state event"
+          );
+        await Bun.sleep(phase.plan.poll_ms);
+      }
+      const event = crypto.randomUUID();
+      c.o.stateValue = `${phase.url}/legion-state-${event}`;
+      c.o.publishSubject = `notifications.legion.${c.o.project?.toLowerCase()}.state`;
+      c.o.publishBody = JSON.stringify({
+        event_id: event,
+        source: "agent",
+        source_event_id: event,
+        topic: c.o.publishSubject,
+        dedupe_key: `legion-outbox:${event}`,
+        issued_at: Date.now(),
+        payload_summary: `${c.o.project} state 2`,
+        trace_id: event,
+        payload: JSON.stringify({
+          project: c.o.project,
+          run: position.run,
+          stateId: position.state_id,
+          firstSeq: 2,
+          seq: 2,
+          at: new Date().toISOString(),
+          events: [
+            { seq: 2, kind: "boot", schemaVersion: 1, settings: { dispatch_url: c.o.stateValue } },
+          ],
+        }),
+      });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `whole read committed at sequence 1; prepared unique state envelope ${event} on ${c.o.publishSubject}, changing dispatch_url to ${c.o.stateValue}; the holder takes its lock before publication`,
+      });
+    } else if (name === "window-approved-pull") {
+      // An open pull request of INTAKE_REPO, approved at its head by an account that can write
+      // to the repository, which the merge window judges and posts a check run at; and the
+      // settings a boot of the server with the merge window reads INTAKE_REPO with.
+      const intake = await intakeServer(phase);
+      const number = 100000 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) % 100000000);
+      const head = Array.from(crypto.getRandomValues(new Uint8Array(20)), (byte) =>
+        byte.toString(16).padStart(2, "0")
+      ).join("");
+      await phase.stage`
+        insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, url, event_at, checked_at)
+        values (${INTAKE_REPO}, ${number}, ${head}, ${`lock-wait-${number}`}, 'main', 'open',
+          'A lock wait', ${`https://github.com/${INTAKE_REPO}/pull/${number}`}, clock_timestamp(), clock_timestamp())`;
+      await phase.stage`
+        insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
+        values (${INTAKE_REPO}, ${number}, ${INTAKE_AUTHOR}, ${number}, 'APPROVED', ${head}, clock_timestamp(), true)`;
+      c.o.windowPull = String(number);
+      c.o.windowEnv = JSON.stringify({
+        ...intake.githubEnv,
+        BASELINE_NATS_URL: phase.natsUrl ?? "",
+        DISPATCH_MERGE_WINDOW_REPOS: INTAKE_REPO,
+        DISPATCH_MERGE_WINDOW_WORKER_URL: WINDOW_WORKER_URL,
+        PGAPPNAME: WINDOW_APPLICATION,
+      });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${INTAKE_REPO}#${number} open at ${head} and approved there by ${INTAKE_AUTHOR}, who can write to it, as the intake and the merge window's reads write them for a real pull request, because the drive must not read a real repository`,
+      });
+    } else if (name === "window-link-read") {
+      // A pull request of INTAKE_REPO that an issue link owes the merge window a read of, with no
+      // head row, which a complete pass parks; and the settings a boot of the server with the
+      // merge window reads INTAKE_REPO with, through the intake server's loopback GitHub.
+      const intake = await intakeServer(phase);
+      const number = 100000 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) % 100000000);
+      await phase.stage`
+        insert into pull_request_link_reads (repo, number, generation, due_at)
+        values (lower(${INTAKE_REPO}), ${number}, nextval('pull_request_link_read_generations'), clock_timestamp())`;
+      c.o.linkRead = String(number);
+      c.o.windowEnv = JSON.stringify({
+        ...intake.githubEnv,
+        BASELINE_NATS_URL: phase.natsUrl ?? "",
+        DISPATCH_MERGE_WINDOW_REPOS: INTAKE_REPO,
+        DISPATCH_MERGE_WINDOW_WORKER_URL: WINDOW_WORKER_URL,
+        PGAPPNAME: WINDOW_APPLICATION,
+      });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: the merge window's owed read of ${INTAKE_REPO}#${number}, which no head row answers, as an issue's PATCH of its link writes it on a server with DISPATCH_MERGE_WINDOW_REPOS (delivery.Attributor.QueueLinkedReads), because the server the phase drives runs no merge window and a server that does makes its complete pass at its boot, before any write of its own`,
+      });
+    } else if (name === "legion-setting") {
+      // The project's first setting, naming its stand-in daemon, which the held write then moves.
+      // Where the intake server runs, the whole read this write wakes is recorded first, so no
+      // other writer of the project's position stands beside the held write.
+      await send(
+        name,
+        "PUT",
+        `/api/v2/projects/${c.o.project}/legion/daemon`,
+        "agent",
+        withActor(c, { state_url: c.o.daemonUrl ?? "" })
+      );
+      if (phase.intake !== null) {
+        const by = performance.now() + phase.plan.reach_limit_s * 1000;
+        for (;;) {
+          const rows: { read: boolean }[] = await phase.watch`
+            select exists(select 1 from legion_reads where project = ${c.o.project}) as read`;
+          if (rows[0]?.read === true) break;
+          if (performance.now() >= by)
+            throw new Error("the intake server recorded no read of the project's first setting");
+          await Bun.sleep(phase.plan.poll_ms);
+        }
+      }
+    } else if (name === "document-token") {
+      // The token of the spec's text as it stands, which a conditional edit names as its
+      // document precondition.
+      const text = await send(name, "GET", `/api/v1/artifacts/${c.o.doc}/text`, "agent");
+      c.o.docToken = id(stringMember(text, "token"), name);
+    } else if (name === "project-block-ask") {
+      // A document of the fixture's project holding a block ask, once its settlement opened the
+      // ask's row: the ask the close resolves, under the project's copy lock.
+      const block = `copy-wait-${crypto.randomUUID().slice(0, 8)}`;
+      const uploaded = await send(
+        name,
+        "POST",
+        `/api/v1/projects/${c.project}/artifacts`,
+        "agent",
+        withActor(c, {
+          name: `short-transactions-copy-${crypto.randomUUID().slice(0, 8)}.md`,
+          content: `Context\n\n:::ask{#${block} urgency="med" multiple="false"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n`,
+          summary: "short-transactions lock wait",
+        })
+      );
+      c.o.projectDocument = id(stringMember(member(uploaded, "artifact"), "id"), name);
+      const settledBy = performance.now() + phase.plan.complete_limit_s * 1000;
+      for (;;) {
+        const rows: { ask: string | null }[] = await phase.watch`
+          select (select a.id::text from asks a
+                  where a.block_artifact_id = ${c.o.projectDocument}::uuid and a.block_id = ${block}
+                    and a.state = 'open') as ask
+          where not exists(select 1 from doc_settlements_pending
+                           where artifact_id = ${c.o.projectDocument}::uuid)`;
+        const ask = rows[0]?.ask;
+        if (ask !== undefined && ask !== null) {
+          c.o.ask = ask;
+          break;
+        }
+        if (performance.now() >= settledBy)
+          throw new Error("the project document's block ask did not settle open");
+        await Bun.sleep(phase.plan.poll_ms);
+      }
     } else if (name === "project-document") {
       // A document of the fixture's project that no issue holds, once its first version is
       // stored and settled, so the correction is the document's only writer.
@@ -9234,8 +11558,8 @@ function bootServer(
  * 200 only where the command exits 0, a successful invocation. The answer keeps the raw exit code,
  * the staged document's own report line (artifactID) and the number of the command's other error
  * lines, so a failure says whether it was the staged document's or another document's. Its log is
- * command-backfill-block-ids.log: a command is no server and runs no transaction observer, so its
- * log is no source of R3's reading, which reads the boot-*.log of each server (short-transactions.sh).
+ * command-backfill-block-ids.log: if it contains an observer start, it is an R3 source like a
+ * serving process's log; otherwise the run lists it as "no R3 observer" (short-transactions.sh).
  */
 function runBackfillCommand(script: string, limitS: number, artifactID: string): BootedServer {
   const startUs = nowMicros();
@@ -9292,7 +11616,13 @@ function runBackfillCommand(script: string, limitS: number, artifactID: string):
  * operator's `envoy-dispatch <command>` on the run's database, under the application name
  * short-transactions-<command>, which the site's reach witness names.
  */
-const SITE_COMMANDS = ["project-owner", "lens-kind-add"];
+const SITE_COMMANDS = [
+  "project-owner",
+  "lens-kind-add",
+  "backfill-graph-store",
+  "backfill-anchor-blocks",
+  "restore-answered-asks",
+];
 
 /**
  * runCommand runs `envoy-dispatch <command> <args...>` through the boot script and answers 200
@@ -9685,6 +12015,46 @@ function startStandInModel(): StandInModel {
 }
 
 /**
+ * StandInDaemon is a Legion daemon of one project of the drive's own, on a loopback port: it
+ * answers `GET /legion/v1/state`, the one call Dispatch makes of a daemon (legion.Client.State),
+ * with the state a daemon of no issue serves, its settings' dispatch_url and a daemon block of one
+ * committed state event, which a whole read records as good, with the settings' observation
+ * (legion.fetchWhole, recordObservations), before the state-envelope drives publish sequence 2.
+ */
+interface StandInDaemon {
+  url: string;
+  stop: () => void;
+}
+
+function startStandInDaemon(project: string, dispatchUrl: string): StandInDaemon {
+  const state = JSON.stringify({
+    issues: {},
+    settings: { dispatch_url: dispatchUrl },
+    daemon: {
+      project,
+      schemaVersion: 1,
+      stateSeq: 1,
+      stateId: crypto.randomUUID(),
+      stateRun: crypto.randomUUID(),
+    },
+  });
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (request.method !== "GET" || new URL(request.url).pathname !== "/legion/v1/state") {
+        return Response.json({ error: "no such route" }, { status: 404 });
+      }
+      return new Response(state, { headers: { "Content-Type": "application/json" } });
+    },
+  });
+  return {
+    url: `http://127.0.0.1:${server.port}`,
+    stop: () => server.stop(true),
+  };
+}
+
+/**
  * AuxServer is the auxiliary server of the lock-wait phase: the server under test booted a second
  * time on the run's database (bootServer), delivering through the phase's ListenerGate and calling
  * its StandInModel under DISPATCH_TEST_HOOKS=1, so the sites that need a listener or a model reach
@@ -9697,6 +12067,8 @@ interface AuxServer {
   booted: BootedServer;
   logName: string;
   nats: boolean;
+  /** The roots of The Spec it serves (DISPATCH_SPEC_ROOTS), "" for none. */
+  specRoots: string;
 }
 
 /** The deployment name the auxiliary server's Rewrite and Define model group names. */
@@ -9704,11 +12076,17 @@ const STAND_IN_DEPLOYMENT = "short-transactions-stand-in";
 
 /**
  * auxServer is the phase's auxiliary server, booted the first time a site asks for it, and again
- * after a site ended it (the undeliverable mention's). It throws, naming why, where its boot did
+ * after a site ended it (the undeliverable mention's), or when a site asks for other roots of The
+ * Spec (specRoots, DISPATCH_SPEC_ROOTS) than it serves. It throws, naming why, where its boot did
  * not listen.
  */
-async function auxServer(phase: Phase, nats?: boolean): Promise<AuxServer> {
-  if (phase.aux !== null && (nats === undefined || phase.aux.nats === nats)) return phase.aux;
+async function auxServer(phase: Phase, nats?: boolean, specRoots?: string): Promise<AuxServer> {
+  if (
+    phase.aux !== null &&
+    (nats === undefined || phase.aux.nats === nats) &&
+    (specRoots === undefined || phase.aux.specRoots === specRoots)
+  )
+    return phase.aux;
   await phase.aux?.booted.stop();
   phase.aux = null;
   if (nats === true && phase.natsUrl === undefined)
@@ -9731,6 +12109,7 @@ async function auxServer(phase: Phase, nats?: boolean): Promise<AuxServer> {
       DISPATCH_REWRITE_DEFINE_MODEL_KIND: "anthropic",
       DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT: STAND_IN_DEPLOYMENT,
       DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE: "1000000",
+      ...(specRoots === undefined || specRoots === "" ? {} : { DISPATCH_SPEC_ROOTS: specRoots }),
     },
     phase.plan.boot_reach_limit_s
   );
@@ -9746,8 +12125,23 @@ async function auxServer(phase: Phase, nats?: boolean): Promise<AuxServer> {
     booted,
     logName,
     nats: nats === true,
+    specRoots: specRoots ?? "",
   };
   return phase.aux;
+}
+
+/** Cleanup errors fail this site without discarding its record or skipping later sites. */
+export async function runSiteCleanups(
+  record: Pick<WaitRecord, "failures">,
+  cleanups: (() => void | Promise<void>)[]
+): Promise<void> {
+  for (const close of cleanups) {
+    try {
+      await close();
+    } catch (error) {
+      record.failures.push(`site cleanup failed: ${messageOf(error)}`);
+    }
+  }
 }
 
 /**
@@ -9774,6 +12168,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     paused: [],
     cleanups: [],
     gates: [],
+    daemons: [],
     drains: [],
   };
   const record: WaitRecord = {
@@ -9896,8 +12291,9 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     };
   };
   try {
-    // A site the auxiliary server reaches boots it first, if no site has (auxServer).
-    const base =
+    // A site the auxiliary server reaches boots it first, if no site has (auxServer); a site of
+    // The Spec's lock boots it once its setup made the root it serves (on "spec").
+    let base =
       site.on === "aux"
         ? (await auxServer(phase, site.nats ?? false)).url
         : site.on === "intake"
@@ -9914,6 +12310,10 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       record,
       resources
     );
+    if (site.on === "spec") {
+      base = (await auxServer(phase, false, c.o.root ?? "")).url;
+      mark("auxiliary server listening");
+    }
     if (site.afterHold !== undefined && c.o.key !== undefined) {
       // Finish ordinary creation work first: its windowing must not stand in for this loop's
       // later wait on the same owner. Only the afterHold stage introduces the debt being tested.
@@ -10017,7 +12417,11 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
           base,
           request.method,
           request.path,
-          request.as === "agent" ? phase.bearer : phase.person,
+          request.as === "agent"
+            ? phase.bearer
+            : request.as === "reader"
+              ? { cookie: c.o.readerCookie ?? "" }
+              : phase.person,
           request.body
         );
       }
@@ -10044,19 +12448,21 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     // again then, so the proof counts nothing the request wrote before its call.
     let gate: Gate | null = null;
     if (site.gate !== undefined) {
-      if (phase.gate === null || phase.model === null)
+      if (phase.gate === null || phase.model === null) {
         throw new Error("no --listener-url gives it a door");
-      gate =
-        site.gate.door === "listener"
-          ? phase.gate.arm(site.gate.method, site.gate.path(c))
-          : site.gate.door === "model"
-            ? phase.model.arm(site.gate.reply)
-            : await armDocumentGate(base, phase.bearer, site.gate.artifact(c), site.gate.point);
+      } else {
+        gate =
+          site.gate.door === "listener"
+            ? phase.gate.arm(site.gate.method, site.gate.path(c))
+            : site.gate.door === "model"
+              ? phase.model.arm(site.gate.reply)
+              : await armDocumentGate(base, phase.bearer, site.gate.artifact(c), site.gate.point);
+      }
       gated = gate;
       send();
       const arrivedBy = performance.now() + reachLimitS(plan, site.id, site.lock) * 1000;
-      // Rewrite starts a detached model call and answers 202 before that call arrives. Only a
-      // synchronous listener call must arrive before its HTTP request answers.
+      // Rewrite starts a detached model call and answers 202 before that call arrives. A
+      // synchronous listener or document call must arrive before its HTTP request answers.
       const arrivals: Promise<"arrived" | "answered" | "late">[] = [
         gate.arrived.then(() => "arrived"),
         Bun.sleep(Math.max(0, arrivedBy - performance.now())).then(() => "late"),
@@ -10107,6 +12513,28 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       const rows: unknown[] =
         await holder`select event_id from suggestion_outcome_cursor for update`;
       if (rows.length !== 1) throw new Error(`suggestion_outcome_cursor holds ${rows.length} rows`);
+      const own: { vxid: string }[] = await holder`
+        select coalesce((select virtualxid from pg_locks where pid = pg_backend_pid()
+                          and locktype = 'virtualxid' and mode = 'ExclusiveLock' limit 1), '') as vxid`;
+      record.holder.vxid = own[0]?.vxid ?? "";
+    } else if (isRowLock(site.lock)) {
+      // The row as another writer of it holds it, in a transaction of the holder's own, rolled
+      // back at the release (ROW_HOLDS).
+      const { table } = ROW_HOLDS[site.lock];
+      const key = site.key(c);
+      record.holder.statement = `begin; select 1 from ${table} where project = $1 for update`;
+      record.holder.args = [key];
+      record.row_lock = { table, key, rows: [] };
+      await holder.unsafe("begin");
+      release = async () => {
+        await holder.unsafe("rollback");
+        return true;
+      };
+      const rows: unknown[] = await holder.unsafe(
+        `select 1 from ${table} where project = $1 for update`,
+        [key]
+      );
+      if (rows.length !== 1) throw new Error(`${table} holds ${rows.length} rows of ${key}`);
       const own: { vxid: string }[] = await holder`
         select coalesce((select virtualxid from pg_locks where pid = pg_backend_pid()
                           and locktype = 'virtualxid' and mode = 'ExclusiveLock' limit 1), '') as vxid`;
@@ -10186,6 +12614,34 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       };
     }
     if (site.send !== "first" && site.gate === undefined) send();
+    if (site.id === "decisions-restore-issue") {
+      // The staged state is owed now, so the third-phase lock passes to the command's backend
+      // before any server tick can take it (restore-gate, passRestoreGate).
+      let ended = false;
+      const command = pending as Promise<Answer> | null;
+      void command?.then(
+        () => {
+          ended = true;
+        },
+        () => {
+          ended = true;
+        }
+      );
+      const pass = await passRestoreGate(
+        phase.stage,
+        watch,
+        site.waitingApplication ?? "",
+        reachLimitS(plan, site.id, site.lock),
+        plan.poll_ms,
+        () => ended
+      );
+      record.setup.push({
+        name: "restore-gate",
+        status: 200,
+        detail: `the third-phase lock passed to the command's backend ${pass.pid}, queued ${pass.try_waited_ms} ms into its try, freed at ${pass.freed_us} and held by it at ${pass.held_us}`,
+      });
+      mark("restore gate passed");
+    }
     // The cursor's request writes the event the suggestion is judged by; it waits on nothing.
     if (site.lock === "cursor") await answered();
     const reachBy = held.mono_ms + reachLimitS(plan, site.id, site.lock) * 1000;
@@ -10219,6 +12675,52 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     // Every backend waiting now is watched before it is granted, so the write capture records the
     // writes it makes once it holds the lock (startContention).
     await sampler?.mark();
+    // A read-only site's protected SELECT leaves no write to witness it: a lock on the table it
+    // reads, taken in the holder's own transaction before the release, keeps the SELECT's relation
+    // lock request standing in pg_locks, with its virtualtransaction, until the sampler has read
+    // it; the holder's rollback then lets it through (Site.readWitness).
+    const trap =
+      site.readWitness === undefined
+        ? undefined
+        : await takeReadTrap(holder, watch, site.readWitness);
+    record.read_trap = trap;
+    const trapped = trap?.taken === true;
+    if (site.readWitness !== undefined && !trapped) {
+      // The trap's ACCESS EXCLUSIVE lock waits behind any lock on the table. A waiting backend
+      // whose transaction already holds one took it before its wait, in the transaction it waits
+      // in, which is the base's form of a read under the lock (contentionVerdict pairs it); any
+      // other holder leaves the site with no witness.
+      const pids = `{${[...new Set(record.waiters.map((waiter) => waiter.pid))].join(",")}}`;
+      const owned: {
+        pid: number;
+        backend_start_us: number;
+        vxid: string;
+        mode: string;
+        t_us: number;
+      }[] = await watch`
+        select l.pid, (extract(epoch from a.backend_start) * 1000000)::float8 as backend_start_us,
+               l.virtualtransaction as vxid, l.mode,
+               (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us
+        from pg_locks l join pg_stat_activity a on a.pid = l.pid
+        where l.locktype = 'relation' and l.relation = ${site.readWitness}::regclass
+          and l.granted and l.pid = any(${pids}::int[])
+        order by l.pid limit 1`;
+      const own = owned[0];
+      if (own === undefined) {
+        record.failures.push(
+          `the holder could not acquire the ${site.readWitness} read trap within its 5 s budget. See read_trap for blockers.`
+        );
+      } else {
+        record.read_witness = {
+          table: site.readWitness,
+          pid: own.pid,
+          backend_start_us: own.backend_start_us,
+          vxid: own.vxid,
+          seen_us: Math.round(own.t_us),
+          held_mode: own.mode,
+        };
+      }
+    }
     const freed = await release();
     release = null;
     const released = mark("released");
@@ -10226,6 +12728,41 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     c.o.releasedUs = String(released.t_us);
     record.held_ms = released.mono_ms - held.mono_ms;
     if (!freed) record.failures.push("the holder's session no longer held the lock it released");
+    if (trapped && site.readWitness !== undefined) {
+      try {
+        const pids = `{${[...new Set(record.waiters.map((waiter) => waiter.pid))].join(",")}}`;
+        const by = performance.now() + plan.reach_limit_s * 1000;
+        let seen: { pid: number; backend_start_us: number; vxid: string; t_us: number } | undefined;
+        while (seen === undefined && performance.now() < by) {
+          const rows: { pid: number; backend_start_us: number; vxid: string; t_us: number }[] =
+            await watch`
+            select l.pid, (extract(epoch from a.backend_start) * 1000000)::float8 as backend_start_us,
+                   l.virtualtransaction as vxid,
+                   (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us
+            from pg_locks l join pg_stat_activity a on a.pid = l.pid
+            where l.locktype = 'relation' and l.relation = ${site.readWitness}::regclass
+              and not l.granted and l.pid = any(${pids}::int[])
+            limit 1`;
+          seen = rows[0];
+          if (seen === undefined) await Bun.sleep(10);
+        }
+        // The sampler's own reads, which the verdict reads, see the request before it goes.
+        if (seen !== undefined) {
+          await Bun.sleep(CONTENTION_INTERVAL_MS * 2);
+          await sampler?.mark();
+        }
+        record.read_witness = {
+          table: site.readWitness,
+          pid: seen?.pid ?? null,
+          backend_start_us: seen?.backend_start_us ?? null,
+          vxid: seen?.vxid ?? null,
+          seen_us: seen === undefined ? null : Math.round(seen.t_us),
+        };
+      } finally {
+        await holder.unsafe("rollback");
+        mark("read trap released");
+      }
+    }
     if (site.proofBeforeAnswer) await prove(released);
     await answered();
     const expected = mode === "contention" ? undefined : site.expectedAnswer;
@@ -10259,6 +12796,18 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
         from public.short_transactions_rows r
         where r.at >= to_timestamp(${held.t_us / 1_000_000}) and r.relation = 'applied_deliveries'
           and r.row->>'delivery_id' = ${record.claim.delivery} and r.row->>'effect' = ${record.claim.effect}
+        order by r.at
+        limit 100`;
+    }
+    if (record.row_lock) {
+      // Every committed write of the held row from the hold on: the holder's own wrote nothing.
+      record.row_lock.rows = await phase.stage`
+        select (extract(epoch from r.at) * 1000000)::float8 as at_us, r.pid,
+               (extract(epoch from r.backend_start) * 1000000)::float8 as backend_start_us,
+               r.vxid, r.relation, r.operation, r.row
+        from public.short_transactions_rows r
+        where r.at >= to_timestamp(${held.t_us / 1_000_000}) and r.relation = ${record.row_lock.table}
+          and r.row->>'project' = ${record.row_lock.key}
         order by r.at
         limit 100`;
     }
@@ -10327,6 +12876,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       }
     }
     for (const socket of resources.sockets) socket.close();
+    for (const daemon of resources.daemons) daemon.stop();
     for (const session of resources.stops) session.close();
     for (const server of resources.servers) {
       try {
@@ -10335,8 +12885,14 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
         record.failures.push(`a second server's stop: ${messageOf(error)}`);
       }
     }
-    for (const close of resources.cleanups) await close();
-    if (sampler !== null) record.contention = await sampler.stop();
+    await runSiteCleanups(record, resources.cleanups);
+    if (sampler !== null) {
+      try {
+        record.contention = await sampler.stop();
+      } catch (error) {
+        record.failures.push(`the contention sampler could not stop: ${messageOf(error)}`);
+      }
+    }
   }
   return record;
 }
@@ -10602,6 +13158,94 @@ const PATHS: PathDef[] = [
     kinds: [],
   },
   {
+    // The base takes the queue lock and the copy lock in the same spelling, ($1, hashtext($2)),
+    // which this path's base pattern names; their first keys tell them apart in pg_locks.
+    id: "conditional-edit-queue-lock",
+    title:
+      "a document's conditional edit queue lock (docs.conditionalEditQueueKey, the head's conditional_edit_queue_hold)",
+    role: "moved-wait",
+    wait: "queue",
+    patterns: [
+      /\bas\s+conditional_edit_queue_hold\b/i,
+      /\bselect\s+pg_advisory_xact_lock\s*\(\s*\$1\s*,\s*hashtext\s*\(\s*\$2\s*\)\s*\)\s*$/i,
+    ],
+    kinds: [],
+  },
+  {
+    id: "copy-lock",
+    title: "a project's copy lock (docs.ProjectCopiesKey, the head's copy_lock_hold)",
+    role: "moved-wait",
+    wait: "copy",
+    patterns: [
+      /\bas\s+copy_lock_hold\b/i,
+      /\bpg_try_advisory_xact_lock\s*\(\s*\$1\s*,\s*hashtext\s*\(\s*\$2\s*\)\s*\)/i,
+    ],
+    kinds: [],
+  },
+  {
+    id: "spec-terms-lock",
+    title:
+      "the lock of a root's list of terms (api.lockSpecTerms, the head's specTermsKey), which an approval and its carry take",
+    role: "moved-wait",
+    wait: "spec-terms",
+    patterns: [/hashtext\s*\(\s*'spec-terms:'/i],
+    kinds: [],
+  },
+  {
+    // Spelled as the repository rename pass's lock is, ($1, 0), whose path takes the statement
+    // first by its text; the first key, 6901, tells them apart in pg_locks, and the lock-wait
+    // phase's waiters take this path by the lock their holder held.
+    id: "legion-observations-lock",
+    title:
+      "the Legion observations' lock (legion.ObservationsLockKey: QueueLockObservations inside the record at the base, the head's ObservationsKey hold)",
+    role: "moved-wait",
+    wait: "observations",
+    patterns: [/\bpg_advisory_(?:xact_)?lock\s*\(\s*\$1\s*,\s*0\s*\)/i],
+    kinds: [],
+  },
+  {
+    id: "legion-position",
+    title:
+      "a Legion project's position, its setting row for share and its cursor row for update (legion.readPosition at the base, the head's awaitPosition)",
+    role: "moved-wait",
+    wait: "legion-position",
+    patterns: [
+      /\bfrom\s+legion_event_cursors\s+where\s+project\s*=\s*\$1\s+for\s+update\b/i,
+      /\bfrom\s+legion_settings\s+where\s+project\s*=\s*\$1\s+for\s+share\b/i,
+    ],
+    kinds: [],
+  },
+  {
+    id: "legion-setting",
+    title:
+      "a Legion project's setting row for update (legion.writeSetting at the base, the head's awaitPosition of settingReadiness)",
+    role: "moved-wait",
+    wait: "legion-setting",
+    patterns: [/\bfrom\s+legion_settings\s+where\s+project\s*=\s*\$1\s+for\s+update\b/i],
+    kinds: [],
+  },
+  {
+    id: "head-link-read-lock",
+    title:
+      "a pull request's head link read lock (delivery.headLinkReadLockKey: lockParkableLinkReads inside the park at the base, the head's headLinkReadKey hold)",
+    role: "moved-wait",
+    wait: "head-link-read",
+    patterns: [/hashtextextended\s*\(\s*'pull-request-link-read:'/i],
+    kinds: [],
+  },
+  {
+    // Spelled as the queue and copy locks are in the base, ($1, hashtext($2)), whose paths take
+    // the statement first by its text; the first key, "MWRT", tells them apart in pg_locks, and
+    // the lock-wait phase's waiters take this path by the lock their holder held.
+    id: "post-budget-lock",
+    title:
+      "an installation's check-write budget lock (mergewindow.postBudgetKey: inside the reservation at the base, the head's hold)",
+    role: "moved-wait",
+    wait: "merge-window",
+    patterns: [/\bpg_advisory_(?:xact_)?lock\s*\(\s*\$1\s*,\s*hashtext\s*\(\s*\$2\s*\)\s*\)/i],
+    kinds: [],
+  },
+  {
     id: "suggestion-cursor",
     title:
       "suggestion outcome cursor (suggestion_outcome_cursor), which the sweep's pass waits for",
@@ -10683,6 +13327,7 @@ interface R3Transaction {
   Ended: boolean;
   LengthMs: number;
   LengthMinMs: number;
+  End?: string;
 }
 
 /**
@@ -10749,15 +13394,126 @@ const PRESSURE_INDEX = "embeddings_cosine";
 const PRESSURE_INDEX_RATIO = 2.58;
 const PRESSURE_READ_SHARE_FLOOR = 0.521;
 
+export interface DatabaseIdentity {
+  name: string;
+  system_identifier: string;
+  oid: string;
+}
+
+export interface MeaningCatalog {
+  commit: string;
+  binary_sha256: string;
+  generator: string;
+  /**
+   * The meaning statement's configured bound in milliseconds, which the source-matched generator
+   * must read from api's searchBounds at the tested commit (checked against
+   * api.SearchStatementBound); the recipe takes it from the catalog, never from the server's source.
+   */
+  meaning_statement_bound_ms?: number;
+  database: DatabaseIdentity;
+  entries: {
+    function: string;
+    opened_by: string;
+    query_id: string;
+    text_sha256: string;
+    text: string;
+  }[];
+}
+
+interface MeaningCatalogReading {
+  catalog: MeaningCatalog | null;
+  file: string | null;
+  sha256: string | null;
+  reason: string | null;
+}
+
+interface MeaningAttribution {
+  excluded: boolean;
+  tie: "R3 stack" | "catalog query_id" | null;
+  reason: string;
+  caller: string | null;
+  ended: "commit" | "rollback" | "unknown";
+  path?: string;
+  opening_proved: boolean;
+  meaning_statement_proved: boolean;
+  transaction_bound_ms: number | null;
+  transaction_bound_source: string | null;
+  statement_least_duration_ms: number | null;
+  outside_statement_upper_bound_ms: number | null;
+  outside_statement_limit_ms: number;
+  statement_runs: {
+    query_id: string;
+    query_start_us: number;
+    last_active_us: number;
+    least_duration_ms: number;
+    /** Accepted node-pause time inside the run's span, which its bound check allows beside it. */
+    accepted_pause_ms: number;
+    callers: string[];
+    text_sha256s: string[];
+  }[];
+}
+
+/**
+ * DatabaseBlocks is pg_stat_database's block hits and reads of the run's database at one moment
+ * (st_database_blocks), with how many other client backends were still connected to it, and, for
+ * observation only, the sums over every row of pg_stat_database and pg_current_wal_lsn().
+ */
+interface DatabaseBlocks {
+  blks_hit: number;
+  blks_read: number;
+  other_client_backends: number;
+  cluster_blks_hit?: number | null;
+  cluster_blks_read?: number | null;
+  wal_lsn?: string | null;
+  taken_us: number;
+}
+
+/** A WAL position (pg_lsn's text, two hex halves) as a byte offset, null where it is none. */
+function walOffset(lsn: string | null | undefined): bigint | null {
+  const match = /^([0-9A-Fa-f]{1,8})\/([0-9A-Fa-f]{1,8})$/.exec(lsn ?? "");
+  return match === null ? null : (BigInt(`0x${match[1]}`) << 32n) + BigInt(`0x${match[2]}`);
+}
+
+/**
+ * MeaningCatalogGeneration is what a drive records of its meaning catalog generator
+ * (meaning-catalog-generation.json): whether it ran against the run's database before the
+ * measured boot and, where it ran, its command and the command's sha256, its exit status and
+ * times, the sha256 of the catalog file it left, and the database's block counts around it. A
+ * drive given --meaning-catalog-test records that test binary and its sha256 too, ran or not (a
+ * binary that lists no generator test runs nothing: ran false, with the reason).
+ */
+interface MeaningCatalogGeneration {
+  ran: boolean;
+  reason?: string;
+  command?: string;
+  command_sha256?: string;
+  test_binary?: string;
+  test_binary_sha256?: string;
+  status?: number;
+  started_us?: number;
+  ended_us?: number;
+  catalog_sha256?: string;
+  blocks_before?: DatabaseBlocks | null;
+  blocks_after?: DatabaseBlocks | null;
+}
+
 /** Run is run.json, which the shell half writes into each run directory. */
 interface Run {
   server_commit: string;
   server_binary_sha256?: string;
+  database_identity?: DatabaseIdentity;
+  meaning_catalog?: string;
+  meaning_catalog_generation?: MeaningCatalogGeneration;
   recipe_commit?: string;
   fixture?: string;
   fixture_fingerprint?: string;
   database?: string;
   r3_reader_sha256?: string;
+  /** Logs given to R3 by source kind, and operator commands that started no observer. */
+  r3_sources?: {
+    sources: { serving: string[]; command: string[] };
+    not_sources: { command: string[]; reason: "no R3 observer" };
+  };
   boot1_start_us: number;
   /** The measured boot's start: the sampled window's start, and the cold phase's. */
   window_start_us: number;
@@ -10814,12 +13570,19 @@ interface ColdCaseRecord {
   residency: string;
   /** The new start's own log lines of the shutdown it found and the recovery it ran. */
   recovery: string;
+  recovery_snapshot?: string;
+  client_release_us?: number;
+  setup_load_start_us?: number;
+  setup_load_end_us?: number;
+  validation_load_start_us?: number;
+  validation_load_end_us?: number;
 }
 
 /** LoadSummary is the part of load/<phase>/summary.json the analysis reads. */
 interface LoadSummary {
   load_start_us: number;
   load_end_us: number;
+  setup_only?: boolean;
   kinds: Record<
     string,
     { sent: number; ok: number; transport_errors: number; statuses: Record<string, number> }
@@ -10868,6 +13631,8 @@ interface RowActivity {
   xactStartUs: number | null;
   /** pg_stat_activity's query_id of the row's statement, pg_stat_statements' queryid. */
   queryId: string;
+  queryStartUs: number | null;
+  observedUs: number;
 }
 
 /** Activity is what some rows of one transaction report, taken together. */
@@ -10883,6 +13648,7 @@ interface Activity {
   waits: Set<string>;
   xids: Set<string>;
   queryIds: Set<string>;
+  activeStatements: Map<string, { queryId: string; queryStartUs: number; lastActiveUs: number }>;
   /** The earliest xact_start the rows report: a report, never a bound of the transaction. */
   xactStartUs: number | null;
 }
@@ -10898,6 +13664,7 @@ function newActivity(): Activity {
     waits: new Set(),
     xids: new Set(),
     queryIds: new Set(),
+    activeStatements: new Map(),
     xactStartUs: null,
   };
 }
@@ -10910,6 +13677,25 @@ function foldActivity(activity: Activity, row: RowActivity): void {
   if (row.lockWait !== null) activity.lockWaits.add(row.lockWait);
   if (row.xid !== "") activity.xids.add(row.xid);
   if (row.queryId !== "") activity.queryIds.add(row.queryId);
+  if (
+    row.state === "active" &&
+    row.queryId !== "" &&
+    row.queryId !== "0" &&
+    row.queryStartUs !== null &&
+    row.xactStartUs !== null &&
+    row.queryStartUs >= row.xactStartUs &&
+    row.queryStartUs <= row.observedUs
+  ) {
+    const key = `${row.queryId}:${row.queryStartUs}`;
+    const run = activity.activeStatements.get(key);
+    if (run === undefined)
+      activity.activeStatements.set(key, {
+        queryId: row.queryId,
+        queryStartUs: row.queryStartUs,
+        lastActiveUs: row.observedUs,
+      });
+    else run.lastActiveUs = Math.max(run.lastActiveUs, row.observedUs);
+  }
   if (row.xactStartUs !== null) {
     activity.xactStartUs = Math.min(activity.xactStartUs ?? row.xactStartUs, row.xactStartUs);
   }
@@ -10964,13 +13750,18 @@ interface Transaction {
   interior: Activity;
   firstCpu: number | null;
   lastCpu: number | null;
+  maxObservedAgeUs?: number;
 }
 
 /**
  * Unidentified is a row that names no transaction: a backend that reports one open (xact_start
  * set) but held no vxid at the read of the locks, or that held one but has no backend_start. It
- * is a sighting of no transaction the analysis can bound. One that holds a vxid, or whose
- * reported xact_start is more than 5 s old, is a suspect the samples cannot settle.
+ * is a sighting of no transaction the analysis can bound. One that holds a vxid is a suspect the
+ * samples cannot settle. So is one with no vxid whose reported xact_start is more than 5 s old,
+ * unless the sample before it stands within MAX_GAP_US: pg_stat_activity and pg_locks are read at
+ * two instants (SAMPLE_QUERY), so such a row is a transaction that ended between them, as a
+ * meaning search's rollback does, or an idle backend's stale report, and a transaction open at
+ * the sample before held its vxid there and is bounded by its own sightings.
  */
 interface Unidentified {
   pid: number;
@@ -10980,6 +13771,8 @@ interface Unidentified {
   migration: boolean;
   vxid: string;
   atUs: number;
+  /** The time of the sample before the row's, null for the first. */
+  previousUs: number | null;
   xactStartUs: number | null;
 }
 
@@ -11124,6 +13917,7 @@ interface ColdEntry {
   indeterminate_because: string | null;
   open_at_least_ms: number | null;
   open_at_most_ms: number | null;
+  node_pause_lifetime_upper_bound: (NodePause["hidden"][number] & { pause: string }) | null;
   first_seen: string;
   last_seen: string;
   states: string[];
@@ -11189,6 +13983,376 @@ function parseHistoricalFixes(text: string | undefined): Map<string, string> {
     fixes.set(group, match[2] ?? "");
   }
   return fixes;
+}
+
+/** The longest node-pause gap allowed by Verification v12, in microseconds. */
+const NODE_PAUSE_US = 500_000;
+
+interface HiddenTransaction {
+  key: string;
+  pid: number;
+  vxid: string;
+  ageUs: number;
+  observedAgeUs: number | null;
+}
+
+export interface NodePauseInput {
+  windowStart: number;
+  windowEnd: number;
+  activity: Paced[];
+  activityPid: number | null;
+  unpaced: number;
+  activityTimes: number[];
+  hidden: Map<number, HiddenTransaction[]>;
+  activityHeldOff: ({ ended_us: number } & Partial<HeldOff>)[];
+  clock: ClockSamples | null;
+  waits: WaitRecord[];
+  outage: { stop: number; ready: number } | null;
+}
+
+/** One sampler's consecutive answered queries, including the late wake that ends the gap. */
+interface PacedGap {
+  index: number;
+  start: number;
+  end: number;
+  us: number;
+  lateStart: number;
+  woke: number;
+}
+
+function pacedGaps(samples: Paced[]): PacedGap[] {
+  return samples.slice(1).map((sample, index) => {
+    const start = samples[index]?.[3] ?? sample[3];
+    return {
+      index: index + 1,
+      start,
+      end: sample[3],
+      us: sample[3] - start,
+      lateStart: Math.max(sample[0], start),
+      woke: sample[1],
+    };
+  });
+}
+
+interface PauseSampler {
+  name: string;
+  samples: Paced[];
+  gaps: PacedGap[];
+  site?: string;
+  final?: boolean;
+}
+
+interface NodePause {
+  started: string;
+  ended: string;
+  /** The common late-wake interval in microseconds, the accepted pause's own time. */
+  started_us: number;
+  ended_us: number;
+  common_late_wake_ms: number;
+  activity_gap_ms: number;
+  clock_gap_ms: number;
+  samplers: {
+    name: string;
+    gap_ms: number;
+    from: string;
+    to: string;
+    late_from: string;
+    woke: string;
+  }[];
+  held_off: {
+    activity: Partial<HeldOff> | null;
+    clock: Partial<HeldOff> | null;
+  };
+  hidden: {
+    key: string;
+    pid: number;
+    vxid: string;
+    observed_age_last_seen_ms: number | null;
+    age_upper_bound_last_seen_ms: number;
+    lifetime_upper_bound_ms: number;
+  }[];
+}
+
+interface NodePauseJudgement {
+  rule: string;
+  clock_sampler: {
+    first: string | null;
+    last: string | null;
+    samples: number;
+    errors: number;
+  } | null;
+  node_pauses: NodePause[];
+  drives_again: { site: string; pause: string; final: boolean }[];
+  failures: string[];
+}
+
+/**
+ * Verification v12: each sampler's gaps run between consecutive answers. Every gap over 100 ms
+ * must belong to a node pause. Each member gap is at most 500 ms, ends in a late wake measured
+ * from max(due, previous answer), and contains the common interval of every member's late wake.
+ * No member gap may exceed that interval by more than 100 ms. Slow queries and backlogs alone
+ * cannot prove a pause. The independent activity and clock samplers run throughout; contention
+ * samplers join while their drive runs. Every attempt remains in the evidence.
+ */
+function judgeNodePauses(input: NodePauseInput): NodePauseJudgement {
+  const failures: string[] = [];
+  const samplers: PauseSampler[] = [];
+  const add = (name: string, samples: Paced[], site?: string, final?: boolean) => {
+    if (
+      samples.length < 2 ||
+      samples.some(
+        (sample, index) =>
+          sample.length !== 4 ||
+          !sample.every(Number.isFinite) ||
+          sample[1] > sample[2] ||
+          sample[2] > sample[3] ||
+          (index > 0 && sample[3] < (samples[index - 1]?.[3] ?? 0))
+      )
+    ) {
+      failures.push(`${name}: missing or invalid due/woke/sent/answered records`);
+    }
+    samplers.push({ name, samples, gaps: pacedGaps(samples), site, final });
+  };
+  add("activity sampler", input.activity);
+  if (input.unpaced > 0)
+    failures.push(
+      `the activity sampler has ${input.unpaced} samples without due/woke/sent/answered records`
+    );
+  const clock = input.clock;
+  if (clock === null) {
+    failures.push("one sampler: the run holds no clock sampler's record (clock-samples.ndjson.gz)");
+  } else {
+    add("clock sampler", clock.samples);
+    if (input.activityPid === null || clock.pid === null || clock.pid === input.activityPid)
+      failures.push("the activity and clock samplers do not identify two separate processes");
+    const first = clock.samples[0]?.[3];
+    const last = clock.samples.at(-1)?.[3];
+    if (
+      first === undefined ||
+      last === undefined ||
+      first > input.windowStart ||
+      last < input.windowEnd
+    )
+      failures.push("the clock sampler did not sample the whole window");
+    if (!clock.ended) failures.push("the clock sampler has no final counts (truncated record)");
+    if (clock.errors !== clock.failures.length)
+      failures.push("the clock sampler's error total does not match its individual failed queries");
+    const outside = clock.failures.filter(
+      (failed) =>
+        !Array.isArray(failed.paced) ||
+        failed.paced.length !== 4 ||
+        !failed.paced.every(Number.isFinite) ||
+        !Number.isFinite(failed.t_us) ||
+        failed.paced[0] > failed.paced[1] ||
+        failed.paced[1] > failed.paced[2] ||
+        failed.paced[2] > failed.paced[3] ||
+        input.outage === null ||
+        failed.paced[3] < input.outage.stop ||
+        failed.paced[3] > input.outage.ready ||
+        failed.t_us < input.outage.stop ||
+        failed.t_us > input.outage.ready
+    );
+    if (outside.length > 0)
+      failures.push(
+        `the clock sampler failed ${outside.length} times outside the deliberate PostgreSQL outage: ${outside.map((failed) => (Number.isFinite(failed.t_us) ? isoOf(failed.t_us) : "unknown time")).join(", ")}`
+      );
+  }
+  for (const record of input.waits) {
+    for (const [n, attempt] of [...(record.paused_attempts ?? []), record].entries()) {
+      const final = n === (record.paused_attempts?.length ?? 0);
+      for (const drive of [
+        attempt,
+        ...(attempt.contention_drive === null ? [] : [attempt.contention_drive]),
+      ])
+        add(
+          `${drive.id} ${n} ${drive.mode} contention sampler`,
+          drive.contention?.reads ?? [],
+          drive.id,
+          final
+        );
+    }
+  }
+  const overlaps = (a: number, b: number, c: number, d: number) => a < d && c < b;
+  const inWindow = (gap: PacedGap) =>
+    overlaps(gap.start, gap.end, input.windowStart, input.windowEnd);
+  const wide = samplers.flatMap((sampler) =>
+    sampler.gaps
+      .filter((gap) => gap.us > MAX_GAP_US && inWindow(gap))
+      .map((gap) => ({ sampler, gap }))
+  );
+  const explained = new Set<PacedGap>();
+  // The deliberate PostgreSQL outage is not a node pause. The stop and recovery checks already
+  // bound it; still judge the unsampled time on either side of that outage.
+  for (const { sampler, gap } of wide) {
+    if (
+      input.outage !== null &&
+      overlaps(gap.start, gap.end, input.outage.stop, input.outage.ready)
+    ) {
+      if (input.outage.stop - gap.start > MAX_GAP_US || gap.end - input.outage.ready > MAX_GAP_US)
+        failures.push(
+          `${sampler.name}: coverage gap exceeds 100 ms beside the deliberate PostgreSQL outage`
+        );
+      explained.add(gap);
+    }
+  }
+  const pauses: NodePause[] = [];
+  const drivesAgain: NodePauseJudgement["drives_again"] = [];
+  for (const seed of wide) {
+    if (explained.has(seed.gap) || seed.gap.woke <= seed.gap.lateStart) continue;
+    const members: { sampler: PauseSampler; gap: PacedGap }[] = [];
+    for (const sampler of samplers) {
+      const first = sampler.samples[0]?.[3];
+      const last = sampler.samples.at(-1)?.[3];
+      if (
+        sampler.site !== undefined &&
+        (first === undefined ||
+          last === undefined ||
+          !overlaps(first, last, seed.gap.lateStart, seed.gap.woke))
+      )
+        continue;
+      // At most 500 ms of samples overlap a candidate pause. Binary search avoids a whole-run
+      // scan for each drive's gap.
+      let low = 0;
+      let high = sampler.gaps.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if ((sampler.gaps[mid]?.end ?? 0) <= seed.gap.lateStart) low = mid + 1;
+        else high = mid;
+      }
+      let best: PacedGap | undefined;
+      let most = 0;
+      for (let j = low; j < sampler.gaps.length; j++) {
+        const gap = sampler.gaps[j];
+        if (gap === undefined || gap.start >= seed.gap.woke) break;
+        const overlap =
+          Math.min(gap.woke, seed.gap.woke) - Math.max(gap.lateStart, seed.gap.lateStart);
+        if (overlap > most) {
+          most = overlap;
+          best = gap;
+        }
+      }
+      if (best !== undefined) members.push({ sampler, gap: best });
+      else break;
+    }
+    const reading = samplers.filter(
+      (sampler) =>
+        sampler.site === undefined ||
+        overlaps(
+          sampler.samples[0]?.[3] ?? 0,
+          sampler.samples.at(-1)?.[3] ?? 0,
+          seed.gap.lateStart,
+          seed.gap.woke
+        )
+    );
+    if (clock === null || members.length < 2 || members.length !== reading.length) continue;
+    const from = Math.max(...members.map(({ gap }) => gap.lateStart));
+    const to = Math.min(...members.map(({ gap }) => gap.woke));
+    if (
+      to <= from ||
+      members.some(
+        ({ gap }) =>
+          gap.us > NODE_PAUSE_US ||
+          gap.start > from ||
+          gap.end < to ||
+          gap.us - (to - from) > MAX_GAP_US
+      )
+    )
+      continue;
+    const activity = members.find(({ sampler }) => sampler.name === "activity sampler")?.gap;
+    const clockGap = members.find(({ sampler }) => sampler.name === "clock sampler")?.gap;
+    if (activity === undefined || clockGap === undefined) continue;
+    const readings = {
+      activity:
+        input.activityHeldOff.find(
+          (held) => held.ended_us === input.activityTimes[activity.index]
+        ) ?? null,
+      clock: clock.heldOff.find((held) => held.answered_us === clockGap.end) ?? null,
+    };
+    const required = [
+      "steal_ms",
+      "throttled_ms",
+      "cpu_stall_ms",
+      "memory_stall_ms",
+      "io_stall_ms",
+    ] as const;
+    if (
+      Object.values(readings).some(
+        (held) =>
+          held === null ||
+          required.some(
+            (field) =>
+              typeof held[field] !== "number" ||
+              !Number.isFinite(held[field]) ||
+              (held[field] as number) < 0
+          )
+      )
+    ) {
+      failures.push(
+        `node pause ending at ${isoOf(to)} lacks CPU steal, throttling or pressure readings`
+      );
+      continue;
+    }
+    for (const { gap } of members) explained.add(gap);
+    const before = input.activity[activity.index - 1];
+    const hidden = (input.hidden.get(activity.end) ?? []).map(
+      ({ key, pid, vxid, ageUs, observedAgeUs }) => ({
+        key,
+        pid,
+        vxid,
+        observed_age_last_seen_ms: observedAgeUs === null ? null : observedAgeUs / 1000,
+        age_upper_bound_last_seen_ms: ageUs / 1000,
+        lifetime_upper_bound_ms: (ageUs + activity.end - (before?.[2] ?? activity.start)) / 1000,
+      })
+    );
+    pauses.push({
+      started: isoOf(from),
+      ended: isoOf(to),
+      started_us: from,
+      ended_us: to,
+      common_late_wake_ms: (to - from) / 1000,
+      activity_gap_ms: activity.us / 1000,
+      clock_gap_ms: clockGap.us / 1000,
+      samplers: members.map(({ sampler, gap }) => ({
+        name: sampler.name,
+        gap_ms: gap.us / 1000,
+        from: isoOf(gap.start),
+        to: isoOf(gap.end),
+        late_from: isoOf(gap.lateStart),
+        woke: isoOf(gap.woke),
+      })),
+      held_off: readings,
+      hidden,
+    });
+    for (const { sampler } of members) {
+      if (sampler.site === undefined) continue;
+      drivesAgain.push({ site: sampler.site, pause: isoOf(to), final: sampler.final === true });
+      if (sampler.final)
+        failures.push(
+          `moved wait ${sampler.site}: its sampling window holds the node pause ending at ${isoOf(to)}, so it is driven again and does not pass on this run`
+        );
+    }
+  }
+  for (const { sampler, gap } of wide) {
+    if (!explained.has(gap))
+      failures.push(
+        `${sampler.name}: coverage gap ${gap.us / 1000} ms ending at ${isoOf(gap.end)} is not a node pause proved by every sampler's late wake`
+      );
+  }
+  return {
+    rule: "Verification v12: consecutive answers at most 100 ms apart, except a node pause proved by every sampler's due/woke/sent/answered records; lifetime upper bounds are not observed ages; a drive whose window holds a pause never passes on that attempt",
+    clock_sampler:
+      clock === null
+        ? null
+        : {
+            first: clock.samples[0] === undefined ? null : isoOf(clock.samples[0][3]),
+            last: clock.samples.at(-1) === undefined ? null : isoOf(clock.samples.at(-1)?.[3] ?? 0),
+            samples: clock.samples.length,
+            errors: clock.errors,
+          },
+    node_pauses: pauses,
+    drives_again: drivesAgain,
+    failures,
+  };
 }
 
 /**
@@ -11771,7 +14935,311 @@ function readR3(
   return { status, verdict, problems, byKey, unnamed, lines };
 }
 
+/** The raw auth rules and interval, not a sleep or a username assumption, prove exclusion. */
+function recoverySnapshotProblems(
+  snapshot: RecoverySnapshot | null,
+  cold: ColdCaseRecord,
+  run: Run
+): string[] {
+  if (snapshot === null) return ["the isolated post-recovery buffer snapshot is missing"];
+  const problems: string[] = [];
+  const times = [
+    cold.postmaster_start_us,
+    snapshot.recovery_ready_us,
+    snapshot.statements_started_us,
+    snapshot.statements_completed_us,
+    snapshot.snapshot_started_us,
+    snapshot.snapshot_completed_us,
+    snapshot.client_release_us,
+    snapshot.release_verified_us,
+  ];
+  if (
+    times.some((time) => typeof time !== "number" || !Number.isFinite(time)) ||
+    times.some((time, n) => n > 0 && (time as number) < (times[n - 1] as number)) ||
+    snapshot.postmaster_start_us !== cold.postmaster_start_us ||
+    snapshot.client_release_us !== cold.client_release_us ||
+    snapshot.statements_started_us !== cold.statements_start_us
+  )
+    problems.push(
+      "recovery, first counters, snapshot completion and client release are missing or out of order"
+    );
+  if (
+    !(
+      typeof cold.validation_load_start_us === "number" &&
+      typeof cold.validation_load_end_us === "number" &&
+      typeof cold.setup_load_start_us === "number" &&
+      typeof cold.setup_load_end_us === "number" &&
+      cold.setup_load_start_us < cold.setup_load_end_us &&
+      cold.setup_load_end_us <= cold.stop_us &&
+      (snapshot.client_release_us ?? Number.POSITIVE_INFINITY) <= cold.validation_load_start_us &&
+      cold.validation_load_start_us === run.load_start_us &&
+      cold.validation_load_end_us === run.load_end_us &&
+      run.load_end_us - run.load_start_us >= (run.inputs.duration_s - 1) * 1_000_000
+    )
+  )
+    problems.push(
+      "the retained setup load and fresh full-length validation load have no ordered boundaries"
+    );
+  const rules = snapshot.rules;
+  const endpoints = [
+    ["local", null, null],
+    ["host", "0.0.0.0", "0.0.0.0"],
+    ["host", "::", "::"],
+  ] as const;
+  if (
+    !Array.isArray(rules) ||
+    rules.length !== 6 ||
+    rules.some((rule, n) => {
+      const endpoint = endpoints[n % 3];
+      return (
+        endpoint === undefined ||
+        rule.type !== endpoint[0] ||
+        rule.address !== endpoint[1] ||
+        rule.netmask !== endpoint[2] ||
+        rule.error !== null ||
+        canonical(rule.database) !== canonical(["all"]) ||
+        canonical(rule.user_name) !== canonical([n < 3 ? snapshot.snapshot_role : "all"]) ||
+        rule.auth_method !== (n < 3 ? "scram-sha-256" : "reject")
+      );
+    })
+  )
+    problems.push("the recovery HBA did not exclude every login except the private snapshot role");
+  if (
+    snapshot.recovery_in_progress !== false ||
+    snapshot.autovacuum !== "off" ||
+    !Number.isInteger(snapshot.snapshot_pid) ||
+    snapshot.snapshot_pid <= 0 ||
+    !Number.isFinite(snapshot.snapshot_backend_start_us) ||
+    snapshot.snapshot_backend_start_us < cold.postmaster_start_us ||
+    snapshot.snapshot_backend_start_us > snapshot.snapshot_started_us ||
+    snapshot.snapshot_role === "all" ||
+    snapshot.autoprewarm === "on" ||
+    !Array.isArray(snapshot.other_sessions_before) ||
+    snapshot.other_sessions_before.length !== 0 ||
+    !Array.isArray(snapshot.other_sessions_after) ||
+    snapshot.other_sessions_after.length !== 0 ||
+    !Array.isArray(snapshot.probes) ||
+    snapshot.probes.length !== 2 ||
+    snapshot.probes.some((probe) => !probe.blocked || !["28000", "28P01"].includes(probe.code))
+  )
+    problems.push("the recovery barrier has no successful exclusion proof for all other sessions");
+  for (const kind of ["hba", "auto"] as const) {
+    const before = snapshot[`${kind}_before_sha256`];
+    if (!/^[0-9a-f]{64}$/.test(before ?? "") || before !== snapshot[`${kind}_restored_sha256`])
+      problems.push(`the original ${kind} configuration was not restored exactly`);
+  }
+  if (
+    !Array.isArray(snapshot.prewarms) ||
+    snapshot.prewarms.length > 0 ||
+    !Array.isArray(run.inputs.cache_preparation?.prewarms) ||
+    run.inputs.cache_preparation.prewarms.length > 0
+  )
+    problems.push("the emulated takeover has no provenance showing no extra prewarm");
+  if (
+    !Array.isArray(snapshot.relations) ||
+    !snapshot.relations.some((relation) => relation.relation === "embeddings") ||
+    !snapshot.relations.some((relation) => relation.relation === "document_search") ||
+    !snapshot.relations.some(
+      (relation) => relation.table === "embeddings" && relation.method === "hnsw"
+    ) ||
+    !snapshot.relations.some(
+      (relation) => relation.table === "document_search" && relation.method === "gin"
+    ) ||
+    snapshot.relations.some((relation) => !Array.isArray(relation.blocks))
+  )
+    problems.push(
+      "the recovery snapshot omits embeddings/index or document_search/GIN block evidence"
+    );
+  return problems;
+}
+
+/**
+ * catalogGenerationOf is what a run's record shows of its meaning catalog generator, for the cache
+ * preparation: whether the record is there; whether the generator ran against the run's database
+ * before the measured boot, true or false only where the record says so explicitly and null where
+ * the record is missing or its ran field is not a boolean; its command and the command's sha256 and,
+ * for the recipe's own generator (--meaning-catalog-test), the test binary's sha256, which the
+ * command runs and so identifies with it; the
+ * catalog's sha256; the run database's block hits and reads from the read before it to the read
+ * after it (pg_stat_database, every session of that database, so an upper bound on the
+ * generator's own reads of it, and of no other database: the recipe's own generator does most of
+ * its work in a database of its own on the same server), null where unknown; whether the record
+ * is complete evidence of a successful run (ran true, status 0, the command's sha256, and both
+ * block counts read before and after it), the only kind of run two arms' preparation can be equal
+ * by; and, as observation that decides nothing, the differences of the cluster's summed counts
+ * (which a database dropped between the reads lowers) and of its WAL position.
+ */
+function catalogGenerationOf(record: MeaningCatalogGeneration | undefined) {
+  const counted = (blocks: DatabaseBlocks | null | undefined) =>
+    blocks !== null &&
+    blocks !== undefined &&
+    Number.isFinite(blocks.blks_hit) &&
+    Number.isFinite(blocks.blks_read);
+  const delta = (key: "blks_hit" | "blks_read") => {
+    const before = record?.blocks_before?.[key];
+    const after = record?.blocks_after?.[key];
+    return typeof before === "number" && typeof after === "number" && after >= before
+      ? after - before
+      : null;
+  };
+  const ran = record?.ran === true || record?.ran === false ? record.ran : null;
+  const hits = delta("blks_hit");
+  const reads = delta("blks_read");
+  // Observation only: no verdict reads these.
+  const clusterDifference = (key: "cluster_blks_hit" | "cluster_blks_read") => {
+    const before = record?.blocks_before?.[key];
+    const after = record?.blocks_after?.[key];
+    return typeof before === "number" && typeof after === "number" ? after - before : null;
+  };
+  const walBefore = walOffset(record?.blocks_before?.wal_lsn);
+  const walAfter = walOffset(record?.blocks_after?.wal_lsn);
+  return {
+    recorded: record !== undefined,
+    ran,
+    complete:
+      ran === true &&
+      record?.status === 0 &&
+      /^[0-9a-f]{64}$/.test(record.command_sha256 ?? "") &&
+      counted(record.blocks_before) &&
+      counted(record.blocks_after) &&
+      hits !== null &&
+      reads !== null,
+    status: record?.status ?? null,
+    command: record?.command ?? null,
+    command_sha256: record?.command_sha256 ?? null,
+    test_binary_sha256: record?.test_binary_sha256 ?? null,
+    catalog_sha256: record?.catalog_sha256 ?? null,
+    blks_hit: hits,
+    blks_read: reads,
+    other_client_backends_after: record?.blocks_after?.other_client_backends ?? null,
+    cluster_observation: {
+      blks_hit_difference: clusterDifference("cluster_blks_hit"),
+      blks_read_difference: clusterDifference("cluster_blks_read"),
+      wal_bytes: walBefore === null || walAfter === null ? null : Number(walAfter - walBefore),
+    },
+  };
+}
+
+/**
+ * A catalog is observation evidence, not permission to change the deciding verification rule. It
+ * is read only from the file this run's generation left (run.json's meaning_catalog), and only
+ * where its sha256 is the one the drive recorded as the generator ended, so neither a file put in
+ * its place afterwards nor another run's catalog of the same restored archive stands for it.
+ */
+function readMeaningCatalog(path: string | undefined, run: Run): MeaningCatalogReading {
+  const result: MeaningCatalogReading = {
+    catalog: null,
+    file: path ?? null,
+    sha256: null,
+    reason: "meaning catalog not supplied",
+  };
+  if (path === undefined) return result;
+  const generation = run.meaning_catalog_generation;
+  try {
+    const text = readFileSync(path, "utf8");
+    result.sha256 = sha256(text);
+    const value = parseJSON(text) as MeaningCatalog | null;
+    if (generation?.ran !== true)
+      result.reason = "the run records no meaning catalog generation that ran";
+    else if (generation.status !== 0)
+      result.reason = `meaning catalog generator exited ${generation.status ?? "with no recorded status"}`;
+    else if (
+      !/^[0-9a-f]{64}$/.test(generation.catalog_sha256 ?? "") ||
+      generation.catalog_sha256 !== result.sha256
+    )
+      result.reason =
+        "meaning catalog file is not the one this run's generation recorded: its sha256 differs or none was recorded";
+    else if (value === null || typeof value !== "object" || Array.isArray(value))
+      result.reason = "meaning catalog is not a JSON object";
+    else if (!/^[0-9a-f]{40}$/.test(value.commit) || value.commit !== run.server_commit)
+      result.reason = "meaning catalog commit differs from the tested server";
+    else if (
+      !/^[0-9a-f]{64}$/.test(run.server_binary_sha256 ?? "") ||
+      value.binary_sha256 !== run.server_binary_sha256
+    )
+      result.reason = "meaning catalog binary digest differs from the tested server or is missing";
+    else if (typeof value.generator !== "string" || !/\b[0-9a-f]{40}\b/.test(value.generator))
+      result.reason = "meaning catalog generator provenance is missing";
+    else if (
+      typeof value.meaning_statement_bound_ms !== "number" ||
+      !Number.isFinite(value.meaning_statement_bound_ms) ||
+      value.meaning_statement_bound_ms <= 0
+    )
+      result.reason =
+        "meaning catalog records no meaning statement bound (meaning_statement_bound_ms)";
+    else if (value.meaning_statement_bound_ms > MEANING_STATEMENT_BOUND_LIMIT_MS)
+      result.reason = `meaning catalog's statement bound of ${value.meaning_statement_bound_ms} ms is above the ${MEANING_STATEMENT_BOUND_LIMIT_MS} ms Verification v18 excludes under`;
+    else if (
+      run.database_identity === undefined ||
+      run.database_identity === null ||
+      typeof value.database?.name !== "string" ||
+      !/^\d+$/.test(value.database?.system_identifier ?? "") ||
+      !/^\d+$/.test(value.database?.oid ?? "") ||
+      value.database.name !== run.database ||
+      value.database.name !== run.database_identity.name ||
+      value.database.system_identifier !== run.database_identity.system_identifier ||
+      value.database.oid !== run.database_identity.oid
+    )
+      result.reason = "meaning catalog database identity differs from the run or is missing";
+    else if (
+      typeof generation.started_us !== "number" ||
+      typeof generation.ended_us !== "number" ||
+      !Number.isFinite(generation.started_us) ||
+      !Number.isFinite(generation.ended_us) ||
+      generation.started_us > generation.ended_us ||
+      generation.started_us < run.boot1_start_us ||
+      generation.ended_us > run.window_start_us
+    )
+      result.reason = "meaning catalog generation is not recorded before the measured boot";
+    else if (
+      !Array.isArray(value.entries) ||
+      value.entries.some(
+        (entry) =>
+          entry === null ||
+          typeof entry !== "object" ||
+          typeof entry.function !== "string" ||
+          entry.function.length === 0 ||
+          typeof entry.opened_by !== "string" ||
+          typeof entry.query_id !== "string" ||
+          !/^-?\d+$/.test(entry.query_id) ||
+          BigInt(entry.query_id) < -(1n << 63n) ||
+          BigInt(entry.query_id) >= 1n << 63n ||
+          typeof entry.text !== "string" ||
+          entry.text.length === 0 ||
+          !/^[0-9a-f]{64}$/.test(entry.text_sha256) ||
+          sha256(entry.text) !== entry.text_sha256
+      )
+    )
+      result.reason = "meaning catalog has an invalid statement identity or text digest";
+    else {
+      result.catalog = value;
+      result.reason = null;
+    }
+  } catch (error) {
+    result.reason = `meaning catalog could not be read: ${messageOf(error)}`;
+  }
+  return result;
+}
+
+/** Logger frames run from the opening call outwards. Keyword scans do not meet this path. */
+function meaningOpening(path: string): { caller: string } | null {
+  const frames = path.split(/\s*<\s*/);
+  const functions = frames.map(
+    (frame) => /^dispatch\/api\.\(\*server\)\.(\w+)(?:\s|$)/.exec(frame)?.[1] ?? ""
+  );
+  const scan = functions.indexOf("beginSearchScan");
+  return scan >= 0 && functions[scan + 1] === "beginMeaningScan"
+    ? { caller: functions[scan + 2] || frames[scan + 2]?.trim() || "unknown" }
+    : null;
+}
+
 async function runAnalyze(flags: Flags): Promise<number> {
+  // The catalog is the run's own: no flag puts another file in its place (readMeaningCatalog).
+  if (flags.has("--meaning-catalog")) {
+    throw new InputError(
+      "--meaning-catalog is refused: analyze reads only the catalog the run's own generation left, whose sha256 run.json records"
+    );
+  }
   refuseUnknown(flags, [
     "--run",
     "--expect",
@@ -11791,6 +15259,15 @@ async function runAnalyze(flags: Flags): Promise<number> {
     );
   }
   const run = readJSON<Run>(`${dir}/run.json`);
+  const catalogPath =
+    run.meaning_catalog === undefined ? undefined : `${dir}/${run.meaning_catalog}`;
+  const meaningCatalog = readMeaningCatalog(catalogPath, run);
+  const catalogByQueryId = new Map<string, MeaningCatalog["entries"]>();
+  for (const entry of meaningCatalog.catalog?.entries ?? []) {
+    const entries = catalogByQueryId.get(entry.query_id) ?? [];
+    entries.push(entry);
+    catalogByQueryId.set(entry.query_id, entries);
+  }
   const coldCase = run.cold_case ?? null;
   if (coldCase === null ? expect === "control" : expect === "baseline" || expect === "reverted") {
     throw new InputError(
@@ -11818,6 +15295,20 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const evidenceFailures: string[] = [];
   const failures: string[] = [];
   const notes: string[] = [];
+  const snapshotText =
+    coldCase?.case === "failover" && coldCase.recovery_snapshot !== undefined
+      ? readIfPresent(`${dir}/${coldCase.recovery_snapshot}`)
+      : undefined;
+  const recoverySnapshot =
+    snapshotText === undefined ? null : (parseJSON(snapshotText) as RecoverySnapshot | null);
+  const recoveryProblems =
+    coldCase?.case === "failover" ? recoverySnapshotProblems(recoverySnapshot, coldCase, run) : [];
+  const outageEnd =
+    coldCase === null
+      ? null
+      : coldCase.case === "failover" && recoveryProblems.length === 0
+        ? (coldCase.client_release_us ?? coldCase.postmaster_start_us)
+        : (coldCase.ready_us ?? coldCase.postmaster_start_us);
   const coldLoadStart = run.cold_load_start_us;
   if (
     coldLoadStart === undefined ||
@@ -11900,7 +15391,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     coldCase === null ? readLockWaits(dir, run.inputs.lock_waits, evidenceFailures) : null;
   const recipeSessions = lockWaits?.sessions ?? [];
   const waiterPaths = new Map<string, number>();
-  for (const record of lockWaits?.waits ?? []) {
+  for (const record of (lockWaits?.waits ?? []).flatMap(allWaitDrives)) {
     const index = PATHS.findIndex((path) => path.wait === record.holder?.lock);
     for (const waiter of record.waiters) {
       if (waiter.vxid === "" || index < 0) continue;
@@ -11941,6 +15432,15 @@ async function runAnalyze(flags: Flags): Promise<number> {
       maxGapEndedBy = endedBy;
     }
   };
+  // The activity sampler's four timestamps, and transactions each gap could hide. The raw
+  // paced records, not timer summaries, decide Verification v12's node-pause exception.
+  const pacedActivity: Paced[] = [];
+  const activityTimes: number[] = [];
+  let activityPid: number | null = null;
+  let unpaced = 0;
+  const activityHeldOff: NodePauseInput["activityHeldOff"] = [];
+  const protectedSelects = new Map<string, { query: string; query_start_us: number }>();
+  const hiddenAcross: NodePauseInput["hidden"] = new Map();
   // The transactions the previous sample saw, in the window or out of it, so a transaction's
   // first absence is the first sample without it wherever that falls; and the transactions one
   // of whose bounds is the time of the next sample.
@@ -11958,6 +15458,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
       version?: number;
       columns?: string[];
       clock_ticks?: number | null;
+      process_pid?: number;
+      paced?: Paced;
       key?: string;
       query?: string;
       t_us?: number;
@@ -11965,9 +15467,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
       query_ms?: number;
       rows?: unknown[][];
       message?: string;
+      ended_us?: number;
     } = JSON.parse(line);
     if (record.type === "header") {
       sampleVersion = record.version ?? null;
+      activityPid = record.process_pid ?? null;
       columnIndex = new Map((record.columns ?? []).map((column, index) => [column, index]));
       clockTicksPerSecond = record.clock_ticks ?? null;
       continue;
@@ -11979,12 +15483,16 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
     const tUs = record.t_us ?? 0;
     if (record.type === "error") {
-      if (coldCase !== null && !outageCrossed && tUs >= coldCase.stop_us) {
+      if (coldCase !== null && tUs >= coldCase.stop_us && tUs <= (outageEnd ?? 0)) {
         outageErrors++;
       } else if (tUs >= windowStart && tUs <= windowEnd) {
         sampleErrors++;
         notes.push(`sampler error at ${isoOf(tUs)}: ${record.message}`);
       }
+      continue;
+    }
+    if (record.type === "held_off") {
+      activityHeldOff.push(record as unknown as NodePauseInput["activityHeldOff"][number]);
       continue;
     }
     if (record.type !== "sample") continue;
@@ -12014,7 +15522,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       present = new Set();
       previousUs = Math.max(
         coldCase.postmaster_start_us,
-        coldCase.ready_us ?? coldCase.postmaster_start_us
+        outageEnd ?? coldCase.postmaster_start_us
       );
       outageCrossed = true;
     }
@@ -12099,6 +15607,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
             migration,
             vxid,
             atUs: tUs,
+            previousUs,
             xactStartUs: xactStart,
           });
         }
@@ -12112,8 +15621,17 @@ async function runAnalyze(flags: Flags): Promise<number> {
         xid: String(row.get("backend_xid") ?? ""),
         xactStartUs: xactStart,
         queryId: String(row.get("query_id") ?? ""),
+        queryStartUs: typeof queryStart === "number" ? queryStart : null,
+        observedUs: tUs,
       };
       const key = `${pid}:${backendStart}:${vxid}`;
+      if (
+        text !== undefined &&
+        typeof queryStart === "number" &&
+        ["issues", "doc_updates"].some((table) => isProtectedSelect(text.snippet, table))
+      ) {
+        protectedSelects.set(key, { query: text.snippet, query_start_us: queryStart });
+      }
       let tx = transactions.get(key);
       if (tx === undefined) {
         tx = {
@@ -12153,15 +15671,40 @@ async function runAnalyze(flags: Flags): Promise<number> {
         tx.lastIndex = sampleIndex;
       }
       tx.samples++;
+      if (xactStart !== null)
+        tx.maxObservedAgeUs = Math.max(tx.maxObservedAgeUs ?? 0, tUs - xactStart);
       tx.migration ||= migration;
       tx.lastCpu = cpu ?? tx.lastCpu;
       seen.add(tx);
     }
+    const across: HiddenTransaction[] = [];
     for (const tx of present) {
       if (!seen.has(tx)) {
         tx.goneUs = tUs;
         awaitingAfterGone.push(tx);
+        // This inferred start gives a conservative bound, not an observed transaction age.
+        const started = Math.min(
+          tx.beforeUs ?? tx.firstSeenUs,
+          tx.latest.xactStartUs ?? Number.POSITIVE_INFINITY
+        );
+        across.push({
+          key: `${tx.pid}:${tx.backendStartUs}:${tx.vxid}`,
+          pid: tx.pid,
+          vxid: tx.vxid,
+          ageUs: tx.lastSeenUs - started,
+          observedAgeUs:
+            tx.latest.xactStartUs === null ? null : tx.lastSeenUs - tx.latest.xactStartUs,
+        });
       }
+    }
+    const paced = record.paced;
+    if (paced !== undefined && paced.length === 4) {
+      const previous = pacedActivity.at(-1);
+      if (previous !== undefined && across.length > 0) hiddenAcross.set(paced[3], across);
+      pacedActivity.push(paced);
+      activityTimes.push(tUs);
+    } else {
+      unpaced++;
     }
     present = seen;
     previousUs = tUs;
@@ -12184,6 +15727,14 @@ async function runAnalyze(flags: Flags): Promise<number> {
       `the samples are of version ${sampleVersion ?? "none"}, not ${SAMPLE_VERSION}: a backend that held a vxid need not be a row of them, so no transaction's bounds hold`
     );
   }
+  // The activity sampler's own account of its gaps past 100 ms (runSample's summary).
+  const samplerSummary = parseJSON(
+    readIfPresent(`${dir}/samples.ndjson.gz.summary.json`) ?? "null"
+  );
+  const wideGapCount = member(samplerSummary, "wide_gap_count") ?? null;
+  const activityGaps = member(samplerSummary, "wide_gaps") as
+    | ({ ended_us: number; gap_ms: number } & Partial<HeldOff>)[]
+    | undefined;
   const coverage = {
     first_sample: firstUs === null ? null : isoOf(firstUs),
     last_sample: lastUs === null ? null : isoOf(lastUs),
@@ -12195,15 +15746,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     max_gap_ended_by: maxGapEndedBy,
     // The sampler's own account of every gap past 100 ms, with what held it off across each: its
     // lateness, its statement, CPU-quota throttling, its own CPU and the container's CPU stall.
-    sampler_wide_gaps: (() => {
-      const summary = parseJSON(readIfPresent(`${dir}/samples.ndjson.gz.summary.json`) ?? "null");
-      return summary === null || summary === undefined
-        ? null
-        : {
-            count: member(summary, "wide_gap_count") ?? null,
-            gaps: member(summary, "wide_gaps") ?? null,
-          };
-    })(),
+    sampler_wide_gaps: samplerSummary === null ? null : { count: wideGapCount, gaps: activityGaps },
     sampler_errors: sampleErrors,
     cpu: clockTicksPerSecond === null ? "unknown" : `${clockTicksPerSecond} ticks a second`,
   };
@@ -12217,11 +15760,26 @@ async function runAnalyze(flags: Flags): Promise<number> {
       "fewer than two samples follow the window's end, so a transaction open at its end has no bound"
     );
   }
-  if (maxGapUs > MAX_GAP_US) {
-    evidenceFailures.push(
-      `two samples are ${maxGapUs / 1000} ms apart (after ${isoOf(maxGapAt)}), above 100 ms`
-    );
-  }
+  const nodePauses = judgeNodePauses({
+    windowStart,
+    windowEnd,
+    activity: pacedActivity,
+    activityTimes,
+    activityPid,
+    unpaced,
+    hidden: hiddenAcross,
+    activityHeldOff,
+    clock: await readClockSamples(`${dir}/clock-samples.ndjson.gz`),
+    waits: lockWaits?.waits ?? [],
+    outage:
+      coldCase === null
+        ? null
+        : {
+            stop: coldCase.stop_us,
+            ready: outageEnd ?? coldCase.postmaster_start_us,
+          },
+  });
+  evidenceFailures.push(...nodePauses.failures);
   if (sampleErrors > 0) {
     evidenceFailures.push(`the sampler failed ${sampleErrors} times inside the window`);
   }
@@ -12236,6 +15794,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
     const summary = JSON.parse(text) as LoadSummary;
     const seconds = (summary.load_end_us - summary.load_start_us) / 1e6;
+    if (summary.setup_only)
+      evidenceFailures.push("a pre-crash setup load cannot stand for the full validation load");
     if (seconds < lengthS - 1) {
       evidenceFailures.push(`the ${phase} load ran ${seconds} s, short of ${lengthS} s`);
     }
@@ -12339,7 +15899,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // the tail), and the reads at the measured window's start and at the measured load's end. The
   // cold phase's statements are the first of those reads, since the reset; the measured window's
   // are the difference from it to the whole window's.
-  const statementRows = readStatements(`${dir}/statements.json`) ?? [];
+  const wholeWindowRows = readStatements(`${dir}/statements.json`);
+  const statementRows = wholeWindowRows ?? [];
   const measuredStartRows = readStatements(`${dir}/statements-measured-start.json`);
   const measuredEnd = readStatements(`${dir}/statements-measured-end.json`);
   for (const [name, rows] of [
@@ -12406,8 +15967,17 @@ async function runAnalyze(flags: Flags): Promise<number> {
       excludedAs(row.pid, row.backendType, row.migration, row.backendStartUs, row.application) ===
       null
   );
+  // A row with no vxid reports no transaction open at its sample's read of the locks, whatever
+  // xact_start pg_stat_activity gave at its own instant (Unidentified): a transaction open at the
+  // read of the sample before held its vxid there, so its own sightings bound it, and one begun
+  // since lasted less than the time between the two reads or holds its vxid at a later read. Only
+  // with no sample within MAX_GAP_US before it can such a row stand for a transaction past 5 s.
   const suspects = unidentifiedCounted.filter(
-    (row) => row.vxid !== "" || (row.xactStartUs !== null && row.atUs - row.xactStartUs > LONG_US)
+    (row) =>
+      row.vxid !== "" ||
+      (row.xactStartUs !== null &&
+        row.atUs - row.xactStartUs > LONG_US &&
+        (row.previousUs === null || row.atUs - row.previousUs > MAX_GAP_US))
   );
   const msPerTick = clockTicksPerSecond === null ? null : 1000 / clockTicksPerSecond;
   // CPU between a first and a last sighting; one sighting spans no time, so its CPU is unknown.
@@ -12480,6 +16050,202 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const judgedByKey = new Map(judged.map((judgement) => [txKey(judgement.tx), judgement]));
   // A target is a transaction of an R1 group or a moved wait: the head keeps each within 5 s.
   const target = (judgement: Judged) => PATHS[judgement.path]?.role !== "census";
+  const pauseBounds = new Map(
+    nodePauses.node_pauses.flatMap((pause) =>
+      pause.hidden
+        .filter((tx) => tx.lifetime_upper_bound_ms > LONG_US / 1000)
+        .map((tx) => [tx.key, { ...tx, pause: pause.ended }] as const)
+    )
+  );
+  const marginPauseBounds = new Map(
+    nodePauses.node_pauses.flatMap((pause) => pause.hidden.map((tx) => [tx.key, tx] as const))
+  );
+  const r3MeaningEvidence = new Map<
+    string,
+    {
+      paths: Set<string>;
+      ended: "commit" | "rollback" | "unknown";
+    }
+  >();
+  for (const reading of [r3Cold, r3]) {
+    for (const line of [
+      ...(reading.verdict?.Records ?? []),
+      ...(reading.verdict?.Coverage ?? []),
+      ...(reading.verdict?.Transactions ?? []),
+    ]) {
+      const id = member(line, "Tx");
+      if (typeof id !== "string") continue;
+      const evidence = r3MeaningEvidence.get(id) ?? {
+        paths: new Set<string>(),
+        ended: "unknown" as const,
+      };
+      const path = member(line, "Path");
+      if (typeof path === "string" && path !== "") evidence.paths.add(path);
+      const end = member(line, "End");
+      if (end === "commit" || end === "rollback") evidence.ended = end;
+      r3MeaningEvidence.set(id, evidence);
+    }
+  }
+  const attributionByKey = new Map<string, MeaningAttribution>();
+  const meaningAttribution = (judgement: Judged): MeaningAttribution => {
+    const key = txKey(judgement.tx);
+    const known = attributionByKey.get(key);
+    if (known !== undefined) return known;
+    const tx = judgement.tx;
+    const r3Evidence = r3MeaningEvidence.get(`${tx.pid}@${tx.backendStartUs}#${tx.vxid}`);
+    const confirmed = r3ByKey.get(key);
+    const hasEndLength =
+      confirmed?.Ended === true &&
+      Number.isSafeInteger(confirmed.LengthMs) &&
+      confirmed.LengthMs > 0;
+    // R3 lengths are integer milliseconds. Include their sub-millisecond recording uncertainty.
+    const boundUs = hasEndLength
+      ? ((confirmed?.LengthMs ?? 0) + 1) * 1000
+      : judgement.upperUs === null
+        ? null
+        : Math.max(
+            judgement.upperUs,
+            Math.ceil((marginPauseBounds.get(key)?.lifetime_upper_bound_ms ?? 0) * 1000)
+          );
+    const answer: MeaningAttribution = {
+      excluded: false,
+      tie: null,
+      reason: "no approved meaning-opening evidence",
+      caller: null,
+      ended: r3Evidence?.ended ?? "unknown",
+      opening_proved: false,
+      meaning_statement_proved: false,
+      transaction_bound_ms: boundUs === null ? null : boundUs / 1000,
+      transaction_bound_source: hasEndLength
+        ? "R3 end-line length plus 1 ms recording precision"
+        : boundUs === null
+          ? null
+          : "sampled lifetime upper bound",
+      statement_least_duration_ms: null,
+      outside_statement_upper_bound_ms: null,
+      outside_statement_limit_ms:
+        coldCase?.case === "failover" && judgement.phase === "measured" ? 2500 : 5000,
+      statement_runs: [],
+    };
+    if (r3Evidence !== undefined) {
+      for (const path of r3Evidence.paths) {
+        const opening = meaningOpening(path);
+        if (opening !== null) {
+          answer.opening_proved = true;
+          answer.tie = "R3 stack";
+          answer.caller = opening.caller;
+          answer.path = path;
+          break;
+        }
+      }
+    }
+    if (meaningCatalog.catalog === null) {
+      answer.reason = meaningCatalog.reason ?? "meaning catalog is unavailable";
+    } else if (
+      judgement.activity !== tx.interior ||
+      judgement.activity.activeStatements.size === 0
+    ) {
+      answer.reason =
+        "no active statement query_id and query_start in an interior transaction sighting";
+    } else {
+      // The catalog's configured statement bound, which its reader holds at or under 15 s.
+      const statementBoundUs = (meaningCatalog.catalog.meaning_statement_bound_ms ?? 0) * 1000;
+      const runs = [...judgement.activity.activeStatements.values()].sort(
+        (a, b) => a.queryStartUs - b.queryStartUs
+      );
+      for (const run of runs) {
+        const entries = catalogByQueryId.get(run.queryId);
+        if (
+          entries === undefined ||
+          entries.length === 0 ||
+          entries.some((entry) => entry.opened_by !== "beginMeaningScan")
+        )
+          continue;
+        // The accepted node pauses' time between the run's statement deadline (its query_start
+        // plus the catalog's statement bound) and its last active sighting, which the bound check
+        // allows: statement_timeout fires at that fixed wall time, so only a pause from there on
+        // can delay its cancel. A pause before the deadline or after the run counts nothing.
+        const deadlineUs = run.queryStartUs + statementBoundUs;
+        const pausedUs = nodePauses.node_pauses.reduce(
+          (sum, pause) =>
+            sum +
+            Math.max(
+              0,
+              Math.min(pause.ended_us, run.lastActiveUs) - Math.max(pause.started_us, deadlineUs)
+            ),
+          0
+        );
+        answer.statement_runs.push({
+          query_id: run.queryId,
+          query_start_us: run.queryStartUs,
+          last_active_us: run.lastActiveUs,
+          least_duration_ms: Math.floor(run.lastActiveUs - run.queryStartUs) / 1000,
+          accepted_pause_ms: Math.ceil(pausedUs) / 1000,
+          callers: [...new Set(entries.map((entry) => entry.function))],
+          text_sha256s: [...new Set(entries.map((entry) => entry.text_sha256))],
+        });
+      }
+      answer.meaning_statement_proved = answer.statement_runs.length > 0;
+      if (!answer.meaning_statement_proved) {
+        answer.reason =
+          "the sampled query_id is absent from an unambiguous beginMeaningScan catalog entry";
+      } else if (r3Evidence !== undefined && !answer.opening_proved) {
+        answer.reason = "R3 has a line, but its path does not prove the beginMeaningScan opening";
+      } else {
+        if (r3Evidence === undefined) {
+          answer.opening_proved = true;
+          answer.tie = "catalog query_id";
+          const callers = [...new Set(answer.statement_runs.flatMap((run) => run.callers))];
+          answer.caller = callers.length === 1 ? (callers[0] ?? null) : null;
+        }
+        let leastUs = 0;
+        let previousEnd = Number.NEGATIVE_INFINITY;
+        let overlaps = false;
+        for (const run of answer.statement_runs) {
+          if (run.query_start_us < previousEnd || run.last_active_us < run.query_start_us)
+            overlaps = true;
+          previousEnd = run.last_active_us;
+          leastUs += Math.floor(run.last_active_us - run.query_start_us);
+        }
+        answer.statement_least_duration_ms = leastUs / 1000;
+        // A run's least duration may pass the catalog's configured statement bound only by the
+        // accepted node-pause time from its deadline on and the sampling slack: a run longer than
+        // that is no statement under that bound, whatever its timeout reads.
+        const overBound = answer.statement_runs.find(
+          (run) =>
+            run.last_active_us - run.query_start_us >
+            statementBoundUs + run.accepted_pause_ms * 1000 + MEANING_STATEMENT_SLACK_US
+        );
+        if (overlaps)
+          answer.reason = "meaning statement intervals overlap or have invalid timestamps";
+        else if (overBound !== undefined)
+          answer.reason = `a meaning statement run's least duration of ${overBound.least_duration_ms} ms exceeds the ${statementBoundUs / 1000} ms statement bound plus ${overBound.accepted_pause_ms} ms of accepted node pause inside it and ${MEANING_STATEMENT_SLACK_US / 1000} ms of sampling slack, so it is no statement under that bound`;
+        else if (boundUs === null)
+          answer.reason = "the transaction has no known length or lifetime upper bound";
+        else if (leastUs > boundUs)
+          answer.reason = "statement duration exceeds the transaction's upper bound";
+        else {
+          const outsideUs = boundUs - leastUs;
+          answer.outside_statement_upper_bound_ms = outsideUs / 1000;
+          if (outsideUs >= answer.outside_statement_limit_ms * 1000)
+            answer.reason = `time outside the meaning statement is not below ${answer.outside_statement_limit_ms} ms`;
+          else {
+            answer.excluded = true;
+            answer.reason =
+              "opening, catalog statement and outside-statement bound satisfy Verification v18";
+          }
+        }
+      }
+    }
+    attributionByKey.set(key, answer);
+    return answer;
+  };
+  const meaningTransaction = (judgement: Judged) => meaningAttribution(judgement).excluded;
+  const transactionLine = (into: string[], line: string, meaning: boolean) => {
+    // Only c-cold-index changes. The normal drive's R1/moved-wait checks remain unchanged.
+    if (coldCase !== null && meaning) return;
+    into.push(line);
+  };
   const describe = (judgement: Judged) => {
     const { tx, activity } = judgement;
     const beside = new Set<string>();
@@ -12506,6 +16272,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       samples_lacking_it_between: tx.gaps,
       open_at_least_ms: judgement.lowerUs / 1000,
       open_at_most_ms: judgement.upperUs === null ? null : judgement.upperUs / 1000,
+      node_pause_lifetime_upper_bound: pauseBounds.get(txKey(tx)) ?? null,
       r3_age_ms: r3ByKey.get(txKey(tx))?.AgeMs ?? null,
       reported_xact_start: activity.xactStartUs === null ? null : isoOf(activity.xactStartUs),
       reported_xact_age_ms:
@@ -12668,13 +16435,20 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // Each driven site of the plan as the lock-wait phase drove it, with every transaction the phase
   // saw wait on its holder as the samples and R3 saw it.
   const waits: WaitReport[] = (coldCase === null ? run.inputs.lock_waits.sites : []).map(
-    ({ id, lock, base_bound }) => {
+    ({ id, lock, base_bound, read_witness }) => {
       const record = lockWaits?.waits.find((candidate) => candidate.id === id) ?? null;
+      if (record !== null) {
+        for (const drive of allWaitDrives(record)) {
+          const read = drive.read_witness;
+          if (read?.pid !== null && read?.pid !== undefined && read.backend_start_us !== null)
+            read.select = protectedSelects.get(`${read.pid}:${read.backend_start_us}:${read.vxid}`);
+        }
+      }
       const site = SITES.find((candidate) => candidate.id === id);
       const problems =
         record === null
           ? [`the lock-wait phase holds no record of it${lockWaits === null ? " (no phase)" : ""}`]
-          : waitProblems(record, run.inputs.lock_waits);
+          : waitProblems(record, run.inputs.lock_waits, expect === "head");
       if (site?.lock !== lock) problems.push(`this recipe drives no such site on the ${lock} lock`);
       if (record !== null && record.holder.lock !== lock) {
         problems.push(`the phase held the ${record.holder.lock} lock, not the plan's ${lock}`);
@@ -12723,7 +16497,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
         r3_confirmed: waiting.filter(({ r3 }) => r3 !== undefined).length,
         confirmed_long: over.filter(({ r3 }) => r3 !== undefined).length,
         longest: longest === undefined ? null : describe(longest),
-        contention: record === null ? null : contentionVerdict(record.contention_drive ?? record),
+        contention:
+          record === null
+            ? null
+            : contentionVerdict(record.contention_drive ?? record, read_witness, expect === "head"),
         base_bound: base_bound ?? null,
       };
     }
@@ -12743,6 +16520,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     indeterminate_because: string | null;
     open_at_least_ms: number | null;
     open_at_most_ms: number | null;
+    node_pause_lifetime_upper_bound: (NodePause["hidden"][number] & { pause: string }) | null;
     first_seen: string;
     last_seen: string;
     wait_events: string[];
@@ -12772,6 +16550,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     open_at_least_ms: judgement === undefined ? null : judgement.lowerUs / 1000,
     open_at_most_ms:
       judgement === undefined || judgement.upperUs === null ? null : judgement.upperUs / 1000,
+    node_pause_lifetime_upper_bound: pauseBounds.get(txKey(tx)) ?? null,
     first_seen: isoOf(tx.firstSeenUs),
     last_seen: isoOf(tx.lastSeenUs),
     wait_events: judgement === undefined ? [] : [...judgement.activity.waits],
@@ -12794,8 +16573,13 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // transactions, on every path, are the cold inventory below instead.
   const census: CensusEntry[] = [];
   const inCensus = new Set<string>();
-  for (const judgement of [...long, ...indeterminate]) {
-    if (target(judgement) || judgement.phase !== "measured") continue;
+  for (const judgement of judged) {
+    if (
+      target(judgement) ||
+      judgement.phase !== "measured" ||
+      (judgement.verdict === "5 s or less" && !pauseBounds.has(txKey(judgement.tx)))
+    )
+      continue;
     const key = txKey(judgement.tx);
     inCensus.add(key);
     census.push(censusEntry(judgement.tx, judgement, r3ByKey.get(key)));
@@ -12842,7 +16626,12 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const coldJudged = all
     .filter((tx) => tx.firstSeenUs < measuredStart)
     .map((tx) => judgedByKey.get(txKey(tx)) ?? judge(tx))
-    .filter((judgement) => judgement.verdict !== "5 s or less" || r3ByKey.has(txKey(judgement.tx)))
+    .filter(
+      (judgement) =>
+        judgement.verdict !== "5 s or less" ||
+        r3ByKey.has(txKey(judgement.tx)) ||
+        pauseBounds.has(txKey(judgement.tx))
+    )
     .sort((a, b) => b.lowerUs - a.lowerUs);
   const coldPlans = await readPlans(
     `${dir}/logs/postgresql.log`,
@@ -12870,6 +16659,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       indeterminate_because: judgement.why,
       open_at_least_ms: judgement.lowerUs / 1000,
       open_at_most_ms: judgement.upperUs === null ? null : judgement.upperUs / 1000,
+      node_pause_lifetime_upper_bound: pauseBounds.get(key) ?? null,
       first_seen: isoOf(tx.firstSeenUs),
       last_seen: isoOf(tx.lastSeenUs),
       states: [...activity.states],
@@ -12971,6 +16761,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const coldStart = cacheStates.get("cold-start");
   const coldDefinition = {
     cache_preparation: run.inputs.cache_preparation ?? null,
+    meaning_catalog_generation: run.meaning_catalog_generation ?? null,
     postgres_started: coldStart === undefined ? null : isoOf(coldStart.postmaster_start_us),
     postgres_restarted_since_the_first_boot:
       coldStart === undefined ? null : coldStart.postmaster_start_us > run.boot1_start_us,
@@ -13020,12 +16811,19 @@ async function runAnalyze(flags: Flags): Promise<number> {
       `the measured window gives no share of ${PRESSURE_INDEX}'s block accesses read from outside the buffer cache: ${share.problems.join("; ")}`
     );
   }
+  // The failover case judges its margin and its time per block read over one window, from the new
+  // postmaster's start to the judged window's end: its pair ends at the read after the tail
+  // (statements.json), as hnsw_insert_cost.tail does, so embedding commits that drain in the tail
+  // count too. A drive and the restart case keep the measured load's end.
+  const failoverPair = coldCase?.case === "failover";
   const windowPair = statementPair(
     embeddingCommitReads(measuredStartRows),
-    embeddingCommitReads(measuredEnd),
+    embeddingCommitReads(failoverPair ? wholeWindowRows : measuredEnd),
     {
       before: "the measured window's start (statements-measured-start.json)",
-      after: "the measured load's end (statements-measured-end.json)",
+      after: failoverPair
+        ? "the judged window's end, after the tail (statements.json)"
+        : "the measured load's end (statements-measured-end.json)",
     }
   );
   if (!windowPair.valid) {
@@ -13054,7 +16852,20 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // The base run a head run is compared with: its inputs, processors, memory and PostgreSQL
   // settings must be this run's, and its window's share and time per block read stand beside
   // this one's.
-  let compared: { dir: string; same: Record<string, boolean>; pressure: unknown } | null = null;
+  // A meaning catalog generator reads the run's database after the first boot and before the
+  // measured boot, so it can warm what the cold phase and the measured window start from. Only a
+  // head whose record says ran false is not held to the base's read-share floor for it; a missing
+  // record or a ran that is not a boolean is unknown. A head that ran one is held to the floor
+  // unless both arms hold complete, successful runs of the same command (catalogGenerationOf's
+  // complete): a base run that failed, or that records no block counts, is no equal preparation.
+  const generation = catalogGenerationOf(run.meaning_catalog_generation);
+  let comparedGeneration: ReturnType<typeof catalogGenerationOf> | null = null;
+  let compared: {
+    dir: string;
+    same: Record<string, boolean>;
+    pressure: unknown;
+    meaning_catalog_generation: ReturnType<typeof catalogGenerationOf>;
+  } | null = null;
   if (comparedDir !== undefined) {
     const same: Record<string, boolean> = {};
     for (const name of ["inputs.json", "resources.json", "postgres-settings.json"]) {
@@ -13064,6 +16875,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
     const theirText = readIfPresent(`${comparedDir}/analysis.json`);
     const theirs: unknown = theirText === undefined ? null : JSON.parse(theirText);
+    const theirRunText = readIfPresent(`${comparedDir}/run.json`);
+    const theirRun =
+      theirRunText === undefined ? null : (parseJSON(theirRunText) as Partial<Run> | null);
+    comparedGeneration = catalogGenerationOf(theirRun?.meaning_catalog_generation);
     compared = {
       dir: comparedDir,
       same,
@@ -13071,8 +16886,29 @@ async function runAnalyze(flags: Flags): Promise<number> {
         theirs !== null && typeof theirs === "object" && "pressure" in theirs
           ? theirs.pressure
           : null,
+      meaning_catalog_generation: comparedGeneration,
     };
   }
+  // The recipe's own generator is a wrapper whose bytes name its test binary's path, not that
+  // binary's content, so the test binary it runs (by sha256) is part of "the same command".
+  const equalPreparation =
+    generation.complete &&
+    comparedGeneration?.complete === true &&
+    comparedGeneration.command_sha256 === generation.command_sha256 &&
+    comparedGeneration.test_binary_sha256 === generation.test_binary_sha256;
+  const generationFloorReason =
+    generation.ran === false || equalPreparation
+      ? null
+      : generation.ran === null
+        ? generation.recorded
+          ? "the head's run records a meaning catalog generation whose ran is neither true nor false, so it may have run one the compared base did not"
+          : "the head's run records no meaning catalog generation, so it may have run one the compared base did not"
+        : comparedGeneration?.ran === false
+          ? "the head ran a meaning catalog generator against its database before the measured boot that the compared base did not run"
+          : comparedGeneration?.ran !== true
+            ? "the head ran a meaning catalog generator against its database before the measured boot that the compared base is not shown to have run"
+            : "the head ran a meaning catalog generator against its database before the measured boot, and the head and the compared base do not both hold a complete, successful run of the same command (ran true, status 0, its sha256 and any test binary's, and block counts before and after)";
+  const generationFloorBinds = generationFloorReason !== null;
   const pressure = {
     index: PRESSURE_INDEX,
     index_bytes: pressureBytes,
@@ -13081,7 +16917,18 @@ async function runAnalyze(flags: Flags): Promise<number> {
       pressureBytes === null || !buffersBytes ? null : pressureBytes / buffersBytes,
     required_index_to_shared_buffers: PRESSURE_INDEX_RATIO,
     track_io_timing: settings?.track_io_timing ?? null,
-    cache_preparation: run.inputs.cache_preparation ?? null,
+    cache_preparation:
+      run.inputs.cache_preparation === undefined
+        ? null
+        : { ...run.inputs.cache_preparation, meaning_catalog_generation: generation },
+    meaning_catalog_floor: {
+      binds: generationFloorBinds,
+      reason: generationFloorReason,
+      equal_preparation: equalPreparation,
+      floor: PRESSURE_READ_SHARE_FLOOR,
+      head: generation,
+      compared_base: comparedGeneration,
+    },
     measured_window: {
       from: isoOf(cacheStates.get("measured-start")?.taken_us ?? measuredStart),
       to: isoOf(cacheStates.get("measured-end")?.taken_us ?? run.load_end_us),
@@ -13142,7 +16989,26 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // A cold case's own record, kept whole: the stop under the measured load, the page-cache hint,
   // the start's recovery lines, Dispatch's reconnection and what the load got on each side of
   // it. A record it lacks leaves the case incomplete, whatever its transactions show.
-  const caseIncomplete: string[] = [];
+  const caseIncomplete: string[] = [...recoveryProblems];
+  if (coldCase?.case === "failover") {
+    const primeText = readIfPresent(`${dir}/prime.json`);
+    const prime = primeText === undefined ? null : parseJSON(primeText);
+    if (
+      coldCase.primed_calls !== 0 ||
+      member(prime, "primed") !== false ||
+      member(prime, "not_run") !== true
+    )
+      caseIncomplete.push(
+        "the emulated failover ran a priming/planning warm-up or did not record its omission"
+      );
+    if (
+      !existsSync(`${dir}/load/setup/summary.json`) ||
+      !existsSync(`${dir}/load/setup/requests.ndjson.gz`)
+    )
+      caseIncomplete.push(
+        "the emulated failover did not retain its pre-crash setup load and requests"
+      );
+  }
   const caseServerErrors: string[] = [];
   let caseReport: Record<string, unknown> | null = null;
   if (coldCase !== null) {
@@ -13195,7 +17061,61 @@ async function runAnalyze(flags: Flags): Promise<number> {
         `${coldCase.recovery} holds no clean shutdown line of the start, so the restart is not shown to have stopped cleanly`
       );
     }
-    if (!(run.load_start_us < coldCase.stop_us && coldCase.stop_us < run.load_end_us)) {
+    if (
+      coldCase.case === "failover" &&
+      recoverySnapshot !== null &&
+      residency !== null &&
+      member(residency, "applied") === true
+    ) {
+      const named = member(residency, "named_relations") as
+        | { relation: string; filenode: string }[]
+        | undefined;
+      const relationFiles = member(residency, "relation_files") as
+        | {
+            relation: string;
+            file: string;
+            pages: number;
+            resident_before: number | null;
+            resident_after: number | null;
+          }[]
+        | undefined;
+      if (
+        !Array.isArray(named) ||
+        !Array.isArray(relationFiles) ||
+        !Array.isArray(recoverySnapshot.relations) ||
+        canonical(named.map((entry) => `${entry.relation}:${entry.filenode}`).sort()) !==
+          canonical(
+            recoverySnapshot.relations.map((entry) => `${entry.relation}:${entry.filenode}`).sort()
+          ) ||
+        named.some((entry) => {
+          const files = relationFiles.filter((file) => file.relation === entry.relation);
+          const tally = member(member(residency, "relations"), entry.relation);
+          return (
+            files.length === 0 ||
+            member(tally, "files") !== files.length ||
+            member(tally, "pages") !== files.reduce((sum, file) => sum + file.pages, 0) ||
+            member(tally, "unmeasured_files") !== 0 ||
+            member(tally, "resident_after") !== 0
+          );
+        }) ||
+        relationFiles.some(
+          (file) =>
+            file.resident_after !== 0 ||
+            typeof file.resident_before !== "number" ||
+            !Number.isFinite(file.resident_before) ||
+            !Number.isInteger(file.pages) ||
+            file.pages < 0 ||
+            typeof file.file !== "string"
+        )
+      )
+        caseIncomplete.push(
+          "mincore does not show every named embeddings/index and document_search/GIN file out of the page cache before the start"
+        );
+    }
+    if (
+      coldCase.case !== "failover" &&
+      !(run.load_start_us < coldCase.stop_us && coldCase.stop_us < run.load_end_us)
+    ) {
       caseIncomplete.push(
         "the stop did not fall inside the measured load, so it was not made under load"
       );
@@ -13245,7 +17165,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
           Number(row.calls ?? 0) -
           (was !== undefined && was.stats_since === row.stats_since ? Number(was.calls ?? 0) : 0);
       }
-      if (landedBeforeBaseline > 0) {
+      if (coldCase.case !== "failover" && landedBeforeBaseline > 0) {
         caseIncomplete.push(
           `the window's first read counts ${landedBeforeBaseline} more embedding commit calls than the read before the stop and the priming, so a commit landed before it, which the window's pair would hide`
         );
@@ -13326,6 +17246,25 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
     caseReport = {
       case: coldCase.case,
+      interpretation:
+        coldCase.case === "failover"
+          ? "owner's accepted emulation stand-in; not an observed Cloud SQL failover"
+          : "database restart",
+      recovery_snapshot: recoverySnapshot,
+      judged_window: { from: isoOf(coldCase.postmaster_start_us), to: isoOf(windowEnd) },
+      failover_margin_ms: coldCase.case === "failover" ? 2500 : null,
+      relation_cases:
+        recoverySnapshot === null
+          ? null
+          : {
+              hnsw_insert_limits: recoverySnapshot.relations.filter(
+                (relation) => relation.table === "embeddings"
+              ),
+              version_insert_gin_setting: recoverySnapshot.relations.filter(
+                (relation) => relation.table === "document_search"
+              ),
+              attribution: "recorded resident blocks; no recovery-block cause is inferred",
+            },
       stop_mode: coldCase.stop_mode,
       incomplete: caseIncomplete,
       outage: {
@@ -13379,7 +17318,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const listFailures = (lines: string[], what: string) => {
     failures.push(...lines.slice(0, FAILURE_LINES));
     if (lines.length > FAILURE_LINES) {
-      failures.push(`and ${lines.length - FAILURE_LINES} more ${what}`);
+      const line = `and ${lines.length - FAILURE_LINES} more ${what}`;
+      failures.push(line);
     }
   };
   if (expect === "baseline") {
@@ -13457,6 +17397,16 @@ async function runAnalyze(flags: Flags): Promise<number> {
           `moved wait ${wait.id}: no pass asked for the held cursor row while it was held (${describePairs(wait.contention)})`
         );
       }
+      const planned = run.inputs.lock_waits.sites.find((site) => site.id === wait.id);
+      if (
+        wait.driven &&
+        planned?.read_witness !== undefined &&
+        (wait.contention?.verdict !== "shared" ||
+          wait.contention.pairs.some((pair) => pair.request_vxid !== pair.write_vxid))
+      )
+        failures.push(
+          `moved wait ${wait.id}: the baseline waiting request and the same invocation's protected SELECT must share a virtualtransaction (${describePairs(wait.contention)})`
+        );
     }
   }
   if (expect === "reverted") {
@@ -13492,6 +17442,30 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
   }
   if (expect === "head") {
+    if (coldCase?.case === "failover") {
+      for (const judgement of judged) {
+        if (judgement.phase !== "measured") continue;
+        const { tx } = judgement;
+        const observedAge = tx.maxObservedAgeUs === undefined ? null : tx.maxObservedAgeUs / 1000;
+        const lifetimeBound =
+          judgement.upperUs === null
+            ? null
+            : Math.max(
+                judgement.upperUs / 1000,
+                marginPauseBounds.get(txKey(tx))?.lifetime_upper_bound_ms ?? 0
+              );
+        if (
+          (observedAge !== null && observedAge >= 2500) ||
+          lifetimeBound === null ||
+          lifetimeBound >= 2500
+        )
+          transactionLine(
+            failures,
+            `emulated failover margin: ${pathID(judgement.path)} pid ${tx.pid}, vxid ${tx.vxid}: observed age ${observedAge ?? "unknown"} ms, lifetime upper bound ${lifetimeBound ?? "unknown"} ms; every overlapping server transaction must stay strictly below 2500 ms from the new postmaster's start`,
+            meaningTransaction(judgement)
+          );
+      }
+    }
     // The head keeps every transaction of an R1 group and of a moved wait in the measured window
     // within 5 s, in the samples and in R3's records, with R3's observation of that window
     // complete; each of them is driven there; and a transaction of that window whose sightings
@@ -13503,19 +17477,38 @@ async function runAnalyze(flags: Flags): Promise<number> {
     const decides = (judgement: Judged) => coldCase !== null || target(judgement);
     const targetLines: string[] = [];
     const evidenceLines: string[] = [];
-    for (const judgement of [...long, ...indeterminate]) {
-      if (judgement.phase !== "measured") continue;
+    for (const judgement of judged) {
+      if (
+        judgement.phase !== "measured" ||
+        (judgement.verdict === "5 s or less" && !pauseBounds.has(txKey(judgement.tx)))
+      )
+        continue;
       const { tx, verdict, why, lowerUs, upperUs } = judgement;
       const name = `a ${pathID(judgement.path)} transaction (pid ${tx.pid}, vxid ${tx.vxid}, first seen ${isoOf(tx.firstSeenUs)})`;
+      const pauseBound = pauseBounds.get(txKey(tx));
       if (tx.gaps > 0) {
-        evidenceLines.push(`${name} cannot be judged against 5 s: ${why}`);
+        transactionLine(
+          evidenceLines,
+          `${name} cannot be judged against 5 s: ${why}`,
+          meaningTransaction(judgement)
+        );
+      } else if (decides(judgement) && pauseBound !== undefined) {
+        transactionLine(
+          targetLines,
+          `${name} has lifetime upper bound ${pauseBound.lifetime_upper_bound_ms} ms across the node pause ending at ${pauseBound.pause}; this counts as open more than 5 s at the head, not as an observed age`,
+          meaningTransaction(judgement)
+        );
       } else if (decides(judgement) && verdict === "over 5 s") {
-        (ioWaitAlone(judgement) ? ioWaitLines : targetLines).push(
-          `${name} was open at least ${lowerUs / 1000} ms${ioWaitAlone(judgement) ? `, waiting on I/O at each of its ${judgement.activity.rows} samples` : ""}`
+        transactionLine(
+          ioWaitAlone(judgement) ? ioWaitLines : targetLines,
+          `${name} was open at least ${lowerUs / 1000} ms${ioWaitAlone(judgement) ? `, waiting on I/O at each of its ${judgement.activity.rows} samples` : ""}`,
+          meaningTransaction(judgement)
         );
       } else if (decides(judgement)) {
-        targetLines.push(
-          `${name} cannot be judged against 5 s: ${why}; open at least ${lowerUs / 1000} ms, at most ${upperUs === null ? "unknown" : `${upperUs / 1000} ms`}`
+        transactionLine(
+          targetLines,
+          `${name} cannot be judged against 5 s: ${why}; open at least ${lowerUs / 1000} ms, at most ${upperUs === null ? "unknown" : `${upperUs / 1000} ms`}`,
+          meaningTransaction(judgement)
         );
       }
     }
@@ -13539,14 +17532,18 @@ async function runAnalyze(flags: Flags): Promise<number> {
     for (const [key, confirmed] of r3.byKey) {
       const judgement = judgedByKey.get(key);
       if (judgement !== undefined && decides(judgement) && judgement.phase === "measured") {
-        (ioWaitAlone(judgement) ? ioWaitLines : r3TargetLines).push(
-          `R3 confirmed a ${pathID(judgement.path)} transaction long: ${confirmed.Tx}, ${confirmed.AgeMs} ms`
+        transactionLine(
+          ioWaitAlone(judgement) ? ioWaitLines : r3TargetLines,
+          `R3 confirmed a ${pathID(judgement.path)} transaction long: ${confirmed.Tx}, ${confirmed.AgeMs} ms`,
+          meaningTransaction(judgement)
         );
       }
     }
     for (const confirmed of r3Unmatched) {
-      r3TargetLines.push(
-        `R3 confirmed ${confirmed.Tx} long (${confirmed.AgeMs} ms), a transaction no sample saw, so its path cannot be told apart from the R1 groups and the moved waits`
+      transactionLine(
+        r3TargetLines,
+        `R3 confirmed ${confirmed.Tx} long (${confirmed.AgeMs} ms), a transaction no sample saw, so its path cannot be told apart from the R1 groups and the moved waits`,
+        false
       );
     }
     listFailures(r3TargetLines, "long transactions R3 confirmed");
@@ -13563,6 +17560,44 @@ async function runAnalyze(flags: Flags): Promise<number> {
       }
     }
     for (const wait of waits) {
+      for (const [attempt, prior] of (wait.phase?.paused_attempts ?? []).entries()) {
+        for (const drive of allWaitDrives(prior)) {
+          const table = run.inputs.lock_waits.sites.find(
+            (site) => site.id === wait.id
+          )?.read_witness;
+          const evidence = contentionVerdict(drive, table, true);
+          const shared = evidence.pairs.some(
+            (pair) => pair.request_vxid !== "" && pair.request_vxid === pair.write_vxid
+          );
+          const held = drive.marks.find((mark) => mark.what === "held");
+          const released = drive.marks.find((mark) => mark.what === "released");
+          const waited =
+            drive.holder.lock === "cursor" &&
+            (drive.contention?.requests ?? []).some(
+              (request) =>
+                held !== undefined &&
+                released !== undefined &&
+                request.last_us >= held.t_us &&
+                request.first_us <= released.t_us
+            );
+          const positive = [
+            ...evidence.problems,
+            ...(drive.holder.lock === "cursor" && drive.no_wait
+              ? noWaitProblems(drive, held, released)
+              : []),
+          ].filter(
+            (problem) =>
+              problem.startsWith("the held protected SELECT") ||
+              problem.startsWith("a pass wrote") ||
+              problem.startsWith("the suggestion was written again") ||
+              problem.startsWith("after the further pass")
+          );
+          if (shared || waited || positive.length > 0)
+            failures.push(
+              `moved wait ${wait.id} earlier attempt ${attempt + 1}: ${waited ? "a pass asked for the held cursor row and waited" : shared ? "the waiting request and protected operation share a virtualtransaction" : positive.join("; ")} (${describePairs(evidence)})`
+            );
+        }
+      }
       if (!wait.driven) {
         failures.push(`moved wait ${wait.id} was not driven: ${wait.problems.join("; ")}`);
       } else if (
@@ -13582,8 +17617,21 @@ async function runAnalyze(flags: Flags): Promise<number> {
     // preparation, phase lengths, rate and concurrency among them), processors, memory and
     // PostgreSQL settings (shared_buffers and track_io_timing among them). Its own window's share
     // of embeddings_cosine's block accesses read from outside the buffer cache is recorded beside
-    // the base's, and binds it only where the head warms the cache more than the base, which the
-    // same cache preparation rules out for the recipe and which no record here shows of the code.
+    // the base's. The base's floor binds the head where the head may warm the cache in a way the
+    // base does not (generationFloorReason): a meaning catalog generator the head ran that the
+    // base did not run as the same complete, successful run, or a generation the head's run leaves
+    // unknown. The recipe runs no other warming step; warming in the head's code is no record
+    // here, and stays a matter of the comparison's review.
+    if (
+      generationFloorReason !== null &&
+      !(share.read_share !== null && share.read_share >= PRESSURE_READ_SHARE_FLOOR)
+    ) {
+      failures.push(
+        `${generationFloorReason}, which can warm the cache its window reads, so the window needs the base's floor of ${PRESSURE_READ_SHARE_FLOOR}; it read ${
+          share.read_share === null ? "no share" : share.read_share.toFixed(3)
+        } of ${PRESSURE_INDEX}'s block accesses from outside the buffer cache`
+      );
+    }
     if (compared === null) {
       failures.push(
         "no --compared-run: the head's run stands beside no base run, so its fixture, processors, memory, shared_buffers, cache preparation, phase lengths, rate and concurrency are not shown to be the base's"
@@ -13712,6 +17760,134 @@ async function runAnalyze(flags: Flags): Promise<number> {
         : protectedPathVerdict === "pass" && missingDrives.length > 0
           ? "incomplete: undriven moved waits"
           : protectedPathVerdict;
+  // Exclusions already participate in the c-cold-index verdict. Other checks are unchanged.
+  const phaseSearch = (from: number, to: number, reading: R3Reading) => {
+    const mine = judged.filter(
+      ({ tx }) =>
+        (tx.beforeUs ?? Number.NEGATIVE_INFINITY) < to &&
+        (tx.afterGoneUs ?? Number.POSITIVE_INFINITY) > from
+    );
+    const onlyR3 = [
+      ...[...reading.byKey].filter(([key]) => !transactions.has(key)).map(([, tx]) => tx),
+      ...reading.unnamed,
+    ];
+    const group = (meaning: boolean) => {
+      const sampled = mine.filter((judgement) => meaningTransaction(judgement) === meaning);
+      // Without samples, the statement's least duration and outside-time bound are unknown.
+      const r3Only = meaning ? [] : onlyR3;
+      const confirmed = sampled.flatMap(
+        (judgement) => reading.byKey.get(txKey(judgement.tx)) ?? []
+      );
+      let age: number | null = null;
+      let upper: number | null = null;
+      let unbounded = 0;
+      for (const { tx, upperUs } of sampled) {
+        if (tx.maxObservedAgeUs !== undefined) age = Math.max(age ?? 0, tx.maxObservedAgeUs / 1000);
+        if (upperUs === null) unbounded++;
+        else
+          upper = Math.max(
+            upper ?? 0,
+            upperUs / 1000,
+            marginPauseBounds.get(txKey(tx))?.lifetime_upper_bound_ms ?? 0
+          );
+      }
+      for (const tx of [...confirmed, ...r3Only]) age = Math.max(age ?? 0, tx.AgeMs);
+      return {
+        count: sampled.length + r3Only.length,
+        sampled_count: sampled.length,
+        r3_only_count: r3Only.length,
+        r3_confirmed: confirmed.length + r3Only.length,
+        longest_observed_age_ms: age,
+        longest_known_lifetime_upper_bound_ms: upper,
+        unbounded_transactions: unbounded,
+        transactions: sampled.map((judgement) => {
+          const tx = judgement.tx;
+          return {
+            identity: `${tx.pid}@${tx.backendStartUs}#${tx.vxid}`,
+            pid: tx.pid,
+            backend_start_us: tx.backendStartUs,
+            vxid: tx.vxid,
+            census_label: pathID(judgement.path),
+            observed_age_ms: tx.maxObservedAgeUs === undefined ? null : tx.maxObservedAgeUs / 1000,
+            sampled_length_at_least_ms: judgement.lowerUs / 1000,
+            lifetime_upper_bound_ms:
+              judgement.upperUs === null
+                ? null
+                : Math.max(
+                    judgement.upperUs / 1000,
+                    marginPauseBounds.get(txKey(tx))?.lifetime_upper_bound_ms ?? 0
+                  ),
+            r3_confirmed: reading.byKey.has(txKey(tx)),
+            ...meaningAttribution(judgement),
+          };
+        }),
+        r3_only_transactions: r3Only.map((tx) => ({
+          identity: tx.Tx,
+          pid: tx.PID,
+          vxid: tx.VXID,
+          observed_age_ms: tx.AgeMs,
+          length_ms: tx.Ended ? tx.LengthMs : null,
+          lifetime_upper_bound_ms: null,
+          r3_confirmed: true,
+          ended: tx.End === "commit" || tx.End === "rollback" ? tx.End : "unknown",
+          tie: null,
+          opening_proved: meaningOpening(tx.Path) !== null,
+          meaning_statement_proved: false,
+          caller: meaningOpening(tx.Path)?.caller ?? null,
+          reason: "no sampled catalog statement duration or outside-statement upper bound",
+        })),
+        r3_confirmed_transactions: [...confirmed, ...r3Only].map((tx) => ({
+          tx: tx.Tx,
+          path: tx.Path,
+          age_ms: tx.AgeMs,
+        })),
+      };
+    };
+    const excluded = group(true);
+    const retained = group(false);
+    return {
+      from: isoOf(from),
+      to: isoOf(to),
+      meaning_search: excluded,
+      all_other_transactions: retained,
+      meaning_candidates_retained: [
+        ...retained.transactions.filter(
+          (tx) =>
+            tx.opening_proved || tx.meaning_statement_proved || tx.census_label === "meaning-search"
+        ),
+        ...retained.r3_only_transactions.filter((tx) => tx.opening_proved),
+      ],
+    };
+  };
+  const meaningSearch = {
+    interpretation:
+      "Verification v18: only transactions with all three required proofs are excluded from c-cold-index",
+    verification: "Verification v18",
+    deciding_verdict: verdict,
+    identification:
+      "exact opening path, a bound-catalog query_id, and a strict outside-statement upper bound. The cosine-distance census pattern proves no exclusion.",
+    catalog: {
+      file: meaningCatalog.file,
+      sha256: meaningCatalog.sha256,
+      reason: meaningCatalog.reason,
+      usable: meaningCatalog.catalog !== null,
+      commit: meaningCatalog.catalog?.commit ?? null,
+      binary_sha256: meaningCatalog.catalog?.binary_sha256 ?? null,
+      database: meaningCatalog.catalog?.database ?? null,
+      generator: meaningCatalog.catalog?.generator ?? null,
+    },
+    phases: {
+      cold: phaseSearch(windowStart, measuredStart, r3Cold),
+      failover_window:
+        coldCase?.case === "failover"
+          ? phaseSearch(coldCase.postmaster_start_us, windowEnd, r3)
+          : null,
+      measured: phaseSearch(measuredStart, windowEnd, r3),
+    },
+    fixture_embeddings_cosine_to_shared_buffers: pressure.index_to_shared_buffers,
+    production_embeddings_cosine_to_shared_buffers: PRESSURE_INDEX_RATIO,
+  };
+  const v12 = { ...nodePauses, verdict, failures };
   const withPath = (judgement: Judged) => ({
     path: pathID(judgement.path),
     role: PATHS[judgement.path]?.role ?? "census",
@@ -13736,9 +17912,12 @@ async function runAnalyze(flags: Flags): Promise<number> {
     verdict,
     protected_path_verdict: protectedPathVerdict,
     cold_case: caseReport,
+    meaning_search: meaningSearch,
     failures,
     notes,
     samples: coverage,
+    v12,
+    sampling_rule: "Verification v12",
     resources,
     phases: {
       cold: {
@@ -13806,6 +17985,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     pressure,
     io_wait_alone_on_slower_storage: ioWaitLines,
     r3: {
+      sources: run.r3_sources ?? null,
       reader_status: r3.status === "" ? null : Number(r3.status),
       span: r3.verdict === null ? null : { from: r3.verdict.From, to: r3.verdict.To },
       pass: r3.verdict?.Pass ?? null,
@@ -13839,7 +18019,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     faster: "faster per block read than production's",
   }[storage];
   const pressureLines = [
-    `- cache pressure: ${PRESSURE_INDEX} ${pressureBytes ?? "unknown"} bytes, ${fraction(pressure.index_to_shared_buffers)} times shared_buffers (${buffersBytes ?? "unknown"} bytes; at least ${PRESSURE_INDEX_RATIO} required); track_io_timing ${String(settings?.track_io_timing ?? "unknown")}; cache preparation ${JSON.stringify(run.inputs.cache_preparation ?? null)}`,
+    `- cache pressure: ${PRESSURE_INDEX} ${pressureBytes ?? "unknown"} bytes; fixture embeddings_cosine/shared_buffers ratio ${fraction(pressure.index_to_shared_buffers)}, production ${PRESSURE_INDEX_RATIO}; shared_buffers ${buffersBytes ?? "unknown"} bytes; track_io_timing ${String(settings?.track_io_timing ?? "unknown")}; cache preparation ${JSON.stringify(pressure.cache_preparation)}; meaning catalog floor ${JSON.stringify(pressure.meaning_catalog_floor)}`,
     `- the measured window's share of ${PRESSURE_INDEX}'s block accesses read from outside the buffer cache: ${
       share.valid
         ? `${fraction(share.read_share)} of ${share.accesses}`
@@ -13902,6 +18082,7 @@ function analysisMarkdown(
     phases: Record<string, unknown>;
     resources: Record<string, unknown>;
     transactions: Record<string, unknown>;
+    meaning_search: { phases: Record<string, unknown>; deciding_verdict: string };
     write_capture: CaptureRecord | null;
   },
   pressureLines: string[],
@@ -13922,6 +18103,8 @@ function analysisMarkdown(
     `- resources (the processors this machine reports, its cgroup's limits, the Job's Downward API limits, GOMAXPROCS, shared_buffers; null where unknown): ${JSON.stringify(analysis.resources)}`,
     `- phases: ${JSON.stringify(analysis.phases)}`,
     `- transactions: ${JSON.stringify(analysis.transactions)}`,
+    `- meaning-search split by phase, beside all other server transactions (observed ages and conservative lifetime bounds remain distinct): ${JSON.stringify(analysis.meaning_search.phases)}`,
+    `- Verification v18 meaning-search rule (decides c-cold-index, not the normal drive's R1/moved-wait checks): ${analysis.meaning_search.deciding_verdict}`,
     `- write capture of the lock-wait phase (its triggers' cost per write statement, calibrated at its install): ${JSON.stringify(analysis.write_capture)}`,
     ...pressureLines,
     "",
@@ -14031,7 +18214,7 @@ async function runManifest(flags: Flags, items: string[]): Promise<number> {
   }
   const record: Record<string, unknown> = {};
   for (const item of items) {
-    const match = /^([a-z0-9_.]+):(s|n|lines|json|json-member)=(.*)$/.exec(item);
+    const match = /^([a-z0-9_.]+):(s|n|b|lines|json|json-member)=(.*)$/.exec(item);
     if (match === null) {
       throw new InputError(`an item is KEY:TYPE=VALUE, not ${JSON.stringify(item.slice(0, 80))}`);
     }
@@ -14042,6 +18225,10 @@ async function runManifest(flags: Flags, items: string[]): Promise<number> {
     } else if (type === "n") {
       parsed = Number(value);
       if (value === "" || !Number.isFinite(parsed)) throw new InputError(`${key} is no number`);
+    } else if (type === "b") {
+      if (value !== "true" && value !== "false")
+        throw new InputError(`${key} is not true or false`);
+      parsed = value === "true";
     } else if (type === "lines") {
       parsed = readFileSync(value, "utf8")
         .split("\n")

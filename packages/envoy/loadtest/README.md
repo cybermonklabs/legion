@@ -5278,6 +5278,13 @@ recipe starts:
   expectation reads R3's log, so the baseline server is the base with the head's R3 log applied;
 - R3's reading program, `envoy-dispatch long-transactions` of the head (`--r3-reader`), the same
   binary for every run of a comparison;
+- for each server under test whose tree holds the meaning catalog generator
+  (`TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID` in
+  `internal/dispatch/api/meaning_scan_catalog_test.go`), the api package's test binary, built from
+  the same checkout as that server: `go test -c -o <bin>/api.test ./internal/dispatch/api` in
+  `packages/envoy` (about 200 s and 4 GB). It is built here, with the servers, never inside a
+  drive, so the generation adds no compile time between the first boot and the cold phase. A
+  drive takes it as `--meaning-catalog-test` (Meaning-search evidence, below);
 - `dispatch-seed` and `loadgen` (`go build ./cmd/dispatch-seed`, `go build -o loadgen ./loadtest`
   in `packages/envoy`), both from one commit, the tooling commit. Both arms use the same two
   binaries: a drive refuses a `loadgen` whose sha256 is not the fixture's.
@@ -5323,7 +5330,7 @@ $S drive --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --fixture-dir "$O
   --listener-binary "$BIN/envoy-listener" --match-run "$OUT/base" --expect head \
   --oidc-issuer-binary "$BIN/dev-oidc-issuer" \
   --r3-reader "$BIN/dispatch-head" --production-io "$PRODUCTION_IO" --out "$OUT/head" \
-  [--fill-limit 3600]
+  [--meaning-catalog-test "$BIN/api-head.test"] [--fill-limit 3600]
 
 # An R1 group accepted through the commit that removed its cause: its control is the base with
 # that commit's change reverted (and the head's R3 log applied), on the same inputs, held to the
@@ -5541,8 +5548,10 @@ pressure the measured window must read that index under; the refusal names the l
    prewarm before or between the phases: the recipe's cache preparation (`inputs.json`'s `cache_preparation`,
    the same at both arms) is the cold state alone, PostgreSQL as the restore and `postgres-start`
    left it and never restarted, the copy made by `create database ... strategy file_copy`, the
-   first boot and the measured boot, and no prewarm. The operating system's page cache is neither
-   read nor dropped.
+   first boot, any meaning catalog generator (`--meaning-catalog-command` or
+   `--meaning-catalog-test`, which `run.json` records as run or not; a head that ran one its base
+   did not is held to the base's read-share floor), and the measured boot,
+   and no prewarm. The operating system's page cache is neither read nor dropped.
 5. The measured window's start: `pg_stat_statements` is read
    (`statements-measured-start.json`), and so are `shared_buffers`' state and the block reads and
    hits of every index of `embeddings` (`cache-state-measured-start.json`).
@@ -5660,9 +5669,13 @@ base's statement waits on:
 | `room` | `pg_advisory_lock(hashtext('<document id>'))`, a document's room lock (`docs.lockDocumentRoom`) | an edit, an anchored comment, a document's removal (which both builds, 605c67fb too, answer `500` once the request has waited 5 s behind the holder: the server's own room-wait bound, `api/artifact_removal.go:304-337`), the settlement an edit arms, and a paused process's live room catching up after another process folded its history |
 | `project-dependencies`, `deployment-dependencies` | the issue dependency locks (`api.lockProjectIssueDependencies`, `api.lockDeploymentIssueDependencies`) | an issue's patch and create with `blocked_by` |
 | `rank` | `pg_advisory_lock(hashtext('issue-rank:<project>'))` | an issue's patch with `rank` |
-| `marks` | `pg_advisory_lock(1296126539, hashtext('<login>'))`, the person's marks lock | the Inbox's read and dismiss, a session's state, a document's read mark |
+| `marks` | `pg_advisory_lock(1296126539, hashtext('<login>'))`, the person's marks lock | the Inbox's read and dismiss, as a person of the drive's own (below), a session's state, a document's read mark |
 | `project-documents`, `agent-documents` | the upload locks of a project's documents and of a conversation's files | a project document's upload, a conversation file's upload |
 | `cursor` | `select event_id from suggestion_outcome_cursor for update`, in a transaction of the holder's | the suggestion outcome sweep's passes, which a comment's event wakes: the no-wait site (below) |
+| `legion-position`, `legion-setting` | `select 1 from legion_event_cursors where project = $1 for update`, or the same of `legion_settings`, in a transaction of the holder's (`ROW_HOLDS`) | the record of a Legion project's whole read, a write of a project's Legion setting |
+| `observations` | `pg_advisory_lock(6901, 0)`, the Legion observations' lock | the record of a Legion project's whole read |
+| `head-link-read` | `pg_advisory_lock(hashtextextended('pull-request-link-read:<repo>#<n>', 0))` | the merge window's park of the link reads owed for pull requests with no head |
+| `merge-window` | `pg_advisory_lock(1297568340, hashtext('installation:7'))`, an installation's check-write budget | the merge window's reservation before it posts a check run |
 
 Each site:
 
@@ -5688,23 +5701,35 @@ Each site:
    through `lib-baseline.sh`'s own `baseline_boot` with the harness's settings, bearer and sign-in
    key and `DISPATCH_PARENT_STATUS_RULE=on` added (the program `st_write_boot_script` writes), and
    the fix waits on the holder to lock the parent it moves. That server is stopped once its site
-   has ended, and its log is kept as `logs/boot-parent-status-fix.log`. Each drive's second boot
-   logs under a name of its own: `boot-<site>.log` for the drive past 5 s and
-   `boot-<site>-contention.log` for its contention drive, so the second never overwrites the
-   first, whose proof (the rename pass's give-up line) and observer records R3 reads. A stopped
-   boot gets the server's own 30 s stop grace and 5 s more before SIGKILL (the boot program's
+   has ended, and its current log is kept as `logs/boot-parent-status-fix.log`.
+   The hold and contention invocations use `boot-<site>.log` and
+   `boot-<site>-contention.log`. Before any invocation reuses a boot or command name, the boot
+   program preserves the previous log as `<name>-paused-attempt-N.log`.
+   Current-attempt proofs keep their usual paths, and R3 reads every preserved boot log too.
+   A stopped boot gets the server's own 30 s stop grace and 5 s more before SIGKILL (the boot program's
    `stop_boot`), so its transaction observer writes its stop record. A site's
-   `envoy-dispatch <command>` (`project-owner`, `lens-kind-add`, `backfill-block-ids`) logs as
-   `command-<site>.log`; a command is no server and starts no observer, so R3's reading reads
-   only the `boot-*.log`;
+   `envoy-dispatch <command>` (including `restore-answered-asks`) logs as `command-<site>.log`.
+   A command log containing an R3 observer start is an R3 source, including preserved attempts:
+   its confirmed-long, coverage and problem records count exactly as a serving process's do.
+   A command with no observer start is listed by name as `no R3 observer`, not sent to R3 and not
+   counted as a coverage failure: standalone operator commands are outside R3's required server
+   coverage, but the site's own transaction witness still judges them.
+   Every serving-process log remains an R3 source even when its observer start is missing, which
+   still fails coverage. `r3-sources.json`, repeated in `run.json` as `r3_sources`, records sources
+   by kind (`sources.serving` and `sources.command`) and excluded commands with their reason
+   (`not_sources.command` and `not_sources.reason`);
 3. reads, every 100 ms from a second session, the watch, which transactions of the run's database
    wait on the holder (`pg_blocking_pids`), each with its backend and the `vxid` it holds, and for
    the cursor how many calls of the cursor's lock statement `pg_stat_statements` counts. The work
    has reached the lock once a transaction waits on the holder, or, for the cursor, once a call of
    that statement ended while the holder held the row: a pass that takes the row `skip locked`
    takes nothing and goes on without waiting. No sleep stands for the reach. A request that has
-   not reached the lock 20 s after the hold, a pass 150 s after it, or a second boot 300 s after
-   it, fails the site;
+   not reached the lock 20 s after the hold, a pass 150 s after it, a second boot 300 s after it,
+   or a second boot's census 900 s after it, fails the site. The census (the first block-index
+   tick's object pass, orphan sweep and stale lens sweep, and `envoy-dispatch
+   backfill-graph-store`) reads the fixture's every row of its kinds before its lock: at
+   `605c67fb` the tick reached the orphan sweep 150 s after the boot and the stale lens sweep
+   more than 300 s after it (`linux2878-dr-b1-vl9sv`);
 4. keeps the lock 8 s past the reach, still watched, and then releases it, so the holder holds it
    more than 5 s and a waiter inside a transaction is open past 5 s;
 5. completes once the request is answered 2xx (the second boot: once the server listens) and its
@@ -5938,8 +5963,9 @@ request, each moment of it (set up, held, sent, answered, reached, released, com
 clock and on the phase's monotonic clock, how the work reached the lock, how long the holder held
 it, every transaction that waited on the holder with its first and last sighting, the answer (with
 its code and the start of its body where it was not 2xx) and the completion. The phase exits 1
-when a site was not driven whole or any moved wait remains in `UNDRIVEN_SITES`, and the drive goes
-on to the analysis, which remains nonpassing.
+when a site was not driven whole or a moved wait stands in `UNDRIVEN_SITES`, which lists none:
+every moved wait of the pull request has a drive, the restore of an issue's decisions a staged
+one (`decisions-restore-issue`, below).
 
 ### Staged preconditions and loop drives
 
@@ -6034,19 +6060,158 @@ build that still waits inside the transaction:
 | `backfill-asks` | `graphcensus.BackfillAsks` (`graphcensus/backfill_asks.go:438`; `writeAskBatch` `:177`, `lockAskOwners` `:125`) | The ask's row unmarked (`node_kind` null), as the release before wrote it; a booted process's decisions-step backfill marks it again |
 | `block-index-comment-nodes` | `docs.Service.readEventsAfterCursor` for a comment naming no node (`docs/block_index_roll.go:223`, begin `:241`, `refs.LockCommentOwners` `:321`) | Once the issue's documents are windowed, the staging session takes the block-index lease (`duty.Exclusive`'s session lock, as another process of the fleet holds it), so the server's ticks skip. Then write a real comment (the broker appends its `comment.created`) and unmark its row (`node_kind` null), as the release before writes a comment's row. Under the hold, the block-index cursor must still stand below that event, or the site fails saying the tick read it first; the lease goes back, and the next tick gives the comment its node again |
 
-No drive of the recipe executes the other five yet, so each is listed in `UNDRIVEN_SITES`:
+Four more of the audit's call sites have drives at `76b8381d`:
 
-| Undriven site | Call site, relative to `internal/dispatch` |
-| --- | --- |
-| `deploy-fan-out` | `delivery.fanOutBatch` (`delivery/deploy_fan_out.go:72`, begin `:73`, `broker.LockOwners` `:101`) |
-| `pull-request-head-attribution` | `delivery.UpsertPullRequestHead` when the attribution moves (`delivery/pull_request_heads.go:308`, begin `:311`, `broker.LockOwners` `:460`) |
-| `decisions-restore-issue` | `docs.DecisionStep.restoreIssue` (`docs/decision_step_restore.go:191`, begin `:193` and `:228`) |
-| `orphaned-gone` | `graphcensus.StateOrphanedGone` (`graphcensus/orphans.go:92`, `events.LockOwnerRows` `:107`); fix underway |
-| `stale-lenses-gone` | `graphcensus.StateStaleLensesGone` (`graphcensus/orphans.go:217`, `events.LockOwnerRows` `:229`); fix underway |
+| Drive | Call site, relative to `internal/dispatch` | Staged precondition, request and completion proof |
+| --- | --- | --- |
+| `orphaned-gone` | `graphcensus.StateOrphanedGone`, the block-index tick's orphan sweep (`graphcensus/orphans.go:101-104`, the owner held before `BeginFunc`; at `605c67fb` `events.LockOwnerRows` `:107` inside `pgx.BeginFunc` `:97`) | Under the hold, the spec's node copied to an address of the issue no `artifacts` row holds, as a build before the graph store's removal leaves one; a second boot, whose first tick owes the object pass, states it gone |
+| `stale-lenses-gone` | `graphcensus.StateStaleLensesGone` (`graphcensus/orphans.go:228`, owners held before `inHeldBatch`'s transaction; at `605c67fb` `:217-219`) | A lens on the spec; under the hold its recorded row (`attributes.artifact_id`) another id, as a build that made a new document at a removed one's address leaves it; a second boot's first tick states it gone |
+| `deploy-fan-out` | `delivery.fanOutBatch` (`fanOutBatchHolding`, the batch's owners held before its transaction; at `605c67fb` `pool.Begin` `:73`, `broker.LockOwners` `:101`) | The issue of `short-transactions/lock-waits` with a production check of the deploy program and a result recorded against it; `POST /api/v1/deploys` wakes the fan-out at its commit; the issue's `deploy.recorded` event after the hold |
+| `pull-request-head-attribution` | `delivery.UpsertPullRequestHead`'s attribution move (`store.TryOwnerLocks`, then `passHeld` outside the transaction; at `605c67fb` `broker.LockOwners` `:460` inside the transaction begun at `:311`) | The claim sites' merged pull request through the intake, which attributes it to the held issue; the head row naming the issue and its `issue.pull_request_attribution_changed` event after the hold |
+| `window-item` | `docs.Service.windowItem`, the running tick's window arm of a comment (`refs.ItemOwnerHold` held before `writeWindowSet`'s transactions; at `605c67fb` `store.LockOwner` inside the window's transaction, `docs/block_index.go:584`) | A comment of the issue, indexed and windowed before the hold; under the hold its `comment_block_state.windows_owed_at` set; the running tick clears it after the release |
+| `backfill-anchor-blocks` | `docs.Service.backfillAnchorBlockOnce`, `envoy-dispatch backfill-anchor-blocks`'s anchor pass (`refs.BeginUnderSourceOwner`; at `605c67fb` `refs.LockItemOwner` inside the row's transaction, `docs/anchor_blocks.go:132-138`) | A comment anchored on the spec's revision line; under the hold its anchor without `block_id`, as a build before stable block identities wrote it; the command pins it again |
+| `edit-queue` | `docs.Service.admitConditionalEdit` (`docs/conditional_edit_queue.go:193`, the queue lock held before `BeginHolding`'s transaction; at `605c67fb` taken inside the admission's transaction, `:163-168`), lock `queue` ("QUEU" and the hashtext of the document's id) | The issue's documents settled and the spec's token read (`GET /api/v1/artifacts/{id}/text`); `POST /api/v1/artifacts/{id}/edits` with that token as its document precondition; the edit's event after the hold |
+| `copy-carry` | `api.beginAskClosing`'s copy lock (`api/owner.go:301`, `docs.ProjectCopiesKey` held before the transaction; at `605c67fb` `docs.SettleCopiesOf` takes it inside it), lock `copy` ("COPY" and the hashtext of the project's key) | A document of the fixture's project holding a block ask, settled with the ask open; `POST /api/v1/asks/{id}/resolve`; the ask resolved |
+| `spec-terms-approval` | `api.lockSpecTerms` in a person's approval (`api/spec_terms.go`: tried under `withSpecTermsTry`, then `waitForSpecTerms` before `BeginHolding`'s transaction; at `605c67fb` taken inside the review's transaction), lock `spec-terms` (the hashtext of `spec-terms:<root>`) | A project of the drive's own, its first issue the root and a child whose spec (`# The Spec`, `The covered design.`) is stored and settled; the auxiliary server booted with `DISPATCH_SPEC_ROOTS` naming the root; the person's `POST /api/v1/artifacts/{id}/reviews` `approved` on it; the approval row |
+| `spec-terms-form-carries` | `api.retryingSpecTerms`' carry of an approval (`tryCarryHold`, then `waitForSpecTerms` outside the transaction; at `605c67fb` taken inside the upload's transaction) | The same tree, the person's approval of the spec's first version and the spec's token; `POST /api/v1/issues/{key}/artifacts` of the same text with that token as its precondition, one of the carries (upload, named version, edit, rebuild, comment acceptance, delete, anchored comment) that share the call site; an approval of a later version |
 
-While any entry is listed, an otherwise clean drive is `verdict: "incomplete: undriven moved
-waits"`, exit 1. A drive's site replaces an entry only when it executes that same call site. No
-named test or inventory entry substitutes for driving a wait.
+Six more drives at `76b8381d` complete the moved waits. Each holds its lock past 5 s once a
+backend waits on it; at the head the waiting request and the call's protected write stand in
+different virtualtransactions (`linux2878-dr-h5-kvh6s`, `-dr-h6-xwntp`, `-dr-h7-qmp57`), and at
+`605c67fb` one transaction waits past 5 s and writes (`linux2878-dr-b3-lcffr`, `-dr-b4-s9vzt`,
+`-dr-b5-ltdbf`):
+
+| Drive | Call site, relative to `internal/dispatch` | Staged precondition, request and completion proof |
+| --- | --- | --- |
+| `settlement-carry` | `docs.Service`'s settlement carry of an approval (`docs/settlement.go`: `settlementHold` holds the lock of the list of terms last before `BeginHolding`'s transaction, `tryCarry` tries it and `claimRoom`'s `waitForCarryHold` waits for it outside; at `605c67fb` the carry's form gate takes it inside the settlement's transaction), lock `spec-terms` | The spec tree, its child's spec holding a block ask; the person's approval on the spec server; the person's `POST /api/v1/asks/{id}/answer`, sent and answered before the hold, which arms the settlement `docs.DefaultSettle` later; the approval carried to a version past the approved one |
+| `legion-observations` | `legion.applyBatch` through `writeObservations` and `insertObservations`, lock `observations`; the event batch takes it outside its transaction at the head and inside at `605c67fb` | A project and stand-in daemon of the drive's own; one successful whole read establishes cursor sequence 1. After the holder takes the lock, a unique state envelope on `notifications.legion.<project>.state` publishes sequence 2, changing `dispatch_url`. Completion requires that exact settings observation, an `events` read and cursor sequence 2 |
+| `legion-position` | The same state envelope's `applyBatch` through `writeObservations` and `lockPosition`, lock `legion-position`; the head waits for the cursor row outside its batch, while the base waits inside | The same sequence-1 precondition; the holder takes the project's cursor row before sequence 2 is published. Completion requires the unique event value, an `events` read and cursor sequence 2 |
+| `legion-settings` | `legion.writeSettingRows` (`writeSetting` takes the setting's row `for update nowait`, then `awaitPosition` waits for it outside; at `605c67fb` `writeSetting`'s `for update` waits inside the write's transaction), lock `legion-setting` | The project's first setting written; a second `PUT .../legion/daemon` naming `http://127.0.0.1:9`; the setting moved to it |
+| `park-link-reads` | `delivery.WindowReconcile.parkLinkReads` (`delivery/window_reconcile.go:1919-1976`, the head link read locks held before `BeginHolding`'s transaction; at `605c67fb` `lockParkableLinkReads` takes them inside the park's transaction), lock `head-link-read` | Staged: an owed link read of `short-transactions/intake#<n>` with no head row, as an issue's PATCH of its link writes it on a server with the merge window; a boot with `DISPATCH_MERGE_WINDOW_REPOS`, whose first complete pass parks it; the read parked (`due_at` infinity) |
+| `merge-window-post-budget` | `mergewindow.Evaluator.reservePost` (`mergewindow/evaluator_state.go:139-184`, the installation's budget lock held before `BeginHolding`'s transaction; at `605c67fb` taken inside the reservation's transaction, `:119-130`), lock `merge-window` | Staged: `short-transactions/intake#<n>` open and approved at its head by a writer, as the intake and the window's reads write them; the same boot, whose evaluator judges it and posts its check run; a check-write attempt of the installation reserved after the hold |
+
+The earlier `linux2878-dr-h5-kvh6s` and `linux2878-dr-b3-lcffr` Legion
+observations/position records drove **whole reads**, through
+`SettingsChanged -> readWhole -> recordWhole`. They remain whole-read evidence, not
+state-envelope or `applyBatch` evidence. The current two drives publish a fresh envelope and
+require an `events` read; the initial whole read cannot satisfy their proof.
+
+Their machinery:
+
+- **Row locks.** The holder of `legion-position` and `legion-setting` takes the project's row in a
+  transaction of its own and rolls it back at the release. A waiter waits on the holder's
+  transaction (`transactionid`) or on the row's tuple lock, so its request names no key. The row
+  capture records every write of `legion_event_cursors` and `legion_settings`
+  (`CAPTURE_ROW_TABLES`), and the drive keeps each committed write of the held project's row from
+  the hold on (`row_lock`). The verdict pairs each waiting request with the first of them at or
+  after it, whichever connection wrote it.
+- **The stand-in Legion daemon.** A project's daemon on a loopback port (`StandInDaemon`) answers
+  `GET /legion/v1/state`, the one call Dispatch makes of a daemon, with no issue, its
+  settings' `dispatch_url` and a daemon block at sequence 1. A successful whole read establishes
+  that cursor before either state-envelope drive publishes sequence 2. The setup records the
+  unique event identity, topic and changed value. The whole-read log records the run and store
+  IDs. The intake server waits for its log to say it took both
+  durables' holds, the delivery intake's (`delivery-events`) and the Legion state intake's
+  (`legion-state-events`).
+- **The merge window's boot.** The two merge-window drives boot the server under test once more
+  with `DISPATCH_MERGE_WINDOW_REPOS=short-transactions/intake`, NATS, the intake server's GitHub
+  App identity and a conflict worker at `http://127.0.0.1:9`, which nothing asks before a base is
+  read. The loopback GitHub answers the window's queue query (`POST /graphql` with
+  `mergeQueue`: branch `main`, no merge queue) and the branch's rules (none), so the first pass
+  reaches the park; every other window query gets no data, which ends that pass after the park. It
+  also answers the evaluator's read of a head's check runs (none) and its create of one, and the
+  installation grants `checks: write`.
+- **The Inbox drives' reader.** `inbox-read` and `inbox-dismiss` write their thread as a person
+  of the drive's own, signed in at the dev sign-in route (`reader-comment`), and press as that
+  person: the load presses the fixture person's Inbox every 20 s, and a press queued behind the
+  holder could mark the drive's thread first after the release (smoke 5's `inbox-read`, answered
+  `marked` 0).
+
+A drive's site replaces a not-driven entry only when it executes that same call site. No named
+test or inventory entry substitutes for driving a wait.
+
+`decisions-restore-issue` drives `docs.DecisionStep.restoreIssue` (`docs/decision_step_restore.go`,
+the restore of an issue's decisions by the decisions step's third phase) through
+`envoy-dispatch restore-answered-asks --project <KEY>`. No request of this build gives the restore
+work: it runs only for an issue holding a decisions document, which this build refuses to make
+(`409 DECISIONS_ARE_NODES`), or an answered question ask whose block the spec no longer holds and
+no person removed (`graphcensus.ReadRestoreWork`), which the document write routes refuse to
+leave (`409 ANSWERED_ASK_KEPT`), so only an earlier build's write leaves the state. The drive
+stages that write and nothing else:
+
+- Its setup makes a project of its own, so `--project` names this issue's restore alone, an
+  issue of it, and through this build's upload a document `lock-wait-decisions.md` holding a
+  section and a block ask, whose settlement opens the ask.
+- Under the hold the staging session gives that document the role `decisions`
+  (`decisions-role`), the role a build before stored its decisions document with
+  (`artifacts_role_check`, `decisions_documents()`): its rows, versions, room, block index and ask
+  stay as this build wrote them, and the finder owes its ask block a move into the spec (the
+  finder's second shape, `RestoreMoves`). The step records that `decisions_documents()` lists the
+  document with the ask owed, and that the live fleet (`server_processes` within
+  `processes.LiveWindow`) is one build, the one the restore runs on (`anotherBuildLive`); either
+  missing fails the site.
+- A server's tick restores what the count finds owed wherever it takes the third phase's lock
+  (`DecisionStep.Tick`, `takeRestoreLock` tried once). Before staging the role, the staging session
+  holds that lock
+  (`restore-gate`, the key `decisionRestoreLock`) until the command's step connection is queued
+  for it in a lock try under 1.5 s old (`store.SessionLockTry` is 2 s), then frees it: Postgres
+  grants it to that backend as it frees it, and a tick's try finds it held. The drive reads that
+  backend holding it; a command that does not queue, or a lock that goes to any other backend,
+  fails the site.
+- The command then waits for the held owner on another connection of its pool (`beginRestore`,
+  `HoldOwners` before `BeginHolding`), each 2 s try its own implicit transaction, which is the
+  witness as at every other owner site, and once the holder lets go commits the restore in a
+  transaction of its own. Its proof is the ask's row naming the spec and an `artifact.version` of
+  the spec after the hold.
+
+The graph census's two batch writers each take their rows' owners first:
+
+- `census-object-batch` (`graphcensus.writeObjectBatch`, the object pass of `backfillObjectNodes`):
+  under the hold the drive states gone the node of a document of its issue, as a build before
+  this one leaves a live row at an address whose node is gone, and a second boot's first
+  block-index tick, which owes the object pass, writes it live again. Its proof is the node live.
+- `census-comment-batch` (`graphcensus.writeCommentBatch`, the comment pass of
+  `envoy-dispatch backfill-graph-store`): under the hold the drive unmarks a comment of its issue
+  (`node_kind` null), as the release before wrote every comment, and the command writes its node
+  and marks it again. Its proof is the mark.
+
+**Drives changed at `76b8381d`.**
+
+- `issue-ask-repair` and `issue-ask-repair-room` close the issue through the API with its block
+  ask open, so the close withdraws it, and under the hold put the ask's row open again, as a close
+  by a build older than the withdrawal leaves it. The boot's repair then withdraws it and writes
+  its `ask.resolved` event, which is the proof; the unsettleable document the repair wrote nothing
+  for is gone.
+- `closed-issue-asks-room` puts the ask the parked close withdrew open again under the hold, as a
+  reopen between the close's commit and its final sweep leaves it, so the sweep writes the block
+  from the row. Its proof is the issue closed and a document of it written after the hold.
+- `existing-external-issue` and `parent-status-fix` carry the read witness on `issues`
+  (Verification v11), as `room-history-replaced` does on `doc_updates`: the waiting request is
+  paired with the actual protected SELECT of the same invocation and backend session (PID and
+  `backend_start`). The baseline requires shared virtualtransactions as well as its long-age/R3
+  control. At the head they must differ, and the read transaction may not write even after the
+  external trap is released. The parent status fix writes each step in a later transaction.
+  `existing-external-issue` waits for its new issue's documents to settle first, so settlement does not wait on the owner too.
+  The trap's `ACCESS EXCLUSIVE` lock waits behind any lock on the table. Where a waiting
+  backend's own transaction holds one, it took it before its wait, in the transaction it waits
+  in: the drive records that backend's PID, `backend_start`, `vxid` and lock mode.
+  The fallback also needs an actual SELECT sighting in that session and transaction during the
+  same invocation, not ownership of a table lock alone.
+  Any reused PID, uncorrelated read or other holder fails the site.
+  The trap uses one queued `ACCESS EXCLUSIVE` request within the same total 5 s instrumentation
+  budget as the former ten 500 ms attempts.
+  It preserves its queue position ahead of new readers.
+  `read_trap` records the queued request, `pg_blocking_pids`, blocker sessions and remaining
+  relation holders at timeout, with PID, `backend_start`, vxid, transaction start, state, wait and
+  query.
+  A reader still present after the budget leaves the site nonpassing.
+  Transactions blocked by the trap remain in the samples and verdicts.
+- The cursor's no-wait drive counts a second write of the suggestion as a second judgement only
+  in another transaction than the later pass's, which writes it twice (it judges it, then marks it
+  swept).
+- The contention sampler commits its watched backends and keys without waiting for the WAL to
+  reach the disk (`synchronous_commit` off, on its own session): a busy disk once held one of its
+  reads 158 ms.
 
 ### Drives of the integrated head `7a8110f0`
 
@@ -6123,15 +6288,15 @@ flood the window-write path, an R1 group. Its Go test is
 
 ### The cold cases (`cold-case`)
 
-`cold-case` drives the two cold cases of c-cold-index on a restored fixture: a PostgreSQL restart
-and a failover. Cloud SQL's high-availability page says an HA instance replicates synchronously to
-the persistent disk of each zone, and that on a failover the standby serves data from that disk
-(https://docs.cloud.google.com/sql/docs/postgres/high-availability). The recipe reads that as a new
-primary starting PostgreSQL on the replicated disk with crash recovery and an empty buffer cache.
-That reading is the rationale for this emulation, not observed Cloud SQL runtime behaviour: the
-failover case is a crash of the primary followed by a start on the same data directory, not a
-promoted streaming standby. A streaming standby replays the WAL into its own caches, so it could
-start warmer than the case the emulation stands for.
+`cold-case` drives a PostgreSQL restart and the owner's accepted emulation stand-in for failover.
+The emulation covers fixes in Dispatch's code or migrated schema that need no Cloud SQL flag,
+extension or procedure, including HNSW insert limits and the `document_search` GIN setting.
+It is not an observed Cloud SQL failover or a promoted streaming standby.
+Cloud SQL describes synchronous replication to persistent disks in both zones
+(https://docs.cloud.google.com/sql/docs/postgres/high-availability).
+The standby's cross-zone read speed remains unmeasured; the accepted stand-in therefore requires
+every retained server transaction to stay strictly below 2.5 s after the new postmaster starts.
+The restart case retains its 5 s rule.
 
 ```bash
 S=packages/envoy/scripts/short-transactions.sh
@@ -6144,8 +6309,13 @@ bash "$S" cold-case --case failover --pgbin "$PGBIN" --dir "$RUN/pg" \
   --production-io "$PRODUCTION_IO" --expect head --out "$OUT/failover-head"
 ```
 
-It runs the drive's preparation, first boot, fills, sampler and cold phase. The measured load then
-runs in the background, and `--event-at-s` seconds into it (60 by default) PostgreSQL stops:
+Both cases run the drive's preparation, first boot, fills, samplers and initial cold phase.
+After `--event-at-s` seconds of the following load (60 by default), restart stops PostgreSQL
+under that load.
+For failover, this load is setup only: it stops scheduling, drains and retains its complete
+records in `load/setup/` before the crash.
+After the isolated recovery snapshot and client release, a fresh `load/measured/` runs the full
+configured `duration_s` and the existing tail.
 
 | Case | Stop | What the new start must log (`recovery.txt`) |
 | --- | --- | --- |
@@ -6155,78 +6325,262 @@ runs in the background, and `--event-at-s` seconds into it (60 by default) Postg
 With the cluster stopped, `short-transactions.ts page-cache` asks the kernel with
 `posix_fadvise(POSIX_FADV_DONTNEED)` to drop every regular file of the data directory from the page
 cache. It reads each file's residency with `mincore(2)` before and after, tallied for the cluster,
-the run's database and `embeddings` with its indexes (`residency.json`). This is a hint and a
-reading, not proof of eviction: device, controller and hypervisor caches are not controlled.
+the run's database, `embeddings` and every index, and `document_search` with its GIN and other
+indexes (`residency.json`).
+The emulated failover requires a reading of zero resident pages for every named target file;
+the whole-database one-percent tolerance is not proof that a target file is cold.
+This is a page-cache reading, not control of device, controller or hypervisor caches.
 PostgreSQL then starts on the same data directory with the same `shared_buffers`, and keeps its
 log. Dispatch keeps running: its connections fail and it reconnects. The case records when
 `/healthz` answers `db: true` again, within `--reconnect-limit` seconds (300 by default).
 
-The window's pair of `pg_stat_statements` reads is kept whole by a barrier with no open
-transaction. An embedding commit needs vectors from the stub embedder, and Dispatch waits for them
-outside any transaction. So the stub stops answering (SIGSTOP) 5 s before the stop. That leaves a
-commit already holding its vectors its 3.5 s work deadline to end. Then `pg_stat_statements` is
-read (`statements-before-stop.json`), and the stub answers again (SIGCONT) only after the
-baseline read after the start (`statements-measured-start.json`). The sampler and R3 observe
-from PostgreSQL's readiness on. Before the baseline read, `short-transactions.ts prime` runs the
-embedding commit's statement once as the application role Dispatch connects as, with every
-parameter NULL: it updates no row, so no HNSW insert runs and the index is not read.
-`pg_stat_statements` keeps a statement's constants as parameters numbered after its own. So
-`prime` asks `EXPLAIN (VERBOSE)`, which runs nothing, for the Query Identifier of each form, with
-the constants written back from each cutoff on. It executes only the form whose identifier is the
-entry's in the read before the stop (`prime.json`), so the entry stands in the baseline read even
-where a crash lost it. shared_buffers' state is read at the baseline and at the measured load's
-end.
+The failover barrier is prepared only after the administrative DSN's `data_directory` matches
+the run's guarded cluster.
+It saves the exact HBA and `postgresql.auto.conf` contents, creates a private random snapshot
+login and disables autovacuum for recovery.
+Temporary HBA rules admit that login with SCRAM authentication and reject every other login on
+Unix sockets, IPv4 and IPv6.
+The crash ends every old backend; exclusion never depends on application, observer and sampler
+usernames being different.
+The one snapshot session verifies recovery has ended, records the raw HBA rules, tests rejection
+of both real logins and records other-session censuses before and after the capture.
+`recovery-snapshot.json` lists every target relation and index, its identity, access method,
+options, buffer count and individual resident blocks.
+It does not attribute a resident block to recovery.
 
-`run.json`'s `cold_case` records the case, the stop mode, and the times of the stop, the old
-postmaster's exit, the new postmaster's start, the moment it accepted connections (its log's
-`database system is ready to accept connections`, in milliseconds), the first statement read, the
-stub's pause and resume, the priming's calls and the reconnection. The analysis is `analyze`'s,
-with these differences:
+Before any application session or prime is admitted, that same session captures the actual
+`statements-measured-start.json`.
+Its `queryid`, `userid`, `dbid`, `toplevel`, `stats_since` and counters remain the first member of
+the I/O pair.
+No missing entry becomes invented zero counters, and no later snapshot replaces this one.
+Failover performs no priming or planning warm-up; `prime.json` records that it was not run.
+The client-release timestamp is written after snapshot completion and before restoring either
+configuration file or requesting reload.
+The original bytes and hashes must be restored, and the temporary role is removed.
+Cleanup also restores the original files on an error exit.
+Generated passwords never enter credential DDL as plaintext; recorded credential-DDL text is
+redacted without removing its query identity, counters or timestamps.
 
-- **The window the case decides on** starts at the new postmaster's start
-  (`pg_postmaster_start_time()`). Everything before it is the cold phase's inventory, the drive's
-  rule.
-- **The outage.** No backend was open when the old postmaster exited, and no later client
-  transaction begins before the new start accepts connections. So the first sample after the start
-  stands behind an empty sample at the exit. The gaps judged are the stop's (the stop less the last
-  sample before it) and the start's (the first sample less the moment it accepted connections, or
-  the postmaster's start where the log has no such line). The outage and the crash recovery between
-  them are not judged as gaps. The sampler's errors while PostgreSQL was down are a note.
-- **The load across the stop.** A 5xx or no answer to a request sent before Dispatch reconnected
-  is the outage's (a note). The same to a request sent after it fails the head.
-- **The time per block read** is the embedding commit's pair over the window after the start, by
-  the drive's rule, beside production's 0.687 ms. An entry missing from either read is no part of
-  a pair, whatever its `stats_since`, and the ratio stays unknown. The baseline read may count
-  exactly the read before the stop's calls (for an entry whose `stats_since` held across the stop)
-  and the priming's call. A larger count means a commit landed before the baseline, which the pair
-  would hide, so the case is `incomplete`. Only top-level entries count as Dispatch's commits. The
-  storage rule is the drive's: a head pass on storage faster than production's does not count,
-  and a failure whose every sample waited on I/O, on slower storage, waits for a rerun.
-- **No lock-wait phase**, so no moved wait is judged. Of the R1 groups, only the embedding commit
-  must show work in the window.
-- **No census exemption.** Every transaction of the window after the start that was open past 5 s,
-  or that cannot be judged against 5 s, fails the head, on any path, a meaning search among them.
-  So does each one R3 confirmed long. The drive's census rule is unchanged.
+Restart retains the stub-embedder barrier and no-row priming used for its existing controls.
+The stub stops answering before the stop and resumes after the first statement read.
+`prime` prepares candidate forms and uses `EXPLAIN (VERBOSE)` to match the old query identifier,
+then executes that form with NULL parameters.
+It updates no row and performs no HNSW insert, but its planning can read index metadata.
+It is not described as warming nothing.
 
-`--expect head` passes when nothing fails as at the drive's head, with the rules above. That
-requires R3's full coverage of the window after the start and no transaction there past 5 s.
-`--expect control` is the same drive on `35211d35`'s four-insert bound. It is `reproduced`
-(exit 0) when an embedding commit after the start was sampled open past 5 s or confirmed long by
-R3, and `not reproduced` (exit 1) otherwise. Either way `analysis.json`'s `cold_case` lists what it
-saw. The case is `incomplete` (exit 1), whatever its transactions show, on any of these:
-a missing or unapplied `residency.json`; a database of which the page cache still holds more than
-a hundredth of the pages after the hint; a `recovery.txt` that does not show the case's stop;
-a stub not recorded paused before the stop and resumed after the baseline read; a baseline read
-counting a commit beyond the priming; no reconnection; a stop outside the measured load; or no
-`load/measured/requests.ndjson.gz`. `analysis.json`'s `cold_case` holds the case's verdict
-inputs: the outage's times, the residency, the recovery lines, the load's failures on each side of
-the reconnection, the embedding commits past 5 s and the storage figures. Whatever the run could not
-judge stays `null` or appears in `incomplete`.
+`run.json` records the stop, old postmaster's exit, new postmaster's start, recovery readiness,
+first counter read, snapshot completion, client release, setup and validation load boundaries,
+stub pause/resume, priming status and Dispatch reconnection.
+`recovery-snapshot.json` retains the barrier's raw proofs and restoration hashes.
+The analysis adds these rules to the drive's:
+
+- **The judged window and margin.** Both the margin and I/O comparison begin at the new
+  postmaster's start and end at the judged window's existing end.
+  Neither starts at recovery readiness, snapshot completion, client release or foreground-load
+  start.
+  All overlapping server transactions count, including background and reconnection work or a
+  transaction admitted before release by an ineffective barrier.
+  At failover, an observed age or conservative lifetime upper bound of 2.5 s or more fails on
+  every path, including census paths.
+  Unknown bounds cannot prove the margin.
+  The only excluded transactions are those that satisfy all three meaning-search proofs below.
+  Restart and the phase before the event retain their existing 5 s rules.
+  R3's actual logger and reader still use 5 s: a 2.7 s margin failure does not fabricate an R3
+  long record.
+- **Coverage through recovery.** Raw samples, clock failures and R3 coverage remain intact from
+  postmaster start through client release.
+  With a valid exclusive barrier, failed observations through that release belong to the
+  deliberate outage; otherwise its extension past readiness is not excused.
+  Failures outside the proven interval still fail.
+- **The I/O pair.** Its first real counters are captured behind the barrier before application
+  work; its end counters are the read after the tail (`statements.json`), at the judged window's
+  end, so they include the whole post-start window's work, commits that drain in the tail among
+  it, as `hnsw_insert_cost.tail` reads them. Restart's pair keeps the measured load's end
+  (`statements-measured-end.json`).
+  The existing identity, `stats_since`, nondecreasing-counter and positive-read-delta predicates
+  remain unchanged.
+  A missing first entry is a collection gap, not a post-prime fallback.
+  The storage must be no faster per block read than production's.
+  Restart keeps its earlier check that the baseline adds only its recorded no-row prime.
+- **Evidence and case separation.** Crash-recovery logs, the isolated buffer snapshot, per-file
+  mincore readings, prewarm provenance, reconnection and the paired read cost are all required.
+  HNSW insert-limit evidence and version-insert/`document_search` GIN-setting evidence are listed
+  separately, not used as substitutes for each other.
+  There is no lock-wait phase.
+
+`--expect head` passes only on complete evidence and the case's bound, including R3's unchanged
+coverage and 5 s checks.
+`--expect control` retains the existing requirement to reproduce an embedding transaction over
+5 s in the samples or R3; the failover margin does not weaken that control.
+Missing or ineffective barrier evidence, a missing snapshot or target-file reading, extra
+priming, an invalid first counter read, missing setup/validation records or failed restoration
+make failover nonpassing.
+The result is always labelled as the owner's accepted emulation stand-in, never measured
+Cloud SQL failover behavior.
+A head observation reaching 2.5 s stops that acceptance path and is reported for the owner's
+next decision; changing the batch or rerunning to erase the observation is not acceptance.
 
 Each case needs a fixture whose PostgreSQL the drive may stop. Run restart and failover on fresh
 restores, at both builds. Give the control's output to the head's `--match-run`, so their inputs,
 resources and settings match.
 
+
+### Meaning-search evidence (Verification v18)
+
+Only c-cold-index and its failover margin exclude qualified meaning-search transactions.
+The normal drive's R1/moved-wait checks, baseline controls, sampling rules and R3's 5 s contract
+do not change.
+The `<=>` census pattern labels a query but never proves an exclusion.
+
+An exclusion needs all three proofs:
+
+1. The opening path is `beginSearchScan` called through `beginMeaningScan`, from any caller.
+   The proof is an exact R3 stack.
+   Where R3 has no line for the transaction, a catalogued sampled `query_id` can prove the opening.
+   Keyword scans through `beginKeywordScan` stay in the check.
+2. A `query_id` sampled active in that same backend session and virtualtransaction identifies the
+   meaning statement in a valid catalog.
+   The catalog is required even when R3 proves the opening.
+   It must match the tested commit, server binary digest and run database identity.
+3. The transaction's length or conservative lifetime upper bound, less the meaning statement's
+   least duration, bounds its time outside the statement.
+   That bound must be strictly below 5 s, or 2.5 s in the failover window.
+   Each statement run uses its own `query_start` through its last reliable active sample.
+   Repeated runs never bridge gaps or overlap.
+   `state_change` never shortens this outside-time bound.
+   The excluded search's statement runs under a configured statement bound of at most 15 s:
+   the catalog's `meaning_statement_bound_ms`, which the source-matched generator must read from
+   api's `searchBounds` at the tested commit (checked against `api.SearchStatementBound`); the
+   recipe takes the field from the catalog and does not read the server's source. A catalog
+   without that field, or with a bound above 15000 ms, authorizes no exclusion. As a consistency
+   check, a statement run's least duration may exceed that bound only by the accepted node-pause
+   time that could delay its cancel plus 100 ms of sampling slack (the widest sampling gap the
+   analysis accepts). `statement_timeout` fires at a fixed wall time, the run's `query_start` plus
+   the bound, so only each accepted pause's common late-wake interval from that deadline to the
+   run's last active sighting counts (`accepted_pause_ms`): a pause before the deadline, one after
+   the run and a gap that is no accepted pause count 0 ms, and a pause across the deadline counts
+   its part after it. A longer run is no such statement, and its transaction stays in the check.
+
+Interior transaction sightings avoid attributing a neighbouring transaction's statement at a
+sampling boundary.
+R3 integer-millisecond lengths include one millisecond of recording uncertainty before the
+subtraction.
+Missing, inconsistent or unbounded evidence keeps the transaction in the check.
+The result lists excluded transactions and retained candidates per cold phase, failover window
+and measured window.
+It records each identity, caller, tie, observed age, length or lifetime bound, statement runs,
+least statement duration, outside-time bound and commit/rollback/unknown end.
+The recorded ratio is the fixture's actual `embeddings_cosine/shared_buffers`, beside production's
+2.58.
+
+`analyze` reads only the catalog the run's own generation left, `meaning-catalog.json` as
+`run.json`'s `meaning_catalog` names it, and refuses `--meaning-catalog`. It has this shape:
+
+```json
+{
+  "commit": "<40-hex>",
+  "binary_sha256": "<64-hex>",
+  "generator": "<generator-name>@<generator-40-hex>",
+  "meaning_statement_bound_ms": 15000,
+  "database": {
+    "name": "<run-database>",
+    "system_identifier": "<decimal-string>",
+    "oid": "<decimal-string>"
+  },
+  "entries": [{
+    "function": "<actual-caller>",
+    "opened_by": "beginMeaningScan",
+    "query_id": "<signed-int64-string>",
+    "text_sha256": "<64-hex>",
+    "text": "<actual-statement>"
+  }]
+}
+```
+
+The run records the database name, `pg_control_system().system_identifier` and database OID.
+A missing catalog, wrong context, missing query ID or invalid text digest authorizes no exclusion.
+Neither does a catalog file whose sha256 is not the one the drive recorded as the generator
+ended, such as another run's catalog of the same restored archive put in its place.
+A PID or time overlap alone authorizes none.
+
+`scripts/fixtures/meaning-catalog-generated.json` is the generator's real output, byte for byte,
+from Job `linux2878-meaning-catalog-bound-b5s8z` at the jj snapshot `dc4d0dac` (the generator file
+is the same at `01d80b75`) on a seeded database. The recipe's test holds `analyze`'s reading to it,
+with only its commit, server digest and database identity made the run's.
+
+`drive` and `cold-case` take the generator one of two ways, never both. `--meaning-catalog-command
+PATH` names an executable of the caller's. `--meaning-catalog-test PATH` names the api package's
+test binary built from the tested checkout (above), and the recipe runs its own generator around it.
+Either runs after the first boot's migrations and fills have ended, before the measured boot.
+It receives no credential argument.
+It reads these environment variables:
+
+- `ST_MEANING_CATALOG_DATABASE`: the run's application DSN.
+- `ST_MEANING_CATALOG_ADMIN_DATABASE`: its administrative DSN.
+- `ST_MEANING_CATALOG_ADMIN_SERVER`: the server's administrative DSN, `--admin-dsn-env`'s value.
+- `ST_MEANING_CATALOG_COMMIT`: tested server commit.
+- `ST_MEANING_CATALOG_BINARY_SHA256`: the tested server binary's digest.
+- `ST_MEANING_CATALOG_OUT`: required output path.
+
+The caller supplies the source-matched generator.
+The recipe does not copy or reconstruct the server's SQL.
+
+With `--meaning-catalog-test`, before the first boot, the recipe asks the binary for the generator
+test (`-test.list '^TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID$'`, which runs
+`TestMain` and no test, and makes no database; its answer is in `logs/meaning-catalog-list.log`). A
+binary that cannot answer stops the drive. A binary that lists no such test, one built from a tree
+without the generator such as 605c67fb, runs nothing: the generation records `ran: false`, with
+the reason, the binary's path and its sha256. Otherwise the recipe writes its generator to
+`meaning-catalog-generator` in the run directory, the command the hook runs. That script holds no
+credential; it maps the variables above to the ones the test reads and runs the one test:
+
+- `DISPATCH_TEST_DATABASE_URL`, the server storetest makes its own database on (where the callers
+  run, never on the run's database): `ST_MEANING_CATALOG_ADMIN_SERVER`. It unsets
+  `DISPATCH_TEST_DATABASE_URL_FROM`, which storetest would read first.
+- `DISPATCH_MEANING_CATALOG_DATABASE_URL`: `ST_MEANING_CATALOG_ADMIN_DATABASE`, since
+  `pg_control_system()` needs a superuser or `pg_monitor`.
+- `DISPATCH_MEANING_CATALOG_OUT`, `_COMMIT` and `_BINARY_SHA256`: `ST_MEANING_CATALOG_OUT`,
+  `_COMMIT` and `_BINARY_SHA256`, so the catalog's `binary_sha256` is the tested server binary's,
+  never the test binary's.
+- `DISPATCH_MEANING_CATALOG_GENERATOR`: `packages/envoy/internal/dispatch/api
+  ^TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID$ at <tested commit>`.
+- The run: `api.test -test.run '^TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID$'
+  -test.v -test.timeout=20m`, whose status is the generator's.
+
+The wrapper changes no rule of what follows: the catalog is held to the same commit, server digest,
+database identity, recorded catalog sha256 and 15000 ms bound limit as any generator's.
+
+The recipe records the command's full log in `logs/meaning-catalog.log`.
+`meaning-catalog-generation.json`, which `run.json` repeats as `meaning_catalog_generation`,
+records whether a generator ran and, where one ran, the command and its sha256, its status, its
+start and end, the sha256 of the catalog it left and the run database's block hits and reads
+(`pg_stat_database`) just before and just after it, read once no other client backend is
+connected to it, so their difference bounds the generator's own reads of the run database from
+above, and of no other database: the recipe's own generator does most of its work in a database
+storetest makes on the same server. Beside each of those reads, as observation only, it records
+the cluster's sums of `blks_hit` and `blks_read` over every row of `pg_stat_database`
+(`cluster_blks_hit`, `cluster_blks_read`) and `pg_current_wal_lsn()` (`wal_lsn`), and the analysis
+reports their differences (`cluster_observation`: `blks_hit_difference`, `blks_read_difference`,
+`wal_bytes`). They decide no verdict, and the summed counts bound nothing: a database dropped
+between the two reads, such as storetest's clone, takes its counts with it. With
+`--meaning-catalog-test` the record also holds `test_binary` and `test_binary_sha256`, ran or not.
+Generation must precede the measured boot.
+A failed command cannot authorize an exclusion.
+With no command and no valid catalog, all transactions remain in the check.
+
+The generator reads the run's database after the first boot's stop, so it can warm the
+`shared_buffers` and page cache the cold phase and the measured window start from: it is a
+step of the cache preparation (`inputs.json`'s `cache_preparation.meaning_catalog_generator`,
+and the analysis' `pressure.cache_preparation` and `pressure.meaning_catalog_floor`). Only an
+explicit `ran: false` shows that no generator ran; a missing record, or one whose `ran` is not a
+boolean, is unknown. A head whose generation is unknown, or that ran one, is held to the base's
+0.521 read-share floor unless both arms hold a complete, successful run of the same command:
+`ran: true`, status 0, the command's sha256 and any test binary's (`test_binary_sha256`, since the
+recipe's own wrapper names its binary's path, not its content), and block counts before and
+after. A base run that
+failed, or records no counts, is no equal preparation. A head that records `ran: false` is judged
+as before. A cold case's stop, page-cache drop and restart
+come after the generator.
 
 ### What a run directory holds
 
@@ -6234,20 +6588,24 @@ resources and settings match.
 | --- | --- |
 | `run.json` | The server commit and binary's sha256, the recipe's commit, the fixture, the application role, the times of the first boot, the window, both phases' loads and the lock-wait phase (microseconds since the epoch), the lock-wait phase's exit status, the fills' bound and record, R3's reader and its sha256, and the inputs; a cold case's has `cold_case` in place of the lock-wait phase |
 | `residency.json`, `recovery.txt`, `statements-before-stop.json`, `prime.json`, `logs/pg-stop.log`, `logs/pg-start.log`, `logs/prime.log`, `logs/load-measured.log`, `logs/postgresql-before.log` | A cold case's page-cache hint and residency, the new start's log lines of the shutdown it found and the recovery it ran, `pg_stat_statements` before the stop, the priming's forms tried and the one executed, `pg_ctl`'s output, the priming's output, the measured load's output, and PostgreSQL's log before the stop (`logs/postgresql.log` is the one after the start) |
+| `recovery-snapshot.json`, `logs/recovery-barrier.log`, `load/setup/` | Emulated failover's isolated post-recovery block-level buffer snapshot, HBA rules, rejected-login probes, session censuses, exact restoration hashes and separate recovery/counter/snapshot/release boundaries; the retained pre-crash setup load and its requests |
 | `inputs.json`, `preflight.json`, `postgres-settings.json` | The inputs, the preflight's answers, and the PostgreSQL settings the run read, each as `SHOW` gives it, with `shared_buffers` in bytes beside it |
 | `resources.json` | What the drive ran on: the processors the machine reports (a container sees the host's whatever its quota), the cgroup's CPU and memory limits as its files say them, the limits a Job hands in through its Downward API as `ST_LIMITS_CPU` and `ST_LIMITS_MEMORY`, and `GOMAXPROCS` as the drive's shell had it; a value no file or variable holds is empty, which the analysis reports as unknown. The servers run with Go's own `GOMAXPROCS`, which `lib-baseline.sh` leaves to Go and the server reports nowhere, so it stays unknown |
 | `fills.json` | The first boot's fill passes (FILL_LEASES): each lease's line that ended its pass, what any lease still owed, and the verdict, with the bound and how long the boot waited |
 | `cache-state-cold-start.json`, `cache-state-measured-start.json`, `cache-state-measured-end.json` | `shared_buffers`' state before the measured boot and at the measured load's start and end, read through `pg_buffercache`: PostgreSQL's start time, buffer size, buffers in use, database buffers, twenty largest buffer residents, and every HNSW index of `embeddings` with its size and buffers. Also every index's identity, size, block reads and hits from `pg_statio_user_indexes`, the database's stats reset, and the session that read them |
-| `samples.ndjson.gz` | The raw samples: a header line (version 3), then one line per sample (`t_us` from `clock_timestamp()`, how late the sampler sent it against its schedule and how long its statement took to answer, and per backend its pid, backend type, application name, user, client, state, `xact_start`, `query_start`, `state_change`, `backend_start`, the virtual transaction id (`vxid`) it holds the lock of in `pg_locks`, wait event, `backend_xid`, `backend_xmin`, `query_id`, whether it held the migration runner's advisory key, and its CPU ticks), and one `text` line with each statement's whole text the first time its backend (pid and `backend_start`) and `query_start` are seen |
-| `samples.ndjson.gz.summary.json` | The sampler's count, errors, first and last sample, widest gap and what ended it (lateness and statement time), longest statement and longest preparation of a sample |
+| `samples.ndjson.gz` | The raw samples: a header line (version 3), then one line per sample (`t_us` from `clock_timestamp()`, how late the sampler sent it against its schedule and how long its statement took to answer, and per backend its pid, backend type, application name, user, client, state, `xact_start`, `query_start`, `state_change`, `backend_start`, the virtual transaction id (`vxid`) it holds the lock of in `pg_locks`, wait event, `backend_xid`, `backend_xmin`, `query_id`, whether it held the migration runner's advisory key, and its CPU ticks), one `text` line with each statement's whole text the first time its backend (pid and `backend_start`) and `query_start` are seen, and CPU and pressure readings for every consecutive sample gap |
+| `samples.ndjson.gz.summary.json` | The sampler's count, errors, first and last sample, widest gap and what ended it (lateness and statement time), longest statement and longest preparation of a sample, and the first 200 wide-gap diagnostics with the total and omitted counts; the raw stream keeps all readings |
+| `clock-samples.ndjson.gz`, `logs/clock-sampler.log` | The independent second sampler: a header identifying its process, `[due_us, woke_us, sent_us, answered_us, server_us]` for each successful query of `clock_timestamp()`, CPU and pressure readings for every consecutive-answer gap, each failed query's timestamp, due/woke/sent/answered times and error, and final counts |
 | `load/cold/`, `load/measured/` | Each phase's load: `requests.ndjson.gz`, every request (an error's body, every search answer whole, and a summary of every other answer), and `summary.json`, per kind the counts by status and error code, the search outcomes (`full` or the `degraded` value), latency and lateness, and each editable document's revision at its end |
 | `statements-measured-start.json`, `statements-measured-end.json`, `statements.json` | `pg_stat_statements` of the run's database at the measured window's start, measured load's end and tail's end, all since the reset before the measured boot: each entry's `queryid`, `userid`, `dbid`, `toplevel`, `stats_since`, calls, rows, times, shared buffers hit and read and time its reads took |
+| `meaning-catalog-generation.json`, `meaning-catalog.json`, `logs/meaning-catalog.log`, `meaning-catalog-generator`, `logs/meaning-catalog-list.log` | Whether a generator ran and, where it ran, its command and sha256, status, start and end, the catalog's sha256 and the database's block counts around it, with `--meaning-catalog-test` also the test binary and its sha256 (Meaning-search evidence, above); the catalog it left, the one file `analyze` reads; its full output; and with `--meaning-catalog-test`, the recipe's generator script and the binary's answer to its list of the generator test |
 | `lock-waits.json`, `logs/lock-waits.log` | The lock-wait phase's record (The lock-wait phase, above) and its output, a line per wait |
 | `logs/boot1.log`, `logs/measured.log` | The server's own log of each boot |
 | `logs/boot-parent-status-fix.log` | The log of the second server the lock-wait phase boots for R25's parent status fix (The lock-wait phase, above) |
-| `logs/boot-*.log`, `logs/command-*.log`, `logs/natsd.log`, `logs/listener.log`, `logs/dev-oidc-issuer.log` | The auxiliary and second-boot servers (R3 reads these), the commands a site runs (R3 does not: no observer), the NATS server, authenticated Envoy listener and local identity issuer |
+| `logs/boot-*.log`, `logs/command-*.log`, `logs/natsd.log`, `logs/listener.log`, `logs/dev-oidc-issuer.log` | The auxiliary and second-boot servers (always R3 sources), site commands (R3 sources when they start an observer), the NATS server, authenticated Envoy listener and local identity issuer |
 | `logs/stub-embed.log`, `logs/sampler.log`, `logs/postgresql.log` | The stub's batches, each with how many of its texts it answered from the query vectors, the sampler's output, and PostgreSQL's log with the slow statements and their plans |
 | `r3-cold.json`, `r3-cold.txt`, `r3-cold.status`, `r3.json`, `r3.txt`, `r3.status` | R3's reader verdict over the cold phase and over the measured window and tail, each as JSON, text report and exit status (0 pass, 1 nonpassing evidence, 2 unreadable) |
+| `r3-sources.json` | Source logs by kind (`serving` or `command`); command logs excluded as `no R3 observer`. `run.json` repeats this as `r3_sources`, and `analysis.json` preserves it in `r3.sources` |
 | `analysis.json`, `analysis.md` | The analysis, below |
 
 The sampler reads, every `--sample-interval-ms` (50 by default, 50 at most), every backend of the
@@ -6256,6 +6614,17 @@ read-only transactions included, with no filter on `backend_xid`), and every `li
 leaving out only itself. A backend's CPU is read from `/proc/<pid>/stat`, which holds it when
 PostgreSQL runs in the sampler's own process namespace, as the recipe's own server does; where no
 process named `postgres` has that pid, its CPU is recorded as unknown, never guessed.
+
+Both samplers run as separate processes through the cold phase, measured window and tail.
+Every activity sample also holds `paced: [due_us, woke_us, sent_us, answered_us]`.
+These four timestamps use the Job's one clock, in epoch microseconds. The contention sampler
+keeps the same four timestamps for every `pg_locks` read in its `reads` array.
+The raw records, not the summary's timer measurements, decide the sampling verdict.
+While the lock-wait phase runs, each sampler also appends its timing and pressure readings to a
+temporary `.live.ndjson` journal beside its gzip.
+Retry selection consumes only new complete lines and uses the same pause predicate as final
+analysis; the journals are removed when the samplers close their raw gzip files.
+
 
 A sample is one prepared statement, planned once and generic (`plan_cache_mode`), on one
 connection. The samples' spacing bounds every transaction the analysis judges, and in the smoke
@@ -6276,15 +6645,42 @@ capability and runs as an unprivileged user.
 `analyze --run <dir> --expect baseline|head|none [--production-io FILE] [--compared-run DIR]`
 writes `analysis.json` and `analysis.md`:
 
-- **The evidence.** The samples must be of version 3, begin before the window, end after its tail
-  with at least two samples past it, and never be more than 100 ms apart inside the window, both
-  phases included, or in the gap on either side of it, with no sampler error. The widest gap names
-  what ended it (`samples.max_gap_ended_by`): how late the sampler's timer fired and how long its
-  read took. It also names what held the sampler off across that gap: `throttled_ms`, the cgroup's
-  CPU-quota throttling (`cpu.stat`), and `self_cpu_ms`, the sampler's own CPU time. Throttling
-  as long as the gap names the quota, the sampler's own CPU names its own work, and neither names
-  the host. The base arm's 339 ms gap at `605c67fb` came with an idle database, a 288.5 ms late
-  timer and a 1.3 ms read; its run recorded neither cause, so it stands as a failure. Each phase's load must have run its
+- **The evidence (Verification v12).** Activity samples must be of version 3, begin before the
+  window and end after its tail, with at least two samples past it and no sampler error.
+  At least two separate sampler processes cover the whole run. A gap is the time between two
+  consecutive answered queries, not between the server timestamps within their statements.
+  Every gap over 100 ms fails coverage unless all samplers running then prove a node pause:
+  each gap is at most 500 ms and ends in a late wake. Each late interval starts at the later of
+  that sample's due time and the previous query's answer, and ends when the sampler woke.
+  All late intervals must share one common interval inside every gap. No gap may exceed that
+  common interval by more than 100 ms. Slow queries, one sampler's delay and delays from its own
+  earlier query do not qualify. `analysis.json`'s `v12` lists the pauses, every sampler's gap,
+  common late interval, and CPU steal, CPU throttling and pressure readings around each pause.
+  Missing or null required readings prevent the exception, even for a member gap at most 100 ms.
+  Raw streams retain every gap's readings; the summary's 200-entry bound does not limit evidence.
+  The main verdict uses this approved rule.
+  For a transaction seen just before a pause and absent just after it, the analysis reports its
+  observed last-seen age separately from a conservative last-seen age upper bound.
+  The latter plus the time from the last query's send to the first absent query's answer is a
+  lifetime upper bound, never an observed age. At the head, a bound over 5 s counts as open more than 5 s
+  wherever the check counts such a transaction. Cold-phase bounds are listed with the cold
+  transactions. Bounds never satisfy a base control's requirement for a transaction observed
+  open more than 5 s.
+  A drive whose sampling window holds a node pause never passes on that attempt.
+  The phase reruns such drives up to twice, including a contention gap at most 100 ms that
+  participates in another sampler's pause, preserving earlier attempts in `paused_attempts`.
+  Their waiters retain their path; shared protected transactions, queued cursor requests and
+  positive bad writes still fail the head despite a later clean attempt.
+  Unexplained gaps in any attempt remain coverage failures.
+  A final attempt containing a pause fails.
+  Clock-query failures are excused only when their failure answer and timestamp lie inside the
+  deliberate PostgreSQL outage (extended through client release only by a validated exclusive
+  recovery barrier); an outage never excuses other errors or deletes their raw records.
+  CPU and pressure diagnostics include `steal_ms`, `throttled_ms`, `self_cpu_ms`,
+  `major_faults`, `cpu_stall_ms`, `memory_stall_ms` and `io_stall_ms`. In experiment
+  `linux2878-exp-stress1-js7hv`, Bun, psql's `\watch 0.05` and a Python loop were late
+  together by 244–284 ms, with no steal, throttling or CPU pressure; the raw timestamps must
+  still prove each pause under the rule above. Each phase's load must have run its
   whole length with every kind of a rate above 0 answered 2xx at least once, and `lock-waits.json`
   must hold the run's plan and both of the phase's sessions; the run's plan must be the one this
   recipe drives, so a run that leaves a site out fails, naming it. `run.json` must name the cold
@@ -6327,10 +6723,17 @@ writes `analysis.json` and `analysis.md`:
   and otherwise `indeterminate`, with the reason (`indeterminate_because`): a sample between its
   sightings lacked it, its start or end is unbounded, or its bounds lie either side of 5 s. A row
   that reports a transaction open but names none, with no `vxid` at the read of the locks or no
-  `backend_start`, counts apart (`rows_naming_none`); one that holds a `vxid`, or whose reported
-  `xact_start` is more than 5 s old, is unsettled (`rows_naming_none_unsettled`). A transaction
-  counts where it can have been open in the window, from the sample before its first sighting to
-  the one after its end. R2's transactions are the client backends' other than the `listen`
+  `backend_start`, counts apart (`rows_naming_none`); one that holds a `vxid` is unsettled
+  (`rows_naming_none_unsettled`), and so is one with no `vxid` whose reported `xact_start` is more
+  than 5 s old, unless a sample stands within 100 ms before it. A sample reads `pg_stat_activity`
+  and `pg_locks` at two instants, so such a row is a transaction that ended between them (a
+  meaning search's rollback, pid 11327 of smoke 3b: its last sighting 50 ms before, the same
+  `xact_start`) or an idle backend's stale report (pid 10964 of smoke 3b: idle, its `xact_start`
+  5 minutes old, no row of it before); a transaction open at the sample before held its `vxid`
+  there and is judged by its own sightings, and one begun since lasted less than that 100 ms or
+  is sighted later. A transaction counts where it can have been open in the window, from the
+  sample before its first sighting to the one after its end. R2's transactions are the client
+  backends' other than the `listen`
   sessions (a backend seen with a `listen` statement), the migration runner (a backend holding
   its advisory key in that sample), the lock-wait phase's two sessions and the three reads of
   shared_buffers; the left-out ones are counted apart.
@@ -6409,10 +6812,14 @@ writes `analysis.json` and `analysis.md`:
   `--compared-run` must name the base run with byte-identical inputs, resources and PostgreSQL
   settings. The compared base must itself have a numeric index read share at least 0.521 and a
   valid measured-load statement pair; a head cannot use an invalid base as its comparison. The
-  head records its own read share and access count beside that base's. The base's
-  0.521 floor does not bind a head whose code and recipe warm no more than the base. This recipe
-  runs no prewarm at either arm. If a head adds cache warming in its code, its share also needs
-  0.521; checking that code remains part of the comparison review, not something samples prove.
+  head records its own read share and access count beside that base's. The base's 0.521 floor
+  binds the head where the head may warm the cache in a way the base does not: a head that ran a
+  meaning catalog generator, unless both arms hold a complete, successful run of the same command
+  (by its sha256), or whose generation is unknown (no record, or a `ran` that is not a boolean),
+  needs 0.521 itself (`pressure.meaning_catalog_floor`, with its reason). Only a head that records
+  `ran: false` is not held to it. The recipe runs no prewarm
+  at either arm. If a head adds cache warming in its code, its share also needs 0.521; checking
+  that code remains part of the comparison review, not something samples prove.
 - **The census.** `census.transactions` lists every transaction of a census path in the measured
   window that the samples saw past 5 s or could not judge against 5 s, and every one R3's measured
   reading confirmed long that is no target. Each entry has its path (or why R2 leaves it out), its
@@ -6475,8 +6882,8 @@ evidence, undriven moved waits, or an I/O-only result that requires a storage-sp
 bad input. `--expect none` records evidence rather than accepting a run. The recipe changes no
 bound, retry or answer of Dispatch: what it finds is evidence for a fix, which is made in Dispatch.
 
-Differences from production: one Dispatch process through the load, then additional processes
-for the lock-wait phase's auxiliary servers, parent status fix and backfill command; NATS off
+Differences from production: one measured Dispatch plus auxiliary and second-boot servers under
+the measured load, and operator commands in the lock-wait phase; NATS off
 in the measured Dispatch and on in the withdrawal site's auxiliary server; no dashboard build;
 the stub embedder in place of Azure; the seed's share of vectors (by
 default half the issues and one window of half the documents, asks, comments and messages, or the
@@ -6485,11 +6892,12 @@ settings in place of Cloud SQL's; and a cold phase that follows the copy and the
 PostgreSQL that has not restarted, with the page cache uncontrolled, in place of the cache a
 database restart or a failover leaves.
 
-Every site of the lock-wait phase runs after the measured window's load. The extra boots and API
-setup therefore do not change either load. They do add work inside the measured window after the
-load, including R25's fix over every pair of the fixture that breaks R24. All their database
-transactions are sampled and judged on their own paths. R3 reads the extra processes' observer
-logs as well as the measured process's log.
+Every site of the lock-wait phase runs inside the measured load.
+That load continues until the phase ends.
+Extra boots and API setup add work under the load, including R25's fix over every pair that
+breaks R24.
+All their transactions are sampled and judged on their own paths.
+R3 reads every serving process's observer log, including logs preserved before a retry.
 
 The vectors are a synthetic model's, and what a meaning search finds measures its cost, not its
 relevance. The seed draws every vector around one of 50 random cluster centres, so a query scores

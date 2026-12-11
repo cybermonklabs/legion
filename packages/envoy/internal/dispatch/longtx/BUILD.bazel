@@ -18,5 +18,8 @@ go_test(
 # keep
 exports_files(
     ["testdata/cloud-logging-export.json"],
-    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],
 )
