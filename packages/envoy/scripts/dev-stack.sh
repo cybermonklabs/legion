@@ -21,6 +21,8 @@
 # broker_schema_migrations and Dispatch records its own in schema_migrations, each migrator
 # applying every migration it does not find in its own table, and production gives them separate
 # databases for the same reason.
+# The broker's explicit migrate command prepares membership and concurrent indexes before
+# any serving broker starts.
 #
 # It builds the Go binaries it runs into this run's own directory with one go build, unless
 # --binaries <dir> names a directory that already holds them, built elsewhere: a Legion pod sends
@@ -1040,6 +1042,11 @@ start_broker() {
     "${PENDING_BROKER_ENV[@]}" \
     -- "$BIN_DIR/broker"
 }
+echo "dev-stack: migrating broker database..." >&2
+if ! (exec_with_env PATH="$PATH" BROKER_DATABASE_URL="$BROKER_DATABASE_URL" -- "$BIN_DIR/broker" migrate); then
+  echo "dev-stack: database migration failed; broker was not started" >&2
+  exit 1
+fi
 echo "dev-stack: starting broker..." >&2
 start_broker "$BROKER_LOG"
 BROKER_PID=$started_pid

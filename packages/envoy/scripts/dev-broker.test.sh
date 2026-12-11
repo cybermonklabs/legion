@@ -342,10 +342,21 @@ STANDS
   */cipherd)
     cat >"$out" <<'BROKER'
 #!/usr/bin/env bash
+if [[ "${1:-}" == migrate && $# -eq 1 ]]; then
+  printf '%s\n' "${BROKER_DATABASE_URL:?}" >"$0.migrated"
+  printf '%s\n' "$*" >"$0.migrate-argv"
+  echo "fake broker migration: completed" >&2
+  exit 0
+fi
 if [[ $# -ne 0 ]]; then
   echo "fake broker: unexpected arguments: $*" >&2
   exit 2
 fi
+if [[ ! -f "$0.migrated" || "$(<"$0.migrated")" != "${BROKER_DATABASE_URL:?}" ]]; then
+  echo "fake broker: serving before its own database was migrated" >&2
+  exit 1
+fi
+printf '%s\n' "$BROKER_DATABASE_URL" >"$0.serving-database-url"
 echo "fake broker: issuer=${BROKER_K8S_OIDC_ISSUER:-} callers=${BROKER_API_ACCOUNTS:-} exchange=${BROKER_EXCHANGE_ACCOUNTS:-} read-exchange=${BROKER_EXCHANGE_READ_ACCOUNTS:-} service-logins=${BROKER_SERVICE_LOGINS:-} services=${BROKER_SERVICES:-} pod-registrars=${BROKER_POD_REGISTRARS:-} github=${BROKER_AIRLOCK_TEST_GITHUB_API_BASE:-}" >&2
 echo "fake broker jobs: job-accounts=${BROKER_EXCHANGE_JOB_ACCOUNTS:-} job-workflows=${BROKER_EXCHANGE_JOB_WORKFLOWS:-} github-issuer=${BROKER_EXCHANGE_GITHUB_ISSUER:-} github-audience=${BROKER_EXCHANGE_GITHUB_AUDIENCE:-}" >&2
 echo "fake broker: sign-in issuer=${BROKER_SIGNIN_ISSUER:-} client=${BROKER_SIGNIN_CLIENT_ID:-} secret-file=${BROKER_SIGNIN_CLIENT_SECRET_FILE:-} domain=${BROKER_SIGNIN_DOMAIN:-}" >&2
@@ -666,6 +677,12 @@ assert_instance_isolated() {
   local workdir signin_file
   # Every field after the second, so a TMPDIR with a space in its name is read whole.
   workdir="$(grep -o 'dev-broker: workdir .*' "$log_file" | head -n1 | cut -d' ' -f3- || true)"
+  if [[ "$(cat "${workdir}/bin/broker.migrate-argv")" != migrate ]] \
+    || [[ "$(cat "${workdir}/bin/broker.migrated")" != "$(cat "${workdir}/bin/broker.serving-database-url")" ]]; then
+    echo "FAIL: $label did not migrate the serving broker's database first, with only migrate in argv" >&2
+    exit 1
+  fi
+  printf 'PASS: %s migrates its broker database before serving, with the URL in the environment alone\n' "$label"
   if ! grep -qF "fake broker: store=memory prefix=example/agent-secrets/ key-arn= key-name= memory-secrets=${workdir}/memory-secrets.json" "$log_file"; then
     cat "$log_file" >&2
     echo "FAIL: $label's broker is not started on the memory store over its own file" >&2
@@ -1260,6 +1277,12 @@ printf 'PASS: DEV_BROKER_PROXIED_GITHUB_IP serves the proxied GitHub on that add
 override_broker="${temporary_dir}/override-broker"
 cat >"$override_broker" <<'OVERRIDE'
 #!/usr/bin/env bash
+if [[ "${1:-}" == migrate && $# -eq 1 ]]; then
+  printf '%s\n' "${BROKER_DATABASE_URL:?}" >"$0.migrated"
+  echo "override broker migration: completed" >&2
+  exit 0
+fi
+[[ -f "$0.migrated" && "$(<"$0.migrated")" == "${BROKER_DATABASE_URL:?}" ]] || exit 1
 echo "override broker: started with profiles=${BROKER_PROFILES_FILE:-}" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:%s"}\n' "$$" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"airlock proxy listening","addr":"127.0.0.1:1%s"}\n' "$$" >&2
@@ -1329,3 +1352,27 @@ for refused in "DEV_BROKER_PROXIED_GITHUB_IP=10.0.0.9" "DEV_BROKER_BROKER_BIN=${
   fi
 done
 printf 'PASS: a DEV_BROKER_PROXIED_GITHUB_IP outside loopback and a DEV_BROKER_BROKER_BIN that is no executable file are refused with exit 2 before anything is created\n'
+
+# A failed explicit migration must stop startup, including when the broker was overridden.
+migration_failure_broker="${temporary_dir}/migration-failure-broker"
+cat >"$migration_failure_broker" <<'BROKER'
+#!/usr/bin/env bash
+if [[ "${1:-}" == migrate && $# -eq 1 && -n "${BROKER_DATABASE_URL:-}" ]]; then
+  echo "fake migration: deliberate failure" >&2
+  exit 23
+fi
+echo "fake migration: serving was attempted" >&2
+exit 24
+BROKER
+chmod +x "$migration_failure_broker"
+DEV_BROKER_BROKER_BIN="$migration_failure_broker" run_instance 1 "$log1" "$docker_calls1" "$curl_calls1" "$admin_url"
+wait_for_exit 1
+if [[ "$exited_status" -eq 0 ]] \
+  || ! grep -qF "fake migration: deliberate failure" "$log1" \
+  || ! grep -qF "dev-broker: database migration failed; broker was not started" "$log1" \
+  || grep -qE 'starting broker|serving was attempted|dev-broker: ready' "$log1"; then
+  cat "$log1" >&2
+  echo "FAIL: a failed explicit migration must stop the broker before serving (exit $exited_status)" >&2
+  exit 1
+fi
+printf 'PASS: a failed explicit migration exits nonzero before the broker starts\n'
