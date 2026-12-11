@@ -1,4 +1,8 @@
 kind: Fixed
 custom:
   Issue: pr8856
-body: Keep a next change open while it carries an unresolved production failure. A Verification check read no longer completes an unperformed repair or reopens production checks on its predecessor. Newly failed checks join an open change on the same read before its last step. Corrected check-only changes can still finish without a pull request.
+body: |-
+  An open next change carrying a production failure stays open until its own pull request merges
+  or a fresh read of the change's generation passes every check its production look runs, with
+  at least one such check. Newly failed checks join an open change on the same read before its
+  last step.

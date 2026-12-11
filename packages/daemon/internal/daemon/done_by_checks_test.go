@@ -1239,10 +1239,11 @@ func productionOf(issue api.Issue) *api.CloseWaitProductionView {
 	return issue.CloseWait.Production
 }
 
-// A fresh Verification read cannot complete a production repair that has no pull request of its
-// own. The earlier daemon left it admitted; the held case starts its planner and stops that task
-// through the owner's route. Both keep the production failure and unfinished task at the read,
-// then ordinary gate registration or the owner's replan starts the repair on its own new PR.
+// A fresh generation-2 read passes a before_merge check outside the production look's set while
+// its after_merge check still has no result, so the production repair stays open. The admitted
+// case awaits gate registration; the held case stops its planner's task through the owner's route.
+// Both keep the production failure and unfinished task at the read, then ordinary gate
+// registration or the owner's replan starts the repair on its own new PR.
 func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
@@ -1269,7 +1270,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 					spec = made[0].spec
 					failure = r.seedProductionRepair()
 				},
-				issues: []doneByChecksIssueSpec{{title: doneByChecksTitle, verification: doneByChecksVerification,
+				issues: []doneByChecksIssueSpec{{title: doneByChecksTitle, verification: doneByChecksBothChecks,
 					number: doneByChecksPull, head: stepRecordsHead, mergedAs: doneByChecksMergeCommit, mergedBase: "main"}},
 			})
 			owner := &ownerStepsRig{stepRecordsRig: r.stepRecordsRig}
@@ -1337,16 +1338,24 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				t.Fatalf("the repair already has a pull request row: %+v, want none beyond the retained predecessor merge", pr)
 			}
 
-			// This result answers the separate Verification check, not the production failure.
-			// Its real Dispatch event asks for the read; releasing the outbox lets the daemon
-			// apply that read and run judgeOpenChange before any unchanged assertion below.
-			resultAt := r.awaitResultFact(r.record("pass", doneByChecksMergeCommit))
+			// This pass is of the outside-set before_merge check at the predecessor's final
+			// head; the production-look after_merge check still has no result. Its real
+			// Dispatch event asks for the fresh generation-2 read; releasing the outbox lets
+			// the daemon apply it and run judgeOpenChange before the assertions below.
+			resultAt := r.awaitResultFact(r.recordCheck(doneByChecksBeforeCheck, "pass", stepRecordsHead))
 			holdReads.Store(false)
 			read := r.awaitCloseRead(r.key, "the independent Verification result", resultAt, func(read doneByChecksRead) error {
 				if err := namesMerge(doneByChecksCheck, doneByChecksMergeCommit)(read); err != nil {
 					return err
 				}
-				return eachPasses(doneByChecksCheck)(read)
+				if err := passesAt(doneByChecksBeforeCheck, stepRecordsHead)(read); err != nil {
+					return err
+				}
+				if block, held := read.check(doneByChecksCheck); !held ||
+					block.PassStands.Answer != dispatch.PassStandsNo || block.PassStands.Reason != dispatch.PassStandsReasonNoResult {
+					return fmt.Errorf("%s answers %+v (present %t), want no for reason no_result", doneByChecksCheck, block.PassStands, held)
+				}
+				return nil
 			})
 			if read.generation != 2 {
 				t.Fatalf("the applied read was for generation %d, want the repair's generation 2", read.generation)

@@ -143,8 +143,8 @@ func newDoneByChecksRig(t *testing.T) *doneByChecksRig {
 // events on, and makes each issue of options with its documents (makeIssue). It seeds the daemon's
 // store with each as its options say (seedIssue), opens each one's pull request on GitHub and
 // publishes GitHub's opened of it, merges the one its spec names merged (mergedBeforeTheBoot),
-// boots the daemon, registers each tree's architect and registers the project's controller
-// (registerController).
+// runs options.beforeBoot when set, boots the daemon, registers each tree's architect and
+// registers the project's controller (registerController).
 func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByChecksRig {
 	t.Helper()
 	natsURL := workflowNATS(t)
@@ -1845,9 +1845,20 @@ func (g *doneByChecksGitHub) updateRefsMove(ref, before, after string, force boo
 // boots: a production failure of the predecessor, carried by change 2, and a waiting default task.
 // The gate awaits registration, so admission starts no step until the test registers it.
 // The predecessor's merged row is cleared as StartNextChange clears it, but its merge stays.
+// Dispatch learns that merge before boot, while the daemon has no consumer.
 func (r *doneByChecksRig) seedProductionRepair() record.Defect {
 	t := r.t
 	t.Helper()
+	r.publishPull(doneByChecksPull, "closed")
+	r.awaitAnswer("the predecessor merge before boot", func(answer doneByChecksAnswer) error {
+		for _, basis := range answer.ComparedWith {
+			if basis.Kind == dispatch.CheckBasisBranch && basis.Branch == "main" && (basis.Repo == "" || basis.Repo == liveRepo) &&
+				basis.MergeCommit == doneByChecksMergeCommit {
+				return nil
+			}
+		}
+		return fmt.Errorf("compared_with names no entry of branch main at merge_commit %s", doneByChecksMergeCommit)
+	})
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	pull, _ := r.standIn.pullRequest(doneByChecksPull)
