@@ -41,27 +41,30 @@ func TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError(t *testing.T) {
 	_ = client.Drain(bus.UntilGiveUp(t))
 	relay.open()
 
-	// The relay sees the abandoned dial end once it lets the dial through, and reports that end of
-	// the link it held on heldEnded, whichever way the dial went: its handshake completes and
-	// connectTrying closes the connection it made, or the handshake had already failed at nats.go's
-	// connect timeout, and nats.go closed the connection running no callback, as a first connect
-	// that failed runs none. A recovery that installed the connection instead leaves the client
-	// connected and the link open. The recovery Drain stopped has written all it writes once a
-	// "recovery cancelled" is logged: recoveries run one at a time (recover), and each writes that
-	// line last.
-	linkEnded := false
-	waitFor(t, "the abandoned dial's link to end or its connection to be installed, and the stopped recovery to end", func() bool {
+	// The relay reports whether it delivered the server's PONG before reading the abandoned
+	// dial's end. If it did, also await nats.go's DisconnectedErrCB then ClosedCB: the second
+	// "connection closed" log, after the original connection's, orders both callbacks' lines
+	// before the error read. Without PONG, a first handshake can fail at nats.go's connect timeout,
+	// which closes it with callbacks disabled, so only the link's end is needed. The fixture
+	// cannot tell when the deadline passes after the relay writes PONG but before nats.go reads
+	// it: that failed handshake runs no callbacks, and this row would give up waiting for them.
+	// A recovery that installed the connection instead leaves the client connected and the link
+	// open. The stopped recovery writes its "recovery cancelled" line last, and recoveries run
+	// one at a time (recover).
+	linkEnded, pongDelivered := false, false
+	waitFor(t, "the abandoned dial's link and any close callbacks to end or its connection to be installed, and the stopped recovery to end", func() bool {
 		if client.Connected() {
 			return true
 		}
 		if !linkEnded {
 			select {
-			case <-relay.heldEnded:
+			case pongDelivered = <-relay.heldEnded:
 				linkEnded = true
 			default:
 			}
 		}
-		return linkEnded && logs.count(name, "envoy nats recovery cancelled") > 0
+		return linkEnded && logs.count(name, "envoy nats recovery cancelled") > 0 &&
+			(!pongDelivered || logs.count(name, "envoy nats connection closed") >= 2)
 	})
 
 	if client.Connected() {
