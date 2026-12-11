@@ -874,7 +874,7 @@ func (refusingQueries) Embed(context.Context, []string, embed.InputType) ([][]fl
 func (w *setSearchWorld) recordOfASearch(t *testing.T, what, target string) storedSearchRecord {
 	t.Helper()
 	id := searchIDOf(t, what, serveSearch(w.handler, searchAs(target, "alice", "dispatch/1.4.0 (vector-set-record)")))
-	w.served.detached.wait()
+	w.served.detached.Wait()
 	return oneSearchRecord(t, w.database, "id = $1::uuid", id)
 }
 

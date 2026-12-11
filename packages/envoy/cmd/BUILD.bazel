@@ -27,6 +27,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-grant:all_files",
         "//packages/envoy/cmd/dispatch-migrate:all_files",
         "//packages/envoy/cmd/dispatch-modules:all_files",
+        "//packages/envoy/cmd/dispatch-readme-guard:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
         "//packages/envoy/cmd/github-native-cost:all_files",

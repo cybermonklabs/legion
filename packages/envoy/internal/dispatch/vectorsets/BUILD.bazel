@@ -4,6 +4,7 @@ go_library(
     name = "vectorsets",
     srcs = [
         "counts.go",
+        "doc.go",
         "drop.go",
         "indexes.go",
         "marks.go",

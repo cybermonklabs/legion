@@ -11,22 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// This file is where an owner's windows meet the vector sets (dispatch://INFRA-5538, migration
-// 20261130135509_embedding_sets). The embeddings table holds the set main reads, text version 1,
-// and owes an owner its windows through the owner's windows_owed_at. Every other set lives in
-// embedding_set_rows and owes an owner its windows through a mark in embedding_windows_owed: one
-// mark per set and owner, with a generation that each new mark of the owner takes again. The
-// trigger on the four state tables marks an owner for every live set of the new store whenever a
-// write sets its windows_owed_at, whichever build made the write; a retitle, a rename and the
-// backfill at a set's registration mark owners windows_owed_at says nothing of
-// (embedding_windows_owe_issue, api's renameArtifactTo, MarkSetWindowOwners).
-//
-// One write of an owner's windows (windowsStatement) writes every set that is owed them: the
-// embeddings store's set as main writes it, and each set of the new store holding a mark of the
-// owner when the writer's read step read it (readWindowTargets), at that set's text version. It
-// deletes exactly the marks it read, by generation, so a mark made after the read is left for the
-// next write.
-
 // owedSet is one set of the new store that held a mark of an owner when a window writer's read
 // step read it: the set, the text version its windows embed, and the generation of the mark read,
 // which the write deletes and which no later mark of the owner holds.

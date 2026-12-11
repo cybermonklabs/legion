@@ -28,10 +28,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"total and kinds. last_move is present once search has moved from one vector set to the next: the " +
 			"moment of the newest move (moved_at), each set's identity and text version (from, to), and at that " +
 			"moment the next set's lacking and failed items (to_lacking, to_failed) and the current set's failed " +
-			"items (from_failed). Every number comes from counts the writes keep, read in one snapshot, under a " +
-			"10 s statement_timeout. A statement that runs past it counts nothing and answers 503 " +
-			"SEARCH_COVERAGE_TIMEOUT; until the server's first fill of the counts since they were made has ended, " +
-			"and while the current embedder's vector set is a new set that is not filled yet, the route answers " +
+			"items (from_failed). Every number comes from counts the writes keep, read in one transaction " +
+			"snapshot, with each statement under a 10 s statement_timeout. A statement that runs past it counts " +
+			"nothing and answers 503 SEARCH_COVERAGE_TIMEOUT; until the server's first fill of the counts has " +
+			"ended, or while the current embedder's new vector set is not filled, the route answers " +
 			"503 SEARCH_COVERAGE_NOT_FILLED; and with more than 100,000 rows of writes not yet folded into the " +
 			"counts it answers 503 SEARCH_COVERAGE_FOLD_BEHIND. Each is to be asked again later.",
 		Handler:  s.searchCoverage,

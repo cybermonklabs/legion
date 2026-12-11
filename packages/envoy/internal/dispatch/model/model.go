@@ -1151,22 +1151,24 @@ type SearchFilters struct {
 	UpdatedSince string `json:"updated_since,omitempty"`
 }
 
-// SearchCoverage is how much of what meaning search covers has a current vector in the vector set
-// of the configured current embedder (INFRA-393, GET /api/v1/search/coverage and GET
-// /api/v2/search-coverage). Identity is that embedder's identity (embed.Embedder.Identity), Place
-// ("bedrock", "azure", or "dev" for the local harness's own embedder, which no deployment runs)
-// and Model are read from it; all three are null when no embedder is configured, and then nothing
-// is current.
+// SearchCoverage reports meaning search's coverage at GET /api/v1/search/coverage and
+// GET /api/v2/search-coverage. Identity is the configured current embedder's identity
+// (embed.Embedder.Identity); Place ("bedrock", "azure", or "dev" for a local harness) and Model
+// are read from it. All three are null with no embedder, and then nothing is current.
 //
-// Kinds and Total cover what the index holds; NotIndexed names what it does not, so a reader
-// can tell a kind that is covered and complete from one nothing indexes at all. They count the
-// configured current embedder's vector set alone (dispatch://INFRA-5538, RC4), as they counted the
-// configured identity's vectors before a set had a next one.
+// Kinds and Total count the configured current embedder's vector set alone, even after search
+// moves to the next set. NotIndexed names kinds neither search leg indexes, outside those totals,
+// so a covered kind with nothing lacking is distinct from one nothing indexes.
 //
-// Next counts the next vector set alone, the one a next embedder configured beside the current one
-// fills, and is absent with no next embedder. LastMove is the record of the newest move of search
-// from one set to the next, absent before any. Both are members of the report itself, never of
-// Kinds, so a reader of the fields above reads them as it did.
+// Next is present only with a next embedder configured: its identity, place, model, text_version,
+// size, filled, total and kinds count that set alone. LastMove is present after a move: moved_at
+// is the newest move's time, from and to each name an identity and text_version, and to_lacking,
+// to_failed and from_failed are those counts when the move was recorded. Both are top-level
+// members, never members of Kinds.
+//
+// The report reads kept counts at one transaction snapshot. Either coverage route returns
+// 503 SEARCH_COVERAGE_NOT_FILLED before the first counts fill ends or while the configured
+// current embedder's new set is not filled, rather than returning incomplete counts.
 type SearchCoverage struct {
 	Identity   *string                    `json:"identity"`
 	Place      *string                    `json:"place"`
@@ -1178,14 +1180,12 @@ type SearchCoverage struct {
 	LastMove   *SearchCoverageMove        `json:"last_move,omitempty"`
 }
 
-// SearchCoverageNext is SearchCoverage's count of the next vector set (dispatch://INFRA-5538,
-// RC4): the next embedder's identity, with its place and model read from it as SearchCoverage's
-// are, the text version its passages and issues are embedded at (1 or 2), the size of its vectors,
-// whether it is filled (its indexes stand, every owner of it was marked and has its windows, it
-// holds a row of every issue, and its counts were folded since; a set once filled stays filled),
-// and its Total and Kinds, counted from its own vectors alone as SearchCoverage's are from the
-// current set's. Search moves to it by itself once it is filled with nothing lacking and no more
-// items failed than the current set has.
+// SearchCoverageNext counts the next embedder's vector set. Its identity determines Place and
+// Model; TextVersion is 1 or 2, and Size is the vector width. Filled requires a recorded fill and
+// valid indexes. The fill records that every owner was marked and has its windows, every issue
+// has a row, and the counts were folded. That record stays, but Filled becomes false while a
+// required index is missing or invalid. Total and Kinds count this set's vectors alone.
+// Search moves to it only when the move's remaining coverage checks pass (vectorsets.Move).
 type SearchCoverageNext struct {
 	Identity    string               `json:"identity"`
 	Place       string               `json:"place"`
@@ -3058,8 +3058,8 @@ const (
 	SessionAnswerKindDeclined = "declined"
 )
 
-// SessionAnswer relations: what an item is to the session Dispatch delivered it to, spelled as
-// SESSION_ANSWER_RELATIONS in packages/contracts/src/dispatch-api.ts spells them.
+// SessionAnswer relations tell what an item is to the session that received it.
+// packages/contracts/src/dispatch-api-limits.ts defines SESSION_ANSWER_RELATIONS.
 // answered_your_ask, declined_your_ask and replied_on_your_ask are for a session that owns the
 // ask: it wrote the ask or follows it (ask_followers). Any other session the same answer or
 // decline reached reads answered_an_ask or declined_an_ask.

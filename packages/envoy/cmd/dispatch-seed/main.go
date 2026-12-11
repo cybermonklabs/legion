@@ -34,6 +34,7 @@
 // --next-set-size adds the step next-set (writeNextSet): a next vector set of the new store at
 // that size, --next-set-filled of its vectors written (default 0.5), and with --next-set-moved a
 // move of search to it recorded.
+// --plan refuses all three --next-set flags.
 package main
 
 import (

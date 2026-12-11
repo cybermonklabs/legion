@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -120,7 +121,7 @@ type serverSearchState struct {
 	termStats singleflight.Group
 	// readWorkers is an optional test barrier for read stages that can outlive their request.
 	// A nil barrier leaves their scheduling and the production path unchanged.
-	readWorkers *backgroundWork
+	readWorkers *duty.Work
 	// relatedRecordRetrying is how many records being retried in the background (retryRecord:
 	// related_checks and near_copy_checks rows, run as detached work) hold or wait on a pool
 	// connection right now, at most relatedRecordRetryLimit.

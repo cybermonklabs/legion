@@ -7,6 +7,23 @@
 // content links to, and every node that links to the issue or to its own content.
 // References whose target is absent stay stored but are absent from closures and referenced-by
 // results.
+//
+// # Windows owed to vector sets
+//
+// The embeddings table holds its windows at text version 1 and owes an owner its windows through
+// windows_owed_at. Each set in embedding_set_rows instead holds one embedding_windows_owed mark
+// per owner, with a new generation for every renewed mark. The trigger on the four state tables
+// marks an owner for every live set whenever a write sets windows_owed_at, whichever build made
+// the write. A retitle, a rename and [MarkSetWindowOwners] can mark owners independently of that
+// marker (embedding_windows_owe_issue and api's renameArtifactTo).
+//
+// One statement, windowsStatement, writes an owner's windows in every set the read step found
+// owed them, at each set's text version. It deletes exactly the mark generations it read, so a
+// mark made after the read remains owed. A write for marks alone leaves the embeddings store's
+// windows unchanged (readWindowTargets).
+//
+// itemblocks.PassageContext defines each text version's owner context. Window ids and covered
+// blocks depend on the blocks, not that context, so the ids stay the same across sets.
 package refs
 
 import (

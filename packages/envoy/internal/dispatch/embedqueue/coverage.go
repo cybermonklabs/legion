@@ -1059,6 +1059,9 @@ var notIndexedPositions = func() map[string]int {
 // from pg_stat_user_tables over a weekday hour of the agents' peak load.
 const coverageDeltaBound = 100000
 
+// CoverageDeltaBound returns the most unfolded delta rows the search coverage report reads.
+func CoverageDeltaBound() int { return coverageDeltaBound }
+
 // ErrCoverageNotFilled is what Coverage answers while no fill of the coverage counts has ended
 // since the migration that made them (search_coverage_filled holds no row): the counts loop fills
 // them in the background after the server listens (RunCounts), and until a fill ends the counts

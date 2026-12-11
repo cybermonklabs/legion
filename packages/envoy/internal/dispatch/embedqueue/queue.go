@@ -1,21 +1,27 @@
 // Package embedqueue durably retries the model service's embedding calls for Dispatch's meaning
-// search, on whichever place (Bedrock or Azure AI Foundry) the deployment configures. A write's
-// AFTER INSERT/UPDATE trigger (0073-0077, and 0140's on a new version of an issue's spec) upserts a
-// pending row into embeddings with the latest text and a hash of it in the same transaction as the
-// write, and announces it on dispatch_embeddings (0151); this package's scan loop, woken by that
-// announcement, embeds whatever that enqueue left pending, with the same claim-then-retry shape as
-// the event outbox
-// (internal/dispatch/outbox): a write never fails because the embedder did, since the model
-// service is never called inside the enqueueing transaction. A text with nothing to embed
-// (nothingToEmbed) is settled with no vector and no model call instead. The coverage pass
-// (coverage.go) adds what no trigger saw - items written before the triggers existed or with them
-// off - and, once the configured embedder has answered, drops vectors another model or place
-// made, so the server keeps meaning search's coverage itself. Every server process runs both, but
-// only a process whose embedder has the one active identity (active.go) embeds or drops anything,
-// so two processes configured with different embedders do not undo each other's work. Each runs
-// for one vector set (Deps.Set): the embeddings store's, whose rows and statements are main's, or a
-// set of the new store (embedding_set_rows), whose statements are main's rendered for that set
-// alone, and cmd/dispatch runs one queue for each set it is configured with.
+// search, at the place the deployment configures. The write-time triggers enqueue pending text
+// and its hash in the same transaction as the write and announce it on dispatch_embeddings.
+// The scan loop follows the event outbox's claim-then-retry shape: a write never fails because
+// the embedder did, since the model service is never called inside that transaction. Text with
+// nothing to embed is settled without a vector or a model call.
+//
+// cmd/dispatch runs one queue and coverage pass per configured vector set (Deps.Set), after the
+// process registers. The embeddings store uses embedder_active coordination: only processes
+// configured for its active identity embed, drop vectors or reserve tokens there. Each set in
+// embedding_set_rows fixes its identity, and every process configured with that set fills it.
+// A queue's row claims keep different processes off each other's work without a lease.
+//
+// The coverage pass supplies issue rows no trigger saw. A set of embedding_set_rows has no
+// identity-replacement step: recheckSetCoverage adds and repairs its issue rows at that set's
+// text version, settles empty dead rows, and records issues_filled_at once none need repair.
+// It records no issue inputs and reads no closing coverage report. Window rows belong to the
+// block index, not this pass. The current queue's maintainSets builds missing indexes, marks
+// unmarked sets' owners and drops unnamed sets at each recheck. reserveTokens documents the
+// shared per-identity token buckets, including two sets on the same Azure deployment.
+//
+// RunCounts keeps both stores' coverage counts and runs vectorsets.Move after each fold in a
+// process configured with a current and a next embedder. Its fold, fill and recount take turns
+// under vectorsets.CountsLock rather than a process lease; counts.go defines their periods.
 package embedqueue
 
 import (
@@ -99,10 +105,11 @@ type Deps struct {
 	Wake <-chan struct{}
 	// Clock is the time the queue's own timers, waits and stamps run on: the scan loop's one
 	// timer and its gap (duty.WokenLoop.Clock), the floor a scan pass holds its due time to
-	// (scanPass), the pauses between batches and after a throttle (scan), the pace's wait and
-	// a reservation's wait on the shared token budget (waitOutDebt), each Embed call's bound
-	// (embed.Bounded), a claim's age (claimRenewal), the moment a failed row's retry is counted
-	// from (retryRows), and the coverage loop's wait for its next identity recheck (runCoverage).
+	// (scanPass), the pauses between batches and after a throttle (scan), the pace's limiter and its
+	// wait (Paced) and a reservation's wait on the shared token budget (waitOutDebt), each Embed
+	// call's bound (embed.Bounded), a claim's age (claimRenewal), the moment a failed row's retry
+	// is counted from (retryRows), and the coverage loop's wait for its next identity recheck
+	// (runCoverage).
 	// clock.Real() when nil; a test sets a clocktest.Fake, whose timers fire only where the test
 	// moves it. No deployment sets it. The times the database stamps itself - a claim's
 	// next_attempt_at, pending_since, embedded_at - are its own clock's, which no fake reaches,
@@ -155,14 +162,15 @@ func (d Deps) clock() clock.Clock {
 
 // Paced returns d with its embedder paced: d keeps an embed.RateLimitedEmbedder around Embedder,
 // each of whose calls the queue bounds at callBound (embed.Bounded), as its pace (Deps.pace),
-// which every Embed call the queue makes goes through (embedDocuments). The bound runs on d's
-// clock (Deps.Clock) as Paced finds it, so a test sets Clock before it calls Paced. Embedder stays
-// as given: the queue reads only its Identity and Limits, which the pace answers the same. A
-// wrapper of the embedder (metrics, tracing) goes in Embedder before Paced, so it sits inside the
-// pace and sees every call. A nil Embedder stays nil, so Run still starts nothing for it.
+// which every Embed call the queue makes goes through (embedDocuments). The bound, the pace's
+// limiter and the pace's wait run on d's clock (Deps.Clock) as Paced finds it, so a test sets
+// Clock before it calls Paced. Embedder stays as given: the queue reads only its Identity and
+// Limits, which the pace answers the same. A wrapper of the embedder (metrics, tracing) goes in
+// Embedder before Paced, so it sits inside the pace and sees every call. A nil Embedder stays nil,
+// so Run still starts nothing for it.
 func (d Deps) Paced() Deps {
 	if d.Embedder != nil {
-		d.pace = embed.NewRateLimitedEmbedder(embed.Bounded(d.Embedder, callBound, d.clock()))
+		d.pace = embed.NewRateLimitedEmbedder(embed.Bounded(d.Embedder, callBound, d.clock()), d.clock())
 	}
 	return d
 }
@@ -201,17 +209,17 @@ func (p *proof) answered() <-chan struct{} {
 // pace holds. Right before the call goes out - before the pace when it has no wait, and at the
 // end of the wait when it has one - the claim is renewed if it is due, or if the call, run to
 // callBound, could otherwise end with it too old (renew, needing callBound plus callSlack). A nil
-// renewal (a call that holds no claim) waits without renewing. The pace's wait and the call's
-// bound run on the queue's clock (Deps.Clock).
+// renewal (a call that holds no claim) waits without renewing. The pace's limiter, its wait and
+// the call's bound run on the queue's clock (Deps.Clock).
 func (d Deps) embedDocuments(ctx context.Context, texts []string, renewal *claimRenewal) ([][]float32, error) {
 	var vectors [][]float32
 	var err error
 	renewal.renew(ctx, callBound+callSlack)
 	if d.pace != nil {
-		vectors, err = d.pace.EmbedAfter(ctx, texts, embed.InputDocument, func(ctx context.Context, wait time.Duration) bool {
+		vectors, err = d.pace.EmbedAfter(ctx, texts, embed.InputDocument, func(ctx context.Context, wait time.Duration) error {
 			waitOutDebt(ctx, d.clock(), wait, renewal)
 			renewal.renew(ctx, callBound+callSlack)
-			return ctx.Err() == nil
+			return ctx.Err()
 		})
 	} else {
 		vectors, err = embed.Bounded(d.Embedder, callBound, d.clock()).Embed(ctx, texts, embed.InputDocument)
@@ -377,11 +385,12 @@ func scanPass(ctx context.Context, deps Deps) time.Time {
 // scan drains what is immediately eligible right now: batch after batch while each comes back
 // full, so a burst (a bulk import, a coverage pass) is drained at batchPause's pace rather than a
 // batch per scan. While the model service is throttling it backs off the whole batch cadence (not
-// just the rows it just saw) by retryInterval plus batchBackoff before each next batch, inside the
-// scan, so wakes arriving meanwhile cannot hurry the next call to a provider that has already
-// said to slow down. Each pause runs on the queue's clock (Deps.Clock) and ends early once ctx
-// ends: a cancelled Run should stop promptly, not finish out its pacing delay.
+// just the rows it just saw) by retryInterval plus batchBackoff's wait before each next batch,
+// inside the scan, so wakes arriving meanwhile cannot hurry the next call to a provider that has
+// already said to slow down. Each pause runs on the queue's clock (Deps.Clock) and ends early once
+// ctx ends: a cancelled Run should stop promptly, not finish out its pacing delay.
 func scan(ctx context.Context, deps Deps) {
+	throttledBackoff := batchBackoff(rand.Int64N)
 	consecutiveThrottles := 0
 	for {
 		succeeded, failed, blocked, throttled, err := ProcessBatch(ctx, deps)
@@ -391,7 +400,7 @@ func scan(ctx context.Context, deps Deps) {
 		}
 		if throttled {
 			consecutiveThrottles++
-			if deps.clock().Sleep(ctx, retryInterval+batchBackoff(consecutiveThrottles)) != nil {
+			if deps.clock().Sleep(ctx, retryInterval+throttledBackoff.Wait(consecutiveThrottles)) != nil {
 				return
 			}
 			continue
@@ -406,12 +415,15 @@ func scan(ctx context.Context, deps Deps) {
 	}
 }
 
-// batchBackoff is the whole-batch-cadence pause after consecutive throttled batches: the same
-// doubling schedule retry.Delay already gives individual rows, plus up to 50% jitter so many
-// callers backing off from the same throttle event do not all retry in lockstep.
-func batchBackoff(consecutiveThrottles int) time.Duration {
-	base := retry.Delay(consecutiveThrottles)
-	return base + time.Duration(rand.Int64N(int64(base)/2+1))
+// batchBackoff is the schedule of the whole-batch-cadence pause after consecutive throttled
+// batches, read by attempt: the nth throttle in a row waits Wait(n). Its ceilings are retry.Delay's,
+// retry.BaseDelay doubling to retry.MaxDelay, the schedule individual rows retry on, so a
+// throttle episode backs the batch cadence off as fast and as far as a failing row's retries; to
+// each it adds a draw of up to half of it again (both ends included), so many callers backing off
+// from the same throttle event do not all retry in lockstep, at the cost of at most half a wait
+// more. draw is that draw's source, rand.Int64N in production (scan); a test hands in a stub.
+func batchBackoff(draw func(n int64) int64) retry.Backoff {
+	return retry.Backoff{Base: retry.BaseDelay, Cap: retry.MaxDelay, Jitter: retry.AddUpToCeilingOver(2, draw)}
 }
 
 type pendingRow struct {

@@ -62,6 +62,7 @@ go_test(
         "next_set_test.go",
         "nothingtoembed_test.go",
         "pace_claim_test.go",
+        "queue_backoff_test.go",
         "queue_test.go",
         "recount_gap_draw_test.go",
         "vector_set_writers_census_test.go",

@@ -1,19 +1,3 @@
-// Package vectorsets is Dispatch's catalog of vector sets (dispatch://INFRA-5538, RC4; migration
-// 20261130135509_embedding_sets): which set each configured embedder fills and which set search
-// reads, each set's own indexes, and its counts after a load that fired no trigger.
-//
-// A vector set is one embedder identity's vectors of one text version at one size. Two stores hold
-// them. The embeddings table holds the one set main reads, text version 1 at 1,536 dimensions,
-// whose identity is embedder_active's, and its statements, its indexes and its counts are main's.
-// embedding_set_rows holds every other set, each named in embedding_sets by its identity and its
-// text version, each with indexes of its own that this package builds at run time
-// (IndexStatements, BuildIndexes), since a set's size is known only once a process names it.
-//
-// A process registers at boot (Register): each configured embedder becomes a key (its identity,
-// its text version, its size), and each key a catalog row. It keeps what it registered, and
-// whether search has moved from its current set to its next one, behind an atomic pointer (Sets,
-// State), which Reload reads again from the catalog; a search reads one Snapshot of it, the set
-// it reads with that set's embedder and floor.
 package vectorsets
 
 import (

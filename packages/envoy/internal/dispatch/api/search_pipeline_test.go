@@ -204,7 +204,7 @@ func recordedPipelineVersion(t *testing.T, what string, setup vectorsets.Setup) 
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: database, vectorSets: sets, buildCommit: searchPipelineCommit})
 	id := searchIDOf(t, "a search of "+what, serveSearch(handler, searchAs("/api/v1/search?q=lighthouse", "alice", "")))
-	served.detached.wait()
+	served.detached.Wait()
 	return oneSearchRecord(t, database, "id = $1::uuid", id).PipelineVersion
 }
 
@@ -292,7 +292,7 @@ func TestASearchRecordsThePipelineVersionOfItsServer(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{buildCommit: commit, embedder: &fakeEmbedder{}})
 	createInteractionIssue(t, handler, "PIPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	id := searchIDOf(t, "a search on a stamped server", serveSearch(handler, searchAs("/api/v1/search?q=lighthouse", "alice", "")))
-	served.detached.wait()
+	served.detached.Wait()
 	record := oneSearchRecord(t, database, "id = $1::uuid", id)
 	want := searchPipelineVersion(searchPipelineInputs{
 		BuildCommit: commit, EmbedderIdentity: embed.BedrockModel, EmbedderSize: embed.DefaultDimension,

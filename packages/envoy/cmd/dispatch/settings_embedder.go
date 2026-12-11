@@ -4,11 +4,18 @@ var _ = declareSettingGroup(settingGroup{
 	Order: 100,
 	Settings: []setting{
 		{Name: "DISPATCH_EMBEDDER", Default: "`bedrock`", Required: "no",
-			Description: "Where meaning search's current embedder reaches its model: `bedrock` (AWS Bedrock, which serves Cohere Embed v4, on the AWS SDK's own region and credentials, and with no region search is keyword-only) or `azure` (Azure AI Foundry, which serves the model of the deployment that `DISPATCH_AZURE_EMBED_DEPLOYMENT` names, configured by the `DISPATCH_AZURE_EMBED_*` settings and by the shared Azure sign-in, which `DISPATCH_ANSWERER=azure` reads too). `bedrock` refuses each `DISPATCH_AZURE_EMBED_*` setting, except `DISPATCH_AZURE_EMBED_KEY` beside `DISPATCH_NEXT_EMBEDDER=azure`. Search reads the current embedder's vectors until it moves to the vectors of a next embedder (`DISPATCH_NEXT_EMBEDDER`). The size of the current embedder's vectors, the text that it embeds and its floor are `DISPATCH_EMBED_SIZE`, `DISPATCH_EMBED_TEXT_VERSION` and `DISPATCH_EMBED_FLOOR`."},
+			Description: "Where meaning search's current embedder reaches its model: `bedrock` (AWS Bedrock, which serves Cohere Embed v4, on the AWS SDK's own region and credentials, and with no region search is keyword-only) or `azure` (Azure AI Foundry, which serves the model of the deployment that `DISPATCH_AZURE_EMBED_DEPLOYMENT` names, configured by the `DISPATCH_AZURE_EMBED_*` settings and by the shared Azure sign-in, which `DISPATCH_ANSWERER=azure` reads too). `bedrock` refuses each `DISPATCH_AZURE_EMBED_*` setting, except `DISPATCH_AZURE_EMBED_KEY` beside `DISPATCH_NEXT_EMBEDDER=azure`. Search reads the current embedder's vectors until it moves to the vectors of a next embedder (`DISPATCH_NEXT_EMBEDDER`). The size of the current embedder's vectors, the text that it embeds and its floor are `DISPATCH_EMBED_SIZE`, `DISPATCH_EMBED_TEXT_VERSION` and `DISPATCH_EMBED_FLOOR`." +
+				" Different processes can use different embedder settings during a release. Each process fills the " +
+				"vector sets of its own embedders, and a set is dropped only when no live process names it. In the " +
+				"`embeddings` table, only processes configured for the active embedder identity run the embedding " +
+				"queue. If the model service or Entra does not answer, Dispatch still starts. Search returns keyword " +
+				"results and marks the fallback. The embedding queue retries."},
 		{Name: "DISPATCH_AZURE_EMBED_ENDPOINT", Required: "when `DISPATCH_EMBEDDER` is `azure`",
 			Description: "The base URL the embeddings route is appended to, such as `https://<resource>.services.ai.azure.com/models`: an absolute https URL with a host and no query or fragment. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 		{Name: "DISPATCH_AZURE_EMBED_DEPLOYMENT", Default: "`embed-v-4-0`", Required: "no",
-			Description: "Name of the deployment the endpoint serves, sent as the model of each passage's request, and of each query's unless `DISPATCH_AZURE_EMBED_QUERY_DEPLOYMENT` is set; the vectors' identity names it."},
+			Description: "Name of the deployment the endpoint serves, sent as the model of each passage's request, and of each query's unless `DISPATCH_AZURE_EMBED_QUERY_DEPLOYMENT` is set; the vectors' identity names it." +
+				" Use a new deployment name when changing the Azure model. Stored vectors identify the deployment, " +
+				"not the model it serves."},
 		{Name: "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", Required: "when `DISPATCH_EMBEDDER` is `azure`",
 			Description: "The deployment's tokens-per-minute quota, a positive integer; background embedding takes two thirds of it, leaving the rest to search queries."},
 		{Name: "DISPATCH_AZURE_EMBED_KEY", File: true, Required: "when `DISPATCH_EMBEDDER` or `DISPATCH_NEXT_EMBEDDER` is `azure` and the keyless sign-in is unset",
