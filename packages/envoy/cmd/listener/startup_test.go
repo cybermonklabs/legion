@@ -876,8 +876,9 @@ func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
 	grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool { return slices.Contains(reads, subject) })
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
+	bustest.ProvisionURL(t, granted.AdminURL, 1)
 	// The child takes its seed in its own environment; nothing in this process reads it.
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
