@@ -175,44 +175,51 @@ func (g *Gate) Acquire(ctx context.Context, orderAt time.Time, key string) (func
 		}
 		return g.makeRelease(), nil
 	}
-	g.nextSeq++
-	w := &waiter{
-		orderAt: orderAt,
-		key:     key,
-		seq:     g.nextSeq,
-		index:   -1,
-		ready:   make(chan struct{}),
-	}
-	heap.Push(&g.waiters, w)
-	waiting := len(g.waiters)
-	onQueued := g.onQueued
+	ticket := g.queueLocked(orderAt, key)
+	waiting, onQueued := len(g.waiters), g.onQueued
 	g.mu.Unlock()
 	if onQueued != nil {
 		onQueued(key, waiting)
 	}
+	return ticket.Wait(ctx)
+}
 
-	select {
-	case <-w.ready:
-		if ctx.Err() != nil {
-			// Context canceled at the same moment the slot was granted; hand it right back so
-			// canceled work never consumes a slot.
-			g.releaseOne()
-			return nil, ctx.Err()
-		}
-		return g.makeRelease(), nil
-	case <-ctx.Done():
-		g.mu.Lock()
-		if w.granted {
-			g.mu.Unlock()
-			g.releaseOne()
-			return nil, ctx.Err()
-		}
-		if w.index >= 0 {
-			heap.Remove(&g.waiters, w.index)
-		}
-		g.mu.Unlock()
-		return nil, ctx.Err()
+// Queue registers one materialization request without waiting for its slot.
+// The caller must eventually Wait or Cancel the ticket. A held dispatcher can
+// register its bounded claim set in due order and still report lag while the
+// oldest ticket waits, without starting a goroutine for each queued request.
+func (g *Gate) Queue(ctx context.Context, orderAt time.Time, key string) (*Ticket, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	g.mu.Lock()
+	ticket := g.queueLocked(orderAt, key)
+	granted, active, waiting := ticket.granted, g.active, len(g.waiters)
+	onAdmit, onQueued := g.onAdmit, g.onQueued
+	g.mu.Unlock()
+	if granted && onAdmit != nil {
+		onAdmit(key, active)
+	} else if !granted && onQueued != nil {
+		onQueued(key, waiting)
+	}
+	return ticket, nil
+}
+
+func (g *Gate) queueLocked(orderAt time.Time, key string) *Ticket {
+	g.nextSeq++
+	ticket := &Ticket{
+		gate: g, orderAt: orderAt, key: key, seq: g.nextSeq,
+		index: -1, ready: make(chan struct{}),
+	}
+	if !g.paused && g.active < g.limit && len(g.waiters) == 0 {
+		ticket.granted = true
+		g.active++
+		g.peak = max(g.peak, g.active)
+		close(ticket.ready)
+	} else {
+		heap.Push(&g.waiters, ticket)
+	}
+	return ticket
 }
 
 func (g *Gate) makeRelease() func() {
@@ -238,7 +245,7 @@ func (g *Gate) releaseOne() {
 func (g *Gate) wakeLocked() []admittedNote {
 	var notes []admittedNote
 	for !g.paused && g.active < g.limit && len(g.waiters) > 0 {
-		w := heap.Pop(&g.waiters).(*waiter)
+		w := heap.Pop(&g.waiters).(*Ticket)
 		w.granted = true
 		g.active++
 		if g.active > g.peak {
@@ -250,16 +257,63 @@ func (g *Gate) wakeLocked() []admittedNote {
 	return notes
 }
 
-type waiter struct {
-	orderAt time.Time
-	key     string
-	seq     uint64
-	index   int
-	granted bool
-	ready   chan struct{}
+// Ticket owns one queued or granted materialization slot. Ready is a scheduling
+// signal, not an attempt start. Cancel and the release returned by Wait are the
+// same idempotent operation, including cancellation racing a grant.
+type Ticket struct {
+	gate     *Gate
+	orderAt  time.Time
+	key      string
+	seq      uint64
+	index    int
+	granted  bool
+	canceled bool
+	ready    chan struct{}
+	once     sync.Once
 }
 
-type waiterHeap []*waiter
+func (t *Ticket) Ready() <-chan struct{} { return t.ready }
+
+func (t *Ticket) Wait(ctx context.Context) (func(), error) {
+	select {
+	case <-t.ready:
+		if err := ctx.Err(); err != nil {
+			t.Cancel()
+			return nil, err
+		}
+		t.gate.mu.Lock()
+		canceled := t.canceled
+		t.gate.mu.Unlock()
+		if canceled {
+			return nil, context.Canceled
+		}
+		return t.Cancel, nil
+	case <-ctx.Done():
+		t.Cancel()
+		return nil, ctx.Err()
+	}
+}
+
+func (t *Ticket) Cancel() {
+	t.once.Do(func() {
+		g := t.gate
+		g.mu.Lock()
+		t.canceled = true
+		granted := t.granted
+		if !granted {
+			if t.index >= 0 {
+				heap.Remove(&g.waiters, t.index)
+			}
+			close(t.ready)
+		}
+		g.mu.Unlock()
+		if granted {
+			g.releaseOne()
+		}
+	})
+}
+
+type waiterHeap []*Ticket
 
 func (h waiterHeap) Len() int { return len(h) }
 func (h waiterHeap) Less(i, j int) bool {
@@ -276,7 +330,7 @@ func (h waiterHeap) Swap(i, j int) {
 	h[i].index, h[j].index = i, j
 }
 func (h *waiterHeap) Push(x any) {
-	w := x.(*waiter)
+	w := x.(*Ticket)
 	w.index = len(*h)
 	*h = append(*h, w)
 }

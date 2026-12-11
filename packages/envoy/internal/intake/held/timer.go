@@ -24,10 +24,18 @@ var ErrBodyAbsent = errors.New("held delivery body absent")
 const ConcurrentTriesPerRoute = 8
 const refreshInterval = time.Minute / 2
 
-// AdmitFunc gates materialization of one held attempt before leader reread, attempt timeout or
-// retry-count changes. While AdmitFunc blocks, the claim remains not started for lag reporting.
-// The returned release callback must be idempotent.
-type AdmitFunc func(ctx context.Context, route delivery.Route, due time.Time, key string) (release func(), err error)
+// Admission is one registered materialization slot. Its readiness is not an
+// attempt start. Wait returns an idempotent release; Cancel also removes a
+// queued ticket or returns a granted slot when the serving lease ends.
+type Admission interface {
+	Ready() <-chan struct{}
+	Wait(context.Context) (func(), error)
+	Cancel()
+}
+
+// AdmitFunc registers without blocking, so all eight bounded claims can wait
+// while the route dispatcher continues observing lag and lease cancellation.
+type AdmitFunc func(ctx context.Context, route delivery.Route, due time.Time, key string) (Admission, error)
 
 type releaseKey struct{}
 
@@ -188,7 +196,15 @@ func (t *Timer) Pass(ctx context.Context) (Report, error) {
 					var release func()
 					var err error
 					if t.config.Admit != nil {
-						release, err = t.config.Admit(ctx, routeName(route), c.due.time(), c.id.key())
+						var admission Admission
+						admission, err = t.config.Admit(ctx, routeName(route), c.due.time(), c.id.key())
+						if admission != nil {
+							if err == nil {
+								release, err = admission.Wait(ctx)
+							} else {
+								admission.Cancel()
+							}
+						}
 					}
 					if err == nil {
 						var r storedRecord
@@ -286,27 +302,75 @@ func (t *Timer) try(ctx context.Context, r storedRecord, release func()) (bool, 
 }
 
 type attemptJob struct {
-	claim        claim
-	record       storedRecord
-	needsPrepare bool
+	claim   claim
+	record  storedRecord
+	release func()
 }
+
+type pendingAttempt struct {
+	claim     claim
+	admission Admission
+}
+
+func (p *pendingAttempt) ready() bool {
+	if p.admission == nil {
+		return true
+	}
+	select {
+	case <-p.admission.Ready():
+		return true
+	default:
+		return false
+	}
+}
+
+func oldestPending(pending *[ConcurrentTriesPerRoute]pendingAttempt) int {
+	oldest := -1
+	for i := range pending {
+		c := &pending[i].claim
+		if c.owner == 0 {
+			continue
+		}
+		if oldest < 0 || c.due.before(pending[oldest].claim.due) ||
+			c.due == pending[oldest].claim.due && c.id.less(pending[oldest].claim.id) {
+			oldest = i
+		}
+	}
+	return oldest
+}
+
 type tryResult struct {
 	claim claim
 	err   error
 }
 
-// A route owns ONE serial preparation/start dispatcher, eight publication
-// workers, and its own independent refresher. A stalled GitHub read, refresh,
-// or publication cannot occupy a Slack slot or block its scheduler.
+// A route registers at most eight tickets in due order. Its one dispatcher
+// performs leader preparation and actual starts in that order, while eight
+// independent workers map/publish and release materialization before network I/O.
 func (t *Timer) runRoute(ctx context.Context, owner uint64, route uint8) error {
 	if err := t.refreshRoute(ctx, route, true); err != nil {
 		return err
 	}
 	working, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
-	defer func() { cancel(); workers.Wait() }()
 	jobs := make(chan attemptJob, ConcurrentTriesPerRoute)
 	results := make(chan tryResult, ConcurrentTriesPerRoute)
+	var pending [ConcurrentTriesPerRoute]pendingAttempt
+	defer func() {
+		cancel()
+		for i := range pending {
+			if pending[i].admission != nil {
+				pending[i].admission.Cancel()
+			}
+		}
+		workers.Wait()
+		close(jobs)
+		for job := range jobs {
+			if job.release != nil {
+				job.release()
+			}
+		}
+	}()
 	for range ConcurrentTriesPerRoute {
 		workers.Go(func() {
 			for {
@@ -314,28 +378,9 @@ func (t *Timer) runRoute(ctx context.Context, owner uint64, route uint8) error {
 				case <-working.Done():
 					return
 				case job := <-jobs:
-					var err error
-					if job.needsPrepare {
-						var release func()
-						release, err = t.config.Admit(working, routeName(route), job.claim.due.time(), job.claim.id.key())
-						if err == nil {
-							var r storedRecord
-							var ready bool
-							r, ready, err = t.config.Store.prepare(working, job.claim, t.config.Clock)
-							if ready {
-								t.logTry(r)
-								_, err = t.try(working, r, release)
-							}
-						}
-						if release != nil {
-							release()
-						}
-					} else {
-						_, err = t.try(working, job.record, nil)
-					}
+					_, err := t.try(working, job.record, job.release)
 					result := tryResult{claim: job.claim, err: err}
-					// Clear full data before waiting for the result consumer.
-					job = attemptJob{}
+					job = attemptJob{} // Drop full data before waiting for results.
 					select {
 					case results <- result:
 					case <-working.Done():
@@ -362,28 +407,79 @@ func (t *Timer) runRoute(ctx context.Context, owner uint64, route uint8) error {
 		}
 	})
 	active := 0
+dispatch:
 	for working.Err() == nil {
 		for active < ConcurrentTriesPerRoute && working.Err() == nil {
 			c, ok := t.config.Store.claimNext(owner, route, t.config.Clock.Now())
 			if !ok {
 				break
 			}
+			var admission Admission
 			if t.config.Admit != nil {
-				active++
-				jobs <- attemptJob{claim: c, needsPrepare: true}
-				continue
+				var err error
+				admission, err = t.config.Admit(working, routeName(route), c.due.time(), c.id.key())
+				if err != nil {
+					if admission != nil {
+						admission.Cancel()
+					}
+					t.config.Store.releaseClaim(c)
+					return err
+				}
 			}
-			r, ready, err := t.config.Store.prepare(working, c, t.config.Clock)
+			slot := 0
+			for pending[slot].claim.owner != 0 {
+				slot++
+			}
+			pending[slot] = pendingAttempt{claim: c, admission: admission}
+			active++
+		}
+		for oldest := oldestPending(&pending); oldest >= 0; oldest = oldestPending(&pending) {
+			if !pending[oldest].ready() {
+				// A newly discovered older key can arrive after younger
+				// tickets were granted. Return a younger unused slot so the
+				// older ticket cannot deadlock behind it. No read/start has
+				// occurred for that returned claim.
+				for i := range pending {
+					if i != oldest && pending[i].claim.owner != 0 && pending[i].admission != nil &&
+						pending[i].ready() && !pending[oldest].ready() {
+						pending[i].admission.Cancel()
+						t.config.Store.releaseClaim(pending[i].claim)
+						pending[i] = pendingAttempt{}
+						active--
+						continue dispatch
+					}
+				}
+				break
+			}
+			p := &pending[oldest]
+			var release func()
+			var err error
+			if p.admission != nil {
+				release, err = p.admission.Wait(working)
+			}
+			if err != nil {
+				return err // The deferred cancellation owns every pending ticket.
+			}
+			r, ready, err := t.config.Store.prepare(working, p.claim, t.config.Clock)
+			c := p.claim
+			*p = pendingAttempt{}
 			if !ready {
+				if release != nil {
+					release()
+				}
 				t.config.Store.releaseClaim(c)
+				active--
 				if err != nil {
 					return err
 				}
-				continue
+				continue dispatch
 			}
 			t.logTry(r)
-			active++
-			jobs <- attemptJob{claim: c, record: r} // active bounds queued AND running jobs.
+			jobs <- attemptJob{claim: c, record: r, release: release}
+		}
+		var admissionReady <-chan struct{}
+		if oldest := oldestPending(&pending); oldest >= 0 && pending[oldest].admission != nil {
+			admissionReady = pending[oldest].admission.Ready()
 		}
 		now := t.config.Clock.Now()
 		wakeAt := now.Add(refreshInterval)
@@ -403,6 +499,8 @@ func (t *Timer) runRoute(ctx context.Context, owner uint64, route uint8) error {
 		case <-working.Done():
 			wake.Stop()
 			return nil
+		case <-admissionReady:
+			wake.Stop()
 		case <-t.config.Store.wake[route-1]:
 			wake.Stop()
 		case result := <-results:

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/lease"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -75,11 +76,11 @@ func TestHeldWorkersBlockedAtAdmissionRemainUnstartedAndAdmitOldestDueFirst(t *t
 		Clock:   clk,
 		Logger:  slog.New(slog.NewJSONHandler(rig.Logs, nil)),
 		Metrics: reg,
-		Admit: func(ctx context.Context, route delivery.Route, due time.Time, key string) (func(), error) {
+		Admit: func(ctx context.Context, route delivery.Route, due time.Time, key string) (held.Admission, error) {
 			if route != delivery.GitHub {
-				return func() {}, nil
+				return nil, nil
 			}
-			return gate.Acquire(ctx, due, key)
+			return gate.Queue(ctx, due, key)
 		},
 		Publish: func(ctx context.Context, d delivery.Delivery) error {
 			// Free materialization slot before blocking on network publication so all 8 workers can
@@ -170,4 +171,95 @@ func TestHeldWorkersBlockedAtAdmissionRemainUnstartedAndAdmitOldestDueFirst(t *t
 	require.Equal(t, wantOrder, gotOrder, "admission must release waiters oldest-due-first")
 	require.LessOrEqual(t, gate.Peak(), admission.HeldGitHubLimit)
 	require.Equal(t, 0, gate.Active())
+}
+
+func TestANewOlderHeldClaimCannotDeadlockBehindYoungerGrantedTickets(t *testing.T) {
+	rig := newHeldRig(t)
+	proxy := testnats.StartProxy(t, rig.URL)
+	clk := clocktest.New(time.Now().UTC())
+	base := clk.Now()
+	client, err := bus.Connect([]string{proxy.URL()}, bus.WithStreamMessageReads())
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+	kv, err := bus.OpenKeyValue(t.Context(), client.Connection(), client.JS(), bus.IntakeHeldBucket)
+	require.NoError(t, err)
+	store, err := held.Open(kv, clk)
+	require.NoError(t, err)
+	state, err := bus.OpenKeyValue(t.Context(), client.Connection(), client.JS(), bus.IntakeStateBucket)
+	require.NoError(t, err)
+	l, err := lease.New(lease.Config{State: state.Legacy(), Name: held.LeaseName, Holder: t.Name(), Term: held.LeaseTerm, Clock: clk})
+	require.NoError(t, err)
+	gate := admission.NewGate(admission.HeldGitHubLimit)
+	gate.Pause()
+	var ids []string
+	hold := func(id string, due time.Time) {
+		d := intaketest.Delivery(delivery.GitHub, id, nil)
+		created, err := store.Hold(t.Context(), d, held.ReasonRefused)
+		require.NoError(t, err)
+		require.True(t, created)
+		require.NoError(t, store.SetNextTry(t.Context(), intaketest.Identity(t, d.Route, d.SenderID, d.Digest), due))
+	}
+	for i := range 4 {
+		id := fmt.Sprintf("ticket-old-%02d", i)
+		ids = append(ids, id)
+		hold(id, base.Add(time.Duration(i)*time.Millisecond))
+	}
+	published := make(chan string, held.ConcurrentTriesPerRoute)
+	timer, err := held.NewTimer(held.TimerConfig{
+		Store: store, Lease: l, Clock: clk,
+		Logger: slog.New(slog.NewJSONHandler(rig.Logs, nil)),
+		Admit: func(ctx context.Context, _ delivery.Route, due time.Time, key string) (held.Admission, error) {
+			return gate.Queue(ctx, due, key)
+		},
+		Publish: func(ctx context.Context, d delivery.Delivery) error {
+			held.ReleaseMaterialization(ctx)
+			published <- d.SenderID
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	clk.Set(base.Add(time.Second))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- timer.Run(ctx) }()
+	t.Cleanup(func() {
+		gate.Resume()
+		cancel()
+		require.NoError(t, testwait.Receive(t, "ticket timer joined", done))
+	})
+	testwait.Until(t, "four claims registered without blocking the dispatcher", func() (int, bool) {
+		n := gate.Waiting()
+		return n, n == len(ids)
+	})
+	oldest := proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.IntakeHeldBucket,
+		"$KV."+bus.IntakeHeldBucket+".github."+bus.SenderToken(ids[0])+`"`)
+	defer oldest.Release()
+	gate.Resume()
+	testwait.Receive(t, "first claimed leader read paused", oldest.Held())
+	require.Equal(t, admission.HeldGitHubLimit, gate.Active())
+	const earlier = "ticket-new-earlier"
+	hold(earlier, base.Add(-time.Second))
+	oldest.Release()
+	var got []string
+	for range len(ids) + 1 {
+		got = append(got, testwait.Receive(t, "every ticket publishes after earlier discovery", published))
+	}
+	want := append([]string{earlier}, ids...)
+	slices.Sort(got)
+	sortedWant := slices.Clone(want)
+	slices.Sort(sortedWant)
+	require.Equal(t, sortedWant, got, "every record publishes once despite returning unused younger grants")
+	testwait.Until(t, "all ticket records deleted", func() (int, bool) {
+		n := len(rig.HeldKeys(t))
+		return n, n == 0
+	})
+	var starts []string
+	for _, line := range intaketest.LinesOf(t, rig.Logs, "intake held try") {
+		starts = append(starts, line["delivery"].(string))
+	}
+	require.Equal(t, want, starts, "newly discovered older work owns the next actual start")
+	require.Zero(t, gate.Active())
+	require.Zero(t, gate.Waiting())
+	require.Equal(t, admission.HeldGitHubLimit, gate.Peak())
+	t.Logf("actual post-leader start sequence with initially granted younger tickets: %v", starts)
 }

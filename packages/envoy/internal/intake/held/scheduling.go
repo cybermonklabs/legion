@@ -89,9 +89,9 @@ func (s *Store) claimNext(owner uint64, route uint8, now time.Time) (claim, bool
 	return claim{}, false
 }
 
-// prepare rereads from the KV LEADER for EVERY attempt, even for this process's
-// own Hold. A scheduling revision is never a write fence. This route's one
-// dispatcher prepares/logs starts in order, independently of the other route.
+// prepare rereads from the KV leader for every attempt. The route's single
+// dispatcher validates and logs actual starts in due order, independently of
+// admission readiness and of the parallel publication workers.
 func (s *Store) prepare(ctx context.Context, c claim, clk clock.Clock) (storedRecord, bool, error) {
 	s.mu.Lock()
 	epoch := s.epoch[c.id.shard()]
@@ -144,6 +144,18 @@ func (s *Store) prepare(ctx context.Context, c claim, clk clock.Clock) (storedRe
 	h, _ := s.index.find(c.id)
 	if len(q) != 0 && s.index.less(q[0], h) {
 		return storedRecord{}, false, nil
+	}
+	// Claimed records are absent from the due heap. An older worker can
+	// still be awaiting admission or its leader reply; it is not started.
+	// Requeue a younger read just as for an older queued key above, releasing
+	// its admission slot rather than waiting while starving that older claim.
+	due := exact(r.NextTry)
+	for i := range s.claims[c.id.route-1] {
+		current := &s.claims[c.id.route-1][i]
+		if current.owner == c.owner && current.state == claimed && !sameClaim(*current, c) &&
+			(current.due.before(due) || current.due == due && current.id.less(c.id)) {
+			return storedRecord{}, false, nil
+		}
 	}
 	for i := range s.claims[c.id.route-1] {
 		current := &s.claims[c.id.route-1][i]

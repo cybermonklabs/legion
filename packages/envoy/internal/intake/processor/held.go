@@ -29,8 +29,8 @@ func (p *Processor) openHeld() error {
 	timer, err := held.NewTimer(held.TimerConfig{
 		Store: store, Lease: l, Clock: p.config.Clock, Logger: p.config.Logger.Slog(), Metrics: p.config.Metrics,
 		Publish: p.publishHeld, DeleteObject: p.bodies.Delete,
-		Admit: func(ctx context.Context, route delivery.Route, due time.Time, key string) (func(), error) {
-			return p.admission.Acquire(ctx, route, admission.Held, due, key)
+		Admit: func(ctx context.Context, route delivery.Route, due time.Time, key string) (held.Admission, error) {
+			return p.admission.Gate(route, admission.Held).Queue(ctx, due, key)
 		},
 		Processed: func(d delivery.Delivery) {
 			p.processed.Inc([2]string{"route", string(d.Route)}, [2]string{"outcome", Processed})

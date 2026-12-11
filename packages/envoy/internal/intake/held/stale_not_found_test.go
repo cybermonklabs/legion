@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/intake/admission"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/lease"
@@ -203,22 +204,21 @@ func TestStaleNotFoundPreservesNewerHeldScheduling(t *testing.T) {
 			releasePublication := sync.OnceFunc(func() { close(publicationRelease) })
 			defer releasePublication()
 			admissionEntered := make(chan struct{})
-			admissionRelease := make(chan struct{})
-			releaseAdmission := sync.OnceFunc(func() { close(admissionRelease) })
+			admissionGate := admission.NewGate(1)
+			admissionGate.Pause()
+			releaseAdmission := sync.OnceFunc(admissionGate.Resume)
 			defer releaseAdmission()
 			var admitted sync.Once
 			timer, err := NewTimer(TimerConfig{Store: store, Lease: l, Clock: clk, Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
-				Admit: func(ctx context.Context, route delivery.Route, due time.Time, gotKey string) (func(), error) {
+				Admit: func(ctx context.Context, route delivery.Route, due time.Time, gotKey string) (Admission, error) {
 					if route != d.Route || due.Before(original.NextTry) || gotKey != key {
 						return nil, errors.New("admission received the wrong held claim")
 					}
-					admitted.Do(func() { close(admissionEntered) })
-					select {
-					case <-admissionRelease:
-						return nil, nil
-					case <-ctx.Done():
-						return nil, ctx.Err()
+					ticket, err := admissionGate.Queue(ctx, due, gotKey)
+					if err == nil {
+						admitted.Do(func() { close(admissionEntered) })
 					}
+					return ticket, err
 				},
 				Publish: func(ctx context.Context, d delivery.Delivery) error {
 					published <- d
