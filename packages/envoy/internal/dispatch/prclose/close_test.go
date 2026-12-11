@@ -388,7 +388,9 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.pass()
 		var readPaths []string
 		for _, req := range r.github.requests()[before:] {
-			if req.method == http.MethodGet && strings.HasPrefix(req.path, "/repos/"+testRepo+"/pulls/") {
+			// The close step's fresh read of a pull request whose title alone names its issue is
+			// followed by a read of its commit list, and the read bound counts the pull request reads alone.
+			if rest, ok := strings.CutPrefix(req.path, "/repos/"+testRepo+"/pulls/"); req.method == http.MethodGet && ok && !strings.Contains(rest, "/") {
 				readPaths = append(readPaths, req.path)
 			}
 		}
