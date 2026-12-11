@@ -28,10 +28,49 @@
       "package": "packages/envoy/internal/explaintest",
       "observed": [
         "run 48337879530 attempt 2 (before side of cut T1-WAL_LOG, pin b78cebbc), job 148541825485: explaintest.test row 1796841725161340191-103827, no span file; the other binaries' requests of rows loadtest 1796841637343376357-7269 and mergewindow 1796841665921406925-12065 on its service read that it has no request evidence",
-        "run 48337880218 attempt 2 (after side of cut T1-WAL_LOG, pin 181946b2), job 148640923808: explaintest.test row 1796849740536068989-86856, no span file; the other binaries' requests of row mergewindow 1796849649721795006-11941 on its service read that it has no request evidence"
+        "run 48337880218 attempt 2 (after side of cut T1-WAL_LOG, pin 181946b2), job 148640923808: explaintest.test row 1796849740536068989-86856, no span file; the other binaries' requests of row mergewindow 1796849649721795006-11941 on its service read that it has no request evidence",
+        "run 48660922285 attempt 1, pin 83323c43, job 149578931060: explaintest.test row 1796943788949394144-75000, no request span; mergewindow row 1796943726523826448-11196 reads this peer's request evidence. The complete test, linked-source and reachable-body bindings are unchanged from the historical pins and hold at this pin."
       ],
       "pins": {
         "b78cebbcb298c58f59f312090032aefbf1ed6fc1": {
+          "test_files": {
+            "packages/envoy/internal/explaintest/bitmap_recheck_test.go": "5f109b76a21e0c1a30d4a4971840a34d12ed1225b251cdcc2570b072fa02f8b5",
+            "packages/envoy/internal/explaintest/explaintest_test.go": "92d79f73b99abcf814a17e9aaaf55b1bf075fd56ae8eddfbf9369a3fdf0bff48",
+            "packages/envoy/internal/explaintest/scan_reads_test.go": "fbd3670b2c3a509480be8e8ef830cd7cf2b91f6888ec0aab5956dfe9da425d86",
+            "packages/envoy/internal/explaintest/verbose_buffers_test.go": "a80c089d2350c3214d1bc90977c6ca6880d6a6a4fa4bc9506440f52d71ae54ad"
+          },
+          "linked": {
+            "packages/envoy/internal/explaintest": {
+              "packages/envoy/internal/explaintest/batch.go": "f4ccb6a4f3af71095a1f4c8721da8ca928ba42fb2231af4b146ee8431aec5d06",
+              "packages/envoy/internal/explaintest/explaintest.go": "6af01c39ee2622eceb388e3a55f4198a8bce181d9457142b77551254a97f8428"
+            }
+          },
+          "reach": {
+            "packages/envoy/internal/explaintest/explaintest.go": {
+              "IndexScan.String": "d2fd8f3f47d134a49da5861ce3d642204b0f881cb6c56c476f3149c8840542ed",
+              "Node.String": "0d0e83106ac68f476e1259a16c1a9b9832266e16c0c912f745896829f9fbac22",
+              "Nodes": "1e739cbfeaef48b1cb46dd63e5d202e8880c3ce2dbf8e41bce2024e81ba2321d",
+              "OnePlan": "905fdf7ccbbf7e367f72689aacbdf61091efc9b85b5cdf05b415fd6748e321b4",
+              "RequireControlFails": "278df8823a17056f7c1a951b980cda4ec2d9bfb8b73218e1b5b5a4a8e25bfe54",
+              "ScanRead.String": "7ccddf846c53d56635b90920a8825de77f5473f3f466990923186b526953b1a3",
+              "ScanReads": "7c4b43b10907963bbe1edd278f0ad8f88d27ee57d03de4f03b82acbc44b167df",
+              "ScansWithoutIndexCondOf": "6b4a7095fb1d5a428b8075a548314827b88f290800a527783c6b7d2f58353b4f",
+              "bitmapHeapScanOf": "65baf2e7852ae7ed1cdb1748c512b57e391cb8f526fd4c2d6e4934a7e98043fa",
+              "controlFailures.Errorf": "a2b15579884c06e57d948b70abd6135d1d2ce84a8a93de4d5e0ac1a5753a1d9b",
+              "controlFailures.firstLines": "92e294dd18a99df1069ce997bc4897528fcfb16823cb4c0d33c94aef87182d36",
+              "describeScan": "5e053b52ccbddd69b87e42e84ee2ec550c8e2e4ea516b88c1cb47356c6150adc",
+              "nodesUnder": "868a1d26b474d2e67dd0606bc50b93cbdb6dabbe26900efec5c8c2987d0271d5",
+              "planNode.asNode": "9fff7be6156fcbbe88fc14ae7879d20e79db2fcc525ffca5e829412896e4f91c",
+              "planNodes": "77c95c0dfb4f56f4e61d0b64d404a2a737f03bfdd47286b4683c36439ad0bb7c",
+              "scanRelation": "17b32f164eda556d272b31833d3375762a73980bed37e3025e818d4eb2ea9561",
+              "unkeyedScan": "5ccc44a6bf0f1b86541bf9dfeaf719bd2179b1343a1340d33f814750814f63ce"
+            }
+          },
+          "blobs": {
+            "packages/envoy/internal/explaintest/explaintest.go": "c31fcde0e5524fb0a9c3c102cdc036c6508835f3"
+          }
+        },
+        "83323c4337ff5174e96e62f30b7d93c89cd9448d": {
           "test_files": {
             "packages/envoy/internal/explaintest/bitmap_recheck_test.go": "5f109b76a21e0c1a30d4a4971840a34d12ed1225b251cdcc2570b072fa02f8b5",
             "packages/envoy/internal/explaintest/explaintest_test.go": "92d79f73b99abcf814a17e9aaaf55b1bf075fd56ae8eddfbf9369a3fdf0bff48",
