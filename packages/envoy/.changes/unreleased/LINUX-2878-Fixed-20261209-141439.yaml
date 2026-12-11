@@ -9,7 +9,10 @@ body: |-
   range's settings and lock go in its transaction's first round trip, and a window range reads
   only the first 64 characters of a text that holds something other than white space there. A
   failed range still ends the pass with no reconciliation, once its other running transactions
-  have ended. The counts answer as before.
+  have ended. The fill's next attempt in the same process leaves out the ranges an attempt before
+  it repaired, so a fill whose ranges together take longer than its timeout still ends, and an
+  attempt that fails once its timeout has passed is logged as timed out. The counts answer as
+  before.
 time: 2026-12-09T14:14:39Z
 custom:
     Issue: LINUX-2878

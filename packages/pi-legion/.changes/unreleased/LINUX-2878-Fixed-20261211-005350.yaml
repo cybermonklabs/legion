@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    The controller-p0 scorer classifies `way` as test-only control input on Dispatch's
+    transaction fixture hook (`POST /api/v1/transactions/_test/fixture` and its `/api/v2` route,
+    mounted only with `DISPATCH_TEST_HOOKS=1`). The exclusion covers those two routes alone.
+time: 2026-12-11T00:53:50Z
+custom:
+    Issue: LINUX-2878

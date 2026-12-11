@@ -451,6 +451,82 @@ func TestAnIncompleteWindowPassNeverReconcilesOrMarksFilled(t *testing.T) {
 	requireMainsAnswer(t, database, "after cancellation leaves completed counts intact")
 }
 
+// TestAFillsNextAttemptLeavesOutThePartsAnEarlierAttemptRepaired holds the attempts of one fill in
+// one process, which share the parts they repaired (CountsDeps.fillRepaired, as fillUnlessFilled
+// sets it). An attempt cut off once document_block's part 100 has committed records that kind's
+// parts 0 to 100 and no other, leaves the counts not filled and logs an incomplete summary. The
+// next attempt repairs every other part once and none of those, logs a complete summary and marks
+// the fill, and the counts follow a window written with its triggers on, between the two attempts,
+// in a part the first one repaired.
+func TestAFillsNextAttemptLeavesOutThePartsAnEarlierAttemptRepaired(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const summaryMessage = "dispatch embedqueue: window coverage ledger repair summary"
+	requireFilled := func(stage string, want bool) {
+		t.Helper()
+		var filled bool
+		if err := database.Pool.QueryRow(ctx, countsFilled).Scan(&filled); err != nil {
+			t.Fatalf("%s: read whether the counts are filled: %v", stage, err)
+		}
+		if filled != want {
+			t.Fatalf("%s: the counts are filled=%t, want %t", stage, filled, want)
+		}
+	}
+	// document_block's parts 0x010 and 0x800.
+	insertPartRows(t, database.Pool, "document_block", "01000000#first", "80000000#second")
+	records := &logtest.Recorder{}
+	counts := CountsDeps{Store: database, Logger: slog.New(records), fillRepaired: repairedParts{}}
+	cancelled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	counts.partRepaired = func(kind string, part int) {
+		if kind == "document_block" && part == 100 {
+			cancel()
+		}
+	}
+	if err := counts.fill(cancelled); err == nil {
+		t.Fatal("a fill cut off once document_block's part 100 committed succeeded")
+	}
+	requireFilled("after the cut-off attempt", false)
+	if len(counts.fillRepaired) != 101 || !counts.fillRepaired.has(windowPartsLedger, "document_block", 100) ||
+		counts.fillRepaired.has(windowPartsLedger, "document_block", 101) {
+		t.Fatalf("the cut-off attempt recorded %d parts, want document_block's parts 0 to 100", len(counts.fillRepaired))
+	}
+	if summaries := passRecords(records, slog.LevelInfo, summaryMessage); len(summaries) != 1 || attrsOf(summaries[0])["complete"].Bool() {
+		t.Fatalf("the cut-off attempt logged %d summaries, want one that is not complete", len(summaries))
+	}
+
+	// document_block's part 0x020, which the first attempt repaired.
+	insertPartRows(t, database.Pool, "document_block", "02000000#between")
+	repaired := map[repairedPart]int{}
+	counts.partRepaired = func(kind string, part int) {
+		ledger := rowPartsLedger
+		if slices.Contains(windowCoverageKinds, kind) {
+			ledger = windowPartsLedger
+		}
+		repaired[repairedPart{ledger, kind, part}]++
+	}
+	records = &logtest.Recorder{}
+	counts.Logger = slog.New(records)
+	if err := counts.fill(ctx); err != nil {
+		t.Fatalf("the next attempt: %v", err)
+	}
+	if want := windowParts - 101 + 256*len(rowPartKinds); len(repaired) != want {
+		t.Errorf("the next attempt repaired %d parts, want the %d the first attempt left", len(repaired), want)
+	}
+	for part, times := range repaired {
+		if times != 1 || part.kind == "document_block" && part.part <= 100 {
+			t.Errorf("the next attempt repaired %+v %d times, want each part the first attempt left once and none it repaired", part, times)
+		}
+	}
+	if summaries := passRecords(records, slog.LevelInfo, summaryMessage); len(summaries) != 1 || !attrsOf(summaries[0])["complete"].Bool() {
+		t.Fatalf("the next attempt logged %d summaries, want one that is complete", len(summaries))
+	}
+	requireFilled("after the next attempt", true)
+	requireWindowLedger(t, database)
+	requireMainsAnswer(t, database, "after a fill's next attempt left out the parts the one before repaired")
+}
+
 func TestWindowPartPlansKeepTheirPrimaryKeyBounds(t *testing.T) {
 	t.Parallel()
 	database := openSmallCoverageCorpus(t)

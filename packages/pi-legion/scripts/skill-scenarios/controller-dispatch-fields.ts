@@ -252,6 +252,13 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/transactions/_test/fixture"],
+      ["POST", "/api/v2/_test/transactions/fixture"],
+    ]),
+    fields: exclusions(["way", "test-only control input"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/definitions"],
       ["POST", "/api/v2/definitions"],
     ]),

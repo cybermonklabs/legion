@@ -32,8 +32,9 @@ import (
 // tables grow without bound (rowPartKinds) are repaired one fixed primary-key range at a time, each
 // range's insert-only ledger rows replaced under a transaction lock of that range's own (partKey),
 // several ranges at once (countsPassWorkers). Only a complete pass reconciles the two ledgers into
-// the base, under countsLock; no scan of embeddings, artifact_versions, check_results or handoffs
-// holds countsLock.
+// the base, under countsLock, where a fill's attempt is complete once it and the attempts before it
+// have repaired every range (repairedParts); no scan of embeddings, artifact_versions,
+// check_results or handoffs holds countsLock.
 
 // The counts loop's periods and bounds (RunCounts): a fold every 10 s, plus a jitter of up to 1 s;
 // and after a failed fill, or a failed recount, a wait whose first bound is 10 s, each later bound
@@ -631,9 +632,11 @@ func refreshIssueStates(pass *passTransactions, c clock.Clock, deadline time.Tim
 
 // recountGroups first refreshes issues and recounts the absolute groups. A pass then commits every
 // window part and every row part before its final reconciliation; a failed or cancelled pass never
-// reconciles or marks a fill complete. A later pass repairs all parts again. The refresh's batches
-// and then the parts run up to passWorkers(fill) transactions at once (passTransactions), and each
-// step starts once every transaction of the step before has ended.
+// reconciles or marks a fill complete. A later recount repairs every part again, and a later
+// attempt of the same fill leaves out the parts an earlier attempt of it repaired
+// (CountsDeps.fillRepaired). The refresh's batches and then the parts run up to passWorkers(fill)
+// transactions at once (passTransactions), and each step starts once every transaction of the step
+// before has ended.
 func (d CountsDeps) recountGroups(ctx context.Context, c clock.Clock, deadline time.Time, fill bool) error {
 	pass := newPassTransactions(ctx, d.passWorkers(fill))
 	defer pass.close()
@@ -653,7 +656,11 @@ func (d CountsDeps) recountGroups(ctx context.Context, c clock.Clock, deadline t
 			return err
 		}
 	}
-	if err := d.repairParts(pass, c, deadline); err != nil {
+	var earlier repairedParts
+	if fill {
+		earlier = d.fillRepaired
+	}
+	if err := d.repairParts(pass, c, deadline, earlier); err != nil {
 		return err
 	}
 	return pass.own(func(ctx context.Context) error {
@@ -843,20 +850,56 @@ type windowDriftTotal struct {
 	RemovedItems int64  `json:"removed_items"`
 }
 
-// repairParts repairs every part of both ledgers, each in a transaction of its own under its own
-// lock (partKey), the pass's transactions (passTransactions): the 5,440 window parts
-// (windowPartCounts), the kind of most rows first, then the 768 row parts, whose counts read the
-// primary key alone. A part whose transaction fails is tried once more, and a second failure ends
-// the pass before it reconciles, once the parts already running have ended. As a window part's
-// repair commits it logs a warning for each drifted class of a part that held ledger rows, and
-// once every part it started has ended it logs the window repairs' one summary.
-func (d CountsDeps) repairParts(pass *passTransactions, c clock.Clock, deadline time.Time) error {
+// repairedParts is the ranges of both ledgers whose repairs an earlier attempt of one fill
+// committed, by ledger, kind and part (CountsDeps.fillRepaired), which the attempts after it leave
+// out (repairParts), so a fill whose range transactions together outlast its bound
+// (coverageFillTimeout) still ends: each attempt repairs ranges the ones before it left, where an
+// attempt that began at the first range again would reach the same bound at the same range. A
+// range's repair replaces its ledger rows with their exact count at one snapshot, and every
+// triggered write after that snapshot adds its effect to the ledger and the deltas alike, so the
+// range's ledger stays exact until the reconciliation sums it, in the same attempt or a later one,
+// as the ranges of one pass, each repaired at a snapshot of its own, do. A write made with its
+// table's triggers off after a range's repair is left to the next recount, as it is within one
+// pass.
+type repairedParts map[repairedPart]struct{}
+
+// repairedPart is one range of a ledger: its ledger's name (windowPartsLedger, rowPartsLedger),
+// its kind and its part.
+type repairedPart struct {
+	ledger, kind string
+	part         int
+}
+
+// has reports whether r holds part of kind in ledger; a nil r holds none.
+func (r repairedParts) has(ledger, kind string, part int) bool {
+	_, ok := r[repairedPart{ledger, kind, part}]
+	return ok
+}
+
+// add records part of kind in ledger in r, unless r is nil.
+func (r repairedParts) add(ledger, kind string, part int) {
+	if r != nil {
+		r[repairedPart{ledger, kind, part}] = struct{}{}
+	}
+}
+
+// repairParts repairs every part of both ledgers that earlier does not hold, each in a transaction
+// of its own under its own lock (partKey), the pass's transactions (passTransactions): the 5,440
+// window parts (windowPartCounts), the kind of most rows first, then the 768 row parts, whose
+// counts read the primary key alone. Each part whose repair commits is added to earlier (a nil
+// earlier, a recount's, leaves none out and records none). A part whose transaction fails is tried
+// once more, and a second failure ends the pass before it reconciles, once the parts already
+// running have ended. As a window part's repair commits it logs a warning for each drifted class
+// of a part that held ledger rows, and once every part it started has ended it logs the window
+// repairs' one summary, whose totals are this pass's repairs and whose complete counts the parts
+// earlier held as repaired.
+func (d CountsDeps) repairParts(pass *passTransactions, c clock.Clock, deadline time.Time, earlier repairedParts) error {
 	type class struct {
 		kind, model   string
 		matched, dead bool
 	}
 	totals := map[class]*windowDriftTotal{}
-	parts, emptyParts, repaired := 0, 0, 0
+	parts, emptyParts, repaired, repairedBefore := 0, 0, 0, 0
 	// record runs on the pass's goroutine for each window part whose repair committed.
 	record := func(kind string, part int, drift []windowPartDrift) {
 		repaired++
@@ -889,6 +932,10 @@ func (d CountsDeps) repairParts(pass *passTransactions, c clock.Clock, deadline 
 	startEach := func() {
 		for _, kind := range windowCoverageKinds {
 			for part := range windowPartCounts[kind] {
+				if earlier.has(windowPartsLedger, kind, part) {
+					repairedBefore++
+					continue
+				}
 				var drift []windowPartDrift
 				repair := func(ctx context.Context) error {
 					drift = drift[:0]
@@ -914,6 +961,7 @@ func (d CountsDeps) repairParts(pass *passTransactions, c clock.Clock, deadline 
 					return repairTwice(ctx, "window coverage "+kind, part, repair)
 				}, func() {
 					record(kind, part, drift)
+					earlier.add(windowPartsLedger, kind, part)
 					d.repaired(kind, part)
 				}) {
 					return
@@ -922,6 +970,9 @@ func (d CountsDeps) repairParts(pass *passTransactions, c clock.Clock, deadline 
 		}
 		for i, kind := range rowPartKinds {
 			for part := range 256 {
+				if earlier.has(rowPartsLedger, kind, part) {
+					continue
+				}
 				first, last := rowPartBounds(part)
 				repair := func(ctx context.Context) error {
 					return countsTransaction(ctx, c, deadline, d.Store, countsLocking{key: partKey(rowPartsLedger, kind, part), settings: partSettings}, func(ctx context.Context, tx pgx.Tx) error {
@@ -931,7 +982,10 @@ func (d CountsDeps) repairParts(pass *passTransactions, c clock.Clock, deadline 
 				}
 				if !pass.start(func(ctx context.Context) error {
 					return repairTwice(ctx, kind+" coverage", part, repair)
-				}, func() { d.repaired(kind, part) }) {
+				}, func() {
+					earlier.add(rowPartsLedger, kind, part)
+					d.repaired(kind, part)
+				}) {
 					return
 				}
 			}
@@ -967,7 +1021,7 @@ func (d CountsDeps) repairParts(pass *passTransactions, c clock.Clock, deadline 
 		return 0
 	})
 	d.log().Info("dispatch embedqueue: window coverage ledger repair summary",
-		"complete", repaired == windowParts, "parts_with_drift", parts, "empty_parts_with_drift", emptyParts, "drift_by_class", summary)
+		"complete", repaired+repairedBefore == windowParts, "parts_with_drift", parts, "empty_parts_with_drift", emptyParts, "drift_by_class", summary)
 	return err
 }
 
@@ -1062,11 +1116,13 @@ func FillCoverage(ctx context.Context, database *store.Store) error {
 }
 
 // fill fills the coverage counts: the recount over counts that hold nothing yet, so it stays
-// exact beside live writes as the recount does, which records in its last group's transaction
-// that the fill ended, so a fill cut off before then leaves the counts not filled
-// (ErrCoverageNotFilled) and the next fill runs whole. The whole fill runs under one deadline on
-// d's clock, coverageFillTimeout (or d.fillBound), and a fill that reaches it fails with
-// errFillTimedOut. It logs when it starts and, with its length on d's clock, when it ends.
+// exact beside live writes as the recount does, which records in its final reconciliation's
+// transaction that the fill ended, so a fill cut off before then leaves the counts not filled
+// (ErrCoverageNotFilled). The next start's fill runs whole; the next attempt of this process's fill
+// (fillUnlessFilled) leaves out the parts an attempt before it repaired (d.fillRepaired). The whole
+// fill runs under one deadline on d's clock, coverageFillTimeout (or d.fillBound), and a fill that
+// reaches it fails with errFillTimedOut. It logs when it starts and, with its length on d's clock,
+// when it ends.
 func (d CountsDeps) fill(ctx context.Context) error {
 	c, bound := d.clock(), cmp.Or(d.fillBound, coverageFillTimeout)
 	started := c.Now()
@@ -1079,7 +1135,10 @@ func (d CountsDeps) fill(ctx context.Context) error {
 	}
 	if err := d.recountGroups(fillCtx, c, deadline, true); err != nil {
 		var pgErr *pgconn.PgError
-		if ctx.Err() == nil && (errors.Is(fillCtx.Err(), context.DeadlineExceeded) || errors.As(err, &pgErr) && pgErr.Code == "57014") {
+		// The deadline is read on d's clock too, not only from fillCtx: a transaction that finds it
+		// passed answers context.DeadlineExceeded at once (countsTransaction), and the pass can end
+		// on that before fillCtx's own timer has fired.
+		if ctx.Err() == nil && (!c.Now().Before(deadline) || errors.Is(fillCtx.Err(), context.DeadlineExceeded) || errors.As(err, &pgErr) && pgErr.Code == "57014") {
 			return fmt.Errorf("%w (%s): %w", errFillTimedOut, bound, err)
 		}
 		return err
@@ -1127,6 +1186,11 @@ type CountsDeps struct {
 	// committed part transactions, before the next part's transaction starts, and the parts run in
 	// order. Tests use it to order writes and folds across repair snapshots. Nil in production.
 	partRepaired func(kind string, part int)
+	// fillRepaired holds the parts an earlier attempt of the fill repaired (repairedParts), which
+	// each attempt leaves out and adds its own repairs to. fillUnlessFilled alone sets it, for the
+	// attempts of its fill; it is nil for a recount and for a fill run once (FillCoverage, a test's
+	// fill), which repair every part.
+	fillRepaired repairedParts
 }
 
 // clock is the time the counts loop and its bounds run on: Clock, or clock.Real() when it is nil.
@@ -1184,8 +1248,9 @@ func orFloat64(random func() float64) func() float64 {
 // deps' clock (CountsDeps.Clock).
 //
 // A fill that fails, or that reaches its timeout, is logged at ERROR and run again after a capped
-// exponential backoff with full jitter (CountsDeps.backoff), until one ends; a stop that cuts a
-// fill off leaves the counts not filled, and the next start fills again. A failed recount is logged
+// exponential backoff with full jitter (CountsDeps.backoff), until one ends, each attempt leaving
+// out the parts an attempt before it repaired (CountsDeps.fillRepaired); a stop that cuts a fill
+// off leaves the counts not filled, and the next start fills again. A failed recount is logged
 // at ERROR and run again after the same backoff, which a recount that ends resets, so a recount its
 // bound outgrows runs at most every 10 minutes; the folds go on meanwhile. A failed fold is logged
 // at ERROR and runs again at the next period. Cmd/dispatch starts it at every start, with an
@@ -1247,10 +1312,13 @@ func RunCounts(ctx context.Context, deps CountsDeps) {
 }
 
 // fillUnlessFilled is the counts loop's first run where no fill has ended: the fill, run again
-// after its backoff until one ends. It answers when the fill that ended started, on d's clock, the
-// zero time when the counts were filled already, and false once ctx has ended.
+// after its backoff until one ends, each attempt leaving out the parts the attempts before it
+// repaired (fillRepaired, which it sets on its own copy of d). It answers when the fill that ended
+// started, on d's clock, the zero time when the counts were filled already, and false once ctx has
+// ended.
 func (d CountsDeps) fillUnlessFilled(ctx context.Context) (filledAt time.Time, ok bool) {
 	c, backoff := d.clock(), d.backoff()
+	d.fillRepaired = repairedParts{}
 	for failures := 0; ; {
 		started := c.Now()
 		var filled bool
