@@ -413,7 +413,6 @@ function useNamedActorsAuthor(
       ]),
     [author, cited, deleted]
   );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `author` is kept while `cited`, `deleted` and `actors` stand, since `actors` is everything `author` is read for here
   return useMemo(() => author, [actors, cited, deleted]);
 }
 

@@ -209,7 +209,7 @@ function exchange(props: WriteCriterionBoxProps): ReactNode {
 }
 
 async function enterDraft(user: UserEvent, text: string) {
-  await user.click(screen.getByRole("button", { name: "Write a criterion", exact: true }));
+  await user.click(screen.getByRole("button", { name: /^Write a criterion$/ }));
   const textbox = screen.getByRole("textbox", { name: "Criterion" });
   await user.type(textbox, text);
   return textbox;
@@ -351,7 +351,7 @@ describe("criteria, readings and child tasks from the canonical outline", () => 
       [CHILD_CHECK, R2],
     ]);
     for (const check of checks) {
-      expect(check.node).toBe(source.nodes.get(CHILD_CHECK));
+      expect(check.node).toBe(required(source.nodes.get(CHILD_CHECK)));
       expect(check.childIssue).toEqual({ issueKey: CHILD, href: `/issues/${CHILD}` });
       expect(
         check.otherParents.some((parent) => parent.nodeId === (check.parentId === R1 ? R2 : R1))
@@ -369,7 +369,7 @@ describe("criteria, readings and child tasks from the canonical outline", () => 
       const source = projectOutline([domain(view)], view);
       const check = required(projectVerificationItems(source).statements[0]?.checks[0]);
       expect(check.results.map((result) => result.nodeId)).toEqual([CHILD_RESULT]);
-      expect(check.results[0]?.node).toBe(source.nodes.get(CHILD_RESULT));
+      expect(check.results[0]?.node).toBe(required(source.nodes.get(CHILD_RESULT)));
     }
   });
 
@@ -507,7 +507,7 @@ describe("D1 native criterion write state machine", () => {
     const { user, container } = draw(exchange(props));
     const draft = "  Exact criterion words.\nA second line.  ";
     const textbox = await enterDraft(user, draft);
-    const submit = screen.getByRole("button", { name: "Write criterion", exact: true });
+    const submit = screen.getByRole("button", { name: /^Write criterion$/ });
     await user.click(submit);
     expect(submit).toBeDisabled();
     expect(textbox).toHaveValue(draft);
@@ -597,7 +597,7 @@ describe("D1 native criterion write state machine", () => {
     }
     const view = draw(<Host />);
     await enterDraft(view.user, draft);
-    await view.user.click(screen.getByRole("button", { name: "Write criterion", exact: true }));
+    await view.user.click(screen.getByRole("button", { name: /^Write criterion$/ }));
     await waitFor(() => expect(rowIn(view.container, saved.nodeId)).toHaveFocus());
     await waitFor(() =>
       expect(view.container.querySelector("[data-criterion-write-state]")).toHaveAttribute(
@@ -618,7 +618,7 @@ describe("D1 native criterion write state machine", () => {
     expect(screen.getByText("Changed since")).toBeVisible();
     expect(view.container.querySelector("[data-spec-version]")).toHaveTextContent("8");
     expect(createCriterion).toHaveBeenCalledTimes(1);
-    await view.user.click(screen.getByRole("button", { name: "Write a criterion", exact: true }));
+    await view.user.click(screen.getByRole("button", { name: /^Write a criterion$/ }));
     expect(screen.getByRole("textbox")).toHaveValue("");
   });
 
@@ -638,14 +638,14 @@ describe("D1 native criterion write state machine", () => {
       return createdRow;
     });
     await enterDraft(view.user, "Already stored criterion.");
-    await view.user.click(screen.getByRole("button", { name: "Write criterion", exact: true }));
+    await view.user.click(screen.getByRole("button", { name: /^Write criterion$/ }));
     expect(await screen.findByText(/Criterion created.*Spec read unavailable/)).toHaveAttribute(
       "role",
       "status"
     );
     expect(createdRow).toHaveFocus();
     expect(deps.transport.createCriterion).toHaveBeenCalledTimes(1);
-    await view.user.click(screen.getByRole("button", { name: "Write a criterion", exact: true }));
+    await view.user.click(screen.getByRole("button", { name: /^Write a criterion$/ }));
     expect(screen.getByRole("textbox")).toHaveValue("");
   });
 
@@ -658,7 +658,7 @@ describe("D1 native criterion write state machine", () => {
     });
     const { user, container } = draw(exchange(props));
     const textbox = await enterDraft(user, "Fern preserved draft on refusal.");
-    await user.click(screen.getByRole("button", { name: "Write criterion", exact: true }));
+    await user.click(screen.getByRole("button", { name: /^Write criterion$/ }));
     expect(await screen.findByText("Synthetic criterion refusal.")).toHaveAttribute(
       "role",
       "status"
@@ -679,7 +679,7 @@ describe("D1 native criterion write state machine", () => {
     );
     const { user } = draw(exchange(props));
     await enterDraft(user, "Keep these words.");
-    await user.click(screen.getByRole("button", { name: "Write criterion", exact: true }));
+    await user.click(screen.getByRole("button", { name: /^Write criterion$/ }));
     expect(await screen.findByText("The target is gone.")).toHaveAttribute("role", "status");
     expect(screen.getByRole("textbox")).toHaveValue("Keep these words.");
     expect(screen.getByText("The target is gone.")).toHaveAttribute(
@@ -704,7 +704,7 @@ describe("D1 native criterion write state machine", () => {
     ]) {
       const { props } = composer({ ...deps, ...override });
       const view = draw(exchange(props));
-      expect(screen.queryByRole("button", { name: "Write a criterion", exact: true })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Write a criterion$/ })).toBeNull();
       expect(screen.queryByRole("textbox")).toBeNull();
       expect(view.container.querySelector("form")).toBeNull();
       expect(deps.transport.createCriterion).not.toHaveBeenCalled();
@@ -717,17 +717,17 @@ describe("D1 native criterion write state machine", () => {
     const { props, deps } = composer();
     const view = draw(exchange(props));
     await enterDraft(view.user, "   ");
-    await view.user.click(screen.getByRole("button", { name: "Write criterion", exact: true }));
+    await view.user.click(screen.getByRole("button", { name: /^Write criterion$/ }));
     expect(await screen.findByText("Write a criterion first.")).toHaveAttribute("role", "status");
     expect(deps.transport.createCriterion).not.toHaveBeenCalled();
     await view.user.clear(screen.getByRole("textbox"));
     await view.user.type(screen.getByRole("textbox"), "A kept draft.");
     await view.user.keyboard("{Escape}");
     expect(rowIn(view.container, ASK)).toHaveFocus();
-    await view.user.click(screen.getByRole("button", { name: "Write a criterion", exact: true }));
+    await view.user.click(screen.getByRole("button", { name: /^Write a criterion$/ }));
     expect(screen.getByRole("textbox")).toHaveValue("A kept draft.");
     await view.user.click(
-      screen.getByRole("button", { name: "Write on the issue instead", exact: true })
+      screen.getByRole("button", { name: /^Write on the issue instead$/ })
     );
     expect(deps.onWriteOnIssue).toHaveBeenCalledWith("A kept draft.");
     expect(screen.queryByRole("textbox")).toBeNull();
@@ -736,6 +736,6 @@ describe("D1 native criterion write state machine", () => {
   test("an unfocused exchange exposes no criterion trigger", () => {
     const { props } = composer({ focused: false });
     draw(exchange(props));
-    expect(screen.queryByRole("button", { name: "Write a criterion", exact: true })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Write a criterion$/ })).toBeNull();
   });
 });

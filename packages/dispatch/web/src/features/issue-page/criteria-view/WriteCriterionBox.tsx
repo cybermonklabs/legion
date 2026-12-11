@@ -91,15 +91,15 @@ function EligibleWriteCriterionBox({
 
   useEffect(() => {
     if (!open || pending) return;
-    const escape = (event: KeyboardEvent) => {
+    const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || !form.current?.contains(document.activeElement)) return;
       event.preventDefault();
       event.stopPropagation();
       dispatch({ type: "close" });
       trigger.current?.closest<HTMLElement>("[data-node-row]")?.focus();
     };
-    document.addEventListener("keydown", escape);
-    return () => document.removeEventListener("keydown", escape);
+    document.addEventListener("keydown", onEscape);
+    return () => document.removeEventListener("keydown", onEscape);
   }, [open, pending]);
 
   const send = async () => {

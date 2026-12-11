@@ -199,7 +199,8 @@ export function placeTextCommentThreads(
     const visited = new Set<string>();
     while (nodeId !== undefined && !visited.has(nodeId)) {
       visited.add(nodeId);
-      const node = source.nodes.get(nodeId) ?? source.noRowNodes.get(nodeId);
+      const node: OutlineNode | undefined =
+        source.nodes.get(nodeId) ?? source.noRowNodes.get(nodeId);
       if (node?.kind === "issue") break;
       const candidates = byNode.get(nodeId);
       const placement =

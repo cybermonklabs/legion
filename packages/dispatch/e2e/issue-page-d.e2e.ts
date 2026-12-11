@@ -68,6 +68,8 @@ The view row is one line at every width.
 const SEEDED_COUNTS: Readonly<Record<Exclude<Preset, "dashboard" | "threads">, number>> = {
   conversation: 0,
   decisions: 0,
+  documents: 0,
+  graph: 0,
   plan: 0,
   spec: 2,
   verification: 1,
@@ -511,10 +513,11 @@ test("the controls are toggles with an address each, one line at every width, an
         preset === "conversation" ? "true" : "false"
       );
       if (preset === "dashboard" || preset === "conversation") continue;
-      // Threads counts the rows of Waiting on me, and no thread of this seed waits on the reader,
-      // so it draws no count (dispatch://INFRA-5704/spec#b-r-control).
-      if (preset === "threads") {
-        await expect(presetCount(page, preset), "Threads draws a count").toHaveCount(0);
+      // Threads has no waiting thread in this seed. Graph and Documents never draw counts.
+      if (preset === "threads" || preset === "graph" || preset === "documents") {
+        await expect(presetCount(page, preset), `${PRESET_NAMES[preset]} draws a count`).toHaveCount(
+          0
+        );
         continue;
       }
       await expect(presetCount(page, preset)).toHaveText(String(SEEDED_COUNTS[preset]));

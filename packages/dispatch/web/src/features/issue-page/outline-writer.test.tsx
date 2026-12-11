@@ -5,6 +5,7 @@ import { act, type RenderResult, render, waitFor } from "@testing-library/react"
 
 import { nextFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
+import { issueAsksQuery } from "../../api/queries";
 import type { Actor, Comment, IssueAskRow, IssueDetails, MessageRead } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
@@ -15,6 +16,7 @@ import {
   OutlineWriterProvider,
   useOutlineWriter,
 } from "./outline-writer";
+import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -44,6 +46,11 @@ test("a window focus more than 30 s after the load reads the writer's asks, comm
     defaultOptions: { queries: { refetchOnWindowFocus: true, retry: false, staleTime: 30_000 } },
   });
   try {
+    await Promise.all([
+      client.fetchQuery(issueAsksQuery("CORE-1")),
+      client.fetchQuery(issueCommentsQuery("CORE-1")),
+      client.fetchQuery(issueMessagesQuery("CORE-1")),
+    ]);
     const view = render(
       <QueryClientProvider client={client}>
         <OutlineWriterProvider issueKey="CORE-1" openAsks={[]}>

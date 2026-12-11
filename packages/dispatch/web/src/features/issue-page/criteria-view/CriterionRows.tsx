@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 
 import type { Actor } from "../../../api/types";
 import { useAgentText } from "../../refs/AgentName";
-import { buildIssuePath } from "../../refs/routes";
+import { buildIssuePath } from "../../refs/page-routes";
 import { NodeGlyph } from "../NodeGlyph";
 import { SharedNodeRow, type SharedNodeRowProps } from "../NodeRow";
 import { shortDay } from "../node-time";

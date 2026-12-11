@@ -181,7 +181,6 @@ export function TextCommentComposer({
   useReadOnlyTextCaret(wordsRef, readOnly);
 
   // A new drawing takes an existing box only after its old surface leaves this issue.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: register only on mount.
   useLayoutEffect(() => {
     surfaces.set(fieldId, node.id);
     dispatch({

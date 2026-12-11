@@ -195,6 +195,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       selectedBlock: null,
       viewProps: { nodeViews: {} },
     };
+    root.contentEditable = editor.access === "edit" ? "true" : "false";
     root.textContent = options.ydoc.getXmlFragment("prosemirror").toString();
     const handle = {
       applyRemoteMarks(metadata: Record<string, StoredMark>) {
@@ -209,6 +210,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       },
       destroy() {
         editor.destroyed = true;
+        root.removeAttribute("contenteditable");
         root.style.removeProperty("display");
       },
       focusBlock(blockId: string, options?: { reveal?: boolean }) {
@@ -282,6 +284,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       },
       setAccess(access: FakeEditor["access"]) {
         editor.access = access;
+        root.contentEditable = access === "edit" ? "true" : "false";
       },
       view: {
         dispatch() {},

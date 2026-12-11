@@ -562,9 +562,9 @@ export function ThreadCard({
     if (rootKind === undefined) onToggle();
     else setReplyOpen(false);
   };
-  /* Mounted while the card is expanded, under the thread's reply send name, so a reply still
-     out or refused - which the held-send store keeps for the thread - is there each time the
-     card expands. A closed issue takes a reply as it takes any comment, so the composer shows
+  /* Mounted while the reply is open or held by a send, under the thread's reply send name.
+     A reply still out or refused is there each time the card expands.
+     A closed issue takes a reply as it takes any comment, so the composer shows
      and sends there too (`closed` only hides the kinds a closed issue refuses), while Resolve,
      Reopen, Edit, Accept and Reject stay hidden; on a decided suggestion's thread, which offers
      no reply, it shows only a reply of its own still out or its refusal, and still sends
@@ -580,7 +580,7 @@ export function ThreadCard({
      the page with the card, so no line of it can outlive the comment it names, and it is
      handed no `listed`. */
   const replyComposer =
-    expanded && rootDeleted === null && !decidedWithNoSend ? (
+    expanded && rootDeleted === null && !decidedWithNoSend && showReply ? (
       <div
         className="contents"
         hidden={hideReplyComposer || !showReply}
@@ -692,7 +692,6 @@ export function ThreadCard({
         data-anchor-block={thread.anchor?.block_id ?? undefined}
         data-anchor-node-id={anchorNodeId}
         data-anchor-parent-id={anchorParentId ?? undefined}
-        // biome-ignore lint/a11y/noNoninteractiveTabindex: a text thread is an addressable focus target containing its own controls.
         tabIndex={rootKind === undefined ? undefined : 0}
         onFocus={rootKind === undefined ? undefined : onSelect}
         ref={articleRef}

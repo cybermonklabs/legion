@@ -1002,7 +1002,6 @@ const Units = memo(function Units({ end }: { end: number }): ReactNode {
       {Array.from({ length: end + 1 }, (_unused, tick) => (
         <i
           className="absolute inset-y-0 w-px bg-page-line"
-          // biome-ignore lint/suspicious/noArrayIndexKey: a line is its unit and nothing else.
           key={tick}
           style={tick === end ? { right: 0 } : { left: `${tick * unit}%` }}
         />

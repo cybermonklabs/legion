@@ -606,7 +606,7 @@ describe("Graph node menu and structural keys", () => {
       await user.keyboard("{Escape}");
       await openMenu(user, view, CHILD);
       await user.click(item(view, "Retype"));
-      const submenu = view.getByRole("menu", { name: "Retype", exact: true });
+      const submenu = view.getByRole("menu", { name: /^Retype$/ });
       const criterion = within(submenu).getByRole("menuitem", { name: /^Criterion/ });
       expect(criterion).toHaveAttribute("aria-disabled", "true");
       expect(criterion).toHaveTextContent("serves");
@@ -719,12 +719,16 @@ describe("Graph timed create states", () => {
       expect(box).toHaveFocus();
       expect(focused).toEqual([]);
       await user.keyboard(" tree");
-      expect(held.saves[1]?.write.write).toEqual({ content: "Aspen tree", revision: "r2" });
+      expect(held.saves[1]?.write.write).toEqual({ content: "Aspen ", revision: "r2" });
+      expect(box).toHaveTextContent("Aspen tree");
+      expect(held.saves).toHaveLength(2);
       await answer(held.saves[1], { kind: "saved", revision: "r3" });
+      expect(held.saves[2]?.write.write).toEqual({ content: "Aspen tree", revision: "r3" });
+      await answer(held.saves[2], { kind: "saved", revision: "r4" });
       await user.keyboard("{Escape}");
       expect(view.queryByRole("textbox")).toBeNull();
       expect(focused).toEqual(["new-node"]);
-      expect(rereads).toHaveLength(3);
+      expect(rereads).toHaveLength(4);
     } finally {
       view.unmount();
     }
@@ -884,7 +888,7 @@ describe("Graph timed delete states", () => {
     try {
       const dialog = await countAndPick(user, drawn, 97);
       expect(dialog).toHaveTextContent("97 nodes");
-      await user.click(within(dialog).getByRole("button", { name: "Delete", exact: true }));
+      await user.click(within(dialog).getByRole("button", { name: /^Delete$/ }));
       expect(drawn.held.deletes[0]?.write).toEqual({
         expected_count: 97,
         nodeId: TARGET,
@@ -926,7 +930,7 @@ describe("Graph timed delete states", () => {
     const drawn = draw();
     try {
       const dialog = await countAndPick(user, drawn);
-      await user.click(within(dialog).getByRole("button", { name: "Delete", exact: true }));
+      await user.click(within(dialog).getByRole("button", { name: /^Delete$/ }));
       await answer(drawn.held.deletes[0], {
         code: "DELETE_COUNT_MOVED",
         count: 12,
@@ -937,7 +941,7 @@ describe("Graph timed delete states", () => {
       expect(drawn.view.getByRole("dialog")).toHaveTextContent("12 nodes");
       expect(drawn.held.deletes).toHaveLength(1);
       expect(drawn.gone).toEqual([]);
-      await user.click(within(dialog).getByRole("button", { name: "Delete", exact: true }));
+      await user.click(within(dialog).getByRole("button", { name: /^Delete$/ }));
       expect(drawn.held.deletes[1]?.write).toEqual({
         expected_count: 12,
         nodeId: TARGET,
@@ -953,7 +957,7 @@ describe("Graph timed delete states", () => {
     const drawn = draw();
     try {
       const dialog = await countAndPick(user, drawn);
-      await user.click(within(dialog).getByRole("button", { name: "Delete", exact: true }));
+      await user.click(within(dialog).getByRole("button", { name: /^Delete$/ }));
       await answer(drawn.held.deletes[0], {
         code: "PLACEMENT_MOVED",
         kind: "refused",
@@ -978,7 +982,7 @@ describe("Graph timed delete states", () => {
       const before = [...drawn.view.container.querySelectorAll("[data-node-row]")].map((one) =>
         one.getAttribute("data-node-id")
       );
-      await user.click(within(dialog).getByRole("button", { name: "Delete", exact: true }));
+      await user.click(within(dialog).getByRole("button", { name: /^Delete$/ }));
       expect(drawn.gone).toEqual([]);
       await answer(drawn.held.deletes[0], {
         code: "NODE_HOLDS_RESULT",
@@ -1003,7 +1007,7 @@ describe("Graph timed delete states", () => {
       const drawn = draw();
       try {
         const dialog = await countAndPick(user, drawn);
-        await user.click(within(dialog).getByRole("button", { name: "Delete", exact: true }));
+        await user.click(within(dialog).getByRole("button", { name: /^Delete$/ }));
         await answer(drawn.held.deletes[0], {
           code: "CONTAINER_WOULD_EMPTY",
           container: visible

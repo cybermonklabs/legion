@@ -195,7 +195,7 @@ describe("Plan tasks from the canonical outline", () => {
     expect(view.container.querySelectorAll("[data-node-row]")).toHaveLength(2);
     const row = rowOf(view.container, DESCENDANT);
     expect(row).toHaveAttribute("data-node-issue", CHILD);
-    expect(within(row).getByRole("link", { name: CHILD, exact: true })).toHaveAttribute(
+    expect(within(row).getByRole("link", { name: CHILD })).toHaveAttribute(
       "href",
       `/issues/${CHILD}`
     );
@@ -447,7 +447,7 @@ describe("Plan navigation and shared rendering seams", () => {
     );
     expect(screen.queryByText("No estimate")).toBeNull();
     expect(screen.queryByText(/no plan tasks/i)).toBeNull();
-    await view.user.click(screen.getByRole("button", { name: "Retry", exact: true }));
+    await view.user.click(screen.getByRole("button", { name: /^Retry$/ }));
     expect(retry).toHaveBeenCalledTimes(1);
     view.rerender(<PlanViewBody {...props} reads={{ state: "answered" }} />);
     expect(rowOf(view.container, A)).toHaveTextContent("No estimate");
@@ -468,10 +468,10 @@ describe("Plan navigation and shared rendering seams", () => {
     expect(row).toHaveAttribute("aria-expanded", "false");
     expect(row.querySelector("[data-node-words]")).toHaveTextContent(own.text);
     expect(within(row).getByRole("link", { name: task(B).text })).toBeVisible();
-    await view.user.click(within(row).getByRole("button", { name: "Unfold", exact: true }));
+    await view.user.click(within(row).getByRole("button", { name: /^Unfold$/ }));
     expect(row).toHaveAttribute("aria-expanded", "true");
     expect(row.querySelector("[data-plan-step-detail]")).toBeVisible();
-    await view.user.click(within(row).getByRole("button", { name: "Fold", exact: true }));
+    await view.user.click(within(row).getByRole("button", { name: /^Fold$/ }));
     expect(row).toHaveAttribute("aria-expanded", "false");
     act(() => row.focus());
     await view.user.keyboard("{ArrowRight}");
@@ -539,7 +539,7 @@ describe("Plan navigation and shared rendering seams", () => {
     });
     expect(required(adapter).Rows).toBe(rowsRenderer);
     expect(view.container.querySelectorAll("[data-plan-reason]")).toHaveLength(2);
-    await view.user.click(screen.getByRole("button", { name: "Steps", exact: true }));
+    await view.user.click(screen.getByRole("button", { name: /^Steps$/ }));
     expect(screen.getAllByRole("tree")).toHaveLength(1);
     expect(calls.at(-1)).toEqual([A, B]);
     expect(view.container.querySelectorAll("[data-supplied-chart]")).toHaveLength(0);

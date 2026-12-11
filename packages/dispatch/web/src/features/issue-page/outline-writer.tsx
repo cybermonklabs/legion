@@ -310,12 +310,11 @@ export function OutlineWriterProvider({
   );
   const agentText = useAgentText();
   const drawer = useMarginDrawer();
-  // The reads the outline is drawn from, under the keys it reads them by and kept fresh as it
-  // keeps them (`reference-target.ts`'s `EVENT_FRESH`), so a reply's target costs no request of its
-  // own, and a window focus past the app's 30 s `staleTime` reads none of them again.
-  const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH });
-  const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH });
-  const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH });
+  // The tree and history own these reads. Observe their cached answers without starting a
+  // second legacy tree beside the canonical page, including while its first read is out.
+  const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH, enabled: false });
+  const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH, enabled: false });
+  const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH, enabled: false });
   // Which part of the page takes a landing (`HeldLanding.in`): the history where it draws what
   // the landing goes to, by the rule the outline leaves those threads out by and the history
   // draws them by (`agents-only.ts`), over the same reads under the same keys and the same asks
@@ -493,7 +492,6 @@ export function OutlineWriterProvider({
     setEditing(undefined);
     setStatement(undefined);
   }, [sendKey, setReply, store]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `setReply` is the setter `useHeldReplyTo` hands back from `useState`, one function for the provider's life, which the rule cannot see through the hook
   const writeOnIssue = useCallback(() => {
     if (store.sendingNow(sendKey)) return;
     const line = { setAnswer, setEditing, setReply, setStatement };

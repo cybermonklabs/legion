@@ -289,7 +289,6 @@ function useRedrawn(drawn: string, onRedrawn: (() => void) | undefined): void {
   const first = useRef(true);
   const called = useRef(onRedrawn);
   called.current = onRedrawn;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: what changed is `drawn`, and `onRedrawn` is read from its ref.
   useLayoutEffect(() => {
     if (first.current) {
       first.current = false;

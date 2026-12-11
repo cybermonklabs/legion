@@ -1,14 +1,6 @@
 import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  act,
-  fireEvent,
-  type RenderResult,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -137,6 +129,14 @@ function renderPage(children: ReactNode): RenderResult {
   });
   views.push(view);
   return view;
+}
+
+function pressKey(target: EventTarget, key: string, modifiers: KeyboardEventInit = {}): void {
+  act(() => {
+    target.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...modifiers })
+    );
+  });
 }
 
 function node(id: string, kind = "requirement", overrides: Partial<OutlineNode> = {}): OutlineNode {
@@ -510,7 +510,7 @@ describe("D7/MT-15/MT-17/MT-20: selection admission", () => {
     });
   });
 
-  test("one-node selection opens one composer; cross-row selection opens none", () => {
+  test("one-node selection opens one composer; cross-row selection opens none", async () => {
     frameGeometry(900);
     renderPage(
       <BodyFrame>
@@ -522,17 +522,17 @@ describe("D7/MT-15/MT-17/MT-20: selection admission", () => {
     const second = screen.getByTestId("node-2").querySelector<HTMLElement>("[data-node-words]");
     if (first === null || second === null) throw new Error("Missing selection words.");
     selectText(first, 0, 5);
-    expect(screen.getByRole("button", { exact: true, name: "Comment" })).toBeInTheDocument();
-    fireEvent.keyDown(document, { altKey: true, ctrlKey: true, key: "m" });
+    expect(screen.getByRole("button", { name: /^Comment$/ })).toBeInTheDocument();
+    pressKey(document, "m", { altKey: true, ctrlKey: true });
     expect(screen.getAllByRole("form", { name: "Comment composer" })).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await userEvent.setup().click(screen.getByRole("button", { name: /^Cancel$/ }));
     selectText(first, 0, 5, second);
-    expect(screen.queryByRole("button", { exact: true, name: "Comment" })).toBeNull();
-    fireEvent.keyDown(document, { altKey: true, metaKey: true, key: "m" });
+    expect(screen.queryByRole("button", { name: /^Comment$/ })).toBeNull();
+    pressKey(document, "m", { altKey: true, metaKey: true });
     expect(screen.queryByRole("form", { name: "Comment composer" })).toBeNull();
   });
 
-  test("two drawings of one node share one draft and transfer the box on unmount", () => {
+  test("two drawings of one node share one draft and transfer the box on unmount", async () => {
     frameGeometry(900);
     const view = renderPage(
       <BodyFrame>
@@ -541,7 +541,7 @@ describe("D7/MT-15/MT-17/MT-20: selection admission", () => {
       </BodyFrame>
     );
     expect(screen.getAllByRole("form", { name: "Comment composer" })).toHaveLength(1);
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "One canonical draft." } });
+    await userEvent.setup().type(screen.getByRole("textbox"), "One canonical draft.");
     view.rerender(
       <BodyFrame>
         <ComposerSurface key="second" />
@@ -568,8 +568,9 @@ describe("D7/MT-15/MT-17/MT-20: selection admission", () => {
         </BodyFrame>
       );
       const form = screen.getByRole("form", { name: "Comment composer" });
-      fireEvent.change(within(form).getByRole("textbox"), { target: { value: "Editor words." } });
-      fireEvent.submit(form);
+      const user = userEvent.setup();
+      await user.type(within(form).getByRole("textbox"), "Editor words.");
+      await user.click(within(form).getByRole("button", { name: /^Send$/ }));
       await waitFor(() => expect(sent).toHaveLength(1));
       expect(sent[0]?.kind).toBe(kind);
       expect(sent[0]?.selection.target).toEqual(SELECTION.target);
@@ -588,8 +589,8 @@ describe("D7/MT-15/MT-17/MT-20: selection admission", () => {
       const words = screen.getByTestId(id).querySelector<HTMLElement>("[data-node-words]");
       if (words === null) throw new Error("Missing excluded words.");
       selectText(words, 0, 5);
-      expect(screen.queryByRole("button", { exact: true, name: "Comment" })).toBeNull();
-      fireEvent.keyDown(document, { altKey: true, ctrlKey: true, key: "m" });
+      expect(screen.queryByRole("button", { name: /^Comment$/ })).toBeNull();
+      pressKey(document, "m", { altKey: true, ctrlKey: true });
       expect(screen.queryByRole("form", { name: "Comment composer" })).toBeNull();
       expect(
         readTextCommentSelection(words, node(id, "", { kind: "issue" }), undefined, READY)
@@ -605,17 +606,17 @@ describe("D7/MT-15/MT-17/MT-20: selection admission", () => {
       </BodyFrame>
     );
     const row = screen.getByTestId(TARGET.id);
-    fireEvent.keyDown(row, { key: "Enter" });
-    fireEvent.keyDown(row, { key: "ArrowRight" });
-    fireEvent.keyDown(row, { key: "ArrowRight", shiftKey: true });
+    pressKey(row, "Enter");
+    pressKey(row, "ArrowRight");
+    pressKey(row, "ArrowRight", { shiftKey: true });
     expect(document.getSelection()?.toString().length).toBeGreaterThan(0);
-    fireEvent.keyDown(row, { key: "x" });
+    pressKey(row, "x");
     expect(row.querySelector("[data-node-words]")?.textContent).toBe(TARGET.text);
     expect(row.querySelector('[contenteditable="true"]')).toBeNull();
     const words = row.querySelector<HTMLElement>("[data-node-words]");
     if (words === null) throw new Error("Missing read-only words.");
     selectText(words, 0, 5);
-    fireEvent.keyDown(document, { altKey: true, ctrlKey: true, key: "m" });
+    pressKey(document, "m", { altKey: true, ctrlKey: true });
     expect(screen.getByRole("form", { name: "Comment composer" })).toBeInTheDocument();
   });
 });
@@ -755,11 +756,16 @@ describe("MT-02..MT-14/MT-23/MT-26: canonical expanded threads", () => {
     expect(card).toHaveAttribute("aria-expanded", "true");
     expect(card).toHaveAttribute("data-anchor-node-id", "node-1");
     expect(card).toHaveAttribute("data-anchor-parent-id", "FRAME-1");
-    expect(within(card).getByRole("button", { name: "Reopen", exact: true })).toBeInTheDocument();
-    expect(within(card).getByRole("button", { name: "Edit", exact: true })).toBeInTheDocument();
-    expect(
-      within(card).getAllByRole("button", { name: "Copy reference", exact: true })
-    ).toHaveLength(2);
+    expect(within(card).getByRole("button", { name: /^Reopen$/ })).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: /^Edit$/ })).toBeInTheDocument();
+    for (const id of ["resolved", "reply"]) {
+      expect(
+        within(card).getByRole("button", {
+          name: `Copy reference dispatch://FRAME-1/comment/${id}`,
+        })
+      ).toBeInTheDocument();
+    }
+    expect(within(card).getAllByRole("button", { name: /^Copy reference / })).toHaveLength(2);
     expect(card).toHaveTextContent("Resolved by");
     const rootEntry = card.querySelector('[data-thread-entry="resolved"]');
     expect(rootEntry?.querySelectorAll("time").length).toBe(1);
@@ -773,7 +779,7 @@ describe("MT-02..MT-14/MT-23/MT-26: canonical expanded threads", () => {
     expect(orphanCard.parentElement?.style.top).toBe("160px");
   });
 
-  test("message-rooted and reply-rooted threads keep Reply but no Resolve or Reopen", () => {
+  test("message-rooted and reply-rooted threads keep Reply but no Resolve or Reopen", async () => {
     frameGeometry(600);
     renderPage(
       <BodyFrame>
@@ -790,11 +796,15 @@ describe("MT-02..MT-14/MT-23/MT-26: canonical expanded threads", () => {
     for (const id of ["message", "quoted-reply"]) {
       const card = screen.getByTestId(`margin-comment-${id}`);
       expect(within(card).queryByRole("button", { name: /^(Resolve|Reopen)$/ })).toBeNull();
-      expect(within(card).getByRole("button", { name: "Reply", exact: true })).toBeInTheDocument();
+      expect(card.querySelector("form")).toBeNull();
+      const reply = within(card).getByRole("button", { name: /^Reply$/ });
+      expect(reply).toBeInTheDocument();
+      await userEvent.setup().click(reply);
+      expect(within(card).getByRole("textbox", { name: /^Reply$/ })).toHaveFocus();
     }
   });
 
-  test("idle shared replies leave one selected-text form, and reopen on Reply", () => {
+  test("idle shared replies leave one selected-text form, and reopen on Reply", async () => {
     frameGeometry(600);
     renderPage(
       <BodyFrame>
@@ -803,15 +813,16 @@ describe("MT-02..MT-14/MT-23/MT-26: canonical expanded threads", () => {
       </BodyFrame>
     );
     expect(screen.getAllByRole("form", { name: "Comment composer" })).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Cancel", exact: true }));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /^Cancel$/ }));
     expect(screen.queryByRole("form", { name: "Comment composer" })).toBeNull();
     const card = screen.getByTestId("margin-comment-reply-control");
-    fireEvent.click(within(card).getByRole("button", { name: "Reply", exact: true }));
+    await user.click(within(card).getByRole("button", { name: /^Reply$/ }));
     expect(within(card).getByRole("textbox")).toBeVisible();
     expect(screen.getAllByRole("form", { name: "Comment composer" })).toHaveLength(1);
   });
 
-  test("suggestions reuse the shared Accept and Reject controls", () => {
+  test("suggestions reuse the shared Accept and Reject controls", async () => {
     frameGeometry(600);
     const actions: Parameters<MarginThreadCardProps["onAction"]>[] = [];
     renderPage(
@@ -832,8 +843,9 @@ describe("MT-02..MT-14/MT-23/MT-26: canonical expanded threads", () => {
         />
       </BodyFrame>
     );
-    fireEvent.click(screen.getByRole("button", { name: "Accept suggestion", exact: true }));
-    fireEvent.click(screen.getByRole("button", { name: "Reject suggestion", exact: true }));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /^Accept suggestion$/ }));
+    await user.click(screen.getByRole("button", { name: /^Reject suggestion$/ }));
     expect(actions).toEqual([
       ["suggestion", "accept"],
       ["suggestion", "reject"],
@@ -858,7 +870,7 @@ describe("MT-02..MT-14/MT-23/MT-26: canonical expanded threads", () => {
       </BodyFrame>
     );
     const card = screen.getByTestId("margin-comment-agent");
-    expect(within(card).queryByRole("button", { name: "Edit", exact: true })).toBeNull();
+    expect(within(card).queryByRole("button", { name: /^Edit$/ })).toBeNull();
     expect(card.querySelectorAll("[data-deliveries]")).toHaveLength(1);
     expect(screen.getAllByTestId("margin-comment-agent")).toHaveLength(1);
   });
@@ -899,8 +911,8 @@ describe("MT-02..MT-14/MT-23/MT-26: canonical expanded threads", () => {
     act(() => card.focus());
     expect(mark.style.textDecorationStyle).toBe("double");
     selectText(mark, 0, 5);
-    expect(screen.getByRole("button", { exact: true, name: "Comment" })).toBeInTheDocument();
-    fireEvent.keyDown(document, { altKey: true, ctrlKey: true, key: "m" });
+    expect(screen.getByRole("button", { name: /^Comment$/ })).toBeInTheDocument();
+    pressKey(document, "m", { altKey: true, ctrlKey: true });
     expect(screen.getByRole("form", { name: "Comment composer" })).toContainElement(
       screen.getByRole("textbox")
     );
@@ -1015,10 +1027,9 @@ describe("MT-19: every composer timed state", () => {
     const held = heldAnswer();
     renderPage(<ComposerPage onSend={() => held.promise} />);
     const form = screen.getByRole("form", { name: "Comment composer" });
-    fireEvent.change(within(form).getByRole("textbox"), {
-      target: { value: "Whole pending draft." },
-    });
-    fireEvent.submit(form);
+    const user = userEvent.setup();
+    await user.type(within(form).getByRole("textbox"), "Whole pending draft.");
+    await user.click(within(form).getByRole("button", { name: /^Send$/ }));
     expect(within(form).getByRole("button", { name: "Sending…" })).toBeDisabled();
     expect(within(form).getByRole("textbox")).toHaveValue("Whole pending draft.");
     expect(form.querySelector("blockquote")).toHaveTextContent(SELECTION.quote);
@@ -1033,8 +1044,9 @@ describe("MT-19: every composer timed state", () => {
     const held = heldAnswer();
     renderPage(<ComposerPage onSend={() => held.promise} />);
     const form = screen.getByRole("form", { name: "Comment composer" });
-    fireEvent.change(within(form).getByRole("textbox"), { target: { value: "Accepted draft." } });
-    fireEvent.submit(form);
+    const user = userEvent.setup();
+    await user.type(within(form).getByRole("textbox"), "Accepted draft.");
+    await user.click(within(form).getByRole("button", { name: /^Send$/ }));
     await act(async () => held.answer({ id: "new-root", kind: "accepted", quoteKept: true }));
     expect(screen.queryByRole("form", { name: "Comment composer" })).toBeNull();
     expect(screen.getByRole("button", { name: "Accepted draft." })).toHaveFocus();
@@ -1046,8 +1058,9 @@ describe("MT-19: every composer timed state", () => {
     const held = heldAnswer();
     renderPage(<ComposerPage onSend={() => held.promise} />);
     const form = screen.getByRole("form", { name: "Comment composer" });
-    fireEvent.change(within(form).getByRole("textbox"), { target: { value: "Refused draft." } });
-    fireEvent.submit(form);
+    const user = userEvent.setup();
+    await user.type(within(form).getByRole("textbox"), "Refused draft.");
+    await user.click(within(form).getByRole("button", { name: /^Send$/ }));
     await act(async () => held.answer({ kind: "refused", reason: "The parent was deleted." }));
     expect(within(form).getByRole("textbox")).toHaveValue("Refused draft.");
     expect(form.querySelector("blockquote")).toHaveTextContent(SELECTION.quote);
@@ -1074,8 +1087,9 @@ describe("MT-19: every composer timed state", () => {
     const held = heldAnswer();
     renderPage(<ComposerPage onSend={() => held.promise} />);
     const form = screen.getByRole("form", { name: "Comment composer" });
-    fireEvent.change(within(form).getByRole("textbox"), { target: { value: "Unquoted reply." } });
-    fireEvent.submit(form);
+    const user = userEvent.setup();
+    await user.type(within(form).getByRole("textbox"), "Unquoted reply.");
+    await user.click(within(form).getByRole("button", { name: /^Send$/ }));
     await act(async () => held.answer({ id: "unquoted", kind: "accepted", quoteKept: false }));
     expect(screen.queryByRole("form", { name: "Comment composer" })).toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent(/without a quote/);
@@ -1098,8 +1112,9 @@ describe("MT-19: every composer timed state", () => {
       />
     );
     const form = screen.getByRole("form", { name: "Comment composer" });
-    fireEvent.change(within(form).getByRole("textbox"), { target: { value: "Kept draft." } });
-    fireEvent.submit(form);
+    const user = userEvent.setup();
+    await user.type(within(form).getByRole("textbox"), "Kept draft.");
+    await user.click(within(form).getByRole("button", { name: /^Send$/ }));
     await waitFor(() =>
       expect(screen.getByRole("status")).toHaveTextContent(/quoted words changed/)
     );

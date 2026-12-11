@@ -35,6 +35,11 @@ including while its canonical read is loading or failed. `outline-client.test.ts
 live binding; a read failure cannot choose a standalone renderer. Count tests use
 only canonical totals, including while legacy names are unavailable.
 
+The outline writer observes legacy history answers from the query cache without
+starting those reads. The tree and history surfaces own their requests.
+Canonical text-thread cards mount their reply composer only when opened or held
+by an unfinished send; message roots keep the message-reply writing contract.
+
 The live read needs the scoped tree endpoint from the #8204 → #8642 → #8775
 server sequence. Canonical Plan currently draws Steps. Its `Chart` input stays
 unbound until the shared `GanttChart` supplier in #6539 merges.

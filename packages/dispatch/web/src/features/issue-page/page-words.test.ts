@@ -53,6 +53,7 @@ import {
   nodeStateWord,
   nodeStateWords,
   nodeTypeName,
+  OUTLINE_GLYPH_NAMES,
   PLAN_WORDS,
   PRESET_NAMES,
   PRESET_ORDER,
@@ -115,6 +116,7 @@ const UNASKED: readonly unknown[] = [
   NODE_TYPE_NAMES,
   BLOCK_TYPE_NAMES,
   NODE_STATE_WORDS,
+  OUTLINE_GLYPH_NAMES,
   PRESET_NAMES,
   FILTER_SIGNAL_WORDS,
   CONTENTS_MARK_WORDS,
@@ -250,6 +252,7 @@ test("no two types share a glyph token, and no two states of one surface share o
     ...decisionTokens,
     ...statementTokens,
     ...Object.values(GLYPH_TOKENS.authors),
+    ...Object.keys(OUTLINE_GLYPH_NAMES),
   ];
   expect(new Set(everyToken).size).toBe(everyToken.length);
 });
@@ -265,6 +268,7 @@ test("every glyph token has an accessible name", () => {
     GLYPH_TOKENS.no_check,
     // One shape per kind of author, so a person and an agent never share one (R9).
     ...Object.values(GLYPH_TOKENS.authors),
+    ...Object.keys(OUTLINE_GLYPH_NAMES),
   ];
   for (const token of tokens) {
     expect(GLYPH_NAMES[token]).toMatch(/\S/);
@@ -962,7 +966,22 @@ test("the join adds each file's keys after the table's own, nested as the table 
 // open parts are lettered, and Dashboard's part (dispatch://INFRA-5702) and Threads' part
 // (dispatch://INFRA-5704) are named.
 test("each open part of the page has its own words file, which the join reads", () => {
-  const parts = ["J", "L", "M", "N", "S", "T", "U", "W", "X", "Y", "Z", "Dashboard", "Threads"];
+  const parts = [
+    "J",
+    "L",
+    "M",
+    "N",
+    "S",
+    "T",
+    "U",
+    "W",
+    "X",
+    "Y",
+    "Z",
+    "Dashboard",
+    "Threads",
+    "Views",
+  ];
   const expected = parts.map((part) => `page-words-${part.toLowerCase()}.ts`);
   const read: readonly string[] = WORD_FILES.map(({ file }) => file);
   expect(read).toEqual(expected);

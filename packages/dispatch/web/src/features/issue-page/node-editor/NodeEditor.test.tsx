@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import type { DocumentJSON, EditorView, ProofEditorConstruction } from "@legion/proof-editor";
 import { createHeadlessProof, type HeadlessProofEditor } from "@legion/proof-editor/headless";
-import { act, fireEvent, type RenderResult, render, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 
@@ -339,7 +339,10 @@ describe("real single-node rich content", () => {
     expect(box.querySelector("strong")?.textContent).toBe("bold");
     expect(box.querySelector("em")?.textContent).toBe("italic");
     expect(box.querySelector("code")?.textContent).toBe("code");
-    expect(box.querySelector("a")?.getAttribute("href")).toBe("dispatch://TREE-1/spec#b-other");
+    expect(box.querySelector("a")?.getAttribute("data-dispatch-href")).toBe(
+      "dispatch://TREE-1/spec#b-other"
+    );
+    expect(box.querySelector("a")?.getAttribute("href")).toBe("");
     expect(box.querySelector("img")?.getAttribute("src")).toBe("https://example.test/picture.png");
     expect(changes).toEqual([]);
     insert(editor.view, " own");
@@ -445,10 +448,7 @@ describe("NE: node sessions and reserved row layout", () => {
     await answer(held.saves[0], { kind: "conflict", reason: "The original write was refused." });
     expect(drawn.root.dataset.persistedRevision).toBe("remote-r2");
     await userEvent.setup().click(
-      within(drawn.status).getByRole("button", {
-        name: NODE_EDITOR_WORDS.retry,
-        exact: true,
-      })
+      within(drawn.status).getByRole("button", { name: NODE_EDITOR_WORDS.retry })
     );
     expect(held.saves[1]?.write.revision).toBe(TOKEN);
     expect(held.reads).toHaveLength(1);
@@ -512,10 +512,7 @@ describe("NE: node sessions and reserved row layout", () => {
     typeIn(box, " Elm");
     await answer(held.saves[0], { kind: "conflict", reason: "Changed by another reader." });
     await userEvent.setup().click(
-      within(drawn.status).getByRole("button", {
-        name: NODE_EDITOR_WORDS.merge,
-        exact: true,
-      })
+      within(drawn.status).getByRole("button", { name: NODE_EDITOR_WORDS.merge })
     );
     expect(drawn.message()).toBe(NODE_EDITOR_WORDS.merging);
     const first = rich.content?.[0];
@@ -641,7 +638,7 @@ describe("NE: node sessions and reserved row layout", () => {
       expect(drawn.status.textContent).not.toContain("Saved");
       await userEvent
         .setup()
-        .click(within(drawn.status).getByRole("button", { name: "Retry", exact: true }));
+        .click(within(drawn.status).getByRole("button", { name: /^Retry$/ }));
       expect(held.saves).toHaveLength(2);
       expect(held.reads).toHaveLength(1);
       expect(held.saves[1]?.write).toEqual({ content: draft, revision: TOKEN });
@@ -693,7 +690,7 @@ describe("NE: node sessions and reserved row layout", () => {
     const box = await openBox(drawn, held, { kind: "read", content: rich, revision: TOKEN });
     typeIn(box, " Elm");
     const draft = documentOf(box);
-    fireEvent.blur(box, { relatedTarget: drawn.row });
+    act(() => drawn.row.focus());
     drawn.view.unmount();
     await answer(held.saves[0], { kind: "refused", reason: "Still paused." });
     const remounted = drawOutline(facts);
@@ -716,9 +713,9 @@ describe("NE: node sessions and reserved row layout", () => {
     const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
     const box = await openBox(drawn, held);
     typeIn(box, "!");
-    fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+    await userEvent.setup().keyboard("{Meta>}{Enter}{/Meta}");
     expect(document.activeElement).toBe(drawn.row);
-    const discard = within(drawn.status).getByRole("button", { name: "Discard", exact: true });
+    const discard = within(drawn.status).getByRole("button", { name: /^Discard$/ });
     expect(discard).toBeDisabled();
     await answer(held.saves[0], { kind: "refused", reason: "Paused." });
     expect(discard).not.toBeDisabled();
@@ -752,12 +749,16 @@ describe("NE: node sessions and reserved row layout", () => {
       store.attach(mounted);
       mounted.setEditable(true);
       mounted.focus("end");
-      fireEvent.compositionStart(mounted.view.dom);
+      act(() => {
+        mounted.view.dom.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+      });
       expect(mounted.view.composing).toBe(true);
       insert(mounted.view, "あ");
       press(mounted.view, "Enter", { isComposing: true, keyCode: 229 });
       expect(held.saves).toHaveLength(0);
-      fireEvent.compositionEnd(mounted.view.dom);
+      act(() => {
+        mounted.view.dom.dispatchEvent(new Event("compositionend", { bubbles: true }));
+      });
       await waitFor(() => expect(held.saves).toHaveLength(1));
       expect(JSON.stringify(held.saves[0]?.write.content)).toContain("あ");
     } finally {

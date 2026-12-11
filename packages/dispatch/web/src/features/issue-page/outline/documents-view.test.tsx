@@ -324,7 +324,7 @@ function draw(
 
 function folderRow(container: HTMLElement, name: string): HTMLElement {
   const row = [...container.querySelectorAll<HTMLElement>("[data-folder-row]")].find(
-    (item) => within(item).queryByRole("button", { name, exact: true }) !== null
+    (item) => within(item).queryByRole("button", { name }) !== null
   );
   if (row === undefined) throw new Error(`No folder row ${name}`);
   return row;
@@ -512,7 +512,8 @@ describe("the exact additive v2 folder transport", () => {
   test("HTTP reads preserve page totals and exact server refusals", async () => {
     const body = { items: [folder("one")], limit: 20, offset: 0, total: 704 };
     const transport = createFolderTransport(async () => Response.json(body));
-    expect(await transport.read("/api/v2/issues/CORE-1/folders")).toEqual(body);
+    const read = await transport.read<FolderPage<Folder>>("/api/v2/issues/CORE-1/folders");
+    expect(read).toEqual(body);
     const refusal = createFolderTransport(async () =>
       Response.json(
         { code: "INVALID_FOLDER", error: "document-1 address length 1025 exceeds 1024" },
@@ -542,11 +543,11 @@ describe("Documents as drawn", () => {
       )
     );
     const { view } = draw(server);
-    await screen.findByRole("link", { name: "document-0.md", exact: true });
+    await screen.findByRole("link", { name: /^document-0\.md$/ });
     expect(view.container.querySelectorAll("[data-document-row]")).toHaveLength(20);
     const first = documentRow(view.container, "document-0");
     expect(first.querySelector("time")).not.toBeNull();
-    expect(within(first).getByRole("link", { name: "document-0.md", exact: true })).toHaveAttribute(
+    expect(within(first).getByRole("link", { name: /^document-0\.md$/ })).toHaveAttribute(
       "href",
       buildIssuePath({ key: KEY, kind: "artifact", slug: "document-0-md" })
     );
@@ -574,15 +575,13 @@ describe("Documents as drawn", () => {
       server.state.placement.set(`document-${index}`, "A");
     }
     const { view } = draw(server);
-    await screen.findByRole("button", { name: "A", exact: true });
+    await screen.findByRole("button", { name: /^A$/ });
     expect(view.container.querySelectorAll("[data-folder-row]")).toHaveLength(2);
     expect(view.container.querySelectorAll("[data-document-row]")).toHaveLength(18);
     await userEvent
       .setup()
-      .click(
-        within(folderRow(view.container, "A")).getByRole("button", { name: "A", exact: true })
-      );
-    await screen.findByRole("link", { name: "document-0.md", exact: true });
+      .click(within(folderRow(view.container, "A")).getByRole("button", { name: /^A$/ }));
+    await screen.findByRole("link", { name: /^document-0\.md$/ });
     expect(view.container.querySelectorAll("[data-document-row]")).toHaveLength(38);
     expect(screen.getByRole("button", { name: /next 20.*5 left/i })).toBeVisible();
     expect(screen.getByRole("button", { name: /next 20.*7 left/i })).toBeVisible();
@@ -595,21 +594,21 @@ describe("Documents as drawn", () => {
       )
     );
     const { view } = draw(server);
-    await screen.findByRole("link", { name: "document-0.md", exact: true });
+    await screen.findByRole("link", { name: /^document-0\.md$/ });
     const user = userEvent.setup();
     await user.type(screen.getByRole("searchbox", { name: "Filter documents" }), "needle");
-    await screen.findByRole("link", { name: "Needle 20.md", exact: true });
+    await screen.findByRole("link", { name: /^Needle 20\.md$/ });
     expect(view.container.querySelectorAll("[data-document-row]")).toHaveLength(20);
-    expect(screen.getByRole("link", { name: "Needle 20.md", exact: true })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: /^Needle 20\.md$/ })).toHaveAttribute(
       "href",
       `${buildIssuePath({ key: KEY, kind: "artifact", slug: "document-20-md" })}?q=needle`
     );
     await user.click(screen.getByRole("button", { name: /next 20.*5 left/i }));
-    await screen.findByRole("link", { name: "Needle 44.md", exact: true });
+    await screen.findByRole("link", { name: /^Needle 44\.md$/ });
     expect(view.container.querySelectorAll("[data-document-row]")).toHaveLength(25);
     expect(screen.queryByRole("button", { name: /next 20/i })).toBeNull();
     await user.clear(screen.getByRole("searchbox", { name: "Filter documents" }));
-    await screen.findByRole("link", { name: "document-0.md", exact: true });
+    await screen.findByRole("link", { name: /^document-0\.md$/ });
     expect(view.container.querySelectorAll("[data-document-row]")).toHaveLength(20);
   });
 
@@ -622,7 +621,7 @@ describe("Documents as drawn", () => {
     const { view } = draw(server, {
       queryViews: [{ href: "/issues/CORE-1/spec", kind: "query-view", name: "Spec" }],
     });
-    await screen.findByRole("link", { name: "verification.md", exact: true });
+    await screen.findByRole("link", { name: /^verification\.md$/ });
     expect(screen.getByRole("navigation", { name: "Converted query views" })).toHaveTextContent(
       "Query view"
     );
@@ -637,10 +636,10 @@ describe("Documents as drawn", () => {
     const { runtime, view } = draw(server);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: /next 20.*5/i }));
-    await user.click(await screen.findByRole("link", { name: "document-24.md", exact: true }));
+    await user.click(await screen.findByRole("link", { name: /^document-24\.md$/ }));
     await screen.findByLabelText("Document editor");
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    act(() => runtime.sync());
+    await act(async () => runtime.sync());
     expect(view.container.querySelectorAll('[contenteditable="true"]')).toHaveLength(1);
     expect(view.container.querySelectorAll("[data-node-editor]")).toHaveLength(0);
     expect(screen.getByRole("button", { name: /^Version\b/ })).toBeVisible();
@@ -649,8 +648,8 @@ describe("Documents as drawn", () => {
       runtime.editors.some((editor) => editor.root.textContent?.includes("The whole document"))
     ).toBe(true);
     await user.click(screen.getByRole("button", { name: "Back to Documents" }));
-    expect(screen.getByRole("link", { name: "document-24.md", exact: true })).toBeVisible();
-    expect(screen.getByRole("link", { name: "document-24.md", exact: true })).toHaveFocus();
+    expect(screen.getByRole("link", { name: /^document-24\.md$/ })).toBeVisible();
+    expect(screen.getByRole("link", { name: /^document-24\.md$/ })).toHaveFocus();
     expect(view.container.querySelectorAll("[data-document-row]")).toHaveLength(25);
     expect(view.container.querySelectorAll('[contenteditable="true"]')).toHaveLength(0);
   });
@@ -674,29 +673,29 @@ describe("Documents as drawn", () => {
     const server = resource([], [folder("Birch")]);
     const { view } = draw(server);
     const user = userEvent.setup();
-    const createFolder = await screen.findByRole("button", { name: "Create folder", exact: true });
+    const createFolder = await screen.findByRole("button", { name: /^Create folder$/ });
     await waitFor(() => expect(createFolder).toBeEnabled());
     await user.click(createFolder);
     await user.type(screen.getByRole("textbox", { name: "Folder name" }), "Amber");
-    await user.click(screen.getByRole("button", { name: "Create", exact: true }));
-    await screen.findByRole("button", { name: "Amber", exact: true });
+    await user.click(screen.getByRole("button", { name: /^Create$/ }));
+    await screen.findByRole("button", { name: /^Amber$/ });
     await user.click(
       within(folderRow(view.container, "Amber")).getByRole("button", { name: "Rename" })
     );
     await user.clear(screen.getByRole("textbox", { name: "Folder name" }));
     await user.type(screen.getByRole("textbox", { name: "Folder name" }), "Cedar");
-    await user.click(screen.getByRole("button", { name: "Save", exact: true }));
-    await screen.findByRole("button", { name: "Cedar", exact: true });
+    await user.click(screen.getByRole("button", { name: /^Save$/ }));
+    await screen.findByRole("button", { name: /^Cedar$/ });
     await user.click(
       within(folderRow(view.container, "Birch")).getByRole("button", { name: "Move" })
     );
-    await user.click(screen.getByRole("menuitem", { name: "Cedar", exact: true }));
+    await user.click(screen.getByRole("menuitem", { name: /^Cedar$/ }));
     await waitFor(() =>
       expect(server.state.folders.find((item) => item.id === "Birch")?.parent_id).toBe("made-1")
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    await user.click(screen.getByRole("button", { name: "Cedar", exact: true }));
-    await screen.findByRole("button", { name: "Birch", exact: true });
+    await user.click(screen.getByRole("button", { name: /^Cedar$/ }));
+    await screen.findByRole("button", { name: /^Birch$/ });
     expect(server.api.createFolder).toHaveBeenCalledTimes(1);
     expect(server.api.renameFolder).toHaveBeenCalledTimes(1);
     expect(server.api.moveFolder).toHaveBeenCalledTimes(1);
@@ -708,24 +707,24 @@ describe("Documents as drawn", () => {
     server.api.renameFolder.mockImplementationOnce(() => held.promise);
     const { view } = draw(server);
     const user = userEvent.setup();
-    await screen.findByRole("button", { name: "Alder before", exact: true });
+    await screen.findByRole("button", { name: /^Alder before$/ });
     await user.click(
       within(folderRow(view.container, "Alder before")).getByRole("button", { name: "Rename" })
     );
     await user.clear(screen.getByRole("textbox", { name: "Folder name" }));
     await user.type(screen.getByRole("textbox", { name: "Folder name" }), "Aspen after");
-    await user.click(screen.getByRole("button", { name: "Save", exact: true }));
+    await user.click(screen.getByRole("button", { name: /^Save$/ }));
     await waitFor(() => expect(server.api.renameFolder).toHaveBeenCalledTimes(1));
     expect(folderRow(view.container, "Alder before")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Aspen after", exact: true })).toBeNull();
-    expect(screen.getByRole("button", { name: "Save", exact: true })).toHaveAttribute(
+    expect(screen.queryByRole("button", { name: /^Aspen after$/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Save$/ })).toHaveAttribute(
       "aria-busy",
       "true"
     );
     const renamed = folder("alder", null, "Aspen after");
     server.state.folders = [renamed];
     act(() => held.resolve(renamed));
-    await screen.findByRole("button", { name: "Aspen after", exact: true });
+    await screen.findByRole("button", { name: /^Aspen after$/ });
     expect(server.api.listEntries.mock.calls.length).toBeGreaterThan(1);
     expect(view.container.querySelector("[data-documents-view]")).toHaveAttribute(
       "data-folder-state",
@@ -740,19 +739,19 @@ describe("Documents as drawn", () => {
     server.state.placement.set(artifact.id, "one");
     const { view } = draw(server);
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "one", exact: true }));
-    await screen.findByRole("link", { name: artifact.name, exact: true });
+    await user.click(await screen.findByRole("button", { name: /^one$/ }));
+    await screen.findByRole("link", { name: artifact.name });
     const href = within(documentRow(view.container, artifact.id))
-      .getByRole("link", { name: artifact.name, exact: true })
+      .getByRole("link", { name: artifact.name })
       .getAttribute("href");
     await user.click(
       within(documentRow(view.container, artifact.id)).getByRole("button", { name: "Move" })
     );
-    await user.click(screen.getByRole("menuitem", { name: "two", exact: true }));
+    await user.click(screen.getByRole("menuitem", { name: /^two$/ }));
     await waitFor(() => expect(server.state.placement.get(artifact.id)).toBe("two"));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    await user.click(screen.getByRole("button", { name: "two", exact: true }));
-    const moved = await screen.findByRole("link", { name: artifact.name, exact: true });
+    await user.click(screen.getByRole("button", { name: /^two$/ }));
+    const moved = await screen.findByRole("link", { name: artifact.name });
     expect(moved).toHaveAttribute("href", href);
     expect(server.state.documents[0]).toEqual(before);
     expect(artifactVersionUrl(artifact.id, 1, { download: true })).not.toBe(
@@ -777,8 +776,8 @@ describe("Documents as drawn", () => {
     });
     const { view } = draw(server);
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "parent", exact: true }));
-    await screen.findByRole("button", { name: "middle", exact: true });
+    await user.click(await screen.findByRole("button", { name: /^parent$/ }));
+    await screen.findByRole("button", { name: /^middle$/ });
     await user.click(
       within(folderRow(view.container, "middle")).getByRole("button", { name: "Delete" })
     );
@@ -796,7 +795,7 @@ describe("Documents as drawn", () => {
     );
     act(() => held.resolve());
     await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "middle", exact: true })).toBeNull()
+      expect(screen.queryByRole("button", { name: /^middle$/ })).toBeNull()
     );
     expect(server.state.folders.find((item) => item.id === child.id)?.parent_id).toBe(parent.id);
     expect(server.state.folders.find((item) => item.id === grand.id)?.parent_id).toBe(child.id);
@@ -817,38 +816,30 @@ describe("Documents as drawn", () => {
     act(() => events.emit({ issue_key: KEY, type: "folder.created" }));
     await waitFor(() => {
       for (const reader of readers) {
-        expect(
-          within(reader).getByRole("button", { name: "Live folder", exact: true })
-        ).toBeVisible();
+        expect(within(reader).getByRole("button", { name: /^Live folder$/ })).toBeVisible();
       }
     });
     server.state.folders = [folder("live", null, "Renamed live")];
     act(() => events.emit({ issue_key: KEY, type: "folder.renamed" }));
     await waitFor(() => {
       for (const reader of readers) {
-        expect(
-          within(reader).getByRole("button", { name: "Renamed live", exact: true })
-        ).toBeVisible();
-        expect(
-          within(reader).queryByRole("button", { name: "Live folder", exact: true })
-        ).toBeNull();
+        expect(within(reader).getByRole("button", { name: /^Renamed live$/ })).toBeVisible();
+        expect(within(reader).queryByRole("button", { name: /^Live folder$/ })).toBeNull();
       }
     });
     server.state.folders = [folder("parent"), folder("live", "parent", "Renamed live")];
     act(() => events.emit({ issue_key: KEY, type: "folder.moved" }));
     await waitFor(() => {
       for (const reader of readers) {
-        expect(within(reader).getByRole("button", { name: "parent", exact: true })).toBeVisible();
-        expect(
-          within(reader).queryByRole("button", { name: "Renamed live", exact: true })
-        ).toBeNull();
+        expect(within(reader).getByRole("button", { name: /^parent$/ })).toBeVisible();
+        expect(within(reader).queryByRole("button", { name: /^Renamed live$/ })).toBeNull();
       }
     });
     server.state.placement.set(artifact.id, "parent");
     act(() => events.emit({ issue_key: KEY, type: "artifact.placed" }));
     await waitFor(() => {
       for (const reader of readers) {
-        expect(within(reader).queryByRole("link", { name: artifact.name, exact: true })).toBeNull();
+        expect(within(reader).queryByRole("link", { name: artifact.name })).toBeNull();
       }
     });
     server.state.folders = [folder("live")];
@@ -856,17 +847,15 @@ describe("Documents as drawn", () => {
     act(() => events.emit({ issue_key: KEY, type: "folder.removed" }));
     await waitFor(() => {
       for (const reader of readers) {
-        expect(within(reader).queryByRole("button", { name: "parent", exact: true })).toBeNull();
-        expect(
-          within(reader).getByRole("link", { name: artifact.name, exact: true })
-        ).toBeVisible();
+        expect(within(reader).queryByRole("button", { name: /^parent$/ })).toBeNull();
+        expect(within(reader).getByRole("link", { name: artifact.name })).toBeVisible();
       }
     });
     server.state.documents = [];
     act(() => events.emit({ issue_key: KEY, type: "artifact.removed" }));
     await waitFor(() => {
       for (const reader of readers) {
-        expect(within(reader).queryByRole("link", { name: artifact.name, exact: true })).toBeNull();
+        expect(within(reader).queryByRole("link", { name: artifact.name })).toBeNull();
       }
     });
     expect(second.view.container.querySelector("[data-documents-view]")).toHaveAttribute(
@@ -878,7 +867,7 @@ describe("Documents as drawn", () => {
   test("DV-09: a node-mode owner awaiting binding has no enabled folder write path", async () => {
     const server = resource([document()], [folder("Read only")]);
     const { view } = draw(server, { nodeModeWritable: false, ownerMode: "node" });
-    await screen.findByRole("button", { name: "Read only", exact: true });
+    await screen.findByRole("button", { name: /^Read only$/ });
     const controls = within(view.container)
       .getAllByRole("button")
       .filter((item) =>
@@ -905,11 +894,11 @@ describe("Documents as drawn", () => {
     );
     const { view } = draw(server);
     const user = userEvent.setup();
-    await screen.findByRole("link", { name: artifact.name, exact: true });
+    await screen.findByRole("link", { name: artifact.name });
     await user.click(
       within(documentRow(view.container, artifact.id)).getByRole("button", { name: "Move" })
     );
-    await user.click(screen.getByRole("menuitem", { name: "target", exact: true }));
+    await user.click(screen.getByRole("menuitem", { name: /^target$/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent(`${artifact.name}: ${reason}`);
     expect(server.api.placeDocument).toHaveBeenCalledTimes(1);
     expect(server.state.placement.get(artifact.id)).toBeUndefined();
@@ -923,12 +912,12 @@ describe("Documents as drawn", () => {
   test("DV-11: creation/upload use the shared controls and version downloads name stored version routes", async () => {
     const artifact = document();
     const { view } = draw(resource([artifact]));
-    await screen.findByRole("link", { name: artifact.name, exact: true });
+    await screen.findByRole("link", { name: artifact.name });
     await userEvent
       .setup()
-      .click(screen.getByRole("button", { name: "New document", exact: true }));
+      .click(screen.getByRole("button", { name: /^New document$/ }));
     expect(screen.getByRole("form", { name: "New document" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Upload", exact: true })).toBeVisible();
+    expect(screen.getByRole("button", { name: /^Upload$/ })).toBeVisible();
     expect(view.container.querySelector('input[type="file"]')).not.toBeNull();
     expect(
       within(documentRow(view.container, artifact.id)).getByRole("link", {
@@ -965,15 +954,15 @@ describe("Documents as drawn", () => {
       version: null,
     });
     const user = userEvent.setup();
-    await screen.findByRole("link", { name: original.name, exact: true });
-    await user.click(screen.getByRole("button", { name: "New document", exact: true }));
+    await screen.findByRole("link", { name: original.name });
+    await user.click(screen.getByRole("button", { name: /^New document$/ }));
     await user.type(screen.getByRole("textbox", { name: "Title" }), made.name);
-    await user.click(screen.getByRole("button", { name: "Create", exact: true }));
+    await user.click(screen.getByRole("button", { name: /^Create$/ }));
     await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
     expect(upload.mock.calls[0]?.slice(0, 2)).toEqual([{ issue: KEY }, { name: made.name }]);
     await screen.findByRole("button", { name: "Back to Documents" });
     await user.click(screen.getByRole("button", { name: "Back to Documents" }));
-    await screen.findByRole("link", { name: made.name, exact: true });
+    await screen.findByRole("link", { name: made.name });
     const bytes = new File(["Immutable upload bytes.\n"], "bytes.bin", {
       type: "application/octet-stream",
     });
@@ -983,11 +972,11 @@ describe("Documents as drawn", () => {
     });
     await user.upload(screen.getByLabelText("Upload artifact"), bytes);
     await screen.findByRole("textbox", { name: "Summary (optional)" });
-    await user.click(screen.getByRole("button", { name: "Upload", exact: true }));
+    await user.click(screen.getByRole("button", { name: /^Upload$/ }));
     await waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
     expect(upload.mock.calls[1]?.[0]).toEqual({ issue: KEY });
     expect(upload.mock.calls[1]?.[1].file).toBe(bytes);
-    await screen.findByRole("link", { name: uploaded.name, exact: true });
+    await screen.findByRole("link", { name: uploaded.name });
     expect(server.state.documents[0]).toBe(original);
     expect(
       within(documentRow(view.container, original.id)).getByRole("link", {
@@ -1005,7 +994,7 @@ describe("Documents as drawn", () => {
       server.state.placement.set(artifact.id, "delete-count");
     }
     const { view } = draw(server);
-    await screen.findByRole("button", { name: "delete-count", exact: true });
+    await screen.findByRole("button", { name: /^delete-count$/ });
     await userEvent
       .setup()
       .click(
@@ -1027,13 +1016,13 @@ describe("Documents as drawn", () => {
     expect(screen.queryByText("No documents or folders yet.")).toBeNull();
     await userEvent
       .setup()
-      .click(within(view.container).getByRole("button", { name: "Retry", exact: true }));
+      .click(within(view.container).getByRole("button", { name: /^Retry$/ }));
     expect(await screen.findByText("No documents or folders yet.")).toBeVisible();
   });
 
   test("Documents asks for no outline read and draws no outline resource row", async () => {
     const { client, view } = draw();
-    await screen.findByRole("link", { name: "document-1.md", exact: true });
+    await screen.findByRole("link", { name: /^document-1\.md$/ });
     expect(
       client
         .getQueryCache()
@@ -1068,11 +1057,11 @@ describe("Documents as drawn", () => {
     server.api.placeDocument.mockImplementationOnce(() => held.promise);
     const { view } = draw(server);
     const user = userEvent.setup();
-    await screen.findByRole("link", { name: artifact.name, exact: true });
+    await screen.findByRole("link", { name: artifact.name });
     await user.click(
       within(documentRow(view.container, artifact.id)).getByRole("button", { name: "Move" })
     );
-    await user.click(screen.getByRole("menuitem", { name: "target", exact: true }));
+    await user.click(screen.getByRole("menuitem", { name: /^target$/ }));
     await waitFor(() => expect(server.api.placeDocument).toHaveBeenCalledTimes(1));
     expect(documentRow(view.container, artifact.id)).toHaveAttribute("data-folder-id", "");
     expect(server.state.placement.has(artifact.id)).toBe(false);
@@ -1080,10 +1069,10 @@ describe("Documents as drawn", () => {
     const answer = await server.api.getPlacement(artifact.id);
     act(() => held.resolve(answer));
     await waitFor(() =>
-      expect(screen.queryByRole("link", { name: artifact.name, exact: true })).toBeNull()
+      expect(screen.queryByRole("link", { name: artifact.name })).toBeNull()
     );
-    await user.click(screen.getByRole("button", { name: "target", exact: true }));
-    await screen.findByRole("link", { name: artifact.name, exact: true });
+    await user.click(screen.getByRole("button", { name: /^target$/ }));
+    await screen.findByRole("link", { name: artifact.name });
     expect(documentRow(view.container, artifact.id)).toHaveAttribute("data-folder-id", "target");
     expect(server.state.documents[0]).toBe(artifact);
   });

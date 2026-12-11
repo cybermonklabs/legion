@@ -95,7 +95,7 @@ export const DOCUMENTS_WORDS = freeze({
   place_document: "Place document",
   primary: "Primary",
   query_view: "Query view",
-  query_views: "Query views",
+  query_views: "Converted query views",
   rename: "Rename",
   updated: "Updated",
   version: "version",

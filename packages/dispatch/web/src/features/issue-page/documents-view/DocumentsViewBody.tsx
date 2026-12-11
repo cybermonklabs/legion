@@ -149,7 +149,10 @@ function DocumentRow({
             {artifact.name}
           </Link>
           <p className={`text-xs ${textMutedOnSurface}`}>
-            {FILE_WORDS[artifact.kind]} · {artifact.version_count}{" "}
+            {artifact.kind === "doc" || artifact.kind === "file" || artifact.kind === "image"
+              ? FILE_WORDS[artifact.kind]
+              : artifact.kind}{" "}
+            · {artifact.version_count}{" "}
             {artifact.version_count === 1 ? DOCUMENTS_WORDS.version : DOCUMENTS_WORDS.versions}
             {latest === null ? "" : ` · ${DOCUMENTS_WORDS.current_version} ${latest}`}
             {artifact.latest_version_size === null

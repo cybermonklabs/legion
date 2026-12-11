@@ -331,6 +331,15 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     reach: "Reply",
     write: "comment",
   },
+  {
+    box: "margin-thread-reply",
+    covered: false,
+    delivers: false,
+    files: ["packages/dispatch/web/src/features/margin/ThreadCard.tsx"],
+    reach: "Reply",
+    reason: "MarginThreads is not mounted in the live issue body.",
+    write: "message-reply",
+  },
   // The document itself: the body a reader edits, where the picker is hosted by the editor
   // rather than by the shared field (`@legion/proof-editor`'s `src/reference-picker.ts`). A
   // pick is written into the document's own text, so it reaches every reader of the document

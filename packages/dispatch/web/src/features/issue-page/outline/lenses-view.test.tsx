@@ -222,7 +222,7 @@ function required<T>(value: T | null | undefined): T {
 }
 
 async function pickFirst(user: UserEvent) {
-  await user.click(screen.getByRole("button", { name: "Lens", exact: true }));
+  await user.click(screen.getByRole("button", { name: /^Lens$/ }));
   await user.click(await screen.findByRole("menuitem"));
 }
 
@@ -271,7 +271,7 @@ describe("Task 23's exact v2 lens boundary", () => {
   test("preserves the page envelope and the server's refusal code and words", async () => {
     const fetcher = jest.fn(async () => Response.json(CATALOGUE));
     const transport = createLensTransport(fetcher);
-    expect(await transport.read("/api/v2/lens-kinds")).toEqual(CATALOGUE);
+    expect(await transport.read<LensKindsRead>("/api/v2/lens-kinds")).toEqual(CATALOGUE);
     const refusal = createLensTransport(async () =>
       Response.json({ code: "NODE_GONE", error: "The target was removed." }, { status: 409 })
     );
@@ -413,7 +413,7 @@ describe("lenses from their node's read", () => {
       if ((item.triggered_by?.length ?? 0) > 0) expect(row).toHaveTextContent("Triggered by");
       if ((item.triggered?.length ?? 0) > 0) expect(row).toHaveTextContent("Triggered");
     }
-    await user.click(within(panel).getByRole("button", { name: "Close", exact: true }));
+    await user.click(within(panel).getByRole("button", { name: /^Close$/ }));
     await user.click(screen.getByRole("button", { name: /the whole chain/i }));
     expect(server.api.getLensChain).toHaveBeenCalledTimes(1);
   });
@@ -425,7 +425,7 @@ describe("lenses from their node's read", () => {
     const { user } = draw(list(server.state.read, { api: server.api }), server);
     await user.click(screen.getByRole("button", { name: /the whole chain/i }));
     expect(await screen.findByRole("alert")).toHaveTextContent("no longer available");
-    await user.click(screen.getByRole("button", { name: "Retry", exact: true }));
+    await user.click(screen.getByRole("button", { name: /^Retry$/ }));
     await waitFor(() => expect(server.api.getLensChain).toHaveBeenCalledTimes(2));
   });
 
@@ -550,14 +550,14 @@ describe("the catalogue and invocation state machine", () => {
     expect(server.api.listLensKinds).not.toHaveBeenCalled();
     expect(server.api.getNodeLenses).not.toHaveBeenCalled();
     act(() => origin.focus());
-    await user.click(screen.getByRole("button", { name: "Lens", exact: true }));
+    await user.click(screen.getByRole("button", { name: /^Lens$/ }));
     expect(screen.getByRole("menu")).toHaveTextContent("Loading");
     await act(async () => held.resolve(CATALOGUE));
     expect(await screen.findByRole("menuitem")).toHaveTextContent(KIND.words);
     expect(screen.getByRole("menuitem")).toHaveTextContent(KIND.sources[0]?.standard ?? "");
     await user.keyboard("{Escape}");
     expect(origin).toHaveFocus();
-    await user.click(screen.getByRole("button", { name: "Lens", exact: true }));
+    await user.click(screen.getByRole("button", { name: /^Lens$/ }));
     expect(screen.getByRole("menuitem")).toBeVisible();
     expect(server.api.listLensKinds).toHaveBeenCalledTimes(1);
   });
@@ -566,9 +566,9 @@ describe("the catalogue and invocation state machine", () => {
     const server = resource();
     server.api.listLensKinds.mockRejectedValueOnce(new Error("Catalogue unavailable"));
     const { user } = draw(<InvokeHost api={server.api} />, server);
-    await user.click(screen.getByRole("button", { name: "Lens", exact: true }));
+    await user.click(screen.getByRole("button", { name: /^Lens$/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Catalogue unavailable");
-    await user.click(screen.getByRole("button", { name: "Retry", exact: true }));
+    await user.click(screen.getByRole("button", { name: /^Retry$/ }));
     expect(await screen.findByRole("menuitem")).toHaveTextContent(KIND.words);
     expect(server.api.listLensKinds).toHaveBeenCalledTimes(2);
   });
@@ -583,7 +583,7 @@ describe("the catalogue and invocation state machine", () => {
       offset: 0,
     });
     const { view, user } = draw(<InvokeHost api={server.api} />, server);
-    await user.click(screen.getByRole("button", { name: "Lens", exact: true }));
+    await user.click(screen.getByRole("button", { name: /^Lens$/ }));
     const first = await screen.findByRole("menuitem", { name: new RegExp(KIND.words) });
     expect(first).toHaveFocus();
     await user.keyboard("{ArrowDown}");
@@ -608,7 +608,7 @@ describe("the catalogue and invocation state machine", () => {
     const { view, user } = draw(<InvokeHost api={server.api} />, server);
     await pickFirst(user);
     expect(screen.getByRole("status")).toHaveTextContent("Examining");
-    expect(screen.getByRole("button", { name: "Lens", exact: true })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Lens$/ })).toBeDisabled();
     await user.keyboard("{Enter}{Enter}");
     expect(server.api.invokeLens).toHaveBeenCalledTimes(1);
     expect(server.api.getNodeLenses).not.toHaveBeenCalled();
@@ -652,7 +652,7 @@ describe("the catalogue and invocation state machine", () => {
       await pickFirst(user);
       expect(await screen.findByRole("alert")).toHaveTextContent(message);
       expect(screen.queryByText("Examining…")).toBeNull();
-      expect(screen.getByRole("button", { name: "Lens", exact: true })).toBeEnabled();
+      expect(screen.getByRole("button", { name: /^Lens$/ })).toBeEnabled();
       expect(view.container.querySelector('[data-node-id="comment-one"]')).toHaveFocus();
       expect(view.container.querySelectorAll('[data-node-type="lens"]')).toHaveLength(0);
       expect(server.api.getNodeLenses).not.toHaveBeenCalled();

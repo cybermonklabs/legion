@@ -13,7 +13,8 @@ import { Link } from "react-router-dom";
 import { Chip } from "../../../components/Chip";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
-import { buildIssuePath, parseNodeReference, referenceHref } from "../../refs/routes";
+import { buildIssuePath } from "../../refs/page-routes";
+import { parseNodeReference, referenceHref } from "../../refs/routes";
 import { criterionNodeAuthor } from "../criteria-view/criteria-model";
 import { NodeGlyph } from "../NodeGlyph";
 import { NodeMarks, SharedNodeRow } from "../NodeRow";
@@ -379,7 +380,7 @@ export function PlanViewBody({
             </>
           )}
           renderLabel={(row) => renderText(row.node)}
-          rowMarks={(key) => {
+          rowMarks={(key): Readonly<Record<string, string>> => {
             const row = rowsById.get(key);
             return row === undefined
               ? {}

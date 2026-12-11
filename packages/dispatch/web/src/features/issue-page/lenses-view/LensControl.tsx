@@ -115,7 +115,7 @@ function EligibleLensControl({
     const origin = wrapper.current?.closest<HTMLElement>(
       "[data-memo-surface], [data-node-row], [data-margin-item]"
     );
-    if (origin !== null && origin !== undefined && origin.hasAttribute("tabindex")) {
+    if (origin?.hasAttribute("tabindex")) {
       origin.focus({ preventScroll: true });
     } else {
       trigger.current?.focus({ preventScroll: true });
@@ -131,7 +131,7 @@ function EligibleLensControl({
         setOpen(false);
       }
     };
-    const escape = (event: globalThis.KeyboardEvent) => {
+    const onEscape = (event: globalThis.KeyboardEvent) => {
       if (
         event.key !== "Escape" ||
         !(event.target instanceof Node) ||
@@ -145,10 +145,10 @@ function EligibleLensControl({
       setOpen(false);
     };
     document.addEventListener("pointerdown", outside);
-    document.addEventListener("keydown", escape, true);
+    document.addEventListener("keydown", onEscape, true);
     return () => {
       document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("keydown", escape, true);
+      document.removeEventListener("keydown", onEscape, true);
     };
   }, [open]);
 

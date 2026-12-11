@@ -82,7 +82,7 @@ function DocumentComments({
           hovered={false}
           isClosed={isClosed}
           key={thread.key}
-          onAction={items.mutateItem}
+          onAction={(id, kind) => items.mutateItem({ id, kind })}
           onEdit={items.editComment}
           onEditingChange={setEditing}
           onRetryAction={items.retryItem}
