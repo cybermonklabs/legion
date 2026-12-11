@@ -80,11 +80,13 @@ func (s probeSwitch) Host(_ context.Context, op string, request any, answer func
 // runs, which a pane kills or stops or sudo refuses (paneusertest.StandIn), or one that answers
 // (probeSwitch) — each can-read goes to canRead where set (answerCanReadWith), else to
 // probeSwitch{}, which answers that the pane user reads none of the files it is asked about, and
-// the gate op, which each launch runs once the probe has passed, passes.
+// the gate op, which each launch runs once the probe has passed, passes. Capability reads go to
+// run where set, which executes the request as the helper does (theHelpersWork).
 type probedHelper struct {
 	mu        sync.Mutex
 	selfTest  paneuser.Switch
 	canRead   paneuser.Switch
+	run       paneuser.Switch
 	selfTests int
 }
 
@@ -112,6 +114,10 @@ func (h *probedHelper) Host(ctx context.Context, op string, request any, answer 
 			return err
 		}
 		return answer(line)
+	case paneuser.OpRun:
+		if h.run != nil {
+			return h.run.Host(ctx, op, request, answer)
+		}
 	}
 	return fmt.Errorf("the probe's stand-in helper was sent the op %q", op)
 }
@@ -674,7 +680,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	launchAfterAKill := func(t *testing.T, cfg config.Config) (func(context.Context) error, *probedHelper, paneuser.Account, paneuser.SelfTestAnswer) {
 		t.Helper()
 		account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
-		helper := &probedHelper{}
+		helper := &probedHelper{run: &theHelpersWork{t: t}}
 		helper.answerWith(paneusertest.StandIn(t, account, "kill -KILL $$\n").Switch)
 		launch, answered := probedLaunchGate(t, cfg, account, helper)
 		return launch, helper, account, answered
@@ -870,7 +876,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		}
 		account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
 		clean := cleanFor(cfg, account)
-		helper := &probedHelper{}
+		helper := &probedHelper{run: &theHelpersWork{t: t}}
 		helper.answerWith(paneusertest.StandIn(t, account, paneusertest.Stops(mustJSON(t, clean))).Switch)
 		cfg, panes := probedStandInPaneUser(cfg, account, helper)
 		o := bootEnviron(cfg, overrides{getenv: getenv, paneUser: panes})

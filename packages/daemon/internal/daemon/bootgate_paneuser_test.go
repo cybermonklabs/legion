@@ -121,16 +121,17 @@ func TestALaunchUnderAPaneUserRunsTheBootGateAgainBeforeItsPaneStarts(t *testing
 		t.Fatal("a launch whose one attempt Oh My Pi died in passed, want it refused: a launch waits out no transient failure")
 	}
 	if n := f.attempts(t); n != 3 {
-		t.Fatalf("Oh My Pi ran %d times for the boot and two launches, want one run each", n)
+		t.Fatalf("Oh My Pi made %d load attempts for the boot and two launches, want one each", n)
 	}
 	if err := p.launchGate(ctx); err != nil {
 		t.Fatalf("a launch once the profile loads the plugins again = %v, want it to pass", err)
 	}
 	if n := f.attempts(t); n != 4 {
-		t.Errorf("Oh My Pi ran %d times for the boot and three launches, want one run each", n)
+		t.Errorf("Oh My Pi made %d load attempts for the boot and three launches, want one each", n)
 	}
-	if took := helper.took(); !slices.Equal(took, slices.Repeat([]string{paneuser.OpGate}, 4)) {
-		t.Errorf("the daemon sent %q, want the gate op for the boot and for each launch", took)
+	want := append(slices.Repeat([]string{paneuser.OpGate}, 4), paneuser.OpRun)
+	if took := helper.took(); !slices.Equal(took, want) {
+		t.Errorf("the daemon sent %q, want %q: the gate op for the boot and each launch, then the successful launch's session-flag help read", took, want)
 	}
 
 	plain := testConfig(t)
@@ -246,17 +247,22 @@ func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
 
 // heldGates is the pane user's helper as a switch whose every gate op waits until the row
 // answers it (answer), so a row reads which runs of the gate the daemon started, and when.
+// Capability reads go to run, which executes the request as the helper does (theHelpersWork).
 type heldGates struct {
-	mu sync.Mutex
+	mu  sync.Mutex
+	run paneuser.Switch
 	// runs is each gate op the daemon sent, in order, by the refusal it answers ("" for none),
 	// and ended how many of them ended unanswered, their context done.
 	runs  []chan string
 	ended int
 }
 
-func (h *heldGates) Host(ctx context.Context, op string, _ any, answer func(line []byte) error) error {
+func (h *heldGates) Host(ctx context.Context, op string, request any, answer func(line []byte) error) error {
+	if op == paneuser.OpRun {
+		return h.run.Host(ctx, op, request, answer)
+	}
 	if op != paneuser.OpGate {
-		return fmt.Errorf("this stand-in helper makes the %s op alone, and was sent %s", paneuser.OpGate, op)
+		return fmt.Errorf("this stand-in helper makes the %s and %s ops alone, and was sent %s", paneuser.OpGate, paneuser.OpRun, op)
 	}
 	answered := make(chan string, 1)
 	h.mu.Lock()
@@ -330,7 +336,7 @@ func TestLaunchesThatAskWhileTheGateRunsShareTheNextRun(t *testing.T) {
 
 	t.Run("launches share the run after the one in flight", func(t *testing.T) {
 		t.Parallel()
-		helper := &heldGates{}
+		helper := &heldGates{run: &theHelpersWork{t: t}}
 		launchGate := launchGateOver(t, helper)
 		synctest.Test(t, func(t *testing.T) {
 			// Every launch asks on the test's own context, which ends as the test does, so a row
@@ -393,7 +399,7 @@ func TestLaunchesThatAskWhileTheGateRunsShareTheNextRun(t *testing.T) {
 
 	t.Run("a run every launch gave up on ends", func(t *testing.T) {
 		t.Parallel()
-		helper := &heldGates{}
+		helper := &heldGates{run: &theHelpersWork{t: t}}
 		launchGate := launchGateOver(t, helper)
 		synctest.Test(t, func(t *testing.T) {
 			ctx, giveUp := context.WithCancel(t.Context())

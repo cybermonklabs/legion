@@ -103,15 +103,17 @@ func shortTempDir(t *testing.T) string {
 // tmuxBootEnviron is the daemon environment a boot under `runtime: tmux` needs: a PATH led by the
 // launcher directory under stateDir, which readTmux holds every such boot to
 // (tmux.CheckLauncherFirst), then this process's own PATH, so what a test's boot resolves on it —
-// its git, its jj, its gh, tmux itself — is what the machine has. extra are entries the test
-// adds after it, each NAME=value, which outrank it where they name PATH again.
+// its git, its jj, tmux itself — is what the machine has. It also keeps LEGION_GH_PATH, which
+// TestMain names as this test binary so a boot resolves the test's gh, not a machine's gh or
+// wrapper. extra are entries the test adds after these defaults, each NAME=value, which outrank
+// them where they name the same variable again.
 //
 // Every test here that boots a tmux daemon uses it: startDaemonLogging gives it to a run that
 // sets no environment of its own, and a test that sets one builds it from here. The live drivers
 // under `-tags e2e` use it too, so one rule is written once.
 func tmuxBootEnviron(stateDir string, extra ...string) []string {
 	path := "PATH=" + workerbin.LauncherDir(stateDir) + string(filepath.ListSeparator) + os.Getenv("PATH")
-	return append([]string{path}, extra...)
+	return append([]string{path, "LEGION_GH_PATH=" + os.Getenv("LEGION_GH_PATH")}, extra...)
 }
 
 // tmuxCheckEnviron is tmuxBootEnviron with values after it, each NAME=value: the environment
@@ -2604,9 +2606,8 @@ func workflowConfig(t *testing.T, natsURL string) config.Config {
 func workflowConfigOn(t *testing.T, natsURL string, board func(t *testing.T, project string) string) config.Config {
 	t.Helper()
 	cfg := testConfig(t)
-	// Boot reads this process's environment for the real gh, which TestMain names once for every
-	// test (LEGION_GH_PATH): the first gh on a machine's PATH may be a script, which boot refuses
-	// (RefuseScriptGH).
+	// tmuxBootEnviron keeps the real gh TestMain names once for every test (LEGION_GH_PATH):
+	// the first gh on a machine's PATH may be a script, which boot refuses (RefuseScriptGH).
 	cfg.DispatchURL = board(t, cfg.Project)
 	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(workflowDispatchToken+"\n"), 0o600); err != nil {

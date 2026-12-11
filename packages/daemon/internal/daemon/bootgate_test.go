@@ -291,7 +291,8 @@ func TestPluginManifestPathRefusesAProfileOhMyPiRefuses(t *testing.T) {
 }
 
 // fakeOmp is an `omp` that answers the load probe by a plan, one step per attempt (the last step
-// repeats), and records each attempt's argv, environment, and the probe file it was handed. Every
+// repeats), and records each attempt's argv, environment, and the probe file it was handed. Its
+// --help answers the session flags without taking a step or counting a load attempt. Every
 // yes-* step prints interface 1 for pi-legion, and 1 for pi-envoy except the steps that test a
 // missing or mismatched pi-envoy, whatever the release's own number is, on purpose: the gate
 // compares the number pi-legion speaks with the one pi-envoy publishes, never either with a
@@ -311,6 +312,12 @@ func newFakeOmp(t *testing.T, plan ...string) fakeOmp {
 		t.Fatalf("write the plan: %v", err)
 	}
 	script := `#!/bin/sh
+# A capability read takes no step of the load probe's plan.
+if [ "$1" = --help ]; then
+  echo "      --resume-in-cwd                   Keep the launch directory with a named --resume or --restore without moving the session file"
+  echo "      --session-id=<value>              Resume the session with this id (a lowercase UUID), or start a new session under it"
+  exit 0
+fi
 dir=` + shellprefix.Literal(dir) + `
 # held stands in for a process that hangs: it runs until a signal ends it, the test's cleanup
 # writes release, or the test process is gone, and never ends on a timer of its own.
