@@ -266,15 +266,20 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
       return undefined;
     const binding = origin(inner);
     if (binding?.mutable) return undefined;
-    let declaration: ts.Declaration | undefined;
+    let symbol: ts.Symbol | undefined;
     if (binding) {
       const source = byModule.get(binding.module) ?? byModule.get(`${binding.module}/index`);
-      declaration = source
+      symbol = source
         ? checker
             .getSymbolAtLocation(source)
-            ?.exports?.get(ts.escapeLeadingUnderscores(binding.name))?.declarations?.[0]
+            ?.exports?.get(ts.escapeLeadingUnderscores(binding.name))
         : undefined;
-    } else if (ts.isIdentifier(inner)) declaration = symbolAt(checker, inner)?.declarations?.[0];
+    } else if (ts.isIdentifier(inner)) symbol = symbolAt(checker, inner);
+    // Overload signatures have no returns; prefer the declaration with a written body.
+    const declaration =
+      symbol?.declarations?.find(
+        (item) => ts.isFunctionDeclaration(item) && item.body !== undefined
+      ) ?? symbol?.declarations?.[0];
     if (!declaration) return undefined;
     if (ts.isFunctionDeclaration(declaration)) return declaration;
     if (ts.isVariableDeclaration(declaration) && !writable(declaration))

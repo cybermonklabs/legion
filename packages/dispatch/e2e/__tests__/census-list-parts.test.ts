@@ -3612,6 +3612,53 @@ for (const [name, where, refused] of [
     rowLimit("short")
   );
 
+for (const [name, exported, refused] of [
+  ["status words from an imported overloaded helper drawn privately fail", true, true],
+  ["status words from an imported overloaded helper drawn in the status mark pass", true, false],
+  [
+    "status words from a local overload called by an imported helper drawn privately fail",
+    false,
+    true,
+  ],
+  [
+    "status words from a local overload called by an imported helper drawn in the status mark pass",
+    false,
+    false,
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      const board = "features/project/IssueBoard.tsx";
+      built.table.inventory = [{ file: board, parts: ["status"] }];
+      built.files["features/project/words.ts"] =
+        'import { statusLabel } from "./board-model";\n' +
+        (exported
+          ? 'export function words(status: "todo"): string;\nexport function words(status: string): string;\nexport function words(status: string) { return statusLabel(status as never); }\n'
+          : 'function localWords(status: "todo"): string;\nfunction localWords(status: string): string;\nfunction localWords(status: string) { return statusLabel(status as never); }\nexport function words(status: string) { return localWords(status); }\n');
+      const others = viewOf(built.table, "board").expected.filter((part) => part !== "status");
+      const tag = refused ? "span" : "StatusPill";
+      built.files[board] =
+        imports(built.table, board, others) +
+        'import { StatusPill } from "../../components/list/status";\nimport { words as label } from "./words";\n' +
+        `export const ColumnHead = ({ column }) => <${tag}>{label(column.status)}</${tag}>;\n`;
+      const result = await census(treeOf(built));
+      if (refused) {
+        expect(result.code, result.output).toBe(1);
+        expect(result.hits, result.output).toEqual([
+          expect.stringMatching(
+            /^hit features\/project\/IssueBoard\.tsx:\d+: outside-the-set status: status words drawn in <span>$/
+          ),
+        ]);
+      } else {
+        expect(result.hits, result.output).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      }
+    },
+    rowLimit("short")
+  );
+
 // A view takes a part through `require(...)` only where `require` is the runtime's; a function of
 // the file named `require` loads nothing, so the view still misses the part.
 for (const [name, declaration, refused] of [
