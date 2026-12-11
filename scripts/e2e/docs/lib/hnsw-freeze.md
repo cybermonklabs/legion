@@ -12,15 +12,41 @@ Scenario mode uses `dispatch-freeze-test --mode mutants` to write checked source
 Seed mode archives the recorded main commit into its own scratch directory and builds that server, then builds the checkout's unmodified `cmd/dispatch-seed`.
 Builds are serial and each uses `-p 2`.
 Go's cache, module cache and temporary files stay under its private `TMPDIR` directory.
+Each build, baseline fetch/archive, proof driver and cleanup operation prints labelled begin/end lines with elapsed seconds and status.
+The helper copies stdout and stderr to the retained Job output and each stage's log, including the existing build logs, `head.log`, control logs and outer `seed.log`.
+The output copy stays alive during an INT or TERM sent to the process group so the driver's shutdown output can drain; the proof processes still receive the signal.
+`stages/<label>.txt` holds each shell stage's closed end record.
 EXIT cleanup explicitly binds `GOMODCACHE` to that directory's `go-mod` child and runs `go clean -modcache` before removing the exact mktemp directory.
 Go removes its read-only module-cache directories; cleanup never clears an inherited or shared cache, even when setup failed before exporting the private cache settings.
 The helper prints `PASS` only after proof work and both cleanup operations succeed.
 A failed proof keeps its original nonzero exit status; cleanup failure after successful proof work also exits nonzero and prints no `PASS`.
 Evidence under `--output` is retained on success and failure.
 
+When the runner supplies `RT_STORE`, the helper checkpoints source identities, closed binary-hash snapshots, stage records and the produced top-level verdict with visible `"$RT_STORE" put <file> <name>` calls.
+The driver also checkpoints server settings, database names, completed record JSON and per-case verdicts as they close.
+Driver checkpoints share the existing proof deadline and signal cancellation, including final record and verdict stores.
+Cancellation kills only the store helper's owned process group, including its upload subprocess; it starts no new timeout or grace period.
+Produced verdicts are written locally and printed before their final checkpoint attempt; an expired or cancelled context prevents that attempt from starting an upload.
+Completion probes still print at their existing cadence; their last sample is checkpointed when the next existing wait, record or case return closes that fill stage, not on every probe.
+The seed child's log is checkpointed only after it closes, retaining its row-count report.
+No growing log, binary or database is uploaded by these checkpoints.
+Names under `cf-scenarios/` or `cf-seed/` mirror the wrapper's evidence paths.
+A direct driver invocation also includes its output directory's basename, which must use the store's safe name characters: letters, digits, `.`, `_` and `-`, and must not be `.` or `..`.
+Without `RT_STORE`, the same local evidence and streamed output remain available; neither helper discovers or installs a storage tool.
+
+A failing command keeps its exit status even when capture or checkpointing also fails.
+If the command succeeds, a capture, closed-stage write or checkpoint failure still makes the wrapper exit nonzero.
+Expected wrong-build failures are checked separately from capture/store failures: their driver runs without `RT_STORE`, and the wrapper checkpoints their closed JSON before accepting their exact behavioral verdict.
+Go-side child, close and checkpoint errors keep that order, reporting secondary errors without replacing an existing proof failure.
+JSON evidence keeps its existing shape, indented bytes, final newline and permissions.
+Cleanup keeps the original proof failure first; otherwise its command failures keep their prior ordering ahead of new capture/checkpoint failures.
+
 `dispatch-freeze-test` constructs the complete environment of each server instead of inheriting Dispatch, Envoy, NATS or cloud credentials.
 It adopts sockets through the existing `lib/held-port.py` helper, waits for the actual listening log and `/healthz`, and stops only its own processes.
 It creates isolated databases using `strategy file_copy` and `testdb.WithoutJIT` and records each database name without its connection string.
+The driver prints database setup, the seed child, each labelled server's readiness and stop, existing waits and every supplied harness record.
+Readiness progress distinguishes discovery of the held port, the actual listening log and successful HTTP readiness without logging connection strings, child environments or full command arguments.
+Every completion-probe map and measurement/control record prints with its existing label from the same serialization used for its JSON file.
 The server login and PostgreSQL URL belong in environment inputs, never in a Job manifest or its arguments.
 The Go command independently validates every pgx-parsed and fallback host with `routes.LoopbackName`, without resolving names or accepting IPv4-mapped IPv6 addresses or zones.
 The shell helper's stricter libpq policy still requires exactly `127.0.0.1`, `localhost` or `::1` for proof runs.
@@ -36,6 +62,7 @@ DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" /work/freeze-scenarios/bin/freeze-tes
 The command's `--timeout` bounds the whole drive, not the product's VACUUM statement.
 The default is four hours for the scale-1 seed; scenario lock waits retain the product's real 30 seconds.
 A failed behavior is distinguished from a failed prerequisite in each `verdict.json`, so shell controls cannot accept an unrelated nonzero exit.
+An unfinished stage's begin line and latest labelled records identify where execution stopped; a silent interval alone is not evidence that seeding or VACUUM is slow.
 
 ## Wrong-build overlays
 

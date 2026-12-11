@@ -20,6 +20,13 @@ Keep durability enabled (`fsync`, `synchronous_commit` and `full_page_writes`) a
 The proof records these values and refuses seed measurements with durability disabled.
 No corpus source overlay, different seed profile or scale adjustment is used.
 
+The retained Job output streams each serial build, baseline fetch/archive, database setup and the unchanged seed child's stdout/stderr.
+It then shows readiness and stop for `seed-warm`, `seed-main`, `seed-high-control` and `seed-low`, each with labelled begin/end, elapsed time and status.
+The held-port discovery and actual listening log are distinguished from HTTP readiness.
+Every existing completion-probe map and measurement/control record prints with its label; the driver's existing waits identify inventory or completed-run waits without another poller.
+The seed child's output still goes to its nested `seed.log`, and the whole driver still goes to the outer `seed.log`.
+These records locate an unfinished stage; they do not establish a seed, index, fill or VACUUM performance fault.
+
 The first head process uses a threshold above every possible transaction-ID age and warms the database.
 The completion barrier requires all of these facts:
 
@@ -48,4 +55,9 @@ The [shared helper](lib/hnsw-freeze.md) builds the two actual server binaries an
 The output includes `source-identities.txt`, `binary-sha256.txt`, the seed's full row-count report, per-process logs, completion-probe JSON, `seed-size.json` with actual embeddings rows and heap/TOAST pages, and completed run lines with their measured durations.
 High-threshold and main-control JSON records preserve before/after frozen xids.
 `verdict.json` is successful only if the measurement and both controls succeed.
-Retain it with the builds runner's `--artifacts /work/freeze-seed`.
+The [shared helper's checkpoint contract](lib/hnsw-freeze.md) uses only a supplied optional `RT_STORE` to retain closed stage records, small JSON evidence, the closed seed report and produced verdicts before final artifact packing.
+Live probes keep their existing one-second cadence; only their last closed-stage sample is checkpointed.
+The high-threshold one-second and low-threshold one-hour duty periods, every completion predicate, both controls and the CLI's four-hour default remain unchanged.
+In a Job bounded at 10800 seconds, wrap the whole invocation with `timeout --kill-after=5m 165m` to leave shutdown and artifact-packing margin.
+This execution bound changes no proof predicate or CLI flag.
+Retain the evidence directory with the builds runner's `--artifacts /work/freeze-seed`.

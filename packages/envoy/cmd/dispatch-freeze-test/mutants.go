@@ -75,7 +75,7 @@ func writeMutants(root, output string) error {
 			return err
 		}
 		overlay := filepath.Join(directory, "overlay.json")
-		if err := writeJSON(overlay, map[string]map[string]string{"Replace": {source: changed}}); err != nil {
+		if _, err := writeJSON(overlay, map[string]map[string]string{"Replace": {source: changed}}); err != nil {
 			return err
 		}
 		identities[mutant.name] = mutantIdentity{
@@ -83,10 +83,11 @@ func writeMutants(root, output string) error {
 			Overlay:      overlay,
 		}
 	}
-	return writeJSON(filepath.Join(output, "identities.json"), map[string]any{
+	_, err = writeJSON(filepath.Join(output, "identities.json"), map[string]any{
 		"source_sha256": fmt.Sprintf("%x", sha256.Sum256(data)),
 		"mutants":       identities,
 	})
+	return err
 }
 
 func replaceMutantOnce(text, old, replacement string) (string, error) {
