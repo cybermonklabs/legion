@@ -553,7 +553,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // The three leased woken loops bring those loops' names to sixteen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
-//   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on its feeds' wakes,
+//   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
 //     one PassRetry after a pass that failed and one soon after a pass whose safe horizon held an
 //     event back.
 //
