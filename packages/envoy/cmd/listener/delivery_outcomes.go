@@ -1,19 +1,20 @@
 // The series of what each delivery to a session came to, from the frame a session relay sends to
 // the session's receipt (docs/architecture.md, "Delivery and traffic series"): one counter of the
 // outcomes, the refusals and the expiries by their reasons, the receipts after a hand-over, the
-// open receipts a relay counts when it ends and the relays' moves by kind (relay_moves.go), and
-// the gauges of the receipts open now, the messages framed with no receipt yet, the age of the
-// oldest message owed and the owed messages waiting for a presence read. Every label takes its
-// values from a fixed list, and metrics.Other for a value outside it, so the series a listener
-// serves stay the ones these lists name. The session relay that owns a frame counts it once
-// (sessionRelays and its identity records, delivery_identity.go); the socket bridge counts nothing
-// a second time.
+// open receipts a relay counts when it ends, the replies by word and the relays' moves by kind
+// (relay_moves.go), and the gauges of the receipts open now, the messages framed with no receipt
+// yet, the age of the oldest message owed and the owed messages waiting for a presence read.
+// Every label takes its values from a fixed list, and metrics.Other for a value outside it, so
+// the series a listener serves stay the ones these lists name. The session relay that owns a
+// frame counts it once (sessionRelays and its identity records, delivery_identity.go); the
+// socket bridge counts nothing a second time.
 
 package main
 
 import (
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -28,6 +29,7 @@ const (
 	awaitingReceiptMetric   = "envoy_session_delivery_awaiting_receipt"
 	owedOldestMetric        = "envoy_session_delivery_owed_oldest_seconds"
 	presenceBacklogMetric   = "envoy_session_delivery_presence_backlog"
+	relayRepliesMetric      = "envoy_relay_replies_total"
 )
 
 // The outcomes envoy_session_delivery_outcomes_total counts, each written at 0 from the start.
@@ -82,6 +84,9 @@ const (
 // deliveryExpiryReasons is the fixed list of envoy_session_delivery_expiries_total's reason label.
 var deliveryExpiryReasons = []string{expiryKeptHour, expiryStreamRemoved, expirySessionGone}
 
+// relayReplyWords are the session reply words; FixedCounter also serves metrics.Other at 0.
+var relayReplyWords = []string{bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak}
+
 // The states envoy_session_delivery_owed_oldest_seconds reads the oldest owed message by: the
 // state of the session it is owed to (session.SessionRegistry.Lookup). A session past its gone
 // horizon whose relay still runs answers nothing either, and reads unresponsive.
@@ -99,6 +104,7 @@ type deliveryOutcomes struct {
 	handovers  *metrics.FixedCounter
 	openTotals *metrics.FixedCounter
 	moves      *metrics.FixedCounter
+	replies    *metrics.FixedCounter
 	// presence is the owed messages the presence observer left for its next cycle to read
 	// (presenceObserver.cycle).
 	presence *metrics.FixedGauge
@@ -128,6 +134,9 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 		moves: met.NewFixedCounter(relayMovesMetric,
 			"Session relay starts that take a session over from another listener, once for each relay at its first consumer start, by kind: machine (the session's previous entry named consumer delivery on another machine id), binding (an estimate: the session's previous relay ran in another process of this machine, whose binding this process took), other",
 			metrics.Label{Name: "kind", Values: relayMoveKinds}),
+		replies: met.NewFixedCounter(relayRepliesMetric,
+			"Replies on a relay frame's reply subject, once each by word: received, progress, done, nak, other; the socket's marked withheld answers count nothing",
+			metrics.Label{Name: "word", Values: relayReplyWords}),
 		presence: met.NewFixedGauge(presenceBacklogMetric,
 			"Owed messages, framed to a session with no completion seen, that the presence observer has yet to read for their presence in the stream: those its last cycle left over its bound of reads, or after a read that failed"),
 	}
@@ -155,6 +164,14 @@ func (o *deliveryOutcomes) follow(relays *sessionRelays) {
 func (o *deliveryOutcomes) count(outcome string) {
 	if o != nil {
 		o.outcomes.Inc(outcome)
+	}
+}
+
+// replied counts one reply by word, not a delivery outcome: repeated and unknown replies count
+// too, but the socket's own marked answer to a withheld frame is no session's reply.
+func (o *deliveryOutcomes) replied(word string, withheld bool) {
+	if o != nil && !withheld {
+		o.replies.Inc(word)
 	}
 }
 

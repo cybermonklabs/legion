@@ -56,7 +56,7 @@ var webhookSeriesRows = []metricstest.Row{
 // census store on a connection of the test's, the machine durable's acknowledgements
 // (bus.NewDurableAcks), the census records' sequence (registerCensusRecordSequence) beside the
 // process lifetime it is read with (metrics.RegisterProcessLifetime), as main registers both, and
-// the webhook routes' series (webhook.NewSeries).
+// the webhook routes' series (webhook.NewSeries), and the relay delivery series (newDeliveryOutcomes).
 func listenerInventoryRegistry(t *testing.T) *metrics.Registry {
 	t.Helper()
 	store, err := censusstate.New(testnats.Connect(t, testnats.URL(t)))
@@ -72,6 +72,7 @@ func listenerInventoryRegistry(t *testing.T) *metrics.Registry {
 	bus.NewJetStreamAPIBank(process).Register(met)
 	registerCensusRecordSequence(met, process)
 	webhook.NewSeries(met)
+	newDeliveryOutcomes(met)
 	return met
 }
 
@@ -100,6 +101,7 @@ func TestEveryNewListenerSeriesTakesItsLabelsFromAListOrKeepsThemWhole(t *testin
 		rows = append(rows, metricstest.Row{Name: name})
 	}
 	rows = append(rows, webhookSeriesRows...)
+	rows = append(rows, metricstest.Row{Name: "envoy_relay_replies_total"})
 	if err := metricstest.CheckLabels(listenerInventoryRegistry(t), rows...); err != nil {
 		t.Fatalf("the listener's new series break the label inventory:\n%v", err)
 	}

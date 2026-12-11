@@ -21,6 +21,7 @@
 # TYPE envoy_messages_naked_total counter
 # TYPE envoy_messages_received_total counter
 # TYPE envoy_registrations_refused_total counter
+# TYPE envoy_relay_replies_total counter
 # TYPE envoy_role_claim_repair_completed_timestamp_seconds gauge
 # TYPE envoy_role_claim_repair_put_back gauge
 # TYPE envoy_role_claim_repair_took_out gauge
