@@ -846,7 +846,9 @@ func TestAMigrationCanSetItsOwnStatementTimeout(t *testing.T) {
 // StatementTimeout Postgres cannot take as it refuses a Timeout (timeoutRefusal): under a
 // millisecond, not a whole number of milliseconds, negative, or above 2147483647 ms. The refusal
 // names the field and comes before Pin sends anything, so the transaction's own statement_timeout,
-// 7 s, is as it was.
+// 7 s, is as it was. For accepted bounds, statementPinReadback reads the real server's set_config
+// result in Pin's own statement. A later query under the accepted 1 ms bound could time out on a
+// correct Pin, before it could report the setting.
 func TestALockingPinsItsStatementTimeoutExactlyOrRefusesIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -872,15 +874,20 @@ func TestALockingPinsItsStatementTimeoutExactlyOrRefusesIt(t *testing.T) {
 		t.Run("StatementTimeout "+row.timeout.String(), func(t *testing.T) {
 			var pinned int64
 			var pinErr error
-			err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(ctx, "set local statement_timeout = '7s'"); err != nil {
-					return err
-				}
-				pinErr = Locking{StatementTimeout: row.timeout}.Pin(ctx, tx)
-				return tx.QueryRow(ctx, statementTimeoutMillis).Scan(&pinned)
-			})
+			tx, err := conn.Begin(ctx)
 			if err != nil {
-				t.Fatalf("read the statement_timeout Pin left: %v", err)
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			if _, err := tx.Exec(ctx, "set local statement_timeout = '7s'"); err != nil {
+				t.Fatal(err)
+			}
+			readback := &statementPinReadback{Tx: tx, milliseconds: &pinned}
+			pinErr = Locking{StatementTimeout: row.timeout}.Pin(ctx, readback)
+			if pinErr != nil {
+				if err := tx.QueryRow(ctx, statementTimeoutMillis).Scan(&pinned); err != nil {
+					t.Fatalf("read the statement_timeout after Pin's refusal: %v", err)
+				}
 			}
 			// refusal is timeoutRefusal's own diagnostic for the StatementTimeout field, which the
 			// sentinel's list of every field does not give.
@@ -893,6 +900,38 @@ func TestALockingPinsItsStatementTimeoutExactlyOrRefusesIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// statementPinReadback executes Pin's unmodified set_config statement with Query, so it can read
+// Postgres's result before the new statement_timeout applies to another statement.
+type statementPinReadback struct {
+	pgx.Tx
+	milliseconds *int64
+}
+
+func (r *statementPinReadback) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	for i := 0; i < len(args); i += 2 {
+		if args[i] != "statement_timeout" {
+			continue
+		}
+		rows, err := r.Tx.Query(ctx, sql, args...)
+		if err != nil {
+			return pgconn.CommandTag{}, err
+		}
+		values := make([]string, len(args)/2)
+		dest := make([]any, len(values))
+		for j := range values {
+			dest[j] = &values[j]
+		}
+		return pgx.ForEachRow(rows, dest, func() error {
+			bound, err := time.ParseDuration(strings.ReplaceAll(values[i/2], "min", "m"))
+			if err == nil {
+				*r.milliseconds = bound.Milliseconds()
+			}
+			return err
+		})
+	}
+	return r.Tx.Exec(ctx, sql, args...)
 }
 
 // A statement Postgres cancels for its statement_timeout is no lock timeout, and the runner does
