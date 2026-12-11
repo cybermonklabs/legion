@@ -82,22 +82,6 @@ filegroup(
 )
 
 filegroup(
-    name = "action_dispatch_browser_report",
-    srcs = [
-        ":action_setup_bun",
-        ":dispatch_browser_latest_blobs",
-        ":dispatch_browser_reading_rows",
-        ":dispatch_browser_run_reads",
-        "//.github/actions:dispatch-browser-report/action.yml",
-        "//.github/scripts:dispatch-browser-merge-reports.sh",
-        "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
-        "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
-        "//.github/scripts:dispatch-browser-reading-row-durations.sh",
-        "//.github/scripts:install-frozen-bun.sh",
-    ],
-)
-
-filegroup(
     name = "action_ci_unit_result",
     srcs = [
         "//.github/actions/ci-unit-result:all_files",
@@ -368,26 +352,6 @@ filegroup(
     ],
 )
 
-# .github/scripts/dispatch-browser-latest-blobs.sh
-filegroup(
-    name = "dispatch_browser_latest_blobs",
-    srcs = [
-        "//:.github/workflows/dispatch-browser.yaml",
-        "//.github/scripts:dispatch-browser-latest-blobs.sh",
-    ],
-)
-
-# .github/scripts/dispatch-browser-reading-rows.sh
-filegroup(
-    name = "dispatch_browser_reading_rows",
-    srcs = [
-        "//.github/scripts:dispatch-browser-reading-rows.sh",
-        "//.github/scripts:dispatch-browser-run-reads.sh",
-        "//.github/scripts:gh-read.sh",
-        "//packages/dispatch:e2e/tools/leg-rows.ts",
-    ],
-)
-
 # .github/scripts/dispatch-browser-run-reads.sh
 filegroup(
     name = "dispatch_browser_run_reads",
@@ -601,8 +565,10 @@ job_steps_test(
     ],
 )
 
-# Browser callers keep their own required leg checks; report-only inputs live in their exempt
-# report step targets below. The suite scripts remain shared inputs of both callers.
+# dispatch-browser: .github/workflows/dispatch-browser.yaml. Each shard and alone leg makes its
+# own required checks (:dispatch_browser_leg_check), so their files are step files of both browser
+# callers. The report jobs are in CI_OK_EXEMPT and, like every exempt job, are not modelled, so no
+# target here holds .github/actions/dispatch-browser-report's files.
 job_steps_test(
     name = "dispatch-browser_steps",
     data = [
@@ -659,21 +625,6 @@ job_steps_test(
         "//packages/contracts:api_documents",
         "//packages/envoy:go.mod",
     ],
-)
-
-job_steps_test(
-    name = "dispatch-browser-report_steps",
-    data = [":action_dispatch_browser_report"],
-)
-
-job_steps_test(
-    name = "dispatch-browser-pr-report_steps",
-    data = [":action_dispatch_browser_report"],
-)
-
-job_steps_test(
-    name = "dispatch-references-report_steps",
-    data = [":action_dispatch_browser_report"],
 )
 
 # dispatch-memory: .github/workflows/ci-job-dispatch-memory.yaml, both its jobs: dispatch-memory

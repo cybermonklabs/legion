@@ -1027,12 +1027,18 @@ The `own` step has a four-minute overall hang guard.
 It reads the run's artifacts, checks this attempt's blob and count (and a shard's row-list artifact), and runs `bunx playwright merge-reports --reporter=json` over the leg's one zip.
 The paginated artifacts read uses `.github/scripts/gh-read.sh`: three attempts each under `timeout 30`, with 10 s and 20 s pauses, giving `3 × 30 + 10 + 20 = 120 s`.
 On a failed attempt, the helper can also read the rate-limit budget under its own `timeout 30`; including one such read per attempt gives `3 × (30 + 30) + 10 + 20 = 210 s` for the transient ladder.
-The 240-second step guard covers that ladder and the tool versions, jq work and one-zip merge.
+GitHub's run-artifacts list can lag an upload that has just finalized, so where the first list lacks this leg's own artifacts the step reads it again on a 10 s grid until they are listed or 58 s have passed since the first read started, the visibility window `.github/scripts/wait-in-place.sh` also gives an artifact.
+Each re-read runs under `timeout --kill-after=5`, which ends it 30 s after the window closes, so the reads the window adds end within `58 + 30 + 5 = 93 s` of the first read's start, and a list whose first read outlasts the window is not read again.
+A re-read that is ended or fails fails the step, as a failed first read does.
+The reads therefore still end within the 210 s the first read's ladder alone may take.
+The 240-second step guard covers those reads and the tool versions, jq work and one-zip merge.
 It is a guard informed by the read bounds, not a measurement or a hard upper bound derived for the merge.
 Rate-limit waits are separate and permitted only where the helper can read a sufficient step/job deadline.
 
 The `rows` step has a fifteen-minute overall hang guard.
 It reads jobs and artifacts serially, so two transient ladders account for up to `2 × 210 = 420 s` before downloads.
+Where those reads lack this leg's own row-list artifact, on a shard leg, or that of a leg whose job completed with conclusion success, it reads both again in the same 58 s window, each re-read ended 30 s after the window closes.
+So the reads still end within those 420 s, and a leg still in progress other than this one is not waited for.
 It downloads each selected row-list artifact by exact id concurrently, waits for all fetches, prints their logs in leg order, and fails before comparison if any download failed.
 The remaining work copies the lists and runs `packages/dispatch/e2e/tools/leg-rows.ts`.
 Rows mode gives no individual fetch a 115-second timeout: its downloads and comparison share the 900-second step guard.

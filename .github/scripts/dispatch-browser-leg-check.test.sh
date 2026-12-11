@@ -39,6 +39,11 @@
 # tool taken out of bin/ is gone. A tree without the script under test still runs every case:
 # the drive records a failed run and the case's checks fail by name.
 #
+# The drive sets the script's visibility window, DISPATCH_BROWSER_LEG_CHECK_VISIBILITY_SECONDS, to
+# $visibility, which new_fx sets to 0, so a case decides on its first read of each list. A case of
+# the window sets 3 after new_fx: its first read then has two seconds at least to end before the
+# window's one re-read, at its close.
+#
 # Run from anywhere: .github/scripts/dispatch-browser-leg-check.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
@@ -79,6 +84,8 @@ done
 # The stand-in gh: --version, the rate_limit read of gh-read.sh (answered 0, no budget spent),
 # the jobs route (the case's jobs, paged by the route's per_page) and the artifacts route (the
 # pages the fixture holds). It records each api call in gh/calls and refuses a route on demand.
+# An artifact that gh/unlisted.json maps to N is left out of the first N answers of the artifacts
+# route, as GitHub's list leaves out an upload that has just finalized.
 cat > "$work/gh" <<'GH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -108,11 +115,11 @@ case $route in
     ;;
   */artifacts\?*)
     if [ -f "$fx/gh/refuse-artifacts" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
-    if [ -f "$fx/gh/first-page-only" ]; then
-      jq -c '.[:1]' "$fx/gh/artifacts.json" > "$fx/gh/pages"
-    else
-      jq -c '.' "$fx/gh/artifacts.json" > "$fx/gh/pages"
-    fi
+    if [ -f "$fx/gh/first-page-only" ]; then pages='.[:1]'; else pages='.'; fi
+    read_no=$(grep -c '/artifacts?' "$fx/gh/calls")
+    jq -c --argjson k "$read_no" --slurpfile unlisted "$fx/gh/unlisted.json" \
+      "map(.artifacts |= map(select((\$unlisted[0][.name] // 0) < \$k))) | $pages" \
+      "$fx/gh/artifacts.json" > "$fx/gh/pages"
     ;;
   *)
     echo "stand-in gh: no answer for $*" >&2
@@ -183,6 +190,8 @@ new_fx() {
   : > "$fx/merge-dirs"
   cp "$f1a1" "$fx/gh/jobs.json"
   cp "$f3" "$fx/gh/artifacts.json"
+  echo '{}' > "$fx/gh/unlisted.json"
+  visibility=0
 }
 use_bunx_wrapper() { rm -f "$fx/bin/bunx"; cp "$work/bunx" "$fx/bin/bunx"; }
 
@@ -208,6 +217,8 @@ add_artifact() {
   jq_in "$fx/gh/artifacts.json" --arg n "$1" --arg c "$2" --argjson id "$3" \
     '.[0].artifacts += [{id: $id, name: $n, created_at: $c, expired: false}]'
 }
+# unlist <name> <reads>: the artifacts answer leaves <name> out of its first <reads> reads.
+unlist() { jq_in "$fx/gh/unlisted.json" --arg n "$1" --argjson r "$2" '.[$n] = $r'; }
 # set_job <job name> <jq update>: changes one job of this attempt's answer.
 set_job() { jq_in "$fx/gh/jobs.json" --arg n "$1" "map(.jobs |= map(if .name == \$n then $2 else . end))"; }
 drop_job() { jq_in "$fx/gh/jobs.json" --arg n "$1" 'map(.jobs |= map(select(.name != $n)))'; }
@@ -236,6 +247,9 @@ own_leg() {
   printf '%s\n' "$2" > "$fx/runner-temp/leg-report/rows/$1.txt"
   cp "$data/$3" "$fx/runner-temp/leg-report/blob-report/report-$1.zip"
 }
+# this_shard <job> <n> <attempt>: this leg's rows directory as shard (n)'s suite leaves it, holding
+# what that leg's rows artifact of that attempt holds, which names this leg to the rows mode.
+this_shard() { cp -R "$fx/artifacts/$1-rows-shard-$2-$3/." "$fx/runner-temp/leg-report/rows/"; }
 
 # drive <run id> <run attempt> <argument>...: the script under test from the fixture root.
 drive() {
@@ -246,7 +260,8 @@ drive() {
     out=$(cd "$fx" && env -u GITHUB_STEP_SUMMARY -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES \
       PATH="$fx/bin:$sys" TMPDIR="$fx/tmp" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID="$run" \
       GITHUB_RUN_ATTEMPT="$attempt" RUNNER_TEMP="$fx/runner-temp" GITHUB_WORKSPACE="$repo" \
-      GH_RETRY_SECONDS=0 "$fx/.github/scripts/dispatch-browser-leg-check.sh" "$@" 2>&1)
+      DISPATCH_BROWSER_LEG_CHECK_VISIBILITY_SECONDS="$visibility" GH_RETRY_SECONDS=0 \
+      "$fx/.github/scripts/dispatch-browser-leg-check.sh" "$@" 2>&1)
     status=$?
   else
     out="dispatch-browser-leg-check.test.sh: this tree holds no dispatch-browser-leg-check.sh, so this drive ran nothing"
@@ -260,12 +275,21 @@ rows() { drive "${2:-46179591750}" "$1" rows "${3:-dispatch-browser}"; }
 
 errors() { grep -c '::error' <<<"$out" || true; }
 gh_calls() { grep -c . "$fx/gh/calls" || true; }
+jobs_reads() { grep -c '/jobs?' "$fx/gh/calls" || true; }
+artifact_reads() { grep -c '/artifacts?' "$fx/gh/calls" || true; }
 fetches() { grep -c . "$fx/fetch-calls" || true; }
 blob_file() { echo "$fx/runner-temp/leg-report/blob-report/report-$1.zip"; }
 count_file() { echo "$fx/runner-temp/leg-report/rows/$1.txt"; }
 compared() { grep -c '^using dispatch-browser[a-z-]*-rows-shard-' <<<"$out" || true; }
 leg_rows_ran() { contains "$out" 'title=dispatch-browser leg rows'; }
 re() { sed 's/[][\.*^$()]/\\&/g' <<<"$1"; }
+# waited_at_least <regex> <seconds>: whether the one line of $out that <regex> matches says the leg
+# waited that many seconds or more.
+waited_at_least() {
+  local s
+  s=$(grep -- "$1" <<<"$out" | sed -n 's/.* after waiting \([0-9][0-9]*\) s.*/\1/p' || true)
+  [[ $s =~ ^[0-9]+$ ]] && [ "$s" -ge "$2" ] && echo true || echo false
+}
 
 # complete_f1a1: F1 attempt 1 and F3, with a rows artifact for each leg, made from its
 # blob entry, and six complete lists that agree.
@@ -474,6 +498,37 @@ own 1 shard-1
 check "fails" "$(is "$status" 1)"
 check "naming both counts" \
   "$(contains "$out" "^::error::leg shard-1 blob report $(re "$(blob_file shard-1)") holds 3 rows, against 2 printed in $(re "$(count_file shard-1)")")"
+
+echo "case: own passes when its rows artifact is listed only from the second read, saying it waited"
+new_fx
+rows_from_blob shard-1-1
+unlist dispatch-browser-rows-shard-1-1 1
+own_leg shard-1 3 report-shard-1.zip
+visibility=3
+own 1 shard-1
+check "passes" "$(is "$status" 0)"
+check "having read the list twice" "$(is "$(artifact_reads)" 2)"
+check "naming the artifact before it reads again" \
+  "$(contains "$out" "^leg shard-1 waits for dispatch-browser-rows-shard-1-1 to be listed: reading this run's artifacts again")"
+check "and saying how long it waited for it" \
+  "$(waited_at_least '^leg shard-1: dispatch-browser-rows-shard-1-1 listed after waiting' "$visibility")"
+check "prints no ::error:: line" "$(is "$(errors)" 0)"
+
+echo "case: own fails naming its rows artifact that no read of the window lists, saying how long it waited"
+new_fx
+rows_from_blob shard-1-1
+unlist dispatch-browser-rows-shard-1-1 99
+own_leg shard-1 3 report-shard-1.zip
+visibility=3
+own 1 shard-1
+check "fails" "$(is "$status" 1)"
+check "naming the artifact" \
+  "$(contains "$out" '^::error::leg shard-1 is missing its row lists artifact dispatch-browser-rows-shard-1-1 in run 46179591750 attempt 1')"
+check "having read the list again" "$(is "$(artifact_reads)" 2)"
+check "saying it waited the whole window" \
+  "$(waited_at_least '^::error::leg shard-1 is missing its row lists artifact' "$visibility")"
+check "and not naming the blob artifact, listed from the first read" \
+  "$(is "$(contains "$out" 'blob report artifact')" false)"
 
 # ---------------------------------------------------------------------------------------------
 # B: the real suite scripts from a fixture root, under a stand-in bunx (and visual-run.sh) that
@@ -769,6 +824,7 @@ echo "case: S11 the listing does not hold this leg's own rows artifact yet"
 complete_f1a1
 set_job 'dispatch-browser / shard-share (3)' "$in_progress"
 drop_artifact dispatch-browser-rows-shard-3-1
+this_shard dispatch-browser 3 1
 rows 1
 check "names itself among the legs not uploaded" "$(is "$status/$(contains "$out" '::notice::.*shard (3)')" 0/true)"
 check "compares nothing" "$(is "$(fetches)/$(leg_rows_ran)" 0/false)"
@@ -910,5 +966,46 @@ check "compares all six shard-share legs under nested approval prefix" "$(is "$s
 own_leg alone-webkit-alone 3 report-alone-webkit-alone.zip
 own 1 alone-webkit-alone
 check "own check passes for alone-share leg" "$(is "$status" 0)"
+
+echo "case: rows compares once this leg's own rows artifact is listed, from the second read"
+complete_f1a1
+set_job 'dispatch-browser / shard-share (3)' "$in_progress"
+unlist dispatch-browser-rows-shard-3-1 1
+this_shard dispatch-browser 3 1
+visibility=3
+rows 1
+check "passes" "$(is "$status" 0)"
+check "comparing the six" "$(is "$(compared)" 6)"
+check "having read the jobs and the artifacts twice" "$(is "$(jobs_reads)/$(artifact_reads)" 2/2)"
+check "naming its own artifact before it reads again" \
+  "$(contains "$out" "^rows: waiting for this leg's own dispatch-browser-rows-shard-3-1 to be listed")"
+
+echo "case: rows waits for a completed-success leg's rows artifact, and not for an open leg's"
+complete_f1a1
+unlist dispatch-browser-rows-shard-2-1 1
+visibility=3
+rows 1
+check "listed from the second read: compares the six and passes" "$(is "$status/$(compared)" 0/6)"
+check "listed from the second read: names shard (2) before it reads again" \
+  "$(contains "$out" '^rows: waiting for a rows artifact of shard (2), completed (conclusion: success) to be listed')"
+complete_f1a1
+unlist dispatch-browser-rows-shard-2-1 99
+visibility=3
+rows 1
+check "never listed: fails" "$(is "$status" 1)"
+check "never listed: naming shard (2) as without the window" \
+  "$(contains "$out" '^::error::shard (2) ended completed (conclusion: success) with no usable rows artifact (expected dispatch-browser-rows-shard-2-1)')"
+check "never listed: saying it waited the whole window" \
+  "$(waited_at_least '^::error::shard (2) ended completed' "$visibility")"
+check "never listed: compares nothing" "$(is "$(fetches)/$(leg_rows_ran)" 0/false)"
+complete_f1a1
+set_job 'dispatch-browser / shard-share (5)' "$in_progress"
+drop_artifact dispatch-browser-rows-shard-5-1
+visibility=3
+rows 1
+check "an open leg's absent: exits 0 naming shard (5)" \
+  "$(is "$status/$(contains "$out" '::notice::.*shard (5)')" 0/true)"
+check "an open leg's absent: reads the jobs and the artifacts once" \
+  "$(is "$(jobs_reads)/$(artifact_reads)" 1/1)"
 
 summary "dispatch-browser-leg-check.sh checks each leg and compares the legs' row lists"

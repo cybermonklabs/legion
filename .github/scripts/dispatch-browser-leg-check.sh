@@ -30,6 +30,16 @@
 # step's to fail the leg on, and an unreadable blob shows as a JSON report that is not written or
 # whose stats are not whole numbers. It prints the file it read and both counts.
 #
+# GitHub's run-artifacts list can lag an upload that has just finalized: the upload step before
+# this one can succeed and the list this step reads not hold its artifact yet. So where the first
+# list lacks this leg's own artifacts of this attempt, `own` reads the list again, on a 10 s grid
+# from the first read's start, until each is listed or 58 s have passed since that start: the
+# visibility window, the one .github/scripts/wait-in-place.sh gives an artifact after its producer
+# ends. Before each re-read it prints a line naming the artifacts it waits for. It decides on the
+# last list it read, and on the leg's own files as they are then; a line names each artifact
+# listed only on a re-read and how long the leg waited for it, and the line of an artifact still
+# missing says how long the leg waited too.
+#
 # `rows` compares every owed shard leg's row lists through packages/dispatch/e2e/tools/leg-rows.ts,
 # in each leg that finds them all uploaded. It reads this attempt's jobs first (the jobs mode of
 # dispatch-browser-run-reads.sh) and the run's artifacts after. The legs owed are the shard job's
@@ -65,6 +75,19 @@
 # its lists, the step compares nothing and exits 0. The jobs are read before the artifacts, so a
 # leg that ends without its lists between the two reads is read as open.
 #
+# Before it decides by those rules, `rows` waits in the same visibility window for the lists it
+# can expect to find: this leg's own, where this leg is a shard leg, and that of each owed leg
+# whose job is completed with conclusion success. This leg is shard <n> where its rows directory,
+# $RUNNER_TEMP/leg-report/rows, holds a file of that leg (shard-<n>.txt, shard-<n>.selection.jsonl
+# or shard-<n>.ran.jsonl): that directory is what the leg's upload step carries as its rows
+# artifact. An alone leg's directory holds no such file, and neither does that of a shard leg
+# whose suite wrote nothing there, which then uploaded no artifact to wait for. While one of those
+# lists has no usable artifact, it prints a line naming each and reads the jobs and the artifacts
+# again on the 10 s grid, until each is usable or the window has closed, and it decides on the
+# last two reads. A leg still open other than this one is not waited for: it may take minutes
+# yet, and its own check fails it where it does not upload. The line that decides for a leg it
+# waited for says how long it waited.
+#
 # Otherwise it prints the artifact it took for each leg, downloads each by its exact id with
 # dispatch-browser-fetch-artifact.sh into a directory of its own, copies that leg's
 # shard-<n>.selection.jsonl and shard-<n>.ran.jsonl and nothing else into one directory, with
@@ -79,6 +102,13 @@
 # together; rows mode gives no individual fetch a shorter timeout:
 # .github/ci-notes/dispatch-browser.md#leg-checks-and-their-step-guards says what the guards cover.
 #
+# Each re-read of the visibility window, in either mode, runs under `timeout --kill-after=5`,
+# which ends it 30 s after the window closes, one attempt of gh-read.sh's ladder past the window's
+# last read. So the reads the window adds end within 93 s of the first read's start, a first read
+# that outlasts the window is followed by none, and each mode's reads end within the bound its
+# first reads alone have, which its step guard covers. A re-read that is ended or fails fails the
+# step, as a failed first read does.
+#
 # Before any read it runs `gh --version` and `yq --version` and prints the first line of each:
 # the legs run in a container that has the runner's gh and yq only through the job's
 # container.volumes, and a tool that does not run there fails the step at once, naming the tool,
@@ -88,7 +118,9 @@
 # GITHUB_REPOSITORY, GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT for the reads (dispatch-browser-run-reads.sh
 # says why never an argument); RUNNER_TEMP for the leg's own files; GITHUB_API_URL for the
 # downloads; GITHUB_WORKSPACE for the checkout whose packages/dispatch runs Playwright and
-# leg-rows.ts, this file's own tree where it is unset.
+# leg-rows.ts, this file's own tree where it is unset. DISPATCH_BROWSER_LEG_CHECK_VISIBILITY_SECONDS
+# sets the visibility window's length in seconds, 58 where it is unset: only the harness sets it,
+# so that a case decides on its first read or waits a few seconds rather than the whole window.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-leg-check.sh own <leg> <job>, or
 # .github/scripts/dispatch-browser-leg-check.sh rows <job>
@@ -100,7 +132,7 @@ shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd "$script_dir/../.." && pwd)
-workspace=${GITHUB_WORKSPACE:-$repo_root}
+GITHUB_WORKSPACE=${GITHUB_WORKSPACE:-$repo_root}
 run_reads="$script_dir/dispatch-browser-run-reads.sh"
 
 usage() {
@@ -111,12 +143,56 @@ usage() {
   exit 1
 }
 
+# The visibility window's clock, from first_read, the epoch second at which the mode's first read
+# started. next_read sleeps to the next point of a 10 s grid from first_read, or to the window's
+# close where that comes first, and sets waited to that point's seconds from first_read; where the
+# window has closed it returns 1 at once.
+next_read() {
+  local now next
+  now=$(date +%s)
+  [ $((now - first_read)) -lt "$window" ] || return 1
+  next=$((first_read + ((now - first_read) / 10 + 1) * 10))
+  [ "$next" -le $((first_read + window)) ] || next=$((first_read + window))
+  sleep $((next - now))
+  waited=$((next - first_read))
+}
+
+# reread <jobs|artifacts> <out-file>: that read again, ended 30 s after the window closes (the
+# header says why). A re-read that is ended or fails fails the step.
+reread() {
+  local left status=0
+  left=$((first_read + window + 30 - $(date +%s)))
+  if [ "$left" -gt 0 ]; then
+    timeout --kill-after=5 "$left" "$run_reads" "$1" "$2" "$job" || status=$?
+  else
+    status=124
+  fi
+  [ "$status" -ne 0 ] || return 0
+  if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+    echo "::error::this run's $1 could not be read again within $((window + 30)) s of the first" \
+      "read, where the visibility window's re-reads end. This error is a failed read of the $1" \
+      "API, not a failed browser row. Re-running this job reads the list again."
+  fi
+  exit 1
+}
+
+# unlisted <name>...: those of the names the last artifacts read does not list, on one line.
+unlisted() {
+  jq -r '$ARGS.positional - [.[].name] | join(" ")' "$scratch/artifacts.json" --args "$@"
+}
+
 case "${1:-}" in
   own) [ "$#" -eq 3 ] && [ -n "$2" ] && [ -n "$3" ] || usage "$@" ;;
   rows) [ "$#" -eq 2 ] && [ -n "$2" ] || usage "$@" ;;
   *) usage "$@" ;;
 esac
 mode=$1
+window=${DISPATCH_BROWSER_LEG_CHECK_VISIBILITY_SECONDS:-58}
+if ! [[ $window =~ ^[0-9]+$ ]]; then
+  echo "::error::DISPATCH_BROWSER_LEG_CHECK_VISIBILITY_SECONDS is \"$window\", not a whole number" \
+    "of seconds"
+  exit 1
+fi
 
 for tool in gh yq; do
   if ! version=$("$tool" --version 2>&1); then
@@ -135,22 +211,40 @@ case "$mode" in
   own)
     leg=$2
     job=$3
-    "$run_reads" artifacts "$scratch/artifacts.json" "$job" || exit 1
-    faults=0
-
     blob_artifact="$job-blob-$leg-$GITHUB_RUN_ATTEMPT"
-    if ! jq -e --arg n "$blob_artifact" 'any(.[]; .name == $n)' "$scratch/artifacts.json" > /dev/null; then
-      echo "::error::leg $leg is missing its blob report artifact $blob_artifact in run" \
-        "$GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT"
-      faults=$((faults + 1))
-    fi
+    rows_artifact=""
+    own_artifacts=("$blob_artifact")
     if [[ $leg =~ ^shard-[0-9]+$ ]]; then
       rows_artifact="$job-rows-$leg-$GITHUB_RUN_ATTEMPT"
-      if ! jq -e --arg n "$rows_artifact" 'any(.[]; .name == $n)' "$scratch/artifacts.json" > /dev/null; then
-        echo "::error::leg $leg is missing its row lists artifact $rows_artifact in run" \
-          "$GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT"
-        faults=$((faults + 1))
-      fi
+      own_artifacts+=("$rows_artifact")
+    fi
+    first_read=$(date +%s)
+    "$run_reads" artifacts "$scratch/artifacts.json" "$job" || exit 1
+    # This leg's artifacts the first list lacks, and those the last list lacks: the header says
+    # why the list is read again.
+    late=$(unlisted "${own_artifacts[@]}")
+    missing=$late
+    while [ -n "$missing" ] && next_read; do
+      echo "leg $leg waits for ${missing// /, } to be listed: reading this run's artifacts again," \
+        "$waited s after the first read"
+      reread artifacts "$scratch/artifacts.json"
+      missing=$(unlisted "${own_artifacts[@]}")
+    done
+    waited=$(($(date +%s) - first_read))
+    for name in $late; do
+      [[ " $missing " == *" $name "* ]] || echo "leg $leg: $name listed after waiting $waited s"
+    done
+    faults=0
+
+    if [[ " $missing " == *" $blob_artifact "* ]]; then
+      echo "::error::leg $leg is missing its blob report artifact $blob_artifact in run" \
+        "$GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT after waiting $waited s for it"
+      faults=$((faults + 1))
+    fi
+    if [ -n "$rows_artifact" ] && [[ " $missing " == *" $rows_artifact "* ]]; then
+      echo "::error::leg $leg is missing its row lists artifact $rows_artifact in run" \
+        "$GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT after waiting $waited s for it"
+      faults=$((faults + 1))
     fi
 
     count_file="$RUNNER_TEMP/leg-report/rows/$leg.txt"
@@ -166,7 +260,7 @@ case "$mode" in
     if [ -f "$blob_file" ]; then
       mkdir "$scratch/blob"
       cp "$blob_file" "$scratch/blob/"
-      (cd "$workspace/packages/dispatch" &&
+      (cd "$GITHUB_WORKSPACE/packages/dispatch" &&
         PLAYWRIGHT_JSON_OUTPUT_NAME="$scratch/report.json" \
           bunx playwright merge-reports --reporter=json "$scratch/blob") || true
       blob_rows=$(jq -r '.stats | [.expected, .unexpected, .flaky, .skipped]
@@ -191,6 +285,7 @@ case "$mode" in
     ;;
   rows)
     job=$2
+    first_read=$(date +%s)
     "$run_reads" jobs "$scratch/jobs.json" "$job" || exit 1
     "$run_reads" artifacts "$scratch/artifacts.json" "$job" || exit 1
 
@@ -205,29 +300,61 @@ case "$mode" in
       fi
     done
 
-    # One line per matrix leg the jobs list does not skip, saying what the header says of it:
-    # `absent <n>`, `use <n> <name> <id> <attempt>`, `ended <n> <conclusion> <started_at>` or
-    # `open <n>`. No field holds a space: names are ids and digits, and the times are ISO 8601.
-    legs=$(jq -r -n --slurpfile jobs "$scratch/jobs.json" \
-      --slurpfile artifacts "$scratch/artifacts.json" --arg job "$job" \
-      --argjson attempt "$GITHUB_RUN_ATTEMPT" '
-      $ARGS.positional[] as $n | "shard-\($n)" as $leg
-      | ([$jobs[0][] | select(.leg == $leg)] | first) as $j
-      | "\($job)-rows-\($leg)-" as $prefix
-      | ([$artifacts[0][]
-          | select(.expired == false and (.name | startswith($prefix)))
-          | (.name | ltrimstr($prefix)) as $a | select($a | test("^[0-9]+$"))
-          | .attempt = ($a | tonumber)
-          | select(.attempt == $attempt or (.attempt < $attempt
-              and ($j.status == "in_progress" or $j.status == "completed")
-              and $j.started_at != null and .created_at >= $j.started_at))]
-        | max_by([.attempt, .id])) as $use
-      | if $j == null then "absent \($n)"
-        elif $j.conclusion == "skipped" then empty
-        elif $use != null then "use \($n) \($use.name) \($use.id) \($use.attempt)"
-        elif $j.status == "completed" then
-          "ended \($n) \($j.conclusion // "none") \($j.started_at // "unknown")"
-        else "open \($n)" end' --args "${matrix[@]}")
+    # This leg's shard number where its rows directory holds a file of a shard leg, and empty
+    # where it holds none; the header says why that directory names the leg.
+    own_shard=""
+    for file in "$RUNNER_TEMP/leg-report/rows"/shard-*; do
+      if [[ ${file##*/} =~ ^shard-([0-9]+)\.(txt|selection\.jsonl|ran\.jsonl)$ ]]; then
+        own_shard=${BASH_REMATCH[1]}
+      fi
+    done
+
+    # Worked out from each pair of reads, until no list the header says it waits for lacks a
+    # usable artifact or the visibility window has closed.
+    waited_for=""
+    while :; do
+      # One line per matrix leg the jobs list does not skip, saying what the header says of it:
+      # `absent <n>`, `use <n> <name> <id> <attempt>`, `ended <n> <conclusion> <started_at>` or
+      # `open <n>`. No field holds a space: names are ids and digits, and the times are ISO 8601.
+      legs=$(jq -r -n --slurpfile jobs "$scratch/jobs.json" \
+        --slurpfile artifacts "$scratch/artifacts.json" --arg job "$job" \
+        --argjson attempt "$GITHUB_RUN_ATTEMPT" '
+        $ARGS.positional[] as $n | "shard-\($n)" as $leg
+        | ([$jobs[0][] | select(.leg == $leg)] | first) as $j
+        | "\($job)-rows-\($leg)-" as $prefix
+        | ([$artifacts[0][]
+            | select(.expired == false and (.name | startswith($prefix)))
+            | (.name | ltrimstr($prefix)) as $a | select($a | test("^[0-9]+$"))
+            | .attempt = ($a | tonumber)
+            | select(.attempt == $attempt or (.attempt < $attempt
+                and ($j.status == "in_progress" or $j.status == "completed")
+                and $j.started_at != null and .created_at >= $j.started_at))]
+          | max_by([.attempt, .id])) as $use
+        | if $j == null then "absent \($n)"
+          elif $j.conclusion == "skipped" then empty
+          elif $use != null then "use \($n) \($use.name) \($use.id) \($use.attempt)"
+          elif $j.status == "completed" then
+            "ended \($n) \($j.conclusion // "none") \($j.started_at // "unknown")"
+          else "open \($n)" end' --args "${matrix[@]}")
+      awaited=""
+      while read -r kind n a _; do
+        if [ -n "$own_shard" ] && [ "$n" = "$own_shard" ] && [ "$kind" != use ]; then
+          awaited="$awaited${awaited:+; }this leg's own $job-rows-shard-$n-$GITHUB_RUN_ATTEMPT"
+        elif [ "$kind" = ended ] && [ "$a" = success ]; then
+          awaited="$awaited${awaited:+; }a rows artifact of shard ($n), completed (conclusion: success)"
+        fi
+      done <<<"$legs"
+      if [ -z "$awaited" ] || ! next_read; then break; fi
+      waited_for=$awaited
+      echo "rows: waiting for $awaited to be listed: reading this attempt's jobs and this run's" \
+        "artifacts again, $waited s after the first read"
+      reread jobs "$scratch/jobs.json"
+      reread artifacts "$scratch/artifacts.json"
+    done
+    waited=$(($(date +%s) - first_read))
+    if [ -n "$waited_for" ] && [ -z "$awaited" ]; then
+      echo "rows: each list it waited for is listed, after waiting $waited s"
+    fi
 
     absent=0 ended_success=0 ended_other=0 waits="" owed=() used=()
     while read -r kind n a b c; do
@@ -259,7 +386,7 @@ case "$mode" in
           # fails the call by its own result, and its own check, where it ran, names what it lacks.
           if [ "$a" = success ]; then
             echo "::error::shard ($n) ended completed (conclusion: $a) with no usable rows" \
-              "artifact (expected $expected)"
+              "artifact (expected $expected) after waiting $waited s for it"
             ended_success=$((ended_success + 1))
           else
             echo "::notice::shard ($n) ended completed (conclusion: $a) with no usable rows" \
@@ -271,6 +398,7 @@ case "$mode" in
         open)
           owed+=("shard-$n")
           waits="$waits${waits:+; }shard ($n) waits for $job-rows-shard-$n-$GITHUB_RUN_ATTEMPT"
+          if [ "$n" = "$own_shard" ]; then waits="$waits, which this leg waited $waited s for"; fi
           ;;
       esac
     done <<<"$legs"
@@ -328,7 +456,7 @@ case "$mode" in
     done
     [ "$failed" -eq 0 ] || exit 1
     status=0
-    bun "$workspace/packages/dispatch/e2e/tools/leg-rows.ts" "$lists" "${owed[@]}" || status=$?
+    bun "$GITHUB_WORKSPACE/packages/dispatch/e2e/tools/leg-rows.ts" "$lists" "${owed[@]}" || status=$?
     exit "$status"
     ;;
 esac
