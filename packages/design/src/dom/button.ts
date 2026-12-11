@@ -39,7 +39,8 @@ export function createButton(doc: Document, options: DomButtonOptions): HTMLButt
   if (options.held) button.setAttribute("aria-disabled", "true");
   if (options.pressed !== undefined) button.setAttribute("aria-pressed", String(options.pressed));
   if (options.haspopup !== undefined) button.setAttribute("aria-haspopup", options.haspopup);
-  if (options.expanded !== undefined) button.setAttribute("aria-expanded", String(options.expanded));
+  if (options.expanded !== undefined)
+    button.setAttribute("aria-expanded", String(options.expanded));
   if (options.keepFocus) keepEditorFocus(button);
   if (options.onClick) {
     const onClick = options.onClick;

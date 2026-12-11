@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import * as ts from "typescript";
 import {
   BUTTON_BASE_CLASS,
   buttonClassName,
@@ -23,6 +22,7 @@ import {
   createMenuItem,
   createMenuList,
 } from "@legion/design/dom";
+import * as ts from "typescript";
 
 let doc: Document;
 beforeEach(() => {
@@ -267,6 +267,7 @@ describe("field recipes and DOM parity", () => {
     expect(field.input.hasAttribute("aria-describedby")).toBe(false);
     expect(field.error.className).toBe(FIELD_ERROR_TEXT_CLASS);
     expect(field.error.hidden).toBe(true);
+    if (!field.label) throw new Error("expected label");
     expect(Array.from(field.root.children)).toEqual([field.label, field.input, field.error]);
     expect(field.input.ownerDocument).toBe(doc);
   });
@@ -316,9 +317,10 @@ describe("dialog frame recipes and DOM parity", () => {
     expect(frame.root.getAttribute("role")).toBe("dialog");
     expect(frame.root.getAttribute("aria-modal")).toBe("true");
     expect(frame.root.getAttribute("data-anchored-panel")).toBe("");
-    expect(frame.title?.textContent).toBe("Edit link");
-    expect(frame.title?.id).not.toBe("");
-    expect(frame.root.getAttribute("aria-labelledby")).toBe(frame.title?.id);
+    if (!frame.title) throw new Error("expected title");
+    expect(frame.title.textContent).toBe("Edit link");
+    expect(frame.title.id).not.toBe("");
+    expect(frame.root.getAttribute("aria-labelledby")).toBe(frame.title.id);
     expect(frame.root.hasAttribute("aria-label")).toBe(false);
     expect(frame.status.getAttribute("role")).toBe("status");
     expect(Array.from(frame.root.children)).toEqual([
@@ -410,7 +412,12 @@ test("the DOM entry's entire local import closure contains no React, Base UI or 
       });
       expect(specifier.endsWith(".tsx")).toBe(false);
       if (!specifier.startsWith(".") && !specifier.startsWith("@legion/design/")) continue;
-      const resolved = ts.resolveModuleName(specifier, file, compilerOptions, ts.sys).resolvedModule;
+      const resolved = ts.resolveModuleName(
+        specifier,
+        file,
+        compilerOptions,
+        ts.sys
+      ).resolvedModule;
       if (!resolved) throw new Error(`Cannot resolve ${specifier} from ${dirname(file)}`);
       walk(resolved.resolvedFileName);
     }

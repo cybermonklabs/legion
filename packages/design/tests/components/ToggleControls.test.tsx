@@ -21,7 +21,9 @@ test("Checkbox Space toggles the mark and preserves focus", async () => {
     expect(change).toHaveBeenCalledTimes(1);
     await user.keyboard(" ");
     expect(checkbox).not.toBeChecked();
-  } finally { view.unmount(); }
+  } finally {
+    view.unmount();
+  }
 });
 
 test("the Checkbox label toggles the same target", async () => {
@@ -32,7 +34,9 @@ test("the Checkbox label toggles the same target", async () => {
     expect(screen.getByRole("checkbox", { name: "Notify" })).toBeChecked();
     await user.click(screen.getByText("Notify"));
     expect(screen.getByRole("checkbox", { name: "Notify" })).not.toBeChecked();
-  } finally { view.unmount(); }
+  } finally {
+    view.unmount();
+  }
 });
 
 test.each([
@@ -42,15 +46,24 @@ test.each([
   { key: "ArrowLeft", from: "beta", expected: "Alpha" },
 ])("Radio $key moves focus and selection to $expected", async ({ key, from, expected }) => {
   const user = userEvent.setup();
-  const view = render(<RadioGroup defaultValue={from} aria-label="Delivery"><Radio value="alpha" label="Alpha" /><Radio value="beta" label="Beta" /></RadioGroup>);
+  const view = render(
+    <RadioGroup defaultValue={from} aria-label="Delivery">
+      <Radio value="alpha" label="Alpha" />
+      <Radio value="beta" label="Beta" />
+    </RadioGroup>
+  );
   try {
     await user.tab();
     await user.keyboard(`{${key}}`);
     const selected = screen.getByRole("radio", { name: expected });
     expect(selected).toHaveFocus();
     expect(selected).toBeChecked();
-    expect(screen.getAllByRole("radio").filter((radio) => radio.getAttribute("aria-checked") === "true")).toHaveLength(1);
-  } finally { view.unmount(); }
+    expect(
+      screen.getAllByRole("radio").filter((radio) => radio.getAttribute("aria-checked") === "true")
+    ).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
 });
 
 test.each([" ", "{Enter}"])("Switch toggles with %s", async (key) => {
@@ -64,7 +77,9 @@ test.each([" ", "{Enter}"])("Switch toggles with %s", async (key) => {
     expect(control).toBeChecked();
     await user.keyboard(key);
     expect(control).not.toBeChecked();
-  } finally { view.unmount(); }
+  } finally {
+    view.unmount();
+  }
 });
 
 test("the Switch label toggles the same target", async () => {
@@ -73,14 +88,20 @@ test("the Switch label toggles the same target", async () => {
   try {
     await user.click(screen.getByText("Notifications"));
     expect(screen.getByRole("switch", { name: "Notifications" })).toBeChecked();
-  } finally { view.unmount(); }
+  } finally {
+    view.unmount();
+  }
 });
 
 test("FoundationChip press and remove are separate actions, and Chip is its alias", async () => {
   const user = userEvent.setup();
   const press = mock();
   const remove = mock();
-  const view = render(<FoundationChip selected onPress={press} onRemove={remove} removeLabel="Remove urgent">Urgent</FoundationChip>);
+  const view = render(
+    <FoundationChip selected onPress={press} onRemove={remove} removeLabel="Remove urgent">
+      Urgent
+    </FoundationChip>
+  );
   try {
     expect(Chip).toBe(FoundationChip);
     const chip = screen.getByRole("button", { name: "Urgent" });
@@ -91,14 +112,20 @@ test("FoundationChip press and remove are separate actions, and Chip is its alia
     await user.click(screen.getByRole("button", { name: "Remove urgent" }));
     expect(remove).toHaveBeenCalledTimes(1);
     expect(press).toHaveBeenCalledTimes(1);
-  } finally { view.unmount(); }
+  } finally {
+    view.unmount();
+  }
 });
 
 test("a held FoundationChip blocks both actions without removing their Tab stops", async () => {
   const user = userEvent.setup();
   const press = mock();
   const remove = mock();
-  const view = render(<FoundationChip held onPress={press} onRemove={remove} removeLabel="Remove urgent">Urgent</FoundationChip>);
+  const view = render(
+    <FoundationChip held onPress={press} onRemove={remove} removeLabel="Remove urgent">
+      Urgent
+    </FoundationChip>
+  );
   try {
     for (const button of screen.getAllByRole("button")) {
       await user.tab();
@@ -110,15 +137,26 @@ test("a held FoundationChip blocks both actions without removing their Tab stops
     }
     expect(press).not.toHaveBeenCalled();
     expect(remove).not.toHaveBeenCalled();
-  } finally { view.unmount(); }
+  } finally {
+    view.unmount();
+  }
 });
 
-test.each(["neutral", "accent", "attention", "danger", "success", "progress", "merged"] as const)("FoundationChip draws the %s tone with a full-radius meta label", (tone) => {
-  const view = render(<FoundationChip tone={tone}>Label</FoundationChip>);
-  try {
-    const chip = screen.getByText("Label");
-    expect(chip).toHaveAttribute("data-tone", tone);
-    expect(chip).toHaveClass("rounded-full", "type-meta", tone === "neutral" ? "text-text" : `text-${tone}`);
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
-  } finally { view.unmount(); }
-});
+test.each(["neutral", "accent", "attention", "danger", "success", "progress", "merged"] as const)(
+  "FoundationChip draws the %s tone with a full-radius meta label",
+  (tone) => {
+    const view = render(<FoundationChip tone={tone}>Label</FoundationChip>);
+    try {
+      const chip = screen.getByText("Label");
+      expect(chip).toHaveAttribute("data-tone", tone);
+      expect(chip).toHaveClass(
+        "rounded-full",
+        "type-meta",
+        tone === "neutral" ? "text-text" : `text-${tone}`
+      );
+      expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  }
+);

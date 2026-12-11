@@ -612,6 +612,16 @@ export const designApp: DesignApp = {
       reason: "A product row selector that shares the package name, not a copy.",
     },
     {
+      file: join(source, "features/issue-page/issue-tree.ts"),
+      symbol: "TreeNode",
+      reason: "A domain graph tree node type that shares the package name, not a copy.",
+    },
+    {
+      file: join(import.meta.dir, "../../e2e/__tests__/committed-tree.ts"),
+      symbol: "Tree",
+      reason: "A git committed-tree test helper type that shares the package name, not a copy.",
+    },
+    {
       file: join(source, "features/issue-page/shared-controls-fixture.tsx"),
       symbol: "colourOf",
       reason: "classifies utility names in a test fixture; draws no colour",

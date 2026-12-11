@@ -9,11 +9,7 @@ export interface OverlayModalProviderProps {
 
 /** React context follows portals, so a dialog's popups stay above its modal layer. */
 export function OverlayModalProvider({ children }: OverlayModalProviderProps) {
-  return (
-    <OverlayModalContext.Provider value={true}>
-      {children}
-    </OverlayModalContext.Provider>
-  );
+  return <OverlayModalContext.Provider value={true}>{children}</OverlayModalContext.Provider>;
 }
 
 export function usePopupLayerClass(): "z-popup" | "z-popup-modal" {
@@ -34,16 +30,20 @@ export function useOverlayFinalFocus(
   // Capture before the opening commit can remove the invoker or move focus into the popup.
   if (open && !wasOpen.current) {
     invoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    successor.current = invoker.current?.closest<HTMLElement>(`[${DIALOG_RETURN_ATTRIBUTE}]`) ?? null;
+    successor.current =
+      invoker.current?.closest<HTMLElement>(`[${DIALOG_RETURN_ATTRIBUTE}]`) ?? null;
   }
   wasOpen.current = open;
 
-  return useCallback((_closeType: string) => {
-    const target = restoreFocusTo?.();
-    if (target instanceof HTMLElement && target.isConnected) return target;
-    // Base UI interprets undefined as "do not restore", not its default behavior.
-    if (invoker.current?.isConnected) return true;
-    if (successor.current?.isConnected) return successor.current;
-    return true;
-  }, [restoreFocusTo]);
+  return useCallback(
+    (_closeType: string) => {
+      const target = restoreFocusTo?.();
+      if (target instanceof HTMLElement && target.isConnected) return target;
+      // Base UI interprets undefined as "do not restore", not its default behavior.
+      if (invoker.current?.isConnected) return true;
+      if (successor.current?.isConnected) return successor.current;
+      return true;
+    },
+    [restoreFocusTo]
+  );
 }

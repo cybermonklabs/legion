@@ -9,7 +9,13 @@ export type TabPanelProps = Omit<BaseTabs.Panel.Props, "className"> & { classNam
 
 /** A roving tab row followed by its labelled panels; arrow focus activates each tab. */
 export function TabList({ className, activateOnFocus = true, ...props }: TabListProps) {
-  return <BaseTabs.List {...props} activateOnFocus={activateOnFocus} className={[TABS_LIST_CLASS, className].filter(Boolean).join(" ")} />;
+  return (
+    <BaseTabs.List
+      {...props}
+      activateOnFocus={activateOnFocus}
+      className={[TABS_LIST_CLASS, className].filter(Boolean).join(" ")}
+    />
+  );
 }
 
 export function Tab({ className, ...props }: TabProps) {
@@ -17,5 +23,10 @@ export function Tab({ className, ...props }: TabProps) {
 }
 
 export function TabPanel({ className, ...props }: TabPanelProps) {
-  return <BaseTabs.Panel {...props} className={[FOCUS_RING_CLASS, className].filter(Boolean).join(" ")} />;
+  return (
+    <BaseTabs.Panel
+      {...props}
+      className={[FOCUS_RING_CLASS, className].filter(Boolean).join(" ")}
+    />
+  );
 }

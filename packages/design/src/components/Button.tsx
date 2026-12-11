@@ -6,10 +6,7 @@ export type { ButtonVariant } from "./recipes";
 
 type IconOnlyProps =
   | { iconOnly?: false }
-  | ({ iconOnly: true } & (
-      | { "aria-label": string }
-      | { "aria-labelledby": string }
-    ));
+  | ({ iconOnly: true } & ({ "aria-label": string } | { "aria-labelledby": string }));
 
 export type ButtonProps = ComponentPropsWithRef<"button"> &
   IconOnlyProps & {
@@ -37,8 +34,14 @@ export function Button({
 }: ButtonProps) {
   const reasonId = useId();
   const pendingHold = useHeldThroughAnswer(pending);
-  const isHeld = pendingHold || refused === true || typeof refused === "string" || held === true || typeof held === "string";
-  const reason = typeof refused === "string" ? refused : typeof held === "string" ? held : undefined;
+  const isHeld =
+    pendingHold ||
+    refused === true ||
+    typeof refused === "string" ||
+    held === true ||
+    typeof held === "string";
+  const reason =
+    typeof refused === "string" ? refused : typeof held === "string" ? held : undefined;
   const press = heldPress(isHeld, () => onPress?.());
   return (
     <>
@@ -48,7 +51,9 @@ export function Button({
         className={buttonClassName({ variant, iconOnly, className })}
         aria-busy={pending || undefined}
         aria-disabled={press["aria-disabled"] ?? props["aria-disabled"]}
-        aria-describedby={[describedBy, reason ? reasonId : undefined].filter(Boolean).join(" ") || undefined}
+        aria-describedby={
+          [describedBy, reason ? reasonId : undefined].filter(Boolean).join(" ") || undefined
+        }
         onClick={(event) => {
           if (isHeld) {
             event.preventDefault();
@@ -60,7 +65,11 @@ export function Button({
       >
         {children}
       </button>
-      {reason && <span id={reasonId} className="sr-only" role="status">{reason}</span>}
+      {reason && (
+        <span id={reasonId} className="sr-only" role="status">
+          {reason}
+        </span>
+      )}
     </>
   );
 }

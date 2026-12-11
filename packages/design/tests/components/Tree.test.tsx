@@ -4,7 +4,14 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 const items = [
-  { value: "parent", label: "Parent", children: [{ value: "child", label: "Child" }, { value: "branch", label: "Branch", children: [{ value: "leaf", label: "Leaf" }] }] },
+  {
+    value: "parent",
+    label: "Parent",
+    children: [
+      { value: "child", label: "Child" },
+      { value: "branch", label: "Branch", children: [{ value: "leaf", label: "Leaf" }] },
+    ],
+  },
   { value: "last", label: "Last" },
 ];
 
@@ -19,7 +26,14 @@ function expectOneTabStop(name: string) {
 
 test("Tree has one Tab stop and says its levels, selection and expansion state", async () => {
   const user = userEvent.setup();
-  const view = render(<Tree items={items} defaultValue="child" defaultExpandedValues={["parent"]} aria-label="Files" />);
+  const view = render(
+    <Tree
+      items={items}
+      defaultValue="child"
+      defaultExpandedValues={["parent"]}
+      aria-label="Files"
+    />
+  );
   try {
     expect(screen.getByRole("tree", { name: "Files" })).toBeInTheDocument();
     expectOneTabStop("Child");
@@ -32,7 +46,9 @@ test("Tree has one Tab stop and says its levels, selection and expansion state",
     expect(child).not.toHaveAttribute("aria-expanded");
     await user.tab();
     expect(child).toHaveFocus();
-  } finally { view.unmount(); }
+  } finally {
+    view.unmount();
+  }
 });
 
 test.each([
@@ -42,14 +58,23 @@ test.each([
   { key: "End", selected: "child", expected: "Last" },
 ])("Tree $key moves between visible rows to $expected", async ({ key, selected, expected }) => {
   const user = userEvent.setup();
-  const view = render(<Tree items={items} defaultValue={selected} defaultExpandedValues={["parent"]} aria-label="Files" />);
+  const view = render(
+    <Tree
+      items={items}
+      defaultValue={selected}
+      defaultExpandedValues={["parent"]}
+      aria-label="Files"
+    />
+  );
   try {
     await user.tab();
     await user.keyboard(`{${key}}`);
     expect(screen.getByRole("treeitem", { name: expected })).toHaveFocus();
     expectOneTabStop(expected);
     expect(screen.queryByRole("treeitem", { name: "Leaf" })).not.toBeInTheDocument();
-  } finally { view.unmount(); }
+  } finally {
+    view.unmount();
+  }
 });
 
 test("Tree ArrowRight expands a collapsed node without moving focus", async () => {
@@ -65,7 +90,9 @@ test("Tree ArrowRight expands a collapsed node without moving focus", async () =
     expect(parent).toHaveFocus();
     expect(screen.getByRole("treeitem", { name: "Child" })).toBeInTheDocument();
     expectOneTabStop("Parent");
-  } finally { view.unmount(); }
+  } finally {
+    view.unmount();
+  }
 });
 
 test("Tree ArrowRight enters the first child of an expanded node", async () => {
@@ -76,7 +103,9 @@ test("Tree ArrowRight enters the first child of an expanded node", async () => {
     await user.keyboard("{ArrowRight}");
     expect(screen.getByRole("treeitem", { name: "Child" })).toHaveFocus();
     expectOneTabStop("Child");
-  } finally { view.unmount(); }
+  } finally {
+    view.unmount();
+  }
 });
 
 test("Tree ArrowLeft collapses an expanded node without moving focus", async () => {
@@ -90,21 +119,41 @@ test("Tree ArrowLeft collapses an expanded node without moving focus", async () 
     expect(parent).toHaveFocus();
     expect(screen.queryByRole("treeitem", { name: "Child" })).not.toBeInTheDocument();
     expectOneTabStop("Parent");
-  } finally { view.unmount(); }
+  } finally {
+    view.unmount();
+  }
 });
 
-test.each([{ selected: "child", name: "Child" }, { selected: "branch", name: "Branch" }])("Tree ArrowLeft moves from a leaf or collapsed node ($name) to its parent", async ({ selected, name }) => {
-  const user = userEvent.setup();
-  const view = render(<Tree items={items} defaultValue={selected} defaultExpandedValues={["parent"]} aria-label="Files" />);
-  try {
-    await user.tab();
-    expect(screen.getByRole("treeitem", { name })).toHaveFocus();
-    await user.keyboard("{ArrowLeft}");
-    expect(screen.getByRole("treeitem", { name: "Parent" })).toHaveFocus();
-    expectOneTabStop("Parent");
-    expect(screen.getByRole("treeitem", { name: "Parent" })).toHaveAttribute("aria-expanded", "true");
-  } finally { view.unmount(); }
-});
+test.each([
+  { selected: "child", name: "Child" },
+  { selected: "branch", name: "Branch" },
+])(
+  "Tree ArrowLeft moves from a leaf or collapsed node ($name) to its parent",
+  async ({ selected, name }) => {
+    const user = userEvent.setup();
+    const view = render(
+      <Tree
+        items={items}
+        defaultValue={selected}
+        defaultExpandedValues={["parent"]}
+        aria-label="Files"
+      />
+    );
+    try {
+      await user.tab();
+      expect(screen.getByRole("treeitem", { name })).toHaveFocus();
+      await user.keyboard("{ArrowLeft}");
+      expect(screen.getByRole("treeitem", { name: "Parent" })).toHaveFocus();
+      expectOneTabStop("Parent");
+      expect(screen.getByRole("treeitem", { name: "Parent" })).toHaveAttribute(
+        "aria-expanded",
+        "true"
+      );
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test("Tree Enter selects the active row without changing expansion", async () => {
   const user = userEvent.setup();
@@ -115,18 +164,34 @@ test("Tree Enter selects the active row without changing expansion", async () =>
     await user.keyboard("{ArrowDown}{Enter}");
     expect(screen.getByRole("treeitem", { name: "Last" })).toHaveAttribute("aria-selected", "true");
     expect(change).toHaveBeenCalledWith("last");
-    expect(screen.getByRole("treeitem", { name: "Parent" })).toHaveAttribute("aria-expanded", "false");
-  } finally { view.unmount(); }
+    expect(screen.getByRole("treeitem", { name: "Parent" })).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+  } finally {
+    view.unmount();
+  }
 });
 
 test("a controlled collapse keeps one Tab stop on the closest visible ancestor", async () => {
   const user = userEvent.setup();
-  const view = render(<Tree items={items} defaultValue="leaf" expandedValues={["parent", "branch"]} aria-label="Files" />);
+  const view = render(
+    <Tree
+      items={items}
+      defaultValue="leaf"
+      expandedValues={["parent", "branch"]}
+      aria-label="Files"
+    />
+  );
   try {
     await user.tab();
     expect(screen.getByRole("treeitem", { name: "Leaf" })).toHaveFocus();
-    view.rerender(<Tree items={items} defaultValue="leaf" expandedValues={["branch"]} aria-label="Files" />);
+    view.rerender(
+      <Tree items={items} defaultValue="leaf" expandedValues={["branch"]} aria-label="Files" />
+    );
     expect(screen.queryByRole("treeitem", { name: "Leaf" })).not.toBeInTheDocument();
     expectOneTabStop("Parent");
-  } finally { view.unmount(); }
+  } finally {
+    view.unmount();
+  }
 });

@@ -1,7 +1,11 @@
 import { Dialog as BaseDialog } from "@base-ui/react/dialog";
 import { createContext, type RefObject, useContext, useState } from "react";
 import { DIALOG_SCOPE, PANEL_ATTRIBUTE, useKeymapScope } from "../shell/keymap";
-import { OverlayModalProvider, type OverlayFinalFocus, useOverlayFinalFocus } from "./overlay-layer";
+import {
+  type OverlayFinalFocus,
+  OverlayModalProvider,
+  useOverlayFinalFocus,
+} from "./overlay-layer";
 import { buttonClassName, DIALOG_BACKDROP_CLASS, DIALOG_FRAME_CLASS } from "./recipes";
 
 const DialogContext = createContext<{
@@ -16,7 +20,12 @@ export type DialogProps<Payload = unknown> = Omit<BaseDialog.Root.Props<Payload>
 
 /** The shell masks page bindings; Base UI alone owns Escape and the focus trap. */
 export function Dialog<Payload = unknown>({
-  open: controlledOpen, defaultOpen = false, onOpenChange, modal = true, restoreFocusTo, ...props
+  open: controlledOpen,
+  defaultOpen = false,
+  onOpenChange,
+  modal = true,
+  restoreFocusTo,
+  ...props
 }: DialogProps<Payload>) {
   const [uncontrolledOpen, setOpen] = useState(defaultOpen);
   const open = controlledOpen ?? uncontrolledOpen;
@@ -24,17 +33,35 @@ export function Dialog<Payload = unknown>({
   useKeymapScope(open ? DIALOG_SCOPE : null);
   return (
     <DialogContext.Provider value={{ modal, finalFocus }}>
-      <BaseDialog.Root {...props} open={open} modal={modal} onOpenChange={(next, details) => {
-        onOpenChange?.(next, details);
-        if (!details.isCanceled && controlledOpen === undefined) setOpen(next);
-      }} />
+      <BaseDialog.Root
+        {...props}
+        open={open}
+        modal={modal}
+        onOpenChange={(next, details) => {
+          onOpenChange?.(next, details);
+          if (!details.isCanceled && controlledOpen === undefined) setOpen(next);
+        }}
+      />
     </DialogContext.Provider>
   );
 }
 
-export type DialogTriggerProps<Payload = unknown> = Omit<BaseDialog.Trigger.Props<Payload>, "className"> & { className?: string };
-export function DialogTrigger<Payload = unknown>({ className, render, ...props }: DialogTriggerProps<Payload>) {
-  return <BaseDialog.Trigger {...props} render={render} className={render ? className : buttonClassName({ className })} />;
+export type DialogTriggerProps<Payload = unknown> = Omit<
+  BaseDialog.Trigger.Props<Payload>,
+  "className"
+> & { className?: string };
+export function DialogTrigger<Payload = unknown>({
+  className,
+  render,
+  ...props
+}: DialogTriggerProps<Payload>) {
+  return (
+    <BaseDialog.Trigger
+      {...props}
+      render={render}
+      className={render ? className : buttonClassName({ className })}
+    />
+  );
 }
 
 export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "finalFocus"> & {
@@ -45,16 +72,30 @@ export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "final
 
 /** An irreversible action starts at Cancel; explicit initial-focus targets remain supported. */
 export function DialogPopup({
-  children, className, irreversible = false, cancelRef, initialFocus, ...props
+  children,
+  className,
+  irreversible = false,
+  cancelRef,
+  initialFocus,
+  ...props
 }: DialogPopupProps) {
   const { modal, finalFocus } = useContext(DialogContext);
   return (
     <BaseDialog.Portal>
       {modal && <BaseDialog.Backdrop className={DIALOG_BACKDROP_CLASS} />}
-      <BaseDialog.Popup {...props} {...{ [PANEL_ATTRIBUTE]: "" }}
-        initialFocus={irreversible ? cancelRef ?? initialFocus : initialFocus}
+      <BaseDialog.Popup
+        {...props}
+        {...{ [PANEL_ATTRIBUTE]: "" }}
+        initialFocus={irreversible ? (cancelRef ?? initialFocus) : initialFocus}
         finalFocus={finalFocus}
-        className={[DIALOG_FRAME_CLASS, "fixed left-1/2 top-1/2 z-modal -translate-x-1/2 -translate-y-1/2", className].filter(Boolean).join(" ")}>
+        className={[
+          DIALOG_FRAME_CLASS,
+          "fixed left-1/2 top-1/2 z-modal -translate-x-1/2 -translate-y-1/2",
+          className,
+        ]
+          .filter(Boolean)
+          .join(" ")}
+      >
         <OverlayModalProvider>{children}</OverlayModalProvider>
       </BaseDialog.Popup>
     </BaseDialog.Portal>
@@ -63,15 +104,33 @@ export function DialogPopup({
 
 export type DialogTitleProps = Omit<BaseDialog.Title.Props, "className"> & { className?: string };
 export function DialogTitle({ className, ...props }: DialogTitleProps) {
-  return <BaseDialog.Title {...props} className={["type-title font-semibold", className].filter(Boolean).join(" ")} />;
+  return (
+    <BaseDialog.Title
+      {...props}
+      className={["type-title font-semibold", className].filter(Boolean).join(" ")}
+    />
+  );
 }
 
-export type DialogDescriptionProps = Omit<BaseDialog.Description.Props, "className"> & { className?: string };
+export type DialogDescriptionProps = Omit<BaseDialog.Description.Props, "className"> & {
+  className?: string;
+};
 export function DialogDescription({ className, ...props }: DialogDescriptionProps) {
-  return <BaseDialog.Description {...props} className={["type-body text-text-muted", className].filter(Boolean).join(" ")} />;
+  return (
+    <BaseDialog.Description
+      {...props}
+      className={["type-body text-text-muted", className].filter(Boolean).join(" ")}
+    />
+  );
 }
 
 export type DialogCloseProps = Omit<BaseDialog.Close.Props, "className"> & { className?: string };
 export function DialogClose({ className, render, ...props }: DialogCloseProps) {
-  return <BaseDialog.Close {...props} render={render} className={render ? className : buttonClassName({ className })} />;
+  return (
+    <BaseDialog.Close
+      {...props}
+      render={render}
+      className={render ? className : buttonClassName({ className })}
+    />
+  );
 }

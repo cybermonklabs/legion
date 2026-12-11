@@ -1,3 +1,4 @@
+export type { ButtonVariant } from "../components/recipes";
 export { createButton, type DomButtonOptions } from "./button";
 export {
   createDialogFrame,
@@ -11,4 +12,3 @@ export {
   type DomMenuItemOptions,
   type DomMenuListOptions,
 } from "./menu";
-export type { ButtonVariant } from "../components/recipes";
