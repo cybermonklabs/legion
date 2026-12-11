@@ -1069,6 +1069,16 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
+harness_test(
+    name = "go_release_notices_test",
+    src = "go-release-notices.test.sh",
+    data = [
+        "go-release-notices.sh",
+        "test-lib.sh",
+    ],
+    tags = ["no-sandbox"],
+)
+
 # Job test: the router outputs' label terms. It evaluates ci.yaml's outputs, running the
 # changes job's event step (bazel-select.sh event-fields), the steps of the workflows whose steps
 # a gate of changes holds (lint's notices and pull-request steps, the two-build Go step,

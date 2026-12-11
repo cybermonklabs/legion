@@ -2413,9 +2413,9 @@ for target_list in go-release-targets agent-secrets-client-targets envoy-infra-t
   check "names the unread file" "$(contains "$(<"$nf/err")" "could not read targets from .github/$target_list.json")"
 done
 
-echo "Case: go-release-notices.sh builds and links legion for each target before its notices"
+echo "Case: go-release-notices.sh links legion and legiond for each target before their notices"
 # Each run's environment holds CGO_ENABLED=1 and plan9/386, which no target names, so a logged 0
-# and target are set inside: the go line's by release-build-legion.sh's for_target, the notices
+# and target are set inside: the go lines' by release-build-legion.sh's for_target, the notices
 # line's by the loop's export.
 printf '{"legion":["linux/amd64","darwin/arm64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
 notices_build_run() {
@@ -2432,11 +2432,12 @@ notices_build_run() {
   calls=$(<"$nf/$name.calls")
 }
 legion_build='-C packages/daemon build -buildvcs=false -ldflags -X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1: -o /dev/null ./cmd/legion'
+daemon_build='-C packages/daemon build -buildvcs=false -ldflags -X github.com/sjawhar/legion/daemon/internal/app.revision=0000000000000000000000000000000000000000 -X github.com/sjawhar/legion/daemon/internal/app.release=v0.0.0 -X github.com/sjawhar/legion/daemon/internal/app.piLegionVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/app.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1: -o /dev/null ./cmd/legiond'
 notices_build_run notices-build
 check "two legion targets: exits 0 (got $rc)" "$(is "$rc" 0)"
-check "each target's go build of ./cmd/legion, with the release's -X list, its GOOS, GOARCH and CGO_ENABLED 0, then its notices with the same three (calls: ${calls//$'\n'/; })" \
-  "$(is "$calls" "$(printf 'go 0 linux amd64 %s\nnotices 0 linux amd64 %s\ngo 0 darwin arm64 %s\nnotices 0 darwin arm64 %s' \
-    "$legion_build" "$nd/legion-linux-amd64" "$legion_build" "$nd/legion-darwin-arm64")")"
+check "each target's two links precede its notices with the release environment (calls: ${calls//$'\n'/; })" \
+  "$(is "$calls" "$(printf 'go 0 linux amd64 %s\ngo 0 linux amd64 %s\nnotices 0 linux amd64 %s\ngo 0 darwin arm64 %s\ngo 0 darwin arm64 %s\nnotices 0 darwin arm64 %s' \
+    "$legion_build" "$daemon_build" "$nd/legion-linux-amd64" "$legion_build" "$daemon_build" "$nd/legion-darwin-arm64")")"
 
 echo "Case: a failed legion build stops the script"
 notices_build_run notices-fail-build FAIL_BUILD=darwin/arm64

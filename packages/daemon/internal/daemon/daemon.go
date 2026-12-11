@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -795,7 +796,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if cfg.Runtime.Name == "tmux" {
 		executable := o.paneLegion
 		if executable == "" {
-			executable, err = os.Executable()
+			executable, err = clikit.Sibling("legion")
 			if err != nil {
 				workflow.stop()
 				st.Close()

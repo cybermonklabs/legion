@@ -38,7 +38,7 @@ fixture() {
     return 1
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" \
-    "$root/packages/daemon/cmd/legion" "$root/packages/daemon/internal/helper" \
+    "$root/packages/daemon/cmd/legion" "$root/packages/daemon/cmd/legiond" "$root/packages/daemon/internal/helper" \
     "$root/packages/envoy/used" "$root/packages/envoy/deep" "$root/packages/envoy/unused"
   ln -s "$check_script" "$root/.github/scripts/check-legion-release-paths.sh"
   ln -s "$script_dir/release-push.sh" "$root/.github/scripts/release-push.sh"
@@ -58,12 +58,17 @@ import (
 
 func main() { helper.Help(); used.Use() }
 GO
+  cat > "$root/packages/daemon/cmd/legiond/main.go" <<'GO'
+package main
+import "github.com/example/daemon/internal/helper"
+func main() { helper.Help() }
+GO
   printf 'package helper\n\nfunc Help() {}\n' > "$root/packages/daemon/internal/helper/helper.go"
   printf 'package used\n\nimport "github.com/example/envoy/deep"\n\nfunc Use() { deep.Deep() }\n' \
     > "$root/packages/envoy/used/used.go"
   printf 'package deep\n\nfunc Deep() {}\n' > "$root/packages/envoy/deep/deep.go"
   printf 'package unused\n\nfunc Unused() {}\n' > "$root/packages/envoy/unused/unused.go"
-  printf '{\n  "legion": ["linux/amd64", "darwin/arm64"],\n  "envoy": ["amd64"]\n}\n' > "$root/.github/go-release-targets.json"
+  printf '{\n  "legion": ["linux/amd64", "darwin/arm64"],\n  "legiond": ["linux/amd64", "darwin/arm64"],\n  "envoy": ["amd64"]\n}\n' > "$root/.github/go-release-targets.json"
   release "$root" "$covering"
   git init -q -b main "$root"
   echo "$root"
@@ -107,7 +112,18 @@ root=$(fixture green)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it compared" \
-  "$(contains "$out" "covers every tracked file that the 4 packages of this repository go list -deps ./cmd/legion prints for the 2 legion targets of .github/go-release-targets.json compile or embed, and the go.mod and go.sum of the 2 modules the build uses")"
+  "$(contains "$out" "covers every tracked file that the 5 packages of this repository go list -deps prints for ./cmd/legion and ./cmd/legiond on the 2 legion targets of .github/go-release-targets.json compile or embed, and the go.mod and go.sum of the 2 modules the build uses")"
+
+echo "case: a package linked only by legiond is not covered"
+root=$(fixture daemon-only)
+cat > "$root/packages/daemon/cmd/legiond/main.go" <<'GO'
+package main
+import "github.com/example/envoy/unused"
+func main() { unused.Unused() }
+GO
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the daemon-only dependency" "$(contains "$out" 'packages/envoy/unused/')"
 
 echo "case: a package the binary links that the list does not name"
 root=$(fixture planted)
@@ -517,7 +533,7 @@ printf 'package main\n\nimport (\n%s)\n\nfunc main() {}\n' "$imports" > "$root/p
 release "$root" 'packages/daemon/ packages/envoy/'
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
-check "counts every package" "$(contains "$out" 'covers every tracked file that the 501 packages of this repository')"
+check "counts every package" "$(contains "$out" 'covers every tracked file that the 503 packages of this repository')"
 
 echo "case: go list fails"
 root=$(fixture broken)

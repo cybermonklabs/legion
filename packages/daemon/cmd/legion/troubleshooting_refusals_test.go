@@ -77,7 +77,7 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 		dsn := "postgres_dsn: postgres://legion:dsn-not-a-secret@127.0.0.1:1/legion?default_query_exec_mode="
 		accepted := refusalFile{drop: []string{"postgres_dsn:"}, top: dsn + "describe_exec\n"}.write(t)
 		var out, errb bytes.Buffer
-		if code := run(context.Background(), []string{"legion", "config", "check", "--config", accepted}, &out, &errb); code != 0 {
+		if code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", accepted}, &out, &errb); code != 0 {
 			t.Fatalf("legion config check of a DSN in describe_exec = %d, stderr %q; want 0: only exec and simple_protocol are refused", code, errb.String())
 		}
 		says := refusalFile{drop: []string{"postgres_dsn:"}, top: dsn + "exec\n"}.refuse(t)
@@ -429,7 +429,7 @@ func (f refusalFile) refuse(t *testing.T) string {
 	t.Helper()
 	config := f.write(t)
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 	const prefix = "legion config check: "
 	says := errb.String()
 	if code != 1 || out.Len() != 0 || !strings.HasPrefix(says, prefix) || !strings.HasSuffix(says, "\n") {

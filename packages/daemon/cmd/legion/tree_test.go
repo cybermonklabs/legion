@@ -136,10 +136,14 @@ func TestLegionTreeGolden(t *testing.T) {
 	})
 }
 
-// legionRun runs `legion args…` in this process and answers what it exited with and printed.
+// legionRun runs an operator command; configuration checks run in legiond.
 func legionRun(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errb bytes.Buffer
-	code = run(context.Background(), append([]string{"legion"}, args...), &out, &errb)
+	if len(args) >= 2 && args[0] == "config" && args[1] == "check" {
+		code = runDaemon(t, context.Background(), append([]string{"legion"}, args...), &out, &errb)
+	} else {
+		code = run(context.Background(), append([]string{"legion"}, args...), &out, &errb)
+	}
 	return code, out.String(), errb.String()
 }

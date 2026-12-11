@@ -28,7 +28,7 @@ func TestConfigCheckRefusesARoleOverlayThePaneCannotRead(t *testing.T) {
 
 	config, _ := workflowConfig(t, 13370, "role_config_files: {implementer: ["+present+"]}\n")
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 	if want := demoCheckConfigOK + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a present overlay: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
@@ -36,7 +36,7 @@ func TestConfigCheckRefusesARoleOverlayThePaneCannotRead(t *testing.T) {
 	config, _ = workflowConfig(t, 13370, "role_config_files: {implementer: ["+present+", "+missing+"]}\n")
 	out.Reset()
 	errb.Reset()
-	code = run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code = runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 	want := "legion config check: role_config_files.implementer names " + missing + ", which the implementer's Oh My Pi could not read: stat " + missing + ": no such file or directory\n"
 	if code != 1 || out.Len() != 0 || errb.String() != want {
 		t.Fatalf("a missing overlay: exit code = %d, stdout %q, stderr %q; want 1, nothing, and %q", code, out.String(), errb.String(), want)
@@ -59,7 +59,7 @@ func TestConfigCheckRefusesARoleOverlayNoPodMountHolds(t *testing.T) {
 
 	config := kubernetesCheckConfig(t, pod+"role_config_files: {implementer: [/etc/legion-operator/fallback.yml], merger: [/etc/legion-operator/fallback.yml]}\n")
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 	if want := demoCheckConfigOK + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a mounted overlay: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
@@ -67,7 +67,7 @@ func TestConfigCheckRefusesARoleOverlayNoPodMountHolds(t *testing.T) {
 	config = kubernetesCheckConfig(t, pod+"role_config_files: {tester: [/etc/legion-fallback/fallback.yml]}\n")
 	out.Reset()
 	errb.Reset()
-	code = run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code = runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 	want := "legion config check: role_config_files.tester entry /etc/legion-fallback/fallback.yml is under no runtime.kubernetes.pod.volume_mounts mount_path: a role's pod and the image probe's see only the image and the operator's mounts, so mount the ConfigMap that holds it there\n"
 	if code != 1 || out.Len() != 0 || errb.String() != want {
 		t.Fatalf("an unmounted overlay: exit code = %d, stdout %q, stderr %q; want 1, nothing, and %q", code, out.String(), errb.String(), want)

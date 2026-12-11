@@ -44,10 +44,8 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 	},
 		newVersionCommand(stdout),
 		group(&cobra.Command{Use: "config", Short: "read legion.yaml: check it as a start would, or print its key table"},
-			newConfigCheckCommand(stdout, own),
 			newConfigReferenceCommand(stdout, own),
 		),
-		newStartCommand(own),
 		newStopCommand(stdout, own),
 		newStateCommand(stdout, own),
 		newRankReadersCommand(stdout),
@@ -83,6 +81,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		passThrough("gh", "the gh first on a pane's or pod's PATH: runs the real gh with the gh directory of the owner the command names (a pane runs it, never a person)", runGh, stdout, own),
 		newLeakCheckCommand(own),
 	)
+	addDaemonForwards(root)
 	root.SetOut(stdout)
 	root.SetErr(own)
 	// cobra's completion command runs nothing of its own, so a word naming none of its shells

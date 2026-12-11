@@ -280,7 +280,7 @@ func TestPauseCommands(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var out, errb bytes.Buffer
-				code := run(context.Background(), []string{"legion", "config", "check", "--config", tc.config}, &out, &errb)
+				code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", tc.config}, &out, &errb)
 				if code != 0 || errb.Len() != 0 {
 					t.Fatalf("legion config check = %d, stderr %q; want 0", code, errb.String())
 				}

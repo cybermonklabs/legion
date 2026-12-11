@@ -92,11 +92,15 @@ format+='{{"\n"}}{{end}}'
 : >"$work/gowork"
 : >"$work/modules"
 for target in "${targets[@]}"; do
-  if ! .github/scripts/release-build-legion.sh list "$target" -deps -f "$format" </dev/null >>"$work/listed" 2>"$work/errors"; then
-    echo "::error file=packages/daemon/cmd/legion::go list -deps ./cmd/legion failed in packages/daemon, so the packages the legion binary links are unknown (target $target):" >&2
-    cat "$work/errors" >&2
-    exit 1
-  fi
+  for command in legion legiond; do
+    mode=list
+    if [ "$command" = legiond ]; then mode=listd; fi
+    if ! .github/scripts/release-build-legion.sh "$mode" "$target" -deps -f "$format" </dev/null >>"$work/listed" 2>"$work/errors"; then
+      echo "::error file=packages/daemon/cmd/$command::go list -deps ./cmd/$command failed in packages/daemon, so the packages the $command binary links are unknown (target $target):" >&2
+      cat "$work/errors" >&2
+      exit 1
+    fi
+  done
   if ! .github/scripts/release-build-legion.sh modules "$target" </dev/null >>"$work/modules" 2>"$work/errors"; then
     echo "::error file=packages/daemon/go.mod::go list -m failed in packages/daemon, so the modules the legion build selects versions with are unknown (target $target):" >&2
     cat "$work/errors" >&2
@@ -289,7 +293,7 @@ if missing:
 bound = f", and {' and '.join(workspace)}, which {'bind' if len(workspace) > 1 else 'binds'} them" if workspace else ""
 print(
     f"{RELEASE}'s LEGION_VERSION_ARGS covers every tracked file that the {len(packages)} packages of this repository "
-    f"go list -deps ./cmd/legion prints for the {TARGETS} legion targets of .github/go-release-targets.json compile or "
+    f"go list -deps prints for ./cmd/legion and ./cmd/legiond on the {TARGETS} legion targets of .github/go-release-targets.json compile or "
     f"embed, and the go.mod and go.sum of the {len(modules)} modules the build uses{bound}"
 )
 PY
