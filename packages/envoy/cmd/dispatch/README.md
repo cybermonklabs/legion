@@ -1712,11 +1712,10 @@ Run again, it starts or reuses the same `dispatch-pg` container, which runs its 
 pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded, whose `vector` and `pg_textsearch` extensions the migrations need.
 The migrations also need `btree_gin`, a contrib extension that PostgreSQL includes.
 A migration creates each of the three extensions.
-`pg_textsearch` provides the BM25 index access method that search's keyword half ranks by.
+`pg_textsearch` provides the BM25 index access method that search's keyword half will rank by.
 A server that does not load it in `shared_preload_libraries` fails that migration, and the boot says so (`explainMigrateError`).
 On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
-No migration builds the search indexes: the boot builds them after its migrations (Database migrations, below).
-The script refuses a `dispatch-pg` on any other image or major and prints the commands that dump that container's databases and restore them into a new container on the pinned image; it refuses a `dispatch-pg` whose server runs with `pg_textsearch.compress_segments` on the same way (Search, below, says why the setting is off).
+The script refuses a `dispatch-pg` on any other image or major and prints the commands that dump that container's databases and restore them into a new container on the pinned image.
 The database retains the migrated schema; tests only truncate rows they create.
 
 ## A large test database
@@ -1739,8 +1738,8 @@ go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scal
 `--scale` defaults to 1 and multiplies the selected profile's row counts.
 Each count rounds separately and small runs keep the minimum rows needed by their fixture.
 In the default profile, `--scale 0.01` seeds about 200 issues.
-The command migrates the database itself with `store.Migrate`, as the other subcommands do, and builds the search indexes (`store.BuildSearchIndexes`) before it seeds, never by booting a server, whose background loops would write to the data set it is building;
-`--no-migrate` skips both the migration and the index build and leaves them to its caller, for a database migrated from another commit, which is what a before-and-after measurement across two commits needs.
+The command migrates the database itself with `store.Migrate`, as the other subcommands do, and never by booting a server, whose background loops would write to the data set it is building;
+`--no-migrate` skips that step for a database somebody else migrated from another commit, which is what a before-and-after measurement across two commits needs.
 Seed replies inherit their parent's owner and ask thread.
 The writer stores the comment each reply answers when `comments.answers` is present, and can seed the schema before that column with `--no-migrate`.
 It refuses a database that already holds a `projects` or an `issues` row, naming what it found:
@@ -2218,7 +2217,6 @@ What the two processes share, and what each keeps to itself:
   The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below), the embedding queue and the task progress reconciliation claim their own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below);
   the embedding queue's coverage pass runs in every process with no lease, each of its steps safe beside another process's, and only the processes whose embedder has the one active identity embed or drop a vector (Search, below);
   the search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below);
-  the search index build takes no lease either, since it builds under a session advisory lock of its own, held on the builds' own connection (Database migrations, below);
   the comment on `openLeasePool` (`cmd/dispatch/startup_leases.go`) says which loop is which and why.
 
 - The parent status fix runs once per database, at boot, before the server listens.
@@ -2989,10 +2987,6 @@ A batch reads at most 200 items (`store.SearchItemsFillBatch`), and the pass siz
 It logs `dispatch: the search items fill began` with its cursor, `dispatch: the search items fill is writing` every 30 s while it runs with the size of its next batch, and `dispatch: the search items fill finished` with its rows, batches and duration; a pass whose record reads done logs `dispatch: the search items fill has nothing to do: every searchable item has its row` and reads nothing else.
 A failure is logged at ERROR and the process serves on, and a record that is gone, its row or its table, is logged once and the process does not try again.
 
-**The search index build** (`api.RunSearchIndexBuild`, Database migrations below) runs where the boot did not build the search indexes before serving, and has none of the three shapes above.
-It takes no lease: each try takes the build's own session advisory lock on the connection its builds run on, and builds nothing where another session holds it.
-It tries again every minute until every index is valid, by this process or another, and then stops for good.
-
 **The coverage counts loop** (`embedqueue.RunCounts`, Search below) has none of the three shapes above.
 Every process runs it, with an embedder or with none, from the moment the server listens and the registry admits the process, so no start waits for it:
 it fills the coverage counts where no fill has ended, then folds the writes' delta rows into them every 10 s, plus up to 1 s, and recounts them, each recount starting 11 minutes less `coverageRecountTimeout` after the one before started (with a jitter while that bound is under a minute), so a write the triggers missed is counted within 11 minutes.
@@ -3311,50 +3305,6 @@ Either field is `none` if that version is absent.
 Migration `20261208053027_pg_textsearch` creates the extension if absent and leaves an existing installation at its current version.
 If the catalog read fails, Dispatch logs a warning and continues to start.
 
-**The search indexes are built after the migrations, not by one.**
-The eleven indexes a search of the present reads on `search_items` (Search, below), the nine `bm25` indexes, the GIN index `search_items_search` and the btree index `search_items_kind_written_at`, are a list in Go (`internal/dispatch/store/search_indexes.go`, `searchIndexes`), each with its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
-Built by the migration runner they held the boot:
-at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds of the `bm25` and GIN indexes took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout.
-And pg_textsearch 1.5.1 builds a `bm25` index serially under one LWLock it holds for the whole scan of the table (`src/access/build.c`), so Postgres holds every interrupt until the scan ends:
-`pg_cancel_backend` and `pg_terminate_backend` stop it only once the scan is over, when the backend aborts and leaves the index `INVALID`.
-A pod that stops or is killed in mid-build sends neither, and its backend finishes the build (below).
-
-After the migrations, a boot that finds every index valid builds nothing.
-Otherwise it reads `pg_total_relation_size('search_items')`.
-At most 64 MiB (`searchIndexSyncLimit`, `cmd/dispatch/startup_search_indexes.go`), which every test, development and browser-harness database is, it builds them before it serves, logging `dispatch: built the search indexes before serving`:
-the ten builds of the `bm25` and GIN indexes took 1.0 s on a test's table of 16 kB, and 6.3 s on a synthetic table of 63 MB at the limit.
-Past it, it logs `dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves`, serves at once, and builds them in a background task (`api.RunSearchIndexBuild`).
-A read or a build that fails before serving leaves them to that task too, logged at ERROR, rather than stop the boot.
-
-`store.BuildSearchIndexes` runs on one connection of the shared pool, which it closes rather than give back.
-There it first tries a session-level advisory lock of its own, `store.SearchIndexLockKey` (`SRCHIDXB`), and builds nothing where another session holds it.
-Then, one index at a time in the list's order, it skips an index the catalog reads valid, ready and live (`pg_index`), and builds any other through the migration runner's own concurrent build (`pgmigrate.Locking.ExecNonTransactional`):
-the runner's build settings (`statement_timeout` and `transaction_timeout` at 0 among them, whatever a role or database default says), each lock wait bounded at 5 minutes, and an `INVALID` index of the same name dropped first with `DROP INDEX CONCURRENTLY`, the leftover of a build that failed.
-It logs `dispatch: building a search index` and `dispatch: built a search index` with how long the build took, and frees the lock before it closes the connection.
-A process that stops in mid-build leaves the build running, as a killed one does: when its context ends once the build's `CREATE INDEX CONCURRENTLY` is sent, as the shutdown ends it, the statement reads on with no `CancelRequest` sent (`pgmigrate.Locking.ExecNonTransactionalOutlivingCancel`), and its connection leaves the pool, so the shutdown waits for none of it (`buildOutlivingContext`); it logs `dispatch: the search index build runs on past this process's stop; its backend finishes the index and then frees the build's advisory lock` with the index and the backend's pid.
-A stop before the statement is sent, in the settings or the drop of a leftover, ends the call as any failed build does, and nothing runs on.
-An outlived build that answers an error while the process still runs reads its index's state on a connection of the pool and logs, with the error, `dispatch: the search index build that ran on past this process's stop failed, and the index is not valid; the next build builds it again` at ERROR, or, where the index is valid and the error came after the build, as a failed restore of the session's settings does, `dispatch: the search index build that ran on past this process's stop built the index, then ended with an error` at WARN (`logOutlivedBuildEnd`).
-pgx sends a `CancelRequest` whenever a statement's read breaks, at a context's end or a closed connection alike (pgconn's `asyncClose`), and that would stop the build and leave its index `INVALID`, so nothing of the process breaks that read: the process's exit closes the socket.
-Postgres learns of that close only when it reads from the client or writes to it, and a backend that finds its client gone ends `FATAL` before the build commits and leaves the index `INVALID`.
-So the build's session sets `client_connection_check_interval` to 0 whatever a default says, which stops Postgres polling the socket, and `client_min_messages` to `error`, which stops every NOTICE and WARNING the build would send (the messages pg_textsearch and pgvector send, and what each can do, are listed beside `indexBuildSettings` in `internal/pgmigrate/lock.go`): the build's first write to its client is its answer, once the index is valid.
-A build is still lost, its index left `INVALID` for the next try to drop and build again, where the server stops, restarts or fails over before the build ends, an operator cancels or terminates its backend, one of its lock waits outlasts the 5 minutes, or the build fails with an error of its own.
-The lock is held on the builds' own connection, so it outlives the process: the backend finishes the index, then ends and frees the lock, and every other process's try finds it held until then.
-The background task logs `dispatch: another session holds the search index build's advisory lock` at INFO for such a try, or the error of a try that failed at ERROR, waits a minute (`api.SearchIndexBuildRetry`), reads whether another process built every index meanwhile, and tries again.
-Once the backend has ended, the next try finds that index built.
-The task stops with the server, or once every index is valid, logging `dispatch: built the search indexes in the background; a search of the present now reads them`.
-A boot on a small table that finds the lock held waits for it, polling, since there the holder is another process building the same small table.
-
-The search index build's lock watch, which reads what a build waits for from 12 s into its statement, and a holder's diagnosis after a lock timeout borrow a second connection of the shared pool (`pgmigrate.Locking.WatchConn`), close it and release it, so the pool drops it and a build holds no connection outside `store.ConnectionsPerProcess` however long it waits (`TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool`).
-A migration's own lock watch, given no such connection, still dials one of its own, outside every pool.
-A watch that gets none within 5 seconds counts that reading as failed and tries again at its next, and the build goes on.
-
-While any of the eleven is missing or not valid, a search of the present answers `503 SEARCH_ITEMS_NOT_FILLED`, saying the search indexes are still being built, that the build took 18 to 20 minutes at production's size, and to expect up to about 30 minutes after a first rollout (`searchIndexesReady`, `api/search_bm25.go`), with `keywords_only` too, since its keyword lists read the `bm25` indexes; a search at a past time reads none of them and is not refused.
-Each process reads the catalog on each search of the present until it reads every index built, and then no more, since nothing drops one at run time.
-A build holds `SHARE UPDATE EXCLUSIVE` on `search_items`, which no read or write waits on and which holds up an autovacuum, an `ANALYZE` and DDL of the table.
-
-For a test, `DISPATCH_TEST_SEARCH_INDEX_BACKGROUND=1` has the boot read the table as past the limit and `DISPATCH_TEST_SEARCH_INDEX_RETRY` shortens the task's minute, both only under `DISPATCH_TEST_HOOKS=1`.
-Open's template of `storetest` and the store package's own head template are built with the indexes, so every database a Go test clones from them holds them, and `dispatch-seed` builds them on its empty database before it seeds, unless `--no-migrate` leaves the schema and its indexes to its caller.
-
 **A migration must leave the release before it able to read and write the schema.**
 A rolling update runs the old build and the new build against one database at once (Running more than one process, above), and the old build applies no compatibility shim:
 nothing at boot refuses a schema newer than the binary knows, since the runner applies the versions it has not recorded and judges only the versions it has a file of (`internal/dispatch/store/store.go`, `migrate`).
@@ -3596,7 +3546,7 @@ The bound after `D` holds while the watch can read: where its dial or its query 
 The race: Postgres can grant the lock between the watch's read of `pg_locks` and the moment the cancel takes effect, in which case the cancel interrupts the statement's own work; a transactional attempt rolls back and the next start runs the migration again.
 So the guarantee is that every wait that holds readers, which the watch sees from `D` on, is cancelled, and no such wait outlasts `D` by more than `deadlineInterval` (100 ms) plus the cleanup — not a promise that no work is ever interrupted.
 The cleanup bound after `D` is the sum of `pgmigrate`'s own constants on that path: the cancel query's timeout (`deadlineCancelTimeout`, 1 s, covering the watch's dial too where it has none yet) + the close of the watch's connection (`watchCloseTimeout`, 1 s) + the deferred diagnosis ([`pgmigrate.LockTimeout`](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) plus `diagnosisCleanupTimeout`, 1 s) = `deadlineCleanup`, plus the rollback of the attempt's already-aborted transaction (one round trip on the attempt's open connection, which no constant bounds) and, in Dispatch, the release of the migration advisory key (`duty.FreeSessionLockThenReset`, each call under `duty`'s `LeaseCall` timeout).
-For a concurrent build or drop, `ExecNonTransactional` also restores session settings under `diagnosisCleanupTimeout` (1 s), and Dispatch's `closeAndDrop` closes its connection under `pgmigrate.LockTimeout`.
+For a concurrent build or drop, `ExecNonTransactional` also restores session settings under `diagnosisCleanupTimeout` (1 s), and Dispatch's `closeBounded` closes its connection under `pgmigrate.LockTimeout`.
 A start that a cancel fails therefore fails by `D` + `deadlineInterval` + `deadlineCleanup` (the cut, the interval and the cleanup), plus `diagnosisCleanupTimeout` and the close of its connection for a build or a drop, plus the rollback (and, in Dispatch, the key's release): `TestARunsBudgetCutCancelsALockWait` asserts that bound for an attempt begun with none of the budget spent, the budget + `deadlineInterval` + `deadlineCleanup`.
 
 So the budget bounds the time a start spends in attempts that time out and in the pauses between them, not the start.
@@ -6165,43 +6115,14 @@ A document's markdown, and so an issue's spec, passes through `search_document_t
 removed after it, a block between two runs joined them into one run that nothing broke, which the text-search parser read again from each letter, so 41,000 bytes of `a_` runs between ask blocks took 5 s per vector.
 The document and issue triggers, the related-item check and the duplicate check each call it, so the text each compares with a stored vector is built as every vector written since that migration was.
 A query is not normalised and is limited to 1,000 characters.
-A query Postgres's query parser cannot hold, more than about 30 dashes before one word, is refused `400 INVALID_QUERY` (`searchQueryTooComplex`), since that parser holds at most 32 pending operators.
-A search of the present ranks its keyword half by BM25:
-a question of plain words matches an item that holds any of them, and BM25 gives a rare word more weight than a common one and an item that holds more of the words a higher score, so the item that holds all of them leads.
-The keyword candidates come from `bm25` indexes over `search_items`, each with the configuration `english`, k1 1.2 and b 0.75, pg_textsearch's defaults, one partial index a kind, which the boot builds after its migrations (Database migrations, above):
-the read takes the best `contracts.SearchKindDepth` matches of each asked kind's `text` from that kind's index (`search_items_bm25_issue` to `search_items_bm25_message`), and the best of each issue's and document's `name` (`search_items_name_bm25_issue`, `search_items_name_bm25_document`).
-One index a kind keeps each kind's own best matches when another kind holds many better ones, where one index over every kind filtered a rare kind out row by row.
-Each kind's index scores on its own kind's statistics, so the read scores every candidate on the indexes over every kind's text and name (`search_items_bm25`, `search_items_name_bm25`), which index the expressions `text || ''` and `name || ''` so that no ordered scan can choose them.
-The body list holds the candidates of the text scans by their text's score.
-The title list holds every candidate whose name holds every word of the question, by its name's score and then its text's, so a match in a title weighs more than one in a body, and among names that score alike (every spec document is named spec) the best text leads.
-It reads the question's words as `store.SearchNameWords` writes a name's, in lower case and apart at a dash, an underscore, a dot and any space, bound beside the question (`searchBM25ReadArguments`), so `SRCH-1042 controller` finds the name `srch 1042 controller`.
-Where at most `contracts.SearchKindDepth` names hold every word, the read takes them from a Boolean scan of `search_items_name_bm25` (pg_textsearch's `@@`) rather than from the name scans, which read the names that hold any word in score order and hold back each that lacks one (`searchBM25FewTitlesScan`):
-on a copy of production's shape, 701,617 items, the document name scan read 25,907 names for `write the spec for legion` to answer 3, 11.8 s from a cold cache, and the read then ran past the search's 15 s bound.
-Where more names hold every word, the name scans run, and stop at their depth.
-Scoring a candidate reads and parses its whole text, about 120 ns a character, so the read scores each candidate once, whichever lists hold it: the 700 candidates of `spec` on that copy hold 3.84 million characters, and scoring them is 465 ms of a read of about 550 ms warm.
-The read of those indexes is a statement of its own at the top level of its query, run before the statement that ranks the page in the same REPEATABLE READ transaction, so both read one snapshot (`searchBM25ReadSQL`, `readBM25`, `beginSearchScan`):
-pg_textsearch 1.5.1, the version Cloud SQL offers, takes its ranked top-k path only there or in a subquery of its FROM, and the same ordered scan took 5.4 ms as a statement and 512 ms inside a CTE on a corpus of 74,500 items.
-The read runs with the question as a literal and with sequential scans, bitmap scans and sorts off inside a savepoint it rolls back, since on another plan pg_textsearch answers non-matching rows at score 0 or sorts by a value one for every row;
-each list holds only items whose vector holds a word of the question.
-The savepoint also sets `default_text_search_config` to `english`, the configuration pg_textsearch requires of a Boolean scan of its indexes, which parses the left side of `@@` with that setting.
-Every server Dispatch runs on must set `pg_textsearch.compress_segments` off (production's Cloud SQL as a database flag, the test servers on their command line or in their image's `postgresql.conf.sample`) until Dispatch requires `pg_textsearch` 1.6.0: 1.5.1's compressed posting reader reads a fixed 898 bytes from where a posting block starts, past the end of a segment whose last block starts near it, and every search and vacuum that reads such an index then fails with `XX000 Invalid logical page` until a `REINDEX` ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584), fixed in 1.6.0; `TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo`).
-The read takes its candidates after every narrowing below and the reader's visibility, so a narrowed search reads the best matches it keeps.
-Search takes Postgres's own reading of a question's operators, not a rule of its own (`readSearchEngine`).
-A question writes an operator where it writes a double quote, `websearch_to_tsquery`'s phrase mark, or where its `websearch_to_tsquery` is not the AND of each of its words read alone by `phraseto_tsquery`, as an exclusion or an `OR` makes it.
-So a word Postgres reads as a phrase of its parts (`search_items`, `well-known`, `INFRA-8556`) is a plain word, and the same word in double quotes is the phrase.
-One that writes a `"phrase"`, a `-word` or an `OR` matches what its `websearch_to_tsquery` matches, which `search @@` tests on the candidates of every list, the meaning list's too, and it ranks by its own words whose lexeme that tsquery's positive part (`querytree`) holds, since the English stemmer read twice changes a lexeme (`univers` becomes `univ`).
-Postgres's reading ANDs the words beside an operator, so `alpha "beta gamma"` requires alpha as well as the phrase.
-A question of conditions alone (`the -ferry`) lists the newest items of each kind that meet them, newest first and then by id.
-Each asked kind's are read in that order through the btree index `search_items_kind_written_at` (kind, written time newest first, id) and the read stops at the kind's `contracts.SearchKindDepth`, so it tests the conditions and the reader's visibility only on the items it reads until then (`searchBM25NewestSQL`):
-on a copy of production's shape, 701,617 items, `the -spec` read 1,420 items and tested 500 of them for visibility in 12 ms to 14 ms warm and 1.1 s from a cold cache, where one numbering of every match of every kind tested all 399,689 matches in 5.4 s to 6.1 s warm.
-The answer names the forms it read (`query.operators`, `contracts.SearchOperator*`).
-The answer's `total` counts, up to `contracts.SearchTotalCap` (1,000), the items that match the question under every narrowing of the search and the reader's visibility: those that hold a word the question ranks by and meet its conditions, which it reads through the GIN index on `search_items.search` (`search_items_search`), or, where it ranks by no word (`the -ferry`), those that meet its conditions, which it reads by a scan of `search_items` that stops at the cap, since the index has no word to look up.
-A question with neither counts no item.
-The total adds the hits that count leaves out and that the fused lists hold before the page is cut, so they are reachable:
-an issue named by key alone, and a hit the meaning list alone found.
-Past the cap `total_capped` is true, and the total is the cap and those hits, so it may be more than 1,000, which `dispatch search` shows with a `+` (`1034+`).
-A search at a past time (`as_of`) runs statements of its own over the keyword table at its cut:
-they AND the question's words and rank each kind by `ts_rank_cd`.
+`websearch_to_tsquery` ANDs a person's words, so a question of theirs answers nothing as soon as one of its words is in no item at all.
+That AND is what every search runs, whatever the question's length, and a question it answers is answered from it and nothing else.
+Only a question it answers nothing at all for is searched a second time, for the `searchBroadenWords` (5) rarest words of the question ORed, each stemmed by the same `websearch_to_tsquery`, the words the question excludes ANDed onto them so that a `-word` still leaves its rows out (`searchRarestWords`).
+Rarest is the document frequency the project's own term statistics hold (`search_term_stats`, the counts the related-item check weighs its terms by: `relatedCoordinationRank`), and a word those statistics do not know is kept only once the words they do know are spent.
+The bound is what keeps that second search a search:
+ORing all thirty of one ask's own words matched about 43,000 items of a corpus of 79,555, where the AND of them matched the one ask the question was written from, and with each leg read `contracts.SearchKindDepth` deep that ask left the page altogether.
+`ts_rank_cd` ranks what either search matched, which puts a row holding all of the words first.
+The operator forms a person writes — a `"phrase"`, an `OR`, a `-word` — are `websearch_to_tsquery`'s own reading throughout, and the answer names the ones it read (`query.operators`, `contracts.SearchOperator*`) and whether that second search is what answered (`query.broadened`).
 
 Three filters narrow every leg of a search beside `project`, each in the arm itself rather than over the page, so a filtered search reads its own matches as deep as any other search reads (`searchRowFilters`):
 `status` is the status of the issue a row belongs to, and a row whose kind has no issue — a project document, and a comment or ask on one — matches no status at all;
@@ -6214,7 +6135,9 @@ It has a path of its own because a build released before those members answers i
 `GET /api/v1/search` still reads all nine, so a page served by an earlier release that sends a filter there is still answered narrowed; what moved is the declared contract, and so every generated client, which offers the five on the results route alone.
 
 Search covers issue titles, the latest settled document text, comments, asks (questions, option labels and descriptions, free-text answers and the options an answer chose), and messages.
-An issue's own vector carries the markdown of the latest version of its primary document (`20261105145242`), read as the document arm reads that same document, through `search_document_text`, and a new version of it re-indexes its issue through `20261105145243`'s trigger on `artifact_versions`, as `0140`'s queues the issue's embedding.
+An issue's own vector carries its key and its title at weight `A`, as `0088` left them, and the markdown of the latest version of its primary document at weight `C` (`20261105145242`), so an issue whose title holds none of its spec's words is still found by them, and below every issue whose key or title holds them:
+`ts_rank_cd`, which ranks every keyword arm, scores `A` at 1.0 and `C` at 0.2.
+The spec is read as the document arm reads that same document, through `search_document_text`, and a new version of it re-indexes its issue through `20261105145243`'s trigger on `artifact_versions`, as `0140`'s queues the issue's embedding.
 An ask hit's excerpt is cut from that same indexed text (the question, then `ask_search_suffix`), never from the options' raw JSON, and the hit carries `ask`, where the ask stands when the search ran:
 `open`, `answered` with its latest answer, or `resolved` with its resolution and, when anyone answered it, the last answer it had, which for an ask that document settlement retracted while it was answered is read from its `ask.answered` events, since its row keeps none.
 Live document text takes up to the 2 s settle delay to appear in search results.
@@ -6278,16 +6201,14 @@ So a search at a cut matches `match_search` through the index by its query's wor
 The relation's `deleted_at` is the post's own delete mark on every version of a deleted comment or message, at every cut, so a reader gives no deleted post's words, and a search at a cut finds no post deleted after the cut.
 `GET /api/v1/search` and `GET /api/v1/search/results` search at a past time through the relation (Reads at a past time, below).
 
-**The search table holds every searchable item, and a search of the present reads it.**
+**The search table holds every searchable item, and nothing reads it yet.**
 `search_items` (migration `20261201082431`) holds one row for each item the five keyword arms search: every issue, every document of kind `doc` whose latest version holds markdown, every comment, every ask and every message on an issue.
 A row holds the item's kind and id, its project, its issue, its author, its own written time, the node `refs.VisibleEnd` reads for the item (a document's by its `ref_key`), its name, its text, made by the functions that make the kind's `search` column, and its vector, the vector today's arm of its kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is the item's own `search` column, and a document's is its `document_search` vector, so a document's name and slug are in its text and its name and not in its vector.
 The name is an issue's key and title, joined by `store.SearchNameOfIssue`, or a document's name and slug, joined by `store.SearchNameOfDocument`, which leaves the name's extension out of the name and off the end of the slug and drops the slug's words where they are the name's; both put their words through `store.SearchNameWords`, which writes them in lower case and reads each `-`, `_` and `.` as a space, so `infra-controller.md` and `Infra_Controller` are the one name `infra controller`.
 It holds no issue status, no `updated_at` and nothing of who may see an item, so a change of either writes nothing to it.
 No person's write writes it: the triggers of migration `20261201082432` write at most one row of `search_items_queue` inside the write (none for a message on no issue, which no arm searches), and the worker writes the item's row from the live tables within a second or two (Background loops, above).
 The fill writes the rows of the items stored before those triggers, once, and records itself done in `search_items_fill`; a database with no searchable item at `20261201082431` reads done from the migration.
-A search of the present reads the table through its search indexes, and refuses with `503 SEARCH_ITEMS_NOT_FILLED` until the fill is recorded done (`searchItemsReady`) and while any of those indexes is still being built (`searchIndexesReady`, Database migrations, above).
-It refuses the same way, and logs an error, while the fill's row in `search_items_fill` is missing, since nothing then says whether the table holds every item; inserting the row again with `done` false makes the next boot's fill write every item's row.
-A search of the present answers and counts no comment or message a delete has marked: its keyword arms join only a post whose own row has no `deleted_at`, and its count and the newest items a question of conditions alone lists read that `deleted_at` by the post's primary key for each row they take (`searchBM25PostStands`), as a search at a past time leaves deleted posts out, since the worker rewrites a deleted post's row from the cleared body only a tick after the delete commits and the cleared row's empty vector still meets a question of conditions alone (`the -ferry`).
+No route reads the table in this release: a later release builds its indexes on the filled table and moves the keyword arms onto it.
 
 Meaning search embeds with Cohere Embed v4 at the place `DISPATCH_EMBEDDER` names:
 AWS Bedrock (`bedrock`, the default, on the AWS SDK's own region and credentials) or Azure AI Foundry (`azure`, the `DISPATCH_AZURE_*` settings, with the deployment's API key or a keyless sign-in that exchanges a federated token with Microsoft Entra).
@@ -6374,7 +6295,7 @@ So an issue edited since the record step last ran costs its refresh time, not a 
 The record step writes `embedding_issue_sources` alone, never a row of `embeddings`, and records an issue only where its row holds the hash of its current text, so an issue whose row is stale is hashed by its refresh until a boot pass repairs the row and, after the repair, records it.
 
 The report's statement runs in a read-only transaction under a `statement_timeout` of 10 s:
-past it the statement does not finish, so its counts are unknown, and the route answers `503 SEARCH_COVERAGE_TIMEOUT` in words that say so rather than a count of zero, to be asked again later.
+past it the statement counts nothing and the route answers `503 SEARCH_COVERAGE_TIMEOUT`, to be asked again later.
 The bound is the database's own so that it ends the statement while its caller still waits (the coverage probe gives up at 30 s), which then gets that answer rather than a cut connection and a `500`;
 and it holds where the caller's own cancel cannot arrive: pgx answers a caller's context that ends mid-statement by sending Postgres a CancelRequest, which needs a connection of its own, and a saturated server may refuse one.
 The boot pass reads the same report, under the same bound, for its closing log line;
@@ -6404,8 +6325,8 @@ a new place that cannot embed leaves the old vectors in the database, unused by 
 A model change on Azure takes a new deployment name, since the identity names the deployment, not the model behind it.
 
 Every match is ranked on one list across the kinds, by one score, rather than on a list of its own merged with the others by the position it holds there.
-A search of the present fuses its three lists by reciprocal rank fusion (`searchBM25FusedSQL`): the body and title lists in BM25 order and the meaning list by cosine similarity, each hit placed in each list among that list's distinct hits, and scored the sum of 1/(60 + place) over the lists that hold it, so a hit more lists hold is above one fewer lists hold at the same places; an issue the question names by key leads, in the order of the keys, with a score above any sum of the lists.
-A search at a past time weighs each leg's own score onto one scale instead — the keyword leg's `ts_rank_cd` with length normalisation (flag 32), the meaning leg's cosine similarity (`searchKeywordWeight` 1, `searchMeaningWeight` 0.4) — and divides the sum by 61, the scale `rank` is published on.
+Each leg contributes its own score — the keyword leg's `ts_rank_cd` with length normalisation (flag 32), the meaning leg's cosine similarity — weighted onto the one scale the two can be added on (`searchKeywordWeight` 1, `searchMeaningWeight` 0.4), and the sum is divided by 61, the score reciprocal rank fusion gave the first row of a list, which is the scale `rank` has been published on since LEGION-386.
+A row both legs find scores the sum of both, which is above what either leg alone gives it.
 No kind is ranked ahead of another, in the legs or in the page: a kind leads only by scoring highest.
 Hits that score alike are ordered by recency and id, so the order is total and consecutive `offset`s walk it once while the corpus holds still.
 An issue the query names by key leads the page by `searchOwnKeyLead`, which is above every score the legs can reach together.
@@ -6418,7 +6339,7 @@ It is the one thing the page a person searches from decides, so the bar can sear
 The forms are read in Go rather than by a pattern inside the statement, because the statement then matches a list of keys against the issues primary key, which an index answers, where a pattern tested over every row of `issues` is a scan of that table on every search.
 A number alone is the one form that costs a read of its own (`searchOwnIssueKeys`), since only `issues` knows which projects hold that number.
 Each leg keeps its best `contracts.SearchKindDepth` (100) hits:
-the answer's `total` counts the matches as above, up to `contracts.SearchTotalCap` for a search of the present and with no cap for one at a past time, and `reachable` the hits the pages can return, so an `offset` at or past `reachable` answers no hits with both counts.
+the answer's `total` counts every match of every kind, and `reachable` the hits the pages can return, so an `offset` at or past `reachable` answers no hits with both counts.
 Meaning search can walk a vector index for each kind.
 For issues, asks and messages, a walk that stops before its candidate limit checks whether more rows qualify.
 If the walk already covers the qualifying rows, its scored rows are reused; otherwise an exact sort replaces it.
@@ -6438,32 +6359,19 @@ A kind the index does not hold is `400 INVALID_QUERY`: a party and a component a
 
 **Each search keeps a record** (`search_records`, migration `20261130120654_search_records`, Database migrations above).
 The request log holds no query text (Access log, below), so the record is what says, for 90 days, what a search asked, where it came from, why it fell back to keywords and how long each of its steps took.
-Every search `runSearch` handles stores exactly one:
-each search of `GET /api/v1/search`, `GET /api/v1/search/results` and `GET /api/v2/search-results`, whose path is the record's `source`, and each search the answerer makes for an answer run (Answering a question, below), whose `source` is `answerer`.
+Every search `runSearch` handles stores exactly one: each search of `GET /api/v1/search`, `GET /api/v1/search/results` and `GET /api/v2/search-results`, whose path is the record's `source`, and each search the answerer makes for an answer run (Answering a question, below), whose `source` is `answerer`.
 A route search's id is made at its handler's entry, before the search runs, and each of the three routes' answers carries it as `search_id`, a member a client built before it ignores and an answer of a build before it does not carry.
 A record names the search's authenticated origin (`caller_kind` and `caller_id`, from `searchorigin.Caller`), and its `client`, the request's `User-Agent`, each cut to 256 bytes as the line cuts it (`accesslog.Clip`); where either holds text a database column cannot store, every run of bytes that are not UTF-8, and every U+0000, is replaced by U+FFFD before the cut (`text.StorableReplacement`), so a `User-Agent` such as Latin-1's `é` still stores its record;
 an answerer search names the caller and the client of the request that asked the question (`searchorigin.ForAnswerRun`).
-It holds the words, made storable the same way and cut to their first 1,000 UTF-16 units (`contracts.SearchQueryMax`, the longest query a search route takes), with `words_cut` true where the search's words were longer, as an answerer search's can be:
-a question holds up to 2,000 units and the model's later queries have no bound, and the cut keeps every row within 9,000 bytes and changes nothing the search ran or answered.
-It holds in `filters` what the search narrowed by, each left out where it named none:
-the first 10 projects it names with `project_count`, how many it names, `number_project`, `status`, `author`, the window's `since` and `until`, the kinds, and `as_of`, the cut of a search at a past time.
+It holds the words, made storable the same way and cut to their first 1,000 UTF-16 units (`contracts.SearchQueryMax`, the longest query a search route takes), with `words_cut` true where the search's words were longer, as an answerer search's can be: a question holds up to 2,000 units and the model's later queries have no bound, and the cut keeps every row within 9,000 bytes and changes nothing the search ran or answered.
+It holds in `filters` what the search narrowed by, each left out where it named none: the first 10 projects it names with `project_count`, how many it names, `number_project`, `status`, `author`, the window's `since` and `until`, the kinds, and `as_of`, the cut of a search at a past time.
 It holds `keywords_only`, `page_limit`, `page_offset`, `total` (null where the search failed), `broadened`, and `shape`, the statement's shape as the request line names it (`keyword`, `meaning-every`, `none` and the rest).
-`broadened` is false for every search, since a search runs no second search over fewer of the question's words;
-it holds true in the records that older builds stored of searches that ran one.
 It holds the ranked results as each result's kind and id in rank order, with no title, snippet or other text, so the largest row stays under 9,000 bytes.
 `fallback_reason` is why the meaning half fell back to keywords, read from the contexts and not from the error's text, and null where it did not:
-`no_embedder`; `embed_timeout`, the query embedding's own 3 s bound ended it;
-`embed_cancelled`, the search's own context ended while it embedded, as when a person types on in the command bar or an answer run's deadline passes;
-or `embed_failed`, an embedder's error or a wrong number of vectors.
-The fifth, `meaning_timeout`, is a meaning statement that reached its 15 s bound followed by the one keyword read of at most 1 s after it (`runMeaningSearchWithFallback`), whatever that read found:
-the search that answers the read's hits with `degraded: "meaning_timeout"` and the one that answers `503 SEARCH_TIMEOUT` because it found none both hold it, and a search with under 1 ms left for the read runs none and holds no reason.
-A search that found no meaning-search slot free within its 2 s wait and answered by its keyword half alone, with `degraded: "embedder_unavailable"` or `503 SEARCH_BUSY` where that found nothing, holds no reason: the table checks `fallback_reason` against the five above, and the record names that fallback by its `shape`, `keyword-busy`, and its `meaning_slot` step, which ends `timed_out`.
-Its answer carries the value an embedder failure's carries, which every released client reads as keyword-only, so the record's `shape` is what tells a busy search (`keyword-busy`) from one whose embedder failed (`keyword-degraded`).
-`embedder` and `text_version` name the vector set the meaning statement read, the embedder's identity and `refs.EmbeddedTextVersion`, and are both null for a search that read none:
-a keyword-only one, one that fell back, and one that ran no statement.
-`steps` lists each step that ran, in order, as `{name, us, outcome}`:
-`keys`, `numnode`, `meaning_slot` (an interactive search's wait for a meaning slot, listed only where all four were held when it came: `ok` where one came free within 2 s, `timed_out` where none did and it searched by keywords alone), `embed`, `statement`, `keyword_fallback` (the keyword read right after a meaning statement its bound ended, whose own step ends `timed_out`), `post_marks`, and on a route `asks_at_cut` and `display`.
-A record an older build stored can also hold `rarest_words` and `broadened_statement`, the steps of its second search over the question's rarest words.
+`no_embedder`; `embed_timeout`, the query embedding's own 3 s bound ended it; `embed_cancelled`, the search's own context ended while it embedded, as when a person types on in the command bar or an answer run's deadline passes; or `embed_failed`, an embedder's error or a wrong number of vectors.
+The fifth, `meaning_timeout`, is a meaning statement that reached its 15 s bound followed by the one keyword read of at most 1 s after it (`runMeaningSearchWithFallback`), whatever that read found: the search that answers the read's hits with `degraded: "meaning_timeout"` and the one that answers `503 SEARCH_TIMEOUT` because it found none both hold it, and a search with under 1 ms left for the read runs none and holds no reason.
+`embedder` and `text_version` name the vector set the meaning statement read, the embedder's identity and `refs.EmbeddedTextVersion`, and are both null for a search that read none: a keyword-only one, one that fell back, and one that ran no statement.
+`steps` lists each step that ran, in order, as `{name, us, outcome}`: `keys`, `numnode`, `embed`, `statement`, `rarest_words` and `broadened_statement`, `keyword_fallback` (the keyword read right after a meaning statement its bound ended, whose own step ends `timed_out`), `post_marks`, and on a route `asks_at_cut` and `display`.
 No two overlap, so their sum is at most `total_us`, which for a route search is its handler's whole time, and `embed_us` is the `embed` step's.
 `status` is `ok`, `timed_out` (a statement its bound ended, which a route answers `503 SEARCH_TIMEOUT`), `canceled` (the search's own context ended) or `failed`, a failure after `runSearch` answered included;
 `http_status` is the status the route wrote, 499 where the request's access-log line names 499 (a failure that was its client's own close, `accesslog.MarkedClosedByClient`), and null for an answerer search.
@@ -6479,7 +6387,7 @@ A signed-in caller reads the records it may see through `GET /api/v1/search-reco
 It lists the records whose `searched_at` is in `[from, to)`, oldest first, a page of `limit` (1 to 500, 100 by default) at a time from a position, `after` or `before` an item's `searched_at,id`, with the exact `total` the window and the filters keep.
 `from` and `to` are required and at most 24 hours apart (`searchRecordsWindowMax`): a request without both, or with a wider window, is `400 SEARCH_RECORDS_WINDOW_OVER_24_HOURS`, so no read counts or scans more than one day of records.
 `searched_at` is when a search began, and its record is stored once it has answered, up to 30 s after that answer (`searchRecordStoreTimeout`), so a read that pages to the end of a window ends that window at least the search's own time plus 30 s before now to miss no record still being stored.
-`caller_kind`, `client_prefix` (the client's start, compared as written), `source`, `keywords_only`, `fallback_reason` (`none` for the searches that did not fall back, which also keeps those of shape `keyword-busy`) and `status` each keep the records they name, and `real_callers=true` keeps the searches of real callers alone.
+`caller_kind`, `client_prefix` (the client's start, compared as written), `source`, `keywords_only`, `fallback_reason` (`none` for the searches that did not fall back) and `status` each keep the records they name, and `real_callers=true` keeps the searches of real callers alone.
 Each item carries every column of its record, `less_embed_us` (`total_us` less `embed_us`), `real_caller`, its results by rank, and the hits a person opened from it, oldest first.
 A real caller is the answerer, a person (`caller_kind` `user`) or an agent session, told by its client: one that starts with `dispatch/`, `pi-envoy/`, `claude-envoy/`, `codex-envoy/` or `Bun/` (`realCallerClientPrefixes`), and not `dispatch-client/`, the search quality probe's `dispatch-search-quality/` or the Go and Python defaults test clients send.
 One statement holds the rule (`realCallerSQL`), which the filter and each item's `real_caller` both read, so it is decided when a record is read and not when it is stored: a client the list gains reads as an agent session's in the records already stored too.
@@ -7013,9 +6921,8 @@ Each item below names a field of the line, then what it holds.
 - `search_shape`
 
   Only on a search's line: the statement the search chose, named before it ran, so a search answered `503 SEARCH_TIMEOUT` or closed by its client names it too.
-  `keyword` (`keywords_only`, or a present-time search naming only comments and documents, which has no meaning arm), `keyword-degraded` (keywords because no embedder answered), `keyword-busy` (keywords because the process's four meaning slots stayed held through the search's 2 s wait; hits are marked `degraded: "embedder_unavailable"`, and a search with none answers `503 SEARCH_BUSY`), `meaning-every`, `meaning-scoped` or `meaning-joined` for the meaning statements; `none` for a query of stop words alone, which runs no statement.
-  Older builds may name a shape followed by `+broadened`, or `busy` for a search refused before a statement ran.
-  A search at a past time (`as_of`) names `keyword`, `keyword-degraded` or `keyword-busy` for the keyword statement at its cut, and `meaning-as-of-scoped` or `meaning-as-of` for its meaning statement.
+  `keyword` (`keywords_only`, or a search of the present on a server with an embedder whose `kind` names comments or documents alone, which has no meaning arm to read: [Search](#search)), `keyword-degraded` (keywords because no embedder answered), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done), each followed by `+broadened` when a query that matched nothing ran a second time over its rarest words; `none` for a query of stop words alone, which runs no statement; `busy` for a meaning search answered `503 SEARCH_BUSY` because the process's four meaning slots were all held, which calls no embedder and runs no statement.
+  A search at a past time (`as_of`) names `keyword` or `keyword-degraded` for the keyword statement at its cut, and for the meaning statement it runs at its cut `meaning-as-of-scoped` (of one project, once the embeddings' project fill is done, whatever filter it names) or `meaning-as-of` (of every project, or of one project before that fill is done), and is never broadened.
 
 - `search_fallback`
 
@@ -7283,6 +7190,8 @@ The reasons, which `asof.AbsentFields` gives for each member:
 
 - The program's current deploy, read now: whether a result of a check of production or of the graph, read after merge or on the default branch, counts (`not_counted`).
 
+- Broadening reads the present text, so a search at a cut does not broaden.
+
 **A read-only token that carries a cut** (`model.Credential.Cut`, the broker's `as_of`) reads at that cut.
 On a route of kind answers, Dispatch answers as of the token's cut, whatever `as_of` the request sends (none, an earlier one or a later one), and reads no `as_of`.
 It does not compare the token's cut with `now()`, because the broker refuses a cut later than the trade.
@@ -7323,7 +7232,7 @@ A post deleted after the cut gives no hit and no snippet.
 An ask whose wording at the cut no record gives, because a restore of its decided wording changed it with no event (above), is found by the keyword leg by the wording of its newest event at the cut.
 Its hit leaves out its `snippet`, and its `snippet_tree` for a request that sends `Dispatch-Trees: 1`, and names them in `Dispatch-As-Of-Absent`.
 The meaning leg keeps the window of an ask only where the ask's text at the cut is its present text, so it does not find such an ask while its present text is the wording that the restore gave back.
-Its keyword statement ANDs the question's words, and a question that matches nothing at the cut answers no results.
+A search at a cut does not broaden a query that matches nothing, because the term statistics count only the present text.
 Its keyword statement has the same 15 s bound as a search of the present, and its meaning statement 9 s of it.
 A meaning statement that runs out falls back to the keyword statement at the cut under the other 6 s (`searchBoundsAtACut`, `search.go`), so its two statements together run within the 15 s.
 It keeps that split whatever `DISPATCH_SEARCH_HEDGE_AFTER` is: the keyword statement that setting starts beside a running meaning statement is a search of the present's alone (see the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)).
@@ -7971,3 +7880,4 @@ The existing `EVIDENCE_DIR` convention keeps a directory of the test's own with 
 Without it, the verbose Go log keeps those evidence bytes as base64.
 The generated bearer and credential headers are removed from retained evidence; private HOME, temporary directories and the bearer file are never retained.
 Reader commands wait for their exact children, and the Dispatch harness kills and waits for its exact server child before storetest closes and drops the database, including after a failure.
+

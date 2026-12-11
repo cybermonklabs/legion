@@ -91,7 +91,10 @@ func registrationSchemaCases() []registrationSchemaCase {
 // The upgraded templates serve present-time search as a small-table boot does.
 func TestUpgradedMainFixturesHaveSearchIndexes(t *testing.T) {
 	t.Parallel()
-	for _, sc := range registrationSchemaCases()[1:] {
+	for _, sc := range registrationSchemaCases() {
+		if !sc.upgraded {
+			continue
+		}
 		t.Run(sc.name, func(t *testing.T) {
 			t.Parallel()
 			control := sc.open(t)

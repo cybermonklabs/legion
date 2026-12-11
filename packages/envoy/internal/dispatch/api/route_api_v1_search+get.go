@@ -17,8 +17,8 @@ var _ = declareRoute(routeDecl{
 		" All kinds share a ranking score. At the present time, hits include snippets with <mark> highlights " +
 		"and href links into the dashboard. A page contains results, total, reachable, limit, offset, " +
 		fmt.Sprintf("took_ms, and search_id. limit is %d to %d and defaults to %d. offset is non-negative and defaults to "+
-			"0. total counts all matches. reachable counts the results available to pages from up to the best %d ",
-			searchMinLimit, searchMaxLimit, searchDefaultLimit, contracts.SearchKindDepth) +
+			"0. At the present time total counts matches up to %d, plus reachable hits the count leaves out; total_capped says when the count stopped at its cap. At a past time total counts every match. reachable counts the results available to pages from up to the best %d ",
+			searchMinLimit, searchMaxLimit, searchDefaultLimit, contracts.SearchTotalCap, contracts.SearchKindDepth) +
 		"candidates per kind on each search leg. search_id identifies the search record. The command bar uses " +
 		"it to report an opened hit. Builds without search records omit search_id. An ask hit includes ask " +
 		"with its search-time state. For open it gives {state: \"open\"}. For answered it gives {state: " +
@@ -38,8 +38,8 @@ var _ = declareRoute(routeDecl{
 		"fallback page after a meaning timeout carries degraded: \"meaning_timeout\". Otherwise the statement " +
 		"timeout returns 503 SEARCH_TIMEOUT. The web app and CLI do not automatically retry that refusal. The " +
 		"web app does not repeat a search just because the answer says meaning_timeout. " +
-		fmt.Sprintf("A simultaneous meaning search beyond the limit of %d returns 503 SEARCH_BUSY with Retry-After: %d. ",
-			meaningSearchLimit, searchBusyRetryAfterSeconds) +
+		fmt.Sprintf("When all %d meaning slots are held, a search waits up to %s for a slot, then searches by keywords alone. A nonempty fallback answers with degraded: \"embedder_unavailable\"; an empty fallback returns 503 SEARCH_BUSY with Retry-After: %d. ",
+			meaningSearchLimit, secondsDescription(meaningSlotWait), searchBusyRetryAfterSeconds) +
 		"The web app uses that header to wait before retrying; the CLI sends the search once and tells the agent to " +
 		"continue without it. Keyword-only searches take no meaning slot. " +
 		"Related-item checks can use at most " + countWord(meaningSearchLimit-1) + " of the " + countInWords(meaningSearchLimit, "meaning slot") +
