@@ -164,10 +164,10 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	// The harness runs the real production boot: no test hooks, and so no test-only setting the
 	// hooks gate, which the shared helper adds for a sized test server (testHookPoolBudget).
 	without := []string{"DISPATCH_AGENT_TOKEN", "DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
-	config := map[string]any{
-		"root": root, "private": private, "broker": brokerURL, "person": cookiePerson,
-		"apiToken": apiToken, "registrarToken": registrarToken, "podEnrollment": podEnrollment,
-		"roleSubjectFile": roleFile, "proxy": proxy.URL,
+	config := receiverClientConfig{
+		Root: root, Private: private, Broker: brokerURL, Person: cookiePerson,
+		APIToken: apiToken, RegistrarToken: registrarToken, PodEnrollment: podEnrollment,
+		RoleSubjectFile: roleFile, Proxy: proxy.URL,
 	}
 	secrets := []string{apiToken, registrarToken, podEnrollment, podSubject, cookieClientSecret}
 	if database, err := url.Parse(databaseURL); err == nil && database.User != nil {
@@ -236,9 +236,9 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		front.mu.Lock()
 		front.target = p.url("")
 		front.mu.Unlock()
-		config["dispatch"] = p.url("")
+		config.Dispatch = p.url("")
 		cookie := receiverSignIn(t, proxy.URL, issuer, &secrets)
-		config["cookie"] = cookie.Name + "=" + cookie.Value
+		config.Cookie = cookie.Name + "=" + cookie.Value
 		return p
 	}
 	baseBroker := startBroker(t, "base")
@@ -247,7 +247,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	if err := conn.QueryRow(t.Context(), "select exists (select 1 from schema_migrations where version::text = $1)", receiverMigration).Scan(&applied); err != nil || applied {
 		t.Fatal("pre-migration: the earlier binary must not carry the issue-create migration")
 	}
-	receiverClient(t, root, private, config, "seed")
+	receiverClient(t, root, private, &config, "seed")
 	before := receiverTokenScopes(t, conn)
 	if len(before) != 5 {
 		t.Fatal("pre-migration: the real token API must populate all five old scope sets")
@@ -272,8 +272,8 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 					t.Log("ASSERT migration-preserves-every-token-scope PASS")
 				}
 			}
-			config["setting"] = setting
-			receiverClient(t, root, private, config, "matrix")
+			config.Setting = setting
+			receiverClient(t, root, private, &config, "matrix")
 			receiverStop(t, p.Process)
 			receiverStop(t, broker)
 		})
@@ -412,7 +412,22 @@ func receiverEvidence(t *testing.T, directory, name string, value any) {
 	t.Logf("%s: %s", name, raw)
 }
 
-func receiverClient(t *testing.T, root, private string, config map[string]any, mode string) {
+type receiverClientConfig struct {
+	Root            string `json:"root"`
+	Private         string `json:"private"`
+	Dispatch        string `json:"dispatch"`
+	Proxy           string `json:"proxy"`
+	Broker          string `json:"broker"`
+	Person          string `json:"person"`
+	Cookie          string `json:"cookie"`
+	APIToken        string `json:"apiToken"`
+	RegistrarToken  string `json:"registrarToken"`
+	PodEnrollment   string `json:"podEnrollment"`
+	RoleSubjectFile string `json:"roleSubjectFile"`
+	Setting         string `json:"setting,omitempty"`
+}
+
+func receiverClient(t *testing.T, root, private string, config *receiverClientConfig, mode string) {
 	t.Helper()
 	raw, err := json.Marshal(config)
 	if err != nil {
@@ -451,13 +466,20 @@ func receiverClient(t *testing.T, root, private string, config map[string]any, m
 	}
 }
 
+type receiverCreateResult struct {
+	Status     int    `json:"status"`
+	Code       string `json:"code"`
+	NamesScope bool   `json:"names_scope"`
+	Path       string `json:"path"`
+}
+
 // receiverFront records the actual CLI's wire status, without changing its authentication.
 // The two local evidence reads expose only statuses and table counts, never request headers.
 type receiverFront struct {
 	mu          sync.Mutex
 	target      string
 	conn        *pgx.Conn
-	creates     []map[string]any
+	creates     []receiverCreateResult
 	credentials map[string]struct{}
 }
 
@@ -469,7 +491,7 @@ var receiverProxyClient = &http.Client{
 func (f *receiverFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/__receiver/creates" {
 		f.mu.Lock()
-		creates := append([]map[string]any(nil), f.creates...)
+		creates := append([]receiverCreateResult(nil), f.creates...)
 		f.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(creates)
 		return
@@ -530,22 +552,23 @@ func (f *receiverFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	var createEntry map[string]any
-	if r.Method == "POST" && (r.URL.Path == "/api/v1/issues" || r.URL.Path == "/api/v2/issues") {
+	var createEntry receiverCreateResult
+	isCreate := r.Method == "POST" && (r.URL.Path == "/api/v1/issues" || r.URL.Path == "/api/v2/issues")
+	if isCreate {
 		var body struct {
 			Code   string `json:"code"`
 			Error  string `json:"error"`
 			Detail string `json:"detail"`
 		}
 		_ = json.Unmarshal(raw, &body)
-		createEntry = map[string]any{"status": response.StatusCode, "code": body.Code, "names_scope": strings.Contains(body.Error+body.Detail, "issue-create"), "path": r.URL.Path}
+		createEntry = receiverCreateResult{Status: response.StatusCode, Code: body.Code, NamesScope: strings.Contains(body.Error+body.Detail, "issue-create"), Path: r.URL.Path}
 	}
-	if len(captured) > 0 || createEntry != nil {
+	if len(captured) > 0 || isCreate {
 		f.mu.Lock()
 		for _, credential := range captured {
 			f.credentials[credential] = struct{}{}
 		}
-		if createEntry != nil {
+		if isCreate {
 			f.creates = append(f.creates, createEntry)
 		}
 		f.mu.Unlock()

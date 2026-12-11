@@ -317,18 +317,18 @@ func TestATokenThatIsNoSessionsCredentialIsRefused(t *testing.T) {
 	}
 }
 
-// TestAConsentedTokenCarriesOnlyConsentableScopes holds the new project-scope word to the exact
-// shape the broker mints. Changing the consented arm to accept a missing person, a missing
-// sign-in, read, a cut, a word no sign-in may hold or a word named twice makes one of the refusal
-// rows pass. The non-consentable word is legion-status, not approve: approveShapeOf refuses any
-// answer holding approve before the consented arm runs, so a row holding approve reaches no code
-// of that arm. p0 is consentable (dispatch://INFRA-5943/ask/3dfbf22b-74af-4e6d-af17-3bf368aac9fa),
-// beside person or alone, so taking it out of the consentable list makes those two rows fail. A
-// run goes beside a results token alone, and shapeOf refuses it beside every other token before
+// TestAConsentedTokenCarriesOnlyReaderSupportedScopes holds the consented project-scope word to
+// the reader-supported shape, including issue-create before a writer can grant it. Changing the
+// consented arm to accept a missing person, a missing sign-in, read, a cut, an unsupported word
+// or a word named twice makes one of the refusal rows pass. The unsupported word is legion-status,
+// not approve: approveShapeOf refuses any answer holding approve before the consented arm runs,
+// so a row holding approve reaches no code of that arm. p0 is reader-supported beside person or
+// alone, as is issue-create; removing either from the reader list makes its acceptance rows fail.
+// A run goes beside a results token alone, and shapeOf refuses it beside every other token before
 // the consented arm runs, so the row with a run fails where that rule stops covering a consented
 // token. The Caller carries the answer's sign-in, from which its principal is built
 // (Caller.Principal).
-func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
+func TestAConsentedTokenCarriesOnlyReaderSupportedScopes(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
 	const signIn = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"

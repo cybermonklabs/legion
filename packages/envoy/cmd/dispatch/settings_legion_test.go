@@ -12,9 +12,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if !boot.IssueCreateScope {
 			t.Error("DISPATCH_ISSUE_CREATE_SCOPE=on: IssueCreateScope false")
 		}
-		if options := appContextOptions(boot, routes.AppContextOptions{}); !options.IssueCreateScope {
-			t.Error("DISPATCH_ISSUE_CREATE_SCOPE=on: the router is handed IssueCreateScope = false, want true")
-		}
 		for name, overrides := range map[string]map[string]string{
 			"unset": {},
 			"off":   {"DISPATCH_ISSUE_CREATE_SCOPE": "off"},
@@ -22,9 +19,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			boot := resolveWith(t, overrides)
 			if boot.IssueCreateScope {
 				t.Errorf("DISPATCH_ISSUE_CREATE_SCOPE %s: IssueCreateScope true", name)
-			}
-			if options := appContextOptions(boot, routes.AppContextOptions{}); options.IssueCreateScope {
-				t.Errorf("DISPATCH_ISSUE_CREATE_SCOPE %s: the router is handed IssueCreateScope = true, want false", name)
 			}
 		}
 		refusedWith(t, map[string]string{"DISPATCH_ISSUE_CREATE_SCOPE": "yes"}, `DISPATCH_ISSUE_CREATE_SCOPE="yes"`)

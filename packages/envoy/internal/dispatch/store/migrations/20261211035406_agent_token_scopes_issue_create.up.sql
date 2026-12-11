@@ -12,8 +12,6 @@
 -- the runner's lock_timeout and transaction-local statement_timeout. Squawk and those runner
 -- timeouts guard this migration; the loader refuses census companions. The replaced check is
 -- narrower, so existing rows satisfy the new check and no later validation is needed.
--- Widening agent_tokens_scopes_check in place in one catalog-only statement is safe because
--- previous readers ignore unknown scope words while enforcement stays off.
 alter table agent_tokens
     -- squawk-ignore ban-drop-constraint
     drop constraint agent_tokens_scopes_check,

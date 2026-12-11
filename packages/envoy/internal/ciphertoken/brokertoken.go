@@ -225,9 +225,9 @@ type Caller struct {
 	// ProjectScopePublic only comes beside a Service and no Person.
 	ProjectScope string
 	// Consented is non-nil exactly for a consented token: callerOf copies the token's scopes here,
-	// an empty approval included, and shapeOf admits that shape only when every word is
-	// consentable. SignIn is then the sign-in it was traded from (oauthwire.Introspection.SignIn),
-	// never empty (consentedToken), and empty for every other token; Principal reads both.
+	// an empty approval included. SignIn is then the sign-in it was traded from
+	// (oauthwire.Introspection.SignIn), never empty (consentedToken), and empty for every other token;
+	// Principal reads both.
 	Consented []string
 	SignIn    string
 	// ReadOnly is true exactly when the verifier accepted a read-only token (shapeReadOnly,
