@@ -3,11 +3,13 @@ package admit
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -810,7 +813,7 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 		fact intake.Fact
 	}{
 		{id: "gen2-register", fact: intake.GateRegistered{Issue: key, ArtifactID: artifact, Version: 1}},
-		{id: "gen2-approved", fact: intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: 1}},
+		{id: "gen2-approved", fact: intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}},
 		{id: "gen2-plan", fact: intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RolePlanner, Claim: roleToken(t, key, claim.RolePlanner), Summary: "planned", HandoffRecord: "gen2-plan", HandoffVersion: 1}},
 		{id: "gen2-implement", fact: intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Claim: roleToken(t, key, claim.RoleImplementer), Summary: "implemented", Commit: "gen2-handoff", HandoffRecord: "gen2-implement", HandoffVersion: 4}},
 	} {
@@ -1154,7 +1157,17 @@ func TestCapturedDispatchTodoEventAdmitsAndProjectsActiveSlot(t *testing.T) {
 	// the project's own slot holders alone (blockers.JudgeAdmission).
 	admission := newAdmissionForProject(t, "CAPTURE", 1, config.DesignGate("").Steps(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	js := testJetStream(t)
-	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	// The fake Dispatch the event is read back from (intake.ConsumerSpec.ReadDispatchEvent): the row
+	// stores the event before it publishes it, under its issue and id.
+	var stored atomic.Pointer[json.RawMessage]
+	readBack := func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+		if event := stored.Load(); event != nil && key == "CAPTURE-3" && id == 15 {
+			return *event, true, nil
+		}
+		return nil, false, nil
+	}
+	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ReadDispatchEvent: readBack, ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the admission's consumers")})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -1177,6 +1190,14 @@ func TestCapturedDispatchTodoEventAdmitsAndProjectsActiveSlot(t *testing.T) {
 	if labeled == string(captured) {
 		t.Fatal("the captured event has no empty labels to hand the issue over with")
 	}
+	var envelope struct {
+		Payload string `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(labeled), &envelope); err != nil {
+		t.Fatalf("read the captured event's envelope: %v", err)
+	}
+	event := json.RawMessage(envelope.Payload)
+	stored.Store(&event)
 	if _, err := js.Publish(context.Background(), "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(labeled)); err != nil {
 		t.Fatalf("publish captured Dispatch event: %v", err)
 	}
