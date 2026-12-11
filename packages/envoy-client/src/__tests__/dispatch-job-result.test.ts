@@ -12,9 +12,11 @@ import {
   SPEC_CHECK_OBSERVED_START,
 } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { realTimeDeadline, useRowGuard } from "@legion/test-fixtures/deadline";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import type { Socket } from "bun";
 import { keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
@@ -169,6 +171,16 @@ describe("dispatch result --project, as a CI job writes it", () => {
     SPEC_COMMIT,
   ];
 
+  /** Waits for `promise` until the row's real-time deadline, even while timers are faked. */
+  async function realSettled<T>(what: string, promise: PromiseLike<T>): Promise<T> {
+    const deadline = realTimeDeadline("realSettled");
+    const fail = (): never => {
+      throw new Error(`gave up waiting for ${what} (${deadline.source})`);
+    };
+    if (deadline.passed()) fail();
+    return Promise.race([promise, deadline.reached.then(fail)]);
+  }
+
   /** The command as its own process, as a job's step runs it. */
   async function spawnJob(
     argv: readonly string[],
@@ -180,11 +192,14 @@ describe("dispatch result --project, as a CI job writes it", () => {
       stdout: "pipe",
       stderr: "pipe",
     });
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
+    const [stdout, stderr, code] = await settled(
+      "job command to exit and its standard output and error to close",
+      Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ])
+    );
     return { code, stdout, stderr };
   }
 
@@ -198,7 +213,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   ): Promise<{ code: number; stdout: string; stderr: string }> {
     let stdout = "";
     let stderr = "";
-    const code = await runDispatchCli(argv, env, {
+    const job = runDispatchCli(argv, env, {
       stdout: (text) => {
         stdout += text;
       },
@@ -210,6 +225,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       ...(bound === undefined ? {} : { resultBound: bound }),
       ...(fetchImpl === undefined ? {} : { fetchImpl }),
     });
+    const code = await (jest.isFakeTimers() ? job : settled("dispatch command to exit", job));
     return { code, stdout, stderr };
   }
 
@@ -226,11 +242,16 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   }
   /** Settles once `met` holds of what the stand-ins were asked. */
-  function arrived(met: () => boolean): Promise<void> {
-    if (met()) return Promise.resolve();
+  async function arrived(met: () => boolean): Promise<void> {
+    if (met()) return;
     const { promise, resolve } = Promise.withResolvers<void>();
-    watches.add({ met, resolve });
-    return promise;
+    const watch = { met, resolve };
+    watches.add(watch);
+    try {
+      await realSettled("stand-in request condition to arrive", promise);
+    } finally {
+      watches.delete(watch);
+    }
   }
 
   /** Lets the event loop run `count` turns, moving no clock. */
@@ -305,20 +326,31 @@ describe("dispatch result --project, as a CI job writes it", () => {
       ms = elapsed();
     });
     try {
-      await drive({
-        advance: (step) => jest.advanceTimersByTime(step),
-        timerSet: async (index) => {
-          if (index >= delays.length) {
-            const { promise, resolve } = Promise.withResolvers<void>();
-            timerWatches.add({ index, resolve });
-            await promise;
-          }
-          return delays[index] as number;
-        },
-        ended: job.then(() => undefined),
-        elapsed,
-      });
-      const ran = await Promise.race([job, turns(50).then(() => undefined)]);
+      await realSettled(
+        "fake-clock drive to finish",
+        drive({
+          advance: (step) => jest.advanceTimersByTime(step),
+          timerSet: async (index) => {
+            if (index >= delays.length) {
+              const { promise, resolve } = Promise.withResolvers<void>();
+              const watch = { index, resolve };
+              timerWatches.add(watch);
+              try {
+                await realSettled(`fake-clock timer #${index} to be scheduled`, promise);
+              } finally {
+                timerWatches.delete(watch);
+              }
+            }
+            return delays[index] as number;
+          },
+          ended: job.then(() => undefined),
+          elapsed,
+        })
+      );
+      const ran = await realSettled(
+        "fake-clock job to finish its event-loop turns",
+        Promise.race([job, turns(50).then(() => undefined)])
+      );
       return ran === undefined
         ? { code: Number.NaN, stdout: "", stderr: "", ms: undefined }
         : { ...ran, ms };
@@ -357,6 +389,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
 
   // The 30 s limit is the hang guard of the rows below that run the entry as a child process.
   test("a CI job's result goes out with the placeholder as its DPoP token and no proof of its own", async () => {
+    useRowGuard(30_000);
     // A test's output opens with `---`, so the job gives it in the `=` form, which reads no flag.
     const argv = [...record, "--observed=--- PASS: TestP (0.01s)"];
     const { code, stdout, stderr } = await spawnJob(argv, jobEnvironment());
@@ -417,6 +450,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   });
 
   test("a refusal names no credential either", async () => {
+    useRowGuard(30_000);
     const refusal = `The files of .dispatch/spec at ${SPEC_COMMIT} hold no check p-9.`;
     dispatchAnswer = () =>
       Response.json({ code: "CHECK_NOT_IN_FILES", error: refusal }, { status: 409 });
@@ -594,6 +628,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // A landed write whose first answer the proxy drops is asked again under its key, and Dispatch
   // answers KEY_COMMITTED: the old line, byte for byte, and exit 0.
   test("a landed write whose answer is lost and asked again still prints landed_without_answer", async () => {
+    useRowGuard(30_000);
     const proxy = lossyProxy((write) => write === 1, false);
     dispatchAnswer = () =>
       written.filter((seen) => seen.method === "POST").length === 1
@@ -648,6 +683,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     ["is not the JSON it says it is", bodyStart.length, false, "Error"],
   ] as const) {
     test(`a 201 whose body ${name} prints write_outcome_unknown and exits 1`, async () => {
+      useRowGuard(30_000);
       let posts = 0;
       const lost = Bun.listen({
         hostname: "127.0.0.1",
@@ -752,6 +788,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     ["is JSON null", "application/json", "null", { landed_without_answer: "ANSWER_LOST" }, 0],
   ] as const) {
     test(`a 201 whose whole body ${name} prints ${Object.keys(printed)[0]} and exits ${code}`, async () => {
+      useRowGuard(30_000);
       const { seen, server } = answeringWhole("201 Created", type, body);
       try {
         const ran = await onFakeClock(
@@ -779,6 +816,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // The controls of the rows above: the true stored result, on the same raw socket, is printed
   // whole with its id; and a refusal, whatever its body, stays a refusal that stored nothing.
   test("a 201 whose whole body is the stored result prints it with its id and exits 0", async () => {
+    useRowGuard(30_000);
     const { seen, server } = answeringWhole(
       "201 Created",
       "application/json",
@@ -813,6 +851,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     ["the JSON {}", "application/json", "{}"],
   ] as const) {
     test(`a 409 whose body is ${name} stays a refusal, exit 1, and no landing`, async () => {
+      useRowGuard(30_000);
       const { server } = answeringWhole("409 Conflict", type, body);
       try {
         const ran = await onFakeClock(
@@ -867,6 +906,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     ],
   ] as const) {
     test(`${name} prints write_outcome_unknown and exits 1`, async () => {
+      useRowGuard(30_000);
       const { seen, server } = answeringWhole(status, type, body, echo);
       try {
         const ran = await spawnJob(record, {
@@ -926,6 +966,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     ],
   ] as const) {
     test(`a 201 with ${held} that names no key back prints write_outcome_unknown and exits 1`, async () => {
+      useRowGuard(30_000);
       const { seen, server } = answeringWhole(
         "201 Created",
         "application/json",
@@ -951,6 +992,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // Dispatch's own 204 to the write would name the key back: a body that gives no stored result
   // under it is the landing, as for its 201.
   test("a 204 that names the key back prints landed_without_answer and exits 0", async () => {
+    useRowGuard(30_000);
     const { seen, server } = answeringWhole("204 No Content", "application/json", "");
     try {
       const ran = await spawnJob(record, {
@@ -971,6 +1013,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // sign-in page. The write follows none: the 302 is the answer, a refusal that names it with
   // exit 1, and the page is never asked for, so its 200 is never read as the write's.
   test("a 302 to a sign-in page is not followed, and is a refusal naming it", async () => {
+    useRowGuard(30_000);
     const seen = { posts: 0, pages: 0 };
     const proxy = Bun.serve({
       port: 0,
@@ -1048,6 +1091,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // did nothing: it is asked again after the answer's Retry-After, or a second, and one result is
   // stored.
   test("a call Dispatch's token check turns away is asked again, and the result is stored", async () => {
+    useRowGuard(30_000);
     const defaults = { dispatchAnswer };
     for (const [name, setUp] of turnedAway) {
       ({ dispatchAnswer } = defaults);
@@ -1082,6 +1126,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // Turned away for ever, the call ends at its one bound with one line that says which turned it
   // away, and no write_outcome_unknown: no write ran.
   test("a call Dispatch's token check turns away for ever ends at the one bound with one line", async () => {
+    useRowGuard(30_000);
     const defaults = { dispatchAnswer };
     const lines = turnedAwayLines(3);
     for (const [name, setUp] of turnedAway) {
@@ -1124,6 +1169,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     ["429 BROKER_TOKEN_RATE_LIMITED", tokenNotChecked.limited, "BROKER_TOKEN_RATE_LIMITED"],
   ] as const) {
     test(`Dispatch's token check turning every write away with ${name}, against the keyed layer, ends at the one bound naming ${code}`, async () => {
+      useRowGuard(90_000);
       dispatchAnswer = answer;
       const ran = await onFakeClock(record, jobEnvironment(), shortBound(8_000, 1_000), eachWait);
       expect(
@@ -1156,6 +1202,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // The client's deadline is the command's bound: a Dispatch that never answers ends the call at
   // the bound, as a write whose outcome is unknown, since the attempt the bound cut was sent.
   test("a Dispatch that never answers ends the call at the one bound as an outcome unknown", async () => {
+    useRowGuard(90_000);
     const { promise: never } = Promise.withResolvers<Response>();
     dispatchAnswer = () => never;
     const ran = await onFakeClock(
@@ -1235,6 +1282,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // answers the same. The command runs as its own process, with the proxy in the HTTPS_PROXY its
   // step has.
   test("a CONNECT the proxy refuses with 407 ends the write at once: its status and code, nothing was sent, no write_outcome_unknown", async () => {
+    useRowGuard(30_000);
     const proxy = startStubProxy(() => ({
       status: 407,
       reason: "Proxy Authentication Required",
@@ -1273,6 +1321,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // status and code named, and no write_outcome_unknown. It runs on the fake clock, through the
   // proxy as fetch's own option, the form HTTPS_PROXY takes in a process of its own.
   test("a CONNECT the proxy refuses with 503 is asked again within the bound, and ends naming 503, its code and nothing sent", async () => {
+    useRowGuard(30_000);
     const proxy = startStubProxy(() => ({
       status: 503,
       reason: "Service Unavailable",
@@ -1314,6 +1363,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // next CONNECT 407. The write may be stored, so the command prints write_outcome_unknown, never
   // that nothing was sent.
   test("a CONNECT refused after an attempt that may have reached Dispatch prints write_outcome_unknown", async () => {
+    useRowGuard(30_000);
     const proxy = startStubProxy((connect) =>
       connect === 1
         ? "open-then-close"
@@ -1399,6 +1449,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // key as a connection that never opened is, and ends with nothing stored and no
   // write_outcome_unknown.
   test("the airlock's own answer after the write may have left is asked again under the key, and ends write_outcome_unknown", async () => {
+    useRowGuard(30_000);
     const broke = airlockAfterSend(
       502,
       "UPSTREAM_UNREACHABLE",
@@ -1492,6 +1543,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // attempt reached a service. Dispatch's own 503, the control, may come after it committed, and
   // ends as an outcome unknown.
   test("the airlock's GRANT_UNREADABLE inside an open connection is asked again within the bound", async () => {
+    useRowGuard(30_000);
     const unreadable = airlockRefusal(
       503,
       "GRANT_UNREADABLE",
@@ -1568,6 +1620,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // as the client's excerpt of it in the words of the airlock's JSON line (`said`), which quote a
   // proxy's own answer.
   test("no value the call prints starts a line of its own or is a workflow command", async () => {
+    useRowGuard(120_000);
     const long = "y".repeat(100_000);
     /** A value, and how it prints in a line of words, in a JSON answer, and in a line of words
      *  that quotes it through the client's excerpt (a proxy's own answer, `AirlockRefusedError`):

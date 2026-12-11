@@ -27,8 +27,10 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   NO_ROUTE_MESSAGE_PREFIX,
 } from "@legion/contracts";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { commandName } from "../dispatch-command";
@@ -57,10 +59,9 @@ afterEach(async () => {
   for (const run of runs) {
     if (run.done !== "") writeFileSync(run.done, "");
   }
-  await within(
-    Promise.allSettled(runs.map((run) => run.exited)),
-    4_000,
-    "every proxy run this row started exited"
+  await settled(
+    "every proxy run this row started exited",
+    Promise.allSettled(runs.map((run) => run.exited))
   ).catch(() => undefined);
 });
 
@@ -141,17 +142,6 @@ function podProxyEnvironment(brokerUrl: string, dispatchUrl: string): Environmen
   };
 }
 
-/** `promise`, or a failure naming `what` once `ms` have passed. */
-async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-  const late = Promise.withResolvers<never>();
-  const timer = setTimeout(() => late.reject(new Error(`not done within ${ms} ms: ${what}`)), ms);
-  try {
-    return await Promise.race([promise, late.promise]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /** A fresh socket path: `d.sock` in a new directory. */
 function socketPath(): string {
   return join(makeDirectory(), "d.sock");
@@ -190,7 +180,7 @@ async function ran(
   env: Environment
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const run = launch(argv, env);
-  const code = await within(run.exited, 10_000, `dispatch ${argv.join(" ")} exited`);
+  const code = await settled(`dispatch ${argv.join(" ")} exited`, run.exited);
   return { code, ...run.printed };
 }
 
@@ -209,9 +199,9 @@ function accepts(path: string): Promise<boolean> {
   return promise;
 }
 
-/** Waits, at most `ms`, until the run's socket accepts a connection; fails at once, naming what
- *  it printed, where the run ends first. */
-async function untilAccepting(run: ProxyRun, ms = 5_000): Promise<void> {
+/** Waits until the run's socket accepts a connection; fails at once, naming what it printed,
+ *  where the run ends first. */
+async function untilAccepting(run: ProxyRun): Promise<void> {
   let ended: number | undefined;
   run.exited.then(
     (code) => {
@@ -221,19 +211,14 @@ async function untilAccepting(run: ProxyRun, ms = 5_000): Promise<void> {
       ended = -1;
     }
   );
-  const deadline = Date.now() + ms;
-  while (true) {
+  await until(`proxy socket ${run.socket} to accept a connection`, async () => {
     if (ended !== undefined) {
       throw new Error(
         `dispatch proxy exited ${ended} before its socket ${run.socket} accepted a connection; standard output: ${JSON.stringify(run.printed.stdout)}; standard error: ${JSON.stringify(run.printed.stderr)}`
       );
     }
-    if (await accepts(run.socket)) return;
-    if (Date.now() > deadline) {
-      throw new Error(`the proxy's socket ${run.socket} accepted no connection within ${ms} ms`);
-    }
-    await Bun.sleep(20);
-  }
+    return accepts(run.socket);
+  });
 }
 
 /** A proxy whose command waits for its done file, once its socket accepts. */
@@ -254,7 +239,7 @@ async function startedProxy(env: Environment, userAgent?: string): Promise<Proxy
 /** Ends the run's command, and answers the proxy's exit status and what it printed. */
 async function finish(run: ProxyRun): Promise<{ code: number; stdout: string; stderr: string }> {
   writeFileSync(run.done, "");
-  const code = await within(run.exited, 5_000, "dispatch proxy exited once its command ended");
+  const code = await settled("dispatch proxy exited once its command ended", run.exited);
   return { code, ...run.printed };
 }
 
@@ -862,6 +847,7 @@ function leftBehindSocket(path: string): void {
 // the proxy never makes its socket.
 
 test("makes its socket at the path it is given, with mode 0600", async () => {
+  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -876,6 +862,7 @@ test("makes its socket at the path it is given, with mode 0600", async () => {
 }, 15_000);
 
 test("refuses a socket path that exists, a regular file and a socket a killed proxy left, with exit 2, and runs no command", async () => {
+  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const env = podProxyEnvironment(broker.url, dispatch.url);
@@ -904,6 +891,7 @@ test("refuses a socket path that exists, a regular file and a socket a killed pr
 }, 15_000);
 
 test("exits 2, runs no command and names the cause", async () => {
+  useRowGuard(20_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const refusing = standInBroker({ kind: "refused" });
   const dispatch = standInDispatch();
@@ -954,6 +942,7 @@ test("exits 2, runs no command and names the cause", async () => {
 }, 20_000);
 
 test("trades once for 500 requests under a token that lives an hour, for the session DISPATCH_SESSION_ID names, and counts them in its exit line", async () => {
+  useRowGuard(30_000);
   const broker = stubBroker(3600);
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -986,6 +975,7 @@ test("trades once for 500 requests under a token that lives an hour, for the ses
 }, 30_000);
 
 test("sends a GET under /api/ with its method, path, query and end-to-end headers, the broker token and a new proof in place of the tool's, no Host or hop-by-hop header, and Accept-Encoding: identity", async () => {
+  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -1101,6 +1091,7 @@ test("sends GET /metrics, with and without a query, with the broker token and a 
 });
 
 test("names the command in the User-Agent of a request whose tool names none, and sends a tool's own on", async () => {
+  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(
@@ -1137,6 +1128,7 @@ test("names the command in the User-Agent of a request whose tool names none, an
 }, 15_000);
 
 test("sends a comment POST that carries an Idempotency-Key, with its body and that header", async () => {
+  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -1188,6 +1180,7 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
 }, 15_000);
 
 test("sends the comment POST with no AskGate marker while the session holds a live AskGate record in block mode", async () => {
+  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   // A live gate of this session, in block mode, that minted no marker for anything.
@@ -1210,6 +1203,7 @@ test("sends the comment POST with no AskGate marker while the session holds a li
 }, 15_000);
 
 test("refuses a target in absolute form and one that starts with // with 400 PROXY_TARGET_REFUSED, and sends nothing", async () => {
+  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   // A host a credential carried there would reach.
@@ -1269,6 +1263,7 @@ function routedPath(path: string): string {
 }
 
 test("sends no request whose target names a route its raw form does not: a # and a percent-encoded slash, in each case", async () => {
+  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -1312,6 +1307,7 @@ test("sends no request whose target names a route its raw form does not: a # and
 }, 15_000);
 
 test("sends each target under the path of the Dispatch URL to that server, an @ and a // as data, and refuses a #, a percent-encoded / or \\ and a control character with 405 PROXY_METHOD_REFUSED", async () => {
+  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   // A Dispatch URL with a path of its own: the proxy sends the path of each request under it.
@@ -1382,6 +1378,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
 }, 15_000);
 
 test("gives back a 302 as it is and follows no redirect", async () => {
+  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -1402,6 +1399,7 @@ test("gives back a 302 as it is and follows no redirect", async () => {
 }, 15_000);
 
 test("gives back the status, the end-to-end headers and a binary body of 1 MiB and more with the same bytes", async () => {
+  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -1432,6 +1430,7 @@ test("gives back the status, the end-to-end headers and a binary body of 1 MiB a
 }, 15_000);
 
 test("gives back Dispatch's Content-Length with a binary body and with its 403 and 404 refusals, unchunked", async () => {
+  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -2006,6 +2005,7 @@ function readRule(expected?: Expected): {
 // runner fails a row in which the proxy leaves an unhandled rejection.
 for (const row of framingRows()) {
   test(`gives back each answer as Dispatch framed it, and a cut one as cut: ${row.name}`, async () => {
+    useRowGuard(15_000);
     const broker = standInBroker({ kind: "token", seconds: 3600 });
     const dispatch = await rawDispatch({ [SECOND]: SECOND_STEPS, ...row.dispatch });
     const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -2031,11 +2031,7 @@ for (const row of framingRows()) {
       row.name
     ).toEqual([expectedAs(SECOND_ANSWER)]);
 
-    await within(
-      dispatch.closed(),
-      RAW_ANSWER_MS,
-      `${row.name}: each connection to Dispatch closed`
-    );
+    await settled(`${row.name}: each connection to Dispatch closed`, dispatch.closed());
     expect([...dispatch.cutShort].sort(), row.name).toEqual([...(row.cutShort ?? [])].sort());
     expect([...dispatch.targets].sort(), row.name).toEqual(
       [...row.requests.map((request) => request.split(" ")[1] ?? ""), SECOND].sort()
@@ -2049,6 +2045,7 @@ for (const row of framingRows()) {
 }
 
 test("drops a token Dispatch answers 401 BROKER_TOKEN_NOT_ACTIVE for, trades once more, sends the request once more, and counts r = 1", async () => {
+  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -2069,6 +2066,7 @@ test("drops a token Dispatch answers 401 BROKER_TOKEN_NOT_ACTIVE for, trades onc
 }, 15_000);
 
 test("starts its command only once the socket accepts and its first trade is made, with DISPATCH_PROXY_SOCKET set", async () => {
+  useRowGuard(15_000);
   // The trade takes a while, so a command started before it lands starts before its answer.
   const broker = standInBroker({ kind: "token", seconds: 3600 }, 300);
   const dispatch = standInDispatch();
@@ -2098,7 +2096,7 @@ test("starts its command only once the socket accepts and its first trade is mad
     socket
   );
 
-  const code = await within(run.exited, 10_000, "dispatch proxy exited once its command ended");
+  const code = await settled("dispatch proxy exited once its command ended", run.exited);
   expect({ code, stderr: run.printed.stderr }).toMatchObject({ code: 0 });
   const seen: unknown = JSON.parse(readFileSync(report, "utf-8"));
   // The command's one connection, made as it started, was accepted and answered.
@@ -2111,6 +2109,7 @@ test("starts its command only once the socket accepts and its first trade is mad
 }, 15_000);
 
 test("writes nothing to the session's records", async () => {
+  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -2134,6 +2133,7 @@ test("writes nothing to the session's records", async () => {
 }, 15_000);
 
 test("answers 502 PROXY_TRADE_REFUSED in the broker's words and sends nothing when the token has ended and the broker refuses a new one", async () => {
+  useRowGuard(20_000);
   const broker = standInBroker({ kind: "token", seconds: 2 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -2166,6 +2166,7 @@ test("answers 502 PROXY_TRADE_REFUSED in the broker's words and sends nothing wh
 }, 20_000);
 
 test("goes on with the live token when its renewal fails", async () => {
+  useRowGuard(15_000);
   // 200 s is inside the 300 s renewal window from the trade on, so every request asks for a
   // renewal, and the broker answers each 503.
   const broker = standInBroker({ kind: "token", seconds: 200 });
@@ -2190,6 +2191,7 @@ test("goes on with the live token when its renewal fails", async () => {
 }, 15_000);
 
 test("answers 502 PROXY_DISPATCH_UNREACHABLE when Dispatch does not answer", async () => {
+  useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const run = await startedProxy(podProxyEnvironment(broker.url, unreachableUrl()));
 
@@ -2373,6 +2375,7 @@ function refusedRequests(): readonly RefusedRequest[] {
 }
 
 test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names the dispatch command to use where one exists, and sends nothing", async () => {
+  useRowGuard(20_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
@@ -2547,6 +2550,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 
 test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, and sends nothing", async () => {
+  useRowGuard(20_000);
   // `CALLS` calls each method of the client.
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const writes = await clientWrites();
@@ -2588,6 +2592,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
 }, 20_000);
 
 test("answers each refusal of its own with 400, 405 or 502 and a code that starts with PROXY_", async () => {
+  useRowGuard(20_000);
   // Dispatch does not answer, and the token lives 2 s: one run meets every refusal the proxy makes.
   const broker = standInBroker({ kind: "token", seconds: 2 });
   const run = await startedProxy(podProxyEnvironment(broker.url, unreachableUrl()));
