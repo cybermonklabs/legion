@@ -590,6 +590,15 @@ var roleInitLaunch = func(cfg RoleInitConfig) (argv, env []string, err error) {
 	return append(argv, cfg.Argv...), nil, nil
 }
 
+// RoleInitArgv is the command line roleInitLaunch runs one generation's role-init with for cfg.
+// The review clone's harness (reviewclonereplay) runs a legion binary's real role-init with it,
+// its first word replaced by that binary, so the harness passes role-init the same flags, in the
+// same order, as the launcher does.
+func RoleInitArgv(cfg RoleInitConfig) ([]string, error) {
+	argv, _, err := roleInitLaunch(cfg)
+	return argv, err
+}
+
 // overlaps reports whether one of two clean absolute paths is the other or lies under it.
 func overlaps(a, b string) bool {
 	under := func(child, parent string) bool { return parent == "/" || strings.HasPrefix(child, parent+"/") }
