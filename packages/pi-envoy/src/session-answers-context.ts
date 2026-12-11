@@ -27,8 +27,8 @@ import { pushRow, rowAt } from "./keyed-rows";
 import { withdrawalChange, withdrawnMessages } from "./stop-withdrawn";
 import {
   MESSAGE_TAKEN_ENTRY,
-  newInputMessages,
   NO_TAKES,
+  newInputMessages,
   type SessionTakes,
   sessionTakes,
 } from "./untaken-messages";

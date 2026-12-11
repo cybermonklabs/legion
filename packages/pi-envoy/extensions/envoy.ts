@@ -296,8 +296,8 @@ import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
 import { ServerClock } from "../src/server-clock";
 import {
   ANSWERS_SENT_ENTRY,
-  answersTakesReducer,
   type AnswersWithdrawals,
+  answersTakesReducer,
   type CarriedAnswers,
   carriedAnswers,
   LEGACY_OMISSIONS,

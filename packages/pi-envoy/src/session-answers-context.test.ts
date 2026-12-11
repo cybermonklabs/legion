@@ -18,8 +18,8 @@ import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import type { HostEntry } from "@legion/pi-shared/pi-types";
 import { fullAnswer, resumedAcross, storedState } from "@legion/pi-shared/test/session-reducers";
 import { realTimeDeadline } from "@legion/test-fixtures/deadline";
-import { settled } from "@legion/test-fixtures/wait";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import {
   answersSentEntry,
   ask,

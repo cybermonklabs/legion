@@ -54,7 +54,7 @@ export type Cleanup = (() => Promise<void>)[];
  * Unset, nothing is kept.
  */
 function paneEvidence(home: string): string | undefined {
-  const kept = process.env.OMP_TEST_EVIDENCE_DIR;
+  const { OMP_TEST_EVIDENCE_DIR: kept } = process.env;
   if (kept === undefined || kept === "") return undefined;
   return path.join(kept, path.basename(path.dirname(home)));
 }
@@ -912,13 +912,14 @@ export function spawnRpc(
     command: Record<string, unknown>,
     id: string
   ): Promise<Record<string, unknown>> => {
+    const { type } = command;
     const reply = Promise.withResolvers<Record<string, unknown>>();
     pending.set(id, reply);
     child.stdin.write(`${JSON.stringify({ ...command, id })}\n`);
     child.stdin.flush();
     try {
       return await settled(
-        `omp to answer ${String(command.type)} (${id})`,
+        `omp to answer ${String(type)} (${id})`,
         Promise.race([reply.promise, closed])
       );
     } finally {
@@ -939,7 +940,7 @@ export function spawnRpc(
       results.set(id, result);
       try {
         const admitted = await answer({ type: "prompt", message }, id);
-        const data = admitted.data;
+        const { data } = admitted;
         if (
           typeof data === "object" &&
           data !== null &&
@@ -1946,7 +1947,7 @@ export async function runLegionPane(
             runEnded.resolve();
           }
         },
-        decoder: life.protocolV2?.decoder(),
+        ...(life.protocolV2 === undefined ? {} : { decoder: life.protocolV2.decoder() }),
       },
       cleanup
     );
@@ -1958,12 +1959,14 @@ export async function runLegionPane(
     if (life.protocolV2 !== undefined) {
       // The host answers this request in v1 and writes every frame after the answer in v2.
       const negotiated = await rpc.command({ type: "negotiate_protocol", protocolVersion: 2 });
-      const version = z.object({ protocolVersion: z.literal(2) }).safeParse(negotiated.data);
+      const { data: negotiatedState } = negotiated;
+      const version = z.object({ protocolVersion: z.literal(2) }).safeParse(negotiatedState);
       if (!version.success) {
         throw new Error(`omp did not take RPC protocol v2: ${JSON.stringify(negotiated)}`);
       }
     }
-    adoptState((await rpc.command({ type: "get_state" })).data);
+    const { data: openedState } = await rpc.command({ type: "get_state" });
+    adoptState(openedState);
     if (life.beforePrompts !== undefined) {
       await Promise.race([life.beforePrompts(rpc), rpc.closed]);
     }
@@ -1993,7 +1996,8 @@ export async function runLegionPane(
     }
     if (life.whileUp !== undefined) await Promise.race([life.whileUp(rpc), rpc.closed]);
     // A real branch/fork command can have changed both id and file during the callback.
-    adoptState((await rpc.command({ type: "get_state" })).data);
+    const { data: closingState } = await rpc.command({ type: "get_state" });
+    adoptState(closingState);
     if (life.killAfterCallback) {
       process.kill(rpc.pid, "SIGKILL");
       const code = await rpc.exited;
@@ -2004,8 +2008,8 @@ export async function runLegionPane(
   };
   const prompts = typeof options.prompt === "string" ? [options.prompt] : options.prompt;
   await live(prompts, options.args ?? [], {
-    beforePrompts: options.beforePrompts,
-    whileUp: options.whileUp,
+    ...(options.beforePrompts === undefined ? {} : { beforePrompts: options.beforePrompts }),
+    ...(options.whileUp === undefined ? {} : { whileUp: options.whileUp }),
   });
 
   // Every line is parsed, the last one included: `rpc.end()` above awaited the child's exit,
