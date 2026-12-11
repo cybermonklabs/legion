@@ -27,10 +27,7 @@ body: |-
   default database tier, 500 connections less PostgreSQL's 3 reserved slots leave 497, which admit
   three app pods holding connections at once (378) and refuse four (504), where 124 a pod admitted
   four (496): a deployment that holds four or more at once, a roll's surge pod and its terminating
-  pods counted in, sets `databaseTier` for that count. This release follows
-  `legion-envoy-v35.108.0`, because the pre-deploy census exempts the migration
-  `20261207084500_backlink_counts` only over a store where `20261202010918_pull_request_link_reads`
-  is applied.
+  pods counted in, sets `databaseTier` for that count.
 time: 2026-12-01T01:46:01Z
 custom:
     Issue: pr6552

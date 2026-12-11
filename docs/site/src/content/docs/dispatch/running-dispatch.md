@@ -815,18 +815,42 @@ two servers never count one issue at once, since each count takes that issue's o
   Each server registers its definition when it starts, before it serves. A new version whose
   count differs, or a migration that changes something the count reads, makes a new definition,
   and the counts of the old one are no longer read.
+  The build hashes the counted node kinds, relations and columns, views and SQL functions, the visibility predicate, the credentials its author rule binds, and the whole source files of that rule (`graphstore/author.go`, `model/canonical_login.go`, and `internal/fold/fold.go`).
+  An edit to one of those files, a comment included, makes a new definition and refill.
+  Registration takes the advisory lock distribution takes, refreshes `seen_at` and `catalog_rows` for an existing definition, and logs `dispatch: backlink count definition registered`.
+  A failed registration is logged and tried again on the next identity tick.
 - **The definition timer.** Every second each server reads the objects its count reads, in one
   statement, and registers its definition again when a migration changed them, whichever server
   ran that migration. If a function the count calls is no longer the one the server's own
   migrations made, the server cannot tell what that function reads now: it counts nothing and
   reads no stored count, and logs `dispatch: backlink count definition unverifiable` once, naming
   the function, until the server that made the change replaces it in the roll.
+  The timer reads the full fingerprint, a catalog-row stamp (G2), and the md5 of each listed function's and view's installed definition together.
+  G2 hashes database-local oids and `xmin` values for the counted columns, view rewrite rules, listed functions, the public `backlink_mark_*` triggers and their functions, and the fingerprint function; it omits `pg_class.xmin`, which also changes for unrelated work, but reads `pg_class.relnamespace` to scope the triggers.
+  Registration reads G2 and the fingerprint in one statement, so a catalog change cannot pair a new stamp with an old fingerprint.
+  If only G2 moves, the timer refreshes the stamp without refilling, waking a worker, or changing stored parts or generations; an unchanged stamp writes nothing.
+  The refresh before serving also repairs a stale persisted stamp after a restore without recounting.
+  A stored read first checks G2 and checks the full fingerprint only when G2 differs, without writing or reading worker state.
+  A change to both makes stored reads miss immediately, before the next tick: today's page reads the live count, and the new page answers null.
+  Recreating a counted function with the same text moves only G2, so the fingerprint still admits its stored counts until the timer refreshes the stamp.
+  An unrelated table or unread column changes neither value and leaves counts available.
+  A name outside the stamped rows is checked by the full fingerprint on the next tick, not by G2 before it.
+  An unverifiable function or view logs its `process` and `object` once for each change observed until every md5 matches again; during a roll, the build whose migrations made that definition fills, and the older build counts nothing until replaced.
 - **The mark loop.** It counts the issues the marks name, woken by each write's commit and every 5
   seconds besides.
+  Marks notify `dispatch_backlink_marks` at commit.
+  Registration of a definition the process did not hold wakes the mark loop and fill immediately.
+  After a pass skips an issue whose claim another worker holds, it also wakes at the next count notice on `dispatch_backlink_counts` or the end of a round of its own fill that counted an issue; if still claimed, it waits for another such commit or the fallback tick.
+  The count takes the issue's `backlink_count_claims` row with `for update skip locked`, checks the full fingerprint in its own transaction, and acknowledges the marks it read at the count's commit.
+  Changed parts, including a first stored count, take the next generation, notify `dispatch_backlink_counts`, and log `dispatch: backlink count stored` with `process`, `definition`, `issue`, `generation`, `oldest_mark_at`, `claimed_at`, and `committed_at`.
+  Unchanged parts keep their generation and `counted_at`, send no notice, and log `dispatch: backlink count unchanged` with the same fields.
 - **The fill.** After a deploy whose definition has no stored counts, the first deploy of this
   count among them, each server counts every issue that has none, the issues with the most links
   first, beside the mark loop. Until the fill reaches an issue, there is no stored count of it to
   read. `backlink_count_definitions` records when the fill started and ended.
+  The first round records `fill_started_at`; a round whose REPEATABLE READ snapshot finds no missing count records `fill_ended_at`.
+  A new issue made during the fill is counted by a later round or the mark loop before the fill ends, and an issue whose claim is held is left for a later round.
+  After the fill ends, the process checks every five seconds whether it holds a definition that still needs filling, and at once when registration wakes it.
 - **The report.** Once a minute each server reports how long the oldest mark of its definition
   has waited for its count, whether or not a mark waits: as the gauge
   `envoy_dispatch_backlink_mark_oldest_seconds` (Metrics, above), as a row of
@@ -844,12 +868,19 @@ two servers never count one issue at once, since each count takes that issue's o
   hours old. It also moves the definition's `seen_at` to now, so Distribution, below, never
   removes a definition while a server of it runs, even with its worker stopped or with nothing to
   count.
+  The report's REPEATABLE READ snapshot takes its time T from `select clock_timestamp()` before reading the ages, so no mark it sees is younger than T.
+  A serialization failure or deadlock is retried immediately in a new transaction, up to five tries; exhausted tries write no row or queue line and log each error.
+  Deleting old report rows and refreshing `seen_at` happen afterward in a READ COMMITTED transaction.
 - **Distribution.** Each pass of the mark loop first moves each new mark into a queue of every
   registered definition, and each definition's server then takes only its own queue, so a
   definition no server runs costs the others nothing. A definition that no server has reported
   for seven days, such as an older version's after a roll, is removed with its counts and its
   queue. A server of that version that starts again within those days counts the marks its queue
   kept; one that starts later registers it again and fills it.
+  Distribution moves at most 500 committed raw marks per transaction under registration's advisory lock: one statement deletes them from `backlink_marks` and inserts each into every registered definition's `backlink_mark_queue`.
+  No mark id is compared with another, so an earlier id committed after a later mark was taken is still distributed on the next pass.
+  A definition registered after distribution needs none of the moved marks, because its fill counts after them.
+  Each definition reads only its own queue and `backlink_issue_marks`; the migration's queue-reading functions force index reads led by `definition_id` for their calls alone, under custom or generic plans, without changing the count's connection settings.
 - **The sweep.** Once each day (UTC), under one lease across the servers, with the first attempt
   at server start. Only a completed sweep serves the day.
   After a failed sweep, a missing definition, a held lease, or a failure to acquire the lease or
@@ -868,6 +899,9 @@ two servers never count one issue at once, since each count takes that issue's o
   the last sweep started and ended, and when the first one that ended started and ended; each
   sweep logs `dispatch: backlink count sweep started` and `dispatch: backlink count sweep ended`,
   the second with its `length`.
+  The sweep holds a lease-pool connection named `backlink-count-sweep` for its whole pass and records served periods in `duty_passes`.
+  After the issues, it compares keys with stored parts that no longer name an issue; it also leaves any issue whose claim another worker holds.
+  Its record fields are `last_sweep_started_at` and `last_sweep_ended_at`, and `first_sweep_started_at` and `first_sweep_ended_at` for the first completed sweep.
 
 So while two versions with two definitions serve one database, each keeps its own counts and
 marks, and neither deletes a mark the other still needs. A rollback to a version without this
@@ -892,6 +926,27 @@ Each mark names every issue and every key with a stored count, so every server c
 again, and an issue the write removed loses its stored count. Logical replication into the tables
 the count reads is not supported: its apply fires no statement trigger, so it leaves no mark.
 
+The issue read supports `?referenced_by_count=stored` (the stored count, or null without sending a count statement) and `?referenced_by_count=stored_or_live` (the stored count, or the live count if none is stored).
+A read with no form still counts live; `?referenced_by_count=none` reads no count and answers null.
+At a cut the answer leaves the count out in every form.
+The access-log field `count_source` on a successful issue read names `stored`, `live`, or `none`; it applies to both API versions.
+On `/api/v2`, `include=referenced_by_count` reads live, and omitting it reads no count.
+
+The page subscribes to `{kind: "backlink_count", issue}` on its existing `/ws/live` socket, with no resume or other view fields.
+An invalid view is `INVALID_FRAME`; a missing issue and one the caller cannot read are both `NOT_FOUND`.
+The relay registers first, then sends `{type: "backlink_count", sub, issue, count}` with the caller's stored count: its public part plus that caller's own part, never another author's, or null if none is stored or no definition is held.
+The page reads the issue again only if that first count is null or differs from the number shown.
+Each later `{type: "backlink_count", sub, issue}` has no count and makes the page read the issue again.
+It follows a changed count stored by any build, after a fresh check of the caller's access; unchanged counts send no notice, and neither frame appends an event or changes the issue's history.
+A count stored between registration and the first reads appears in the first count; one stored after the generations were read also sends a later frame.
+After every `LISTEN`, the relay reads subscribed issues' stored generations to recover changes committed while disconnected, retrying failed reads with backoff.
+The first frame logs `dispatch: backlink count subscribed` with `process`, `issue`, `count` (`none` for null), and `generation` (0 for none); later notices log `dispatch: backlink count notice` with `process`, `issue`, `sockets`, and `at`.
+Its Postgres listener, held only while subscribed, has `application_name=dispatch-backlink-relay <process>`.
+
+`DISPATCH_TEST_BACKLINK_WORKER=0` disables the mark loop, fill, and sweep in a test process, but not definition registration or reporting.
+`DISPATCH_TEST_BACKLINK_HOLD_ISSUES` names issues those loops leave uncounted, keeping their marks, until `DELETE /api/v1/_test/backlink-hold`.
+A deployment sets neither test setting.
+
 ## Running more than one copy
 
 Dispatch runs as more than one server against one database, so a new version rolls out without
@@ -904,12 +959,13 @@ one. Three things have to be true first; Dispatch checks the first for you.
   servers that are running in the database, with a fingerprint of each key that reveals nothing of
   it, and a server whose keys a running server does not share refuses to start: it logs why,
   naming the other server and the steps of [changing the session key](#changing-the-session-key),
-  and exits before it serves anything. Before it exits it waits up to 15 seconds and one more
-  report (5 seconds) for the other server to stop reporting in, so a server started right after
-  another was killed, which never removed itself from the database, starts once the killed
-  server's record lapses; a server that is running keeps reporting in and keeps it refused. A
-  rolling update to a changed key stalls the same way on the first new server while the old ones
-  keep serving. A server that stopped reporting in for longer than 15 seconds (frozen, or cut off
+  and exits before it serves anything.
+  Before it exits it waits up to the [registry's live window](/legion/dispatch/reference/limits/) and one more
+  [heartbeat interval](/legion/dispatch/reference/limits/) for the other server to stop reporting in,
+  so a server started right after another was killed, which never removed itself from the database, starts once the killed server's record lapses.
+  A server that is running keeps reporting in and keeps it refused.
+  A rolling update to a changed key stalls the same way on the first new server while the old ones keep serving.
+  A server that stopped reporting in for longer than the [registry's live window](/legion/dispatch/reference/limits/) (frozen, or cut off
   from the database) is not counted meanwhile, so it checks its keys again before it counts once
   more: beside a running server whose keys it does not share, it logs why, finishes the requests
   it is answering, and exits 1.
@@ -922,26 +978,22 @@ one. Three things have to be true first; Dispatch checks the first for you.
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
 
-A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 34 for the work it runs once across the servers, the
-intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents,
-up to 4 for loading
-documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
-display trees, one for the health check, two for publishing
-notifications, up to 2 for reading where the event log is safe to stream from (the event horizon),
-and one for its entry in the list of running servers, which it renews every five seconds. It also
-holds up to six more open for as long as it runs. Five of them wait on Postgres notifications:
-one for delivery, one for the live socket's event-feed relay, one for the live socket's notices
-that an issue's count of what references it moved, one for publishing notifications, and one that
-the server shares for everything else, its document sessions and the waking of its background
-work when the rows that work reads change included. The other servers on the same database find
-each server by the name of that shared connection. The sixth sends the cursors of the server's
-document sessions and its questions and answers to the other servers about a document. It opens
-the first time the server has one to send. A document edit's own notification goes out in the
-transaction that writes the edit, and needs no connection of its own. That is 126
-connections for one server at its ceiling, and twice that for two, past a default Postgres's
-limit of 100. Check the database's connection limit before you start the second server: a limit
-sized for one server, with whatever else uses that database counted in, is the thing that runs
+A second server also costs connections, and Postgres counts them per server.
+Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
+for the work it runs once across the servers, the intakes' holds and the keyword fill's hold,
+for saving what people type in documents, for loading documents, for compacting documents,
+for the background fill of documents' display trees, for the health check, for publishing notifications,
+for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
+which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
+It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
+The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for delivery, the live socket's event-feed relay, the live socket's notices that an issue's count of what references it moved, publishing notifications,
+and one that the server shares for everything else, its document sessions and the waking of its background work when the rows that work reads change included.
+The other servers on the same database find each server by the name of that shared connection.
+A separate connection sends the cursors of the server's document sessions and its questions and answers to the other servers about a document.
+It opens the first time the server has one to send.
+A document edit's own notification goes out in the transaction that writes the edit, and needs no connection of its own.
+The [connection budgets for one server and for two servers](/legion/dispatch/reference/limits/) show why two servers at their ceiling exceed the default Postgres limit of 100.
+Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
 What a reader sees while two servers are serving:
@@ -1025,9 +1077,10 @@ earlier version again.
 
 ## Migrations
 
-Dispatch applies its database migrations every time it starts, before it serves anything. Servers
-starting together take turns, so a migration runs once. Each migration waits at most five seconds
-for a lock. When something holds the table longer, the start fails and names the migration and
+Dispatch applies its database migrations every time it starts, before it serves anything.
+Servers starting together take turns, so a migration runs once.
+Each migration waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
+When something holds the table longer, the start fails and names the migration and
 what it waited on; end the holder, or let it finish, and start again.
 
 Dispatch records each migration it applies: the name and sha256 of the file the version first
@@ -1061,21 +1114,18 @@ ran, as the auto-deployer does, which goes back to the image that was running. A
 database ran before this check is not detected: the first start records its own file. To see
 what a start would do, without changing the database, run
 `DATABASE_URL='<your database URL>' envoy-dispatch versions` with the image you mean to roll
-out, where the server would run, as you run its census. On the Kubernetes component
-(`packages/envoy/infra/README.md`, "The pods"), both run in a one-off pod of that image under the
+out, where the server would run. On the Kubernetes component
+(`packages/envoy/infra/README.md`, "The pods"), it runs in a one-off pod of that image under the
 app's account, with the app's Cloud SQL Auth Proxy sidecar and its `DATABASE_URL`; the README
 gives the commands.
 
-Before you roll a new version out, you can see what its migrations will touch:
-
-```sh
-DATABASE_URL='<your database URL>' envoy-dispatch census
-```
-
-It reads the database without changing it, and reports each pending migration's tables, their
-sizes, and any long-running transactions in the way. Run before a deploy, it is a gate: a census
-that refuses, such as one counting rows a migration would rewrite, should fail the deploy before
-any server moves. Dispatch repairs rows it already holds in code, at start, for that reason.
+Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
+lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
+Dispatch applies each migration at start under a lock timeout, with retries.
+Each transactional migration also runs under a five-minute statement timeout, which it can change
+with `SET LOCAL statement_timeout`. A concurrent index build or drop gets no runner-set statement
+timeout. A migration that exceeds its timeout fails that start.
+Dispatch repairs rows it already holds in code, at start, rather than in a migration.
 
 A new version rolls into the running one: every migration Dispatch ships is written to leave the
 version before it able to read and write the database, so both can run against it while the roll
@@ -1127,10 +1177,10 @@ The release that lets a project import its components from several repositories 
 before the new version starts, and never start a version older than it again. An older server
 cannot work with the new database: saving an architecture source fails with a server error, an
 import that changes a project's components fails, and an import of an empty architecture folder
-deletes the components of every source of the project. Its census refuses while any component
-belongs to a project with no architecture source, which only a change made directly in the
-database leaves behind; delete those rows on the version still running, then take the census
-again:
+deletes the components of every source of the project. That release's migration refuses while
+any component belongs to a project with no architecture source, which only a change made
+directly in the database leaves behind; delete those rows on the version still running, then
+start the new version again:
 
 ```sql
 delete from components c

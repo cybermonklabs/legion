@@ -14,6 +14,7 @@ var issuePriorityFields = fmt.Sprintf("priority, the issue's own, null where it 
 const issueReferencedByCountForms = "referenced_by_count is how many references to the issue stand, counted live; " +
 	"?referenced_by_count=stored answers the count kept in the background instead, or null where none of this build's definition is stored, and sends no count statement; " +
 	"?referenced_by_count=stored_or_live answers that stored count, or the live count where none is stored. " +
+	"?referenced_by_count=none reads no such count and answers it null, for a caller that shows none. " +
 	"At a cut the answer leaves referenced_by_count out in every form. " +
 	"Any other value, an empty one or the key given twice is 400 INVALID_QUERY."
 

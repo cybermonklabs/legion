@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -286,7 +287,7 @@ func retried[T any](ctx context.Context, r *backlinkCountRelay, what string, rea
 		}
 		wait := r.retryFor(attempt)
 		slog.Warn("dispatch: the backlink count relay could not "+what+"; trying again", "error", err, "attempt", attempt, "wait_ms", wait.Milliseconds())
-		if !waitFor(ctx, wait) {
+		if clock.Real().Sleep(ctx, wait) != nil {
 			return answer, false
 		}
 	}
@@ -541,7 +542,7 @@ func (r *backlinkCountRelay) scan(ctx context.Context, g *backlinkRelayGeneratio
 		wait := r.retryFor(attempt)
 		slog.Warn("dispatch: the backlink count relay could not read which counts moved since its LISTEN; reading again",
 			"error", err, "attempt", attempt, "wait_ms", wait.Milliseconds())
-		if !waitFor(ctx, wait) {
+		if clock.Real().Sleep(ctx, wait) != nil {
 			return false
 		}
 	}
@@ -579,7 +580,7 @@ func (r *backlinkCountRelay) deliver(ctx context.Context, g *backlinkRelayGenera
 		wait := r.retryFor(failures)
 		slog.Warn("dispatch: the backlink count relay could not check a subscriber's right to its issue; checking again",
 			"issue", issue, "error", err, "attempt", failures, "wait_ms", wait.Milliseconds())
-		if !waitFor(ctx, wait) {
+		if clock.Real().Sleep(ctx, wait) != nil {
 			return false
 		}
 	}

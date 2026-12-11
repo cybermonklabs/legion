@@ -11,15 +11,17 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // twoIssuers starts two issuers, each publishing one key, and the set naming them first and
-// second, with no key-set spacing.
+// second, with no key-set spacing. The set is armed at the test's give-up (testwait.BoundArm), so
+// a slow runner is not taken for an issuer that never answered.
 func twoIssuers(t *testing.T) (set *IssuerSet, first, second *oidctest.Issuer, firstKey, secondKey *oidctest.Key) {
 	t.Helper()
 	first, second = oidctest.New(t), oidctest.New(t)
 	firstKey, secondKey = first.PublishKey(t, "signing-key"), second.PublishKey(t, "signing-key")
-	set = NewIssuerSet([]NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}}, 0)
+	set = NewIssuerSet([]NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}}, 0, WithWaitArm(testwait.BoundArm(t)))
 	return set, first, second, firstKey, secondKey
 }
 
@@ -150,7 +152,7 @@ func TestAnIssuerSetBootsAndReadsTheRestInTheBackground(t *testing.T) {
 
 	var mu sync.Mutex
 	var reported []NamedIssuer
-	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	runCtx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	set.Run(runCtx, func(issuer NamedIssuer) {
 		mu.Lock()
@@ -181,7 +183,7 @@ func TestAnIssuerSetSpacesTheRefreshOfAKeySetItHolds(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			issuer := oidctest.New(t)
 			issuer.PublishKey(t, "signing-key")
-			set := NewIssuerSet([]NamedIssuer{{URL: issuer.URL()}}, c.spacing)
+			set := NewIssuerSet([]NamedIssuer{{URL: issuer.URL()}}, c.spacing, WithWaitArm(testwait.BoundArm(t)))
 			ctx := context.Background()
 			if _, err := set.Key(ctx, issuer.URL(), "signing-key", testAlgorithm); err != nil {
 				t.Fatalf("Key(the first call): %v", err)

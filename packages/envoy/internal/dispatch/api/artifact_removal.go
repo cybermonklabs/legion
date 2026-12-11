@@ -557,10 +557,10 @@ type artifactClear struct {
 // what the test hook's removal meets and DELETE never does: a written document's later versions,
 // the edits settled into them, its snapshots and its checkpoint, and the versions of a file or a
 // picture, which hold its uploaded bytes. The rest are the artifact-keyed rows no foreign key
-// reaches at all: a `references` on them would make the pre-deploy census size the table it
-// points at, which those tables say in their own migrations (20261101182447_document_search.up.sql,
-// 20261028195714_doc_compaction_owed.up.sql), and artifact_versions was 27.5 GB in production
-// against a census limit of one GiB. The keys that do cascade are left to the artifact row's own
+// reaches at all: a `references` on them would lock the large table it points at for the migration,
+// which those tables say in their own migrations (20261101182447_document_search.up.sql,
+// 20261028195714_doc_compaction_owed.up.sql); artifact_versions was 27.5 GB in production.
+// The keys that do cascade are left to the artifact row's own
 // delete, and the reference rows, which carry no key either, to package refs
 // (refs.ForgetDocument). document_search_backfill's one row is not cleared, though it carries an
 // artifact_id: that id is the search fill's keyset cursor, a position in the fill and not a row of

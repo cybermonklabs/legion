@@ -132,8 +132,7 @@
 -- table's statistics taken while the definition held its share of it, under force_custom_plan
 -- and force_generic_plan alike, and holds the connection's enable_seqscan to what it was before.
 --
--- The triggers are ordinary triggers. The census admits no ENABLE ALWAYS TRIGGER (pgmigrate's
--- catalogOnlyAlterTable), so a write under session_replication_role = replica (a restore, a
+-- The triggers are ordinary triggers, so a write under session_replication_role = replica (a restore, a
 -- logical-replication apply) or with `alter table … disable trigger user` fires none of them, and
 -- such a write ends by calling backlink_mark_every_issue. Logical replication into these
 -- relations is not supported: its apply fires row triggers and not statement triggers.
@@ -157,28 +156,13 @@
 -- takes two of these tables in another order closes a cycle with it. The lock_timeout below,
 -- 500 ms, is shorter than deadlock_timeout (1 s by default), so against any such writer the
 -- migration gives up first, before either deadlock check runs: it fails with 55P03 having applied
--- nothing, the writer finishes, and pgmigrate applies it again, up to pgmigrate.LockTimeoutAttempts
--- times in the same boot, then at the next boot. An autovacuum of one of the 14 tables does not
+-- nothing, the writer finishes, and pgmigrate retries within its lock-timeout retry budget,
+-- then at the next boot. An autovacuum of one of the 14 tables does not
 -- hold up the migration's statements: before they run, pgmigrate takes SHARE UPDATE EXCLUSIVE on
 -- each of the 14 under its first-lock bound (pgmigrate.FirstLockTimeout, 2 s), which is longer
 -- than deadlock_timeout, so Postgres cancels a routine autovacuum that holds one, and once the
--- first lock is held no autovacuum holds up the statements. The census judges an autovacuum on
--- those tables against that bound, and refuses the migration only while one that Postgres does
--- not cancel holds a lock on them, such as an anti-wraparound autovacuum
--- (internal/pgmigrate/census.go, holderRefusal). The seven new tables no other session can reach
--- before the commit.
---
--- Why the census admits it. Each statement is a catalog-only kind (pgmigrate's
--- catalogOnlyStatements): a set of lock_timeout, which bounds the migration's own wait and keeps
--- the exemption the rest earn; create table, with no INHERITS or PARTITION OF, the storage
--- parameters of the raw marks included, since a new table holds no row, and with foreign keys
--- only to the tables it creates; create index, on a table it creates, which has no row to read;
--- create function in plpgsql or sql; and create trigger, which runs only on later writes, never
--- on the rows already there. So it applies whatever the size of graph_tuples, graph_nodes and the
--- other twelve tables, and the census answers 0. A later bounded write of graph_tuples or
--- graph_nodes, which the census admits above its size limit only beside triggers a person has
--- reviewed, is admitted beside these: pgmigrate's reviewedTriggers holds each of their four, and
--- the store's TestTheReviewedTriggersAreTheOnesTheStoreHolds holds them to the text reviewed.
+-- first lock is held no autovacuum holds up the statements. The seven new tables no other
+-- session can reach before the commit.
 --
 -- During a roll and after one. The release before this one neither reads nor writes the new
 -- tables, and the triggers are the database's, so its writes are marked as well, and the next

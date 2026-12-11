@@ -17,6 +17,7 @@ import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, PAGE_INSET } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
 import { DetailsSlot } from "./slots/details";
 import { FootSlot } from "./slots/foot";
@@ -32,17 +33,19 @@ export function IssueOutlinePage(): ReactNode {
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   return (
-    <div data-issue-page="">
-      {route === undefined ? (
-        <NotFoundPage />
-      ) : (
-        // key={route.key}: a move to another issue starts every slot fresh, as today's page
-        // keys `IssueDetail`.
-        <IssuePageReadProvider form="stored" issueKey={route.key} key={route.key}>
-          <IssueOutline route={route} />
-        </IssuePageReadProvider>
-      )}
-    </div>
+    <FollowingReaderActsProvider>
+      <div data-issue-page="">
+        {route === undefined ? (
+          <NotFoundPage />
+        ) : (
+          // key={route.key}: a move to another issue starts every slot fresh, as today's page
+          // keys `IssueDetail`.
+          <IssuePageReadProvider form="stored" issueKey={route.key} key={route.key}>
+            <IssueOutline route={route} />
+          </IssuePageReadProvider>
+        )}
+      </div>
+    </FollowingReaderActsProvider>
   );
 }
 

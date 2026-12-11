@@ -398,7 +398,7 @@ func TestBacklinkCountView(t *testing.T) {
 		if _, err := rig.database.Pool.Exec(context.Background(), `delete from issue_backlink_counts where issue_key = $1`, uncounted); err != nil {
 			t.Fatalf("take %s's counts out: %v", uncounted, err)
 		}
-		client := rig.dial(t, asUser("alice"))
+		client := rig.dialBuild(t, "dev", asUser("alice"))
 		client.subscribeBacklink(t, "counted", counted)
 		client.subscribeBacklink(t, "uncounted", uncounted)
 		client.quiet(t, backlinkQuiet, backlinkQuietWhy, "two subscriptions that each had their one frame")
@@ -426,7 +426,7 @@ func TestBacklinkCountView(t *testing.T) {
 			t.Parallel()
 			rig := newBacklinkRelayRig(t, testServerOptions{})
 			key := row.key(t, rig)
-			client := rig.dial(t, asUser("alice"))
+			client := rig.dialBuild(t, "dev", asUser("alice"))
 			client.send(t, backlinkSubscribe(t, "b", key))
 			refusal := client.refusal(t, "b", apicode.NotFound.V1Name())
 			if want := liveRefusal("b", apicode.NotFound.V1Name(), "not found"); refusal != want {
@@ -439,7 +439,7 @@ func TestBacklinkCountView(t *testing.T) {
 			client.quiet(t, backlinkQuiet, backlinkQuietWhy, "a refused subscription's issue counted")
 			if row.name == "denied-issue" {
 				// The project's owner may read it, and is answered.
-				owner := rig.dial(t, asUser("bob"))
+				owner := rig.dialBuild(t, "dev", asUser("bob"))
 				owner.subscribeBacklink(t, "b", key)
 			}
 		})
@@ -455,8 +455,8 @@ func TestBacklinkCountView(t *testing.T) {
 		rig.settle(t)
 		other := httptest.NewServer(secondProcessHandler(t, rig.database))
 		testcleanup.Add(t, other.Close)
-		here := rig.dial(t, asUser("alice"))
-		there := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(other.URL, "http")+"/ws/live", asUser("bob")).servedBy(rig.database).read()
+		here := rig.dialBuild(t, "dev", asUser("alice"))
+		there := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(other.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", asUser("bob")).servedBy(rig.database).read()
 		here.subscribeBacklink(t, "here", target)
 		there.subscribeBacklink(t, "there", target)
 		rig.relaysListening(t, 2)
@@ -475,7 +475,7 @@ func TestBacklinkCountView(t *testing.T) {
 		createReferenceAPIProject(t, rig.handler, "ACME")
 		target := rig.issue(t, "ACME", "Counted target", nil)
 		rig.settle(t)
-		revoked, kept := rig.dial(t, asUser("alice")), rig.dial(t, asUser("bob"))
+		revoked, kept := rig.dialBuild(t, "dev", asUser("alice")), rig.dialBuild(t, "dev", asUser("bob"))
 		revoked.subscribeBacklink(t, "b", target)
 		kept.subscribeBacklink(t, "b", target)
 		rig.listening(t)
@@ -505,13 +505,13 @@ func TestBacklinkCountView(t *testing.T) {
 		rig.settle(t)
 
 		expiring := iap.expiring(t, 2*time.Second)
-		short := rig.dial(t, expiring)
+		short := rig.dialBuild(t, "dev", expiring)
 		short.subscribeBacklink(t, "b", target)
 		rig.listening(t)
 		// A socket on a nine-minute assertion, subscribed to nothing, stays open through the
 		// heartbeat that closes the short one and arms the heartbeat after it, which is what
 		// driveHeartbeats waits for: the row's one subscribed socket arms no more once it closes.
-		open := rig.dial(t, iap.assertion(t, judged.Now().Add(9*time.Minute)))
+		open := rig.dialBuild(t, "dev", iap.assertion(t, judged.Now().Add(9*time.Minute)))
 		judged.Set(iap.pastExpiry(t, expiring))
 		driveHeartbeats(t, fake, opened.Add(heartbeat), 1, heartbeat, 2)
 		if closed := short.closeError(t); closed.Code != contracts.LiveSocketMaxAgeClose {
@@ -527,7 +527,7 @@ func TestBacklinkCountView(t *testing.T) {
 			return connected, !rig.running() && len(connected) == 0
 		})
 		// A socket on a fresh assertion is judged again, and served.
-		reopened := rig.dial(t, iap.assertion(t, judged.Now().Add(9*time.Minute)))
+		reopened := rig.dialBuild(t, "dev", iap.assertion(t, judged.Now().Add(9*time.Minute)))
 		reopened.subscribeBacklink(t, "b", target)
 	})
 
@@ -538,7 +538,7 @@ func TestBacklinkCountView(t *testing.T) {
 		createReferenceAPIProject(t, rig.handler, "ACME")
 		target := rig.issue(t, "ACME", "Counted target", nil)
 		rig.settle(t)
-		client := rig.dial(t, asUser("alice"))
+		client := rig.dialBuild(t, "dev", asUser("alice"))
 		client.subscribeBacklink(t, "left", target)
 		client.subscribeBacklink(t, "kept", target)
 		client.send(t, LiveUnsubscribe{Type: "unsubscribe", Sub: "left"})
@@ -558,7 +558,7 @@ func TestBacklinkCountView(t *testing.T) {
 		target := rig.issue(t, "ACME", "Counted target", nil)
 		other := rig.issue(t, "ACME", "Another target", nil)
 		rig.settle(t)
-		first, second := rig.dial(t, asUser("alice")), rig.dial(t, asUser("bob"))
+		first, second := rig.dialBuild(t, "dev", asUser("alice")), rig.dialBuild(t, "dev", asUser("bob"))
 		first.subscribeBacklink(t, "b", target)
 		second.subscribeBacklink(t, "b", other)
 		rig.listening(t)
@@ -622,7 +622,7 @@ func TestTheFirstFrameCarriesTheReadersCount(t *testing.T) {
 			if got := storedCount(t, rig.handler, target, reader); got != wants[reader] {
 				t.Fatalf("control: %s's stored read of %s answers %s, want %s", reader, target, got, wants[reader])
 			}
-			clients[reader] = rig.dial(t, asUser(reader))
+			clients[reader] = rig.dialBuild(t, "dev", asUser(reader))
 			clients[reader].send(t, backlinkSubscribe(t, "b", target))
 			requireBacklinkFrame(t, clients[reader].backlinkMembers(t, reader+"'s first frame"), "b", target, wants[reader])
 		}
@@ -647,7 +647,7 @@ func TestTheFirstFrameCarriesTheReadersCount(t *testing.T) {
 		if got := storedCount(t, rig.handler, target, "alice"); got != "null" {
 			t.Fatalf("control: the stored read of %s answers %s, want null", target, got)
 		}
-		client := rig.dial(t, asUser("alice"))
+		client := rig.dialBuild(t, "dev", asUser("alice"))
 		client.send(t, backlinkSubscribe(t, "b", target))
 		requireBacklinkFrame(t, client.backlinkMembers(t, "the first frame"), "b", target, "null")
 		rig.listening(t)
@@ -672,7 +672,7 @@ func TestTheFirstFrameCarriesTheReadersCount(t *testing.T) {
 		}
 		served := httptest.NewServer(bare)
 		testcleanup.Add(t, served.Close)
-		client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(served.URL, "http")+"/ws/live", asUser("alice")).servedBy(rig.database).read()
+		client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(served.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", asUser("alice")).servedBy(rig.database).read()
 		client.send(t, backlinkSubscribe(t, "b", target))
 		requireBacklinkFrame(t, client.backlinkMembers(t, "the first frame"), "b", target, "null")
 	})
@@ -728,7 +728,7 @@ func TestASubscriptionIsRegisteredBeforeItsFirstFrameReads(t *testing.T) {
 		t.Fatalf("a second POST %s while the hold is armed: status=%d body=%s, want 409 %s", hook, again.Code, again.Body.String(), apicode.PauseArmed.V1Name())
 	}
 	before := storedCount(t, rig.handler, target, "alice")
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.send(t, backlinkSubscribe(t, "b", target))
 	standing(true)
 	// It stands registered: the relay holds it, and listens for its issue's counts.
@@ -749,7 +749,7 @@ func TestASubscriptionIsRegisteredBeforeItsFirstFrameReads(t *testing.T) {
 	// The hold stops the next subscription of its issue alone, and one that ends while it stands
 	// there leaves it and the relay.
 	arm()
-	other := rig.dial(t, asUser("bob"))
+	other := rig.dialBuild(t, "dev", asUser("bob"))
 	other.send(t, backlinkSubscribe(t, "held", target))
 	standing(true)
 	client.send(t, backlinkSubscribe(t, "passing", target))
@@ -780,7 +780,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		createReferenceAPIProject(t, rig.handler, "ACME")
 		target := rig.issue(t, "ACME", "Counted target", nil)
 		rig.settle(t)
-		client := rig.dial(t, asUser("alice"))
+		client := rig.dialBuild(t, "dev", asUser("alice"))
 		client.subscribeBacklink(t, "b", target)
 		rig.listening(t)
 		rig.scans(t, 1)
@@ -796,7 +796,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		target := rig.issue(t, "ACME", "Counted target", nil)
 		rig.settle(t)
 		rig.down.Store(true)
-		client := rig.dial(t, asUser("alice"))
+		client := rig.dialBuild(t, "dev", asUser("alice"))
 		client.subscribeBacklink(t, "b", target)
 		rig.recount(t, target)
 		client.quiet(t, backlinkQuiet, backlinkQuietWhy, "a count stored before the relay's first LISTEN, while it cannot listen")
@@ -896,7 +896,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		rig.reserve(t, rig.issue(t, "ACME", "First private child", map[string]any{"parent": target}))
 		rig.settle(t)
 		before := refstest.StoredBacklinkParts(t, rig.database.Pool, target, rig.definition)
-		client := rig.dial(t, asUser("alice"))
+		client := rig.dialBuild(t, "dev", asUser("alice"))
 		client.subscribeBacklink(t, "b", target)
 		rig.listening(t)
 		rig.scans(t, 1)
@@ -923,7 +923,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		rig := newBacklinkRelayRig(t, testServerOptions{})
 		createReferenceAPIProject(t, rig.handler, "ACME")
 		target := rig.issue(t, "ACME", "Unfilled target", nil)
-		client := rig.dial(t, asUser("alice"))
+		client := rig.dialBuild(t, "dev", asUser("alice"))
 		client.subscribeBacklink(t, "b", target)
 		rig.listening(t)
 		rig.scans(t, 1)
@@ -954,7 +954,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		rig := newBacklinkRelayRig(t, testServerOptions{})
 		createReferenceAPIProject(t, rig.handler, "ACME")
 		target := rig.issue(t, "ACME", "Counted elsewhere", nil)
-		client := rig.dial(t, asUser("alice"))
+		client := rig.dialBuild(t, "dev", asUser("alice"))
 		client.subscribeBacklink(t, "b", target)
 		rig.listening(t)
 		rig.scans(t, 1)
@@ -985,7 +985,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		for rig.generation(t, target, rig.definition) < 4 {
 			rig.recount(t, target)
 		}
-		earlier := rig.dial(t, asUser("alice"))
+		earlier := rig.dialBuild(t, "dev", asUser("alice"))
 		earlier.subscribeBacklink(t, "a", target)
 		rig.listening(t)
 		rig.scans(t, 1)
@@ -994,7 +994,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		if got := rig.generation(t, target, rig.definition); got != 5 {
 			t.Fatalf("the count during the break stored generation %d, want 5", got)
 		}
-		later := rig.dial(t, asUser("bob"))
+		later := rig.dialBuild(t, "dev", asUser("bob"))
 		later.subscribeBacklink(t, "b", target)
 		earlier.quiet(t, backlinkQuiet, backlinkQuietWhy, "a count during the break, before the LISTEN")
 		rig.mendListener()
@@ -1007,7 +1007,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 	t.Run("revoked-reader-gets-none", func(t *testing.T) {
 		t.Parallel()
 		rig, target, revoked := newTarget(t, testServerOptions{})
-		kept := rig.dial(t, asUser("bob"))
+		kept := rig.dialBuild(t, "dev", asUser("bob"))
 		kept.subscribeBacklink(t, "b", target)
 		rig.breakListener(t)
 		rig.recount(t, target)
@@ -1037,7 +1037,7 @@ func TestTheNoticeIsNoEvent(t *testing.T) {
 		return seq
 	}
 	seq := lastSeq()
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	if since := subscribeEvents(t, client, "events", &head); since != head {
 		t.Fatalf("the event feed started after %d, want the head %d", since, head)
 	}
@@ -1065,7 +1065,7 @@ func TestAnUnsubscribeFreesTheSlotOfARefusedBacklinkCountView(t *testing.T) {
 	createReferenceAPIProject(t, rig.handler, "ACME")
 	target := rig.issue(t, "ACME", "Counted target", nil)
 	rig.settle(t)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	for n := range contracts.LiveSocketMaxSubscriptions + 1 {
 		sub := "missing-" + strconv.Itoa(n)
 		client.send(t, backlinkSubscribe(t, sub, "NONE-1"))

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -1644,6 +1645,10 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 // live statement of the issue's own count. An issue with no artifact and no open ask, and with
 // that statement owed by no such read, names nothing, so it makes no second round trip at all.
 //
+// A request whose referenced_by_count is none (parseBacklinkCountForm) reads no backlink count
+// of the issue's own: the dispatch command reads the issue on almost every call and shows no such
+// count, and on an issue many documents cite the count is most of the read's database time.
+//
 // Each batch's results are closed before anything else reads: a batch holds its connection until
 // then, and a second connection taken while it is held is the nesting store.ErrNestedAcquire exists
 // to stop. The pool would not refuse it here: store.Pool.SendBatch checks the request's mark when
@@ -1731,8 +1736,9 @@ type issueDetail struct {
 	// ReferencedByCount is what the header's `Referenced by (N)` control names. The page
 	// pays for it here, with the detail it already reads, instead of a graph request of
 	// its own; the edges themselves are read only when the reader opens the panel. It is the live
-	// count, or in a form the read asks for (backlinkCountForm) the count kept in the background,
-	// and null only for the new page's form where none is stored.
+	// count, or in a form the read asks for (backlinkCountForm) the count kept in the background.
+	// It is null for a read that asks for no count (?referenced_by_count=none), or for the new
+	// page's stored form where none is stored.
 	ReferencedByCount *int `json:"referenced_by_count"`
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), which its writer typed in a box that carries
@@ -1740,7 +1746,7 @@ type issueDetail struct {
 	// stands beside the issue rather than inside its components because model.Issue is the
 	// payload of the issue's events and no payload gains a field, and it stands last, so an
 	// answer to a caller that asked for no trees keeps its bytes.
-	ComponentsReasonTree model.DisplayTree `json:"components_reason_tree,omitempty"`
+	ComponentsReasonTree displaymodel.DisplayTree `json:"components_reason_tree,omitempty"`
 }
 
 // issuePullRequest is the pull request an issue's read names (issueDetail.PullRequest): its
@@ -1756,7 +1762,8 @@ type issuePullRequest struct {
 }
 
 // issueReadParts are the parts of an issue's read beyond its row, its progress and its external
-// links: GET /api/v1/issues/{key} reads every one of them (everyIssueReadPart), and GET
+// links: GET /api/v1/issues/{key} reads every one of them (everyIssueReadPart), less the issue's own
+// backlink count where its query asks for none (parseBacklinkCountForm), and GET
 // /api/v2/issues/{key} its artifacts unless its exclude= names them and each other part only where
 // its include= names it (the route map's J3). Given no part, readIssueParts reads the row alone:
 // one batch of the row's statement and its external links', the two statements PATCH's answer
@@ -1776,10 +1783,10 @@ var everyIssueReadPart = issueReadParts{
 }
 
 // backlinkCountForm is the form of its own backlink count an issue read asks for, GET
-// /api/v1/issues/{key}'s referenced_by_count (issueReadQuery). Each form but the live one reads
-// the count kept in the background (refs, backlink_store.go) of the definition the process holds
-// (Deps.BacklinkCounts) in batch 1, in the live statement's place, and differs only in what it
-// answers where none of that definition is stored for the issue.
+// /api/v1/issues/{key}'s referenced_by_count (issueReadQuery). The stored forms read the count kept
+// in the background (refs, backlink_store.go) of the definition the process holds
+// (Deps.BacklinkCounts) in batch 1, in the live statement's place, and differ only in what they
+// answer where none of that definition is stored for the issue.
 type backlinkCountForm int
 
 const (
@@ -1791,26 +1798,30 @@ const (
 	// backlinkCountStoredOrLive is the stored count, or the live statement in batch 2 where none
 	// is stored, so the read answers what a read with no form answers.
 	backlinkCountStoredOrLive
+	// backlinkCountNone reads no count and answers null.
+	backlinkCountNone
 )
 
 // parseBacklinkCountForm reads the values of GET /api/v1/issues/{key}'s referenced_by_count:
-// none is the live count, and stored or stored_or_live a form. Any other value, an empty one or
-// the key given twice is refused 400 INVALID_QUERY rather than read as the live count, so a
-// caller that misspells a form learns it.
+// absent is the live count, none reads no count, and stored or stored_or_live a stored form.
+// Any other value, an empty one or the key given twice is refused 400 INVALID_QUERY rather than
+// read as the live count, so a caller that misspells a form learns it.
 func parseBacklinkCountForm(values []string) (backlinkCountForm, error) {
 	switch {
 	case len(values) == 0:
 		return backlinkCountLive, nil
 	case len(values) > 1:
-		return 0, errorf(apicode.InvalidQuery, "referenced_by_count must be given once, as stored or stored_or_live")
+		return 0, errorf(apicode.InvalidQuery, "referenced_by_count must be given once, as none, stored or stored_or_live")
 	}
 	switch values[0] {
+	case "none":
+		return backlinkCountNone, nil
 	case "stored":
 		return backlinkCountStored, nil
 	case "stored_or_live":
 		return backlinkCountStoredOrLive, nil
 	}
-	return 0, errorf(apicode.InvalidQuery, "referenced_by_count must be stored or stored_or_live")
+	return 0, errorf(apicode.InvalidQuery, "referenced_by_count must be none, stored or stored_or_live")
 }
 
 // backlinkDefinition is the count definition the process answers stored counts of
@@ -1860,6 +1871,7 @@ type issueRead struct {
 func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees bool, form backlinkCountForm) (issueDetail, error) {
 	everyPart := everyIssueReadPart
 	everyPart.countForm = form
+	everyPart.referencedByCount = form != backlinkCountNone
 	parts, err := s.readIssueParts(ctx, who, key, everyPart)
 	if err != nil {
 		return issueDetail{}, err
@@ -1867,9 +1879,9 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	read := issueDetail{
 		Issue: parts.issue, Blocks: parts.blocks, Progress: parts.progress, PullRequest: parts.pullRequest,
 		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
-		ReferencedByCount: parts.referencedByCount,
-		ApprovalGate:      issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
+		ApprovalGate: issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
 	}
+	read.ReferencedByCount = parts.referencedByCount
 	// The approvals are read by the second batch, so their reasons are registered after it,
 	// where the sequential loader read them after loadArtifacts. The reasons, the open asks'
 	// texts and the attachment's reason are one query of the stored trees, and what it did not
@@ -1987,6 +1999,12 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			refs.QueueStoredBacklinkCount(first, key, definition.ID, who, &stored)
 			storedRead = true
 		case parts.countForm != backlinkCountStored:
+			// The count's selectivity varies greatly by issue. Its custom plan sees the
+			// actual key, and extra sort memory avoids spilling large tuple histories. Both
+			// settings are local to this batch's implicit transaction; work_mem is per sort
+			// or hash operation, not a bound on the whole read.
+			first.Queue(`set local plan_cache_mode = force_custom_plan`)
+			first.Queue(`set local work_mem = '8MB'`)
 			if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
 				return issueRead{}, err
 			}
@@ -2006,6 +2024,8 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	var queueLive func(*pgx.Batch) error
 	if storedRead && !stored.Stored && parts.countForm == backlinkCountStoredOrLive {
 		queueLive = func(batch *pgx.Batch) error {
+			batch.Queue(`set local plan_cache_mode = force_custom_plan`)
+			batch.Queue(`set local work_mem = '8MB'`)
 			return refs.QueueBacklinkCounts(ctx, batch, who, "issue", []string{key}, nil, issueCounts)
 		}
 	}

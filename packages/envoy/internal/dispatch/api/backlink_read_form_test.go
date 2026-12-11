@@ -592,8 +592,9 @@ func TestReadForm(t *testing.T) {
 		rig.requireForm(t, late, "stored_or_live", "alice", count(rig.q(t, late)), countTrace{stored: true, live: 2})
 		rig.requireForm(t, lateBare, "stored_or_live", "alice", count(rig.q(t, lateBare)), countTrace{stored: true, live: 2})
 		_, sent := rig.read(t, withCountForm("/api/v1/issues/"+lateBare, "stored_or_live"), "alice")
-		if batches := sent.batches(); len(batches) != 2 || len(batches[1]) != 1 {
-			t.Errorf("today's page's read of %s, which holds no artifact and no open ask and has no stored count, sent %d batches, want two, the second the live count alone:\n%s",
+		liveBatch := []string{"set local plan_cache_mode = force_custom_plan", "set local work_mem = '8MB'", backlinkCountText(t, "issue", nil)}
+		if batches := sent.batches(); len(batches) != 2 || !slices.Equal(batches[1], liveBatch) {
+			t.Errorf("today's page's read of %s, which holds no artifact and no open ask and has no stored count, sent %d batches, want two, the second the live count with its plan settings:\n%s",
 				lateBare, len(batches), statementLines(sent))
 		}
 	})
@@ -786,8 +787,8 @@ func TestTheRouteDeclaresBothCountForms(t *testing.T) {
 		field := params.Field(index)
 		keys[field.Tag.Get("query")] = field.Tag.Get("enum")
 	}
-	if enum, declares := keys["referenced_by_count"]; !declares || enum != "stored,stored_or_live" {
-		t.Errorf("issueReadQuery declares referenced_by_count %v with the values %q, want stored and stored_or_live", declares, enum)
+	if enum, declares := keys["referenced_by_count"]; !declares || enum != "none,stored,stored_or_live" {
+		t.Errorf("issueReadQuery declares referenced_by_count %v with the values %q, want none, stored and stored_or_live", declares, enum)
 	}
 	if _, declares := keys["as_of"]; !declares || len(keys) != 2 {
 		t.Errorf("issueReadQuery declares %v, want referenced_by_count and as_of", keys)
@@ -804,8 +805,8 @@ func TestTheRouteDeclaresBothCountForms(t *testing.T) {
 			values, _ = schema["enum"].([]any)
 		}
 	}
-	if !slices.Equal(values, []any{"stored", "stored_or_live"}) {
-		t.Errorf("the document names GET /api/v1/issues/{key}'s referenced_by_count with the values %v, want stored and stored_or_live", values)
+	if !slices.Equal(values, []any{"none", "stored", "stored_or_live"}) {
+		t.Errorf("the document names GET /api/v1/issues/{key}'s referenced_by_count with the values %v, want none, stored and stored_or_live", values)
 	}
 	if description, _ := operation["description"].(string); !strings.Contains(description, "referenced_by_count=stored ") ||
 		!strings.Contains(description, "referenced_by_count=stored_or_live ") {

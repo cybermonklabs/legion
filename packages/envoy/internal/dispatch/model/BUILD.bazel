@@ -4,10 +4,7 @@ go_library(
     name = "model",
     srcs = [
         "canonical_login.go",
-        "deploys.go",
-        "display_tree.go",
         "model.go",
-        "spec.go",
     ],
     embedsrcs = ["canonical_login.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/model",
