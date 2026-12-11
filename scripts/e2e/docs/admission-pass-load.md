@@ -113,12 +113,31 @@ A smoke requires one such line of each arm that ran with the patch.
   The tick is the restart's boot's first, a minute after its runtime starts; its pass is read from its processed event, `controller-tick:<project>:<boot>:<ns>`, as each Dispatch fact's is from its own, and the next tick comes an hour later.
 
 - `c-same-decisions`: the scripted steps one at a time, on both arms alike: roots up to and above the cap, a P0 root at the bound, a catch-up hold and its release, a slot released, a root moved under a live tree and back 200 ms later, a planted failure of a pass (`pg_terminate_backend` of the backend running the live records read), and a stop while a pass is owed.
-  Each step settles 30 s, then waits up to 120 s until the arm's rank decision is current (`GET /legion/v1/state`'s `admission.rank.unread` is null).
+  The catch-up step stops the daemon, publishes a new root while it is down, records the stream target, and gates only that root's event read-back before booting again.
+  It first waits up to 5 minutes after the boot serves for the boot's hold line (`admission reconcile: holding roots for the Dispatch consumer to reach a stream position`) at that target and a committed Dispatch mirror row for the root.
+  While the read-back is blocked, that row must show the published sequence, the `legion` label, status `todo` and no parent, with no issue record and no applied event.
+  This is positive evidence that the listing reached the daemon and satisfied admission's hold rule, not an inference from an absent issue alone.
+  The state route's `admission.held` lists workflow holds, not these in-memory catch-up summaries.
+  Only then does the driver open the read-back gate.
+  It waits up to another 5 minutes for the event to apply, the hold's committed release line (`admission: the Dispatch consumer has caught up; releasing held roots`), and the root recorded and holding a slot or waiting in `admission.waiting`.
+  The release must follow this boot's hold and reach its target by ack floor or an idle consumer, as admission's own position rule requires.
+  The report keeps this evidence as `catchUp`: root, event id, issue sequence, stream target, boot and start time, hold and release lines, the held root's mirror row and read time, read-back blocked and opened times, root state and read time, both measured waits (`holdWaited` and `waited`, in nanoseconds), `bound`, and the last read error if any.
+  If either catch-up wait reaches its bound, the daemon stops and the driver takes no dump for that step and drives no later input.
+  It still writes the partial report and preserves the run's artifacts.
+  The report lists later steps as `notDriven`, and `proof.log` gives their stop reason.
+  Each completed step then settles 30 s and waits up to 120 s until the arm's rank decision is current (`GET /legion/v1/state`'s `admission.rank.unread` is null).
   Each step's report records that extra wait as `rankSettled`, a duration in nanoseconds, and whether it reached the bound as `rankBound`.
   A wait is zero if the first state read already finds the rank current, so a positive wait names a step whose rank was still unread after the 30 s settle.
   The step then dumps every issue's phase, status, tree, slot, hold and awaiting kind, the state route's admission block with its times removed and its lists sorted, and the set of notices published to the project's controller role topic, by kind and issue, excluding other topics.
   Reaching the rank wait's bound does not fail the driver test: it records the bound and dumps, and the judge records the head's comparison as `not-run`, naming every such step and arm.
-  The 30 s settle allows the rest, one pass, one rank read and its pass: the daemon's rest is twice the summed passes of its cycle, never less than 2 s, about 14.4 s with those at X = 1.5 s.
+  The judge requires each catch-up step's held-root evidence, the correctly ordered gate opening and release, and the root's state read after release and before its dump.
+  The dump itself must contain the root's issue line and show its slot or its place in `admission.waiting`.
+  The head's comparison requires this of both arms, so missing evidence or a bound on either arm makes it `not-run`, never a pass.
+  The base's own result requires it of the base's catch-up step alone, so a missing or unsettled head never hides the base's own failure.
+  The catch-up step also stops later input if its dump lacks the root's admission state or its rank wait reaches its bound.
+  Once both arms have settled, the full dump comparison still decides pass or fail, including tree and rank differences.
+  The 30 s settle is sized for the rest, one pass, one rank read and its pass: the daemon's rest is twice the summed passes of its cycle, never less than 2 s, about 14.4 s with those at X = 1.5 s.
+  The settle shows none of them happened, so the rank wait reads the rank, and the catch-up step reads its release, rather than trust it.
 
 - `c-keeps-up`: 30 minutes of Dispatch events at 1/s, GitHub check settlements at 0.5/s (5 of them review approvals) and listener wakes at 2/s, with the 20 completions spread over the window and each consumer read every minute.
 
@@ -226,6 +245,9 @@ The log is the evidence, never the Job's phase.
   `c-same-decisions` compares the head's dump after each step with the base's; a step whose dumps differ is followed by the rank reads around each arm's dump (above).
   The head's `c-same-decisions` reason also names the driver revision, both daemon commits, each arm's rank wait at every step, and which steps were still unread when the 30 s settle ended.
   A rank wait that reaches 120 s on either arm makes that comparison `not-run`, never a pass, without removing the rank from the dumps or changing their comparison.
+  Each result's reason also names the catch-up evidence it rests on, the base's for the base and both arms' for the head: root, event and target, boot start, held listing, hold and release times and positions, read-back gate times, root state and read time, both measured waits and their bounds, and the dump time relative to release.
+  Missing evidence, a release at or after the dump, or a catch-up wait at its bound makes that result `not-run`.
+  No rank field or other decision state is removed to make the dumps agree.
 
 - `TURNS <check> <arm> <n> fact(s) held the turn over <s>s (turn patch <sha256|none>)`, then `TURNS <check> <arm> #<k> <fact> <source>/<event id> at <time> held <s>s (lock <s>s, <handler> <s>s, …, settle <s>s)` for the ten longest: each run's facts that held the fact turn long.
 

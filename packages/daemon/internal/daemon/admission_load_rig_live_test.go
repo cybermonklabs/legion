@@ -530,6 +530,8 @@ type loadRig struct {
 	series map[string]*os.File
 	// reports is each stand-in's report, by its claim token.
 	reports map[string]standinReport
+	// readBackGate holds only the same-decisions catch-up root's event read-back.
+	readBackGate *loadReadBackGate
 }
 
 // loadLogTail is the daemon's log read up to offset: every whole line before it, read once, and
@@ -768,7 +770,26 @@ func (i *loadIssue) priorityLevel() int {
 // serveBoard answers the listings a whole daemon makes that the board answers whole (every issue,
 // whatever the query asks), the children of an issue and the parked labelled roots, by the query,
 // and hands every other request to the board.
+//
+// The same-decisions catch-up step may gate its own root's event read-back until it observes
+// the boot's hold and that root's listed summary. No other read or mode waits on that gate.
 func (r *loadRig) serveBoard(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	gate := r.readBackGate
+	r.mu.Unlock()
+	if gate != nil && req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues/"+gate.root+"/events" && req.URL.Query().Has("ids") {
+		gate.mu.Lock()
+		if gate.blockedAt.IsZero() {
+			gate.blockedAt = time.Now()
+		}
+		gate.mu.Unlock()
+		select {
+		case <-gate.open:
+		case <-req.Context().Done():
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+	}
 	if req.Method != http.MethodGet || req.URL.Path != "/api/v1/issues" {
 		r.board.ServeHTTP(w, req)
 		return
@@ -796,6 +817,33 @@ func (r *loadRig) serveBoard(w http.ResponseWriter, req *http.Request) {
 	if err := json.NewEncoder(w).Encode(listed); err != nil && !clientGone(req, err) {
 		r.t.Errorf("write the board's filtered listing: %v", err)
 	}
+}
+
+// loadReadBackGate uses the board's holdSlot/waitHeld pattern: a close releases every request,
+// and a cancelled request returns without changing the event the board will serve on retry.
+type loadReadBackGate struct {
+	root      string
+	open      chan struct{}
+	once      sync.Once
+	mu        sync.Mutex
+	blockedAt time.Time
+}
+
+func (g *loadReadBackGate) release() { g.once.Do(func() { close(g.open) }) }
+
+func (g *loadReadBackGate) blocked() time.Time {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.blockedAt
+}
+
+func (r *loadRig) holdReadBack(root string) *loadReadBackGate {
+	g := &loadReadBackGate{root: root, open: make(chan struct{})}
+	r.mu.Lock()
+	r.readBackGate = g
+	r.mu.Unlock()
+	r.t.Cleanup(g.release)
+	return g
 }
 
 // seedRecords writes every recorded issue of the seed into the arm's database as the daemon holds

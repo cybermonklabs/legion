@@ -15,7 +15,9 @@
 //   - TestAdmissionPassLoadCoalesce (c-coalesce): 50 Dispatch issue events in 2 s, the listed
 //     facts, then 10 minutes of Dispatch events at 1/s.
 //   - TestAdmissionPassLoadSameDecisions (c-same-decisions): the scripted steps, each settled for
-//     30 s, then up to 120 s for a current rank, and the dump after each.
+//     30 s, then up to 120 s for a current rank, and the dump after each; the catch-up step first
+//     observes its held root before opening that root's event read-back, then its release and
+//     admission state, with each wait bounded at 5 minutes. Missing evidence stops later input.
 //   - TestAdmissionPassLoadKeepsUp (c-keeps-up): 30 minutes at R3's rates with 20 completions.
 
 package daemon
@@ -24,9 +26,11 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -749,13 +753,15 @@ func TestAdmissionPassLoadCoalesce(t *testing.T) {
 
 // ---- c-same-decisions ---------------------------------------------------------------------------
 
-// loadSameDecisionsReport is what c-same-decisions read of one arm.
+// loadSameDecisionsReport is what c-same-decisions read of one arm, and the steps it did not
+// drive after catch-up settlement stopped the script.
 type loadSameDecisionsReport struct {
 	loadRun
-	Steps   []loadStepReport   `json:"steps"`
-	Failure loadPlantedFailure `json:"plantedFailure"`
-	Restart loadRestartReading `json:"restart"`
-	Passes  []loadPass         `json:"passes"`
+	Steps     []loadStepReport   `json:"steps"`
+	NotDriven []string           `json:"notDriven,omitempty"`
+	Failure   loadPlantedFailure `json:"plantedFailure"`
+	Restart   loadRestartReading `json:"restart"`
+	Passes    []loadPass         `json:"passes"`
 }
 
 // loadRestartReading is the restart while a pass is owed: the root the pass owed, whether the
@@ -775,16 +781,34 @@ type loadRestartReading struct {
 // for loadSettle, then up to loadRankSettle for a current rank, and dumped: roots up to and above
 // the cap, a P0 root at the bound, a catch-up hold and its release, a slot released, a queued root
 // moved under a live tree and back 200 ms later, the planted failure of a pass, and a stop while
-// a pass is owed, booted again with nothing published.
+// a pass is owed, booted again with nothing published. The catch-up step observes its held
+// listing before allowing its own event read-back, then observes the release and root state,
+// each wait bounded by loadCatchUpBound. A wait that ends without that evidence records the step
+// with no dump and stops the script. A completed wait settles and dumps as every step does; where
+// that recorded dump cannot be compared (catchUpUnsettled) or its rank wait reaches its bound, no
+// later step is driven. Either way the partial report and the run's artifacts are still written.
 func TestAdmissionPassLoadSameDecisions(t *testing.T) {
 	// Not parallel: it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 2) })
 	report := loadSameDecisionsReport{}
-	step := func(name string, drive func() string) {
+	// stopped is why no further step is driven, "" while the steps go on.
+	stopped := ""
+	// drive keeps the catch-up evidence returned by its input alongside the step's dump.
+	drive := func(name string, input func() (string, *loadCatchUp)) {
+		if stopped != "" {
+			report.NotDriven = append(report.NotDriven, name)
+			r.note("%s not driven: %s", name, stopped)
+			return
+		}
 		r.step(name, func() {
 			began := time.Now()
 			sent := r.notices.acceptedCount()
-			note := drive()
+			note, caughtUp := input()
+			if caughtUp != nil && (caughtUp.Bound || caughtUp.RootState == "") {
+				stopped = "the catch-up wait did not settle; " + caughtUp.String()
+				report.Steps = append(report.Steps, loadStepReport{Name: name, Began: began, Note: note, CatchUp: caughtUp})
+				return
+			}
 			time.Sleep(loadSettle)
 			rankStarted := time.Now()
 			rankWaited := false
@@ -807,10 +831,20 @@ func TestAdmissionPassLoadSameDecisions(t *testing.T) {
 			if rankWaited {
 				rankSettled = time.Since(rankStarted)
 			}
-			dumped := time.Now()
-			report.Steps = append(report.Steps, loadStepReport{Name: name, Began: began, RankSettled: rankSettled, RankBound: rankBound,
-				Dumped: dumped, Dump: r.dump(sent), Note: note})
+			s := loadStepReport{Name: name, Began: began, RankSettled: rankSettled, RankBound: rankBound,
+				Dumped: time.Now(), Dump: r.dump(sent), Note: note, CatchUp: caughtUp}
+			report.Steps = append(report.Steps, s)
+			if caughtUp != nil {
+				if why := catchUpUnsettled(s); why != "" {
+					stopped = "the catch-up dump cannot be compared: " + why
+				} else if rankBound {
+					stopped = "the catch-up step's rank wait reached its bound"
+				}
+			}
 		})
+	}
+	step := func(name string, input func() string) {
+		drive(name, func() (string, *loadCatchUp) { return input(), nil })
 	}
 	root := func(p0 bool) string {
 		i := r.seed.newRoot(p0)
@@ -826,13 +860,9 @@ func TestAdmissionPassLoadSameDecisions(t *testing.T) {
 		r.setP0Bound(r.seed.shape.p0Holders)
 		return root(true)
 	})
-	step("a-catch-up-hold-and-its-release", func() string {
-		held := r.seed.newRoot(false)
-		r.stop()
-		id := r.publishIssue(held)
-		r.boot()
-		r.awaitProcessed("dispatch", 5*time.Minute, id)
-		return held.key
+	drive(loadCatchUpStep, func() (string, *loadCatchUp) {
+		c := r.driveCatchUp()
+		return c.Root, c
 	})
 	step("a-slot-released", func() string {
 		holder := r.nonP0Holder(0)
@@ -967,6 +997,153 @@ func (r *loadRig) firstWaiting() string {
 	}
 	r.t.Fatalf("no unblocked non-P0 scripted root waits in the line (%d issues wait)", len(state.Admission.Waiting))
 	return ""
+}
+
+// driveCatchUp publishes one root while the daemon is down. Its read-back stays gated until
+// this boot logs a hold at the published stream target and its committed listing contains the
+// root, with no issue record or applied event. After opening the gate, it waits for the event,
+// the release and the root's admission state. No other scripted input can finish these waits.
+func (r *loadRig) driveCatchUp() *loadCatchUp {
+	root := r.seed.newRoot(false)
+	r.stop()
+	gate := r.holdReadBack(root.key)
+	c := &loadCatchUp{Root: root.key}
+	defer func() {
+		if c.Bound || c.RootState == "" {
+			// Stop before opening the gate when prerequisite evidence is missing.
+			r.stop()
+		}
+		gate.release()
+		r.mu.Lock()
+		r.readBackGate = nil
+		r.mu.Unlock()
+		r.note("catch-up: %s", c)
+	}()
+	c.EventID = r.publishIssue(root)
+	c.Seq = root.seq
+	ctx, cancel := context.WithTimeout(r.t.Context(), 30*time.Second)
+	info, err := r.stream.Info(ctx)
+	cancel()
+	if err != nil {
+		c.Error = "read the catch-up stream target: " + err.Error()
+		return c
+	}
+	c.Target = int64(info.State.LastSeq)
+	r.boot()
+	c.Boot, c.Booted = r.boots, r.booted
+	holdStarted := time.Now()
+
+	ctx, cancel = context.WithTimeout(r.t.Context(), loadCatchUpBound)
+	held := testwait.Holds(loadCatchUpBound, time.Second, func() bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		log := r.readLog()
+		c.Hold, _ = catchUpLines(log.Holds, nil, c.Booted)
+		c.ReadBackBlocked = gate.blocked()
+		if c.Hold == nil || c.Hold.Target != c.Target || c.ReadBackBlocked.IsZero() {
+			return false
+		}
+		row := &loadHeldRoot{}
+		err := r.pool.QueryRow(ctx, `select d.dispatch_seq, d.status, coalesce(d.parent, ''), d.labels,
+			exists(select 1 from issues where key = d.key),
+			exists(select 1 from processed_events where source = 'dispatch' and event_id = $3)
+			from dispatch_issues d where d.project = $1 and d.key = $2`, loadProject, c.Root, c.EventID).
+			Scan(&row.Seq, &row.Status, &row.Parent, &row.Labels, &row.Recorded, &row.EventApplied)
+		if err != nil {
+			if !errors.Is(err, pgx.ErrNoRows) {
+				c.Error = "read the held root's listing: " + err.Error()
+			}
+			return false
+		}
+		row.At = time.Now()
+		c.HeldRoot = row
+		return heldRootUnsettled(c) == "" && ctx.Err() == nil
+	})
+	cancel()
+	c.HoldWaited = time.Since(holdStarted)
+	c.Bound = !held
+	if !held {
+		return c
+	}
+	c.ReadBackReleased = time.Now()
+	gate.release()
+
+	started := time.Now()
+	ctx, cancel = context.WithTimeout(r.t.Context(), loadCatchUpBound)
+	defer cancel()
+	c.Bound = !testwait.Holds(loadCatchUpBound, time.Second, func() bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		log := r.readLog()
+		_, c.Release = catchUpLines(log.Holds, log.Releases, c.Booted)
+		if c.Release == nil {
+			return false
+		}
+		var applied bool
+		if err := r.pool.QueryRow(ctx, `select exists(select 1 from processed_events where source = 'dispatch' and event_id = $1)`,
+			c.EventID).Scan(&applied); err != nil {
+			c.Error = "read the catch-up event's apply: " + err.Error()
+			return false
+		}
+		if !applied {
+			return false
+		}
+		state, err := r.rootState(ctx, c.Root)
+		if err != nil {
+			c.Error = err.Error()
+			return false
+		}
+		if state == "" {
+			return false
+		}
+		c.RootState, c.RootRead, c.Error = state, time.Now(), ""
+		return ctx.Err() == nil
+	})
+	c.Waited = time.Since(started)
+	return c
+}
+
+// rootState reads a recorded root's slot or waiting position under the catch-up wait's deadline.
+// A refusal or failed read is evidence for the report, not a fatal test that would lose it.
+func (r *loadRig) rootState(ctx context.Context, root string) (string, error) {
+	var recorded, slotted bool
+	if err := r.pool.QueryRow(ctx, `select exists(select 1 from issues where project = $1 and key = $2),
+		exists(select 1 from slots where issue = $2)`, loadProject, root).Scan(&recorded, &slotted); err != nil {
+		return "", fmt.Errorf("read %s's admission state: %w", root, err)
+	}
+	switch {
+	case !recorded:
+		return "", nil
+	case slotted:
+		return rootSlotted, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+"/legion/v1/state", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("read %s's admission state: HTTP %d", root, resp.StatusCode)
+	}
+	var state struct {
+		Admission struct {
+			Waiting []string `json:"waiting"`
+		} `json:"admission"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&state); err != nil {
+		return "", fmt.Errorf("decode the admission state: %w", err)
+	}
+	if slices.Contains(state.Admission.Waiting, root) {
+		return rootWaiting, nil
+	}
+	return "", nil
 }
 
 // dump is the step's dump (loadDump), the notices those published since the sent-th.
@@ -1558,13 +1735,32 @@ func countOwed(passes []loadPass, from, to time.Time) int {
 
 // judgeSameDecisions compares the head's dump after each step with the base's, and holds both arms
 // to the restart's admission by the boot's own passes. A rank wait that reached its bound on
-// either arm leaves the comparison not run.
+// either arm leaves the comparison not run, and so does a catch-up step that does not show, on
+// either arm, its hold, that hold's release and its root's admission state before its dump
+// (catchUpSettleResult): the base's own result by the base's catch-up step alone, the head's
+// comparison by both arms' (sameDecisionsSettleResult).
 func judgeSameDecisions(t *testing.T, dir string) []loadResult {
 	base, haveBase := readReport[loadSameDecisionsReport](t, dir, "base", "c-same-decisions")
 	head, haveHead := readReport[loadSameDecisionsReport](t, dir, "head", "c-same-decisions")
+	finish := func(results []loadResult) []loadResult {
+		revisions := fmt.Sprintf("; driver %s; daemons base %s head %s", cmp.Or(head.Driver, base.Driver), base.Commit, head.Commit)
+		for _, arm := range []struct {
+			name      string
+			notDriven []string
+		}{{"base", base.NotDriven}, {"head", head.NotDriven}} {
+			if len(arm.notDriven) > 0 {
+				revisions += fmt.Sprintf("; %s did not drive %s after catch-up settlement stopped the script", arm.name, strings.Join(arm.notDriven, ", "))
+			}
+		}
+		for n := range results {
+			results[n].outcome, results[n].reason = sameDecisionsSettleResult(results[n].arm, results[n].outcome, results[n].reason, base.Steps, head.Steps)
+			results[n].reason += revisions
+		}
+		return results
+	}
 	var results []loadResult
 	if haveBase {
-		outcome, reason := "pass", fmt.Sprintf("%d steps dumped; after the restart %s admitted", len(base.Steps), base.Restart.Root)
+		outcome, reason := "pass", fmt.Sprintf("%d steps recorded; after the restart %s admitted", len(base.Steps), base.Restart.Root)
 		if !base.Restart.Admitted {
 			outcome, reason = "fail", fmt.Sprintf("after the restart %s was not admitted", base.Restart.Root)
 		}
@@ -1574,10 +1770,10 @@ func judgeSameDecisions(t *testing.T, dir string) []loadResult {
 		results = append(results, loadResult{"c-same-decisions", "base", outcome, reason})
 	}
 	if !haveHead {
-		return results
+		return finish(results)
 	}
 	if !haveBase {
-		return append(results, loadResult{"c-same-decisions", "head", "not-run", "no base report to compare with"})
+		return finish(append(results, loadResult{"c-same-decisions", "head", "not-run", "no base report to compare with"}))
 	}
 	var failed []string
 	for n, step := range head.Steps {
@@ -1612,12 +1808,7 @@ func judgeSameDecisions(t *testing.T, dir string) []loadResult {
 		outcome, reason = "not-run", why
 	}
 	results = append(results, loadResult{"c-same-decisions", "head", outcome, reason})
-	revisions := fmt.Sprintf("; driver %s; daemons base %s head %s", head.Driver, base.Commit, head.Commit)
-	for n := range results {
-		results[n].outcome, results[n].reason = rankSettleResult(results[n].outcome, results[n].reason, base.Steps, head.Steps)
-		results[n].reason += revisions
-	}
-	return results
+	return finish(results)
 }
 
 func factOf(p *loadPass) string {
@@ -1630,10 +1821,14 @@ func factOf(p *loadPass) string {
 // plantedRetryBroken is what of R2's retry the head's planted failure f does not show, "" where it
 // shows all of it: the owed pass's failure line, and the timer's own owed pass that paid the owe
 // the failure left, beginning at least max(2 s, the failed pass's read) after the failure. Where a
-// listed fact's own pass paid the owe first in every attempt, it names each. The timer measures
-// its rest after a failure from the cycle's committed passes, and a rolled-back pass reports
-// nothing, so a planted read longer than twice those passes fails this check though the rest rule
-// holds: its message names both the rest the timer kept and the planted read's duration.
+// listed fact's own pass paid the owe first in every attempt, it names each. The timer counts a
+// failed apply of the owed pass in its rest's cycle, by the time from just before the apply to its
+// return, as it counts a committed pass, and applies again once the rest from the failure has
+// passed: twice the cycle's work, the failed apply's among it, and never less than 2 s
+// (wakeForOwedPasses, owedPassTimer.failedApply; an apply whose commit's outcome the store could not
+// say is counted once it settles instead). The planted read runs inside that failed apply, so a
+// retry that keeps the timer's rest begins past this floor; the message names both the rest the
+// timer kept and the planted read's duration.
 func plantedRetryBroken(f loadPlantedFailure) string {
 	switch {
 	case len(f.Failures) == 0:

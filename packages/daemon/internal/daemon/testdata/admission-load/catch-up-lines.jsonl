@@ -1,0 +1,7 @@
+{"time":"2026-12-11T02:14:16.681073402Z","level":"INFO","msg":"admission reconcile: holding roots for the Dispatch consumer to reach a stream position","count":401,"target":5,"ack_floor":4}
+{"time":"2026-12-11T02:16:06.76625851Z","level":"INFO","msg":"admission: the Dispatch consumer has caught up; releasing held roots","count":401,"ack_floor":5,"idle":true,"admitted":0}
+{"time":"2026-12-11T02:16:17.171445874Z","level":"INFO","msg":"admission reconcile: holding roots for the Dispatch consumer to reach a stream position","count":400,"target":6,"ack_floor":5}
+{"time":"2026-12-11T02:16:31.276424576Z","level":"INFO","msg":"admission: the Dispatch consumer has caught up; releasing held roots","count":400,"ack_floor":6,"idle":true,"admitted":0}
+{"time":"2026-12-11T02:29:40.253816355Z","level":"INFO","msg":"admission reconcile: holding roots for the Dispatch consumer to reach a stream position","count":401,"target":5,"ack_floor":4}
+{"time":"2026-12-11T02:29:59.074063765Z","level":"INFO","msg":"admission reconcile: holding roots for the Dispatch consumer to reach a stream position","count":401,"target":5,"ack_floor":4}
+{"time":"2026-12-11T02:31:29.115776912Z","level":"INFO","msg":"admission: the Dispatch consumer has caught up; releasing held roots","count":401,"ack_floor":5,"idle":true,"admitted":0}

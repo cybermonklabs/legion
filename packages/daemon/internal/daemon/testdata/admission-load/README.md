@@ -138,6 +138,37 @@ grep -F "$m" "$CAPTURE/c-same-decisions/base/daemon.log" | grep -m1 -F '"time":"
 grep -F "$m" "$CAPTURE/c-same-decisions/base/daemon.log" | grep -m1 -F '"time":"2026-12-10T17:36:40.265404213Z"'
 ```
 
+## catch-up-lines.jsonl
+
+Every `admission reconcile: holding roots for the Dispatch consumer to reach a stream position` and `admission: the Dispatch consumer has caught up; releasing held roots` line of both arms of the measured `c-same-decisions` run of the Job `admission-pass-load-xflf5` (driver `64983843cc1683a37550f8acb9b6246e3c463d68`, head `d9e3727b933de4801cbfe7f418c1a4ff1d7106b2`, base `db3dc1a40c24cf7cae401d611683e515de2ca8ad`, X = 1.5 s, Y = 0.158 s), the base's lines first, each log's in its order.
+The first four are from the base arm's `c-same-decisions/base/daemon.log` (object `c-same-decisions-base.tgz`): its second boot held 401 roots at target 5 at 2026-12-11T02:14:16.681073402Z and released them at 02:16:06.76625851Z, and a later hold of 400 roots at target 6 at 02:16:17.171445874Z was released at 02:16:31.276424576Z.
+The last three are from the head arm's `c-same-decisions/head/daemon.log` (object `c-same-decisions-head.tgz`): its second boot logged its hold of 401 roots at target 5 at 02:29:40.253816355Z and again at 02:29:59.074063765Z, and released them at 02:31:29.115776912Z.
+That run's driver dumped its catch-up step at 02:16:00.363219344Z on the base and 02:31:24.981044787Z on the head, each before its arm's release.
+No line was synthesized.
+
+```sh
+grep -h -F -e '"msg":"admission reconcile: holding roots for the Dispatch consumer to reach a stream position"' \
+  -e '"msg":"admission: the Dispatch consumer has caught up; releasing held roots"' \
+  "$CAPTURE/c-same-decisions/base/daemon.log" "$CAPTURE/c-same-decisions/head/daemon.log"
+```
+
+## catch-up-steps.json
+
+The `a-catch-up-hold-and-its-release` step of each arm's `c-same-decisions/<arm>/c-same-decisions.json` in the same run and objects, under `base` and `head`.
+Each row keeps its name, its times, its rank wait, whether that wait reached its bound, and its note, the root the step published, as the report holds them.
+Its dump is cut to the issue lines of the roots the steps minted (keys above `ACME-4000`), the admission block's `rank` and `waiting` members, and the notices.
+The whole dumps of the two arms are equal, and each equals its arm's dump of the step before, `a-p0-root-at-the-bound`; the root, `ACME-4005`, is in no member of either.
+The rows carry no `catchUp` member, since that run's driver read no catch-up evidence.
+Nothing was synthesized.
+
+```sh
+f='.steps[] | select(.name == "a-catch-up-hold-and-its-release") | {name, began, rankSettled, rankBound, dumped,
+  dump: {issues: [.dump.issues[] | select((split(" ")[0] | ltrimstr("ACME-") | tonumber) > 4000)],
+    admission: {rank: .dump.admission.rank, waiting: .dump.admission.waiting}, notices: .dump.notices}, note}'
+printf '{\n  "base": %s,\n  "head": %s\n}\n' "$(jq -c "$f" "$CAPTURE/c-same-decisions/base/c-same-decisions.json")" \
+  "$(jq -c "$f" "$CAPTURE/c-same-decisions/head/c-same-decisions.json")"
+```
+
 ## base-stage-lines.jsonl
 
 Three `intake: fact stage timing` lines for applied `intake.DispatchIssue` facts from the base arm's `c-keeps-up` load window in the measured Job `admission-pass-load-zskmb` (head `7f4344079fbe63ed629b87dde13298bd10efb511`, base `b989e76d937d51eca866286031f578c1ac000505`, X = 1.5 s, Y = 0.158 s, object `c-keeps-up-base.tgz`, lines 1, 34 and 68 of its 68 applied Dispatch stage lines).

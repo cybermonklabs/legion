@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 )
@@ -78,6 +79,16 @@ const (
 	// read-back found no event Dispatch stores of its event_id, or because its event_id names none
 	// (intake's dropNotStored): load the rig published that the daemon never applied.
 	loadNotStoredMsg = intake.DispatchEventNotStoredLine
+	// loadHoldMsg is admission's line for the roots a reconcile holds back until the Dispatch
+	// consumer reaches a stream position (admit's reconcile), with their count, that target and the
+	// consumer's ack floor when it held them: the boot's catch-up writes it, a repository's recovery
+	// writes it too, and a reconcile retried after its transaction failed writes it again.
+	loadHoldMsg = holdingMessage
+	// loadReleaseMsg is admission's line for the release of every root it holds so, once the
+	// consumer's position reached the target (admit's release), with their count, the ack floor,
+	// whether the consumer was idle and how many roots the release's pass admitted. It is a hook of
+	// the release's commit, so once it is written the roots the release recorded are in the records.
+	loadReleaseMsg = releaseMessage
 )
 
 // loadLine is one line of the daemon's JSON log: its time, level and message, and each attribute
@@ -502,15 +513,64 @@ func longestAskGaps(gaps []loadAskGap, n int) []loadAskGap {
 	return sorted[:min(n, len(sorted))]
 }
 
-// loadSettle is how long each step of c-same-decisions settles, on both arms alike: at least the
+// loadSettle is how long each step of c-same-decisions settles, on both arms alike, sized for the
 // rest, one pass, one rank read and its pass at INFRA's size. The daemon's rest is twice the summed
 // passes of its cycle, never less than 2 s, so at X = 1.5 s that is about 2 × (2.3 + 2.5) + 2.3 +
-// 2.5 ≈ 14.4 s, and 30 s leaves it a margin.
+// 2.5 ≈ 14.4 s, and 30 s leaves it a margin. It shows none of that happened: the rank wait
+// (loadRankSettle) reads the rank, and the catch-up step's wait (loadCatchUpBound) reads its
+// release, rather than trust the settle.
 const loadSettle = 30 * time.Second
 
 // loadRankSettle bounds the wait for a current rank after loadSettle, because a rank read and
 // the pass that applies it can still be pending when the fixed settle ends.
 const loadRankSettle = 120 * time.Second
+
+// loadCatchUpStep is the c-same-decisions step that stops the daemon, publishes a new root while
+// it is down and boots it again, so the boot's catch-up holds the root until the Dispatch consumer
+// reaches the stream position the boot measured.
+const loadCatchUpStep = "a-catch-up-hold-and-its-release"
+
+// loadCatchUpBound bounds each catch-up wait: observing the held listing while the root's
+// event read-back is gated, then, after opening that gate, observing the release and root state.
+const loadCatchUpBound = 5 * time.Minute
+
+// loadHeldRoot is the root's durable Dispatch mirror row, read while its event read-back is
+// gated. Reconcile writes this row from its listing before admission holds the summary.
+// A positive sequence in this row, no issue record and no applied event distinguish an actual
+// listed, held root from a key absent simply because the daemon never saw it. The row is read by
+// the catch-up's own root key (loadCatchUp's Root).
+type loadHeldRoot struct {
+	At           time.Time `json:"at"`
+	Seq          int64     `json:"seq"`
+	Status       string    `json:"status"`
+	Parent       string    `json:"parent"`
+	Labels       []string  `json:"labels"`
+	Recorded     bool      `json:"recorded"`
+	EventApplied bool      `json:"eventApplied"`
+}
+
+// loadCatchUp records both bounded waits and their evidence. Target is the stream's last
+// sequence after publishing the root while the daemon is down. HeldRoot is read after this
+// boot's hold line, before allowing that root's event read-back to finish.
+type loadCatchUp struct {
+	Root             string        `json:"root"`
+	EventID          string        `json:"eventId"`
+	Seq              int64         `json:"seq"`
+	Target           int64         `json:"target"`
+	Boot             int           `json:"boot"`
+	Booted           time.Time     `json:"booted"`
+	Hold             *loadHold     `json:"hold,omitempty"`
+	HeldRoot         *loadHeldRoot `json:"heldRoot,omitempty"`
+	ReadBackBlocked  time.Time     `json:"readBackBlocked,omitzero"`
+	ReadBackReleased time.Time     `json:"readBackReleased,omitzero"`
+	Release          *loadRelease  `json:"release,omitempty"`
+	RootState        string        `json:"rootState,omitempty"`
+	RootRead         time.Time     `json:"rootRead,omitzero"`
+	HoldWaited       time.Duration `json:"holdWaited"`
+	Waited           time.Duration `json:"waited"`
+	Bound            bool          `json:"bound"`
+	Error            string        `json:"error,omitempty"`
+}
 
 // loadDump is the state c-same-decisions compares after a step: every issue's key, phase, status,
 // tree, whether it holds a slot, its hold and its awaiting kind; the admission block of the state
@@ -524,7 +584,8 @@ type loadDump struct {
 
 // loadStepReport is one step of c-same-decisions: its name, when it began, its rank wait after
 // loadSettle (zero if the first read is current), whether the wait reached its bound, when its
-// dump began to be read, the dump, and what the step drove.
+// dump began to be read, the dump, what the step drove, and, on the catch-up step alone, what it
+// read of its hold, release and root before it settled (loadCatchUp).
 type loadStepReport struct {
 	Name        string        `json:"name"`
 	Began       time.Time     `json:"began"`
@@ -533,6 +594,7 @@ type loadStepReport struct {
 	Dumped      time.Time     `json:"dumped"`
 	Dump        loadDump      `json:"dump"`
 	Note        string        `json:"note,omitempty"`
+	CatchUp     *loadCatchUp  `json:"catchUp,omitempty"`
 }
 
 // dumpDiff is the first difference of two dumps, "" where they are equal.
@@ -587,6 +649,232 @@ func rankSettleResult(outcome, reason string, base, head []loadStepReport) (stri
 	}
 	return outcome, reason + "; rank waits " + strings.Join(waits, "; ") +
 		fmt.Sprintf("; rank unread after %s %s", loadSettle, strings.Join(unread, "; "))
+}
+
+// The admission states a released root may stand in, as the catch-up step reads them
+// (loadCatchUp's RootState) and as the judge reads them in a dump (rootInDump).
+const (
+	rootSlotted = "slotted"
+	rootWaiting = "waiting"
+)
+
+// rootInDump is root's issue line in d, "" where d holds none, and root's admission state there:
+// rootSlotted where that line holds a slot, rootWaiting where the admission block's waiting list
+// names root, and "" where it is in neither.
+func rootInDump(d loadDump, root string) (line, state string) {
+	n := slices.IndexFunc(d.Issues, func(l string) bool { return strings.HasPrefix(l, root+" ") })
+	if n < 0 {
+		return "", ""
+	}
+	line = d.Issues[n]
+	if strings.Contains(line, " slot=true ") {
+		return line, rootSlotted
+	}
+	var admission struct {
+		Waiting []string `json:"waiting"`
+	}
+	if json.Unmarshal(d.Admission, &admission) == nil && slices.Contains(admission.Waiting, root) {
+		return line, rootWaiting
+	}
+	return line, ""
+}
+
+// loadStamp is t as a RESULT line names a time.
+func loadStamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+
+// heldRootUnsettled checks positive listing evidence, not absence from issues alone.
+// With the root's own event read-back blocked, the committed mirror row came from Reconcile's
+// listing. Its fresh todo summary, absent issue record and unprocessed event satisfy
+// applySummary's hold rule; the boot's hold line supplies the actual target and ack floor.
+func heldRootUnsettled(c *loadCatchUp) string {
+	switch {
+	case c.EventID == "" || c.Seq <= 0 || c.Target <= 0:
+		return "no published root event, issue sequence or stream target was recorded"
+	case c.Hold == nil || c.Hold.Count <= 0 || c.Hold.Target != c.Target || c.Hold.AckFloor >= c.Target:
+		return "the hold line does not show roots held at the published stream target"
+	case c.HeldRoot == nil:
+		return "no committed listing of the held root was read"
+	}
+	h := c.HeldRoot
+	switch {
+	case h.Seq != c.Seq || h.Status != "todo" || h.Parent != "" || !slices.Contains(h.Labels, dispatch.LegionLabel):
+		return "the held listing does not show the published labelled todo root at its sequence"
+	case h.Recorded || h.EventApplied:
+		return "the listing was read after the root was recorded or its event applied"
+	case h.At.Before(c.Hold.At) || h.At.Before(c.Booted):
+		return "the held root's listing was read before this boot's hold"
+	case c.ReadBackBlocked.IsZero() || c.ReadBackBlocked.Before(c.Booted) || c.ReadBackBlocked.After(h.At):
+		return "the root's event read-back was not blocked when its held listing was read"
+	}
+	return ""
+}
+
+// catchUpUnsettled is why step, one arm's catch-up step, cannot be compared, "" where it can. Its
+// evidence (loadCatchUp) must name the root the step drove; hold a hold line of the step's own boot
+// and the release of that hold, at a position that reaches the hold's target, before the dump; hold
+// the root's admission state, read between that release and the dump; and not have reached its
+// bound. The dump itself must hold the root, recorded and holding a slot or waiting in the
+// admission line (rootInDump). Neither the root's applied event nor a current rank shows any of
+// this: admission holds the root in its own memory, and only the release records it.
+func catchUpUnsettled(step loadStepReport) string {
+	c := step.CatchUp
+	if c == nil {
+		return "recorded no catch-up evidence"
+	}
+	var why string
+	switch {
+	case c.Root != step.Note:
+		why = fmt.Sprintf("its evidence names the root %s, not the step's %s", c.Root, step.Note)
+	case c.Root == "" || c.Boot <= 0 || c.Booted.IsZero() || c.Booted.Before(step.Began):
+		why = "no start of this step's boot was recorded"
+	case c.Hold == nil:
+		why = fmt.Sprintf("no hold line since boot %d began at %s", c.Boot, loadStamp(c.Booted))
+	case c.Hold.At.Before(c.Booted):
+		why = fmt.Sprintf("its hold line at %s came before boot %d began at %s", loadStamp(c.Hold.At), c.Boot, loadStamp(c.Booted))
+	case c.Release == nil:
+		why = heldRootUnsettled(c)
+		if why == "" {
+			why = fmt.Sprintf("no release line followed the hold at %s", loadStamp(c.Hold.At))
+		}
+	case !c.Release.At.After(c.Hold.At):
+		why = fmt.Sprintf("its release line at %s does not follow the hold at %s", loadStamp(c.Release.At), loadStamp(c.Hold.At))
+	case !c.Release.reaches(c.Hold.Target):
+		why = fmt.Sprintf("the release at %s read ack floor %d of a consumer not idle, short of the hold's target %d", loadStamp(c.Release.At),
+			c.Release.AckFloor, c.Hold.Target)
+	case step.Dumped.IsZero():
+		why = fmt.Sprintf("the release at %s was read, but the step took no dump", loadStamp(c.Release.At))
+	case !c.Release.At.Before(step.Dumped):
+		why = fmt.Sprintf("the release at %s came %.3fs after the dump at %s", loadStamp(c.Release.At), c.Release.At.Sub(step.Dumped).Seconds(),
+			loadStamp(step.Dumped))
+	case (c.RootState != rootSlotted && c.RootState != rootWaiting) || c.RootRead.Before(c.Release.At) || !c.RootRead.Before(step.Dumped):
+		why = fmt.Sprintf("%s's admission state was not read between the release at %s and the dump at %s", c.Root, loadStamp(c.Release.At),
+			loadStamp(step.Dumped))
+	default:
+		if why = heldRootUnsettled(c); why != "" {
+			break
+		}
+		if c.ReadBackReleased.Before(c.HeldRoot.At) || !c.ReadBackReleased.Before(c.Release.At) || c.Release.Count <= 0 {
+			why = "the read-back gate was not opened between the held listing and its release"
+			break
+		}
+		switch line, state := rootInDump(step.Dump, c.Root); {
+		case line == "":
+			why = fmt.Sprintf("%s is absent from the dump's issues", c.Root)
+		case state == "":
+			why = fmt.Sprintf("%s's issue line %q holds no slot, and the dump's admission line does not name it", c.Root, line)
+		}
+	}
+	if c.Bound {
+		bound := fmt.Sprintf("a catch-up wait reached its bound of %s (held listing %.3fs, release/root %.3fs)", loadCatchUpBound,
+			c.HoldWaited.Seconds(), c.Waited.Seconds())
+		if why == "" {
+			return bound
+		}
+		return bound + ": " + why
+	}
+	return why
+}
+
+// String names what c shows: the root, the boot and its start, the hold with its position and the
+// time from the boot's start to it, the release with its position and the time from the hold to
+// it, the root's state and when it was read, and the wait against its bound.
+func (c loadCatchUp) String() string {
+	parts := []string{fmt.Sprintf("root %s event %s seq %d target %d, boot %d began %s", c.Root, c.EventID, c.Seq, c.Target, c.Boot, loadStamp(c.Booted))}
+	if c.Hold != nil {
+		parts = append(parts, fmt.Sprintf("hold at %s, %.3fs after the boot began (count %d, target %d, ack floor %d)", loadStamp(c.Hold.At),
+			c.Hold.At.Sub(c.Booted).Seconds(), c.Hold.Count, c.Hold.Target, c.Hold.AckFloor))
+	} else {
+		parts = append(parts, "no hold")
+	}
+	if h := c.HeldRoot; h != nil {
+		parts = append(parts, fmt.Sprintf("held listing %s seq %d status %s parent %q labels %v recorded %t event applied %t at %s",
+			c.Root, h.Seq, h.Status, h.Parent, h.Labels, h.Recorded, h.EventApplied, loadStamp(h.At)))
+	} else {
+		parts = append(parts, "no held listing")
+	}
+	parts = append(parts, "read-back blocked "+loadStamp(c.ReadBackBlocked)+", opened "+loadStamp(c.ReadBackReleased))
+	switch {
+	case c.Release == nil:
+		parts = append(parts, "no release")
+	case c.Hold == nil:
+		parts = append(parts, fmt.Sprintf("release at %s (count %d, ack floor %d, idle %t, admitted %d)", loadStamp(c.Release.At),
+			c.Release.Count, c.Release.AckFloor, c.Release.Idle, c.Release.Admitted))
+	default:
+		parts = append(parts, fmt.Sprintf("release at %s, %.3fs after the hold (count %d, ack floor %d, idle %t, admitted %d)", loadStamp(c.Release.At),
+			c.Release.At.Sub(c.Hold.At).Seconds(), c.Release.Count, c.Release.AckFloor, c.Release.Idle, c.Release.Admitted))
+	}
+	if c.RootState != "" {
+		parts = append(parts, fmt.Sprintf("%s %s at %s", c.Root, c.RootState, loadStamp(c.RootRead)))
+	} else {
+		parts = append(parts, c.Root+"'s state not read")
+	}
+	parts = append(parts, fmt.Sprintf("waits held listing %.3fs, release/root %.3fs, each bounded at %s (bound reached %t)",
+		c.HoldWaited.Seconds(), c.Waited.Seconds(), loadCatchUpBound, c.Bound))
+	if c.Error != "" {
+		parts = append(parts, "last read error: "+strings.ReplaceAll(c.Error, "\n", " "))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// catchUpReading names what step's catch-up evidence shows, for a RESULT line (loadCatchUp's
+// String), and the dump with the time from the release to it.
+func catchUpReading(step loadStepReport) string {
+	c := step.CatchUp
+	if c == nil {
+		return "no evidence, dump at " + loadStamp(step.Dumped)
+	}
+	dumped := "dump at " + loadStamp(step.Dumped)
+	if step.Dumped.IsZero() {
+		return c.String() + ", no dump"
+	}
+	if c.Release != nil {
+		dumped += fmt.Sprintf(", %.3fs after the release", step.Dumped.Sub(c.Release.At).Seconds())
+	}
+	return c.String() + ", " + dumped
+}
+
+// loadArmSteps is one arm's c-same-decisions steps, by the arm's name.
+type loadArmSteps struct {
+	name  string
+	steps []loadStepReport
+}
+
+// catchUpSettleResult leaves a result not run where any of arms ran no catch-up step or its
+// catch-up step cannot be compared (catchUpUnsettled), naming each such arm and why ahead of the
+// reason the result had. It always reports each of arms' catch-up evidence (catchUpReading), and
+// otherwise keeps the result's outcome and reason: where every arm's catch-up settled before its
+// dump, a difference of the dumps still fails.
+func catchUpSettleResult(outcome, reason string, arms ...loadArmSteps) (string, string) {
+	var unsettled, readings []string
+	for _, arm := range arms {
+		n := slices.IndexFunc(arm.steps, func(s loadStepReport) bool { return s.Name == loadCatchUpStep })
+		if n < 0 {
+			unsettled = append(unsettled, arm.name+": ran no "+loadCatchUpStep+" step")
+			readings = append(readings, arm.name+": no step")
+			continue
+		}
+		if why := catchUpUnsettled(arm.steps[n]); why != "" {
+			unsettled = append(unsettled, arm.name+": "+why)
+		}
+		readings = append(readings, arm.name+": "+catchUpReading(arm.steps[n]))
+	}
+	if len(unsettled) > 0 {
+		outcome, reason = "not-run", fmt.Sprintf("%s not settled before its dump (%s); %s", loadCatchUpStep, strings.Join(unsettled, "; "), reason)
+	}
+	return outcome, reason + "; catch-up " + strings.Join(readings, "; ")
+}
+
+// sameDecisionsSettleResult applies c-same-decisions' settlement rules to one arm's result: the
+// rank waits of both arms (rankSettleResult), then the catch-up evidence the result rests on. The
+// base's result is its own run's, so only the base's catch-up step can leave it not run, and a
+// head that is missing or unsettled never hides the base's own failure; the head's result compares
+// both arms' dumps, so either arm's catch-up step can leave it not run.
+func sameDecisionsSettleResult(arm, outcome, reason string, base, head []loadStepReport) (string, string) {
+	outcome, reason = rankSettleResult(outcome, reason, base, head)
+	if arm == "base" {
+		return catchUpSettleResult(outcome, reason, loadArmSteps{"base", base})
+	}
+	return catchUpSettleResult(outcome, reason, loadArmSteps{"base", base}, loadArmSteps{"head", head})
 }
 
 // admissionDiff names up to three differing paths between two admission dumps on one line, never
@@ -800,6 +1088,66 @@ func notStoredResult(outcome, reason string, notStored int) (string, string) {
 	return "not-run", fmt.Sprintf("the daemon's log holds %d %q line(s), each a Dispatch event dropped unapplied; %s", notStored, loadNotStoredMsg, reason)
 }
 
+// loadHold is one line of the roots a reconcile holds back (loadHoldMsg): how many, the stream
+// position the Dispatch consumer must reach to release them, and its ack floor when they were held.
+type loadHold struct {
+	At       time.Time `json:"at"`
+	Count    int       `json:"count"`
+	Target   int64     `json:"target"`
+	AckFloor int64     `json:"ackFloor"`
+}
+
+func (l loadLine) hold() (loadHold, error) {
+	h := loadHold{At: l.Time}
+	err := l.fields(map[string]any{"count": &h.Count, "target": &h.Target, "ack_floor": &h.AckFloor})
+	return h, err
+}
+
+// loadRelease is one line of the release of the held roots (loadReleaseMsg): how many, the Dispatch
+// consumer's ack floor and whether it was idle, and how many roots the release's pass admitted.
+type loadRelease struct {
+	At       time.Time `json:"at"`
+	Count    int       `json:"count"`
+	AckFloor int64     `json:"ackFloor"`
+	Idle     bool      `json:"idle"`
+	Admitted int       `json:"admitted"`
+}
+
+func (l loadLine) release() (loadRelease, error) {
+	r := loadRelease{At: l.Time}
+	err := l.fields(map[string]any{"count": &r.Count, "ack_floor": &r.AckFloor, "idle": &r.Idle, "admitted": &r.Admitted})
+	return r, err
+}
+
+// reaches says whether the consumer's position the release read reaches target, by the daemon's
+// own rule (intake.DispatchConsumerPosition's Reached): an ack floor at or past it, or an idle
+// consumer.
+func (r loadRelease) reaches(target int64) bool {
+	return intake.DispatchConsumerPosition{AckFloorStream: r.AckFloor, Idle: r.Idle}.Reached(target)
+}
+
+// catchUpLines is the hold and the release of the boot that began at booted, read from the hold and
+// release lines of a daemon's log: the first hold line at or after booted, and the first release
+// line after that hold whose position reaches the hold's target. Either is nil where the lines
+// hold none, and so a release whose hold came before booted, an earlier boot's, is never this
+// boot's. Admission releases every root it holds at once, at a target no lower than any hold's
+// (admit's holdDeferred), so a hold line that repeats, or a later hold before the release, does
+// not move which release released the first hold's roots.
+func catchUpLines(holds []loadHold, releases []loadRelease, booted time.Time) (*loadHold, *loadRelease) {
+	n := slices.IndexFunc(holds, func(h loadHold) bool { return !h.At.Before(booted) })
+	if n < 0 {
+		return nil, nil
+	}
+	hold := &holds[n]
+	for n := range releases {
+		r := &releases[n]
+		if r.At.After(hold.At) && r.reaches(hold.Target) {
+			return hold, r
+		}
+	}
+	return hold, nil
+}
+
 // loadLog is what the rig reads of a daemon's log: each line of a kind it reads, in the log's order,
 // and whether the daemon wrote the rank fallback.
 type loadLog struct {
@@ -817,6 +1165,8 @@ type loadLog struct {
 	OpenedRuns    []loadOpenedRuns
 	Repairs       []loadCutoverRepair
 	NotStored     []loadNotStored
+	Holds         []loadHold
+	Releases      []loadRelease
 	RankFallbacks int
 	// Other counts the lines of every other message, which the rig reads nothing of.
 	Other int
@@ -891,6 +1241,16 @@ func (g *loadLog) add(line loadLine) error {
 		var n loadNotStored
 		if n, err = line.notStored(); err == nil {
 			g.NotStored = append(g.NotStored, n)
+		}
+	case loadHoldMsg:
+		var h loadHold
+		if h, err = line.hold(); err == nil {
+			g.Holds = append(g.Holds, h)
+		}
+	case loadReleaseMsg:
+		var r loadRelease
+		if r, err = line.release(); err == nil {
+			g.Releases = append(g.Releases, r)
 		}
 	default:
 		switch {
@@ -1081,7 +1441,7 @@ func readEveryLine(t *testing.T, name string) loadLog {
 	}
 	read := len(log.Passes) + len(log.OwedFailures) + len(log.Completions) + len(log.Behind) + len(log.ListenerOld) +
 		len(log.Stages) + len(log.Refreshes) + len(log.TurnHolds) + len(log.RankReads) + len(log.ConfirmFails) + len(log.Waits) + len(log.OpenedRuns) + len(log.Repairs) +
-		len(log.NotStored)
+		len(log.NotStored) + len(log.Holds) + len(log.Releases)
 	if log.Other != 0 || log.RankFallbacks != 0 || read != lines {
 		t.Fatalf("%s: read %d of its %d lines (%d of another kind, %d rank fallbacks)", name, read, lines, log.Other, log.RankFallbacks)
 	}
@@ -1556,4 +1916,262 @@ func TestTheLoadRigDoesNotJudgeStepsWhoseRankWaitReachedItsBound(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The rig reads each boot's catch-up hold and its release from both arms' real lines of a measured
+// c-same-decisions run (catch-up-lines.jsonl): the base's catch-up boot held 401 roots at target 5
+// and released them, and a later hold of 400 roots at target 6 was released in turn; the head's
+// catch-up boot logged its hold twice before its one release. It pairs a boot's first hold with the
+// first release after it that reaches the hold's target, and takes no release whose hold came
+// before the boot, nor one not yet logged.
+func TestTheLoadRigReadsCatchUpHoldAndRelease(t *testing.T) {
+	t.Parallel()
+	at := func(clock string) time.Time {
+		parsed, err := time.Parse(time.RFC3339Nano, "2026-12-11T"+clock+"Z")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parsed
+	}
+	log := readEveryLine(t, "catch-up-lines.jsonl")
+	wantHolds := []loadHold{
+		{At: at("02:14:16.681073402"), Count: 401, Target: 5, AckFloor: 4},
+		{At: at("02:16:17.171445874"), Count: 400, Target: 6, AckFloor: 5},
+		{At: at("02:29:40.253816355"), Count: 401, Target: 5, AckFloor: 4},
+		{At: at("02:29:59.074063765"), Count: 401, Target: 5, AckFloor: 4},
+	}
+	wantReleases := []loadRelease{
+		{At: at("02:16:06.76625851"), Count: 401, AckFloor: 5, Idle: true},
+		{At: at("02:16:31.276424576"), Count: 400, AckFloor: 6, Idle: true},
+		{At: at("02:31:29.115776912"), Count: 401, AckFloor: 5, Idle: true},
+	}
+	if len(log.Holds) != len(wantHolds) || len(log.Releases) != len(wantReleases) {
+		t.Fatalf("holds %+v and releases %+v, want the fixture's %d and %d", log.Holds, log.Releases, len(wantHolds), len(wantReleases))
+	}
+	for n, want := range wantHolds {
+		if got := log.Holds[n]; !got.At.Equal(want.At) || got.Count != want.Count || got.Target != want.Target || got.AckFloor != want.AckFloor {
+			t.Errorf("hold %d = %+v, want %+v", n, got, want)
+		}
+	}
+	for n, want := range wantReleases {
+		if got := log.Releases[n]; !got.At.Equal(want.At) || got.Count != want.Count || got.AckFloor != want.AckFloor || got.Idle != want.Idle ||
+			got.Admitted != want.Admitted {
+			t.Errorf("release %d = %+v, want %+v", n, got, want)
+		}
+	}
+	for _, row := range []struct {
+		name                  string
+		since                 time.Time
+		releases              []loadRelease
+		wantHold, wantRelease int
+	}{
+		// The catch-up step's beginning on each arm, from that run's reports: its boot began after it.
+		{"the base's catch-up boot", at("02:13:24.70461129"), log.Releases, 0, 0},
+		{"the head's catch-up boot, whose hold line repeats", at("02:28:48.939201881"), log.Releases, 2, 2},
+		// The base's next step's beginning: after its catch-up dump, and before that catch-up's
+		// release at 02:16:06, whose hold came earlier and so is not taken, and its later hold at 02:16:17.
+		{"a later hold of the base's boot, after the catch-up's release", at("02:16:02.276741336"), log.Releases, 1, 1},
+		// The head's lines as they stood at its catch-up dump: its hold, and no release yet.
+		{"the head's catch-up boot before its release", at("02:28:48.939201881"), log.Releases[:2], 2, -1},
+		// The head's catch-up dump, after its hold lines and before its release.
+		{"a release whose hold came before the boot", at("02:31:24.981044787"), log.Releases, -1, -1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hold, release := catchUpLines(log.Holds, row.releases, row.since)
+			if row.wantHold < 0 && hold != nil || row.wantHold >= 0 && (hold == nil || !hold.At.Equal(log.Holds[row.wantHold].At)) {
+				t.Errorf("hold = %+v, want hold %d of the fixture (-1 for none)", hold, row.wantHold)
+			}
+			if row.wantRelease < 0 && release != nil || row.wantRelease >= 0 && (release == nil || !release.At.Equal(log.Releases[row.wantRelease].At)) {
+				t.Errorf("release = %+v, want release %d of the fixture (-1 for none)", release, row.wantRelease)
+			}
+		})
+	}
+}
+
+// The captured catch-up rows have equal dumps and a current rank, but their releases came
+// after their dumps and their root is absent. No successful evidence is added to those rows.
+// Built rows separately exercise valid settlement, missing or misattributed evidence, bounds, a
+// release read with no dump, and decision differences that must still fail after both arms
+// settle; the base's own result rests on its own catch-up step alone, while the head's comparison
+// is not run where either arm's is incomplete.
+func TestTheLoadRigRequiresCatchUpReleaseBeforeComparing(t *testing.T) {
+	t.Parallel()
+	var captured struct {
+		Base loadStepReport `json:"base"`
+		Head loadStepReport `json:"head"`
+	}
+	if err := json.Unmarshal(loadFixture(t, "catch-up-steps.json"), &captured); err != nil {
+		t.Fatalf("decode catch-up-steps.json: %v", err)
+	}
+	log := readEveryLine(t, "catch-up-lines.jsonl")
+	judge := func(base, head loadStepReport) (string, string) {
+		outcome, reason := "pass", "the dumps are equal"
+		if diff := dumpDiff(base.Dump, head.Dump); diff != "" {
+			outcome, reason = "fail", diff
+		}
+		return sameDecisionsSettleResult("head", outcome, reason, []loadStepReport{base}, []loadStepReport{head})
+	}
+
+	t.Run("the captured rows", func(t *testing.T) {
+		t.Parallel()
+		base, head := captured.Base, captured.Head
+		if diff := dumpDiff(base.Dump, head.Dump); diff != "" {
+			t.Fatalf("the captured dumps differ: %s", diff)
+		}
+		for _, step := range []loadStepReport{base, head} {
+			var admission struct {
+				Rank struct {
+					Unread json.RawMessage `json:"unread"`
+				} `json:"rank"`
+				Waiting []string `json:"waiting"`
+			}
+			if err := json.Unmarshal(step.Dump.Admission, &admission); err != nil {
+				t.Fatal(err)
+			}
+			line, _ := rootInDump(step.Dump, step.Note)
+			if step.Name != loadCatchUpStep || step.Note != "ACME-4005" || line != "" || slices.Contains(admission.Waiting, step.Note) ||
+				step.RankBound || step.RankSettled != 0 || string(admission.Rank.Unread) != "null" || step.CatchUp != nil {
+				t.Fatalf("capture lost its absent root, current rank or missing evidence: %+v", step)
+			}
+		}
+		if outcome, reason := judge(base, head); outcome != "not-run" {
+			t.Errorf("captured rows judged %s: %s", outcome, reason)
+		}
+
+		// The reports record no boot start or hold observations, so the step's beginning, before
+		// its stop and second boot, bounds the search: the actual hold and release lines that second
+		// boot logged after it expose the late releases.
+		logged := func(step loadStepReport) loadStepReport {
+			hold, release := catchUpLines(log.Holds, log.Releases, step.Began)
+			if hold == nil || release == nil || !release.At.After(step.Dumped) {
+				t.Fatalf("capture does not show the late release: hold %+v, release %+v, dumped %s", hold, release, step.Dumped)
+			}
+			step.CatchUp = &loadCatchUp{Root: step.Note, Boot: 2, Booted: step.Began, Hold: hold, Release: release}
+			return step
+		}
+		if outcome, reason := judge(logged(base), logged(head)); outcome != "not-run" {
+			t.Errorf("captured rows with their actual late releases judged %s: %s", outcome, reason)
+		}
+	})
+
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	sec := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	waiting := loadDump{Issues: []string{"ACME-4005 admitted todo ACME-4005 slot=false hold= held_from= awaiting="},
+		Admission: json.RawMessage(`{"rank":{"unread":null},"waiting":["ACME-4005"]}`)}
+	slotted := loadDump{Issues: []string{"ACME-4005 admitted in_progress ACME-4005 slot=true hold= held_from= awaiting="},
+		Admission: json.RawMessage(`{"rank":{"unread":null},"waiting":[]}`)}
+	settled := func() loadStepReport {
+		return loadStepReport{Name: loadCatchUpStep, Began: sec(0), Dumped: sec(150), Dump: waiting, Note: "ACME-4005",
+			CatchUp: &loadCatchUp{Root: "ACME-4005", EventID: "dispatch-1", Seq: 1, Target: 5, Boot: 2, Booted: sec(5),
+				Hold:            &loadHold{At: sec(55), Count: 401, Target: 5, AckFloor: 4},
+				HeldRoot:        &loadHeldRoot{At: sec(75), Seq: 1, Status: "todo", Labels: []string{"legion"}},
+				ReadBackBlocked: sec(71), ReadBackReleased: sec(76),
+				Release: &loadRelease{At: sec(110), Count: 401, AckFloor: 5, Idle: true}, RootState: rootWaiting, RootRead: sec(111),
+				HoldWaited: 5 * time.Second, Waited: 35 * time.Second}}
+	}
+	for _, row := range []struct {
+		name string
+		edit func(base, head *loadStepReport)
+		want string
+	}{
+		{"settled equal dumps", func(_, _ *loadStepReport) {}, "pass"},
+		{"settled slotted roots", func(base, head *loadStepReport) {
+			base.Dump, head.Dump = slotted, slotted
+			base.CatchUp.RootState, head.CatchUp.RootState = rootSlotted, rootSlotted
+		}, "pass"},
+		{"settled different slots", func(_, head *loadStepReport) { head.Dump, head.CatchUp.RootState = slotted, rootSlotted }, "fail"},
+		{"settled different tree decision", func(_, head *loadStepReport) {
+			head.Dump.Issues = []string{"ACME-4005 admitted todo ACME-255 slot=false hold= held_from= awaiting="}
+		}, "fail"},
+		{"settled different rank", func(_, head *loadStepReport) {
+			head.Dump.Admission = json.RawMessage(`{"rank":{"order":["ACME-4005"],"unread":null},"waiting":["ACME-4005"]}`)
+		}, "fail"},
+		{"idle release below target", func(_, head *loadStepReport) { head.CatchUp.Release.AckFloor = 4 }, "pass"},
+		{"base evidence missing", func(base, _ *loadStepReport) { base.CatchUp = nil }, "not-run"},
+		{"head hold missing", func(_, head *loadStepReport) { head.CatchUp.Hold = nil }, "not-run"},
+		{"release missing", func(_, head *loadStepReport) { head.CatchUp.Release = nil }, "not-run"},
+		{"release before hold", func(_, head *loadStepReport) { head.CatchUp.Release.At = sec(54) }, "not-run"},
+		{"release at dump", func(_, head *loadStepReport) { head.CatchUp.Release.At = head.Dumped }, "not-run"},
+		{"release after dump", func(_, head *loadStepReport) { head.CatchUp.Release.At = sec(151) }, "not-run"},
+		{"boot before step", func(_, head *loadStepReport) { head.CatchUp.Booted = sec(-1) }, "not-run"},
+		{"hold before boot", func(_, head *loadStepReport) { head.CatchUp.Hold.At = sec(4) }, "not-run"},
+		{"another root", func(_, head *loadStepReport) { head.CatchUp.Root = "ACME-4004" }, "not-run"},
+		{"another target", func(_, head *loadStepReport) { head.CatchUp.Target = 6 }, "not-run"},
+		{"release below target and not idle", func(_, head *loadStepReport) {
+			head.CatchUp.Release.AckFloor, head.CatchUp.Release.Idle = 4, false
+		}, "not-run"},
+		{"held listing missing", func(_, head *loadStepReport) { head.CatchUp.HeldRoot = nil }, "not-run"},
+		{"held listing of another sequence", func(_, head *loadStepReport) { head.CatchUp.HeldRoot.Seq++ }, "not-run"},
+		{"root already recorded at hold", func(_, head *loadStepReport) { head.CatchUp.HeldRoot.Recorded = true }, "not-run"},
+		{"event already applied at hold", func(_, head *loadStepReport) { head.CatchUp.HeldRoot.EventApplied = true }, "not-run"},
+		{"no blocked read-back", func(_, head *loadStepReport) { head.CatchUp.ReadBackBlocked = time.Time{} }, "not-run"},
+		{"read-back opened before observing held root", func(_, head *loadStepReport) { head.CatchUp.ReadBackReleased = sec(74) }, "not-run"},
+		{"root read before release", func(_, head *loadStepReport) { head.CatchUp.RootRead = sec(100) }, "not-run"},
+		{"bound reached despite later evidence", func(_, head *loadStepReport) {
+			head.CatchUp.Waited, head.CatchUp.Bound = loadCatchUpBound, true
+		}, "not-run"},
+		{"hold wait bound without a dump", func(_, head *loadStepReport) {
+			head.Dumped, head.Dump = time.Time{}, loadDump{}
+			head.CatchUp.HoldWaited, head.CatchUp.Bound = loadCatchUpBound, true
+			head.CatchUp.HeldRoot, head.CatchUp.Release = nil, nil
+		}, "not-run"},
+		{"release read but root state bound without a dump", func(_, head *loadStepReport) {
+			head.Dumped, head.Dump = time.Time{}, loadDump{}
+			head.CatchUp.RootState, head.CatchUp.RootRead = "", time.Time{}
+			head.CatchUp.Waited, head.CatchUp.Bound = loadCatchUpBound, true
+		}, "not-run"},
+		{"root absent from equal dumps", func(base, head *loadStepReport) {
+			base.Dump, head.Dump = loadDump{}, loadDump{}
+		}, "not-run"},
+		{"root neither slotted nor waiting", func(base, head *loadStepReport) {
+			base.Dump.Admission = json.RawMessage(`{"rank":{"unread":null},"waiting":[]}`)
+			head.Dump = base.Dump
+		}, "not-run"},
+		{"no catch-up step", func(_, head *loadStepReport) { head.Name = "a-slot-released" }, "not-run"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			base, head := settled(), settled()
+			row.edit(&base, &head)
+			if outcome, reason := judge(base, head); outcome != row.want {
+				t.Errorf("judged %s, want %s: %s", outcome, row.want, reason)
+			}
+		})
+	}
+	t.Run("a release read with no dump names no zero time", func(t *testing.T) {
+		t.Parallel()
+		head := settled()
+		head.Dumped, head.Dump = time.Time{}, loadDump{}
+		head.CatchUp.RootState, head.CatchUp.RootRead = "", time.Time{}
+		head.CatchUp.Waited, head.CatchUp.Bound = loadCatchUpBound, true
+		why := catchUpUnsettled(head)
+		if !strings.Contains(why, "the release at 2026-01-01T00:01:50Z was read, but the step took no dump") {
+			t.Errorf("catchUpUnsettled = %q, want the release read and no dump named", why)
+		}
+		if outcome, reason := judge(settled(), head); outcome != "not-run" || strings.Contains(reason, "0001-01-01") {
+			t.Errorf("judged %s %q, want not-run naming no zero time", outcome, reason)
+		}
+	})
+	t.Run("each arm's result rests on the catch-up steps it compares", func(t *testing.T) {
+		t.Parallel()
+		unsettled := settled()
+		unsettled.CatchUp.Release = nil
+		for _, row := range []struct {
+			name, arm, outcome string
+			base, head         []loadStepReport
+			want               string
+		}{
+			{"a settled base's failure, the head missing", "base", "fail", []loadStepReport{settled()}, nil, "fail"},
+			{"a settled base's failure, the head unsettled", "base", "fail", []loadStepReport{settled()}, []loadStepReport{unsettled}, "fail"},
+			{"an unsettled base's own result", "base", "pass", []loadStepReport{unsettled}, []loadStepReport{settled()}, "not-run"},
+			{"the head's comparison, the head missing", "head", "pass", []loadStepReport{settled()}, nil, "not-run"},
+			{"the head's comparison, the head unsettled", "head", "pass", []loadStepReport{settled()}, []loadStepReport{unsettled}, "not-run"},
+			{"the head's comparison, the base unsettled", "head", "pass", []loadStepReport{unsettled}, []loadStepReport{settled()}, "not-run"},
+		} {
+			if outcome, reason := sameDecisionsSettleResult(row.arm, row.outcome, "the rule's reason", row.base, row.head); outcome != row.want {
+				t.Errorf("%s: judged %s, want %s: %s", row.name, outcome, row.want, reason)
+			}
+		}
+	})
 }
