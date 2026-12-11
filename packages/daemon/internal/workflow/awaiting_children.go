@@ -249,24 +249,30 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, from
 		}
 	}
 	// Nothing asks again during the wait (no merge forward stands in awaiting_children, which is on
-	// no task's line, classify.MergeForwardStands), and the return asks for none: a conflict still there fails the
-	// tester's merge with the base, and the implementer merges forward once GitHub reads the pull
-	// request CONFLICTING (R10). The merge forward the clear drops on the pull request of s's task
-	// (pullRequestTask) is named to the role it was asked of where it was the open ask of the head
+	// no task's line, classify.MergeForwardStands), and the return asks for none: a conflict still
+	// there fails the tester's merge with the base, and the implementer merges forward once GitHub
+	// reads the pull request CONFLICTING (R10). The merge forward the clear drops on the pull
+	// request of s's task, the one its run names, ended or not, and before any run its first row
+	// (ownAmong), is named to the role it was asked of where it was the open ask of the head
 	// (record.OpenMergeForward) and not withdrawn, as withdrawnBy reads it: the implementer for an
 	// ask made before merging, and the merger for one made in merging that a move back out of
 	// merging left in the record. The phase the issue stands in does not decide it, as it decides
-	// record.MergeForwardOwedAt, since a merger moved back may still be at work on it. Where the
-	// issue waits, the asks the clear drops on the pull requests of the other tasks are named to
-	// nobody: their queued rows end undelivered, as every row of a waiting parent's does. Where
-	// another task runs, its pull request keeps its ask.
+	// record.MergeForwardOwedAt, since a merger moved back may still be at work on it. The clear
+	// drops the ask of every pull request of s's task (pullRequestTask). Where the issue waits, the
+	// asks the clear drops on the pull requests of the other tasks are named to nobody: their queued
+	// rows end undelivered, as every row of a waiting parent's does. Where another task runs, its
+	// pull request keeps its ask.
 	owned := s.pullRequestTask()
 	cleared, err := e.clearMergeForwardWhere(ctx, tx, issue.Key, func(pr record.PullRequest) bool { return waits || pr.Task == owned })
 	if err != nil {
 		return err
 	}
 	var dropped *record.DroppedMergeForward
-	if before := pullRequestOfTaskIn(cleared, s.pullRequestTask()); before != nil {
+	before, err := e.ownAmong(ctx, tx, s, cleared)
+	if err != nil {
+		return err
+	}
+	if before != nil {
 		if asked, open := record.OpenMergeForward(*before); open && !asked.Withdrawn {
 			dropped = &record.DroppedMergeForward{Head: asked.Head, Base: asked.Base, Role: asked.Asked()}
 		}
@@ -626,10 +632,11 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	// The task whose step the stop holds is the one that stands where the issue stands
 	// (standingScope), and the phase, the pull request, the entry R9's exemption reads and the role
 	// whose step the stop ends are that task's: the phase it stands at (TaskScope.at), its pull
-	// request's row alone among each task's (pullRequestOfTaskIn), the issue's own for a plan of one
-	// task and a run with no plan rows, the entry of its step's role (samePhaseExempt), and that role
-	// (Walk.endingRole), which the undelivered start, the retirement, the stopped worker's claim and
-	// the phase-ended message each name. The first step that runs at the issue's phase
+	// request's row alone, the one the run of the place it stands at names, an ended run's too,
+	// and before any run its own among each task's (scopePullRequestRow), the issue's own for a plan
+	// of one task and a run with no plan rows, the entry of its step's role (samePhaseExempt), and
+	// that role (Walk.endingRole), which the undelivered start, the retirement, the stopped worker's
+	// claim and the phase-ended message each name. The first step that runs at the issue's phase
 	// (record.Issue.RunningAt) can be another task's, held, which the scope passes over.
 	s, err := e.standingScope(ctx, tx, issue)
 	if err != nil {
@@ -641,11 +648,10 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	if !record.OpenChildHolds(stands) || !unboundChildrenHold(s.plan) {
 		return false, nil
 	}
-	prs, err := e.store.TaskPullRequestRows(ctx, tx, issue.Key)
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return false, err
 	}
-	pr := pullRequestOfTaskIn(prs, s.pullRequestTask())
 	if record.IssueMerged(pr) {
 		return false, nil
 	}
@@ -894,11 +900,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return err
 	}
-	prs, err := e.store.TaskPullRequestRows(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	if err := e.goBack(ctx, tx, &c, prs); err != nil {
+	if err := e.goBack(ctx, tx, &c); err != nil {
 		return err
 	}
 	// The issue is written once, after the owner is moved back: where its tasks put it
@@ -986,15 +988,15 @@ func (c childrenBack) prMerged() bool {
 	return record.IssueMerged(c.pr)
 }
 
-// ownerStart is the start issue's wait on its open Dispatch children holds (record.Issue.ChildrenWait)
-// on the scope of its owner (record.ChildrenWait.Owner), the task of the plan at the issue's
-// generation whose stored identity the wait names and which stands in the wait
-// (record.Issue.WaitHolds), its pull request its own (pullRequestOfTaskIn), which the return out of
-// awaiting_children sends (ReturnFromChildren). The owner alone holds the start: no other task, one
-// at the same phase or of the same name at another generation among them, takes it. A wait whose
-// plan holds no such owner, a plan gone or the task removed or moved elsewhere, is refused, naming
-// the owner, before the return writes anything: the return guesses no task, and nothing changes
-// until the record is mended.
+// ownerStart is the start issue's wait on its open Dispatch children holds
+// (record.Issue.ChildrenWait) on the scope of its owner (record.ChildrenWait.Owner), the task of
+// the plan at the issue's generation whose stored identity the wait names and which stands in the
+// wait (record.Issue.WaitHolds), which the return out of awaiting_children sends
+// (ReturnFromChildren); its pull request is read by the return (goBack). The owner alone holds the
+// start: no other task, one at the same phase or of the same name at another generation among
+// them, takes it. A wait whose plan holds no such owner, a plan gone or the task removed or moved
+// elsewhere, is refused, naming the owner, before the return writes anything: the return guesses
+// no task, and nothing changes until the record is mended.
 func (e *Engine) ownerStart(ctx context.Context, tx pgx.Tx, issue record.Issue) (childrenBack, error) {
 	wait := *issue.ChildrenWait
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
@@ -1010,17 +1012,19 @@ func (e *Engine) ownerStart(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 }
 
 // goBack takes the task of c back from awaiting_children to where the return takes the start c
-// holds (ReturnFromChildren), and composes what the return starts there, prs being every pull
-// request of the issue's tasks (record.Store.TaskPullRequestRows). It moves the task and fills in
-// its pull request, role and task, or marks a step whose role the deployment no longer defines
-// (childrenBack.lost). It writes no status and stops no task: ReturnFromChildren writes the issue
-// and its status once, and then stops that task (stopLostRole).
-func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack, prs []record.PullRequest) error {
+// holds (ReturnFromChildren), and composes what the return starts there. It moves the task and
+// fills in its pull request, role and task, or marks a step whose role the deployment no longer
+// defines (childrenBack.lost). It writes no status and stops no task: ReturnFromChildren writes the
+// issue and its status once, and then stops that task (stopLostRole).
+func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack) error {
 	s, held := c.back, c.held
-	// The pull request the return reads is that of the task whose start it sends: its row alone
-	// among each task's (pullRequestOfTaskIn), the issue's own for a plan of one task and a run with
-	// no plan rows.
-	c.pr = pullRequestOfTaskIn(prs, s.pullRequestTask())
+	// The pull request the return reads is that of the task whose start it sends: the one its
+	// applicable run names, the run of the held place that ended with the wait included, and before
+	// any run its own row among each task's (scopePullRequestRow).
+	var err error
+	if c.pr, err = e.scopePullRequestRow(ctx, tx, s); err != nil {
+		return err
+	}
 	w := s.walk
 	back := s
 	back.issue.SetChildrenWait(nil)

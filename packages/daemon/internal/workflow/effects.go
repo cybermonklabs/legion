@@ -34,26 +34,54 @@ import (
 // moves the issue on in the transaction that records it, so an issue standing in accepting is
 // always still waiting for it; every other phase ends with its worker's completion, which moves
 // the issue too. A recorded completion answers nothing here: the merger's is recorded and moves no
-// issue. The pull request's state is what it reads, so it reads the row alone
-// (record.Store.MergePullRequestRow), and of a merge in hand the links of the issue's set, under
-// the configured renames.
+// issue. The pull request's state is what it reads, so it reads the row alone: the one the run of
+// the merging task's place names, an ended run's too, and, where that place has no run yet, the
+// row the record ranks for the merge (record.Store.MergeRunPullRequestRow); and of a merge in hand
+// the links of the issue's set, under the configured renames.
 func PhaseFinished(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue record.Issue) (bool, error) {
-	pr, err := phaseFinishedBy(ctx, store, renames, tx, issue.Key, issue.Phase)
+	pr, err := phaseFinishedByRun(ctx, store, renames, tx, issue.Key, issue.Phase)
 	return pr != nil, err
 }
 
 // phaseFinishedBy is the pull request whose merge finished the phase at of the issue keyed key by
-// PhaseFinished's rule, under renames, read once, nil where that phase is not finished: for a
-// reader that needs the row as well as the answer, as a carried root's start reads where that
-// merge went (ArchitectStartOf), and for a reader that asks it of a phase the issue's copy does not
-// name yet, the step it is about to start (startAgent, recordUpgradedMerge).
+// PhaseFinished's rule, under renames, read once, nil where that phase is not finished, for a
+// reader that asks it of a phase the issue's copy does not name yet, the step it is about to start
+// before any run of it has (startAgent, recordUpgradedMerge): it reads the row the record ranks for
+// the merge (record.Store.MergePullRequestRow).
 func phaseFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key string, at phase.Phase) (*record.PullRequest, error) {
 	if at != phase.Merging {
 		return nil, nil
 	}
 	pr, err := store.MergePullRequestRow(ctx, tx, key)
-	if err != nil || !record.MergedInMerging(pr, at) {
+	if err != nil {
 		return nil, err
+	}
+	return mergeFinishedBy(ctx, store, renames, tx, key, pr)
+}
+
+// phaseFinishedByRun is phaseFinishedBy for a reader of a step of the issue keyed key that has a
+// run, as a carried root's start reads where that merge went (ArchitectStartOf), the ready of a
+// worker (readyWorkerTask), a silence (PhaseWorkerOwedTurn) and the boot's and the promotion's
+// passes over the issues at work (PhaseFinished): the merge it judges is the pull request the run
+// of the merging task's place names, an ended run's too, and, where that place has no run of the
+// issue's generation, the row phaseFinishedBy reads (record.Store.MergeRunPullRequestRow).
+func phaseFinishedByRun(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key string, at phase.Phase) (*record.PullRequest, error) {
+	if at != phase.Merging {
+		return nil, nil
+	}
+	pr, err := store.MergeRunPullRequestRow(ctx, tx, key)
+	if err != nil {
+		return nil, err
+	}
+	return mergeFinishedBy(ctx, store, renames, tx, key, pr)
+}
+
+// mergeFinishedBy is pr, the merge row phaseFinishedBy or phaseFinishedByRun read for the issue
+// keyed key standing in merging, where it finished merging: merged (record.MergedInMerging) with no
+// pull request of the issue's set holding its close (setHolds); nil otherwise.
+func mergeFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key string, pr *record.PullRequest) (*record.PullRequest, error) {
+	if !record.MergedInMerging(pr, phase.Merging) {
+		return nil, nil
 	}
 	holds, err := setHolds(ctx, store, renames, tx, key)
 	if err != nil || len(holds) > 0 {
@@ -187,14 +215,14 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 // PhaseWorkerOwedTurn is whether the worker of a step of issue, at phase current of its selected
 // task and whose row is row (the role's row where that task stands, read on its scope: phaseRowOn),
 // is still owed a turn, the half of a silence only the store can answer: false for a phase whose
-// terminating fact has arrived (phaseFinishedBy, under renames) and for a role whose completion of
-// this phase entry the workflow accepted (row's CompletedAt, which the next phase's start clears in
-// clearHandoff). Both the phase and the row are the selected task's, never another task's standing
-// or the role's row now across the issue.
+// terminating fact has arrived (phaseFinishedByRun, under renames) and for a role whose completion
+// of this phase entry the workflow accepted (row's CompletedAt, which the next phase's start
+// clears in clearHandoff). Both the phase and the row are the selected task's, never another
+// task's standing or the role's row now across the issue.
 func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue record.Issue, current phase.Phase,
 	row record.PhaseRow,
 ) (bool, error) {
-	finished, err := phaseFinishedBy(ctx, store, renames, tx, issue.Key, current)
+	finished, err := phaseFinishedByRun(ctx, store, renames, tx, issue.Key, current)
 	if err != nil || finished != nil {
 		return false, err
 	}
@@ -641,8 +669,10 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 // done, which holds no place in the line of an issue's plan, has no standing to name. s is the
 // scope of the started task as its caller read it, after any move of its task (moveTask), which the
 // standing and the entry read in place of a read of their own: a transition reads its walk once.
-// pull is the pull request of s's task as the caller read it (readPull), or none read (the zero
-// taskPull), which the standing names and reads only where none was read (taskPull).
+// pull is the pull request of s's task as the caller read it (readPull), none named at a task's
+// first start (firstStartPull), or none read (the zero taskPull), which the start reads once
+// (readTaskPull): the standing names that row and the step's record starts at its head (enter,
+// startStep), with no second read of it.
 //
 // It is the one place a phase worker's step starts, and an agent does one step at a time: where
 // the step's agent does a step of another task, or a step of another task has waited for it since
@@ -689,11 +719,14 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if waits {
 		return e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, begun)
 	}
+	if pull, err = e.readTaskPull(ctx, tx, s, pull); err != nil {
+		return err
+	}
 	at, err := e.standingPart(ctx, tx, s, nil, pull)
 	if err != nil {
 		return err
 	}
-	entry, sent, err := e.enter(ctx, tx, &s, role, startTaskOf(begun, s.issue, at), begun.StepWaitFrom, begun.StartMovedBack, nil)
+	entry, sent, err := e.enter(ctx, tx, &s, role, startTaskOf(begun, s.issue, at), begun.StepWaitFrom, begun.StartMovedBack, nil, pull)
 	if err != nil {
 		return err
 	}
@@ -1181,7 +1214,7 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 		return false, e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task,
 			record.WaitedStart{StartTask: task, Readmission: readmission})
 	}
-	entry, sent, err := e.enter(ctx, tx, &s, role, task, "", false, nil)
+	entry, sent, err := e.enter(ctx, tx, &s, role, task, "", false, nil, taskPull{})
 	if err != nil {
 		return false, err
 	}
@@ -1726,9 +1759,12 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // (record.ArchitectRow): its raise writes the number one above the row's, its task, the wait and
 // the moment there. s is the scope of the step's task as the caller read it, after any move of its
 // task (moveTask), which only a phase worker's raise reads; EnterArchitect gives the root's no-plan
-// scope, whose walk its raise does not read.
+// scope, whose walk its raise does not read. pull is the pull request of s's task as the caller
+// read it (taskPull), which the run's start names the head of (startStep) with no read of its own
+// where the caller read it; a raise whose caller read none (the zero taskPull) leaves that read to
+// the start, and the architect's raise reads none.
 func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role, work string, from phase.Phase,
-	movedBack bool, awaiting *record.Awaiting,
+	movedBack bool, awaiting *record.Awaiting, pull taskPull,
 ) (int64, string, error) {
 	issue, w := s.issue, s.walk
 	rows, err := e.store.Phases(ctx, tx, issue.Key)
@@ -1809,7 +1845,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	// Every entry a phase worker is handed is the start of a run of its step: a transition's start
 	// and the promotion's start of a mid-phase member (StartPromotedWorker). The run keeps the
 	// entry this start raised (record.RunEntry), the one record of it.
-	if err := e.startStep(ctx, tx, s, step, token, record.RunEntry{Entry: entry, Task: sent, Given: work, From: from, MovedBack: movedBack}); err != nil {
+	if err := e.startStep(ctx, tx, s, step, token, record.RunEntry{Entry: entry, Task: sent, Given: work, From: from, MovedBack: movedBack}, pull); err != nil {
 		return 0, "", err
 	}
 	if token != before && e.cfg.PublishRoleHolders != nil {
@@ -1890,7 +1926,7 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, s TaskScope, rows []
 // is the entry fence (intake.EntryFence), and the architect completes nothing there.
 func (e *Engine) EnterArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, task string, awaiting *record.Awaiting) (int64, error) {
 	scope := noPlanScope(root)
-	entry, _, err := e.enter(ctx, tx, &scope, claim.RoleArchitect, task, "", false, awaiting)
+	entry, _, err := e.enter(ctx, tx, &scope, claim.RoleArchitect, task, "", false, awaiting, taskPull{})
 	return entry, err
 }
 

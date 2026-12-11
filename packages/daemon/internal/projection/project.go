@@ -231,7 +231,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// the issue serves as its own pull request, open or merged, the pull request whose round's wait it
 	// serves where none of its set is open (issuePullRequest), and the one pull request of the set
 	// whose decision is the reviewer's row's (reviewerOn). Each task's own pull request is what that
-	// task's view serves (taskView).
+	// task's view serves (taskView): the one the latest run of the task's place names, an ended run's
+	// too, and, before the place has a run, the one the record ranks for the task.
 	pullRequests, err := in.Store.ProjectionPullRequests(ctx, in.Tx, keys)
 	if err != nil {
 		return api.State{}, err

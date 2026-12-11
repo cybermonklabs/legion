@@ -2439,7 +2439,7 @@ func (s *Postgres) openPullRequestsOnBranch(ctx context.Context, tx pgx.Tx, repo
 
 // queryPullRequestRow is the row query selects alone, with none of what it remembers of its
 // settled heads, nil for no row, marked with readBy, the read that made it (PullRequest.readBy):
-// "" for PullRequestByNumber, which loads that memory next.
+// "" for whole reads, which load that memory next.
 func queryPullRequestRow(ctx context.Context, tx pgx.Tx, readBy, query string, args ...any) (*PullRequest, error) {
 	row, err := scanPullRequest(tx.QueryRow(ctx, query, args...))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -2619,9 +2619,11 @@ type ProjectedPullRequests struct {
 
 // ProjectionPullRequests reads every row of issues in one statement (issueRows) and keeps, of each
 // issue, the pull request of its merge (mergesOf, as PullRequestsOf answers it), the pull requests
-// of its set (setsOf, as PullRequestSetsOf answers it) and each task's own pull request
-// (ownPullRequest, as PullRequestOfTask answers it), by task. An issue with none of the three has
-// no entry, and no issues reads nothing.
+// of its set (setsOf, as PullRequestSetsOf answers it) and each task's own pull request, by task:
+// the one the latest run of the task's place names (taskRunPullRequests, as PullRequestRowOfRun
+// answers it), an ended run's too, and where that place has no run of the issue's generation, the
+// one the ranking chooses (ownPullRequest, as PullRequestOfTask answers it). An issue with none of
+// the three has no entry, and no issues reads nothing.
 func (s *Postgres) ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues []string) (map[string]ProjectedPullRequests, error) {
 	if len(issues) == 0 {
 		return nil, nil
@@ -2632,6 +2634,10 @@ func (s *Postgres) ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues
 		return nil, err
 	}
 	merges, sets := mergesOf(byIssue), setsOf(byIssue)
+	runs, err := taskRunPullRequests(ctx, tx, issues, "", describe)
+	if err != nil {
+		return nil, err
+	}
 	requests := make(map[string]ProjectedPullRequests, len(byIssue))
 	for issue, rows := range byIssue {
 		projected := ProjectedPullRequests{Set: sets[issue]}
@@ -2644,7 +2650,12 @@ func (s *Postgres) ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues
 				continue
 			}
 			read[row.Task] = true
-			at := ownPullRequest(rows, row.Task)
+			var at int
+			if run, ran := runs[issue][row.Task]; ran {
+				at = rowNamed(rows, run)
+			} else {
+				at = ownPullRequest(rows, row.Task)
+			}
 			if at < 0 {
 				continue
 			}
@@ -2661,6 +2672,175 @@ func (s *Postgres) ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues
 	return requests, nil
 }
 
+// taskRunPullRequests is, by issue and task, the pull request the latest run of the task's place
+// names (Run.PullRequest, the run PullRequestRowOfRun reads), of each task of the plan of each of
+// issues at the issue's generation, only that task where only is not "", whose place has a run of
+// that generation, in one statement whatever the number of issues or of tasks, as the read of the
+// handed-off runs finds each task's run (handedOffSQL). A task that has not started stands at no
+// place, and has no run there. A task whose place has no run has no entry, and an entry that is
+// nil is a run that names none.
+func taskRunPullRequests(ctx context.Context, tx pgx.Tx, issues []string, only, describe string) (map[string]map[string]*RunPullRequest, error) {
+	rows, err := tx.Query(ctx, `select plan_tasks.issue, plan_tasks.task, run.pr_repo, run.pr_number
+		from plan_tasks join issues on issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation
+		join lateral (select r.pr_repo, r.pr_number from step_starts r
+			where r.issue = plan_tasks.issue and r.generation = plan_tasks.generation and r.task = plan_tasks.task
+				and r.kind = plan_tasks.running_kind and r.place = plan_tasks.position
+			order by r.starts desc limit 1) run on true
+		where plan_tasks.issue = any($1) and ($2::text = '' or plan_tasks.task = $2) and plan_tasks.running_kind <> ''`, issues, only)
+	if err != nil {
+		return nil, fmt.Errorf("%s: read the pull requests the runs of their tasks name: %w", describe, err)
+	}
+	defer rows.Close()
+	runs := make(map[string]map[string]*RunPullRequest)
+	for rows.Next() {
+		var issue, task string
+		var repo *string
+		var number *int
+		if err := rows.Scan(&issue, &task, &repo, &number); err != nil {
+			return nil, fmt.Errorf("%s: read the pull requests the runs of their tasks name: %w", describe, err)
+		}
+		if runs[issue] == nil {
+			runs[issue] = make(map[string]*RunPullRequest)
+		}
+		var named *RunPullRequest
+		if repo != nil && number != nil {
+			named = &RunPullRequest{Repo: *repo, Number: *number}
+		}
+		runs[issue][task] = named
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("%s: read the pull requests the runs of their tasks name: %w", describe, err)
+	}
+	return runs, nil
+}
+
+// rowNamed is the place among rows of the pull request named, a run's (RunPullRequest.Names), -1
+// where named is nil, a run that names none, or rows hold none of it.
+func rowNamed(rows []pullRequestRow, named *RunPullRequest) int {
+	if named == nil {
+		return -1
+	}
+	for at := range rows {
+		if named.Names(rows[at].Repo, rows[at].Number) {
+			return at
+		}
+	}
+	return -1
+}
+
+// MergeRunPullRequestRow reads the row alone of the own pull request of issue's merging task: the
+// one the latest run of that task's place names at the issue's generation, open or ended
+// (taskRunPullRequests), none where that run names none or the record no longer holds it; where
+// that place has no run of the generation, or the issue has no plan rows, the row
+// MergePullRequestRow ranks for the merge (ownPullRequest). It reads the issue's rows once
+// (issueRows), and the run of the merging task's place only where the plan names a merging task.
+func (s *Postgres) MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
+	describe := fmt.Sprintf("read the merge pull request row of %s by its merging task's run", issue)
+	byIssue, err := issueRows(ctx, tx, []string{issue}, describe, "MergeRunPullRequestRow")
+	if err != nil {
+		return nil, err
+	}
+	rows := byIssue[issue]
+	if len(rows) == 0 || !rows[0].hasMerge {
+		return nil, nil
+	}
+	task := rows[0].mergeTask
+	at, ran := -1, false
+	if !rows[0].noPlan {
+		runs, err := taskRunPullRequests(ctx, tx, []string{issue}, task, describe)
+		if err != nil {
+			return nil, err
+		}
+		var named *RunPullRequest
+		if named, ran = runs[issue][task]; ran {
+			at = rowNamed(rows, named)
+		}
+	}
+	if !ran {
+		at = ownPullRequest(rows, task)
+	}
+	if at < 0 {
+		return nil, nil
+	}
+	pr := rows[at].PullRequest
+	return &pr, nil
+}
+
+// PullRequestOfLatestRun reads whole, with what it remembers of its settled heads, the pull request
+// the latest run of task's place names at task's generation, open or ended, and whether that place
+// has a run there (pullRequestOfLatestRun).
+func (s *Postgres) PullRequestOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error) {
+	describe := fmt.Sprintf("read the pull request of the latest run of task %q of %s at %s %d", task.id, task.issue, place.Kind, place.Position)
+	if task.zero() {
+		return nil, false, fmt.Errorf("%s: %w", describe, errNoTask)
+	}
+	return pullRequestOfLatestRun(ctx, tx, task, place, describe, "")
+}
+
+// PullRequestRowOfLatestRun reads what PullRequestOfLatestRun reads, as its row alone.
+func (s *Postgres) PullRequestRowOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error) {
+	describe := fmt.Sprintf("read the pull request row of the latest run of task %q of %s at %s %d", task.id, task.issue, place.Kind, place.Position)
+	if task.zero() {
+		return nil, false, fmt.Errorf("%s: %w", describe, errNoTask)
+	}
+	return pullRequestOfLatestRun(ctx, tx, task, place, describe, "PullRequestRowOfLatestRun")
+}
+
+// LatestRunPullRequest reads only the stored pull request identity of the latest run of task's
+// place at task's generation (Run.PullRequest), open or ended, and whether that place has a run.
+// It decodes no run record and reads no pull request row, for a caller that already holds the
+// rows to select among (workflowRuntime's issueRecord).
+func (s *Postgres) LatestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*RunPullRequest, bool, error) {
+	describe := fmt.Sprintf("read the pull request identity of the latest run of task %q of %s at %s %d", task.id, task.issue, place.Kind, place.Position)
+	if task.zero() {
+		return nil, false, fmt.Errorf("%s: %w", describe, errNoTask)
+	}
+	return latestRunPullRequest(ctx, tx, task, place, describe)
+}
+
+// pullRequestOfLatestRun is the pull request the latest run of task's place names at task's
+// generation, open or ended (Run.PullRequest, as pullRequestOfRunSQL reads it: of the run's own
+// issue, the repository compared without case), and true where that place has a run there: nil
+// and true where the run names none or the record no longer holds it, and nil and false where the
+// place has no run of the generation, or place is no place, a task that has not started, which
+// reads nothing. It reads the run's two columns alone, then the row they name. Whole where readBy
+// is "", its row alone otherwise.
+func pullRequestOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, describe, readBy string) (*PullRequest, bool, error) {
+	named, ran, err := latestRunPullRequest(ctx, tx, task, place, describe)
+	if err != nil || named == nil {
+		return nil, ran, err
+	}
+	pr, err := queryPullRequestRow(ctx, tx, readBy, "select "+pullRequestColumns+" from pull_requests where issue = $1 and lower(repo) = lower($2) and number = $3",
+		task.issue, named.Repo, named.Number)
+	if err == nil && pr != nil && readBy == "" {
+		err = loadSettledHeads(ctx, tx, pr)
+	}
+	if err != nil {
+		return nil, true, fmt.Errorf("%s: %w", describe, err)
+	}
+	return pr, true, nil
+}
+
+func latestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, describe string) (*RunPullRequest, bool, error) {
+	if !place.Started() {
+		return nil, false, nil
+	}
+	var repo *string
+	var number *int
+	err := tx.QueryRow(ctx, `select pr_repo, pr_number from step_starts
+		where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 order by starts desc limit 1`,
+		task.issue, int64(task.generation), task.id, place.Kind, place.Position).Scan(&repo, &number)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, fmt.Errorf("%s: %w", describe, err)
+	case repo == nil || number == nil:
+		return nil, true, nil
+	}
+	return &RunPullRequest{Repo: *repo, Number: *number}, true, nil
+}
+
 // PutPullRequest writes pr whole, what it remembers of its settled heads with it, as the row of
 // its repository and number (Store.PutPullRequest). The same transaction names the own pull request
 // of pr.Branch, by its repository and its number, on each open run of the issue's generation on
@@ -2670,7 +2850,7 @@ func (s *Postgres) ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues
 func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
 	if pr.readBy != "" {
 		return fmt.Errorf("put pull request %s#%d of %s: the record was read by %s, which loads none of what the pull request remembers of its settled heads; "+
-			"only PullRequestOfTask, PullRequestOfRun, MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber and OpenPullRequestsOnBranch load the fence memory a write keeps",
+			"only PullRequestOfTask, PullRequestOfRun, PullRequestOfLatestRun, MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber and OpenPullRequestsOnBranch load the fence memory a write keeps",
 			pr.Repo, pr.Number, pr.Issue, pr.readBy)
 	}
 	describe := fmt.Sprintf("put pull request %s#%d of %s", pr.Repo, pr.Number, pr.Issue)

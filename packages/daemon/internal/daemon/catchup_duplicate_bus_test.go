@@ -245,7 +245,10 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 	r.restart(func() {
 		root := r.recorded(later)
 		root.Phase, root.Awaiting = phase.AwaitingPerson, &record.Awaiting{Ask: "ask-" + later, Since: record.EventMark{Seq: 10}}
-		r.seed("the second generation's wait of "+later, func(ctx context.Context, tx pgx.Tx) error { return r.records.PutIssue(ctx, tx, root) })
+		r.seed("the second generation's wait of "+later, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := seedIssueAt(ctx, tx, r.records, root, phase.AwaitingPerson)
+			return err
+		})
 		waitingOn(later, 10)
 	})
 

@@ -67,6 +67,18 @@ func (s taskRecords) PullRequestRowOfRun(ctx context.Context, _ pgx.Tx, ref reco
 	return s.Store.PullRequestRowOfRun(ctx, s.tx, ref)
 }
 
+func (s taskRecords) PullRequestOfLatestRun(ctx context.Context, _ pgx.Tx, task record.TaskID, place record.TaskPlace) (*record.PullRequest, bool, error) {
+	return s.Store.PullRequestOfLatestRun(ctx, s.tx, task, place)
+}
+
+func (s taskRecords) PullRequestRowOfLatestRun(ctx context.Context, _ pgx.Tx, task record.TaskID, place record.TaskPlace) (*record.PullRequest, bool, error) {
+	return s.Store.PullRequestRowOfLatestRun(ctx, s.tx, task, place)
+}
+
+func (s taskRecords) MergeRunPullRequestRow(ctx context.Context, _ pgx.Tx, issue string) (*record.PullRequest, error) {
+	return s.Store.MergeRunPullRequestRow(ctx, s.tx, issue)
+}
+
 func (s taskRecords) Runs(ctx context.Context, _ pgx.Tx, issues []string) ([]record.Run, error) {
 	return s.Store.Runs(ctx, s.tx, issues)
 }

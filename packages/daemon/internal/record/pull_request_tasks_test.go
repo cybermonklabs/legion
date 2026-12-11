@@ -724,3 +724,68 @@ func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) 
 		}
 	}
 }
+
+// A task's own pull request in the state's read (ProjectionPullRequests) is the one the latest run
+// of its place names, an ended run's too, and no pull request opened on its branch after that run
+// ended takes its place, whichever the ranking of the branch's rows prefers. LEGION-208's task a
+// stands at its step 1, whose implementer run started on #41, onto a base of its own, and ended; then
+// #42 opens on the issue's default branch, which the ranking prefers to #41 (PullRequestOfTask),
+// and which no write names on the ended run (PutPullRequest names open runs alone). The run still
+// names #41 (PullRequestRowOfRun), the projection serves #41 as a's own, and its set holds both.
+//
+// The fault it catches is a task's own pull request ranked among its branch's rows again where its
+// place has a run (its control: ownPullRequest alone choosing the row, which serves #42).
+func TestTheProjectionReadsTheTaskPullRequestItsEndedRunNames(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture(planIssue)
+	step1 := TaskPlace{Kind: PlaceStep, Position: 1}
+	const agent claim.Token = "legion-legion-legion-208-implementer"
+	at := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	var a TaskID
+	var ended StepRef
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		v, tasks, steps := ownersPlan(planIssue, issue.Generation, 1, planOwner, planGivenAt)
+		tasks[0].State, tasks[0].Place = TaskRunning, step1
+		putPlan(t, tx, v, tasks, steps)
+		a = taskOf(t, tx, planIssue, issue.Generation, "a").ID
+		branch, err := records.AssignTaskBranch(ctx, tx, a)
+		must(t, err)
+		first := taskPullRequest(planIssue, "a", branch, 41)
+		first.Base = "feature/widget"
+		must(t, records.PutPullRequest(ctx, tx, first))
+		run, err := startTestRun(ctx, tx, a, step1, agent, string(claim.RoleImplementer), RunEntry{}, at)
+		must(t, err)
+		if done, err := endTestRun(ctx, tx, run.Ref); err != nil || !done {
+			t.Fatalf("end the implementer's run of task a = %t, %v; want it ended now", done, err)
+		}
+		ended = run.Ref
+		later := taskPullRequest(planIssue, "a", branch, 42)
+		later.Base = issue.DefaultBranch
+		must(t, records.PutPullRequest(ctx, tx, later))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		if ranked, err := records.PullRequestOfTask(ctx, tx, a); err != nil || ranked == nil || ranked.Number != 42 {
+			t.Fatalf("PullRequestOfTask of task a = %+v, %v; want #42, the pull request onto the default branch, the premise of the case", ranked, err)
+		}
+		if named, err := records.PullRequestRowOfRun(ctx, tx, ended); err != nil || named == nil || named.Number != 41 {
+			t.Fatalf("PullRequestRowOfRun of the ended run = %+v, %v; want #41, which the run kept", named, err)
+		}
+		projected, err := records.ProjectionPullRequests(ctx, tx, []string{planIssue})
+		must(t, err)
+		own := projected[planIssue].Tasks["a"]
+		if own == nil || own.Number != 41 {
+			t.Fatalf("the projection serves task a's own pull request %+v, want #41, the one its ended run names", own)
+		}
+		var set []int
+		for _, pr := range projected[planIssue].Set {
+			set = append(set, pr.Number)
+		}
+		slices.Sort(set)
+		if !slices.Equal(set, []int{41, 42}) {
+			t.Fatalf("the projection's set of %s = %v, want #41 and #42: the own pull request chooses no row out of it", planIssue, set)
+		}
+	})
+}

@@ -51,7 +51,7 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 		if err != nil {
 			return err
 		}
-		pr, err := r.records.PullRequestRowOfTask(ctx, tx, task.ID)
+		pr, err := r.records.PullRequestRowOfRun(ctx, tx, run.Ref)
 		if err != nil {
 			return err
 		}

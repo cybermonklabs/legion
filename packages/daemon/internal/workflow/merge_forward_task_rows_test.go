@@ -162,7 +162,7 @@ func TestAMergeForwardMessageIsJudgedAgainstTheRowItsNumberNames(t *testing.T) {
 
 // A queued merge-forward message keeps its repository through the delivery fence and ask end.
 // Both repositories hold #42 at one head: the selected ask is owed and its peer already landed.
-// An own-repository message leaves Repo implicit; a linked foreign message must carry it.
+// The queued message names the selected repository, including the issue's own.
 // The end credits only the selected row, and the same message under another issue credits none.
 func TestAMergeForwardMessageKeepsItsRepositoryThroughItsFenceAndEnd(t *testing.T) {
 	t.Parallel()

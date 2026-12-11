@@ -48,7 +48,7 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 			wantAsk := record.MergeForwardMessage{Role: claim.RoleImplementer, Claim: agentClaim(t, key, "impl-a"),
 				Step: record.MergeForwardAsk, Head: ownTaskHeadA, Base: "main", Phase: phase.Implementing,
 				PullRequest: 42, Why: record.ConflictCheckNotGreen}
-			if got := mergeForwardMessagesOf(t, pool, record.MergeForwardAsk); !reflect.DeepEqual(got, []record.MergeForwardMessage{wantAsk}) {
+			if got, repo := mergeForwardMessagesOf(t, pool, record.MergeForwardAsk), storedIssue(t, pool, key).GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos([]record.MergeForwardMessage{wantAsk}, repo)) {
 				t.Fatalf("a's merge-forward asks = %+v, want %+v", got, wantAsk)
 			}
 			seedRunAt(t, pool, key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},
@@ -114,14 +114,14 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 				if got := cwPhaseEnded(t, pool, key); len(got) != 0 {
 					t.Fatalf("the child-held restart ended phases %+v, want none: the stop already ended a's step", got)
 				}
-				if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, []record.MergeForwardMessage{wantAsk}) {
+				if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, key).GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos([]record.MergeForwardMessage{wantAsk}, repo)) {
 					t.Fatalf("the child-held restart sent merge-forward messages %+v, want only a's original ask", got)
 				}
 				return
 			}
 			wantWithdrawn := wantAsk
 			wantWithdrawn.Step, wantWithdrawn.Phase = record.MergeForwardWithdrawn, phase.Reviewing
-			if got := mergeForwardMessagesOf(t, pool, record.MergeForwardWithdrawn); !reflect.DeepEqual(got, []record.MergeForwardMessage{wantWithdrawn}) {
+			if got, repo := mergeForwardMessagesOf(t, pool, record.MergeForwardWithdrawn), storedIssue(t, pool, key).GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos([]record.MergeForwardMessage{wantWithdrawn}, repo)) {
 				t.Fatalf("a's restart sent the withdrawals %+v, want %+v: b's newer implementer must not receive a's withdrawal", got, wantWithdrawn)
 			}
 			want := *before.MergeForward
@@ -140,7 +140,7 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 				}
 				return engine.mergeForward(ctx, tx, s, pr, record.ConflictCheckNotGreen, nil)
 			})
-			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, []record.MergeForwardMessage{wantAsk, wantWithdrawn}) {
+			if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, key).GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos([]record.MergeForwardMessage{wantAsk, wantWithdrawn}, repo)) {
 				t.Fatalf("after another entry and a fresh-ask attempt the messages are %+v, want only a's original ask and its one withdrawal", got)
 			}
 		})
@@ -246,7 +246,7 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 					Step: record.MergeForwardHold, Head: ownTaskHeadA, Base: "main", Phase: phase.Reviewing,
 					PullRequest: 42, Why: record.ConflictCheckNotGreen}}
 			}
-			if got := mergeForwardMessagesOf(t, pool, record.MergeForwardHold); !reflect.DeepEqual(got, want) {
+			if got, repo := mergeForwardMessagesOf(t, pool, record.MergeForwardHold), storedIssue(t, pool, root.Key).GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 				t.Fatalf("the retained ask sent holds %+v, want %+v", got, want)
 			}
 		})

@@ -486,7 +486,7 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 			// by the workflow before the walk; its later todo actually re-enters the tree.
 			parked := r.fixtureIssue(child.Key, child.Title, child.Rank, child.LastSeq, child.Status, phase.Done)
 			parked.Parent = &r.key
-			if err := r.records.PutIssue(ctx, tx, parked); err != nil {
+			if _, err := seedIssueAt(ctx, tx, r.records, parked, phase.Done); err != nil {
 				return err
 			}
 		}
@@ -511,10 +511,11 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 				return err
 			}
 			if held == nil {
-				// pull_requests.issue references issues(key).
+				// pull_requests.issue references issues(key). The issue stands in done, its copy
+				// written with it (seedIssueAt), not at admitted, where a bare record stands.
 				row := r.fixtureIssue(base.Issue, "", "", 0, record.DoneStatus, phase.Done)
 				row.Tree = base.Issue
-				if err := r.records.PutIssue(ctx, tx, row); err != nil {
+				if _, err := seedIssueAt(ctx, tx, r.records, row, phase.Done); err != nil {
 					return err
 				}
 			}

@@ -2075,6 +2075,10 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 			_, _ = io.WriteString(w, answer)
 		case r.Method == http.MethodGet && isRepository && known && reviews:
 			_, _ = io.WriteString(w, `[]`)
+		case r.Method == http.MethodGet && isRepository && rest == "/compare/"+stepRecordsHead+"..."+stepCommitsTested:
+			// The step-commits fixture reports stepCommitsTested after stepRecordsHead; every
+			// other compare pair still falls through to 404.
+			_, _ = io.WriteString(w, `{"status":"ahead","ahead_by":1,"behind_by":0}`)
 		case r.Method == http.MethodGet && isRepository && rest == "/collaborators/"+stepRecordsPerson+"/permission":
 			_, _ = io.WriteString(w, `{"permission":"write","user":{"login":"`+stepRecordsPerson+`"}}`)
 		default:

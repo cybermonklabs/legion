@@ -93,23 +93,44 @@ func resumedBy(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, rol
 	return resumed
 }
 
-// namesOnce fails the test unless task, who's, names the pull request #number once, and no other.
+// namesOnce fails unless task names sjawhar/legion#number exactly once and no other pull request.
 func namesOnce(t *testing.T, who, task string, number int) {
 	t.Helper()
-	if want := fmt.Sprintf(" Pull request: #%d.", number); !strings.Contains(task, want) || strings.Count(task, " Pull request: #") != 1 {
-		t.Fatalf("the %s's task = %q, want it to name its task's pull request #%d once, and no other", who, task, number)
+	want := fmt.Sprintf(" Pull request: sjawhar/legion#%d.", number)
+	if strings.Count(task, want) != 1 || strings.Count(task, " Pull request: ") != 1 {
+		t.Fatalf("the %s's task = %q, want it to name sjawhar/legion#%d once, and no other pull request", who, task, number)
 	}
 }
 
-// Each step's task names the pull request of its own task, in a resume as in a start, so a worker
-// resumed in a fresh session, which has no earlier task to read it from, is told the number of the
-// pull request it works on. Of the example plan a to e, each task with its own open pull request,
-// a's #1 on the issue's own branch and e's #5 on legion/LEGION-208.e: the merger of e, the task
-// that merges, resumed by the boot while a to d are done, is told ` Pull request: #5.` right after
-// the lines of where its work stands, and no other number; the reviewer of c, resumed while c
-// stands at its review, is told c's ` Pull request: #3.`; and the start of c's review, at the
-// implementer's completion of c, names #3 once. The one task of a plan of one is told one line more
-// in a resume than before, the pull request #42 on the issue's own branch, and nothing else.
+// namesResumedWork checks the composed work identity and the pull request's placement between
+// the task's steps and the resume instruction, without fixing the surrounding prose.
+func namesResumedWork(t *testing.T, text, task string, at phase.Phase, step, steps string, number int) {
+	t.Helper()
+	namesOnce(t, "resumed "+task, text, number)
+	stepsAt := strings.Index(text, " Steps: "+steps)
+	if stepsAt < 0 {
+		t.Fatalf("the resumed task = %q, want the steps %q", text, steps)
+	}
+	for _, part := range []string{" Task: " + task + ".", fmt.Sprintf(" Phase: %s.", at), step} {
+		if part != "" {
+			if pos := strings.Index(text, part); pos < 0 || pos >= stepsAt {
+				t.Fatalf("the resumed task = %q, want %q before its steps", text, part)
+			}
+		}
+	}
+	stepsEnd := strings.IndexByte(text[stepsAt:], '.')
+	pullAt := strings.Index(text, fmt.Sprintf(" Pull request: sjawhar/legion#%d.", number))
+	resumeAt := strings.Index(text, " Resume the existing phase work.")
+	if stepsEnd < 0 || pullAt < stepsAt+stepsEnd+1 || resumeAt <= pullAt {
+		t.Fatalf("the resumed task = %q, want its pull request after the task's steps and before the resume instruction", text)
+	}
+}
+
+// Each step's task names its repository-qualified pull request in a resume as in a start.
+// Of the example plan a to e, the resumed merger of e names sjawhar/legion#5 and the resumed
+// reviewer of c names sjawhar/legion#3. The start of c's review names that same pull request.
+// A resumed reviewer of a plan of one names sjawhar/legion#42 on the issue's own branch.
+// Each resume places its sole pull request after the task's steps and before the resume instruction.
 //
 // The fault it catches is a resumed merger told no number, which reads the pull request on
 // legion/<KEY>, a's, by the prompts' fallback (`prompts/go/worker-common.md`), and merges it (its
@@ -126,10 +147,7 @@ func TestAResumedStepNamesItsTasksPullRequest(t *testing.T) {
 			"e": {state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}}})
 
 		merger := resumedBy(t, pool, engine, root.Key, claim.RoleMerger)
-		namesOnce(t, "resumed merger of e", merger, 5)
-		if want := " Task: e. Steps: 1 implementer:i, 2 tester:t then Legion's retro and merge. Pull request: #5. Resume the existing phase work."; !strings.HasSuffix(merger, want) {
-			t.Fatalf("the resumed merger's task = %q, want it to end %q: its pull request right after where its work stands", merger, want)
-		}
+		namesResumedWork(t, merger, "e", phase.Merging, "", "1 implementer:i, 2 tester:t", 5)
 	})
 
 	t.Run("the reviewer of a task that does not merge, resumed by the boot", func(t *testing.T) {
@@ -139,8 +157,7 @@ func TestAResumedStepNamesItsTasksPullRequest(t *testing.T) {
 		})
 
 		reviewer := resumedBy(t, pool, engine, root.Key, claim.RoleReviewer)
-		namesOnce(t, "resumed reviewer of c", reviewer, 3)
-		holds(t, "resumed reviewer", reviewer, " Task: c. Step 2 of 2: reviewer:r. Steps: 1 implementer:i, 2 reviewer:r. Pull request: #3. Resume the existing phase work.")
+		namesResumedWork(t, reviewer, "c", phase.Reviewing, " Step 2 of 2: reviewer:r.", "1 implementer:i, 2 reviewer:r", 3)
 	})
 
 	t.Run("the start of a step names its task's pull request once", func(t *testing.T) {
@@ -169,12 +186,7 @@ func TestAResumedStepNamesItsTasksPullRequest(t *testing.T) {
 		})
 
 		reviewer := resumedBy(t, pool, engine, root.Key, claim.RoleReviewer)
-		if want := "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing." +
-			" Task: a. Step 2 of 2: reviewer. Steps: 1 implementer, 2 reviewer then Legion's retro and merge." +
-			" Pull request: #42. Resume the existing phase work." + ownersText("Build the widget.") +
-			reviewedPartOf("none") + noEntryPart; reviewer != want {
-			t.Fatalf("the resumed reviewer's task = %q,\nwant %q: the resume of before with the one line of its pull request, and the two sentences of the review round that end each task of the reviewer, naming no commit and no entry", reviewer, want)
-		}
+		namesResumedWork(t, reviewer, "a", phase.Reviewing, " Step 2 of 2: reviewer.", "1 implementer, 2 reviewer", 42)
 	})
 }
 
@@ -207,6 +219,14 @@ func (s *pullReads) PullRequestOfRun(ctx context.Context, tx pgx.Tx, ref record.
 	return s.Store.PullRequestOfRun(ctx, tx, ref)
 }
 
+func (s *pullReads) PullRequestOfLatestRun(ctx context.Context, tx pgx.Tx, task record.TaskID, place record.TaskPlace) (*record.PullRequest, bool, error) {
+	pr, ran, err := s.Store.PullRequestOfLatestRun(ctx, tx, task, place)
+	if ran {
+		s.read(task.Issue())
+	}
+	return pr, ran, err
+}
+
 func (s *pullReads) PullRequestRowOfTask(ctx context.Context, tx pgx.Tx, task record.TaskID) (*record.PullRequest, error) {
 	s.read(task.Issue())
 	return s.Store.PullRequestRowOfTask(ctx, tx, task)
@@ -217,6 +237,14 @@ func (s *pullReads) PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref reco
 	return s.Store.PullRequestRowOfRun(ctx, tx, ref)
 }
 
+func (s *pullReads) PullRequestRowOfLatestRun(ctx context.Context, tx pgx.Tx, task record.TaskID, place record.TaskPlace) (*record.PullRequest, bool, error) {
+	pr, ran, err := s.Store.PullRequestRowOfLatestRun(ctx, tx, task, place)
+	if ran {
+		s.read(task.Issue())
+	}
+	return pr, ran, err
+}
+
 func (s *pullReads) MergePullRequest(ctx context.Context, tx pgx.Tx, issue string) (*record.PullRequest, error) {
 	s.read(issue)
 	return s.Store.MergePullRequest(ctx, tx, issue)
@@ -225,6 +253,11 @@ func (s *pullReads) MergePullRequest(ctx context.Context, tx pgx.Tx, issue strin
 func (s *pullReads) MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*record.PullRequest, error) {
 	s.read(issue)
 	return s.Store.MergePullRequestRow(ctx, tx, issue)
+}
+
+func (s *pullReads) MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*record.PullRequest, error) {
+	s.read(issue)
+	return s.Store.MergeRunPullRequestRow(ctx, tx, issue)
 }
 
 func (s *pullReads) TaskPullRequests(ctx context.Context, tx pgx.Tx, issue string) ([]record.PullRequest, error) {

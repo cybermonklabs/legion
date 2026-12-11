@@ -248,30 +248,65 @@ func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords
 // issueRecords is what the reads of an issue's pull requests read of its record, in one
 // transaction (issueRecord): the issue, nil where it is not recorded; the task of its plan at its
 // generation whose pull request the per-issue read judges, its branch (record.PlanTask.BranchOf)
-// and whether it has one (judgedTask); the plan at its generation; and each pull request of the
-// issue's tasks, each task's own first among its rows, as its row alone
-// (record.Store.TaskPullRequestRows).
+// and whether it has one (judgedTask); the plan at its generation; whether that task's place has a
+// run at the issue's generation, open or ended, and the pull request that run names, nil for none
+// (judgedRun); and each pull request of the issue's tasks, each task's own first among its rows,
+// as its row alone (record.Store.TaskPullRequestRows).
 type issueRecords struct {
 	issue  *record.Issue
 	task   string
 	branch string
 	judged bool
 	plan   *record.StoredPlan
+	ran    bool
+	named  *record.RunPullRequest
 	prs    []record.PullRequest
 }
 
-// pullRequest is the own pull request of the task the per-issue read judges
-// (record.PullRequest.Task, the first of that task's rows, record.Store.TaskPullRequestRows), nil
-// for none: for a run with no plan rows, the issue's own, its row on the issue's branch.
+// pullRequest is the own pull request of the task the per-issue read judges: the one its place's
+// run names (record.PullRequestOfRunIn), nil where that run names none, and, where the place has no
+// run yet, the first row of the task (record.PullRequest.Task, record.Store.TaskPullRequestRows),
+// nil for none: for a run with no plan rows, the issue's own, its row on the issue's branch. A pull
+// request the read finds on the branch beside it is the issue's (numbered), and no run's own.
 func (r issueRecords) pullRequest() *record.PullRequest {
 	if !r.judged {
 		return nil
+	}
+	if r.ran {
+		return record.PullRequestOfRunIn(r.prs, r.named)
 	}
 	at := slices.IndexFunc(r.prs, func(pr record.PullRequest) bool { return pr.Task == r.task && (r.plan != nil || pr.Branch == r.branch) })
 	if at < 0 {
 		return nil
 	}
 	return &r.prs[at]
+}
+
+// judgedRun is whether task, the task of issue's plan the per-issue read judges, has a run of its
+// place at the issue's generation, open or ended, and the pull request that run names, nil for
+// none. Where the caller read the issue's runs (read: record.Store.Runs, the latest run of each of
+// its places, an empty answer among them), the run is the one of them at that place and
+// generation, and nothing more is read; otherwise its two stored pull request identity columns
+// are read alone (record.Store.LatestRunPullRequest), without decoding another run or loading a
+// pull request row. A task that has not started stands at no place, and has none.
+func judgedRun(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, task record.PlanTask, runs []record.Run,
+	read bool,
+) (bool, *record.RunPullRequest, error) {
+	if !task.Place.Started() {
+		return false, nil, nil
+	}
+	if read {
+		place := task.Place.StepPlace(task.Task)
+		for i := range runs {
+			run := &runs[i]
+			if run.Ref.Place() == place && run.Ref.Generation() == issue.Generation {
+				return true, run.PullRequest, nil
+			}
+		}
+		return false, nil, nil
+	}
+	named, ran, err := records.LatestRunPullRequest(ctx, tx, task.ID, task.Place)
+	return ran, named, err
 }
 
 // numbered is the pull request numbered number of repo among the issue's task pull requests, repo
@@ -355,11 +390,11 @@ func implementerDecides(stored *record.StoredPlan, named string) bool {
 // the per-issue read reads before it reads GitHub and again after it records what it read
 // (issuePullRequest), and what the start's reads read by branch (startReadPull, startReadFailed).
 // The issue's runs, which say the implementer's task, are read only where they can change the task
-// judged (implementerDecides). The pull requests are their rows alone
-// (record.Store.TaskPullRequestRows), with none of what they remember of their settled heads: each
-// caller reads their columns to decide what to read of GitHub, or which pull request to hand on,
-// and builds the facts it applies from
-// them, and none writes the record back.
+// judged (implementerDecides), and then also say the run of the judged task's place; where they
+// are not read, that run's pull request is read alone (judgedRun). The pull requests are their
+// rows alone (record.Store.TaskPullRequestRows), with none of what they remember of their settled
+// heads: each caller reads their columns to decide what to read of GitHub, or which pull request
+// to hand on, and builds the facts it applies from them, and none writes the record back.
 func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, key, named string) (issueRecords, error) {
 	var read issueRecords
 	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -372,15 +407,21 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 			return err
 		}
 		var implementer string
-		if implementerDecides(stored, named) {
-			runs, err := records.Runs(ctx, tx, []string{key})
-			if err != nil {
+		var runs []record.Run
+		runsRead := implementerDecides(stored, named)
+		if runsRead {
+			if runs, err = records.Runs(ctx, tx, []string{key}); err != nil {
 				return err
 			}
 			implementer = implementerTask(*read.issue, runs)
 		}
 		task, judged := judgedTask(stored, implementer, named)
 		read.task, read.branch, read.judged, read.plan = task.Task, task.BranchOf(key), judged, stored
+		if judged && stored != nil {
+			if read.ran, read.named, err = judgedRun(ctx, tx, records, *read.issue, task, runs, runsRead); err != nil {
+				return err
+			}
+		}
 		read.prs, err = records.TaskPullRequestRows(ctx, tx, key)
 		return err
 	}); err != nil {

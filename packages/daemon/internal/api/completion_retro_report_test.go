@@ -199,7 +199,7 @@ func TestARatingWithoutAServedRetroHasFalseCompletionMetadata(t *testing.T) {
 				Start: phase.Implementing, Task: "Continue " + key + ". Phase: implementing.",
 				Reason: "its children are open", Since: retroStepStartedAt, Children: []string{"LEGION-209"},
 			}
-			return records.PutIssue(ctx, tx, *issue)
+			return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.AwaitingChildren})
 		}); err != nil {
 			t.Fatalf("hold the parent's start for its children: %v", err)
 		}

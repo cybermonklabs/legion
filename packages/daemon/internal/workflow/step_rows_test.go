@@ -526,7 +526,7 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					_, _, refused = engine.enter(ctx, tx, &s, claim.RoleTester, "Test the widget.", "", false, nil)
+					_, _, refused = engine.enter(ctx, tx, &s, claim.RoleTester, "Test the widget.", "", false, nil, taskPull{})
 					after, err := engine.store.OpenRuns(ctx, tx, []string{issue.Key})
 					if err != nil {
 						return err
@@ -578,7 +578,7 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				_, _, refused = engine.enter(ctx, tx, &s, claim.RoleReviewer, "Review the widget.", "", false, nil)
+				_, _, refused = engine.enter(ctx, tx, &s, claim.RoleReviewer, "Review the widget.", "", false, nil, taskPull{})
 				after, err := engine.store.OpenRuns(ctx, tx, []string{issue.Key})
 				if err != nil {
 					return err

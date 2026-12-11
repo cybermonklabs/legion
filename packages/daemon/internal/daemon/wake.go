@@ -743,6 +743,7 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 	}
 	switch verdict {
 	case backstopNotStepsWorker:
+		r.log.Info("wake: the release of an issue's pod arms no backstop: the claim does not work the step", "issue", issue.Key, "role", c.Role, "claim", c.Token)
 		return nil
 	case backstopNotOwed:
 		r.log.Info("wake: the release of an issue's pod arms no backstop for an open step's role, which owes that step nothing and holds no task of its run and phase, of its row's entry, of an earlier one or of no entry, that no turn has confirmed",

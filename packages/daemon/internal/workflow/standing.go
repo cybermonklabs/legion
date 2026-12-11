@@ -501,12 +501,10 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	if err != nil {
 		return Standing{}, err
 	}
-	pr := pull.row
-	if !pull.read {
-		if pr, err = e.scopePullRequestRow(ctx, tx, s); err != nil {
-			return Standing{}, err
-		}
+	if pull, err = e.readTaskPull(ctx, tx, s, pull); err != nil {
+		return Standing{}, err
 	}
+	pr := pull.row
 	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows, told, pr)
 	if err != nil {
 		return Standing{}, err
@@ -519,22 +517,46 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 
 // taskPull is the pull request of a started step's task as the start's caller has it. A caller
 // that read that row in its transaction to judge its move hands its read on (readPull), and the
-// start's task names that row (standingPart) with no read of its own: a transition and the release
-// of a parent held before its retro, through the part of a move they share (startMove: whether the
-// move needs a pull request, the review round, whether GitHub merged it), the retry of a held phase
-// and the restart of a stopped task (the guard of open children, which holds no start once the
-// pull request merged), a hold on open children and the return from it. A task's first start
-// names none, as the move out of admitted never named one, and hands readPull(nil) (startReady).
-// Every other start has read none (the zero taskPull), and its standing reads the row: the start
-// after a wait for the join of its task's needs or for its agent, and every resume.
+// start's task names that row (standingPart) and its step's record starts at its head (startStep)
+// with no read of its own: a transition and the release of a parent held before its retro, through
+// the part of a move they share (startMove: whether the move needs a pull request, the review
+// round, whether GitHub merged it), the retry of a held phase and the restart of a stopped task
+// (the guard of open children, which holds no start once the pull request merged), a hold on open
+// children and the return from it. A task's first start names none, as the move out of admitted
+// never named one, though nothing read its row, and hands firstStartPull (startReady), whose step's
+// record still reads where the task stands (taskHead). Every other start has read none (the zero
+// taskPull), and the start reads the row once (readTaskPull), for its standing and its step's
+// record both: the start after a wait for the join of its task's needs or for its agent, and every
+// resume.
 type taskPull struct {
 	row  *record.PullRequest
 	read bool
+	// first marks the pull request of a task's first start (firstStartPull): its standing names
+	// none whatever its task has, and its step's record reads the task's head itself (startStep).
+	first bool
 }
 
 // readPull is the pull request of a step's task as its caller read it, nil where the task has
 // none (taskPull).
 func readPull(row *record.PullRequest) taskPull { return taskPull{row: row, read: true} }
+
+// firstStartPull is the pull request a task's first start hands on (startReady): none named and
+// none read (taskPull.first).
+var firstStartPull = taskPull{read: true, first: true}
+
+// readTaskPull is pull where its caller read it (taskPull.read), else the row of the pull request
+// of s's task read once (scopePullRequestRow), handed on as read (readPull) so that no later part
+// of the same start reads it again (startWith, standingPart, startStep).
+func (e *Engine) readTaskPull(ctx context.Context, tx pgx.Tx, s TaskScope, pull taskPull) (taskPull, error) {
+	if pull.read {
+		return pull, nil
+	}
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil {
+		return taskPull{}, err
+	}
+	return readPull(pr), nil
+}
 
 // planTold is what a step's task is told from its issue's plan beside the walk of its task
 // (standingPart reads it): base, the base of the task's pull request where the plan gives one

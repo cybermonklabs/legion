@@ -160,7 +160,7 @@ func (r *rangeRig) startsAt(task string, place int) (int64, string) {
 	var sent string
 	inNoTx(r.t, func(ctx context.Context, _ pgx.Tx) error {
 		var err error
-		entry, sent, err = r.engine.enter(r.engine.OpenFact(ctx), r.records.tx, &s, role, fmt.Sprintf("Work on step %d of %s.", place, task), from, back, nil)
+		entry, sent, err = r.engine.enter(r.engine.OpenFact(ctx), r.records.tx, &s, role, fmt.Sprintf("Work on step %d of %s.", place, task), from, back, nil, taskPull{})
 		return err
 	})
 	return entry, sent
