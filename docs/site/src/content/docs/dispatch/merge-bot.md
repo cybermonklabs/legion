@@ -39,14 +39,19 @@ success; neutral and skipped runs do not count. The window's `merge-window` chec
 
 Issue acceptance is a separate fact from the `before_merge` checks. The bot reads the newest
 plan and the step records that `dispatch steps` prints. If the plan contains `acceptance:owner`,
-each such step's newest matching run in that plan's generation must have passed at the current
-head. A passed run without its full end commit proves no head.
+each such step's newest matching run in that plan's generation must have passed and recorded
+its full accepted commit. That commit must be the current head or satisfy the Git proof below.
 
-A run at an earlier head counts only through the merge window's approval carry: its conflict
-worker must establish the clean base-merge suffix. This uses the judged head of the pull
-request's own base branch, including a lower layer's branch in a stack. An own change does not
-inherit that acceptance. A default plan is a plan too. An issue with no plan or no
-`acceptance:owner` step, or a pull request with no Dispatch issue, has no acceptance requirement.
+For an earlier accepted commit, the conflict worker's `ForwardMergeOnly` answer must prove that
+it is an ancestor of the current head. Every added commit not contained in the judged base
+history must be a two-parent merge with a parent in that history; re-merging those parents must
+be conflict-free and reproduce the recorded tree. The proof uses the pull request's own base
+branch, including a lower layer's branch in a stack. An own change does not inherit acceptance.
+This is a clean-base-merge Git proof, not the window's approval-check-mode or independent-review
+coverage decision. The window's approval rule remains a separate readiness condition.
+
+A default plan is a plan too. An issue with no plan or no `acceptance:owner` step, or a pull
+request with no Dispatch issue, has no acceptance requirement.
 
 Acceptance that does not pass leaves the head out with `issue_acceptance_not_passed`, separately
 from `issue_results_not_passed` for the `before_merge` checks. A failed plan, step, carry or check

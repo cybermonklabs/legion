@@ -19,9 +19,7 @@ import (
 
 // GateReader reads a pull request's Dispatch readiness facts outside the API's routes: the
 // newest plan's acceptance:owner steps and the Verification document's before_merge checks.
-// It keeps the API server's GitHub read-through bounds across calls. Acceptance at an earlier
-// head uses the window's approval carry (conflicts.Client.ForwardMerges), whatever that shared
-// carry admits, not a separate rule.
+// It keeps the API server's GitHub read-through bounds across calls.
 type GateReader struct {
 	s          *server
 	worker     *conflicts.Client
@@ -44,11 +42,12 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // retracted pass, another head's pass or a pass whose check's words moved does not stand.
 // Acceptance comes from workflowstore's newest plan and latest matching step runs, the records
 // the steps route prints. Every applicable step must have passed with its full EndCommit at head
-// or at an earlier head that the window's approval carry admits at base, the judged head of this
-// pull request's own base branch in repo. An absent end commit proves no head. No plan or no
-// acceptance:owner step requires none; a default plan can require it. Failing contains only
-// before_merge block ids. After-merge checks are not read. A missing issue, invalid head or failed
-// plan, step, carry or check read returns an error, which the bot takes as facts not read.
+// or at an earlier head with a clean-base-merge-only suffix proved by the conflict worker at
+// base, the judged head of its own base branch in repo. An absent end commit proves no head.
+// No plan or no acceptance:owner step requires none; a default plan can require it.
+// Failing contains only before_merge block ids. After-merge checks are not read.
+// A missing issue, invalid head or failed plan, step, carry or check read returns an error,
+// which the bot takes as facts not read.
 func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string) (mergebot.IssueResults, error) {
 	if !resultCommitSHA.MatchString(head) {
 		return mergebot.IssueResults{}, errorf(apicode.InvalidQuery, "the head must be a commit of 40 lowercase hex characters")

@@ -41,9 +41,8 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 // newMergeBot is the merge bot the boot sets as the merge window evaluator's hook
 // (mergewindow.Evaluator.OnEvaluation): each repository in the mode modes gives it
 // (DISPATCH_MERGE_BOT_MODES), its records on pool (mergebotstore), its reads of GitHub through the
-// App's client (mergebotgithub), which hold no write, and each issue's results the gate's own
-// answer at a pull request's head, the read the results route makes (api.GateReader on the API's
-// Deps). Its loop (mergebot.Bot.Run) reads GitHub outside the window's passes.
+// App's client (mergebotgithub), which hold no write, and its issue reader (api.GateReader on
+// the API's Deps). Its loop (mergebot.Bot.Run) reads GitHub outside the window's passes.
 func newMergeBot(modes mergebot.Modes, sizes mergebot.GroupSizes, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps, worker *conflicts.Client) *mergebot.Bot {
 	gate := api.NewGateReader(deps, worker)
 	return &mergebot.Bot{

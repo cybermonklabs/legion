@@ -18,8 +18,9 @@ body: |-
   aggregate-failure and fail-fast cancellation retain their own rules.
   An issue-linked candidate also needs each acceptance:owner step of its newest plan
   to have passed with a full accepted head. That acceptance must stand at the current
-  head or carry under the window's shared base-merge rule; an own commit needs another
-  pass. Default plans can require acceptance, while no plan or no such step adds no hold.
+  head or have a clean-base-merge-only suffix proved by the conflict worker; an own
+  commit needs another pass. Default plans can require acceptance, while no plan or
+  no such step adds no hold.
   Before-merge checks remain a separate readiness fact. Missing or unreadable acceptance
   evidence fails closed, with a fixed acceptance refusal or unread-results reason.
   Print evaluators require fresh current-head/base mergeability evidence. Reconcile
