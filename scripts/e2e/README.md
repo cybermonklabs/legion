@@ -3331,6 +3331,11 @@ This live proof checks the text that the CodeGraph plugin sends to a real Oh My 
 It checks the plugin's guidelines alongside the parent's role prompt, the tool definition each agent sees, and the output of the real plugin and CodeGraph CLI.
 Both agents must see the launcher's warm-up rule, and no checked text may tell them to maintain the index.
 The parent queries a three-file scratch project after one indexed file changes, checks that the queries report the change or return the current source, and checks that the force guards refuse calls without advertising example calls.
+The driver uses a top-level CodeGraph tool when offered, or reads and writes `xd://codegraph` on older hosts.
+When the system prompt lists a mounted `codegraph` under `# Tool Commands`, both agents read `codegraph --help` through `bash` and call the patched plugin with `codegraph -j '<json>'`.
+The parent also exercises `codegraph status --project-path <path>` and `codegraph impact --symbol <name> --project-path <path>`.
+These model calls use bare `codegraph`, never `/opt/codegraph/bin/codegraph`, which bypasses the plugin.
+The absolute executable is used only to prepare the scratch index before the sessions start.
 
 Run it in a Legion issue pod or on a host laid out like the worker image, with `LEGION_OMP_PATH` naming the pinned Oh My Pi, the checkout's Bun dependencies installed, and the image's CodeGraph CLI at `/opt/codegraph/bin/codegraph`.
 `--tree` links an installed `@bopstack/pi-codegraph` directory into a scratch copy of the `legion` profile.
@@ -4110,7 +4115,15 @@ The driver ends its sessions at the run's outcome, copies each transcript to `tr
 | `answers-a-stale-reviewer-moves-back-a-current-one-comments` | under `root-issues`, two roots in `reviewing`, each gate open at version 1, each with its own architect, started as admission's promotion starts every root's, and a live reviewer, whose start task is the start path's own with the note above; once all four have ended their start turns, a version 2 of each spec, written as its root architect's own session, one changing `## Design` and one changing `## Later work` alone, which `smoke` approves, and the daemon sends each reviewer its news and each architect its summary; in the head arm alone, its base arm retired (above) | the first reviewer's `request_backward_move` names version 2 and moves its issue back; the second reviewer writes a comment of its own on its issue naming version 2 (one its architect writes does not count), stays in `reviewing` and makes no move |
 
 `internal/daemon/approved_version_news_transcript_test.go`, untagged, runs the driver's reads of a transcript over fixture transcripts on every `go test`, its read-back of the parent's review over fixture comments, the rules that pick the word a run's line prints, and the steps, arms and plan each pick makes, so a change that breaks any of them fails CI, not the next live run.
-An `envoy_publish` counts when it is the tool's own call, a write to its `xd://` device, or eval code that calls it, to the holder's role topic, naming version 2 and the change.
+An `envoy_publish` counts when it is the tool's own call, a write to its `xd://` device, eval code that calls it, or a `bash` tool-command dispatch, to the holder's role topic, naming version 2 and the change.
+For `bash`, the reader pairs each `toolResult` with its assistant call by tool name and tool-call id and uses the validated arguments of each `details.toolCommands` `execute` dispatch, keeping the assistant call's timestamp.
+A paired result replaces the literal fallback even when its details omit `toolCommands`, as the host does when it dispatches no tools.
+Only when no paired result was recorded does it read literal arguments of a leading `envoy_publish` or `legion` command; quoted examples and help calls are not dispatches.
+Direct calls, `xd://` writes and eval remain readable for old-host and historical transcripts.
+The controller P0 intake retains its direct, device and eval readers and uses `toolCommands` arrays when present.
+Unlike the approved-version news reader, its fail-closed literal reader still reads `envoy_send` and `envoy_publish` shell invocations whenever that array is absent, including a recorded result with no dispatch metadata.
+It never evaluates shell text or reads a JSON argument file from the current filesystem to guess what a recorded call sent.
+AskGate's legacy `xd://dispatch_*` handling remains intact for sessions started before the Dispatch CLI and for their recorded decisions; those records still use device paths.
 A publish to another topic, an `envoy_send`, a `dispatch comment`, and a message without the version or the change do not count.
 The parent's review `a4` posts reads back as an approval only when a comment on the child holds the review line, `Spec review of version <n> of the spec of <words> (dispatch://<child>), by <words> (dispatch://<parent>): approved` or the older `Spec review of <child> v<n> by <parent>: approved`, and a line opening `Verification document v2`; a review that requests changes, one of another version, one by another issue's architect or of another child, and a sentence quoting the form do not, and a review the proof posts that does not read back fails the run's harness.
 

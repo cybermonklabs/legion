@@ -64,7 +64,17 @@ const runMs = 600_000;
 
 type Options = { keep: boolean; tree?: string };
 type Recipient = "parent" | "deep-worker";
-type Probe = "definition" | "help" | "status" | "explore" | "node" | "callers" | "init" | "index";
+type Probe =
+  | "definition"
+  | "command-definition"
+  | "help"
+  | "status"
+  | "explore"
+  | "node"
+  | "callers"
+  | "impact"
+  | "init"
+  | "index";
 
 function parseArgs(args: string[]): Options | undefined {
   let keep = false;
@@ -177,11 +187,13 @@ function checkResult(checks: Checks, recipient: Recipient, action: Probe, result
   }
   const facts: Record<Probe, readonly (string | RegExp)[]> = {
     definition: [/^# codegraph\b/im, /\baction\b/],
+    "command-definition": [/\bUsage:/i, /\bcodegraph\b/, /--(?:json|help)\b/],
     help: [LEGION_CODEGRAPH_RULE],
     status: ["Pending Changes:", /^\s*Modified:\s+1 files?\s*$/m, CHANGED_STATUS],
     explore: [changedFile, CHANGED_FILE],
     node: [changedFile],
     callers: [changedFile, CHANGED_FILE],
+    impact: [changedFile],
     init: ["init --force is not supported for home/root paths."],
     index: ["index --force requires an explicit project path that is not home or root."],
   };
@@ -223,13 +235,14 @@ function script(
     { action: "explore", project_path: project, query: symbol },
     { action: "node", project_path: project, file: changedFile },
     { action: "callers", project_path: project, symbol },
+    { action: "impact", project_path: project, symbol },
     { action: "init", force: true },
     { action: "index", force: true },
   ] as const;
   const role = (recipient: Recipient) => ({
     recipient,
     probes: recipient === "parent" ? parentProbes : parentProbes.slice(0, 1),
-    transport: undefined as "direct" | "device" | undefined,
+    transport: undefined as "definition" | "device" | "command" | undefined,
     requests: 0,
     next: 0,
     pending: undefined as string | undefined,
@@ -262,6 +275,7 @@ function script(
     const side = isSelfCheck(request);
     if (!side) turn.requests++;
     const system = systemText(request);
+    const commandDocs = system.split(/^# Tool Commands\s*$/m)[1]?.split(/^# /m, 1)[0] ?? "";
     const block = guidelines(system);
     checks.text(recipient, "plugin guidelines", block, [guidelinesStart, LEGION_CODEGRAPH_RULE]);
     if (turn === worker) {
@@ -330,21 +344,37 @@ function script(
 
     if (turn.transport === undefined) {
       if (definition) {
-        turn.transport = "direct";
+        turn.transport = "definition";
+      } else if (/^## codegraph\b|^- `codegraph` —/m.test(commandDocs)) {
+        turn.transport = "command";
+        return invoke("bash", { command: "codegraph --help" }, "command-definition");
       } else if (system.includes(device)) {
         turn.transport = "device";
         return invoke("read", { path: device }, "definition");
       } else {
-        checks.record(recipient, "tool definition", `neither codegraph nor ${device} was offered`);
+        checks.record(
+          recipient,
+          "tool definition",
+          `no codegraph definition, tool command or ${device} was offered`
+        );
         turn.done = true;
         return end("The CodeGraph tool is missing.");
       }
     }
     const args = turn.probes[turn.next++];
     if (args) {
-      return turn.transport === "direct"
-        ? invoke("codegraph", args, args.action)
-        : invoke("write", { path: device, content: JSON.stringify(args) }, args.action);
+      if (turn.transport === "definition") return invoke("codegraph", args, args.action);
+      if (turn.transport === "device")
+        return invoke("write", { path: device, content: JSON.stringify(args) }, args.action);
+      const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+      // Exercise both CLI spellings through the mounted plugin, never the raw executable.
+      const command =
+        args.action === "status"
+          ? `codegraph status --project-path ${quote(project)}`
+          : args.action === "impact"
+            ? `codegraph impact --symbol ${quote(symbol)} --project-path ${quote(project)}`
+            : `codegraph -j ${quote(JSON.stringify(args))}`;
+      return invoke("bash", { command }, args.action);
     }
     if (turn === worker) {
       turn.done = true;
@@ -408,7 +438,10 @@ function script(
         );
         const needed: Probe[] = probes.map(({ action }) => action);
         if (transport === "device") needed.push("definition");
-        const readDefinition = transport === "direct" || returned.has("definition");
+        if (transport === "command") needed.push("command-definition");
+        const readDefinition =
+          transport === "definition" ||
+          returned.has(transport === "command" ? "command-definition" : "definition");
         checks.record(
           recipient,
           "read definition",
