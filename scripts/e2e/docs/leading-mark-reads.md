@@ -34,7 +34,7 @@ Each item below names an input and its default, then what it means.
 The script drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `DATABASE_URL` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything.
 A stack's exports hold its `DATABASE_URL` with any password it carries, so the run writes them to a file only it can read, with xtrace off.
 The script's `run_part.py` reads that file with Python's `shlex` rather than a shell, and hands the URL to the part through its environment alone.
-A stored version under test is seeded by a direct write to the part's database, as a write made before the drop could leave it, since no write of this build stores a raw leading U+FEFF.
+A stored version under test is seeded by a direct write to the part's database, as a write made before the drop could leave it, since no document write of this build stores a version whose markdown starts with a raw U+FEFF.
 
 Each item below names a part, then what it requires.
 Each part prints `PASS` or `FAIL` for every assertion, `OBSERVED` for what it records without asserting, and ends with a `RESULT` line.
