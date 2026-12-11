@@ -267,6 +267,7 @@ func mathCanonicalRows() []mathCanonicalRow {
 	}, mathGroupedCanonicalRows()...)
 	rows = append(rows, mathCrossHeldDollarRows()...)
 	rows = append(rows, mathCharCharacterRows()...)
+	rows = append(rows, mathCharVerbSplitRows()...)
 	return append(rows, mathReadBackIdentityRows()...)
 }
 
@@ -420,6 +421,28 @@ func TestMathCharCharactersAreFixedReadBackAndAreWrittenAsTheirCanonicalForm(t *
 		if got := CanonicalInlineSource("\\char`\u00a0", cell); got != "\\char160" {
 			t.Errorf("CanonicalInlineSource(%q, %t) = %q, want %q", "\\char`\u00a0", cell, got, "\\char160")
 		}
+	}
+}
+
+// mathCharVerbSplitRows are table-cell sources a seeded generator found, each holding a verb that
+// a `\char` takes, which the canonical form writes `v`, beside another verb that the cell splits at
+// an escaped pipe or that keeps its dollar, whose canonical form writes it `\$`. KaTeX draws each
+// canonical form as its source but for the split exception, and for the second, fifth and ninth
+// the verb-dollar exception too: the taken verb draws as the character `v` both before and after,
+// and is no verb either exception reads.
+func mathCharVerbSplitRows() []mathCanonicalRow {
+	return []mathCanonicalRow{
+		{"\\char`\\text{\\char`\\verb$|  \\$\\\\verb }!\\| \\verb*{+/\\|+\\char` {\\LaTeX", true, "\\char`\\text{\\char`v\\\\verb }!\\Vert \\verb*!+/\\!\\verb*!|+\\char` !\\LaTeX"},
+		{"\\char`\\verb$\\verb{+%|b:${|a}\\char`\\verb{}\\$%c\nb\\verb¡\\|$b¡", true, "\\char`v{|a}\\char`v{}\\$b\\verb!\\!\\verb!|\\$b!"},
+		{"\\char`\\verb$\\char`\\text{\\char`\\char`}\\char`\\text$\\verb*\t\\|:;\t \\verb*V\\|V\\verb*!b:!\n", true, "\\char`v\\verb*!\\!\\verb*!|:;! \\verb*!\\!\\verb*!|!\\verb*!b:!"},
+		{"\r\\alpha\n\\char`\\verb{a\\char` {%c\nb\\verb}+a}\\verb\t+\\|\\|}\t\n", true, "\\alpha \\char`vb\\verb|+a|\\verb!+\\!\\verb!|\\!\\verb!|}!"},
+		{"\\verb\r\\|${\r\\char`\\verb}}\n", true, "\\verb!\\!\\verb!|\\${!\\char`v"},
+		{"\\verb$a|$|\\char`\\verb{$\\verb*+{:+\\verb¡;b}:\\|\\|¡\\verb*¡a;¡a\\verb*|}ba/=|", true, "\\verb!a|!|\\char`v:+\\verb!;b}:\\!\\verb!|\\!\\verb!|!\\verb*|a;|a\\verb*|}ba/=|"},
+		{"\\verb*$\\||;%{a$%c\nb\\char`\\verb$}\\char`\\text$\\LaTeX\\$", true, "\\verb*!\\!\\verb*!||;%{a!b\\char`v\\LaTeX\\$"},
+		{"\\char`\\verb{{\\\\\\verb*%!=}%\\alpha\\verb\r!b\\|\r", true, "\\char`v\\\\\\verb*|!=}|\\alpha\\verb+!b\\+\\verb+|+"},
+		{"\\char`\\verb{\\char`\\verb{\\verb!/=;\\|;!\\verb*\t!$}\\=;\t|", true, "\\char`v\\verb!/=;\\!\\verb!|;!\\verb*|!\\$}\\=;||"},
+		{"a\\verb/\\|/\\verb*V+%}a%V\n%c\nb\\char`\\verb$\\char`\\verb$\\LaTeX%c\nb%c\nb ", true, "a\\verb/\\/\\verb/|/\\verb*|+%}a%| b\\char`v\\LaTeX bb"},
+		{"\\char`\\verb{\\verb=/=\\text{%c\nb\\verb*;\\||\\%/;", true, "\\char`vb\\verb*;\\;\\verb*;||\\%/;"},
 	}
 }
 

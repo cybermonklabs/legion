@@ -37,8 +37,9 @@ export type DrawingException =
 
 /**
  * Supplied only by a runner that independently establishes argument consumption, not by a
- * source/canonical drawing difference. Indexes count the original source's lexer verbs from zero.
- * The source binding prevents reusing a witness for another generated input.
+ * source/canonical drawing difference. Indexes count, from zero, the original source's lexer verbs
+ * that no `\char` takes (drawingException). The source binding prevents reusing a witness for
+ * another generated input.
  */
 export interface CellVerbArgumentWitness {
   source: string;
@@ -491,10 +492,13 @@ const declaredCellVerbArguments = new Set(
  * drawings are compared, so a drawing that two exceptions explain together is accepted: the first
  * two and the fifth in the source (withoutJoinedWhitespace), the third in the canonical form
  * (withBareVerbDollars), and the fourth in the comparison. Each split rejoins to the source's
- * verb content (withJoinedVerbs). Normally only verb seams may differ (splitsOnly), in a cell
- * or outside one. Declared or independently witnessed cell-argument cases instead require exact
- * reconstruction up to the existing whitespace fold and only odd-backslash-pipe cuts. Rendering
- * errors are never explained.
+ * verb content (withJoinedVerbs). A verb that `\char` takes (charTakenTokens) draws as its
+ * character `v`, which the canonical form writes in its place, so it is no verb a split comes from
+ * and is left out of the source's verbs; the rejoined form, which holds that `v`, must still draw
+ * as the source. Normally only verb seams may differ (splitsOnly), in a cell or outside one.
+ * Declared or independently witnessed cell-argument cases instead require exact reconstruction up
+ * to the existing whitespace fold and only odd-backslash-pipe cuts. Rendering errors are never
+ * explained.
  */
 export function drawingException(
   source: string,
@@ -508,7 +512,10 @@ export function drawingException(
   const exceptions = new Set<DrawingException>();
   const sourceTokens = katexTokens(source);
   const read = withoutJoinedWhitespace(source, sourceTokens, exceptions);
-  const sourceVerbs = sourceTokens.filter(({ kind }) => kind === "verb");
+  const charTaken = charTakenTokens(sourceTokens);
+  const sourceVerbs = sourceTokens.filter(
+    (token) => token.kind === "verb" && !charTaken.has(token)
+  );
   const bare = withBareVerbDollars(canonical, sourceVerbs);
   if (bare.text !== canonical) exceptions.add("verbDollars");
   const splits = bare.verbs.length - sourceVerbs.length;

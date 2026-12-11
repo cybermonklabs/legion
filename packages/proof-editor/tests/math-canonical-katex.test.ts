@@ -334,6 +334,73 @@ test("KaTeX draws a verb a char takes alike once its canonical form writes it v"
   });
 });
 
+// Cell sources a seeded generator found, each holding a verb a `\char` takes, which the canonical
+// form writes `v`, beside a verb the cell splits at an escaped pipe, or whose dollar it writes
+// `\$`. Go's shared rows hold each cell form, which this engine gives too and which is its own. It
+// draws as the source but for the split exception, and for three the verb-dollar exception too:
+// the taken verb draws as the character `v` in both forms and is no verb either exception reads.
+// The same form with another letter for the taken verb, or with a glyph more, is refused, and so
+// is a cell split of the taken verb itself, which the canonical form no longer writes.
+test("a cell split beside a verb a char takes is explained by its exceptions alone", async () => {
+  const rows: [string, DrawingException[]][] = [
+    ["\\char`\\text{\\char`\\verb$|  \\$\\\\verb }!\\| \\verb*{+/\\|+\\char` {\\LaTeX", ["splits"]],
+    [
+      "\\char`\\verb$\\verb{+%|b:${|a}\\char`\\verb{}\\$%c\nb\\verb¡\\|$b¡",
+      ["verbDollars", "splits"],
+    ],
+    [
+      "\\char`\\verb$\\char`\\text{\\char`\\char`}\\char`\\text$\\verb*\t\\|:;\t \\verb*V\\|V\\verb*!b:!\n",
+      ["splits"],
+    ],
+    ["\r\\alpha\n\\char`\\verb{a\\char` {%c\nb\\verb}+a}\\verb\t+\\|\\|}\t\n", ["splits"]],
+    ["\\verb\r\\|${\r\\char`\\verb}}\n", ["verbDollars", "splits"]],
+    [
+      "\\verb$a|$|\\char`\\verb{$\\verb*+{:+\\verb¡;b}:\\|\\|¡\\verb*¡a;¡a\\verb*|}ba/=|",
+      ["splits"],
+    ],
+    ["\\verb*$\\||;%{a$%c\nb\\char`\\verb$}\\char`\\text$\\LaTeX\\$", ["splits"]],
+    ["\\char`\\verb{{\\\\\\verb*%!=}%\\alpha\\verb\r!b\\|\r", ["splits"]],
+    ["\\char`\\verb{\\char`\\verb{\\verb!/=;\\|;!\\verb*\t!$}\\=;\t|", ["verbDollars", "splits"]],
+    ["a\\verb/\\|/\\verb*V+%}a%V\n%c\nb\\char`\\verb$\\char`\\verb$\\LaTeX%c\nb%c\nb ", ["splits"]],
+    ["\\char`\\verb{\\verb=/=\\text{%c\nb\\verb*;\\||\\%/;", ["splits"]],
+  ];
+  await withDomWindow((window) => {
+    const target = window.document.createElement("span") as unknown as HTMLElement;
+    const draw = (source: string) => drawn(target, source);
+    const inCell = { cell: true };
+    for (const [source, exceptions] of rows) {
+      const row = mathCanonicalData.canonical.find((item) => item.cell && item.source === source);
+      expect([source, row === undefined]).toEqual([source, false]);
+      const canonical = row?.canonical ?? "";
+      const forms = [canonicalInlineSource(source, true), canonicalInlineSource(canonical, true)];
+      expect([source, ...forms]).toEqual([source, canonical, canonical]);
+      const before = draw(source);
+      const after = draw(canonical);
+      expect([source, before === null, after === null, before === after]).toEqual([
+        source,
+        false,
+        false,
+        false,
+      ]);
+      const explained = drawingException(source, canonical, inCell, before, after, draw);
+      expect([source, explained]).toEqual([source, exceptions]);
+      for (const wrong of [canonical.replace("\\char`v", "\\char`w"), `${canonical}z`]) {
+        const drawing = draw(wrong);
+        // A wrong form KaTeX refuses to draw is never asked about.
+        if (drawing === null) continue;
+        const wrongExplained = drawingException(source, wrong, inCell, before, drawing, draw);
+        expect([source, wrong, wrongExplained]).toEqual([source, wrong, null]);
+      }
+    }
+    const source = "\\char`\\verb!a\\|b!";
+    const split = "\\char`\\verb!a\\!\\verb!|b!";
+    const before = draw(source);
+    const after = draw(split);
+    expect([before === null, after === null, before === after]).toEqual([false, false, false]);
+    expect(drawingException(source, split, inCell, before, after, draw)).toBeNull();
+  });
+});
+
 test("the classifier refuses each wrong canonical form beside the difference an exception explains", async () => {
   await withDomWindow((window) => {
     const target = window.document.createElement("span") as unknown as HTMLElement;

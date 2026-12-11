@@ -1666,6 +1666,61 @@
       "canonical": "\\char`\\char`\\verb|a|"
     },
     {
+      "source": "\\char`\\text{\\char`\\verb$|  \\$\\\\verb }!\\| \\verb*{+/\\|+\\char` {\\LaTeX",
+      "cell": true,
+      "canonical": "\\char`\\text{\\char`v\\\\verb }!\\Vert \\verb*!+/\\!\\verb*!|+\\char` !\\LaTeX"
+    },
+    {
+      "source": "\\char`\\verb$\\verb{+%|b:${|a}\\char`\\verb{}\\$%c\nb\\verb¡\\|$b¡",
+      "cell": true,
+      "canonical": "\\char`v{|a}\\char`v{}\\$b\\verb!\\!\\verb!|\\$b!"
+    },
+    {
+      "source": "\\char`\\verb$\\char`\\text{\\char`\\char`}\\char`\\text$\\verb*\t\\|:;\t \\verb*V\\|V\\verb*!b:!\n",
+      "cell": true,
+      "canonical": "\\char`v\\verb*!\\!\\verb*!|:;! \\verb*!\\!\\verb*!|!\\verb*!b:!"
+    },
+    {
+      "source": "\r\\alpha\n\\char`\\verb{a\\char` {%c\nb\\verb}+a}\\verb\t+\\|\\|}\t\n",
+      "cell": true,
+      "canonical": "\\alpha \\char`vb\\verb|+a|\\verb!+\\!\\verb!|\\!\\verb!|}!"
+    },
+    {
+      "source": "\\verb\r\\|${\r\\char`\\verb}}\n",
+      "cell": true,
+      "canonical": "\\verb!\\!\\verb!|\\${!\\char`v"
+    },
+    {
+      "source": "\\verb$a|$|\\char`\\verb{$\\verb*+{:+\\verb¡;b}:\\|\\|¡\\verb*¡a;¡a\\verb*|}ba/=|",
+      "cell": true,
+      "canonical": "\\verb!a|!|\\char`v:+\\verb!;b}:\\!\\verb!|\\!\\verb!|!\\verb*|a;|a\\verb*|}ba/=|"
+    },
+    {
+      "source": "\\verb*$\\||;%{a$%c\nb\\char`\\verb$}\\char`\\text$\\LaTeX\\$",
+      "cell": true,
+      "canonical": "\\verb*!\\!\\verb*!||;%{a!b\\char`v\\LaTeX\\$"
+    },
+    {
+      "source": "\\char`\\verb{{\\\\\\verb*%!=}%\\alpha\\verb\r!b\\|\r",
+      "cell": true,
+      "canonical": "\\char`v\\\\\\verb*|!=}|\\alpha\\verb+!b\\+\\verb+|+"
+    },
+    {
+      "source": "\\char`\\verb{\\char`\\verb{\\verb!/=;\\|;!\\verb*\t!$}\\=;\t|",
+      "cell": true,
+      "canonical": "\\char`v\\verb!/=;\\!\\verb!|;!\\verb*|!\\$}\\=;||"
+    },
+    {
+      "source": "a\\verb/\\|/\\verb*V+%}a%V\n%c\nb\\char`\\verb$\\char`\\verb$\\LaTeX%c\nb%c\nb ",
+      "cell": true,
+      "canonical": "a\\verb/\\/\\verb/|/\\verb*|+%}a%| b\\char`v\\LaTeX bb"
+    },
+    {
+      "source": "\\char`\\verb{\\verb=/=\\text{%c\nb\\verb*;\\||\\%/;",
+      "cell": true,
+      "canonical": "\\char`vb\\verb*;\\;\\verb*;||\\%/;"
+    },
+    {
       "source": "\\verb?a?",
       "cell": false,
       "canonical": "\\verb?a?"
