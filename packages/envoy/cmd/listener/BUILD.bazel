@@ -299,6 +299,8 @@ go_test(
         "publish_lanes_test.go",
         "publish_refusal_answers_test.go",
         "publish_refusal_exception_test.go",
+        "publishes_test.go",
+        "publishes_unresolved_test.go",
         "reap_copy_behind_test.go",
         "reaper_bench_test.go",
         "recipients_copy_behind_test.go",
