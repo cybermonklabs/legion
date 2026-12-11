@@ -569,6 +569,8 @@ func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *t
 	if err != nil {
 		t.Fatalf("encode alice's state: %v", err)
 	}
+	// Historical bound of the single restored wait, captured on the test goroutine as B did.
+	wait := roomWait(t)
 	var purged atomic.Int64
 	var arming, beating atomic.Bool
 	var firstBeat, secondBeat atomic.Uint64
@@ -647,7 +649,11 @@ func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *t
 			t.Errorf("announce alice's heartbeat at clock %d: %v", clock+2, err)
 		}
 	}()
-	testwait.Receive(t, "alice's second heartbeat to reach the relay's record", beaten)
+	select {
+	case <-beaten:
+	case <-time.After(wait):
+		t.Fatal("alice's second heartbeat never reached the relay's record")
+	}
 
 	// The first beat's record, which arms the batch's send; the send a coalesce window later
 	// reads her at the clock of her second beat and task B takes her at it.
