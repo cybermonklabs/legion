@@ -443,10 +443,10 @@ func planMessageNode(
 // Beside an earlier build, an owner call of the message's transaction that finds the issue's row
 // held rolls the transaction back and answers a busy (store.HoldRowsBusy): the write waits for
 // that row holding nothing and runs again (store.RetryHeld), on ctx, from its hold, under the id
-// and the time it captured before its first owner wait, so a reply committed while it waited
-// stays unread as it would have inside the transaction. The retry is this function's own, and not
-// a replay of the request (replayHeldBusy), since a system post (postSystemMessage) and a
-// rewrite's side question (askRewriteSideQuestion) are no request's.
+// it chose and the read mark it read before its first owner wait, so a reply committed while it
+// waited stays unread for the writer as it would have inside the transaction. The retry is this
+// function's own, and not a replay of the request (replayHeldBusy), since a system post
+// (postSystemMessage) and a rewrite's side question (askRewriteSideQuestion) are no request's.
 func (s *server) createStoredMessage(
 	ctx context.Context,
 	chosenID string,
@@ -460,15 +460,23 @@ func (s *server) createStoredMessage(
 	if err != nil {
 		return model.Message{}, nil, err
 	}
-	// The thread trigger uses the message's time as its writer's read mark. Capture it
-	// before the owner wait so a reply committed during that wait stays unread.
-	var messageID string
-	var createdAt time.Time
-	if err := pool.QueryRow(ctx, `select coalesce(nullif($1, ''), gen_random_uuid()::text), now()`, chosenID).Scan(&messageID, &createdAt); err != nil {
-		return model.Message{}, nil, err
+	// The id the message is stored under on every attempt: the caller's, or a fresh one.
+	messageID := chosenID
+	if messageID == "" {
+		messageID = uuid.NewString()
+	}
+	// An issue message moves its writer's read mark of its thread (user_threads_message) to the
+	// database's time before its owner wait, read here, outside its transaction (messageReadMark),
+	// so a reply committed while it waited stays unread for them. A message on no issue keeps no
+	// Replies row, so it reads none.
+	var readMarkAt time.Time
+	if issueKey != nil {
+		if err := pool.QueryRow(ctx, `select now()`).Scan(&readMarkAt); err != nil {
+			return model.Message{}, nil, err
+		}
 	}
 	stored, err := store.RetryHeld(ctx, pool, func() (storedMessage, error) {
-		return s.storeMessage(ctx, messageID, createdAt, chosenID, issueKey, input, delivery, connectedOnly, actor)
+		return s.storeMessage(ctx, messageID, readMarkAt, chosenID, issueKey, input, delivery, connectedOnly, actor)
 	})
 	if err != nil {
 		return model.Message{}, nil, err
@@ -518,11 +526,12 @@ type storedMessage struct {
 }
 
 // storeMessage is one attempt of createStoredMessage's transaction, which stores the message
-// under messageID at createdAt and commits; input and delivery are this attempt's own copies.
+// under messageID at the transaction's now(), names readMarkAt as its writer's read mark where it
+// is set (readMarkedNow), and commits; input and delivery are this attempt's own copies.
 func (s *server) storeMessage(
 	ctx context.Context,
 	messageID string,
-	createdAt time.Time,
+	readMarkAt time.Time,
 	chosenID string,
 	issueKey *string,
 	input createMessageInput,
@@ -597,9 +606,15 @@ func (s *server) storeMessage(
 		return storedMessage{}, err
 	}
 	// The message's index, its references and the advice are read here, before its first write, so
-	// none holds a transaction id (INFRA-636). Its id, which both are planned for, and its
-	// created_at were captured before the owner wait, as the thread's read mark requires;
-	// the advice counts the message.created this write appends after it (writeAdvice).
+	// none holds a transaction id (INFRA-636). Its id, which both are planned for, was chosen
+	// before the owner wait, and its created_at is the transaction's now(), which its event's
+	// created_at is too, read before the insert with the read mark its trigger moves the writer's
+	// to (readMarkedNow); the advice counts the message.created this write appends after it
+	// (writeAdvice).
+	createdAt, err := readMarkedNow(ctx, tx, messageReadMark, messageID, readMarkAt)
+	if err != nil {
+		return storedMessage{}, err
+	}
 	eventType := "message.created"
 	if input.InReplyTo != nil {
 		eventType = "message.answered"

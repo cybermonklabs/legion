@@ -8363,6 +8363,54 @@ func TestClaimAndAnswerTimesComeFromTheDatabaseOnEitherProcess(t *testing.T) {
 	}
 }
 
+// A message's time is the database's too: its writing transaction's now(), which the message's
+// message.created or message.answered event was created at. A message posted on A and a reply to
+// it posted on B each carry the created_at of their own event, which no process's clock can
+// produce.
+func TestMessageTimesComeFromTheDatabaseOnEitherProcess(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	pair := startPair(t, nil)
+	ctx := context.Background()
+	project := uniqueProjectKey(t, "MCK")
+	pair.a.createProject(t, project, "Database clock of messages")
+	key, _ := pair.a.createIssueIn(t, project, "Posted on A, answered on B", "spec")
+
+	type message struct {
+		ID        string    `json:"id"`
+		CreatedAt time.Time `json:"created_at"`
+	}
+	post := func(process *dispatchProcess, who, body string) message {
+		t.Helper()
+		posted := process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/messages", body, http.StatusCreated)
+		var written message
+		if err := json.Unmarshal(posted, &written); err != nil || written.ID == "" {
+			t.Fatalf("decode %s: %v: %s", who, err, posted)
+		}
+		return written
+	}
+	root := post(pair.a, "the message posted on A", `{"body":"Is the deploy window open?"}`)
+	reply := post(pair.b, "the reply posted on B", `{"body":"It closes at six.","in_reply_to":"`+root.ID+`"}`)
+	for _, written := range []struct {
+		who, event string
+		message    message
+	}{
+		{"A's message", "message.created", root},
+		{"B's reply", "message.answered", reply},
+	} {
+		var created time.Time
+		if err := pair.database.Pool.QueryRow(ctx, `
+			select created_at from events where issue_key = $1 and type = $2 and payload->>'id' = $3
+		`, key, written.event, written.message.ID).Scan(&created); err != nil {
+			t.Fatalf("read the %s event of %s: %v", written.event, written.who, err)
+		}
+		if !created.Equal(written.message.CreatedAt) {
+			t.Errorf("%s: created_at %s, %s created at %s, want the one transaction time", written.who,
+				written.message.CreatedAt.Format(time.RFC3339Nano), written.event, created.Format(time.RFC3339Nano))
+		}
+	}
+}
+
 // ───── one configuration warning across the processes ──────────────────────
 
 // misconfiguredRun is the deploy run the warning row seeds: a successful run on main whose one job

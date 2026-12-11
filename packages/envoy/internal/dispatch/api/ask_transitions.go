@@ -66,9 +66,12 @@ type answerOptions struct {
 	ReplacesAnswer *time.Time
 	WriteBlock     func(context.Context, pgx.Tx, model.Ask, model.AskAnswer) error
 	NamedTargets   []string
-	// At is captured before an answer waits for its owner. A review already inside its
-	// transaction leaves it zero and uses that transaction's clock.
-	At time.Time
+	// ReadMarkAt is the database's time before the answer waited for its ask's owner, which
+	// recordAnswer reads outside the transaction: the answerer's read mark of the ask's thread
+	// moves to it rather than to the answer's own at (answerReadMark), so a reply that committed
+	// while the answer waited stays unread for them. The review route's answer leaves it zero,
+	// and its answerer's mark moves to the answer's at.
+	ReadMarkAt time.Time
 }
 
 // answerTransition records a human answer. Approval asks have their review options and always name
@@ -127,14 +130,15 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 			if selected == nil {
 				selected = []string{}
 			}
-			// A person's answer keeps the database time captured before its owner wait:
-			// the thread trigger must not mark replies committed during that wait read.
-			// Reviews that already hold their owner use their transaction's now().
-			answeredAt := options.At
-			if answeredAt.IsZero() {
-				if err := tx.QueryRow(ctx, `select now()`).Scan(&answeredAt); err != nil {
-					return model.Ask{}, err
-				}
+			// The transaction's now(), read under the ask's owner lock, which this route took
+			// before its reads (transitionAskTx), so it is the created_at of this answer's
+			// ask.answered event too. Each process's host keeps its own clock, and this `at` is
+			// compared with times the database stamped: the carry rule holds it against an
+			// approval's created_at (docs.carryVerdict). The same statement names the time before
+			// the owner wait as the answerer's read mark, for the asks trigger the answer fires.
+			answeredAt, err := readMarkedNow(ctx, tx, answerReadMark, ask.ID, options.ReadMarkAt)
+			if err != nil {
+				return model.Ask{}, err
 			}
 			// Act comes from the actor actingPerson handed the handler: the answer is the
 			// person's, and the agent that made it for them is named beside it. A browser's
@@ -286,8 +290,10 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	var answeredAt time.Time
-	if err := pool.QueryRow(r.Context(), `select now()`).Scan(&answeredAt); err != nil {
+	// The database's time before the answer waits for its ask's owner, which it does before its
+	// transaction begins (beginAskClosing): the answerer's read mark (answerOptions.ReadMarkAt).
+	var readMarkAt time.Time
+	if err := pool.QueryRow(r.Context(), `select now()`).Scan(&readMarkAt); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
@@ -295,7 +301,7 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		Revision:       &answerRevision{EditedAt: expectedEditedAt},
 		ReplacesAnswer: replacesAnswer,
 		NamedTargets:   named,
-		At:             answeredAt,
+		ReadMarkAt:     readMarkAt,
 		WriteBlock: func(ctx context.Context, tx pgx.Tx, ask model.Ask, answer model.AskAnswer) error {
 			if ask.BlockID == nil {
 				return nil

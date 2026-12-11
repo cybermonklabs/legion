@@ -55,12 +55,15 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// (message_send_request_keys). The answer, by the person it records as answering, also
 	// dismisses that person's own reply thread (ownReplyDismissal).
 	// Both writes set the hold's lock timeout, take its session lock, take over at transaction
-	// level and unlock the session; the answer also looks up its owner before that hold.
+	// level and unlock the session; the answer also looks up its owner before that hold. The
+	// answer reads the database's time twice: before its owner wait, for its answerer's read mark,
+	// and in its transaction, for its at, which its ask.answered event's created_at shares; the
+	// second read names the first as that read mark in the same statement (readMarkedNow).
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":        11,
 		"bearer-get-ask":        9,
 		expertPressColdComments: 5,
-		"cookie-post-answer":    45,
+		"cookie-post-answer":    46,
 		"cookie-post-comment":   40,
 		expertPressSendName:     37,
 	}

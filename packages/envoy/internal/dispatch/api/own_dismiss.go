@@ -19,9 +19,40 @@ func directPersonLogin(actor model.Actor) string {
 	return model.CanonicalLogin(actor.ID)
 }
 
-// Queue this after the write's user_threads trigger, under the same owner lock. The
-// trigger advances the writer's read mark using the write's timestamp. An answer or issue
-// message can have an older timestamp than a reply that committed while it waited for
+// answerReadMark and messageReadMark are the settings an answer and an issue message name their
+// writer's read mark in, for the user_threads trigger the row fires (user_threads_ask and
+// user_threads_message, migration 20261211002449): the database's time before the write waited for
+// its owner, read outside its transaction. The row's own time is its transaction's now(), which
+// its event's created_at shares, and the owner wait comes before the transaction begins, so that
+// time is later than every reply that committed while the write waited; the trigger moves the
+// writer's mark to the time before the wait instead, so such a reply stays unread for them. A write
+// that names none - the review route's answer, and every write of an earlier build - moves the
+// mark to the row's own time.
+const (
+	answerReadMark  = "dispatch.answer_read_mark"
+	messageReadMark = "dispatch.message_read_mark"
+)
+
+// readMarkedNow reads tx's now(), the time every column the transaction stamps shares, and, where
+// readMark is set, names it in the same statement as the writer's read mark of the row id, in
+// setting, for the rest of tx alone (set_config's is_local): a JSON object of the id and the time,
+// which the trigger reads (user_threads_read_mark). The id keeps the mark to that row should tx
+// write another, and is_local keeps it from the next transaction of the pooled connection.
+func readMarkedNow(ctx context.Context, tx pgx.Tx, setting, id string, readMark time.Time) (time.Time, error) {
+	var now time.Time
+	if readMark.IsZero() {
+		err := tx.QueryRow(ctx, `select now()`).Scan(&now)
+		return now, err
+	}
+	var named string
+	err := tx.QueryRow(ctx, `select now(), set_config($1, jsonb_build_object('id', $2::text, 'at', $3::timestamptz)::text, true)`,
+		setting, id, readMark).Scan(&now, &named)
+	return now, err
+}
+
+// Queue this after the write's user_threads trigger, under the same owner lock. The trigger
+// advances the writer's read mark to the time before the write's owner wait where the write names
+// one (answerReadMark), and a reply can have committed after that time, while the write waited for
 // the lock, so dismiss only if another actor replied and the row is no longer unread.
 // It answers how many threads it dismissed, 0 or 1: a row it updated that was already dismissed
 // (a reply sent from the Dismissed view) was not in the Inbox, so it is not counted. The count
