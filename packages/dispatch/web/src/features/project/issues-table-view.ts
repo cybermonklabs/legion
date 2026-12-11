@@ -1,10 +1,11 @@
+import type { SortingState } from "@tanstack/react-table";
 import { useMemo } from "react";
 import {
   type TableAddress,
   type TableAddressGrammar,
   useTableAddress,
 } from "../../lib/page-address";
-import { readUrl, type View, writeUrl } from "./issues-table-model";
+import { defaultView, readUrl, type View, writeUrl } from "./issues-table-model";
 
 /**
  * The issue table's view — what it sorts, groups, filters, searches and pages by, and the issues
@@ -17,16 +18,21 @@ import { readUrl, type View, writeUrl } from "./issues-table-model";
  *
  * `stateKey` is the prefix the table's own controls are written under (`<stateKey>.sort`), so a
  * page drawing two tables gives each one its own; a table with none keeps the bare `sort`, `q`,
- * `group`, `page` and `size` this page has always published. The grammar is memoized on it,
- * since `useTableAddress` memoizes the view it reads on the grammar's identity.
+ * `group`, `page` and `size` this page has always published. `defaultSorting` is the sort the
+ * table opens with, which a link leaves out: Queue, or the server's own order for a table read in
+ * pages (`SERVER_ORDER`). The grammar is memoized on both, since `useTableAddress` memoizes the
+ * view it reads on the grammar's identity.
  */
-export function useTableView(stateKey?: string): TableAddress<View> {
+export function useTableView(
+  stateKey?: string,
+  defaultSorting: SortingState = defaultView.sorting
+): TableAddress<View> {
   const grammar = useMemo<TableAddressGrammar<View>>(
     () => ({
-      read: (params) => readUrl(params, stateKey),
-      write: (params, view) => writeUrl(params, view, stateKey),
+      read: (params) => readUrl(params, stateKey, defaultSorting),
+      write: (params, view) => writeUrl(params, view, stateKey, defaultSorting),
     }),
-    [stateKey]
+    [stateKey, defaultSorting]
   );
   return useTableAddress(grammar);
 }

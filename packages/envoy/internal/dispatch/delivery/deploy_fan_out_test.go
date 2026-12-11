@@ -9,11 +9,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // deployEventsOf counts the deploy.recorded events of each issue.
-func deployEventsOf(t *testing.T, ctx context.Context, q Querier) map[string]int {
+func deployEventsOf(t *testing.T, ctx context.Context, q store.Queryer) map[string]int {
 	t.Helper()
 	rows, err := q.Query(ctx, `select issue_key, count(*) from events where type = 'deploy.recorded' group by issue_key`)
 	if err != nil {

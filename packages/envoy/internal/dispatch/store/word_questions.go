@@ -19,8 +19,14 @@ import (
 // WordQuestionFromDefine is the source of a person's Define use (RecordDefineUse).
 const WordQuestionFromDefine = "define"
 
+// WordQuestionSources are the sources this build writes. Event classification is reserved.
+var WordQuestionSources = []string{WordQuestionFromDefine}
+
 // WordQuestionDone is the state of a record with a verdict, which a Define use is from the start.
 const WordQuestionDone = "done"
+
+// WordQuestionStates are the states this build writes. Event classification is reserved.
+var WordQuestionStates = []string{WordQuestionDone}
 
 // DefineUse is one Define use: the definition's id, which makes it one record, the person who
 // asked, the project of the text, the words they asked about, the agent text they asked about

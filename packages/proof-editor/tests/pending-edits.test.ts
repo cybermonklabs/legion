@@ -163,6 +163,40 @@ test("restoreRows of a document with no rows reads none", async () => {
   expect(await store.restoreRows()).toEqual([]);
 });
 
+test("oldestAt reads when the oldest row of the document, from any client, was recorded", async () => {
+  const artifact = artifactId();
+  const first = await open(artifact, 21);
+  const second = await open(artifact, 22);
+  const other = await open(artifactId(), 21);
+  expect(await first.oldestAt()).toBeUndefined();
+
+  // The clock is held at a moment of each row's own while it is recorded. The other document's
+  // row is the oldest of all, and the second client's row comes between the first client's two.
+  const recordedAt = Date.UTC(2026, 10, 14, 15, 30, 12, 345);
+  const [one, two] = edits(21, ["one ", "two "]);
+  try {
+    setSystemTime(recordedAt);
+    await other.record(edit(21, "elsewhere")).written;
+    setSystemTime(recordedAt + 1_000);
+    await first.record(one ?? new Uint8Array()).written;
+    setSystemTime(recordedAt + 2_000);
+    await second.record(edit(22, "three")).written;
+    setSystemTime(recordedAt + 3_000);
+    await first.record(two ?? new Uint8Array()).written;
+  } finally {
+    setSystemTime();
+  }
+
+  expect(await second.oldestAt()).toBe(recordedAt + 1_000);
+  await first.clear(1);
+  expect(await first.oldestAt()).toBe(recordedAt + 2_000);
+  await second.clear(1);
+  expect(await first.oldestAt()).toBe(recordedAt + 3_000);
+  await first.clear(2);
+  expect(await first.oldestAt()).toBeUndefined();
+  expect(await other.oldestAt()).toBe(recordedAt);
+});
+
 test("drop deletes exactly the keys it is given", async () => {
   const artifact = artifactId();
   const first = await open(artifact, 21);

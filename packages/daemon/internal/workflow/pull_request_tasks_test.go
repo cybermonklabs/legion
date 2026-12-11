@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,10 +132,10 @@ func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *test
 // request on its own branch (a's #44, b's #45); c is done and keeps its pull request #46 open, on
 // the issue's branch, which it took; z needs all three and waits. The issue stands in reviewing, b's
 // phase. A CI settlement of a's head is told to a's tester, the implementer whose code it ran on and
-// the architect, and never to b's reviewer. A person's request for changes on b's pull request
-// returns b to its implementer's step and leaves a testing. A request for changes on c's pull
-// request is recorded on c's row and moves no task. Each fact writes its own pull request's row and
-// leaves the other two as they were.
+// the architect, each message naming a's pull request and head, and never to b's reviewer. A
+// person's request for changes on b's pull request returns b to its implementer's step and leaves
+// a testing. A request for changes on c's pull request is recorded on c's row and moves no task.
+// Each fact writes its own pull request's row and leaves the other two as they were.
 //
 // Each of a and b runs a step of its own role: two tasks whose steps share a role share that
 // role's phases row, which is keyed by the issue and the role.
@@ -160,12 +161,19 @@ func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	seeded := pullRequestsOf(t, pool, root.Key)
 	mustTake(t, "the settlement of a's head", apply("a-settled", intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 44, HeadSHA: "head-a",
 		CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}, {Name: "unit", ID: 1}}, Generation: 1, Snapshot: "head-a-1", Failing: []string{"unit"}}))
-	told := "Pull request #44: CI settled at head-a: \"build\" succeeded, \"unit\" failed. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code."
-	var want []record.RoleMessage
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
-		want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: told})
+	var told, want []string
+	for _, message := range roleMessagesOf(t, pool, root.Key) {
+		if !strings.Contains(message.Body, "sjawhar/legion#44") || !strings.Contains(message.Body, "head-a") {
+			t.Fatalf("the settlement of a's head sent %q, want each message to name a's pull request sjawhar/legion#44 at head-a", message.Body)
+		}
+		told = append(told, message.Role)
 	}
-	assertRoleMessages(t, pool, root.Key, want)
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
+		want = append(want, roleToken(t, role))
+	}
+	if !slices.Equal(told, want) {
+		t.Fatalf("the settlement of a's head was told to %q, want %q: a's tester, its implementer and the architect, never b's reviewer", told, want)
+	}
 	settled := pullRequestsOf(t, pool, root.Key)
 	assertOtherRowsKept(t, "the settlement of a's head", 44, seeded, settled)
 
