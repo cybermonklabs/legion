@@ -207,6 +207,17 @@ test("a report the daemon refuses is warned about, and the next turn still repor
   expect(posted.map((body) => body.sequence)).toEqual([1, 2]);
 });
 
+test("a retired claim's outcome report is not logged as a failure or recorded success", async () => {
+  const { report, posted, warned, debugged } = rig({
+    answer: () =>
+      Response.json({ code: "CLAIM_RETIRED", error: "the claim is retired" }, { status: 409 }),
+  });
+  await report(SESSION, clean);
+  expect(posted).toHaveLength(1);
+  expect(warned).toEqual([]);
+  expect(debugged).not.toContain("legion: reported a turn's outcome");
+});
+
 /** One step of Oh My Pi's own retry or model fallback: a refusal it goes on from. */
 const step: AgentEndEvent = {
   willContinue: true,
