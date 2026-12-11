@@ -1432,11 +1432,14 @@ func payloadPreviousClaimSession(payload any) string {
 // byte the text of the version it names, docs.MoveApprovalAsk) reaches no follower, and neither
 // does a quiet ask.resolved (model.AskEventPayload.Quiet: on a closed issue, a document's delete or
 // restore rewriting the resolution of an ask the close left closed, which was closed before the
-// event and stays closed after it). The event's own actor is skipped, and a follower whose own
-// mention of a new comment delivers it is left to that mention (destinations.addSession, the
-// mention rule); a follower whose mention failed gets this copy instead. Only the reply's creation
-// is left to the mention; its edit, delete, resolution and reopening reach every follower. A topic
-// the route already reaches is not added twice.
+// event and stays closed after it). While a release rolls, a process of the build before this one
+// does not know that mark: when it publishes such an ask.resolved from the outbox, it marks the
+// envelope `quiet: false` (envelope) and sends the event to the ask's followers, and the stored
+// `notify` false still wakes no route, claimant or author. The event's own actor is skipped, and a
+// follower whose own mention of a new comment delivers it is left to that mention
+// (destinations.addSession, the mention rule); a follower whose mention failed gets this copy
+// instead. Only the reply's creation is left to the mention; its edit, delete, resolution and
+// reopening reach every follower. A topic the route already reaches is not added twice.
 func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 	var askID string
 	switch event.Type {

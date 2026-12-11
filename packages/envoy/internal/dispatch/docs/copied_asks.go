@@ -40,12 +40,15 @@ import (
 // retracted because its block left its document is no source: a block cut from one document and
 // pasted into another is the only one left, and opens an ask as any new block does. Nor is an ask
 // the delete of its document withdrew (deleteWithdrawn): a copy of it opens an ask of its own,
-// which it keeps after the restore, while a decided ask of a deleted document is still a source. Of several
-// sources, the earliest asked is the original, whichever wording it matched on, since a copy that
-// opened asks of its own before copies were recognised came after it; two unrelated asks of one
-// owner under one id asking the same thing are therefore one question to a copy, the earlier. The
-// copy shows its source's state as of its own last settlement, and an answer, a resolution or a
-// restoration of the source settles it again. The rows are read, never locked or written:
+// which it keeps after the restore, while a decided ask of a deleted document is still a source.
+// A process of the build before this one does not know that withdrawal: a settlement of the copy
+// it runs while the release rolls shows the withdrawn source as resolved, and the copy's next
+// settlement on this build opens the copy's own ask. Of several sources, the earliest asked is the
+// original, whichever wording it matched on, since a copy that opened asks of its own before copies
+// were recognised came after it; two unrelated asks of one owner under one id asking the same thing
+// are therefore one question to a copy, the earlier. The copy shows its source's state as of its
+// own last settlement, and an answer, a resolution or a restoration of the source settles it again.
+// The rows are read, never locked or written:
 // settlement holds this document's owner lock and room lock, and a source's answer route takes the
 // source's owner lock before its own document's room. A project document's settlement also takes
 // its project's copy lock first (lockProjectCopies), and then reads the sources
