@@ -3254,6 +3254,20 @@ const cases: {
       'import {statusLabel} from "../project/board-model"; export const wordsOf = statusLabel;',
     hits: ["outside-the-set status"],
   },
+  {
+    name: "status words in an element whose let-held tag is set to the status mark and then reassigned fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import type {ElementType} from "react"; import {StatusPill} from "../../components/list/status"; import {statusLabel} from "../project/board-model"; export function Head({status, plain}: {status: string; plain: boolean}) { let Mark: ElementType = StatusPill; if (plain) Mark = "span"; return <Mark>{statusLabel(status)}</Mark>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <Mark>",
+  },
+  {
+    name: "status words in an element whose const-held tag is the status mark pass",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {StatusPill} from "../../components/list/status"; import {statusLabel} from "../project/board-model"; export function Head({status}: {status: string}) { const Mark = StatusPill; return <Mark>{statusLabel(status)}</Mark>; }',
+  },
 ];
 for (const row of cases)
   test(
