@@ -129,7 +129,7 @@ func TestParseSharedAgentTokensRefusesAnEmptyOrRepeatedEntry(t *testing.T) {
 // logged so far, decoded.
 func warnings(t *testing.T) func() []map[string]any {
 	t.Helper()
-	var buffer bytes.Buffer
+	var buffer logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&buffer, nil))
 	return func() []map[string]any {
 		var lines []map[string]any

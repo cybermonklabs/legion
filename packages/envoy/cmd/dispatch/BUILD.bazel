@@ -229,6 +229,7 @@ go_test(
         "lens_kind_add_test.go",
         "live_events_wait_test.go",
         "main_test.go",
+        "marked_log_helpers_test.go",
         "memory_at_once_test.go",
         "memory_guard_test.go",
         "memory_harness_test.go",
