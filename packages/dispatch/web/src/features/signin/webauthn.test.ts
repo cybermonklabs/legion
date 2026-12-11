@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, type Mock, mock, test } from "bun:test";
 
-import createFixture from "../../__tests__/fixtures/chromium-passkey-create.json";
-import getFixture from "../../__tests__/fixtures/chromium-passkey-get.json";
+import createFixture from "../../../../../contracts/fixtures/chromium-passkey-create.json";
+import getFixture from "../../../../../contracts/fixtures/chromium-passkey-get.json";
 import { makePasskey, signWithPasskey } from "./webauthn";
 
 let create: Mock<(options: CredentialCreationOptions) => Promise<Credential | null>>;

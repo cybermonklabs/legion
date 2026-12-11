@@ -49,7 +49,7 @@ func TestChromiumPasskeyAnswersParse(t *testing.T) {
 	t.Parallel()
 	read := func(kind string) chromiumPasskeyFixture {
 		t.Helper()
-		path := "testdata/chromium-passkey-" + kind + ".json"
+		path := "../../../../contracts/fixtures/chromium-passkey-" + kind + ".json"
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

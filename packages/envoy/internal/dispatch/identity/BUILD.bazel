@@ -46,7 +46,10 @@ go_test(
         "passkey_test.go",
         "person_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = [
+        "//packages/contracts:fixtures/chromium-passkey-create.json",  # keep
+        "//packages/contracts:fixtures/chromium-passkey-get.json",  # keep
+    ],
     embed = [":identity"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",
