@@ -1033,8 +1033,10 @@ func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 	}
 }
 
-// reportTopicAck observes the issue topic's ordinary send before the test expires a role
-// forward. The same clock drives both waits, but only the forward should time out.
+// reportTopicAck observes the project-keyed issue subject's ordinary send before the test expires
+// a role forward. Both issue subjects share the owner's chain: the legacy copy is acknowledged
+// before this last copy is sent, so its answer means neither ordinary send still waits. The same
+// clock drives both topic acknowledgements and the forward, but only the forward should time out.
 type reportTopicAck struct {
 	Publisher
 	result chan<- error
@@ -1051,6 +1053,9 @@ type reportedTopicWindow struct {
 
 func (w reportedTopicWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	answer := w.Sender.PublishAsync(item)
+	if _, legacy := contracts.CanonicalTopic(item.Topic); legacy {
+		return answer
+	}
 	relayed := make(chan error, 1)
 	go func() {
 		err := <-answer
@@ -1065,8 +1070,8 @@ func (w reportedTopicWindow) PublishAsync(item contracts.Envelope) <-chan error 
 
 func awaitTopicAck(t *testing.T, result <-chan error) {
 	t.Helper()
-	if err := testwait.Receive(t, "the stream acknowledging the issue topic before the forward's deadline", result); err != nil {
-		t.Fatalf("publish to the issue topic: %v", err)
+	if err := testwait.Receive(t, "the stream acknowledging both issue subjects before the forward's deadline", result); err != nil {
+		t.Fatalf("publish to the issue subjects: %v", err)
 	}
 }
 

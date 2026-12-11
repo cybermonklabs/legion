@@ -307,12 +307,18 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 		expireForwardAck(t, ack)
 	})
 	defer stop()
+	topic := contracts.LegacyDispatchIssueSubject("T-1", first.Type)
+	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", first.Type)
+	if destinations, _ := publishedDestinations(t, rig.database, first.ID); !slices.Equal(destinations, []string{topic, projectTopic}) {
+		t.Fatalf("the first event reached %v, want both issue subjects acknowledged before its forward timed out: %s, %s",
+			destinations, topic, projectTopic)
+	}
 	second, third := write("second"), write("third")
+	want := []int64{first.ID, second.ID, third.ID}
 
-	topic := "notifications.dispatch.issue.T-1.message.created"
-	waitFor(t, "the later events on the topic family", func() bool {
+	waitFor(t, "all three events in order on both issue subjects while the role forward is backed off", func() bool {
 		bySubject, _ := streamOrder(t, rig.conn)
-		return slices.Contains(bySubject[topic], second.ID) && slices.Contains(bySubject[topic], third.ID)
+		return slices.Equal(bySubject[topic], want) && slices.Equal(bySubject[projectTopic], want)
 	})
 	for _, got := range taken() {
 		if got != first.ID {
