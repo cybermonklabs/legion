@@ -615,9 +615,8 @@ async function runUntil(
 ): Promise<void> {
   for (;;) {
     await turn();
-    await turnsUntil(
-      () => tabs.every((tab) => tab.waiting() === 0 || tab.waits.ends.size > 0),
-      `every claim waiting for a token or over, on the way to ${what}`
+    await turnsUntil(`every claim waiting for a token or over, on the way to ${what}`, () =>
+      tabs.every((tab) => tab.waiting() === 0 || tab.waits.ends.size > 0)
     );
     if (done()) return;
     const ends = waits.flatMap((part) => [...part.ends].map(({ at }) => at));
@@ -1177,14 +1176,14 @@ test("a targeted background read waiting for admission pays an event's refresh d
     try {
       const target: RefreshTarget = { exact: true, queryKey };
       refreshQueries(queryClient, [target]);
-      await turnsUntil(() => held.waiting() === 1, "the targeted read waiting for its start");
+      await turnsUntil("the targeted read waiting for its start", () => held.waiting() === 1);
       expect(sent).toEqual([]);
       jest.advanceTimersByTime(100);
       refreshQueries(queryClient, [target]);
       held.grant();
       await turnsUntil(
-        () => sent.length === 1 && queryClient.getQueryState(queryKey)?.fetchStatus === "idle",
-        "the targeted read answered"
+        "the targeted read answered",
+        () => sent.length === 1 && queryClient.getQueryState(queryKey)?.fetchStatus === "idle"
       );
       // Long past the second after its fetch began, when a fetch the query still owed would
       // start, with each claim such a fetch makes let through, so it would reach transport.
@@ -1258,8 +1257,8 @@ for (const family of ["comments", "asks"] as const) {
         // Move no clock: the only token starts the document read, and the unrelated read is
         // already waiting when the no-route answer queues the document's retry.
         await turnsUntil(
-          () => sent.length === 1 && tab.waiting() === 2,
-          "the unrelated recovery read and document retry waiting for admission"
+          "the unrelated recovery read and document retry waiting for admission",
+          () => sent.length === 1 && tab.waiting() === 2
         );
         expect(sent).toEqual([documentPath]);
 
@@ -1369,7 +1368,7 @@ test("in one tab, a recovery fetch the network paused as it started, which a tar
         waiting: tab.waiting(),
       }).toEqual({ fetches: {}, fetchStatus: keys.map(() => "paused"), sent: [], waiting: 0 });
       onlineManager.setOnline(true);
-      await turnsUntil(() => tab.waiting() === keys.length, "every read waiting for its start");
+      await turnsUntil("every read waiting for its start", () => tab.waiting() === keys.length);
       // Their functions ran in the cache's order, so CORE-5's request was asked last.
       expect(Object.keys(fetches)).toEqual([...keys]);
       await runUntil([tab], [tab.waits], () => sent.length === 1, "the first read sent");

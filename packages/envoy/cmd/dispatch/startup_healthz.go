@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -38,14 +39,24 @@ func dispatchHandler(handler http.Handler, registry *metrics.Registry, database 
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", healthzHandler(database, natsClient, publisher, fileStore, commit, announcer,
+	mountDispatchHandlers(mux, handler, registry, database, natsClient, publisher, fileStore, commit, announcer,
+		// kept for one release: decisions-step
+		decisions,
+		issuers, reads)
+	return accesslog.ServedBy(commit, refuseContentSniffing(routes.ServiceDescLink(mux)))
+}
+
+func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+	// kept for one release: decisions-step
+	decisions *docs.DecisionStep,
+	issuers issuers, reads *gitHubReads) {
+	healthzPath.Handle(mux, healthzHandler(database, natsClient, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads))
-	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	mux.Handle("GET /metrics", registry.Handler())
-	mux.Handle("/", handler)
-	return accesslog.ServedBy(commit, refuseContentSniffing(routes.ServiceDescLink(mux)))
+	livezPath.HandleFunc(mux, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	metricsPath.Handle(mux, registry.Handler())
+	routerPath.Handle(mux, handler)
 }
 
 // refuseContentSniffing writes `X-Content-Type-Options: nosniff` on every answer, before the
@@ -167,7 +178,7 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // at this build's own version (pmdoc.Install), and the process keeps serving, so a release that
 // ships a type migration takes no process of the previous build out of service. Nothing
 // here waits on the shared pool, and each probe bounds its own wait
-// (store.HealthProbeTimeout, files.healthTimeout), which records why a probe that answers late is
+// (store.HealthProbeTimeout, files.HealthTimeout), which records why a probe that answers late is
 // as bad as one that never answers. The database and file-store probes run side by side: each
 // takes up to two seconds, and one after the other they would take four, past the three-second
 // prober (the compose healthcheck and the deploy script). A probe that fails while the database is

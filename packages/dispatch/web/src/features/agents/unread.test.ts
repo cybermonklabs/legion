@@ -97,8 +97,8 @@ function agentStatesServed(initial: Counts) {
     // holds each one such turn).
     answerAll: () =>
       turnsUntil(
-        () => out.length === 0 && fetchStatus() === "idle",
         "every agent-state request answered",
+        () => out.length === 0 && fetchStatus() === "idle",
         {
           each: () => out.shift()?.(),
           state: () => `${out.length} request(s) unanswered, the query ${fetchStatus()}`,

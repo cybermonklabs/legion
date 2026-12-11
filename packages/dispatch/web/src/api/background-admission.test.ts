@@ -375,8 +375,8 @@ function openTab(browser: Browser, { shown = true }: { readonly shown?: boolean 
 async function settle(browser: Browser): Promise<void> {
   await turn();
   await turnsUntil(
-    () => browser.tabs.every((tab) => tab.storage.busy() === 0),
     "every claim gone as far as it goes without the clock",
+    () => browser.tabs.every((tab) => tab.storage.busy() === 0),
     { state: () => `busy: ${browser.tabs.map((tab) => tab.storage.busy()).join(", ")}` }
   );
 }
@@ -989,7 +989,7 @@ test("an IndexedDB that refuses holds every request and says so once", async () 
             (error: unknown) => outcomes.push(error)
           );
         }
-        await turnsUntil(() => told.length > 0, `told that IndexedDB ${what}`);
+        await turnsUntil(`told that IndexedDB ${what}`, () => told.length > 0);
         void admission.admit({ origin: "targeted" }).then(() => outcomes.push("started"));
         jest.advanceTimersByTime(10_000);
         for (let n = 0; n < 20; n += 1) await turn();
@@ -1034,7 +1034,7 @@ test("the page's admission holds its requests while TanStack's focusManager says
       expect(timersOut()).toBe(0);
       setPageHidden(false);
       const shownAt = Date.now();
-      await turnsUntil(() => startedAt !== undefined, "the page's request started once shown", {
+      await turnsUntil("the page's request started once shown", () => startedAt !== undefined, {
         each: () => jest.advanceTimersByTime(1),
       });
       expect((startedAt ?? Number.NaN) - shownAt).toBeLessThanOrEqual(ADMISSION_REFILL_MS + 1);

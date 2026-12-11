@@ -121,9 +121,8 @@ async function runUntil(
 ): Promise<void> {
   for (;;) {
     await turn();
-    await turnsUntil(
-      () => tabs.every((tab) => tab.waiting() === 0 || tab.waits.ends.size > 0),
-      `every claim waiting for a token or over, on the way to ${what}`
+    await turnsUntil(`every claim waiting for a token or over, on the way to ${what}`, () =>
+      tabs.every((tab) => tab.waiting() === 0 || tab.waits.ends.size > 0)
     );
     if (done()) return;
     const ends = waits.flatMap((part) => [...part.ends].map(({ at }) => at));

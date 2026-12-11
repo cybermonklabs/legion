@@ -95,27 +95,27 @@ test("a match's first line is drawn from its tree and reads a #id against its ow
 // as markdown, the link would read `draft.md`, and the page would have parsed a stored name.
 test("a document match's first line is its file's name, drawn as its characters", async () => {
   const parses = countEngineParses();
-  const candidates: IDCandidate[] = [
-    {
-      first_line: "*draft*.md",
-      id: "c0ffee00-0000-4000-8000-000000000003",
-      issue_key: "CORE-1",
-      kind: "artifact",
-      ref: "dispatch://CORE-1/artifact/draft-md",
-    },
-  ];
-  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <ItemMatchList
-          candidates={candidates}
-          route={{ id: "c0ffee00", key: "CORE-1", kind: "comment" }}
-        />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
   try {
+    const candidates: IDCandidate[] = [
+      {
+        first_line: "*draft*.md",
+        id: "c0ffee00-0000-4000-8000-000000000003",
+        issue_key: "CORE-1",
+        kind: "artifact",
+        ref: "dispatch://CORE-1/artifact/draft-md",
+      },
+    ];
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ItemMatchList
+            candidates={candidates}
+            route={{ id: "c0ffee00", key: "CORE-1", kind: "comment" }}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
     expect(await screen.findByRole("link", { name: "*draft*.md" })).toBeDefined();
     expect(parses.count()).toBe(0);
   } finally {

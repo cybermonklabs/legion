@@ -675,8 +675,8 @@ describe("Mermaid diagrams", () => {
     );
     try {
       await turnsUntil(
-        () => FakeWorker.sent.some((sent) => sent.includes("Stuck")),
         "the stuck source to be posted to the worker",
+        () => FakeWorker.sent.some((sent) => sent.includes("Stuck")),
         { each: () => act(() => jest.advanceTimersByTime(1)) }
       );
       await tick(48, 1);
