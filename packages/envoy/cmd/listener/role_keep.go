@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 // roleKeepWindow is a kept copy's default keep window: how old it may be, counted from the time
@@ -49,7 +50,7 @@ import (
 // a repeat of a dedupe key whose copy is still inside it stores nothing new (storeKeptRoleCopy).
 // At its end the first walk that reads the copy drops it, whether or not any session holds the
 // role, and sends its sender a dead letter or Dispatch an expiry notice (judgeKeptRoleCopy).
-const roleKeepWindow = bus.KeptRoleWindow
+const roleKeepWindow = roleholder.KeptRoleWindow
 
 // maxRoleKeepWindow is the longest window Dispatch may ask for in keep_for. It is the same
 // bound the bus applies when reading a kept copy (bus.KeptRoleWindowMax).

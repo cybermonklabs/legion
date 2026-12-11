@@ -689,9 +689,11 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	// A: one combined version of the spec, carried; the decisions.md's approval superseded.
 	lineA := restoreLine(t, out, issueA)
 	if !strings.Contains(lineA, "restored=2 moved=1") || !strings.Contains(lineA, "spec_approval=carried") ||
-		!strings.Contains(lineA, "superseded=dispatch://"+issueA+"/artifact/decisions-md/review=") ||
-		!strings.Contains(lineA, "/approved_version="+strconv.Itoa(approvedDecisions.version)+"/carries_version=null/") {
+		!strings.Contains(lineA, "superseded=dispatch://"+issueA+"/artifact/decisions-md/review=") {
 		t.Fatalf("the restore printed %q for %s, want two asks restored, one moved out of the decisions.md, the spec's approval carried and the decisions.md's superseded", lineA, issueA)
+	}
+	if want := "/approved_version=" + strconv.Itoa(approvedDecisions.version) + "/carries_version=null/"; !strings.Contains(lineA, want) {
+		t.Fatalf("the superseded entry of the decisions.md of %s reports no carries_version: want %q in %q", issueA, want, lineA)
 	}
 	numberA, markdownA := latestMarkdown(t, current, specA)
 	requireApprovedNow(t, current, specA, "spec A")
@@ -779,8 +781,11 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	lineE := restoreLine(t, out, issueE)
 	if !strings.Contains(lineE, "spec_approval=superseded") || !strings.Contains(lineE, "superseded=dispatch://"+issueE+"/spec/review=") ||
 		!strings.Contains(lineE, "asks=dispatch://"+issueE+"/ask/"+edited) || !strings.Contains(lineE, "/nodes=dispatch://"+issueE+"/spec#b-") ||
-		!strings.Contains(lineE, "approved_version="+strconv.Itoa(approvedE.version)+"/carries_version=null/") {
+		!strings.Contains(lineE, "approved_version="+strconv.Itoa(approvedE.version)) {
 		t.Fatalf("the restore printed %q for %s, want the spec's approval of version %d superseded and reported with the ask %s and its node", lineE, issueE, approvedE.version, edited)
+	}
+	if want := "approved_version=" + strconv.Itoa(approvedE.version) + "/carries_version=null/"; !strings.Contains(lineE, want) {
+		t.Fatalf("the superseded entry of spec E (%s) reports no carries_version: want %q in %q", issueE, want, lineE)
 	}
 	_, markdownE := latestMarkdown(t, current, specE)
 	if !strings.Contains(markdownE, "Which census reads every move, and when?") {
@@ -797,8 +802,11 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	if !strings.Contains(lineF, "restored=1 moved=0 new_ids=0") || !strings.Contains(lineF, "spec_approval=superseded") ||
 		!strings.Contains(lineF, "superseded=dispatch://"+issueF+"/spec/review=") || !strings.Contains(lineF, "asks=dispatch://"+issueF+"/ask/"+reworded) ||
 		!strings.Contains(lineF, "/nodes=dispatch://"+issueF+"/spec#b-q-f") ||
-		!strings.Contains(lineF, "approved_version="+strconv.Itoa(approvedF.version)+"/carries_version=null/") {
+		!strings.Contains(lineF, "approved_version="+strconv.Itoa(approvedF.version)) {
 		t.Fatalf("the restore printed %q for %s, want the ask returned under q-f and the spec's approval of version %d superseded for its words, reported with the ask %s", lineF, issueF, approvedF.version, reworded)
+	}
+	if want := "approved_version=" + strconv.Itoa(approvedF.version) + "/carries_version=null/"; !strings.Contains(lineF, want) {
+		t.Fatalf("the superseded entry of spec F (%s) reports no carries_version: want %q in %q", issueF, want, lineF)
 	}
 	_, markdownF := latestMarkdown(t, current, specF)
 	if !strings.Contains(markdownF, "#q-f ") || !strings.Contains(markdownF, "Which census counts every move?") {
