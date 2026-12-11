@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 // durableBindInterval is how often an intake that does not deliver tries for its durable's hold,
@@ -329,6 +330,10 @@ const intakeHoldLost = "dispatch delivery: the intake's hold is lost; it stops d
 // takeOverStepRetried is the line of a take-over step retryHeld tries again.
 const takeOverStepRetried = "dispatch delivery: take-over step failed; trying it again"
 
+// takeOverBackoff is retryHeld's schedule of waits between the tries of one step, read by the wait
+// it last used (Next): takeOverFirstRetry doubling up to takeOverLastRetry, with no jitter.
+var takeOverBackoff = retry.Backoff{Base: takeOverFirstRetry, Cap: takeOverLastRetry}
+
 // run delivers from the durable while this intake holds its hold, and stands by for it otherwise,
 // until ctx ends; then it stops delivering and releases the hold (stop), under the one stop
 // deadline armed on the intake's clock (stopContext), so a take-over under way at that moment spends
@@ -478,14 +483,28 @@ func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 	return 0
 }
 
-// lookupDurable reads the durable's state from the server, bounded by intakeHoldRenew on the hold's
-// clock (holdClock), the clock the try or the check that reads it runs on, and by the connection it
-// goes out on (onConnection).
+// lookupDurable reads the durable's state from the server, bounded by intakeHoldRenew and the current
+// hold's loss deadline on the hold's clock (holdClock), by ctx, and by the connection it goes out on
+// (onConnection).
 func (d *heldDurable) lookupDurable(ctx context.Context) (*natsgo.ConsumerInfo, error) {
-	// nats.go is shown a deadline it can read: a fake's is its own (clock.WithShownTimeout).
-	lookup, cancel := clock.WithShownTimeout(d.holdClock, ctx, intakeHoldRenew)
+	bounded, cancel := d.withinHold(ctx, intakeHoldRenew)
 	defer cancel()
+	// nats.go is shown a deadline it can read; the view arms no timer of its own.
+	lookup, _ := clock.WithShownDeadline(bounded)
 	return onConnection(lookup, d.nats, d.consumerInfo)
+}
+
+// withinHold bounds parent by within from now on the hold's clock (holdClock) and by the current
+// hold's loss deadline (duty.Hold.Deadline), whichever comes first: a call on the hold's clock
+// ends no later than the hold's loss deadline. With no hold, within alone bounds it.
+func (d *heldDurable) withinHold(parent context.Context, within time.Duration) (context.Context, context.CancelFunc) {
+	deadline := d.holdClock.Now().Add(within)
+	if d.hold != nil {
+		if lost := d.hold.Deadline(); lost.Before(deadline) {
+			deadline = lost
+		}
+	}
+	return d.holdClock.WithDeadline(parent, deadline)
 }
 
 // heldElsewhere is the standby line of an intake whose durable's hold another process holds live.

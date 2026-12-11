@@ -20,7 +20,7 @@ Read this before you create a child issue.
 - `--project` is the key's prefix (`ACME-3` → `ACME`).
   `--parent` is `$LEGION_ISSUE`, never a child of yours: that child's own architect files its children.
 
-- Pass no `--assignee` unless a person names one: the default keeps the tree's questions in one Inbox.
+- Pass no `--assignee` unless a person names one: the default keeps the tree's questions in one Inbox while no explicit recipient overrides it.
 
 - As a child's own architect, in the turn you file its children, send one `envoy_publish` to the agent that holds its plan: its planner where its task names one, else its implementer, at `notifications.role.<token>`.
   The message names each child you filed, with its key and repository, and says the plan now covers only this issue's own part and the join with those children's work.
@@ -30,9 +30,5 @@ Read this before you create a child issue.
   building a missing path is this tree's work.
 
 - Give each child a `check` for front-matter updates (`paths`, `parent`, `depends_on`) if its pull request changes a component's code layout or dependencies.
-
-- Your `Production check` line says whether this project checks production after a merge.
-  When it names a role, write one `after_merge` check for the production check in each child's Verification document, with its spec and while the child is open, because a closed issue refuses every new document.
-  Under `Production check: off`, write none.
 
 - A role token is `legion-<project>-<key>-<role>` with the daemon's project and the key lower-cased: `legion-acme-legion-41-architect`.

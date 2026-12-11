@@ -37,6 +37,10 @@ var toolSet = tools.All
 // upload and the check) and the job's own end.
 const jobMargin = 3 * time.Minute
 
+// reportCleanupTimeout is one shared grace for deferred worktree removals after the report's
+// context ends. An expired removal then uses the command helper's session and pipe bounds.
+const reportCleanupTimeout = 3 * time.Second
+
 // nowFunc is the clock the job's time left is read by. A test replaces it.
 var nowFunc = time.Now
 
@@ -55,7 +59,7 @@ func newReport(stdout io.Writer) *cobra.Command {
 		Use:   "report",
 		Short: "Report each linter's new, fixed and unchanged findings between a base and a head",
 		Long: "report runs each linter the change selects on the base and on the head, with the head's tool versions and the base's " +
-			"configuration, and writes report.json, summary.md and conclusion. It exits 1 when a tool could not read its input, ran " +
+			"configuration, and writes report.json, summary.md, check-summary.md and conclusion. It exits 1 when a tool could not read its input, ran " +
 			"past its deadline or ran at a version other than its pin, or when a path has no class or one the census table does not " +
 			"hold; never for a new finding. The conclusion is failure when it exits 1, neutral for a PARTIAL row (a tool that did " +
 			"not read all of the change), and success otherwise.",
@@ -87,7 +91,7 @@ func newReport(stdout io.Writer) *cobra.Command {
 	fl.StringVar(&f.base, "base", "", "the base commit (default: the first parent of the head, which must be a merge commit)")
 	fl.StringVar(&f.head, "head", "HEAD", "the head commit")
 	fl.StringVar(&f.repo, "repo", "", "the repository's root (default: the root of the working directory's repository)")
-	fl.StringVar(&f.out, "out", "", "the directory report.json and summary.md go to (default: a new temporary directory)")
+	fl.StringVar(&f.out, "out", "", "the directory report.json, summary.md, check-summary.md and conclusion go to (default: a new temporary directory)")
 	fl.StringVar(&f.summary, "summary", "", "a file the summary is appended to, such as $GITHUB_STEP_SUMMARY (default: standard output)")
 	fl.StringVar(&f.tools, "tools", "", "the tools to run, comma-separated (default: all eight)")
 	fl.DurationVar(&f.busyLimit, "busy-limit", 5*time.Minute, "skip the whole-tree tools when this job waited longer than this for its runner")
@@ -111,7 +115,19 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	// A GitHub runner is thrown away after its job, so there the report removes nothing it made
 	// and spends none of the step's limit on it.
 	cleanup := &cleanups{skip: getenv("GITHUB_ACTIONS") == "true"}
-	defer cleanup.run()
+	var stop context.CancelFunc
+	var stopCancel func() bool
+	// Observe the final report/job context and keep it and its cancellation link live until
+	// worktree removal finishes. Early returns before jobLimits have neither stop function.
+	defer func() {
+		cleanup.run(ctx)
+		if stopCancel != nil {
+			stopCancel()
+		}
+		if stop != nil {
+			stop()
+		}
+	}()
 
 	out, err := outputDir(f.out)
 	if err != nil {
@@ -130,7 +146,7 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	if temp, err = filepath.Abs(temp); err != nil {
 		return false, err
 	}
-	cleanup.add("report directory "+temp, func() error { return os.RemoveAll(temp) })
+	cleanup.add("report directory "+temp, func(context.Context) error { return os.RemoveAll(temp) })
 	headRoot, err := headTree(ctx, repo, head, temp, cleanup)
 	if err != nil {
 		return false, err
@@ -149,10 +165,11 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	}
 	skipped := map[string]string{}
 	if slices.ContainsFunc(all, func(t run.Tool) bool { return selected[t.Name()] }) {
-		var stop context.CancelFunc
 		var notes []string
 		ctx, stop, skipped, notes = jobLimits(ctx, f, getenv, client, all, selected)
-		defer stop()
+		// Env's memoized Git reads own the original report context. End it when the job's
+		// narrower context ends too; that context keeps its own deadline status and cause.
+		stopCancel = context.AfterFunc(ctx, cancel)
 		r.Notes = append(r.Notes, notes...)
 		if note := baseTree(ctx, &env, all, selected, skipped, temp, cleanup); note != "" {
 			r.Notes = append(r.Notes, note)
@@ -165,32 +182,58 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	return report.Failed(r), nil
 }
 
-// cleanups removes what the report made, the last made first, logging a removal that fails. On a
-// runner it removes nothing.
+// cleanups removes what the report made, the last made first, logging a removal that fails.
+// Removals follow the report's context with one shared cancellation grace; on a runner none run.
 type cleanups struct {
 	skip bool
-	list []func()
+	list []func(context.Context)
 }
 
-func (c *cleanups) add(what string, remove func() error) {
+func (c *cleanups) add(what string, remove func(context.Context) error) {
 	if c.skip {
 		return
 	}
-	c.list = append(c.list, func() {
-		if err := remove(); err != nil {
-			log.Printf("quality: remove %s: %v", what, err)
+	c.list = append(c.list, func(ctx context.Context) {
+		if err := remove(ctx); err != nil {
+			if cause := context.Cause(ctx); cause != nil {
+				log.Printf("quality: remove %s: %v (%v)", what, err, cause)
+			} else {
+				log.Printf("quality: remove %s: %v", what, err)
+			}
 		}
 	})
 }
 
-func (c *cleanups) run() {
+func (c *cleanups) run(ctx context.Context) {
+	if len(c.list) == 0 {
+		return
+	}
+	cleanupCtx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
+	stopped := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(stopped)
+		timer := time.NewTimer(reportCleanupTimeout)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			cancel(fmt.Errorf("the %v cleanup grace after cancellation passed: %w", reportCleanupTimeout, context.DeadlineExceeded))
+		case <-cleanupCtx.Done():
+		}
+	})
+	defer func() {
+		// Wake a running grace timer before joining it; AfterFunc's stop does not wait.
+		cancel(context.Canceled)
+		if !stop() {
+			<-stopped
+		}
+	}()
 	for i := len(c.list) - 1; i >= 0; i-- {
-		c.list[i]()
+		c.list[i](cleanupCtx)
 	}
 }
 
-// outputDir makes the directory report.json and summary.md go to (a new temporary one for "") and
-// writes the placeholder summary into it.
+// outputDir makes the report's output directory (a new temporary one for "") and writes the
+// unfinished placeholder into both summaries.
 func outputDir(out string) (string, error) {
 	if out == "" {
 		dir, err := os.MkdirTemp("", "quality-report-")
@@ -202,7 +245,12 @@ func outputDir(out string) (string, error) {
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return "", err
 	}
-	return out, os.WriteFile(filepath.Join(out, "summary.md"), []byte(placeholder), 0o644)
+	for _, name := range []string{"summary.md", "check-summary.md"} {
+		if err := os.WriteFile(filepath.Join(out, name), []byte(placeholder), 0o644); err != nil {
+			return "", err
+		}
+	}
+	return out, nil
 }
 
 // commits resolves the repository and the two commits: the head, and the base (by default the
@@ -239,7 +287,7 @@ func headTree(ctx context.Context, repo, head, temp string, cleanup *cleanups) (
 	if err := gitx.AddWorktree(ctx, repo, head, root); err != nil {
 		return "", err
 	}
-	cleanup.add("head worktree "+root, func() error { return gitx.RemoveWorktree(repo, root) })
+	cleanup.add("head worktree "+root, func(ctx context.Context) error { return gitx.RemoveWorktree(ctx, repo, root) })
 	return root, nil
 }
 
@@ -352,7 +400,7 @@ func baseTree(ctx context.Context, env *run.Env, all []run.Tool, selected map[st
 		return fmt.Sprintf("the base worktree could not be made: %v", err)
 	}
 	env.BaseRoot = root
-	cleanup.add("base worktree "+root, func() error { return gitx.RemoveWorktree(env.Repo, root) })
+	cleanup.add("base worktree "+root, func(ctx context.Context) error { return gitx.RemoveWorktree(ctx, env.Repo, root) })
 	return ""
 }
 
@@ -373,15 +421,18 @@ func rows(ctx context.Context, all []run.Tool, selected map[string]bool, skipped
 	return out
 }
 
-// writeOutputs writes report.json, summary.md and conclusion into out, which the post step reads
-// (a report that never wrote conclusion, one its step limit ended, is posted as failure), and
-// the summary to f.summary or stdout.
+// writeOutputs writes report.json, summary.md, check-summary.md and conclusion into out. The post
+// step reads check-summary.md and conclusion (a report that never wrote conclusion, one its step
+// limit ended, is posted as failure). The step summary also goes to f.summary or stdout.
 func writeOutputs(out string, f reportFlags, r report.Report, stdout io.Writer) error {
 	if err := report.WriteJSON(filepath.Join(out, "report.json"), r); err != nil {
 		return err
 	}
-	summary := report.Markdown(r, report.SummaryLimit)
+	summary, checkSummary := report.Summaries(r)
 	if err := os.WriteFile(filepath.Join(out, "summary.md"), []byte(summary), 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(out, "check-summary.md"), []byte(checkSummary), 0o644); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(out, "conclusion"), []byte(report.Conclusion(r)+"\n"), 0o644); err != nil {
@@ -404,7 +455,7 @@ func writeOutputs(out string, f reportFlags, r report.Report, stdout io.Writer) 
 		}
 	}
 	if f.out == "" {
-		p.Printf("\nreport.json and summary.md are in %s\n", out)
+		p.Printf("\nreport.json, summary.md, check-summary.md and conclusion are in %s\n", out)
 	}
 	if p.Err != nil {
 		return fmt.Errorf("write report summary: %w", p.Err)

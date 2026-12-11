@@ -314,9 +314,8 @@ export type RepoProjectUpdatedEventPayload = z.output<typeof RepoProjectUpdatedE
 /** `settings.project_default_assignee.updated`: a person moved a project's default assignee to
  *  another person. The payload is the stored row - no write clears a default, so `assignee`
  *  names somebody - plus `thread_logins`, the previous default and the new one, sorted and each
- *  named once. A project's default is the last step of the chain that decides who a question
- *  reaches, so the move carries every question on an issue nobody holds between those two
- *  Inboxes, and a reader refreshes the lists of both. An event retained from before every
+ *  named once. The move carries questions without an explicit recipient on unassigned issues
+ *  between those two Inboxes. An event retained from before every
  *  project named a default can record a clear, `assignee: null`, and names no `thread_logins`. */
 export const ProjectDefaultAssigneeUpdatedEventPayloadSchema = z
   .strictObject({

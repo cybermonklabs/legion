@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -23,11 +24,10 @@ import (
 // 2xx, which GitHub takes as delivered.
 func TestAGitHubDeliveryWhileTheDeployedStreamLacksItsSubjectIsAnswered503(t *testing.T) {
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(100*time.Millisecond))
+	client, err := connectOwningStream(t, []string{url}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(100*time.Millisecond))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	t.Cleanup(client.Close)
 	raw := testnats.Connect(t, url)
 	t.Cleanup(raw.Close)
 	js, err := raw.JetStream()
@@ -42,7 +42,7 @@ func TestAGitHubDeliveryWhileTheDeployedStreamLacksItsSubjectIsAnswered503(t *te
 		t.Fatalf("read the narrowed stream: %v", err)
 	}
 
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	previous := log.Writer()
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(previous) })

@@ -118,11 +118,11 @@ func roundCap(value *yaml.Node, key string) (*int, error) { return readPositiveI
 // order `legion config reference --json` prints them in: the project and where the daemon keeps
 // its state and listens, how many issues run at once, the controller, the deployment's
 // instructions and its owners' plan guidance, the agents' Oh My Pi and its credentials, the
-// endpoints and token files, the projects, the repository renames, the hooks, the design gate and
-// the GitHub Apps, the runtime block, the per-role overrides and the capability decisions, the
-// wake pacing and the quiet-worker timers, the workflow limits, and the supervision budgets and
-// timers. It is not the order of `deploy/kubernetes/daemon/legion.yaml.example`, which names fewer
-// keys in an order of its own.
+// endpoints and token files, the projects, the repository renames, the repositories the push step
+// runs for, the hooks, the design gate and the GitHub Apps, the runtime block, the per-role
+// overrides and the capability decisions, the wake pacing and the quiet-worker timers, the
+// workflow limits, and the supervision budgets and timers. It is not the order of
+// `deploy/kubernetes/daemon/legion.yaml.example`, which names fewer keys in an order of its own.
 //
 // A row that names a Positive is finished here rather than written out: its Default is that row's
 // number as an operator reads it, and its Read is that row's own reader, so a positive-integer
@@ -295,6 +295,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readRepositoryRenames, func(f *fileConfig, v []ghrepo.Rename) { f.RepositoryRenames = v }),
 		},
 		{
+			Name: prepushRepositoriesKey, Default: "none: no push runs the push step", RequiredBy: "no",
+			Description: "The repositories a push from a Legion pod runs the push step for, each a repository URL: a github.com one matches a push to that owner and name, compared without case, in any spelling git writes it in, and any other matches a push to that exact URL; the daemon writes the list into every role's gh bundle as the read-only `prepush-repositories.txt`, a pod made before the key reads none and so trusts none until its next pod, and with no key, or `prepush_repositories: []`, no repository is trusted.",
+			Read:        reads(readPrepushRepositories, func(f *fileConfig, v []string) { f.PrepushRepositories = v }),
+		},
+		{
 			Name: leakCheckKey, Default: "`LEGION_LEAK_CHECK_REPOSITORY` and `LEGION_LEAK_CHECK_MANIFEST_SHA256` in the daemon's environment; with neither, the deployment runs no shared leak check", RequiredBy: "no",
 			Description: "The deployment's shared public leak check: the repository it is published from by tag, which the daemon reads at the worker image's pin and pushes to every pod, and the check's manifest digest, one sha256 over every file it runs from; with no check named, role pods start without one and no write is refused for its absence.",
 			Read:        reads(readLeakCheck, func(f *fileConfig, v *fileLeakCheck) { f.LeakCheck = v }),
@@ -373,7 +378,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_background_hours", Default: "`4`", RequiredBy: "no",
-			Description: "Hours before the daemon notifies the architect of reported background work or an activity hold on working-copy adoption. The notice does not release the hold. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
+			Description: "Hours before the daemon notifies the architect of a running activity report or a turn/send hold on working-copy adoption. The notice does not release the hold. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.WorkerBackground = v }),
 		},
 		{

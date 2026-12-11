@@ -83,7 +83,7 @@ func TestARowThePreviousReleaseWritesDuringARollGetsItsNodeFromTheTick(t *testin
 		if want.kind == graphstore.KindArtifact {
 			id = refKeyOf(t, database, file)
 		}
-		node, held, err := graphstore.ReadNode(ctx, database.Pool, want.kind, id)
+		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, want.kind, id)
 		if err != nil || !held || node.State != graphstore.StateLive || node.Project != want.project ||
 			!slices.Equal(slices.Sorted(slices.Values(node.Parties)), want.parties) {
 			t.Errorf("the node of %s %s is %+v (held %t, %v), want it live in project %q between %v", want.kind, id, node, held, err, want.project, want.parties)
@@ -144,7 +144,7 @@ func TestARowThePreviousReleaseCreatesWhileItHoldsTheLeaseGetsItsNodeFromTheNext
 	}
 	requireProjectComplete(t, database, nil, "after the first tick once the release before, which held the lease while it served, left, with no second backfill")
 	for _, want := range created {
-		node, held, err := graphstore.ReadNode(ctx, database.Pool, want.kind, want.id)
+		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, want.kind, want.id)
 		if err != nil || !held || node.State != graphstore.StateLive || node.Project != want.project ||
 			!slices.Equal(slices.Sorted(slices.Values(node.Parties)), want.parties) {
 			t.Errorf("the node of %s %s is %+v (held %t, %v), want it live in project %q between %v", want.kind, want.id, node, held, err, want.project, want.parties)
@@ -474,7 +474,7 @@ func requireTheRollTicksObjectPassLockOrder(t *testing.T) {
 	if cursor := blockIndexEventCursor(t, database, ""); cursor == 0 {
 		t.Errorf("the tick's event read left no cursor: the pass was not followed after the event read's transaction")
 	}
-	held, found, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, ref)
+	held, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, ref)
 	if err != nil || !found || held.State != graphstore.StateLive || held.Project != "CORE" || held.SourceEvent != created {
 		t.Errorf("the node of %s is %+v (held %t, %v), want it live in CORE under event %d: the run the test followed is not one that committed",
 			ref, held, found, err, created)

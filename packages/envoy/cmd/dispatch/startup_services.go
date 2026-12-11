@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -143,6 +144,10 @@ func (startup *startupState) configureRuntime() {
 	// webhook redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no
 	// installation, so it counts on nothing.
 	gitHubCalls := githubrate.NewCounter()
+	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
+	gitHubCalls.SetReceiptStream(receipts)
+	go receipts.Run(ctx)
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
 	// handler chain, as its access-log line times it: the API records them, and the keyword fill
@@ -180,6 +185,9 @@ func (startup *startupState) configureRuntime() {
 	// this process's evaluator judges by.
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
+	if boot.MergeWindowWorkerURL != "" {
+		built.ConflictWorker = conflicts.NewClient(boot.MergeWindowWorkerURL, nil)
+	}
 	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
 	// configured verifier, and every JWT-shaped bearer would be sent to it.
 	if serviceTokens != nil {
@@ -335,13 +343,19 @@ func repairIssueAsks(ctx context.Context, deps api.Deps, timeout time.Duration) 
 
 // bootTask runs task, a repair the boot makes before it serves, bounded by timeout on clk, and logs
 // what it reports: the counts task returns under done at INFO, or, when task fails or runs out of
-// time, those counts and the error under failed at ERROR. Either way the start goes on.
+// time, those counts and the error under failed at ERROR. Document refusal chains use a safe
+// group that also retains joined operational causes; other errors keep their full diagnostics.
+// Either way the start goes on.
 func bootTask(ctx context.Context, clk bootClock, timeout time.Duration, failed, done string, task func(context.Context) ([]any, error)) {
 	taskCtx, cancel := clk.WithTimeout(ctx, timeout)
 	defer cancel()
 	counts, err := task(taskCtx)
 	if err != nil {
-		slog.Error(failed, append(counts, "error", err)...)
+		logged := slog.AnyValue(err)
+		if docs.RefusalClass(err) != "" {
+			logged = docs.LoggedFault(err)
+		}
+		slog.Error(failed, append(counts, "error", logged)...)
 		return
 	}
 	slog.Info(done, counts...)

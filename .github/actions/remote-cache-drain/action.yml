@@ -1,0 +1,13 @@
+name: Remote cache drain
+description: >-
+  Gives the job that runs it one step at its end: GitHub runs a JavaScript action's post: once
+  the job's other steps are done, pass or fail, and does so for an action that a composite action
+  uses as one of its steps too. .github/actions/setup-bazel, a composite action, has no post: of
+  its own, so it runs this action as soon as it decides that the job uses the remote cache. At the
+  job's end the post step runs .github/actions/setup-bazel/remote-cache.sh drain, which waits a
+  bounded time for the uploads the job's bazel-remote has queued and prints the job's remote cache
+  hits (.github/ci-notes/ci-caches.md#the-remote-cache). The main step does nothing.
+runs:
+  using: node24
+  main: main.mjs
+  post: post.mjs

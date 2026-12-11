@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -184,6 +185,18 @@ func fixturePatterns(rows []*proofRow) []string {
 	return patterns
 }
 
+// fixtureImportPaths are the import paths of the rows' packages, sorted, each once: envoyImportPath
+// of each row's directory in the module modulePath that packages/envoy holds, the key by which
+// loadProblems reads the package.
+func fixtureImportPaths(modulePath string, rows []*proofRow) []string {
+	var paths []string
+	for _, r := range rows {
+		paths = append(paths, envoyImportPath(modulePath, path.Dir(r.File)))
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths)
+}
+
 // command runs a command in dir with env added to the process's, and returns its standard output,
 // its standard error and its exit status; an error is a command that did not start or did not exit.
 func command(dir string, env []string, name string, args ...string) ([]byte, []byte, int, error) {
@@ -204,19 +217,29 @@ func command(dir string, env []string, name string, args ...string) ([]byte, []b
 	}
 }
 
-// loadContext is the load check of rows, all of one build context: go list -e -json -deps over
-// their packages in the run's packages/envoy, which depguard's syntax-mode load does not do, read by
-// loadProblems.
+// loadContext is the load check of rows, all of one build context: go list -e -json=<fields> -deps,
+// with the fields that goListJSON names, over their packages in the run's packages/envoy, which
+// depguard's syntax-mode load does not do, read by loadProblems. It names the fields because a bare
+// -json asks for Stale too: to compute it go list builds the action ID of every listed package,
+// hashing each file of the package and of its dependencies and running go tool compile -V=full and
+// the other tools for their versions, and it stamps each main package's build info from its version
+// control status. Where -json names neither Stale nor StaleReason, it does none of that (Go
+// 1.27.3's cmd/go/internal/list runList: needStale, and SuppressBuildInfo in its load options). It
+// names each package by its import path, where lintContext gives golangci-lint fixturePatterns'
+// local patterns: on each pass of its loader, go turns each directory of a local pattern into an
+// import path by reading the directory with go/build's ImportDir, and it takes a literal import
+// path as written, with no such reading (Go 1.27.3's cmd/go/internal/modload LoadPackages, whose
+// updateMatches calls resolveLocalPackage for each directory of a local pattern).
 func (p *proof) loadContext(run *proofRun, goos, goarch string, rows []*proofRow) ([]string, error) {
 	envoy := filepath.Join(run.Root, tables.EnvoyTree)
-	args := append([]string{"list", "-e", "-json", "-deps"}, fixturePatterns(rows)...)
+	args := append([]string{"list", "-e", goListJSON, "-deps"}, fixtureImportPaths(p.repo.modulePath, rows)...)
 	label := contextLabel(goos, goarch)
 	out, stderr, exit, err := command(envoy, contextEnv(goos, goarch), "go", args...)
 	if err != nil {
 		return nil, err
 	}
 	if exit != 0 {
-		return runProblems(run, fmt.Sprintf("go list -e -json -deps%s over the run's fixture packages exited %d: %s", label, exit, lastLines(string(stderr), 20))), nil
+		return runProblems(run, fmt.Sprintf("go list -e %s -deps%s over the run's fixture packages exited %d: %s", goListJSON, label, exit, lastLines(string(stderr), 20))), nil
 	}
 	problems, err := loadProblems(p.repo.modulePath, label, rows, out)
 	if err != nil {
@@ -233,7 +256,8 @@ func runProblems(run *proofRun, problems ...string) []string {
 	return problems
 }
 
-// goListPackage is what the load check reads of a package that go list -e -json prints.
+// goListPackage is what the load check reads of a package that go list -e -json=<fields> -deps
+// prints; goListJSON names each of its exported fields, so that go list prints each one it decodes.
 type goListPackage struct {
 	ImportPath     string
 	Incomplete     bool
@@ -242,6 +266,23 @@ type goListPackage struct {
 	Error          *goListError
 	DepsErrors     []*goListError
 }
+
+// goListJSON is the load check's -json flag of go list, -json=<fields>: each exported field of
+// goListPackage, in its order, then EmbedFiles. No rule reads EmbedFiles. It is named because go
+// list resolves a package's //go:embed patterns only where -json names EmbedFiles or names no
+// field, and a pattern that matches no file is the package's Error and leaves it Incomplete, which
+// the load check must read as the full listing prints it (Go 1.27.3's cmd/go/internal/list runList,
+// SuppressEmbedFiles, and cmd/go/internal/load (*Package).load, which calls resolveEmbed).
+var goListJSON = func() string {
+	t := reflect.TypeFor[goListPackage]()
+	var fields []string
+	for i := range t.NumField() {
+		if field := t.Field(i); field.IsExported() {
+			fields = append(fields, field.Name)
+		}
+	}
+	return "-json=" + strings.Join(append(fields, "EmbedFiles"), ",")
+}()
 
 // goListError is go list's PackageError: the import stack from the listed package and the error.
 type goListError struct {
@@ -266,12 +307,13 @@ func (pkg *goListPackage) errors() []string {
 	return errs
 }
 
-// loadProblems reads the output of go list -e -json -deps over the packages of rows, in the build
-// context that label names, and names each row that does not load: one whose package go list
-// does not print; one whose file is not among the package's GoFiles, so that the build leaves it
-// out; one whose import does not load, by the imported package's errors or by an error among
-// DepsErrors that names it; and each row of a package that is Incomplete or holds an error that
-// none of the rows' imports explains. modulePath is the module that packages/envoy holds.
+// loadProblems reads the output of go list -e -json=<fields> -deps, with the fields that goListJSON
+// names, over the packages of rows, in the build context that label names, and names each row that
+// does not load: one whose package go list does not print; one whose file is not among the
+// package's GoFiles, so that the build leaves it out; one whose import does not load, by the
+// imported package's errors or by an error among DepsErrors that names it; and each row of a
+// package that is Incomplete or holds an error that none of the rows' imports explains. modulePath
+// is the module that packages/envoy holds.
 func loadProblems(modulePath, label string, rows []*proofRow, out []byte) ([]string, error) {
 	pkgs := map[string]*goListPackage{}
 	for dec := json.NewDecoder(bytes.NewReader(out)); ; {
@@ -279,7 +321,7 @@ func loadProblems(modulePath, label string, rows []*proofRow, out []byte) ([]str
 		if err := dec.Decode(&pkg); errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
-			return nil, fmt.Errorf("go list -e -json -deps%s printed what does not parse: %w", label, err)
+			return nil, fmt.Errorf("go list -e %s -deps%s printed what does not parse: %w", goListJSON, label, err)
 		}
 		pkgs[pkg.ImportPath] = &pkg
 	}

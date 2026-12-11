@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch's cold document-read cache includes rendered block-attribute arrays and
+  strings in its memory weight, so typed-block documents cannot exceed their
+  intended cache share through uncounted attribute storage.
+time: 2026-12-09T06:49:51Z
+custom:
+    Issue: document-read-attribute-weight

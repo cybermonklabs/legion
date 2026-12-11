@@ -112,8 +112,8 @@
 # PRIVATE_NAME_SCAN_ROOT and passes it the two, so each path is read from that root as the
 # repository's own. docs-site.yaml's build job passes it the built site (docs/site/dist), whose
 # generated reference pages and copied media captions exist only after the build, and
-# check-pr-text.sh a pull request's title, body, branch name, commits (each one's
-# message, author and committer), issue comments, reviews and review comments. The first two
+# check-pr-text.sh a pull request's title, body, branch name, commits (each one's message), issue
+# comments, reviews and review comments. The first two
 # rules and the fifth also read every listed path, directories included, as git and find print it
 # unquoted. The contents read are the listed regular files: a symbolic link is not followed,
 # binary files are skipped (grep -I), and so are lockfiles (bun.lock, go.sum, go.work.sum), whose
@@ -151,7 +151,9 @@
 # check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request that is not a draft,
 # when a draft is marked ready and on the merge queue's group, and
 # pr-title.yaml when the pull request is edited); and in its tests, in ci.yaml's test job and its
-# private-names-port job, which run with placeholder terms of their own and no secret.
+# private-names-port job, which run with placeholder terms of their own and no release
+# credential: the test job receives no secret, and the private-names-port job only the three
+# cache secrets.
 set -euo pipefail
 # No tracing: a traced run (`bash -x`, or xtrace in SHELLOPTS) would print each term, and the forms
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -43,10 +44,14 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		{"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", &boot.SearchFillReleaseTimeout},
 		{"DISPATCH_TEST_RATE_READING_BEFORE_RESET", &boot.RateReadingBeforeReset},
 		{"DISPATCH_TEST_OIDC_DISCOVERY_RETRY", &boot.OIDCDiscoveryRetry},
+		{"DISPATCH_TEST_POOL_IDLE", &boot.PoolIdle},
 	} {
 		if err := testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err
 		}
+	}
+	if err := testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.CIReconcilePassDeadline); err != nil {
+		return bootConfig{}, err
 	}
 	if boot.CoverageFillBackoff > embedqueue.CoverageFirstBackoff {
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_COVERAGE_FILL_BACKOFF=%q (expected at most %s, a deployment's first retry bound: a test shortens the wait after a failed fill, never lengthens it)",
@@ -119,6 +124,22 @@ func testHookDuration(env settingValues, name string, testHooksEnabled bool, tar
 	return nil
 }
 
+func testHookDeadline(env settingValues, name string, testHooksEnabled bool, target *clock.Deadline) error {
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return nil
+	}
+	if !testHooksEnabled {
+		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	deadline, err := clock.ParseDeadline(raw)
+	if err != nil {
+		return fmt.Errorf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, raw)
+	}
+	*target = deadline
+	return nil
+}
+
 // testHookURL reads the test-only URL setting name into target, leaving target as it is when the
 // setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so is any value
 // that is not an absolute http or https URL with a host and no query or fragment: a test process
@@ -179,8 +200,8 @@ func testHookCount(env settingValues, name string, testHooksEnabled bool, target
 }
 
 // testHookPoolBudget reads DISPATCH_TEST_POOL_BUDGET, how many connections a test process may open
-// to Postgres in all, which its pools scale to (store.OpenWithin); zero when it is unset, which
-// keeps production's sizes. Like every test-only setting it is refused without
+// to Postgres in all, which its pools scale to (store.WithPoolBudget); zero when it is unset,
+// which keeps production's sizes. Like every test-only setting it is refused without
 // DISPATCH_TEST_HOOKS=1, and so is a value that is not a whole number of at least
 // store.MinBudget.
 func testHookPoolBudget(env settingValues, testHooksEnabled bool) (int, error) {

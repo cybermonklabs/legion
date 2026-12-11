@@ -59,8 +59,9 @@ export const BUNDLE_ENTRYPOINTS = {
   "envoy-channel": "bin/envoy-channel.ts",
   "session-hook": "hooks/session-hook.ts",
   "session-title-hook": "hooks/session-title-hook.ts",
-  // The Codex CLI's hooks: `codex-tool-hook` runs after every tool call, so it is a
-  // bundle of its own that imports the inbox alone, as `session-title-hook` is for each prompt.
+  // The Codex CLI's hooks: `codex-tool-hook` runs after every tool call, so it is a bundle of its
+  // own that reads only the filesystem (the inbox, the take markers and the session record), as
+  // `session-title-hook` is for each prompt.
   "codex-hook": "hooks/codex-hook.ts",
   "codex-tool-hook": "hooks/codex-tool-hook.ts",
   dispatch: "../envoy-client/bin/dispatch.ts",
@@ -446,10 +447,10 @@ async function buildOut(out: string): Promise<void> {
 /** What the Codex plugin, `@sjawhar/codex-envoy`, takes from `codex/`: its npm
  *  manifest, its plugin manifest, its hooks, its README, and `bin/dispatch`, the `dispatch`
  *  command a terminal runs (the manifest's npm `bin`), since the plugin's `dispatch` tool ends a
- *  command after 120 s and `dispatch login --device` waits longer for a person's approval. It is
- *  a package of its own because Codex's plugin rules and Claude Code's cannot both hold in one
- *  directory: Codex's validator (`validate_plugin.py` of the `plugin-creator` skill Codex
- *  installs) refuses a manifest that names its hooks file, so its hooks must sit at
+ *  command after 13 min 20 s and `dispatch login --device` can wait longer for a person's
+ *  approval. It is a package of its own because Codex's plugin rules and Claude Code's cannot
+ *  both hold in one directory: Codex's validator (`validate_plugin.py` of the `plugin-creator`
+ *  skill Codex installs) refuses a manifest that names its hooks file, so its hooks must sit at
  *  `hooks/hooks.json`, which is also where Claude Code reads its own, and an npm install of a
  *  plugin reads the package's root, never a subdirectory. Measured on Codex CLI 0.154.0 and
  *  Claude Code 2.1.325. */
