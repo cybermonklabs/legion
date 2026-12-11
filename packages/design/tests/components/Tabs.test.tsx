@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { type TabDefinition, Tabs } from "@legion/design/components/Tabs";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
@@ -58,7 +58,9 @@ test("tablist moves focus and selection with arrow, Home, and End keys and marks
     expect(issues).toHaveAttribute("aria-selected", "true");
     expect(documents).toHaveAttribute("aria-selected", "false");
 
-    issues.focus();
+    act(() => {
+      issues.focus();
+    });
     await user.keyboard("{End}");
     expect(documents).toHaveFocus();
     expect(documents).toHaveAttribute("aria-selected", "true");
@@ -125,7 +127,9 @@ test("the issue's tablist wraps its tabs rather than scrolling them, and the key
       "Collaborators",
     ]);
 
-    screen.getByRole("tab", { name: "Spec" }).focus();
+    act(() => {
+      screen.getByRole("tab", { name: "Spec" }).focus();
+    });
     await user.keyboard("{End}");
     const collaborators = screen.getByRole("tab", { name: "Collaborators" });
     expect(collaborators).toHaveFocus();

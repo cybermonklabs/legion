@@ -3,7 +3,7 @@ import {
   SplitButton as SharedSplitButton,
   type SplitButtonItem,
 } from "@legion/design/components/SplitButton";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
@@ -186,7 +186,9 @@ test("the menu is placed under the whole split button rather than beside its che
   try {
     await user.click(chevron);
     const menu = screen.getByRole("menu", { name: "More actions" });
-    expect(menu.style.left).toBe("40px");
+    await waitFor(() => {
+      expect(menu.parentElement?.style.transform ?? "").toMatch(/^translate(?:3d)?\(40px,\s*/);
+    });
   } finally {
     spy.mockRestore();
     view.unmount();

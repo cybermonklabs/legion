@@ -1,16 +1,8 @@
 import type { ReactNode, Ref } from "react";
-import { askBlockPill, surfaceMutedStrongBg } from "../theme/classes";
-import {
-  borderDefault,
-  borderStrong,
-  borderTransparent,
-  dangerText,
-  secondaryButtonHoverBorder,
-  surfaceMutedBg,
-  textMutedOnSurfaceMuted,
-  textSecondaryOnSurface,
-} from "../theme/shell-classes";
+import { askBlockPill } from "../theme/classes";
+import { borderTransparent } from "../theme/shell-classes";
 import { CONTROL, type ControlSize, controlPadding } from "./control-names";
+import { CHIP_CLASS, FOCUS_RING_CLASS } from "./recipes";
 import { type SurfaceLooks, useSurface } from "./surface";
 import { TruncatedText } from "./TruncatedText";
 
@@ -34,10 +26,10 @@ type ChipPageShape = "pill" | { readonly composerKind: string };
  *  else whether it warns or rests. */
 type ChipLook = ChipTone | "resting" | "warning";
 
-/** `Chip`'s own shape and type, on one line or with its words wrapping (`wraps`), where it
- *  narrows with its row and its lines start at its left. */
-const chipFrame =
-  "inline-flex max-w-full items-center gap-1 rounded-full border text-xs font-medium";
+/** `Chip`'s own shape and type: the sheet's chip (`CHIP_CLASS`) less its padding and colours,
+ *  which the chip's size and look give, on one line or with its words wrapping (`wraps`), where
+ *  it narrows with its row and its lines start at its left. */
+const chipFrame = `${CHIP_CLASS.replace(" border-border bg-surface px-2 py-1", "").replace(" text-text", "")} max-w-full font-medium ${FOCUS_RING_CLASS}`;
 const chipShape = `${chipFrame} shrink-0 whitespace-nowrap`;
 const wrappingChipShape = `${chipFrame} min-w-0 text-left`;
 
@@ -49,9 +41,9 @@ const chipPadding: Record<ChipSize, string> = {
 /** `Chip`'s colours without `SurfaceProvider`: a quiet outline at rest, danger-coloured words
  *  where it warns, and a neutral strong surface or urgency badge while selected. */
 const chipColours: Record<ChipLook, string> = {
-  resting: `${borderDefault} ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`,
-  warning: `${borderDefault} ${surfaceMutedBg} ${dangerText}`,
-  neutral: `${borderStrong} ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`,
+  resting: "border-border bg-surface text-text-muted",
+  warning: "border-border bg-surface text-danger",
+  neutral: "border-border-strong bg-surface-hover text-text",
   blocking: `${borderTransparent} ${askBlockPill.blocking.bg} ${askBlockPill.blocking.text}`,
   high: `${borderTransparent} ${askBlockPill.high.bg} ${askBlockPill.high.text}`,
   low: `${borderTransparent} ${askBlockPill.low.bg} ${askBlockPill.low.text}`,
@@ -75,7 +67,9 @@ function pageShapeClass(
  * The one interactive chip: a single element carrying the border and the fill, so the outline
  * is always the shaded shape (a border on a tall button wrapped around a small `Pill` draws a
  * bigger ring than the fill). `selected` renders `aria-pressed` and the selected fill, in the
- * colour of its `tone`; `removable` makes the whole chip the remove control. Removable with
+ * colour of its `tone`; `removable` makes the whole chip the remove control, so the chip stays
+ * one button drawn in the sheet's chip look (`CHIP_CLASS`), where `FoundationChip` splits its
+ * press and its remove into two. Removable with
  * `true`, it appends a `×` glyph no screen reader reads, so the host names the action in
  * `aria-label` (`Remove Label: docs filter`); with `{ title }`, the chip is named by its words and
  * the ` ✕` after them, and when `useTooltips()` permits it the title says what a press removes.
@@ -138,7 +132,7 @@ export function Chip({
   const shape = tooltips ? undefined : pageShape;
   const look: ChipLook = selected === true ? tone : warns ? "warning" : "resting";
   const colours = tooltips
-    ? `${secondaryButtonHoverBorder} ${chipColours[look]}`
+    ? `not-refused:hover:border-accent ${chipColours[look]}`
     : surface.chip.colours[look];
   const className =
     shape === undefined || surface === null

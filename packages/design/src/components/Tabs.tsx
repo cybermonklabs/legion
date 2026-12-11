@@ -1,6 +1,5 @@
-import { type KeyboardEvent, type ReactNode, useRef } from "react";
-import { activeTabIndicatorBorder, activeTabIndicatorText } from "../theme/classes";
-import { borderDefault, textSecondaryOnCanvas } from "../theme/shell-classes";
+import { type ReactNode, useRef } from "react";
+import { Tab, TabList, Tabs as TabsRoot } from "./FoundationTabs";
 import { Pill } from "./Pill";
 
 export interface TabDefinition<Id extends string> {
@@ -21,8 +20,9 @@ export function tabButtonId(idPrefix: string, id: string): string {
  * order: the tabs, and `trailing`. A tablist narrower than its tabs - the issue's ten tabs on a
  * phone, or beside the comment margin - wraps onto a further line rather than scrolling, so every
  * tab is in view at every width; `trailing` moves to the next line whole when it does not fit
- * beside the tabs. The tabs take the keyboard as one roving stop: the arrow keys, Home and End
- * select and focus a tab.
+ * beside the tabs. The tabs are Base UI's (`FoundationTabs`), one roving stop: the arrow keys,
+ * Home and End select and focus a tab. The page draws each tab's panel itself, under the id the
+ * tab controls (`<idPrefix>-<id>-panel`).
  * The groups follow `packages/design/AGENTS.md`, "Layout".
  */
 export function Tabs<Id extends string>({
@@ -44,7 +44,6 @@ export function Tabs<Id extends string>({
   trailing?: ReactNode;
   tabs: readonly TabDefinition<Id>[];
 }): ReactNode {
-  const tabRefs = useRef<Partial<Record<Id, HTMLButtonElement | null>>>({});
   const pointerCapturedScroll = useRef(false);
 
   const selectTab = (tab: Id) => {
@@ -54,41 +53,20 @@ export function Tabs<Id extends string>({
     pointerCapturedScroll.current = false;
     onSelect(tab);
   };
-  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, current: Id) => {
-    const index = tabs.findIndex((tab) => tab.id === current);
-    let nextIndex: number | undefined;
-    if (event.key === "ArrowRight") {
-      nextIndex = (index + 1) % tabs.length;
-    } else if (event.key === "ArrowLeft") {
-      nextIndex = (index - 1 + tabs.length) % tabs.length;
-    } else if (event.key === "Home") {
-      nextIndex = 0;
-    } else if (event.key === "End") {
-      nextIndex = tabs.length - 1;
-    }
-    if (nextIndex === undefined) {
-      return;
-    }
-    event.preventDefault();
-    const next = tabs[nextIndex];
-    if (next === undefined) {
-      return;
-    }
-    selectTab(next.id);
-    tabRefs.current[next.id]?.focus();
-  };
 
-  const tabMinHeight = compact ? "min-h-11 md:min-h-9" : "min-h-11";
-  const tabPadding = compact ? "px-1.5 md:px-2" : "px-3";
-  const tabGap = compact ? "gap-0 md:gap-1" : "gap-1";
+  const tabSize = compact
+    ? "min-h-[var(--size-touch-target)] pointer-fine:min-h-[var(--size-control-coarse)]"
+    : "min-h-[var(--size-touch-target)]";
 
   return (
-    <div
-      className={`${compact ? "mb-0" : "mb-3"} flex flex-wrap items-center gap-1 border-b ${borderDefault}`}
+    <TabsRoot
+      className={`${compact ? "mb-0" : "mb-3"} flex flex-wrap items-center gap-1`}
+      onValueChange={(next: Id) => selectTab(next)}
+      value={activeTab}
     >
-      <div aria-label={ariaLabel} className={`flex min-w-0 flex-wrap ${tabGap}`} role="tablist">
+      <TabList aria-label={ariaLabel} className="flex-wrap">
         {tabs.map((tab) => (
-          <button
+          <Tab
             aria-controls={`${idPrefix}-${tab.id}-panel`}
             // The name has to contain the visible text, word for word, or a voice user who says
             // what the tab reads cannot press it (WCAG 2.5.3, axe's
@@ -96,26 +74,18 @@ export function Tabs<Id extends string>({
             // parentheses around it are dropped before the two are compared, so the name spells
             // the count plainly.
             aria-label={tab.count === undefined ? undefined : `${tab.label} ${tab.count}`}
-            aria-selected={activeTab === tab.id}
-            className={
-              activeTab === tab.id
-                ? `${tabMinHeight} ${tabPadding} inline-flex shrink-0 items-center gap-1.5 border-b-2 py-2 text-sm font-semibold whitespace-nowrap ${activeTabIndicatorBorder} ${activeTabIndicatorText}`
-                : `${tabMinHeight} ${tabPadding} inline-flex shrink-0 items-center gap-1.5 py-2 text-sm whitespace-nowrap ${textSecondaryOnCanvas}`
-            }
+            className={`${tabSize} shrink-0 whitespace-nowrap aria-selected:font-semibold`}
             id={tabButtonId(idPrefix, tab.id)}
             key={tab.id}
-            onClick={() => selectTab(tab.id)}
-            onKeyDown={(event) => onTabKeyDown(event, tab.id)}
+            // A press of the tab already chosen selects it again, as the page asks.
+            onClick={() => {
+              if (tab.id === activeTab) selectTab(tab.id);
+            }}
             onPointerDown={() => {
               onBeforeTabChange?.(activeTab);
               pointerCapturedScroll.current = true;
             }}
-            ref={(node) => {
-              tabRefs.current[tab.id] = node;
-            }}
-            role="tab"
-            tabIndex={activeTab === tab.id ? 0 : -1}
-            type="button"
+            value={tab.id}
           >
             {tab.label}
             {/* The space is the one between the label and the count: a flex container does not
@@ -127,10 +97,10 @@ export function Tabs<Id extends string>({
                 <Pill>{tab.count}</Pill>
               </>
             )}
-          </button>
+          </Tab>
         ))}
-      </div>
+      </TabList>
       {trailing}
-    </div>
+    </TabsRoot>
   );
 }

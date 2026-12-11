@@ -1,26 +1,15 @@
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import { type KeyboardEvent, type ReactNode, useId, useRef } from "react";
 import {
-  menuItemActiveBg,
-  menuItemRefusedText,
-  menuRule,
   splitButtonLiveFrame,
-  splitButtonRefusedAction,
   splitButtonRefusedFrame,
-  splitButtonRefusedLive,
   splitButtonRule,
   splitButtonRuleRefused,
 } from "../theme/classes";
-import {
-  borderDefault,
-  card,
-  kbdHint,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  textSecondaryOnSurface,
-} from "../theme/shell-classes";
-import { AnchoredPanel } from "./AnchoredPanel";
+import { Button } from "./Button";
 import { CONTROL } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./Menu";
+import { FOCUS_RING_CLASS } from "./recipes";
 import { useSurface } from "./surface";
 
 /** One of the other actions a split button's menu lists: what it is called, the key that runs it
@@ -38,9 +27,6 @@ export interface SplitButtonItem {
 
 /** Each half is 42 px inside the frame's 1 px border: the 44 px tap target. */
 const HALF = "min-h-[42px]";
-/** The open menu's items, in the page: the panel is portalled out of the control. */
-const MENU_ITEMS = "[data-ask-menu] [role=menuitem]";
-const menuItems = () => [...document.querySelectorAll<HTMLElement>(MENU_ITEMS)];
 
 /**
  * One control for what a host does: its action and, on the same button, a chevron that opens
@@ -50,15 +36,18 @@ const menuItems = () => [...document.querySelectorAll<HTMLElement>(MENU_ITEMS)];
  * While the action cannot be pressed (`actionBusy`, `actionRefusal` or `actionHeld`) the control
  * is an outline with the action in the refused shade and the chevron live, since the menu's
  * actions do not wait on an answer; it fills once the action can be pressed. Following
- * `RefusableButton`, the action uses `aria-disabled` rather than `disabled` so it stays focusable:
- * a press while busy or held is swallowed, and a press while refused calls `onActionRefusedPress`.
- * While refused, `actionRefusal` describes the action via `actionRefusalShownBy` when the host
- * draws the reason on screen, or a visually hidden span otherwise; outside `NoTooltips` it is also
- * the action's `title` and the chevron's is "More actions", while inside `NoTooltips` neither
- * draws a `title` and a refused menu item says why as its description.
+ * `RefusableButton`, the action (`Button`) uses `aria-disabled` rather than `disabled` so it stays
+ * focusable: a press while busy or held is swallowed, and a press while refused calls
+ * `onActionRefusedPress`. While refused, `actionRefusal` describes the action via
+ * `actionRefusalShownBy` when the host draws the reason on screen, or a visually hidden span
+ * otherwise; outside `NoTooltips` it is also the action's `title` and the chevron's is "More
+ * actions", while inside `NoTooltips` neither draws a `title` and a refused menu item says why as
+ * its description.
  *
- * The menu groups its items (`groups`, each drawn under a rule from the one before) and is
- * walked with the arrow keys; each item's own key runs it from the open menu as well.
+ * The menu (`Menu`, Base UI's) groups its items (`groups`, each drawn under a rule from the one
+ * before), is placed under the whole control, and is walked with the arrow keys; each item's own
+ * key runs it from the open menu as well. Escape, Tab and a run item leave the focus on the
+ * chevron.
  */
 export function SplitButton({
   action,
@@ -117,14 +106,21 @@ export function SplitButton({
     close();
     item.run();
   };
-  // The panel focuses its first control as it opens; the menu moves that on to its first item
-  // that can run, so Enter at once never presses a refused one.
-  useEffect(() => {
-    if (!menuOpen) return;
-    menuItems()
-      .find((item) => item.getAttribute("aria-disabled") !== "true")
-      ?.focus();
-  }, [menuOpen]);
+  /** Each item's own key runs it while the menu is open; Tab leaves the menu for the chevron. */
+  const menuKeys = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === "Tab") {
+      event.preventDefault();
+      chevronRef.current?.focus();
+      close();
+      return;
+    }
+    const item = shown.flat().find((one) => one.hotkey === event.key);
+    if (item !== undefined && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      run(item);
+    }
+  };
   // Refused, busy or held, the action stays focusable (`aria-disabled`), says why it refuses,
   // and the control is drawn in its outline look while the chevron stays live.
   const isBusy = actionBusy !== undefined;
@@ -138,13 +134,6 @@ export function SplitButton({
     : cannotPress
       ? ON_PAGE.frame
       : ON_PAGE.liveFrame;
-  const actionLook = tooltips
-    ? cannotPress
-      ? splitButtonRefusedAction
-      : `${primaryButtonBg} ${primaryButtonEnabledHoverBg}`
-    : cannotPress
-      ? ON_PAGE.refusedAction
-      : ON_PAGE.live;
   const ruleLook = tooltips
     ? cannotPress
       ? splitButtonRuleRefused
@@ -152,23 +141,27 @@ export function SplitButton({
     : cannotPress
       ? ON_PAGE.ruleRefused
       : ON_PAGE.rule;
+  // On the page the host supplies each half's look; otherwise `Button`'s variants draw them.
+  const actionLook = tooltips ? "" : cannotPress ? ON_PAGE.refusedAction : ON_PAGE.live;
   const chevronLook = tooltips
     ? cannotPress
-      ? splitButtonRefusedLive
-      : `${primaryButtonBg} ${primaryButtonEnabledHoverBg}`
+      ? "text-text hover:bg-surface-hover"
+      : "bg-primary text-on-primary"
     : cannotPress
       ? ON_PAGE.refusedLive
       : ON_PAGE.live;
   return (
     <div
-      className={`relative inline-flex shrink-0 rounded-lg border shadow-xs ${frameLook}`}
+      className={`relative inline-flex shrink-0 rounded-control border ${frameLook}`}
       data-control={CONTROL.splitButton}
       ref={groupRef}
     >
-      <button
+      <Button
+        {...wordsMark}
+        {...actionMark}
         aria-describedby={actionReasonId}
         aria-disabled={cannotPress ? true : undefined}
-        className={`${HALF} rounded-l-[7px] pr-3.5 pl-4 text-sm font-semibold ${actionLook}`}
+        className={`${HALF} rounded-e-none px-4 font-semibold ${actionLook}`}
         data-ask-action=""
         onClick={(event) => {
           close();
@@ -187,83 +180,52 @@ export function SplitButton({
         }}
         title={tooltips ? (actionRefusal ?? undefined) : undefined}
         type="submit"
-        {...wordsMark}
-        {...actionMark}
+        variant={tooltips && !cannotPress ? "primary" : "ghost"}
       >
         {actionBusy ?? action}
-      </button>
+      </Button>
       {!isRefused || actionRefusalShownBy !== undefined ? null : (
         <span className="sr-only" id={ownActionReasonId} {...wordsMark}>
           {actionRefusal}
         </span>
       )}
       <span aria-hidden="true" className={`w-px self-stretch ${ruleLook}`} />
-      <button
-        aria-expanded={menuOpen}
-        aria-haspopup="menu"
-        aria-label="More actions"
-        className={`${HALF} flex items-center rounded-r-[7px] px-2.5 ${chevronLook}`}
-        data-ask-menu-button=""
-        onClick={() => onMenuOpenChange(!menuOpen)}
-        onKeyDown={(event) => {
-          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-          event.preventDefault();
-          onMenuOpenChange(true);
-        }}
-        // A press here must not take the reader's selection of words, which Define reads.
-        onMouseDown={(event) => event.preventDefault()}
-        ref={chevronRef}
-        title={tooltips ? "More actions" : undefined}
-        type="button"
+      <Menu
+        open={menuOpen}
+        onOpenChange={(next) => onMenuOpenChange(next)}
+        restoreFocusTo={() => chevronRef.current}
       >
-        <ChevronIcon expanded={menuOpen} />
-      </button>
-      {menuOpen ? (
-        <AnchoredPanel
-          anchorRef={groupRef}
-          className={`z-50 w-60 rounded-lg border p-1 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.menu}`}
-          label="More actions"
-          onDismiss={close}
-          returnFocusRef={chevronRef}
-          role="menu"
+        <MenuTrigger
+          aria-label="More actions"
+          className={`${HALF} inline-flex items-center rounded-e-control px-2 ${FOCUS_RING_CLASS} ${chevronLook}`}
+          data-ask-menu-button=""
+          // A press here must not take the reader's selection of words, which Define reads.
+          keepSelection
+          onKeyDown={(event) => {
+            if (menuOpen) menuKeys(event);
+          }}
+          ref={chevronRef}
+          render={<button type="button" />}
+          title={tooltips ? "More actions" : undefined}
         >
-          {/* biome-ignore lint/a11y/noStaticElementInteractions: the keys of the menu around it (the panel is its `role="menu"`): arrows walk its items and each item's key runs it; the items are its buttons */}
-          <div
-            data-ask-menu=""
-            onKeyDown={(event) => {
-              const list = menuItems();
-              const at = event.target instanceof HTMLElement ? list.indexOf(event.target) : -1;
-              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                event.preventDefault();
-                const step = event.key === "ArrowDown" ? 1 : -1;
-                list[(at + step + list.length) % list.length]?.focus();
-                return;
-              }
-              if (event.key === "Home" || event.key === "End") {
-                event.preventDefault();
-                (event.key === "Home" ? list[0] : list.at(-1))?.focus();
-                return;
-              }
-              if (event.key === "Tab") {
-                event.preventDefault();
-                chevronRef.current?.focus();
-                close();
-                return;
-              }
-              const item = shown.flat().find((one) => one.hotkey === event.key);
-              if (item !== undefined && !event.metaKey && !event.ctrlKey && !event.altKey) {
-                event.preventDefault();
-                event.stopPropagation();
-                run(item);
-              }
-            }}
-          >
+          <ChevronIcon expanded={menuOpen} />
+        </MenuTrigger>
+        <MenuPopup
+          align="start"
+          anchor={groupRef}
+          aria-label="More actions"
+          className={`w-60 ${tooltips ? "" : ON_PAGE.menu}`}
+          data-anchored-panel=""
+          onKeyDown={menuKeys}
+          side="bottom"
+        >
+          <div className="flex flex-col gap-1" data-ask-menu="">
             {shown.map((group, index) => (
-              <div key={group[0]?.id ?? index}>
+              <div className="flex flex-col gap-1" key={group[0]?.id ?? index}>
                 {index === 0 ? null : (
                   <div
                     aria-hidden="true"
-                    className={`mx-1 my-1 h-px ${tooltips ? menuRule : ON_PAGE.menuRule}`}
+                    className={`mx-1 h-px ${tooltips ? "bg-border" : ON_PAGE.menuRule}`}
                   />
                 )}
                 {group.map((item) => {
@@ -271,24 +233,23 @@ export function SplitButton({
                   // after its name, in place of its tooltip.
                   const described = !tooltips && item.refused !== undefined;
                   return (
-                    <button
+                    <MenuItem
                       aria-describedby={described ? `${reasonId}-${item.id}` : undefined}
                       aria-disabled={item.refused !== undefined}
                       // The key is drawn beside the label and told to a screen reader as the
                       // item's shortcut, so the item's name is its label alone.
                       aria-keyshortcuts={item.hotkey === "Esc" ? "Escape" : item.hotkey}
                       aria-label={item.label}
-                      className={`group flex min-h-11 w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
+                      className={`group justify-between text-left aria-disabled:text-text-muted ${tooltips ? "" : ON_PAGE.item}`}
+                      closeOnClick={item.refused === undefined}
                       data-ask-menu-item={item.id}
                       key={item.id}
                       onClick={() => run(item)}
-                      role="menuitem"
                       title={tooltips ? item.refused : undefined}
-                      type="button"
                     >
                       <span {...wordsMark}>{item.label}</span>
                       <kbd
-                        className={`min-w-5 rounded px-1.5 py-0.5 text-center font-mono text-xs font-medium group-aria-disabled:opacity-50 ${tooltips ? kbdHint : ON_PAGE.key}`}
+                        className={`min-w-5 rounded-control px-1 text-center font-mono type-meta font-medium group-aria-disabled:opacity-50 ${tooltips ? "bg-surface-hover text-text-muted" : ON_PAGE.key}`}
                       >
                         {item.hotkey}
                       </kbd>
@@ -297,14 +258,14 @@ export function SplitButton({
                           {item.refused}
                         </span>
                       ) : null}
-                    </button>
+                    </MenuItem>
                   );
                 })}
               </div>
             ))}
           </div>
-        </AnchoredPanel>
-      ) : null}
+        </MenuPopup>
+      </Menu>
     </div>
   );
 }

@@ -1,13 +1,11 @@
 import type { ReactNode } from "react";
-import { surfaceMutedHoverBg } from "../theme/classes";
-import { borderDefault } from "../theme/shell-classes";
+import { Button } from "./Button";
 import { type ControlSize, controlPadding } from "./control-names";
-import { heldPress } from "./held-press";
 
 /**
  * One small step a table offers: the pager's ‹ Previous and Next ›, the project List's selection
  * bar actions. A step that cannot be taken now - the last page reached, an action holding the
- * page busy while its write is out - is held (`heldPress`).
+ * page busy while its write is out - is held (`Button`'s `held`, by `heldPress`'s rule).
  */
 export function StepButton({
   ariaDisabled,
@@ -23,12 +21,13 @@ export function StepButton({
   readonly size?: ControlSize;
 }): ReactNode {
   return (
-    <button
-      className={`rounded-lg border text-sm refused:opacity-40 ${controlPadding[size]} ${borderDefault} ${surfaceMutedHoverBg}`}
-      {...heldPress(ariaDisabled, onClick)}
-      type="button"
+    <Button
+      className={controlPadding[size]}
+      held={ariaDisabled}
+      onPress={onClick}
+      variant="secondary"
     >
       {children}
-    </button>
+    </Button>
   );
 }

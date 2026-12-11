@@ -96,6 +96,7 @@ export function DialogPopup({
     <BaseDialog.Portal>
       {modal && <BaseDialog.Backdrop className={DIALOG_BACKDROP_CLASS} />}
       <BaseDialog.Popup
+        aria-modal={modal ? "true" : undefined}
         {...props}
         {...{ [PANEL_ATTRIBUTE]: "" }}
         initialFocus={irreversible ? (cancelRef ?? initialFocus) : initialFocus}
