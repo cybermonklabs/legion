@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -68,17 +67,8 @@ func collectGoal(ctx context.Context, c *apiClient, o options, data any) error {
 		}
 		checks = append(checks, treeChecks.Checks...)
 	}
-	query := "created=" + url.QueryEscape(o.from+".."+end.Add(-time.Second).Format(time.RFC3339))
-	if err := c.pages(ctx, "/repos/"+o.repo+"/actions/workflows/ci.yaml/runs?"+query, "workflow_runs", func(raw json.RawMessage) error {
-		var run workflowRun
-		if err := json.Unmarshal(raw, &run); err != nil {
-			return err
-		}
-		if run.Event == "merge_group" || (run.Event == "push" && stagingRef.MatchString(run.HeadBranch)) {
-			r.Runs = append(r.Runs, run)
-		}
-		return nil
-	}); err != nil {
+	r.Runs, err = c.goalRuns(ctx, o.repo, r.From, end)
+	if err != nil {
 		return err
 	}
 	publications, err := c.recordPublications(ctx, o.repo)

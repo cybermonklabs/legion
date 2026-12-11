@@ -39,6 +39,8 @@ Both help forms accept `-h` and exit successfully without reading an API.
   binding gives UNKNOWN. The journal route must exist.
 - `goal` checks the first-ready-to-merge median and cancellation fraction. It
   reads readiness across heads and days, including days before the window.
+  Workflow runs use separate push and merge-group queries for each UTC day.
+  A daily slice at GitHub's 1,000-result limit gives UNKNOWN rather than a partial verdict.
   Failed targets must occur at the same input key in the complete main record
   selected at the landed commit's merge time. Evidence comes from the exact
   tree's bound staging run or its own CI run, never a later descendant.
