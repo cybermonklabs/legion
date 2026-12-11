@@ -1,5 +1,19 @@
 # Notes for the envoy-go-race job's steps
 
+## Native PostgreSQL clients for file restores
+
+`TestADumpTakenBetweenC1AndC2RestoresInParallel` in `internal/dispatch/store` and `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` in `internal/dispatch/api` dump a database into a file on the runner.
+The store test restores with `pg_restore --jobs=4`, which needs a file it can seek.
+The service-container wrappers used by streaming restore tests cannot see that file, so both file-restore tests need native clients.
+The service runs PostgreSQL 18, and `pg_dump` must be at least the server's major version.
+The runner's `pg_wrapper` can still select an older client after `postgresql-client-18` is installed.
+`pgclienttest.Require` therefore checks PATH's pair and then `/usr/lib/postgresql/<major>/bin`, and fails rather than skips if neither supplies a suitable pair.
+
+Both workflows call `.github/scripts/install-pg18-client.sh`, which verifies the apt signing key against `PGDG_KEY_SHA256` in the worker Dockerfile before apt reads its index and checks that both installed clients report version 18.
+The store test belongs to `store_group1_test`, and the API test belongs to `api_group2_test`.
+Bazel assigns the reached targets to legs, so each installer runs only where the leg's target list holds its file-restore test.
+The five-minute step limit includes the key fetch, apt update and client install.
+
 ## The forced-order execution and time budget
 
 The `envoy-go-race/forced-order` unit runs four targets from `packages/envoy/scripts/BUILD.bazel`.

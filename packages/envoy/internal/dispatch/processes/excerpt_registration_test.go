@@ -130,8 +130,6 @@ func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Dur
 	return id
 }
 
-// registryRows reports in one read whether the process and each of its three registration tables
-// hold id.
 func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, blockSpans bool) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `

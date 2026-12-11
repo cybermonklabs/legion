@@ -360,18 +360,7 @@ jobs:
           unit: store
           leg: ${{ matrix.leg }}
           list-only: 'true'
-      # internal/dispatch/store's TestADumpTakenBetweenC1AndC2RestoresInParallel dumps a database of
-      # the service into a file and restores it with pg_restore --jobs=4, which must seek it, so it
-      # runs native clients of the service's major, never wrappers that run in the service
-      # container. The service is PostgreSQL 18 (the pgvector row of .github/ci-images.yaml), and
-      # PATH's pg_wrapper runs the runner image's older client even after postgresql-client-18
-      # installs, so this installs it from apt.postgresql.org (.github/scripts/install-pg18-client.sh,
-      # as envoy-go-race-api's step for its restore test does), and the test takes the two from
-      # /usr/lib/postgresql/18/bin (pgclienttest.Require). The test is store_group1_test's, whose
-      # group of packages/envoy/internal/dispatch/store/test_groups.bzl (GROUPS[0]) holds it beside
-      # the comment that names this step there. The first job deals the reached targets out to the
-      # legs, so the step runs where the list above holds that target. Its 5-minute bound holds the
-      # key's fetch, the update and the install.
+      # why: .github/ci-notes/ci-job-envoy-go-race.md#native-postgresql-clients-for-file-restores
       - name: Install the PostgreSQL 18 client (the store's restore test)
         if: contains(fromJSON(steps.leg.outputs.labels), '//packages/envoy/internal/dispatch/store:store_group1_test')
         timeout-minutes: 5

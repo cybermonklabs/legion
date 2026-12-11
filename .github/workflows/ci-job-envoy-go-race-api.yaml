@@ -145,27 +145,7 @@ jobs:
           unit: legs
           leg: ${{ matrix.leg }}
           list-only: 'true'
-      # internal/dispatch/api's TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce dumps a
-      # database of the service with pg_dump -Fc into a file and restores it with pg_restore, so the
-      # wrappers above, which run in the service container, see no file of the runner; and it fails
-      # where neither PATH nor a /usr/lib/postgresql/<major>/bin directory gives both of the
-      # service's major or later, since pg_dump N dumps servers up to N
-      # (packages/envoy/deploy/scripts/autodeploy.sh). The service is PostgreSQL 18 (the pgvector
-      # row of .github/ci-images.yaml), and the runner image's own client is older: PATH gives
-      # pg_dump 16 after postgresql-client-18 installs, since postgresql-common's pg_wrapper,
-      # which /usr/bin/pg_dump is, runs the image's own client 16. So this installs
-      # postgresql-client-18 from apt.postgresql.org (.github/scripts/install-pg18-client.sh, whose
-      # header says how it holds apt.postgresql.org's signing key to the SHA-256 the worker image
-      # pins), as daemon-go-race-rest's step for its unit daemon-go/race installs postgresql-18
-      # (.github/workflows/ci-job-daemon-go.yaml). The test takes the two from
-      # /usr/lib/postgresql/18/bin where PATH's are older (pgclienttest.Require), so the script's
-      # check that the pg_dump and pg_restore there each print 18 is the step's verdict that the
-      # test runs those; the step sets nothing a later step inherits. The test is api_group2_test's,
-      # whose group of packages/envoy/internal/dispatch/api/test_groups.bzl (GROUPS[1]) holds it
-      # beside the comment that names this step there. The first job deals the reached targets
-      # out to the legs, so which leg runs that target depends on the change: the step runs where
-      # the list above holds it, the one leg whose tests need the client. Its 5-minute bound holds
-      # the key's fetch, the update and the install.
+      # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-restore-test-installs-a-native-postgresql-18-client
       - name: Install the PostgreSQL 18 client (the API's restore test)
         if: contains(fromJSON(steps.leg.outputs.labels), '//packages/envoy/internal/dispatch/api:api_group2_test')
         timeout-minutes: 5
