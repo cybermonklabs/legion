@@ -253,7 +253,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 74. `src/lib.ts` and `src/lib-headless.ts` import `markdownWriterOptions` from `./markdown-writer-options`, with a comment naming the module, in place of their own handler and join lists and the imports those lists used.
     `src/lib.ts` gives it to `ctx.update(remarkStringifyOptionsCtx, …)`; `src/lib-headless.ts` gives its answer to remark-stringify in `serializeProcessor`.
-    It preserves the writer's other options and handlers, adds `proofMark` and `dispatchMark`, `hardBreakHandlers` (`root`, `break`, `html`) and `nonInterruptingSublistJoin` (68), uses the standard strong and emphasis handlers for marks of spaces or tabs alone and for word marks whose selected delimiter needs flanking encoding in a run containing such a mark, and wraps GFM's delete handler for space-only marks alone.
+    It preserves the writer's other options and handlers, adds `proofMark`, whose handler is `proofMarkHandler` from `./proof-mark-writer` (80), and `dispatchMark`, `hardBreakHandlers` (`root`, `break`, `html`) and `nonInterruptingSublistJoin` (68), uses the standard strong and emphasis handlers for marks of spaces or tabs alone and for word marks whose selected delimiter needs flanking encoding in a run containing such a mark, and wraps GFM's delete handler for space-only marks alone.
     They write the final run of hard breaks of a paragraph or a heading, every break after its last other inline node, as nothing: in a paragraph the `break` handler, and in a heading the `root` handler's pass, which takes that run off each heading before any block is written, so that it reads back as a heading at its level with no backslash.
     Both writers build the tree for each writing, so the pass may change a heading's `children` without changing the document.
     No writer option supplies a `heading` handler, so the directive-like-line escape's remark extension keeps that handler; among the other option keys only `delete` overlaps an extension's handler, and its wrapper delegates to GFM's own handler.
@@ -296,10 +296,22 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 78. `src/lib.ts` installs `cellLineWidthsPlugin` from `./cell-line-widths-plugin`, with a comment naming `./cell-line-widths.ts`: a hidden box at the end of each table cell holds the cell's one-line width for the host's table rules, written into the box's own DOM, so no transaction redraws the view.
 
-77. A table cell whose column aligns nowhere holds `"none"`.
+79. A table cell whose column aligns nowhere holds `"none"`.
     `src/lib.ts` installs `liveTableCellSchemas` from `./table-cell-alignment` right after `sublistOnMarkerLineSchema`, with a comment saying why: they replace the block-id plugins' `table_cell` and `table_header` with schemas whose Markdown parser stores `"none"` for a `---` column, where the preset's stores `null`.
     Its `setDocumentJSON` passes the document it rebuilds through that module's `withNullAlignmentsAsNone`, so a cell another reader built with a `null` alignment holds the `"none"` a Markdown load stores, and the comment beside it says so.
     Right after `liveTableCellSchemas` it installs that module's `noneInHeaderCells`, with a comment saying why: a header cell over a body cell a change makes or replaces stores `"none"` too, so an editor of an earlier release, which reads a cell with no alignment as `"left"`, reads the column as this one does.
+
+80. Text under a mark span takes the Markdown writer's own escapes, through legion's own `./proof-mark-writer`.
+    Both writers take `proofMarkHandler` from `./proof-mark-writer`, in place of the fork's `proof-sdk-upstream/src/formats/remark-proof-marks`, through `markdownWriterOptions` (74): `./markdown-writer-options` imports it, with a comment naming `./proof-mark-writer.ts` above its `proofMark` entry, and `src/lib.ts` and `src/lib-headless.ts` import neither the fork's handler nor this one themselves.
+    `src/dispatch-marks.ts` imports `writeSpanMark` and `spanMarkPeek` from `./proof-mark-writer` and the `State` and `Info` types from `mdast-util-to-markdown`; its `dispatchMarkHandler`'s doc comment names `./proof-mark-writer` as the module of the `proofMarkHandler` registered beside it, and the handler names its `state` and `info` parameters with those types, writes an ask through `writeSpanMark` when the writer passes them, with a comment naming `./proof-mark-writer.ts`, and takes `spanMarkPeek` as its `peek`.
+    Called without the writer's state, it answers `renderDispatchMarkNode` as before, so the inline renderer's call of the fork's `proofMarkHandler`, which passes no state, still works.
+    `src/dispatch-marks.ts` drops the fork's comment above that call, the inline renderer's `proofMark` case, which said a Proof mark inside an ask is written through the fork's `proofMarkHandler`, and that an ask inside a Proof mark loses its span for want of an edit of the fork's own renderer.
+    With the writer's state, both are written through `./proof-mark-writer`, whose `proofMarkHandler` drops that span by choice (below), and the case runs only for a call without the writer's state.
+    `writeSpanMark` keeps the tags each mark's renderer writes, and writes the mark's children through the writer's own phrasing, so the content under any of Proof's five marks or an ask, its text and each link, code span, emphasis or strong in it, is written as the same content without the span's mark.
+    It escapes a trailing backslash that would consume the closing tag's `<`.
+    An inner emphasis or strong does not change the character after the span: the writer's own phrasing drops its request to encode the character after it, which follows the closing tag.
+    `spanMarkPeek` answers a span's first character, `<`, so the writer does not write a nested span again to peek at it.
+    `proofMarkHandler` writes an ask inside a Proof mark as the ask's words alone, without its span, as the fork's inline renderer writes it.
 
 ## The two micromark copies
 

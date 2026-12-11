@@ -279,8 +279,7 @@ for (const [markdown, written, emptied] of emptySubItemRows) {
 // of the line after the bare marker, and both readers would read the box and the block outside the
 // item. No Markdown reads an empty task back as a task, so the engine must read each writing back
 // as a plain item that holds the task's empty paragraph and then its block, the code with its text.
-// The first six rows are the six tight documents of compare-writers.ts's
-// `emptied-task-items-before-a-block` entry: three tasks as a task list's second item, written as a
+// The first six rows are tight documents: three tasks as a task list's second item, written as a
 // bare marker with the block on the line after it, and three as the first sub-item under words,
 // written so after a blank line, since a bare marker interrupts no paragraph. The last three rows
 // leave the nested task spread: each writer writes its block on the sub-item's marker line, as it
@@ -339,10 +338,8 @@ for (const [markdown, written, spread = false] of emptiedTaskBlockRows) {
 // end it there, so each writer writes the block on its marker line, as Go does, and a list whose
 // item opens with a rule with `-`, since `*` would make that line a rule. Each writer gives the
 // exact Markdown `written` builds, and the engine reads it back as the exact tree, block ids left
-// out, and spread too in a tight row (a blank line before the marker spreads the item). The table
-// is left-aligned: the live editor holds a cell it reads from a Y.Doc without an alignment as
-// left-aligned, whatever list it stands in. pmdoc's sublist_opening_with_a_block_test.go reads the
-// same bytes back in Go.
+// out, and spread too in a tight row (a blank line before the marker spreads the item). pmdoc's
+// sublist_opening_with_a_block_test.go reads the same bytes back in Go.
 const sublistBlocks: readonly (readonly [
   name: string,
   node: string,
@@ -358,8 +355,8 @@ const sublistBlocks: readonly (readonly [
   [
     "table",
     "table",
-    ["| a | b |", "| :- | :- |", "| c | d |"],
-    ["| a  | b  |", "| :- | :- |", "| c  | d  |"],
+    ["| a | b |", "| --- | --- |", "| c | d |"],
+    ["| a | b |", "| - | - |", "| c | d |"],
   ],
   ["callout", "callout", [':::callout{#c1 kind="note" title="T"}', "Body.", ":::"]],
 ];

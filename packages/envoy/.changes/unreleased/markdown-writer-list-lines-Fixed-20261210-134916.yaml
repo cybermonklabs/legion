@@ -17,7 +17,7 @@ body: |-
   is written with underscores, so its delimiters do not run into the other run's `*`.
   An emoji or another character past U+FFFF beside a bold, italic or struck-through run of spaces
   or tabs is written as one character reference.
-  The renderer version is now 8, so renderings stored before this release are rendered again.
+  The renderer version is now 9, so renderings stored before this release are rendered again.
 
   The browser writers also keep every block inside a task whose words were deleted, and keep the
   block after a sublist that ends in an empty item inside the outer item. A mark that holds only

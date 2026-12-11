@@ -31,10 +31,10 @@ import {
   type State,
 } from "mdast-util-to-markdown";
 import { unicodePunctuation, unicodeWhitespace } from "micromark-util-character";
-import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import { hardBreakHandlers, indexIn } from "./hard-break-before-html.js";
+import { proofMarkHandler } from "./proof-mark-writer.js";
 
 /** A text of U+0020 spaces or U+0009 tabs alone. */
 const spacesOrTabs = /^[ \t]+$/;
@@ -477,6 +477,7 @@ export function markdownWriterOptions(previous: Options = {}) {
     ...previous,
     handlers: {
       ...previous.handlers,
+      // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
       proofMark: proofMarkHandler,
       dispatchMark: dispatchMarkHandler,
       ...hardBreakHandlers,
