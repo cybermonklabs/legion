@@ -1,0 +1,198 @@
+# pod-update-scheduling-kind.sh
+
+This proof boots the whole daemon over real Postgres and runs issue pods through the configured Agent Sandbox factory under gVisor.
+It measures enqueue and replacement-decision deadlines on the wall clock, not replacement completion time.
+The proof is expected to fail until the independent pod-update scheduler and structured logs are implemented.
+A failing checkout is not a passing proof.
+
+```sh
+LEGION_E2E_IMAGE=<worker-image>@sha256:<digest> bash scripts/e2e/pod-update-scheduling-kind.sh
+```
+
+Run on an amd64 Linux host with privileged Docker, Go, Git, kubectl, curl, jq, Bun, zstd and GNU tar with `--zstd`.
+Set `TMPDIR` to the run's scratch volume; on a hosted runner the script also accepts `RUNNER_TEMP`.
+`LEGION_E2E_KIND` can name an installed kind binary.
+Otherwise the script installs the pinned kind used by `lib/kind-sandbox.sh` into its scratch directory.
+`POD_UPDATE_SCHEDULING_EVIDENCE_DIR` optionally names the retained evidence directory.
+The default is a fresh directory under `TMPDIR`.
+
+## Execution route
+
+Kind's node container requires privilege.
+Use a GitHub-hosted Linux runner, as `controller-sweep-kind.sh` does.
+A GKE build or grade worker cannot run this proof: those workers reject privileged containers.
+Do not run kind, Docker, the driver builds or the proof in a shared issue pod.
+The caller registers and dispatches this proof through the branch's `e2e.yaml`; this change does not register a CI job.
+The image digest must carry binaries and plugins compatible with the tested daemon.
+The worker-image build route is described in `.github/ci-notes/ci-job-worker-image.md`, “Why a kind proof dispatches the build of its own head first.”
+
+## Real parts and substitutions
+
+The driver calls `startDaemonLoggingFor`, which calls `run`, the function used by `legion start`.
+Two package-private, nil-default test seams substitute the agent command and decorate the configured runtime.
+They do not replace the configured factory.
+Boot still builds the actual Sandbox runtime, binds its launch-round, replacement-record, memory and volume hooks, and runs the actual image probe on the original concrete runtime before applying the wrapper.
+The wrapper delegates the optional pod, workspace and act-reading interfaces.
+Only the no-process-hold variant deliberately omits `IssuePodReplacer`.
+
+Postgres, the outbox, supervisor machines, NATS, the runtime, Agent Sandbox's controller, gVisor pods, launchers, worker shims and clocks are real.
+The driver independently reads the API server to confirm each issue pod's UID and `gvisor` RuntimeClass.
+The small public repository `octocat/Hello-World` is cloned by actual workspace provisioning.
+Dispatch and the Envoy HTTP listener are stand-ins using the existing daemon fixtures.
+App credentials and the served leak check are stand-ins too.
+Agents are Bun programs in the real pods; they use the actual registration, ready, activity and ready-for-update routes and speak the shim's stdio RPC protocol.
+They call no model or external API.
+Their control endpoint changes agent behavior, never invokes reconciliation.
+
+The split-pod fixture seeds only the temporary in-flight claim/process identity state that a normal single-current-pod Sandbox cannot keep standing for twelve minutes.
+Both source pods are real, independently read from Kubernetes.
+The wrapper delegates physical drift and process reads before translating the process identity to the in-flight claim.
+It manufactures no successful read and does not replace the split decision.
+The test checks that no suspension, pause, unanswered claim, turn, background report or unreadable pod masks that hold.
+After the fixture settles the locator back to one real pod, ordinary daemon startup scheduling must decide the round.
+
+The test database uses the existing `recordOutboxWrites` trigger, with a capture timestamp, to retain committed asks after normal outbox deletion.
+This capture is fixture-only.
+No production history table, service or audit hook is added.
+
+## Main timing case
+
+P and Q each have ready A and B and idle-release-suspended C.
+Grace is ten minutes and the orphan sweep uses its production one-minute interval.
+The walk opens breaking-drift rounds and asks A and B.
+Both answer; A ends and reports settled while B keeps its turn open as the setup barrier.
+
+The runtime's next orphan reconciliation then blocks for at least twenty minutes.
+P's C resumes into the round's actual pod and must become ready and round-bearing at least four minutes before the effective bound.
+Only after that does P's B end its turn and report settled.
+C must receive its ask within two minutes of `max(openedAt, LastReady)`.
+Only after delivery and B's settled report may C answer, end its turn and report settled, at least two minutes before the bound.
+The driver verifies that no hold remains from the claims themselves.
+P's decision must follow the answer/report and precede its bound.
+
+The wrapper holds P's actual replacement call after that decision, without taking the runtime's pod turn.
+Its test barrier ignores the call's one-minute cancellation deadline, but respects the fixture's lifetime.
+On release it delegates with the original context, which may already have expired.
+The eventual replacement may therefore be a later ordinary scheduling retry, not the first call.
+The driver requires the in-flight replacement record to remain standing and exactly one runtime call while the barrier stands.
+`ReadAct` is not blocked or hidden, so recovery that incorrectly forgets an active operation is detected.
+
+Q's C resumes at an independent wall-clock checkpoint even when P never reaches its call on the base.
+On the fixed checkout P's actual call must already be held.
+Q's C must be ready and round-bearing at least two minutes before its bound.
+Then B ends and reports; C receives its ask, ends its turn and reports settled but never answers.
+The driver reads the claims to establish C's missing answer as the sole remaining hold.
+No decision may precede Q's bound.
+A decision is required by bound plus two minutes while both barriers remain blocked.
+All P and Q deadlines are collected before any requirement failure ends the test.
+The driver prints `Q-BOUND-OBSERVED` even when the negative control never asks C or decides P.
+
+After Q's deadline, P's call is released independently of the twenty-minute orphan barrier.
+Eventual completion is checked separately and receives no two-minute completion limit.
+The completed orphan pass must log a step of at least 1,200 seconds.
+P's separately logged operation duration must span Q's bound plus two minutes.
+
+## Other cases
+
+Each case uses a fresh database and a new daemon process, with no manual reconcile calls.
+The script removes its fixture namespace's Sandboxes and claims between cases.
+
+| Case | Required observation |
+| --- | --- |
+| `holding` (H) | The ready claim is selected from its snapshot while a different claim remains operator-suspended; its ask is timely, and no decision or replacement crosses the suspension through bound plus two minutes; authorized resume clears it and the existing round is decided within two minutes. |
+| `pause` | An actual project pause crosses the original bound without replacement; the running effective bound moves; actual paced held launches provide let-out evidence; the final effective bound, not the original bound or resume time, sets the decision deadline. |
+| `noprocess` | Both role processes are stopped through daemon-source suspension while the actual pod remains readable; the wrapper exposes read-by-issue but no replacement-by-issue; no decision crosses the no-process hold; restoring a usable recorded wait on that real pod clears the hold without new grace. |
+| `fallback` | The separate runtime variant exposes valid issue-level replacement; an answered, settled round with no process must decide and actually replace by issue rather than invent a hold. |
+| `split` | Two in-flight claim pod records refer to independently readable real pods, with no other hold; the split holds past bound plus two minutes; settling to one pod permits the real scheduling decision within two minutes. |
+| `unread` | The wrapper fails a real pod's read while every other input is valid; no decision or replacement crosses it past bound plus two minutes; restoring the read gives the decision two minutes, not a fresh grace. |
+| `gone` | The real runtime confirms the fixture pod is gone; the existing round ends without a replacement call. |
+| `restart` | Committed asks remain queued while publication is blocked; daemon restart retains the stored round and row IDs; two scheduling opportunities insert no duplicate; release publishes once on the correct role topic. |
+| `nearbound` | C resumes during the final minute; the driver prints readiness and the original effective bound and requires the bound decision without extending grace. |
+
+Fixed-bound variants observe continuously so an early crossing followed by recovery still fails.
+Their setup checks reject unrelated holds rather than treating absence of replacement as proof of the intended hold.
+
+The no-process fixture clears its hold by returning the existing `AwaitingPodRound` response for an independently read, real pod locator on the next launch.
+That restores the usable recorded path the scheduler already supports.
+It avoids changing the existing launch hook: an ordinary launch with no process after the bound could itself replace the pod before the scheduler observes a restored process.
+The physical pod read and subsequent replacement remain real.
+
+## Driver controls
+
+The script builds four static e2e-tagged test binaries, one at a time.
+
+- `head`: the checkout's working source.
+
+- `base`: an archive of exactly `b7563a8277b6f7c0f422231635dc920d5f053ce0`, overlaid with only the current fixture and its two nil-default boot seams, not a scheduler fix.
+
+- `partial`: the same exact base, with unchanged `reconcilePodUpdates` moved to its own loop but replacement calls still inline.
+
+- `holdgate`: a scratch copy of the checkout with the preserved suspension gate bypassed at the bound in `completePodUpdate`, the shared scheduling entry that the new scheduler must reuse.
+
+The base must fail on missing/late P and Q C enqueues, missing P decision and Q's decision deadline, while still collecting Q's observation.
+The partial fix must fail Q's enqueue and decision deadlines while P blocks its independent loop inline.
+The H mutant must fail at `hold-crossed/holding`, not at setup or a timeout.
+The runtime's final replacement checks remain real in that mutant.
+Every mutation refuses a missing or ambiguous anchor and touches scratch copies only.
+Existing tests are not changed or weakened.
+
+The report's four controls run on the captured main and H cohorts, not invented successful asks.
+See [pod-update-scheduling-report.ts](pod-update-scheduling-report.md).
+
+## Structured production log contract
+
+The next scheduler change must emit the following JSON log records.
+Times are UTC RFC 3339 with subsecond precision, and durations are numeric seconds.
+The fixture reads the actual records; its own observations do not stand in for missing logs.
+
+### Ask enqueue
+
+`supervise: pod update ask enqueued` records each committed claim ask.
+Its fields are `issue`, `round`, `pod`, `claim`, `role`, `session`, `enqueuedAt`, `roundOpenedAt` and `lastReady`.
+`claim` is the full token, including for an own-role claim.
+Identity and opening/readiness times must match the independent snapshot.
+The enqueue time must agree with the committed fixture row within two seconds.
+Log only after commit, never for a refused or no-op enqueue.
+
+### Replacement decision
+
+`supervise: pod update replacement decided` records `issue`, `round`, `pod`, `decidedAt`, `roundOpenedAt`, `effectiveBound`, `atTheBound` and `unanswered`.
+`unanswered` is an array of objects with `claim`, `role`, `session`, `lastReady` and `deliveryState`.
+Delivery states are `unasked`, `queued` or `delivered`, read from the claim plus queued rows.
+A preserved hold emits no replacement decision.
+Emit before workspace and runtime work, not as a completion marker.
+
+### Completed orphan sweep
+
+`supervise: orphan sweep completed` records `startedAt`, `completedAt`, `seconds`, `orphansSeconds`, `pluginRefreshSeconds`, `podUpdatesSeconds`, `backstopSeconds` and `silentWorkersSeconds`.
+Each completed pass names every step's duration, including zero work.
+Attribute slow blocked work to its actual step.
+
+### Completed replacement operation
+
+`supervise: pod update replacement operation completed` records `issue`, `round`, `pod`, operation identity `operation`, `startedAt`, `completedAt`, numeric `seconds` and `outcome`.
+`outcome` is `completed`, `refused` or `error`, with `error` when applicable.
+Emit once per actual operation, including a deliberately held call that expires, separately from sweep timing.
+
+A launch into a round's pod after its bound retains the existing launch behavior.
+Production collection records those launches and their interval until replacement separately; this proof makes no work-preservation claim for them.
+
+## Commands and evidence
+
+The caller runs these checks; the implementation slice does not run them:
+
+```sh
+bash -n scripts/e2e/pod-update-scheduling-kind.sh
+shellcheck --norc --severity=error --format=gcc -- scripts/e2e/pod-update-scheduling-kind.sh
+CGO_ENABLED=0 go -C packages/daemon test -c -tags e2e -o "$TMPDIR/pod-update-scheduling.test" ./internal/daemon
+LEGION_E2E_IMAGE=<worker-image>@sha256:<digest> bash scripts/e2e/pod-update-scheduling-kind.sh
+bun scripts/e2e/pod-update-scheduling-report.ts controls <evidence-directory>/cohort.json
+```
+
+The syntax, ShellCheck and compile commands should exit zero with no diagnostic.
+A successful runtime proof ends with `pod update scheduling kind e2e: PASS in <seconds>s (evidence: <directory>)` and exits zero.
+Before the scheduler/log change, expect nonzero with named missing-ask/decision/log failures, not a pass claim.
+`OBSERVATIONS-COMPLETE` distinguishes completed deadline collection from setup failure.
+The evidence keeps each case's driver output, actual daemon JSON log, independent claim snapshots, captured enqueue rows and publication times, runtime-call intervals and cohort report input.
+On failure it also keeps the cluster dump.
+The script deletes its cluster, containers, archive trees, binaries and caches on exit.

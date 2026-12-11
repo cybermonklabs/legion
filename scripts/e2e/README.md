@@ -45,6 +45,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [controller-sweep-kind.sh](docs/controller-sweep-kind.md)
 
+## [pod-update-scheduling-kind.sh](docs/pod-update-scheduling-kind.md)
+
+## [pod-update-scheduling-report.ts](docs/pod-update-scheduling-report.md)
+
 ## [share-volumes-kind.sh](docs/share-volumes-kind.md)
 
 ## [shared-clone-kind.sh](docs/shared-clone-kind.md)

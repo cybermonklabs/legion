@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Real wall-clock pod-update scheduling proof. Run on an amd64 Linux host with Docker privilege,
+# never in an issue pod. See docs/pod-update-scheduling-kind.md. All arms/cases are collected even
+# when the checkout is expected red; a setup error is never accepted as a negative control.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+export TMPDIR=${TMPDIR:-${RUNNER_TEMP:?set TMPDIR to a scratch directory}}
+evidence=${POD_UPDATE_SCHEDULING_EVIDENCE_DIR:-$(mktemp -d "$TMPDIR/pod-update-scheduling-evidence.XXXXXXXX")}
+mkdir -p "$evidence"
+# shellcheck source-path=SCRIPTDIR source=lib/transcript.sh
+. "$root/scripts/e2e/lib/transcript.sh"
+transcript_to "$evidence/transcript.log"
+# shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
+. "$root/scripts/e2e/lib/kind-sandbox.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-image.sh
+. "$root/scripts/e2e/lib/nats-image.sh"
+
+work=$(mktemp -d "$TMPDIR/pod-update-scheduling.XXXXXXXX")
+cluster=legion-pod-update-$$
+pg=$cluster-pg
+nats=$cluster-nats
+driver=$cluster-driver
+base=b7563a8277b6f7c0f422231635dc920d5f053ce0
+head_revision=$(git -C "$root" rev-parse HEAD)
+image=${LEGION_E2E_IMAGE:-}
+failed=0
+check=prerequisites
+started=$SECONDS
+pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+export GOCACHE=$work/cache/go-build GOMODCACHE=$work/cache/go-mod
+mkdir -p "$GOCACHE" "$GOMODCACHE"
+note() { printf '   %s\n' "$*"; }
+fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
+begin() { check=$1; printf '== %s\n' "$check"; }
+cleanup() {
+  local status=$?
+  docker rm -f -v "$driver" "$nats" "$pg" >/dev/null 2>&1 || true
+  kind_sandbox_teardown "$((status + failed))" "$evidence"
+  rm -rf -- "$work"
+  if [ "$status" -eq 0 ] && [ "$failed" -eq 0 ]; then
+    printf 'pod update scheduling kind e2e: PASS in %ss (evidence: %s)\n' "$((SECONDS - started))" "$evidence"
+  else
+    printf 'pod update scheduling kind e2e: FAIL at %s after %ss (evidence: %s)\n' "$check" "$((SECONDS - started))" "$evidence"
+  fi
+}
+trap cleanup EXIT
+
+begin prerequisites
+[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || fail 'amd64 Linux is required for kind and gVisor'
+for tool in docker go git kubectl curl jq bun tar zstd sha256sum sha512sum; do
+  command -v "$tool" >/dev/null || fail "$tool is not installed"
+done
+[[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail 'LEGION_E2E_IMAGE must be <worker image>@sha256:<64 hex>'
+[[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail 'GNU tar with --zstd is required'
+if [ -n "${LEGION_E2E_KIND:-}" ]; then command -v "$kind_bin" >/dev/null || fail "$kind_bin is not installed"; fi
+
+begin drivers
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/head.test" ./internal/daemon
+if ! git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null; then
+  git -C "$root" fetch --depth 1 --no-tags origin "$base"
+fi
+mkdir "$work/base" "$work/partial" "$work/holdgate"
+git -C "$root" archive "$base" | tar -C "$work/base" -xf -
+# Only current fixture files are laid over the exact base; no scheduling fix is copied.
+cp "$root"/packages/daemon/internal/daemon/pod_update_scheduling_*_test.go "$work/base/packages/daemon/internal/daemon/"
+cp -a "$work/base/." "$work/partial/"
+# The hold-gate mutant uses the current working source, including an uncommitted scheduler fix.
+# Exclude worktrees, dependencies and build output; neither the checkout nor its Git is written.
+tar -C "$root" --exclude=.git --exclude=.jj --exclude=.codegraph --exclude=node_modules --exclude=bazel-out --exclude=bazel-bin --exclude=out -cf - . | tar -C "$work/holdgate" -xf -
+
+# Mutations are restricted to scratch trees. Base/partial receive only the two nil-default test
+# seams, absent from the historical daemon. The partial-fix loop deliberately leaves runtime
+# replacements inline in unchanged reconcilePodUpdates. The H mutant bypasses the preserved
+# suspension gate shared by the new scheduling entry point; the runtime's final check stays real.
+bun - "$work/base" "$work/partial" "$work/holdgate" <<'JS'
+import {readFileSync,writeFileSync} from "node:fs";
+const [base,partial,holdgate]=process.argv.slice(2);
+function replaceOne(source,needle,replacement,label){
+  if(source.split(needle).length!==2)throw new Error(label+": expected exactly one mutation anchor");
+  return source.replace(needle,replacement);
+}
+for(const tree of [base,partial]){
+  const daemon=tree+"/packages/daemon/internal/daemon/daemon.go";
+  let source=readFileSync(daemon,"utf8");
+  source=replaceOne(source,"type overrides struct {",`type overrides struct {
+    sandboxOptions func(*sandbox.Options)
+    wrapRuntime func(runtime.Runtime) runtime.Runtime`,"base override seams");
+  source=replaceOne(source,"\t// The deployment's capability report:",`\tif o.wrapRuntime != nil {
+    s.runtime = o.wrapRuntime(s.runtime)
+    s.supervisor.deps.Runtime = s.runtime
+  }
+\t// The deployment's capability report:`,"post-probe wrapper seam");
+  writeFileSync(daemon,source);
+  const kube=tree+"/packages/daemon/internal/daemon/kubernetes.go";
+  source=readFileSync(kube,"utf8");
+  source=replaceOne(source,"\topts := reads.opts",`\topts := reads.opts
+  if o.sandboxOptions != nil { o.sandboxOptions(&opts) }`,"Sandbox agent seam");
+  writeFileSync(kube,source);
+}
+const daemon=partial+"/packages/daemon/internal/daemon/daemon.go";
+let source=readFileSync(daemon,"utf8");
+source=replaceOne(source,"\t\ts.reconcilePodUpdates(ctx, claims)","", "remove shared-sweep scheduling");
+source=replaceOne(source,"func (s *supervision) reconcileOrphans(ctx context.Context) {",`func (s *supervision) reconcileOrphans(ctx context.Context) {
+  go func() {
+    ticker := time.NewTicker(s.plan.orphanSweep)
+    defer ticker.Stop()
+    for {
+      select { case <-ctx.Done(): return; case <-ticker.C: }
+      claims, err := s.sweepClaims(ctx)
+      if err == nil { s.reconcilePodUpdates(store.ForConcurrentWorker(ctx), claims) }
+    }
+  }()`,"partial-fix scheduling loop");
+writeFileSync(daemon,source);
+const pod=holdgate+"/packages/daemon/internal/daemon/podupdate.go";
+source=readFileSync(pod,"utf8");
+const entry="func (s *supervision) completePodUpdate(";
+const start=source.indexOf(entry);
+if(start<0)throw new Error("new scheduling hold gate: completePodUpdate entry disappeared");
+const gate="\treading := readReplacement(live, round, clock)";
+const at=source.indexOf(gate,start);
+if(at<0)throw new Error("new scheduling hold gate: preserved readReplacement gate disappeared");
+source=source.slice(0,at)+source.slice(at).replace(gate,gate+`
+  if clock.pastBound(live, round) && len(heldClaims(live, round, clock)) > 0 { reading.wait = replacementReady }`);
+writeFileSync(pod,source);
+JS
+CGO_ENABLED=0 go -C "$work/base/packages/daemon" test -c -tags e2e -o "$work/base.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$work/partial/packages/daemon" test -c -tags e2e -o "$work/partial.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$work/holdgate/packages/daemon" test -c -tags e2e -o "$work/holdgate.test" ./internal/daemon
+
+begin cluster
+if [ -z "${LEGION_E2E_KIND:-}" ]; then kind_sandbox_install_kind "$work"; fi
+kind_sandbox_create "$cluster" "$work"
+kind_sandbox_install_agent_sandbox "$work"
+kind_sandbox_install_gvisor "$work"
+kind_sandbox_load_image "$image"
+kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
+docker pull "$image" >/dev/null
+docker run -d --name "$pg" --network kind --cpus 2 --memory 2g --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
+docker run -d --name "$nats" --network kind --cpus 1 --memory 512m "$nats_image" -js -m 8222 >/dev/null
+for _ in $(seq 1 60); do
+  if docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null || fail 'Postgres did not become ready'
+
+run_case() {
+  local arm=$1 variant=$2 test=$3 db=${1}_${2} status=0 dir=$evidence/$1-$2
+  local revision=$base
+  case $arm in head|holdgate) revision=$head_revision ;; esac
+  begin "$arm-$variant"
+  mkdir -p "$dir/home" "$dir/tmp"
+  docker exec "$pg" createdb -U postgres "$db"
+  (umask 077 && printf 'LEGION_E2E_STORE_DSN=postgres://postgres:p@%s:5432/%s?sslmode=disable\n' "$pg" "$db" >"$work/driver.env")
+  # The worker image has the real git/jj the whole daemon's boot needs; busybox alone does not.
+  # shellcheck disable=SC2016
+  docker run --rm --name "$driver" --network kind --cpus 2 --memory 3g --user "$(id -u):$(id -g)" \
+    --entrypoint /bin/bash -v "$work:$work" -v "$evidence:$evidence" \
+    -e HOME="$dir/home" -e TMPDIR="$dir/tmp" -e XDG_CACHE_HOME="$dir/tmp/cache" \
+    -e LEGION_E2E_WORK="$dir" -e LEGION_E2E_CASE="$variant" -e LEGION_E2E_EXPECT="$arm" \
+    -e LEGION_E2E_REVISION="$revision" -e LEGION_E2E_IMAGE="$image" \
+    -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
+    -e LEGION_TEST_NATS_URL="nats://$nats:4222" -e LEGION_TEST_NATS_MONITOR_URL="http://$nats:8222" \
+    --env-file "$work/driver.env" "$image" -c \
+    'export LEGION_E2E_STREAM_HOST; LEGION_E2E_STREAM_HOST=$(hostname -i); exec "$1" -test.v -test.count=1 -test.timeout=60m -test.run "^$2$"' \
+    scheduling-driver "$work/$arm.test" "$test" 2>&1 | tee "$dir/driver.log" || status=$?
+  if [ "$arm" = head ]; then
+    if [ "$status" -ne 0 ] || ! grep -Fq -- "--- PASS: $test" "$dir/driver.log"; then failed=1; fi
+  else
+    if [ "$status" -eq 0 ] || ! grep -Fq 'OBSERVATIONS-COMPLETE' "$dir/driver.log"; then
+      note "$arm control failed to reach its assertion boundary (status $status)"; failed=1
+    fi
+    if [ "$arm" = holdgate ]; then
+      grep -Fq 'FAIL hold-crossed/holding:' "$dir/driver.log" || { note 'hold control did not reject crossing H'; failed=1; }
+    else
+      grep -Fq 'Q-BOUND-OBSERVED' "$dir/driver.log" || { note 'control omitted Q bound observation'; failed=1; }
+      grep -Eq 'FAIL ask-row/.*sched-2-tester:' "$dir/driver.log" || { note 'control did not reject missing Q C enqueue'; failed=1; }
+      grep -Fq 'FAIL decision/SCHED-2:' "$dir/driver.log" || { note 'control did not reject Q decision deadline'; failed=1; }
+      if [ "$arm" = base ]; then
+        grep -Eq 'FAIL ask-row/.*sched-1-tester:' "$dir/driver.log" || { note 'base did not reject missing P C enqueue'; failed=1; }
+        grep -Fq 'FAIL P-decision:' "$dir/driver.log" || { note 'base did not reject missing P decision'; failed=1; }
+      fi
+    fi
+  fi
+  # Each next case starts with its own database, NATS reset and no Sandbox from the previous case.
+  kind_k -n legion delete sandboxes --all --wait=true --timeout=300s
+  kind_k -n legion delete persistentvolumeclaims --all --wait=true --timeout=300s
+}
+
+run_case base main TestPodUpdateSchedulingLive
+run_case partial main TestPodUpdateSchedulingLive
+run_case head main TestPodUpdateSchedulingLive
+for variant in holding pause noprocess fallback split unread gone restart nearbound; do
+  run_case head "$variant" TestPodUpdateSchedulingHoldsLive
+done
+run_case holdgate holding TestPodUpdateSchedulingHoldsLive
+
+begin report-controls
+if [ -f "$evidence/head-main/cohort.json" ] && [ -f "$evidence/head-holding/cohort.json" ]; then
+  jq -s '.[0] as $main | $main + {claims: (.[0].claims + .[1].claims), rounds: (.[0].rounds + .[1].rounds), observedAt: .[1].observedAt}' \
+    "$evidence/head-main/cohort.json" "$evidence/head-holding/cohort.json" >"$evidence/cohort.json"
+  bun "$root/scripts/e2e/pod-update-scheduling-report.ts" controls "$evidence/cohort.json" | tee "$evidence/report-controls.log" || failed=1
+else
+  note 'captured main and H cohorts are required for report controls'; failed=1
+fi
+begin verdict
+[ "$failed" -eq 0 ] || exit 1
