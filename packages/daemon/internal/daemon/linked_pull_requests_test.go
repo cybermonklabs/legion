@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -44,10 +45,12 @@ const linkedDeploy = "acme/deploy"
 
 // linkedPull is one pull request of linkedGitHub: its repository, number, head branch, base, head
 // commit and state; merged says GitHub merged it; conflicting that it conflicts with its base.
+// updatedAt, when set, replaces the default updated_at; mergedAt, when set, is GitHub's merged_at.
 type linkedPull struct {
 	repo, branch, base, head, state string
 	number                          int
 	merged, conflicting             bool
+	updatedAt, mergedAt             time.Time
 }
 
 // linkedGitHub is GitHub's REST and GraphQL APIs over the pull requests it holds, found by
@@ -112,6 +115,12 @@ func (g *linkedGitHub) pullAnswer(p linkedPull) map[string]any {
 		"head":       map[string]any{"ref": p.branch, "sha": p.head, "repo": map[string]any{"full_name": p.repo}},
 		"updated_at": "2026-11-27T00:00:00Z", "mergeable": mergeable, "mergeable_state": state, "merged": p.merged,
 		"requested_reviewers": []any{}, "requested_teams": []any{}}
+	if !p.updatedAt.IsZero() {
+		answer["updated_at"] = p.updatedAt
+	}
+	if !p.mergedAt.IsZero() {
+		answer["merged_at"] = p.mergedAt
+	}
 	if p.merged {
 		answer["merge_commit_sha"] = "merge-" + p.head
 		answer["mergeable_state"] = "unknown"
@@ -194,17 +203,31 @@ func (g *linkedGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// linkedWebhookAnswer is one HTTP answer to the webhook App lookup: installed unless explicitly
+// missing, or the Dispatch error the lookup failed with.
+type linkedWebhookAnswer struct {
+	notInstalled bool
+	failure      *dispatch.Error
+}
+
+func linkedBrokerUnavailable() *dispatch.Error {
+	return &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "BROKER_UNAVAILABLE", Message: "the broker is unavailable"}
+}
+
 // linkDetails is Dispatch's detail of each issue it holds, with its external links, and its
-// answer that its webhook App is installed on every repository.
+// webhook App answers by repository. A sequence advances at each lookup and keeps its last answer;
+// a repository with no sequence answers installed.
 type linkDetails struct {
-	url   string
-	mu    sync.Mutex
-	links map[string][]string
+	url       string
+	transport http.RoundTripper
+	mu        sync.Mutex
+	links     map[string][]string
+	webhooks  map[string][]linkedWebhookAnswer
 }
 
 func newLinkDetails(t *testing.T) *linkDetails {
 	t.Helper()
-	d := &linkDetails{links: map[string][]string{}}
+	d := &linkDetails{links: map[string][]string{}, webhooks: map[string][]linkedWebhookAnswer{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
@@ -214,7 +237,21 @@ func newLinkDetails(t *testing.T) *linkDetails {
 		}
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/api/v1/github/app-installation/"):
-			_ = json.NewEncoder(w).Encode(map[string]bool{"installed": true})
+			repo := strings.TrimPrefix(r.URL.Path, "/api/v1/github/app-installation/")
+			var answer linkedWebhookAnswer
+			if answers := d.webhooks[repo]; len(answers) > 0 {
+				answer = answers[0]
+				if len(answers) > 1 {
+					d.webhooks[repo] = answers[1:]
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if answer.failure != nil {
+				w.WriteHeader(answer.failure.Status)
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": answer.failure.Code, "error": answer.failure.Message})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]bool{"installed": !answer.notInstalled})
 		case ofIssue && key != "" && !strings.Contains(key, "/"):
 			links := []map[string]string{}
 			for _, url := range d.links[key] {
@@ -227,8 +264,14 @@ func newLinkDetails(t *testing.T) *linkDetails {
 		}
 	}))
 	t.Cleanup(server.Close)
-	d.url = server.URL
+	d.url, d.transport = server.URL, server.Client().Transport
 	return d
+}
+
+func (d *linkDetails) answerWebhook(repo string, answers ...linkedWebhookAnswer) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.webhooks[repo] = answers
 }
 
 // linkedRig is the runtime of the tests, over pool, with the engine that applies every fact it
@@ -239,6 +282,7 @@ type linkedRig struct {
 	github   *linkedGitHub
 	dispatch *linkDetails
 	logs     *syncBuffer
+	clock    *heldClock
 	mu       sync.Mutex
 	heard    [][]ghrepo.Repository
 }
@@ -247,26 +291,26 @@ type linkedRig struct {
 // configuration each of tune changes in turn.
 func newLinkedRig(t *testing.T, pool *store.Pool, github *linkedGitHub, tune ...func(*workflow.Config)) *linkedRig {
 	t.Helper()
-	rig := &linkedRig{pool: pool, github: github, dispatch: newLinkDetails(t), logs: &syncBuffer{}}
+	rig := &linkedRig{pool: pool, github: github, dispatch: newLinkDetails(t), logs: &syncBuffer{}, clock: microClock()}
 	log := slog.New(slog.NewJSONHandler(rig.logs, nil))
 	repos := newRepositories("CAPTURE", ghrepo.Renames{})
 	w := &workflowRuntime{
 		pool: pool, records: projectRecords{Store: record.NewStore(), project: "CAPTURE"},
 		tokens: roleTokens{}, apps: &workflowTokenRecorder{}, installs: &workflowTokenRecorder{},
-		dispatch:        dispatch.New(rig.dispatch.url, dispatch.BearerTransport("test", nil)),
+		dispatch:        dispatch.New(rig.dispatch.url, dispatch.BearerTransport("test", rig.dispatch.transport)),
 		repositories:    repos,
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, githubAPI: github.url,
 		mergeStates: newMergeStateSet(), mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](),
 		etags: githubrest.NewETags(etagBytes),
 	}
-	w.defaultBranches = newDefaultBranches(w.tokens, repos, github.url, time.Hour, time.Now)
+	w.defaultBranches = newDefaultBranches(w.tokens, repos, github.url, time.Hour, rig.clock.Now)
 	w.setRepositories = func(_ context.Context, heard []ghrepo.Repository) error {
 		rig.mu.Lock()
 		defer rig.mu.Unlock()
 		rig.heard = append(rig.heard, slices.Clone(heard))
 		return nil
 	}
-	cfg := workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
+	cfg := workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Clock: rig.clock.Now,
 		ReadMergeState: w.queueMergeStateOf, ReadBaseMergeStates: w.queueBaseMergeStates,
 		LinksTaken: w.linksTaken, HearRepository: w.hearRecorded}
 	for _, change := range tune {
@@ -292,7 +336,7 @@ func (r *linkedRig) told() []ghrepo.Repository {
 // hands it (attach).
 func (r *linkedRig) outbox() *outbox {
 	return &outbox{log: slog.New(slog.NewJSONHandler(r.logs, nil)), pool: r.pool, records: r.w.records, dispatchProject: "CAPTURE", tokens: roleTokens{},
-		githubAPI: r.github.url, repositories: r.w.repositories, handlers: r.w.handlers, now: time.Now,
+		githubAPI: r.github.url, repositories: r.w.repositories, handlers: r.w.handlers, now: r.clock.Now,
 		readPullRequest: r.w.readPullRequest, applyMergeability: r.w.applyMergeability, mergeStateWait: r.w.mergeStateWait,
 		followHead:             r.w.followHead,
 		readMergeabilityAnswer: r.w.readMergeabilityAnswer, applyMergeabilityAnswer: r.w.applyMergeabilityAnswer,
@@ -1184,5 +1228,395 @@ func TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead(t *te
 				t.Fatalf("CAPTURE-1 has the production checks %+v open after the read that followed the end of its hold, want the one of its merge, merge-code", open)
 			}
 		})
+	}
+}
+
+// seedWebhookIssue records an implementing run with the same links in the store and Dispatch,
+// and no pull request rows. seedCapture is not this baseline: it records the task's own #86.
+func (r *linkedRig) seedWebhookIssue(t *testing.T, numbers ...int) {
+	t.Helper()
+	seedTickIssue(t, r.pool, record.Issue{Key: "CAPTURE-1", Tree: "CAPTURE-1", Project: "CAPTURE",
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "root",
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 7})
+	project, err := claim.ProjectToken("CAPTURE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := r.w.records.OpenTreeLifecycle(ctx, tx, project, "CAPTURE-1", treelifecycle.AuthorityWorkflow); err != nil {
+			return err
+		}
+		return r.w.records.MarkRunStarted(ctx, tx, "CAPTURE-1", 1, "CAPTURE-1", r.clock.Now(), true)
+	}); err != nil {
+		t.Fatalf("record the implementing run and its lifecycle: %v", err)
+	}
+	var links []record.PullRequestLink
+	var urls []string
+	for _, number := range numbers {
+		links = append(links, record.PullRequestLink{Issue: "CAPTURE-1", Repo: linkedDeploy, Number: number})
+		urls = append(urls, fmt.Sprintf("https://github.com/%s/pull/%d", linkedDeploy, number))
+	}
+	seedLinks(t, r.pool, "CAPTURE-1", links)
+	r.dispatch.mu.Lock()
+	r.dispatch.links["CAPTURE-1"] = urls
+	r.dispatch.mu.Unlock()
+	var rows int
+	if err := r.pool.QueryRow(t.Context(), "select count(*) from pull_requests").Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("baseline pull request rows = %d, %v; want none, including the task's own", rows, err)
+	}
+}
+
+func (r *linkedRig) webhookLinks(t *testing.T) []record.PullRequestLink {
+	t.Helper()
+	var links []record.PullRequestLink
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		links, err = r.w.records.PullRequestLinksOf(ctx, tx, "CAPTURE-1")
+		return err
+	}); err != nil {
+		t.Fatalf("read the stored links: %v", err)
+	}
+	return links
+}
+
+func (r *linkedRig) refuseWebhookLinks(t *testing.T) {
+	t.Helper()
+	at := r.clock.Now()
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		links, err := r.w.records.PullRequestLinksOf(ctx, tx, "CAPTURE-1")
+		if err != nil {
+			return err
+		}
+		for _, link := range links {
+			if err := r.w.records.SetPullRequestLinkRefused(ctx, tx, link.Repo, link.Number, record.LinkRefusedUnserved); err != nil {
+				return err
+			}
+			if err := r.w.records.SetPullRequestLinkTold(ctx, tx, link.Repo, link.Number, &at); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("persist the earlier refusals and their told marks: %v", err)
+	}
+}
+
+func (r *linkedRig) webhookReads(t *testing.T) []record.OutboxRow {
+	t.Helper()
+	rows, err := r.pool.Query(t.Context(), `select id, payload, attempts, next_at, last_error, lease_token, lease_until
+		from outbox where issue = 'CAPTURE-1' and kind = $1 order by id`, string(record.OutboxKindPullRequestLinkRead))
+	if err != nil {
+		t.Fatalf("read the durable link reads: %v", err)
+	}
+	defer rows.Close()
+	var reads []record.OutboxRow
+	for rows.Next() {
+		row := record.OutboxRow{Issue: "CAPTURE-1", Kind: record.OutboxKindPullRequestLinkRead}
+		if err := rows.Scan(&row.ID, &row.Payload, &row.Attempts, &row.NextAt, &row.LastError, &row.LeaseToken, &row.LeaseUntil); err != nil {
+			t.Fatalf("read the durable link read: %v", err)
+		}
+		reads = append(reads, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the durable link reads: %v", err)
+	}
+	return reads
+}
+
+func (r *linkedRig) applyWebhookBoot(t *testing.T) *intake.BootLinks {
+	t.Helper()
+	links := r.w.readLinksAtBoot(t.Context())
+	if links == nil {
+		t.Fatal("the boot read no issue's links")
+	}
+	if _, err := intake.ApplyFact(t.Context(), r.pool, "daemon", "linked-webhook-boot",
+		intake.DaemonBooted{Boot: 1, Links: links}, r.w.handlers...); err != nil {
+		t.Fatalf("apply the actual boot read: %v", err)
+	}
+	return links
+}
+
+func TestLinkedWebhookBootRetriesSavedRefusalsUntilLookupRecovers(t *testing.T) {
+	t.Parallel()
+	github := newLinkedGitHub(t)
+	rig := newLinkedRig(t, isolatedOutboxPool(t), github)
+	rig.seedWebhookIssue(t, 86, 87)
+	start := rig.clock.Now()
+	rig.refuseWebhookLinks(t)
+	saved := rig.webhookLinks(t)
+	if len(saved) != 2 {
+		t.Fatalf("saved links = %+v, want both unchanged links", saved)
+	}
+	for _, link := range saved {
+		if link.Refused != record.LinkRefusedUnserved || link.ToldAt == nil || !link.ToldAt.Equal(start) {
+			t.Fatalf("baseline link = %+v, want the persisted unserved refusal and told mark", link)
+		}
+	}
+	rig.clock.advance(2 * time.Minute)
+	github.mu.Lock()
+	github.pulls = []linkedPull{
+		{repo: linkedDeploy, number: 86, branch: "fix/open", base: "main", head: "open-head", state: "open", updatedAt: rig.clock.Now()},
+		{repo: linkedDeploy, number: 87, branch: "fix/merged", base: "main", head: "merged-head", state: "closed", merged: true,
+			mergedAt: start.Add(time.Minute), updatedAt: start.Add(time.Minute)},
+	}
+	github.mu.Unlock()
+	rig.dispatch.answerWebhook(linkedDeploy, linkedWebhookAnswer{failure: linkedBrokerUnavailable()})
+
+	boot := rig.applyWebhookBoot(t)
+	if len(boot.Issues["CAPTURE-1"].Links) != 2 || len(boot.Reads) != 0 {
+		t.Errorf("boot = %+v, want both unchanged links and no completed reads while the lookup fails", boot)
+	}
+	queued := rig.webhookReads(t)
+	if len(queued) != 2 {
+		t.Fatalf("durable link reads = %+v, want one for each saved refusal despite its told mark", queued)
+	}
+	for _, row := range queued {
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			t.Fatalf("decode the queued link read: %v", err)
+		}
+		read, ok := payload.(record.PullRequestLinkRead)
+		if !ok || read.Repo != linkedDeploy || read.Number != 86 && read.Number != 87 || read.Cleared || row.Attempts != 0 {
+			t.Fatalf("queued read = %+v, row = %+v; want an initial read of an unchanged link", payload, row)
+		}
+	}
+
+	runner := rig.outbox()
+	attempted := rig.clock.Now()
+	if err := runner.RunOnce(t.Context()); err != nil {
+		t.Fatalf("run the failed outbox attempts: %v", err)
+	}
+	retried := rig.webhookReads(t)
+	if len(retried) != len(queued) {
+		t.Fatalf("durable reads after failure = %+v, want both rows still queued, not completed refusals", retried)
+	}
+	next := attempted
+	for at, row := range retried {
+		if row.ID != queued[at].ID || row.Attempts != 1 || !row.NextAt.After(attempted) ||
+			!strings.Contains(row.LastError, "BROKER_UNAVAILABLE") || row.LeaseToken != "" || row.LeaseUntil != nil {
+			t.Errorf("retry state = %+v, want the same unleased row, one attempt, a future next_at and the lookup error", row)
+		}
+		if row.NextAt.After(next) {
+			next = row.NextAt
+		}
+	}
+	for _, link := range rig.webhookLinks(t) {
+		if link.Refused != record.LinkRefusedUnserved || link.ToldAt == nil || !link.ToldAt.Equal(start) {
+			t.Errorf("link after failed retry = %+v, want its saved refusal and told mark unchanged", link)
+		}
+		if pr := linkedRow(t, rig.pool, link.Repo, link.Number); pr != nil {
+			t.Errorf("pull request after failed retry = %+v, want no row before the lookup answers", pr)
+		}
+	}
+	if told := noticeReasons(t, rig.pool, "pr-holds-close"); len(told) != 0 {
+		t.Errorf("failed lookups sent %q, want no new completed-refusal notice", told)
+	}
+	if held := rig.w.repositories.entryOf(linkedDeploy); held.webhookApp == "" || held.readError != "" {
+		t.Errorf("repository diagnostics = %+v, want the webhook failure separate from admission", held)
+	}
+
+	rig.dispatch.answerWebhook(linkedDeploy, linkedWebhookAnswer{})
+	rig.clock.advance(next.Sub(rig.clock.Now()))
+	if err := runner.RunOnce(t.Context()); err != nil {
+		t.Fatalf("retry after the webhook lookup recovers: %v", err)
+	}
+	if reads := rig.webhookReads(t); len(reads) != 0 {
+		t.Errorf("durable link reads after recovery = %+v, want both finished", reads)
+	}
+	links := rig.webhookLinks(t)
+	if len(links) != len(saved) {
+		t.Fatalf("links after recovery = %+v, want both unchanged links", links)
+	}
+	for at, link := range links {
+		if link.Issue != saved[at].Issue || link.Repo != saved[at].Repo || link.Number != saved[at].Number ||
+			link.Refused != "" || link.ToldAt != nil || link.ClearedRead {
+			t.Errorf("recovered link = %+v, want the same link with refusal and told mark cleared", link)
+		}
+	}
+	if pr := linkedRow(t, rig.pool, linkedDeploy, 86); pr == nil || pr.Issue != "CAPTURE-1" || pr.State != record.PullRequestOpen {
+		t.Errorf("recovered open pull request = %+v, want CAPTURE-1's open #86", pr)
+	}
+	if pr := linkedRow(t, rig.pool, linkedDeploy, 87); pr == nil || pr.Issue != "CAPTURE-1" || pr.State != record.PullRequestMerged ||
+		pr.MergeSHA != "merge-merged-head" || !pr.MergedAt.Equal(start.Add(time.Minute)) {
+		t.Errorf("recovered current-run merge = %+v, want CAPTURE-1's #87 merged during this run", pr)
+	}
+	if held := rig.w.repositories.entryOf(linkedDeploy); held.webhookApp != "" || held.readError != "" {
+		t.Errorf("repository diagnostics after recovery = %+v, want no remaining gap", held)
+	}
+	if issue := linkedIssue(t, rig.pool, "CAPTURE-1"); issue.Phase != phase.Implementing || issue.Generation != 1 || issue.Status != "in_progress" {
+		t.Errorf("issue after recovery = %+v, want the same implementing run", issue)
+	}
+	project, err := claim.ProjectToken("CAPTURE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		run, err := rig.w.records.RunRetro(ctx, tx, "CAPTURE-1", 1)
+		if err != nil {
+			return err
+		}
+		if run == nil || !run.StartedAt.Equal(start) {
+			t.Errorf("run after recovery = %+v, want its original start at %s", run, start)
+		}
+		lifecycle, found, err := rig.w.records.TreeLifecycle(ctx, tx, project, "CAPTURE-1")
+		if err == nil && (!found || lifecycle.Epoch != 1 || !lifecycle.OpenUnderWorkflow()) {
+			t.Errorf("lifecycle after recovery = %+v, found %t; want its original open epoch", lifecycle, found)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("read the unchanged run and lifecycle: %v", err)
+	}
+}
+
+func TestLinkedWebhookFailedLookupLeavesFreshLinkUnread(t *testing.T) {
+	t.Parallel()
+	for _, failure := range []*dispatch.Error{
+		linkedBrokerUnavailable(),
+		{Status: http.StatusBadGateway, Code: "GITHUB_UNREADABLE", Message: "GitHub did not answer"},
+	} {
+		t.Run(failure.Code, func(t *testing.T) {
+			t.Parallel()
+			github := newLinkedGitHub(t, linkedPull{repo: linkedDeploy, number: 86, branch: "fix/deploy", base: "main", head: "linked-head", state: "open"})
+			rig := newLinkedRig(t, isolatedOutboxPool(t), github)
+			rig.seedWebhookIssue(t, 86)
+			rig.dispatch.answerWebhook(linkedDeploy, linkedWebhookAnswer{failure: failure})
+			read := record.PullRequestLinkRead{Repo: linkedDeploy, Number: 86}
+			err := rig.outbox().pullRequestLinkRead(t.Context(), mustOutboxRow(t, "CAPTURE-1", read, rig.clock.Now()), read)
+			var refused *dispatch.Error
+			if !errors.As(err, &refused) || refused.Code != failure.Code || refused.Status != failure.Status {
+				t.Errorf("fresh failed lookup = %v, want the semantic Dispatch failure %s", err, failure.Code)
+			}
+			links := rig.webhookLinks(t)
+			if len(links) != 1 || links[0].Refused != "" || links[0].ToldAt != nil || links[0].ClearedRead {
+				t.Errorf("fresh link after lookup failure = %+v, want it unread, not refused or told", links)
+			}
+			if pr := linkedRow(t, rig.pool, linkedDeploy, 86); pr != nil {
+				t.Errorf("fresh failed lookup recorded %+v, want no pull request row", pr)
+			}
+			if told := noticeReasons(t, rig.pool, "pr-holds-close"); len(told) != 0 {
+				t.Errorf("fresh failed lookup sent %q, want no completed-refusal notice", told)
+			}
+		})
+	}
+}
+
+func TestLinkedWebhookBootDoesNotMemoizeFailedLookupForSameRepository(t *testing.T) {
+	t.Parallel()
+	github := newLinkedGitHub(t,
+		linkedPull{repo: linkedDeploy, number: 86, branch: "fix/first", base: "main", head: "first-head", state: "open"},
+		linkedPull{repo: linkedDeploy, number: 87, branch: "fix/second", base: "main", head: "second-head", state: "open"})
+	rig := newLinkedRig(t, isolatedOutboxPool(t), github)
+	rig.seedWebhookIssue(t, 86, 87)
+	rig.dispatch.answerWebhook(linkedDeploy,
+		linkedWebhookAnswer{failure: linkedBrokerUnavailable()},
+		linkedWebhookAnswer{})
+	boot := rig.applyWebhookBoot(t)
+	if len(boot.Reads) != 1 || boot.Reads[0].Number != 87 || boot.Reads[0].State != record.PullRequestOpen {
+		t.Errorf("boot reads = %+v, want the second link read successfully after the first lookup failed", boot.Reads)
+	}
+	if pr := linkedRow(t, rig.pool, linkedDeploy, 87); pr == nil || pr.Issue != "CAPTURE-1" || pr.State != record.PullRequestOpen {
+		t.Errorf("second link's row = %+v, want it recorded in the same boot pass", pr)
+	}
+	if pr := linkedRow(t, rig.pool, linkedDeploy, 86); pr != nil {
+		t.Errorf("first link's row = %+v, want it still owed to its queued retry", pr)
+	}
+	reads := rig.webhookReads(t)
+	if len(reads) != 1 || reads[0].Attempts != 0 {
+		t.Fatalf("reads after the mixed boot pass = %+v, want only the first link's initial retry queued", reads)
+	}
+	payload, err := record.DecodeOutboxPayload(reads[0])
+	read, ok := payload.(record.PullRequestLinkRead)
+	if err != nil || !ok || read.Number != 86 {
+		t.Fatalf("queued read = %+v, %v; want the first link's", payload, err)
+	}
+	if err := rig.outbox().RunOnce(t.Context()); err != nil {
+		t.Fatalf("retry the first link: %v", err)
+	}
+	if reads := rig.webhookReads(t); len(reads) != 0 {
+		t.Errorf("reads after recovery = %+v, want the first link's read finished", reads)
+	}
+	for _, link := range rig.webhookLinks(t) {
+		pr := linkedRow(t, rig.pool, link.Repo, link.Number)
+		if link.Refused != "" || link.ToldAt != nil || pr == nil || pr.Issue != "CAPTURE-1" || pr.State != record.PullRequestOpen {
+			t.Errorf("recovered same-repository link = %+v, row = %+v; want both open with no refusal", link, pr)
+		}
+	}
+}
+
+func TestLinkedWebhookDeterministicRefusalsFinishTheirReads(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		answer linkedWebhookAnswer
+	}{
+		{name: "missing route", answer: linkedWebhookAnswer{failure: &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "route not found"}}},
+		{name: "App not installed", answer: linkedWebhookAnswer{notInstalled: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github := newLinkedGitHub(t)
+			rig := newLinkedRig(t, isolatedOutboxPool(t), github)
+			rig.seedWebhookIssue(t, 86)
+			rig.dispatch.answerWebhook(linkedDeploy, tc.answer)
+			installed, err := rig.w.dispatch.WebhookAppInstalled(t.Context(), linkedDeploy)
+			if tc.answer.failure != nil {
+				if !dispatch.Missing(err) {
+					t.Fatalf("missing-route fixture = %v, want dispatch.Missing", err)
+				}
+			} else if err != nil || installed {
+				t.Fatalf("not-installed fixture = %t, %v; want confirmed installed:false", installed, err)
+			}
+			enqueueOutbox(t, rig.pool, rig.w.records,
+				mustOutboxRow(t, "CAPTURE-1", record.PullRequestLinkRead{Repo: linkedDeploy, Number: 86}, rig.clock.Now()))
+			if err := rig.outbox().RunOnce(t.Context()); err != nil {
+				t.Fatalf("run the deterministic refusal: %v", err)
+			}
+			if reads := rig.webhookReads(t); len(reads) != 0 {
+				t.Errorf("deterministic refusal left %+v queued, want the read finished without retry", reads)
+			}
+			links := rig.webhookLinks(t)
+			if len(links) != 1 || links[0].Refused != record.LinkRefusedUnserved || links[0].ToldAt == nil || links[0].ClearedRead {
+				t.Errorf("deterministically refused link = %+v, want unserved and told", links)
+			}
+			if told := noticeReasons(t, rig.pool, "pr-holds-close"); len(told) != 1 {
+				t.Errorf("deterministic refusal sent %q, want one close-hold notice", told)
+			}
+			if pr := linkedRow(t, rig.pool, linkedDeploy, 86); pr != nil {
+				t.Errorf("deterministic refusal recorded %+v, want no pull request row", pr)
+			}
+		})
+	}
+}
+
+func TestLinkedWebhookRecoveryKeepsEarlierRunMergeExcluded(t *testing.T) {
+	t.Parallel()
+	github := newLinkedGitHub(t)
+	rig := newLinkedRig(t, isolatedOutboxPool(t), github)
+	rig.seedWebhookIssue(t, 86)
+	start := rig.clock.Now()
+	rig.refuseWebhookLinks(t)
+	rig.clock.advance(time.Minute)
+	github.mu.Lock()
+	github.pulls = []linkedPull{{repo: linkedDeploy, number: 86, branch: "fix/earlier", base: "main", head: "earlier-head", state: "closed", merged: true,
+		mergedAt: start.Add(-time.Minute), updatedAt: rig.clock.Now()}}
+	github.mu.Unlock()
+	rig.dispatch.answerWebhook(linkedDeploy, linkedWebhookAnswer{failure: linkedBrokerUnavailable()})
+	rig.applyWebhookBoot(t)
+	if reads := rig.webhookReads(t); len(reads) != 1 {
+		t.Fatalf("earlier-run link after failed boot lookup = %+v, want its durable retry", reads)
+	}
+	rig.dispatch.answerWebhook(linkedDeploy, linkedWebhookAnswer{})
+	if err := rig.outbox().RunOnce(t.Context()); err != nil {
+		t.Fatalf("read the earlier-run merge after lookup recovery: %v", err)
+	}
+	links := rig.webhookLinks(t)
+	if len(links) != 1 || links[0].Refused != "" || links[0].ToldAt != nil || !links[0].ClearedRead {
+		t.Errorf("earlier-run link after recovery = %+v, want no refusal and ClearedRead set", links)
+	}
+	if pr := linkedRow(t, rig.pool, linkedDeploy, 86); pr != nil {
+		t.Errorf("recovered earlier-run merge recorded %+v, want no row for a genuine pre-run merge", pr)
+	}
+	if reads := rig.webhookReads(t); len(reads) != 0 {
+		t.Errorf("earlier-run reads after recovery = %+v, want the exclusion completed, not retried", reads)
 	}
 }
