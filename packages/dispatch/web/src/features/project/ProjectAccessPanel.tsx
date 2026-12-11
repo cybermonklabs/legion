@@ -334,9 +334,12 @@ export function ProjectAccessPanel({ project }: { project: string }): ReactNode 
               <li className={rowClass} key={email}>
                 <div className={`${wrap} text-sm ${textPrimaryOnSurface}`}>
                   <p>{email}</p>
-                  <p className={`text-xs ${textSecondaryOnSurface}`}>
-                    {passkeyCount(passkeys?.[email] ?? 0)}
-                  </p>
+                  {/* An older process's answer carries no counts while a release rolls; show none rather than a false 0. */}
+                  {passkeys == null ? null : (
+                    <p className={`text-xs ${textSecondaryOnSurface}`}>
+                      {passkeyCount(passkeys[email] ?? 0)}
+                    </p>
+                  )}
                   {notSignedIn.has(email) ? (
                     <p className={`text-xs ${textSecondaryOnSurface}`}>Not signed in yet</p>
                   ) : null}
