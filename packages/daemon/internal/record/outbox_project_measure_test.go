@@ -254,6 +254,7 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 	t.Helper()
 	t.Log("building the shared outbox fixture")
 	ctx := context.Background()
+	profile := readOutboxProductionProfile(t)
 	n := 50000
 	if value := os.Getenv("LEGION_OUTBOX_PLAN_ROWS"); value != "" {
 		var err error
@@ -307,6 +308,17 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 	if err != nil {
 		seed.Close()
 		t.Fatal(err)
+	}
+	if profile != nil {
+		if err := profile.seed(ctx, seed, n+3); err != nil {
+			seed.Close()
+			t.Fatal(err)
+		}
+		if _, err := seed.Exec(ctx, `analyze outbox; analyze slots; analyze claims; analyze project_pauses;
+			analyze pod_resumes; analyze pending_task_deliveries; analyze issue_releases`); err != nil {
+			seed.Close()
+			t.Fatal(err)
+		}
 	}
 	var version string
 	if err := seed.QueryRow(ctx, `select version()`).Scan(&version); err != nil {
@@ -412,6 +424,9 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 		capture.cases = append(capture.cases, outboxCapturedCase{
 			name: tc.name, holder: i == 0, statements: meter.Statements(), policies: tc.statements, err: err,
 		})
+	}
+	if profile != nil {
+		profile.requirePlanCensus(t, capture)
 	}
 	capture.instrumentFailed = t.Failed()
 	return capture
