@@ -247,6 +247,7 @@ jobs:
           PI_LEGION_VERSION: ${{ inputs.pi_legion_version }}
           PI_ENVOY_VERSION: ${{ inputs.pi_envoy_version }}
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: worker-image
           changes: ${{ inputs.ci-ok-changes }}
           unit: worker-image

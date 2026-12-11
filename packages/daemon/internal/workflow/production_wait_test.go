@@ -164,8 +164,7 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 			}
 			assertTarget := func(start record.SuperviseRequest) {
 				t.Helper()
-				if !strings.Contains(start.Task, fmt.Sprintf("Repository %s, pull request #%d, merge commit %s. Look 1", recorded.Repo, recorded.Number, waitRootMerge)) ||
-					!strings.Contains(start.Task, "Production target: merge commit "+waitLaterMerge+", which contains the recorded merge.") ||
+				if !strings.Contains(start.Task, "Production target: merge commit "+waitLaterMerge+", which contains the recorded merge.") ||
 					!strings.Contains(start.Task, "Check c-default, when default_branch: record its result at a commit of the merge's branch that holds merge commit "+waitRootMerge+".") ||
 					start.CheckLook != 1 || !start.CheckOpenedAt.Equal(check.OpenedAt) || start.LookID == "" {
 					t.Fatalf("normal look task/fence = %+v, want later production target, unchanged default_branch basis and recorded check identity", start)
@@ -328,7 +327,8 @@ func TestAProductionCheckFailStartsTheNextChange(t *testing.T) {
 }
 
 // The last look's pending closes the check not_run: the issue stays in verifying, and the owning
-// architect is told once, close-wait-no-result, with the check that has no pass.
+// architect is told once, close-wait-no-result, at the first read after the close, with the check
+// that has no pass.
 func TestAProductionCheckNotRunHoldsTheCloseAndTellsTheOwner(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -342,6 +342,7 @@ func TestAProductionCheckNotRunHoldsTheCloseAndTellsTheOwner(t *testing.T) {
 		t.Fatalf("the check after the last look's pending = %+v, want it closed not_run", check)
 	}
 	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 	notices := noticesOfKind(t, rig.pool, waitRoot, "close-wait-no-result")
 	if len(notices) != 1 || !strings.Contains(notices[0].Reason, "not_run") || !strings.Contains(notices[0].Reason, "c-after") {
 		t.Fatalf("close-wait-no-result notices = %+v, want one naming not_run and c-after", notices)

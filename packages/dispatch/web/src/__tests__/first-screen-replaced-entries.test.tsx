@@ -19,6 +19,7 @@ import {
 } from "../lib/browser-timings";
 import type * as rum from "../lib/rum";
 import { TIMING_MARK } from "../lib/timing-contract";
+import { commentThreadPage } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { realClock } from "./fake-clock";
 import { elementPaint, elementTimingObserver, spyOnRum } from "./first-screen-timing";
@@ -139,8 +140,10 @@ interface Held {
   /** The sessions Dispatch lists and the workspace holds open, in order: `agent` alone unless a
    *  row names more. */
   readonly agents?: readonly Agent[];
-  /** The comments `GET /api/v1/comments/{id}` answers. */
+  /** The comments `GET /api/v1/comments/{id}` answers, once `commentRead` has settled where a
+   *  row holds it. */
   readonly comments?: readonly Comment[];
+  readonly commentRead?: Promise<void>;
   /** The node `GET /api/v1/references` answers for a reference that writes an id short. */
   readonly resolved?: { readonly reference: string; readonly node: GraphNode };
   /** The person's unread Reply rows (`GET /api/v1/me/replies`). */
@@ -221,11 +224,13 @@ async function onTimedShell(
       spyOn(api, "getIssueEvents").mockResolvedValue([]),
       spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
       spyOn(api, "listComments").mockResolvedValue([]),
+      spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
       spyOn(api, "listHandoffs").mockResolvedValue([]),
       spyOn(api, "listIssueAsks").mockResolvedValue([]),
       spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
       spyOn(api, "listIssueMessages").mockResolvedValue([]),
       spyOn(api, "getComment").mockImplementation(async (id) => {
+        await held.commentRead;
         const found = held.comments?.find((each) => each.id === id);
         if (found === undefined) {
           throw new ApiError(404, { code: "COMMENT_NOT_FOUND", error: `no comment ${id}` });
@@ -506,6 +511,54 @@ test("a load of an item's link under another issue's key times the owner issue's
       ]);
     },
     { comments: [ownedComment] }
+  );
+});
+
+// Today's page draws "Loading issue…" while the item's own read is out, and goes to the issue
+// that owns the item once it answers, as the same following of the link (`ContinuedRedirect`).
+// A reader who acted since - a key on the skip link - keeps the focus there; one who did not
+// finds it on the page's main element, where the shell's page change puts it. See the module doc
+// of `components/focus-place.ts`.
+test("on today's page an item's link under another issue's key, its read answering after the reader's key, leaves the focus on their control", async () => {
+  const read = Promise.withResolvers<void>();
+  await onTimedShell(
+    `/issues/CORE-1/comments/${ownedComment.id}`,
+    async () => {
+      await waitFor(() => expect(api.getComment).toHaveBeenCalledWith(ownedComment.id));
+      const control = screen.getByRole("link", { name: "Skip to content" });
+      act(() => {
+        control.focus();
+        control.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift" }));
+      });
+      expect(document.activeElement).toBe(control);
+
+      await act(async () => read.resolve());
+      await issueTitle(owner, `/issues/CORE-2/comments/${ownedComment.id}`);
+      expect(
+        document.activeElement,
+        "today's page took the focus from the reader's control as it went to the owner issue"
+      ).toBe(control);
+    },
+    { commentRead: read.promise, comments: [ownedComment] }
+  );
+});
+
+test("on today's page an item's link under another issue's key, its read answering before the reader acts, lands on main", async () => {
+  const read = Promise.withResolvers<void>();
+  await onTimedShell(
+    `/issues/CORE-1/comments/${ownedComment.id}`,
+    async () => {
+      await waitFor(() => expect(api.getComment).toHaveBeenCalledWith(ownedComment.id));
+      expect(document.activeElement).toBe(document.body);
+
+      await act(async () => read.resolve());
+      await issueTitle(owner, `/issues/CORE-2/comments/${ownedComment.id}`);
+      expect(
+        document.getElementById("main-content")?.contains(document.activeElement),
+        "today's page left the focus off main as it went to the owner issue"
+      ).toBe(true);
+    },
+    { commentRead: read.promise, comments: [ownedComment] }
   );
 });
 

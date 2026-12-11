@@ -11,6 +11,9 @@ import (
 // 20261119050002 list every outcome writing_check_events admits.
 const WritingCheckRewriteRequested = "rewrite_requested"
 
+// WritingCheckOutcomes are the outcomes this build writes. The migrations reserve the others.
+var WritingCheckOutcomes = []string{WritingCheckRewriteRequested}
+
 // WritingCheckEvent is one row of writing_check_events: what the writing check decided for one
 // write, or a Rewrite a person asked for. Every string the write did not carry is "", stored as
 // null.

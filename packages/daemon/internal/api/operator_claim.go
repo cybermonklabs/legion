@@ -200,6 +200,12 @@ type OperatorClaims struct {
 	// zero record and says so in `swept` (cmd/legion's podUpdateRoundsLine). The list route
 	// fills it on every answer, so only a daemon too old to know the field serves one without it.
 	PodUpdateRounds *PodUpdateRounds `json:"pod_update_rounds"`
+	// Next is the token of the last claim of a page after which more claims follow: the `after`
+	// of the next page's request. A page after which none follows, and every answer that is no
+	// page (a request for every claim, one token or one issue), carries none, so a reader pages
+	// until an answer has no next — and a daemon before pages, which answers every claim with no
+	// next, ends a new reader's paging at its first answer.
+	Next string `json:"next,omitempty"`
 }
 
 // MarshalJSON keeps `claims` an array on the wire, empty rather than `null`, and
