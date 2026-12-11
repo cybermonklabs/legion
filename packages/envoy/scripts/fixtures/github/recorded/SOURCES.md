@@ -14,7 +14,7 @@ The example names came from `gh api 'repos/octokit/webhooks/contents/payload-exa
 The four `workflow_job` source names are the pinned directory's `queued.payload.json`, `in_progress.payload.json`, `waiting.payload.json` and `completed.success.with-organization.payload.json`.
 
 All 26 source URLs were fetched with `curl -fsSL` on 2026-12-11, between 07:44:24Z and 07:44:28Z, and put through `packages/envoy/scripts/scrub-github-fixture` under jq 1.7 (`/usr/bin/jq --version`: `jq-1.7`).
-On 2026-12-11 the committed files were made again from those same downloaded bodies, each still matching its raw SHA256 below, by the scrub command whose SHA256 is `4ae62fe523a6dc761b815869c448ac7c1b3375650d403722dadf1b9daa1e194f`, under jq 1.7.
+On 2026-12-11 the committed files were made again from those same downloaded bodies, each still matching its raw SHA256 below, by the scrub command whose SHA256 is `863d7ad374ea897d63f5633510579be74b54c9ede3f0bbb6227d85ec55cf9a10`, under jq 1.7.
 Every invocation exited 0 with empty standard error.
 
 For each entry, fetch its source URL to `raw.json`, then run from the repository root:
@@ -31,7 +31,8 @@ Compare `raw.json` and `scrubbed.json` with that entry's raw and committed hashe
 
 - Each `login` and `username` becomes `scrubbed-login-<n>`, with a `[bot]` suffix kept.
   Occurrences of that login as a word in another string, in any letter case, take the same replacement, including before a clone URL's `.git`.
-- Each URL's and git address's host becomes `example.invalid`; its scheme, user, port, path and query stay.
+- Each URL's and git address's host becomes `example.invalid`, with its scheme and port kept.
+  Ids in the user, path and query follow the id rules below.
 - Each email becomes `<scrubbed login>@example.invalid`.
   Its local part reuses the login's number, ignoring a numeric noreply prefix and a `[bot]` suffix.
 - Each distinct numeric `id` or `*_id` becomes `1000000 + <n>`; each distinct nonempty `node_id` or `*_node_id` becomes `SCRUBBED_NODE_ID_<n>`.
@@ -40,13 +41,13 @@ Compare `raw.json` and `scrubbed.json` with that entry's raw and committed hashe
   A recognized URL id form whose number is in no id field takes the next `1000000 + <n>`.
   Issue, pull request, milestone and attempt numbers in their URLs, avatar versions, ports, diff hunk headers, the SPDX version of a license URL and SHA references stay.
   `scripts/README.md`, "scrub-github-fixture", gives the forms and the refusals.
-- Every other JSON value stays as published, including every number that is not an id and every field a consumer reads.
+- Every other JSON value stays as published, including every non-id value in a field a consumer reads.
   jq writes two-space indentation, the input key order and a final newline.
   The command refuses a body it cannot scrub whole rather than accepting a partial redaction.
 
 Each entry counts distinct login, numeric-id and node-id replacements, says how many numeric ids appear only inside strings, and names the keys of the string fields whose ids were mapped.
 Host and email counts are counts of fields containing those rewrites, not of distinct hosts or email addresses.
-All entries use only these rules; none has a manual redaction or mapper-field change.
+All entries use only these rules, with no manual redaction or non-id change to a field a consumer reads.
 
 ## Uses that retain these bytes
 
