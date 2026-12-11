@@ -503,7 +503,8 @@ jobs:
         env:
           BASE: ${{ steps.base.outputs.base }}
         run: |
-          go build -o "$RUNNER_TEMP/dispatch-readme-guard" ./cmd/dispatch-readme-guard
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard go build -o "$RUNNER_TEMP/dispatch-readme-guard" ./cmd/dispatch-readme-guard
           "$RUNNER_TEMP/dispatch-readme-guard" --base "$BASE"
         working-directory: packages/envoy
       - name: Report ci-ok when this job decides a merge-group run
