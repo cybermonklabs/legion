@@ -283,10 +283,15 @@ func dispatch(ctx context.Context, o options, stdout, stderr io.Writer, d Deps) 
 	return fmt.Errorf("no action %q", o.action)
 }
 
-// status prints the hold row, verified, and, with a hold id, that hold's journal.
+// status prints the verified row and optional journal without writing.
+// A typed no_row read is UNKNOWN and preserves the route error as its cause.
 func status(ctx context.Context, records *holdrecord.Client, holdID string, stdout io.Writer) error {
 	row, err := records.Row(ctx)
 	if err != nil {
+		var refused *holdrecord.RouteError
+		if errors.As(err, &refused) && refused.Code == "no_row" {
+			return unknownf("row read", err, "the broker returned no authoritative hold row")
+		}
 		return err
 	}
 	fmt.Fprintf(stdout, "row: gen %d, phase %s, hold %q, signed at %s\n", row.Gen, row.Phase, row.HoldID, row.SignedAt.Format(time.RFC3339Nano))
