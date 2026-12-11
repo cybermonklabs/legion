@@ -30,6 +30,14 @@ func captureDatabase(t *testing.T) (*Relay, *pgx.Conn, string) {
 	if err != nil {
 		t.Fatal("test database URL does not parse")
 	}
+	// Normalize only storetest's localhost spelling; capture still rejects other DNS names.
+	if u.Hostname() == "localhost" {
+		host := "127.0.0.1"
+		if port := u.Port(); port != "" {
+			host = net.JoinHostPort(host, port)
+		}
+		u.Host = host
+	}
 	q := u.Query()
 	q.Set("sslmode", "disable")
 	u.RawQuery = q.Encode()
