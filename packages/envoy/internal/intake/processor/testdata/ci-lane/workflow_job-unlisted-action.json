@@ -17,5 +17,5 @@
     "name": "example-repo",
     "full_name": "example-owner/example-repo"
   },
-  "sender": {"login": "example-sender", "id": 1000002, "type": "User"}
+  "sender": { "login": "example-sender", "id": 1000002, "type": "User" }
 }

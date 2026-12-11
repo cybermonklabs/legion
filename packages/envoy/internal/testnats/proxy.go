@@ -28,7 +28,7 @@ import (
 // faster than its rate, as a slow link does. Both run on the proxy's clock (ProxyClock).
 type Proxy struct {
 	listener net.Listener
-	target   string
+	target   func() (string, error)
 	url      string
 	// clock is the clock the delay and the rate run on: clock.Real for a test that takes the
 	// latency as it comes, and a clocktest.Fake for one that asserts what the proxy holds back.
@@ -98,6 +98,20 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 	if err != nil || server.Host == "" {
 		t.Fatalf("read the NATS URL %q the proxy relays to: %v", target, err)
 	}
+	return startProxy(t, server, func() (string, error) { return server.Host, nil }, options...)
+}
+
+// StartRouteProxy holds a route listener until the test ends and resolves the server's
+// bound route address on each connection. It can start before the server binds its own
+// kernel-chosen port; an unresolved target closes that connection until a later dial.
+// Cut and Restore control only this proxy's edge, as they do for StartProxy.
+func StartRouteProxy(t testing.TB, target func() (string, error)) *Proxy {
+	t.Helper()
+	return startProxy(t, &url.URL{Scheme: "nats-route"}, target)
+}
+
+func startProxy(t testing.TB, server *url.URL, target func() (string, error), options ...ProxyOption) *Proxy {
+	t.Helper()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the NATS proxy: %v", err)
@@ -107,7 +121,7 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 	ctx, stop := context.WithCancel(context.Background())
 	p := &Proxy{
 		listener: listener,
-		target:   server.Host,
+		target:   target,
 		url:      proxied.String(),
 		clock:    clock.Real(),
 		ctx:      ctx,
@@ -312,7 +326,12 @@ func (p *Proxy) join(client net.Conn) {
 	if !p.track(client) {
 		return
 	}
-	server, err := net.Dial("tcp", p.target)
+	target, err := p.target()
+	if err != nil {
+		p.untrack(client)
+		return
+	}
+	server, err := net.Dial("tcp", target)
 	if err != nil || !p.track(server) {
 		if err == nil {
 			_ = server.Close()

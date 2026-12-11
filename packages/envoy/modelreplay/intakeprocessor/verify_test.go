@@ -8,13 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -71,7 +72,12 @@ type verifyWorld struct {
 	open   func() (reads.Writer, error)
 	reads  *reads.Reads
 	// revision is the bucket's revision of the latest request the listener wrote.
-	revision uint64
+	revision      uint64
+	askedGen      uint64
+	askedHash     string
+	askedChecks   map[string]cistore.Check
+	askedSuites   map[string]cistore.Suite
+	askedStatuses map[string]cistore.Status
 }
 
 func newVerifyWorld(t *testing.T) (*verifyWorld, error) {
@@ -169,6 +175,11 @@ func (v *verifyWorld) ask() error {
 	state.VerifyStopped, state.VerifyStops, state.VerifyRetryAt = "", 0, 0
 	claim := fmt.Sprintf("replay-claim-%d", state.Generation)
 	state.Claim = &cistore.SettlementClaim{ID: claim, Hash: state.Hash(), Generation: state.Generation, ClaimedAt: v.clock.Now().UnixMilli(), Verify: true}
+	v.askedGen = state.Generation
+	v.askedHash = state.Claim.Hash
+	v.askedChecks = maps.Clone(state.Checks)
+	v.askedSuites = maps.Clone(state.Suites)
+	v.askedStatuses = maps.Clone(state.Statuses)
 	record, err := json.Marshal(state)
 	if err != nil {
 		return err
@@ -269,6 +280,33 @@ func (v *verifyWorld) compare(t *testing.T, want modelRequest) error {
 		obsolete := line["pull_state"] == "closed" || (line["pull_state"] == "open" && line["pull_head_sha"] == otherSHA)
 		if !obsolete || want.evidence != want.episode {
 			return fmt.Errorf("the reads retired the request on %v, the model's evidence of episode %d in episode %d", line, want.evidence, want.episode)
+		}
+		if state.Claim != nil {
+			return fmt.Errorf("retired record still holds a claim: %+v", state.Claim)
+		}
+		if state.Generation != v.askedGen+1 {
+			return fmt.Errorf("retired record generation = %d, want %d (asked generation %d + 1)", state.Generation, v.askedGen+1, v.askedGen)
+		}
+		if state.VerifyStopped != v.askedHash {
+			return fmt.Errorf("retired record VerifyStopped = %q, want %q", state.VerifyStopped, v.askedHash)
+		}
+		if state.VerifyStops != 1 {
+			return fmt.Errorf("retired record VerifyStops = %d, want 1", state.VerifyStops)
+		}
+		const bucketTTL = 7 * 24 * time.Hour
+		now := v.clock.Now().UnixMilli()
+		var wantRetryAt int64
+		if now-state.LastEventAt < bucketTTL.Milliseconds() {
+			wantRetryAt = now + (5 * time.Minute).Milliseconds()
+		}
+		if state.VerifyRetryAt != wantRetryAt {
+			return fmt.Errorf("retired record VerifyRetryAt = %d, want %d (now=%d, lastEventAt=%d)", state.VerifyRetryAt, wantRetryAt, now, state.LastEventAt)
+		}
+		if state.Hash() != v.askedHash {
+			return fmt.Errorf("retired record snapshot changed: got %q, want %q", state.Hash(), v.askedHash)
+		}
+		if !reflect.DeepEqual(state.Checks, v.askedChecks) || !reflect.DeepEqual(state.Suites, v.askedSuites) || !reflect.DeepEqual(state.Statuses, v.askedStatuses) {
+			return fmt.Errorf("retired record checks/suites/statuses changed during retirement")
 		}
 	}
 	return nil

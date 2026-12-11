@@ -129,13 +129,13 @@ var routeCallers = []callerRow{
 		why: "client: the daemon's token login, pod enrolment and its renewal, pod-session registration and release",
 	},
 	{
-		files: []string{"packages/envoy/cmd/cipher/pod.go", "packages/envoy/cmd/cipher/client.go"},
+		files: []string{"packages/envoy/internal/cipherclient/brokercall/requests.go"},
 		tests: []namedTest{
 			goTest("packages/envoy/cmd/cipher", "TestEnrollPodWaitsOutA503sRetryAfter"),
 			goTest("packages/envoy/cmd/cipher", "TestRenewWaitsOutA503sRetryAfter"),
 			goTest("packages/envoy/cmd/cipher", "TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter"),
 		},
-		why: "client: agent-secrets enroll --pod (its token login, the pod enrolment and the renewal of a live one) and agent-secrets renew; client.go's proof routes are the same file's",
+		why: "client: the broker calls used by agent-secrets enroll --pod and renew, whose callers wait out the token login's, pod enrolment's and renewal's Retry-After; its other routes use proofs",
 	},
 	{
 		files: []string{"packages/envoy/internal/ciphertoken/introspect.go"},

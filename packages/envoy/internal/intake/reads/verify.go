@@ -41,10 +41,11 @@ const (
 	HeldLine = "intake reads held a verify answer: GitHub still runs a check suite of the head"
 )
 
-// verifyFailure is what the reads remember of a head they could not answer: the settlement
-// episode and the request revision they failed at, how many answers of that episode failed in a
-// row, when they read the head again, whether they gave the episode up, and when they last failed.
+// verifyFailure is what the reads remember of a head they could not answer: the bucket stream,
+// settlement episode and request revision they failed at, how many answers of that episode failed
+// in a row, when they read the head again, whether they gave the episode up, and when they last failed.
 type verifyFailure struct {
+	stream   int64
 	episode  uint64
 	revision uint64
 	failures int
@@ -111,21 +112,18 @@ func (r *Reads) forgetCurrentness(requests []contracts.CIVerifyRequest) {
 	}
 }
 
-// failure records one failed answer of a request at now in failures, keyed by key, and answers it
-// with whether the request is given up (permanent) and how long the next read waits. The caller
-// holds r.mu.
-func failure(failures map[string]verifyFailure, key string, failed verifyFailure, episode, revision uint64, now time.Time, err error) (verifyFailure, time.Duration) {
-	failed.episode, failed.revision, failed.at = episode, revision, now
+// failure records one failed answer of a request at now in failures, keyed by key, and returns
+// the memo with its give-up decision and next read time. The caller holds r.mu.
+func failure(failures map[string]verifyFailure, key string, failed verifyFailure, stream int64, episode, revision uint64, now time.Time, err error) verifyFailure {
+	failed.stream, failed.episode, failed.revision, failed.at = stream, episode, revision, now
 	failed.failures++
-	var retry time.Duration
 	if permanent(err) {
 		failed.gaveUp = true
 	} else {
-		retry = retryAfter(failed.failures)
-		failed.retryAt = now.Add(retry)
+		failed.retryAt = now.Add(retryAfter(failed.failures))
 	}
 	failures[key] = failed
-	return failed, retry
+	return failed
 }
 
 // retryAfter is how long the reads leave a head after the failures-th failed answer in a row of one
@@ -186,8 +184,8 @@ func (r *Reads) verify(ctx context.Context, writer Writer, request contracts.CIV
 	r.mu.Lock()
 	failed, held := r.verifyFailed[key]
 	r.mu.Unlock()
-	if held && failed.episode != request.Episode {
-		// A new settlement episode of the head is asked afresh, whatever the last one met.
+	if held && (failed.stream != request.Stream || failed.episode != request.Episode) {
+		// A new stream or settlement episode of the head is asked afresh, whatever the last one met.
 		held, failed = false, verifyFailure{}
 	}
 	if held && failed.gaveUp {
@@ -213,7 +211,7 @@ func (r *Reads) verify(ctx context.Context, writer Writer, request contracts.CIV
 		// head is not announced on runs GitHub is about to add to. The head is read again after
 		// verifyRetry, or at once when its request is written again.
 		r.mu.Lock()
-		r.verifyFailed[key] = verifyFailure{episode: request.Episode, revision: request.Revision, at: now, retryAt: now.Add(verifyRetry)}
+		r.verifyFailed[key] = verifyFailure{stream: request.Stream, episode: request.Episode, revision: request.Revision, at: now, retryAt: now.Add(verifyRetry)}
 		r.mu.Unlock()
 		r.config.Logger.Info(HeldLine, append(lineFields, "suite", suite)...)
 		if r.retireObsolete(ctx, writer, request, client) {
@@ -237,7 +235,7 @@ func (r *Reads) verify(ctx context.Context, writer Writer, request contracts.CIV
 // read mends its failure.
 func (r *Reads) verifyFailedAnswer(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, failed verifyFailure, what string, err error, now time.Time, lineFields []any) {
 	r.mu.Lock()
-	failed, retry := failure(r.verifyFailed, headKey(request.Head), failed, request.Episode, request.Revision, now, err)
+	failed = failure(r.verifyFailed, headKey(request.Head), failed, request.Stream, request.Episode, request.Revision, now, err)
 	r.mu.Unlock()
 	if failed.gaveUp {
 		r.config.Logger.Error("intake reads gave up a verify episode: no later read of the head mends its failure",
@@ -246,7 +244,7 @@ func (r *Reads) verifyFailedAnswer(ctx context.Context, writer Writer, request c
 		return
 	}
 	r.config.Logger.Warn("intake reads did not answer a verify request: "+what,
-		append(lineFields, "failures", failed.failures, "retry_in", retry.String(), "error", err.Error())...)
+		append(lineFields, "failures", failed.failures, "retry_in", failed.retryAt.Sub(now).String(), "error", err.Error())...)
 }
 
 // pullRead is the evidence of one read of a pull request by its own number. A usable read has a
@@ -411,7 +409,7 @@ func (r *Reads) read(ctx context.Context, writer Writer, request contracts.CIRea
 	}
 	if err != nil {
 		r.mu.Lock()
-		failed, retry := failure(r.readFailed, key, failed, 0, request.Revision, now, err)
+		failed = failure(r.readFailed, key, failed, 0, 0, request.Revision, now, err)
 		r.mu.Unlock()
 		if failed.gaveUp {
 			r.config.Logger.Error("intake reads gave up a read request: no later read of the head mends its failure",
@@ -420,7 +418,7 @@ func (r *Reads) read(ctx context.Context, writer Writer, request contracts.CIRea
 			return
 		}
 		r.config.Logger.Warn("intake reads did not answer a read request: "+what,
-			append(lineFields, "failures", failed.failures, "retry_in", retry.String(), "error", err.Error())...)
+			append(lineFields, "failures", failed.failures, "retry_in", failed.retryAt.Sub(now).String(), "error", err.Error())...)
 		return
 	}
 	r.mu.Lock()

@@ -1187,7 +1187,7 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	want := map[string]any{
 		"ok": false, "db": false, "nats": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
 		"commit": nil, "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false,
-		"idempotency_keys": true,
+		"idempotency_keys": true, "ci_loops": nil,
 	}
 	for field, value := range want {
 		if got, found := health[field]; !found || got != value {

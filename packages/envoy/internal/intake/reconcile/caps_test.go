@@ -2,13 +2,17 @@
 
 package reconcile_test
 
+//ci:reads packages/envoy/internal/intake/github/testdata/head-merged-* TestDottedRepositoryNamesKeepIndependentReconcileProgress serves the captured checks of a merged head under each repository's original identity
+
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/intake/reconcile"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -54,5 +58,63 @@ func TestARepositoryPastGitHubsLimitsWritesNoKey(t *testing.T) {
 				t.Errorf("ERROR line naming owner and name present = %t, want %t\n%s", logged, !row.written, w.logs.String())
 			}
 		})
+	}
+}
+
+func TestDottedRepositoryNamesKeepIndependentReconcileProgress(t *testing.T) {
+	t.Parallel()
+	owner := strings.Repeat("O", 39)
+	w := newWorldWithInstallations(t, map[string]string{owner: "11"})
+	names := []string{".github", "_github", "a..b", "a__b", "repo.", "repo_", "PlainRepo", "." + strings.Repeat("r", 98) + "."}
+	w.covered = make([]string, 0, len(names))
+	for _, name := range names {
+		w.covered = append(w.covered, owner+"/"+name)
+		w.serve(head{CIHead: contracts.CIHead{Owner: owner, Repo: name, Number: "5874", SHA: "1fd857bf3fa19f73c0aa61a2ac7b0a46a3c0294b"},
+			runs: "head-merged-check-runs.txt", suites: "head-merged-check-suites.txt", statuses: "head-merged-statuses.txt"}, false)
+	}
+	w.reconcile.Pass(w.ctx)
+
+	runs := runNames(t, "head-merged-check-runs.txt")
+	revisions := make(map[uint64]string)
+	for _, name := range names {
+		key := reconcile.ProgressKey(owner, name)
+		want := "reconcile." + strings.ToLower(owner) + "." + strings.ReplaceAll(strings.ToLower(name), ".", "=")
+		if key != want || len(key) != len("reconcile."+owner+"."+name) {
+			t.Errorf("ProgressKey(%q, %q) = %q, want same-length %q", owner, name, key, want)
+		}
+		if got := reconcile.ProgressKey(strings.ToLower(owner), strings.ToLower(name)); got != key {
+			t.Errorf("progress key changes with owner or repository case: %q != %q", got, key)
+		}
+		entry, err := w.state.Get(key)
+		if err != nil {
+			t.Errorf("read persisted progress of %q: %v\n%s", name, err, w.logs.String())
+			continue
+		}
+		if previous, exists := revisions[entry.Revision()]; exists {
+			t.Errorf("%q and %q share progress revision %d", previous, name, entry.Revision())
+		}
+		revisions[entry.Revision()] = name
+		var stored map[string]any
+		if err := json.Unmarshal(entry.Value(), &stored); err != nil {
+			t.Fatal(err)
+		}
+		if stored["started_at"] == nil || stored["finished_at"] == nil {
+			t.Errorf("%q has no finished progress: %s", name, entry.Value())
+		}
+		h := contracts.CIHead{Owner: owner, Repo: name, Number: "5874", SHA: "1fd857bf3fa19f73c0aa61a2ac7b0a46a3c0294b"}
+		w.requireRuns(h, runs)
+		if !w.reconcile.Covers(owner, name) {
+			t.Errorf("the finished reconcile does not cover %s/%s", owner, name)
+		}
+		for _, path := range []string{
+			"/repos/" + owner + "/" + name + "/pulls",
+			"/repos/" + owner + "/" + name + "/commits/" + h.SHA + "/check-runs",
+			"/repos/" + owner + "/" + name + "/commits/" + h.SHA + "/check-suites",
+			"/repos/" + owner + "/" + name + "/commits/" + h.SHA + "/statuses",
+		} {
+			if w.github.Count(path) == 0 {
+				t.Errorf("GitHub received no request under the original repository identity: %s", path)
+			}
+		}
 	}
 }

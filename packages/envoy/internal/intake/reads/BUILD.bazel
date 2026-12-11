@@ -32,6 +32,7 @@ go_test(
         "order_test.go",
         "repairc_test.go",
         "rig_test.go",
+        "verify_memo_test.go",
     ],
     data = [
         "//packages/envoy/internal/intake/github:captured_answers",  # keep

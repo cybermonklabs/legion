@@ -21,7 +21,7 @@
     "id": 4000000003,
     "name": "unlisted.repo",
     "full_name": "unlisted-owner/unlisted.repo",
-    "owner": {"login": "unlisted-owner", "id": 1000006, "type": "User"}
+    "owner": { "login": "unlisted-owner", "id": 1000006, "type": "User" }
   },
-  "sender": {"login": "unlisted-owner", "id": 1000006, "type": "User"}
+  "sender": { "login": "unlisted-owner", "id": 1000006, "type": "User" }
 }

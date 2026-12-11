@@ -580,7 +580,22 @@ func (w *world) drain(outcome string) error {
 	}
 	restored := len(intaketest.LinesOf(w.t, w.rig.Logs, pending.LaneRestoredLine))
 	failed := len(intaketest.LinesOf(w.t, w.rig.Logs, pending.LaneFailedLine))
-	w.clock.Advance(pending.ProbeInterval)
+	if w.model.lane == "failed" {
+		if err := within("the failed CI lane to arm its probe timer", func() bool {
+			_, moved := w.clock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+				due := now.Add(pending.ProbeInterval)
+				if slices.ContainsFunc(armed, due.Equal) {
+					return due, true
+				}
+				return time.Time{}, false
+			})
+			return moved
+		}); err != nil {
+			return err
+		}
+	} else {
+		w.clock.Advance(pending.ProbeInterval)
+	}
 	if outcome == "failed" {
 		if _, err := w.calls.answerCall(drainCall, d.name, "", outcomeFail); err != nil {
 			return err

@@ -97,6 +97,7 @@ func requireJSONLines(t *testing.T, process *cmdtest.Process) {
 	for line := range strings.Lines(process.Output.String()) {
 		var record map[string]any
 		require.NoError(t, json.Unmarshal([]byte(line), &record), "a line the processor wrote is no JSON: %s", line)
+		require.NotNil(t, record, "a line the processor wrote is JSON null, not an object: %s", line)
 	}
 }
 

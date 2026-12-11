@@ -31,9 +31,9 @@
     "name": "example-repo",
     "full_name": "example-owner/example-repo",
     "private": false,
-    "owner": {"login": "example-owner", "id": 1000001, "type": "Organization"},
+    "owner": { "login": "example-owner", "id": 1000001, "type": "Organization" },
     "default_branch": "main"
   },
-  "sender": {"login": "example-sender", "id": 1000002, "type": "User"},
-  "installation": {"id": 1000003, "node_id": "CI_LANE_NODE_3"}
+  "sender": { "login": "example-sender", "id": 1000002, "type": "User" },
+  "installation": { "id": 1000003, "node_id": "CI_LANE_NODE_3" }
 }

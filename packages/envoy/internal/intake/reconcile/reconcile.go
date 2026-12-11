@@ -71,8 +71,11 @@ const (
 )
 
 // ProgressKey is the reconcile's progress through owner/repo in envoy_intake_state.
+// Like cistore's key segments, dots are spelled '=' so leading, trailing and consecutive dots
+// remain valid and distinct from underscores. GitHub names contain no '=', so this is lossless.
+// Only the state key uses this spelling; GitHub requests keep the original identity.
 func ProgressKey(owner, repo string) string {
-	return "reconcile." + strings.ToLower(owner) + "." + strings.ToLower(repo)
+	return "reconcile." + strings.ReplaceAll(strings.ToLower(owner), ".", "=") + "." + strings.ReplaceAll(strings.ToLower(repo), ".", "=")
 }
 
 // Config is one process's reconcile.

@@ -313,22 +313,38 @@ func TestAMarkedWriteReadsTheSameThroughTheKeyValueAPI(t *testing.T) {
 		require.NoError(t, err, "Get(%s)", key)
 		return observation{value: string(entry.Value()), revisions: entry.Revision() == answered}
 	}
-	writeAndRead := func(kv bus.KeyValue, key string) ([]observation, uint64) {
+	type change struct {
+		op    jetstream.KeyValueOp
+		value string
+	}
+	nextChange := func(key string) change {
+		entry := testwait.Receive(t, "the watch's next change of "+key, watcher.Updates())
+		require.NotNil(t, entry, "a watch of updates only delivers no end of its first reading")
+		require.Equal(t, key, entry.Key(), "the watch delivered another key")
+		return change{op: entry.Operation(), value: string(entry.Value())}
+	}
+	// markedBucket keeps History=1, so each write must be observed by the watch before the next
+	// write overwrites and evicts it from the stream.
+	writeAndRead := func(kv bus.KeyValue, key string) ([]observation, []change, uint64) {
 		var seen []observation
+		var changes []change
 		put, err := kv.Put(key, []byte("put"))
 		require.NoError(t, err, "put %s", key)
 		seen = append(seen, observe(key, put))
+		changes = append(changes, nextChange(key))
 		updated, err := kv.Update(key, []byte("updated"), put)
 		require.NoError(t, err, "update %s", key)
 		seen = append(seen, observe(key, updated))
+		changes = append(changes, nextChange(key))
 		require.NoError(t, kv.DeleteExact(key, updated), "delete %s", key)
 		seen = append(seen, observe(key, 0))
+		changes = append(changes, nextChange(key))
 		latest, err := listener.GetLatest(key)
 		require.ErrorIs(t, err, natsgo.ErrKeyNotFound, "GetLatest(%s) after its delete", key)
-		return seen, latest.Revision
+		return seen, changes, latest.Revision
 	}
-	unmarked, unmarkedMarker := writeAndRead(r.plain, "same.plain")
-	marked, markedMarker := writeAndRead(r.marked, "same.marked")
+	unmarked, unmarkedChanges, unmarkedMarker := writeAndRead(r.plain, "same.plain")
+	marked, markedChanges, markedMarker := writeAndRead(r.marked, "same.marked")
 	require.Equal(t, []observation{{value: "put", revisions: true}, {value: "updated", revisions: true}, {absent: true}}, unmarked,
 		"control: the unmarked writes as Get reads them")
 	require.Equal(t, unmarked, marked, "the marked writes as Get reads them")
@@ -336,17 +352,7 @@ func TestAMarkedWriteReadsTheSameThroughTheKeyValueAPI(t *testing.T) {
 		require.Equal(t, r.newest(t, key).Sequence, marker, "GetLatest(%s) answers the delete marker's revision", key)
 	}
 
-	type change struct {
-		op    jetstream.KeyValueOp
-		value string
-	}
-	changes := map[string][]change{}
-	for range 6 {
-		entry := testwait.Receive(t, "the watch's next change of a same.* key", watcher.Updates())
-		require.NotNil(t, entry, "a watch of updates only delivers no end of its first reading")
-		changes[entry.Key()] = append(changes[entry.Key()], change{op: entry.Operation(), value: string(entry.Value())})
-	}
 	want := []change{{jetstream.KeyValuePut, "put"}, {jetstream.KeyValuePut, "updated"}, {jetstream.KeyValueDelete, ""}}
-	require.Equal(t, want, changes["same.plain"], "control: the unmarked changes as the watch delivers them")
-	require.Equal(t, want, changes["same.marked"], "the marked changes as the watch delivers them")
+	require.Equal(t, want, unmarkedChanges, "control: the unmarked changes as the watch delivers them")
+	require.Equal(t, want, markedChanges, "the marked changes as the watch delivers them")
 }

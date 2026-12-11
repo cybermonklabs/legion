@@ -297,7 +297,7 @@ func (f *FakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case len(segments) == 5 && segments[3] == "pulls":
 		f.servePull(w, owner, repo, segments[4])
 	case len(segments) == 4 && segments[3] == "pulls":
-		f.serveListing(w, r, owner, repo)
+		f.serveListing(w, r, owner, repo, page)
 	default:
 		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 	}
@@ -370,11 +370,12 @@ func (f *FakeGitHub) servePull(w http.ResponseWriter, owner, repo, number string
 	}
 }
 
-// serveListing answers a repository's listing of its open or closed pull requests, the closed ones
-// newest first.
-func (f *FakeGitHub) serveListing(w http.ResponseWriter, r *http.Request, owner, repo string) {
+// serveListing answers one page of a repository's pull requests: open ones by number,
+// closed ones by most recently updated first.
+func (f *FakeGitHub) serveListing(w http.ResponseWriter, r *http.Request, owner, repo string, page int) {
 	state := r.URL.Query().Get("state")
 	f.mu.Lock()
+	size := f.pageSize
 	var listed []ListedPull
 	for _, pull := range f.listed[owner+"/"+repo] {
 		if (state == "open") == (pull.State == "open") {
@@ -388,8 +389,9 @@ func (f *FakeGitHub) serveListing(w http.ResponseWriter, r *http.Request, owner,
 		}
 		return int(a.Number - b.Number)
 	})
-	items := make([]map[string]any, 0, len(listed))
-	for _, pull := range listed {
+	from, to := min((page-1)*size, len(listed)), min(page*size, len(listed))
+	items := make([]map[string]any, 0, to-from)
+	for _, pull := range listed[from:to] {
 		item := map[string]any{"number": pull.Number, "state": pull.State, "head": map[string]any{"sha": pull.SHA},
 			"updated_at": pull.UpdatedAt.UTC().Format(time.RFC3339)}
 		if !pull.ClosedAt.IsZero() {
@@ -398,6 +400,11 @@ func (f *FakeGitHub) serveListing(w http.ResponseWriter, r *http.Request, owner,
 		items = append(items, item)
 	}
 	encoded, _ := json.Marshal(items)
+	if to < len(listed) {
+		query := r.URL.Query()
+		query.Set("page", strconv.Itoa(page+1))
+		w.Header().Set("Link", fmt.Sprintf(`<%s%s?%s>; rel="next"`, f.URL, r.URL.Path, query.Encode()))
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(encoded)
 }

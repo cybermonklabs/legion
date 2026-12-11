@@ -5,11 +5,10 @@ package proctest
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"reflect"
-	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"unsafe"
 
@@ -36,16 +35,14 @@ func StartCutRouteCluster(t *testing.T) *CutRouteCluster {
 	t.Helper()
 	c := &CutRouteCluster{}
 	options := make([]*natsserver.Options, 3)
+	members := make([]atomic.Pointer[natsserver.Server], 3)
 	for i := range 3 {
-		host, ports, err := testport.LoopbackPorts(1)
-		if err != nil {
-			t.Fatal(err)
-		}
+		host := testport.LoopbackIP().String()
 		options[i] = &natsserver.Options{
 			ServerName: fmt.Sprintf("reclaim-%d", i), Host: host, Port: -1,
 			NoLog: true, NoSigs: true, JetStream: true, StoreDir: t.TempDir(),
 			JetStreamMaxMemory: 16 << 20, JetStreamMaxStore: 512 << 20,
-			Cluster: natsserver.ClusterOpts{Name: "reclaim", Host: host, Port: ports[0], NoAdvertise: true},
+			Cluster: natsserver.ClusterOpts{Name: "reclaim", Host: host, Port: -1, NoAdvertise: true},
 		}
 	}
 	for i := range 3 {
@@ -53,8 +50,16 @@ func StartCutRouteCluster(t *testing.T) *CutRouteCluster {
 		// member (JetStream requires one to start). This avoids duplicate-route
 		// teardown after the metadata group first becomes current.
 		j := (i + 1) % 3
-		target := net.JoinHostPort(options[j].Cluster.Host, strconv.Itoa(options[j].Cluster.Port))
-		proxy := testnats.StartProxy(t, "nats-route://"+target)
+		// The proxy owns its listener throughout startup. The member binds a
+		// kernel-chosen route port, which is resolved only after it has bound.
+		member := &members[j]
+		proxy := testnats.StartRouteProxy(t, func() (string, error) {
+			srv := member.Load()
+			if srv == nil || srv.ClusterAddr() == nil {
+				return "", errors.New("the NATS route listener has not started")
+			}
+			return srv.ClusterAddr().String(), nil
+		})
 		c.routes[i][j] = proxy
 		route, err := url.Parse(proxy.URL())
 		if err != nil {
@@ -62,12 +67,13 @@ func StartCutRouteCluster(t *testing.T) *CutRouteCluster {
 		}
 		options[i].Routes = append(options[i].Routes, route)
 	}
-	for _, opts := range options {
+	for i, opts := range options {
 		srv, err := natsserver.NewServer(opts)
 		if err != nil {
 			t.Fatal(err)
 		}
 		c.Servers = append(c.Servers, srv)
+		members[i].Store(srv)
 		t.Cleanup(func() { srv.Shutdown(); srv.WaitForShutdown() })
 		go srv.Start()
 	}

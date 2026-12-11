@@ -8438,9 +8438,13 @@ Each item below names a path with its method and identity, then its purpose.
   `outbox_publisher` says whether this process publishes the events outbox now:
   `true` while it holds the outbox's publisher hold and the hold's deadline has not passed, `false` while it stands by for another process's, after it lost the hold, and with NATS disabled.
   One process of a deployment publishes at a time, so a healthy process may report `false`, and the field never decides `ok` or the status.
-  `ci_loops` is `null` where no GitHub App is configured; otherwise it holds `setting`, `ci_reconcile`, `ci_verify` and `webhook_redelivery` (`ciLoopsOf`).
-  `setting` is `DISPATCH_CI_LOOPS`; each loop is `on` under `dispatch` when this process built it, and `off` otherwise.
-  Under `intake` all three are `off`, even while the replica runs fallback CI reads for repositories the processor does not cover (CI reconcile, "The hand-over to intake").
+
+  - `ci_loops` is `null` where no GitHub App is configured; otherwise it holds `setting`, `ci_reconcile`, `ci_verify` and `webhook_redelivery` (`ciLoopsOf`).
+
+  - `setting` is `DISPATCH_CI_LOOPS`; each loop is `on` under `dispatch` when this process built it, and `off` otherwise.
+
+  - Under `intake` all three are `off`, even while the replica runs fallback CI reads for repositories the processor does not cover (CI reconcile, "The hand-over to intake").
+
   `github` names each GitHub read Dispatch makes under a lease with its newest attempt (`githubreads`, `gitHubReads` in `startup_healthz.go`), and it never decides `ok` or the status:
   a process serves everything but those reads while GitHub fails, so failing the probe would take every server process out of service for an outage each of them serves through.
   It is `null` where no GitHub App is configured (neither the `DISPATCH_APP_*` settings nor `app.json` name one, `loadAppCredentials`), and otherwise holds `webhook_redelivery`, `architecture_import`, `delivery_reconcile` and `ci_reconcile`, in that order, each `{state, at, cause}`:

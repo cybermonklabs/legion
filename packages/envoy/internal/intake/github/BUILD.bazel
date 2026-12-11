@@ -11,7 +11,7 @@ exports_files(
     ],
 )
 
-# The captured rate-limit answers the sweep's state table reads (TestTheSweepStateTable in
+# The rate-limit answers the sweep's state table reads (TestTheSweepStateTable in
 # internal/intake/sweep), named in the data of that test.
 # keep
 filegroup(

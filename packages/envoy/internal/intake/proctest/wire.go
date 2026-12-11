@@ -4,10 +4,8 @@ package proctest
 
 import (
 	"bufio"
-	"bytes"
 	"io"
 	"net"
-	"net/textproto"
 	"net/url"
 	"strconv"
 	"strings"
@@ -137,13 +135,11 @@ func (p *WireProxy) relay(from, to net.Conn, requests bool, pending *sync.Map) {
 				if err != nil || h > n {
 					return
 				}
-				header := bufio.NewReader(bytes.NewReader(payload[:h]))
-				_, _ = header.ReadString('\n')
-				values, err := textproto.NewReader(header).ReadMIMEHeader()
+				values, err := nats.DecodeHeadersMsg(payload[:h])
 				if err != nil {
 					return
 				}
-				msg.Header, msg.Data = nats.Header(values), payload[h:n]
+				msg.Header, msg.Data = values, payload[h:n]
 			}
 			replyAt := 2
 			if !requests {

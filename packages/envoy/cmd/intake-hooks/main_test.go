@@ -114,20 +114,32 @@ func TestTheInventoryKeepsOnlyHooksThatDeliverToIntake(t *testing.T) {
 
 func TestARefusedHookReadFailsNamingThePermissionAndPrintsNoList(t *testing.T) {
 	t.Parallel()
-	server := inventoryServer(t, "octocat/Spoon-Knife", nil)
-	var stdout, stderr bytes.Buffer
-	args := append(inventoryArgs(server.URL), "-receiver", receiverURL, "-relay", relayURL)
-	if status := run(args, credentialEnv(), &stdout, &stderr); status == 0 {
-		t.Fatal("the inventory reported success after GitHub refused a repository read")
-	}
-	if stdout.Len() != 0 {
-		t.Fatalf("a refused inventory printed a partial hook list: %s", &stdout)
-	}
-	if !strings.Contains(stderr.String(), "repository_hooks=read") {
-		t.Fatalf("the refusal did not name GitHub's required permission: %s", &stderr)
-	}
-	if strings.Contains(stderr.String(), fixtureCredential) {
-		t.Fatal("the refusal printed the lent credential")
+	for _, tc := range []struct {
+		name       string
+		refuse     string
+		permission string
+	}{
+		{"repository", "octocat/Spoon-Knife", "repository_hooks=read"},
+		{"organization", "octocat", "organization_hooks=read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := inventoryServer(t, tc.refuse, nil)
+			var stdout, stderr bytes.Buffer
+			args := append(inventoryArgs(server.URL), "-receiver", receiverURL, "-relay", relayURL)
+			if status := run(args, credentialEnv(), &stdout, &stderr); status == 0 {
+				t.Fatalf("the inventory reported success after GitHub refused a %s read", tc.name)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("a refused inventory printed a partial hook list: %s", &stdout)
+			}
+			if !strings.Contains(stderr.String(), tc.permission) {
+				t.Fatalf("the refusal did not name GitHub's required permission %q: %s", tc.permission, &stderr)
+			}
+			if strings.Contains(stderr.String(), fixtureCredential) {
+				t.Fatal("the refusal printed the lent credential")
+			}
+		})
 	}
 }
 

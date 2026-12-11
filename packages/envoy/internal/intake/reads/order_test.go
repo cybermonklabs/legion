@@ -3,7 +3,7 @@
 package reads_test
 
 //ci:reads packages/envoy/internal/intake/github/testdata/head-merged-* TestAReadOfAnUnknownHeadIsAnsweredByARevisionMarkedComplete proctest.GitHubCapture reads the captured answers of a merged head
-//ci:reads packages/envoy/internal/intake/github/testdata/ratelimit-* TestTheReadsTheReconcileAndTheSweepShareOneBackoff proctest.GitHubCapture reads the captured rate-limit answers
+//ci:reads packages/envoy/internal/intake/github/testdata/ratelimit-* TestTheReadsTheReconcileAndTheSweepShareOneBackoff proctest.GitHubCapture reads the rate-limit fixture answers
 
 import (
 	"bufio"
@@ -79,17 +79,33 @@ func TestTheProcessorAnswersOpenHeadsFirst(t *testing.T) {
 			})
 			// The restarted process's record is a new one: what the earlier one listed is gone.
 			r.pulls = reads.NewPulls()
-			r.reads = r.newReads(r.budget, r.github, 0)
+			r.reads = r.newReads(r.budget, r.github, 1)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, 0)
+			r := newRig(t, 1)
 			row.record(r)
 			for _, head := range []contracts.CIHead{closed, merged, open} {
 				r.writeRead(head)
 			}
-			r.reads.Pass(r.ctx)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				r.reads.Pass(r.ctx)
+			}()
+			for sent := 1; sent <= 3*3; sent++ {
+				testwait.Until(t, fmt.Sprintf("request %d to reach GitHub", sent), func() (int, bool) {
+					n := len(r.github.Received())
+					return n, n >= sent
+				})
+				if sent == 3*3 {
+					break
+				}
+				r.clock.AwaitArmedAt(t, "the next second's pace wait", r.clock.Now().Add(time.Second))
+				r.clock.Advance(time.Second)
+			}
+			testwait.Receive(t, "the reads pass to finish", done)
 			if got := r.readStarts(closed, merged, open); !slices.Equal(got, row.want) {
 				t.Fatalf("the reads started in the order %v, want %v", got, row.want)
 			}
@@ -290,8 +306,12 @@ func TestTheReadsRunAtMostEightAtOnceAndTenRequestsASecond(t *testing.T) {
 			t.Fatalf("%d requests in the second from %s, want at most %d", within, at[i], reads.ReadsPerSecond)
 		}
 	}
-	if len(at) < 3*len(heads) {
-		t.Fatalf("GitHub received %d requests, want each head's three lists", len(at))
+	for _, head := range heads {
+		for _, path := range []string{runPathOf(head), suitePathOf(head), statusPathOf(head)} {
+			if got := r.github.Count(path); got != 1 {
+				t.Fatalf("GitHub received %d requests for %s, want 1", got, path)
+			}
+		}
 	}
 }
 

@@ -1,6 +1,6 @@
 package importtest
 
-//ci:builds packages/envoy ./internal/intake/... ./cmd/intake-receiver ./cmd/intake-processor TestTheProcessorsPackagesImportNoInternalCipherOrDispatchPackage goList reads each intake package's imports with go list
+//ci:builds packages/envoy ./internal/intake/... ./cmd/intake-receiver ./cmd/intake-processor ./cmd/intake-hooks TestTheProcessorsPackagesImportNoInternalCipherOrDispatchPackage goList reads each intake package's imports with go list
 //ci:builds packages/envoy ./cmd/intake-receiver TestTheReceiverImportsNoCIStoreOrGitHubClient goList reads the receiver's dependencies with go list -deps
 //ci:builds packages/envoy ./cmd/listener TestTheListenerImportsNoIntakePackage goList reads the listener's dependencies with go list -deps
 
@@ -60,25 +60,20 @@ func internalUnder(importPath, dir string) bool {
 func TestTheProcessorsPackagesImportNoInternalCipherOrDispatchPackage(t *testing.T) {
 	t.Parallel()
 	lines := goList(t, "-f", `{{.ImportPath}}{{range .Imports}},{{.}}{{end}}`, "./internal/intake/...", "./cmd/intake-...")
-	listed := 0
 	for _, line := range lines {
 		fields := strings.Split(line, ",")
-		listed++
 		for _, imported := range fields[1:] {
 			if internalUnder(imported, "cipher") || internalUnder(imported, "dispatch") {
 				t.Errorf("%s imports %s, a package of Cipher's or Dispatch's internals", fields[0], imported)
 			}
 		}
 	}
-	for _, program := range []string{"cmd/intake-receiver", "cmd/intake-processor"} {
+	for _, program := range []string{"cmd/intake-receiver", "cmd/intake-processor", "cmd/intake-hooks"} {
 		if !slices.ContainsFunc(lines, func(line string) bool {
 			return strings.HasPrefix(line, envoyModule+"/"+program+",") || line == envoyModule+"/"+program
 		}) {
 			t.Errorf("go list named no %s, so the rule did not read it", program)
 		}
-	}
-	if listed == 0 {
-		t.Fatal("go list named no intake package")
 	}
 }
 

@@ -56,10 +56,12 @@ func TestTheAdminPortServesAHooksDeliveryPageAsGitHubAnsweredIt(t *testing.T) {
 	rig := proctest.NewRig(t)
 	// The processor's two broker tokens, each for one of the rig's audiences: the pod token it
 	// enrolls with, and the exchange token its Dispatch credential trades.
+	podTokenValue := cipher.MintAccountPodToken(t, account, "intake-admin-test-pod", time.Hour)
 	podToken := filepath.Join(directory, "pod-token")
-	require.NoError(t, os.WriteFile(podToken, []byte(cipher.MintAccountPodToken(t, account, "intake-admin-test-pod", time.Hour)), 0o600))
+	require.NoError(t, os.WriteFile(podToken, []byte(podTokenValue), 0o600))
+	exchangeTokenValue := cipher.MintSubjectToken(t, account, "intake-admin-test-pod")
 	exchangeToken := filepath.Join(directory, "exchange-token")
-	require.NoError(t, os.WriteFile(exchangeToken, []byte(cipher.MintSubjectToken(t, account, "intake-admin-test-pod")), 0o600))
+	require.NoError(t, os.WriteFile(exchangeToken, []byte(exchangeTokenValue), 0o600))
 	hookFile := filepath.Join(directory, "hooks.json")
 	encoded, err = json.Marshal(struct {
 		Hooks hooks.List `json:"hooks"`
@@ -129,12 +131,19 @@ func TestTheAdminPortServesAHooksDeliveryPageAsGitHubAnsweredIt(t *testing.T) {
 	require.True(t, roots.AppendCertsFromPEM([]byte(cipher.GitHubCA())))
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
 	t.Cleanup(transport.CloseIdleConnections)
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, cipher.GitHubURL()+"/app/hook/deliveries?cursor=first-page&per_page=2", nil)
-	require.NoError(t, err)
-	const processorCredential = "example-processor-credential-not-an-app-token"
-	request.Header.Set("Authorization", "Bearer "+processorCredential)
-	answer, err := (&http.Client{Transport: transport}).Do(request)
-	require.NoError(t, err)
-	require.NoError(t, answer.Body.Close())
-	require.Equal(t, http.StatusUnauthorized, answer.StatusCode)
+	for _, cred := range []struct {
+		name  string
+		token string
+	}{
+		{"pod token", podTokenValue},
+		{"exchange token", exchangeTokenValue},
+	} {
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, cipher.GitHubURL()+"/app/hook/deliveries?cursor=first-page&per_page=2", nil)
+		require.NoError(t, err)
+		request.Header.Set("Authorization", "Bearer "+cred.token)
+		answer, err := (&http.Client{Transport: transport}).Do(request)
+		require.NoError(t, err)
+		require.NoError(t, answer.Body.Close())
+		require.Equal(t, http.StatusUnauthorized, answer.StatusCode, "the processor's own %s reached GitHub around Cipher", cred.name)
+	}
 }

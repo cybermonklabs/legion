@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/ecdsa"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -94,7 +95,7 @@ func (e *podEnrollment) run(ctx context.Context, logger *slog.Logger) {
 				}
 			}
 		}
-		wait := backoff
+		var wait time.Duration
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -103,6 +104,7 @@ func (e *podEnrollment) run(ctx context.Context, logger *slog.Logger) {
 				logger.Error("processor Cipher enrollment unavailable", "error", err)
 				logged = true
 			}
+			wait = enrollmentRetryWait(err, backoff)
 			backoff = min(2*backoff, github.MaxRetry)
 		} else {
 			logged = false
@@ -117,4 +119,16 @@ func (e *podEnrollment) run(ctx context.Context, logger *slog.Logger) {
 		case <-timer.C:
 		}
 	}
+}
+
+// enrollmentRetryWait is how long the enrollment waits before it tries again after err: its own
+// backoff, or, where the broker answered 503 and asked for a wait (cipherclient.APIError.RetryAfter,
+// which it asks for while it cannot read the key set of the token's issuer), at least that wait, so
+// the broker is not called again sooner than it asked.
+func enrollmentRetryWait(err error, backoff time.Duration) time.Duration {
+	var refused *cipherclient.APIError
+	if errors.As(err, &refused) {
+		return max(backoff, refused.RetryAfter)
+	}
+	return backoff
 }

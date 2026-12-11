@@ -60,15 +60,18 @@ func (l *Lease) Take(ctx context.Context) (bool, error) {
 
 func (l *Lease) take(ctx context.Context, renewing bool) (bool, error) {
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return false, cancellationError(ctx, err)
 	}
 	now := l.config.Clock.Now()
 	if renewing && (l.revision == 0 || !now.Before(l.deadline)) {
 		return false, nil
 	}
-	entry, _, err := bus.Bounded(ctx, nil, func() (nats.KeyValueEntry, error) {
+	entry, answered, err := bus.Bounded(ctx, nil, func() (nats.KeyValueEntry, error) {
 		return l.config.State.Get(Key(l.config.Name))
 	})
+	if !answered {
+		return false, cancellationError(ctx, err)
+	}
 	var last uint64
 	if err == nil {
 		var current value
@@ -91,15 +94,18 @@ func (l *Lease) take(ctx context.Context, renewing bool) (bool, error) {
 		return false, err
 	}
 	var revision uint64
-	revision, _, err = bus.Bounded(ctx, nil, func() (uint64, error) {
+	revision, answered, err = bus.Bounded(ctx, nil, func() (uint64, error) {
 		if err := ctx.Err(); err != nil {
-			return 0, err
+			return 0, cancellationError(ctx, err)
 		}
 		if last == 0 {
 			return l.config.State.Create(Key(l.config.Name), data)
 		}
 		return l.config.State.Update(Key(l.config.Name), data, last)
 	})
+	if !answered {
+		return false, cancellationError(ctx, err)
+	}
 	if errors.Is(err, nats.ErrKeyExists) {
 		return false, nil
 	}
@@ -111,26 +117,38 @@ func (l *Lease) take(ctx context.Context, renewing bool) (bool, error) {
 	return l.config.Clock.Now().Before(deadline), nil
 }
 
+var errWorkFinished = errors.New("intake lease: work finished")
+
+// Only context-generated cancellations carry completion's marker. An answered
+// storage call's error, even context.Canceled, must never pass through here.
+func cancellationError(ctx context.Context, err error) error {
+	if err == context.Canceled && context.Cause(ctx) == errWorkFinished {
+		return errWorkFinished
+	}
+	return err
+}
+
 // Run takes the lease and runs work under it, renewing every third of its term.
 // Loss, an expired renewal or a failed renewal cancels work before returning.
+// Completion cancels the renewal without adding that cancellation to work's result.
 // Work must pass its context into every operation it starts.
 func (l *Lease) Run(ctx context.Context, work func(context.Context) error) (bool, error) {
 	taken, err := l.Take(ctx)
 	if err != nil || !taken {
 		return taken, err
 	}
-	running, cancel := context.WithCancel(ctx)
-	defer cancel()
+	running, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	l.mu.Lock()
 	deadline := l.deadline
 	l.mu.Unlock()
-	expiry := l.config.Clock.AfterFunc(max(0, deadline.Sub(l.config.Clock.Now())), cancel)
+	expiry := l.config.Clock.AfterFunc(max(0, deadline.Sub(l.config.Clock.Now())), func() { cancel(nil) })
 	defer expiry.Stop()
 	done := make(chan error, 1)
 	go func() {
 		for {
 			if err := l.config.Clock.Sleep(running, l.config.Term/3); err != nil {
-				done <- nil
+				done <- cancellationError(running, err)
 				return
 			}
 			l.mu.Lock()
@@ -138,7 +156,7 @@ func (l *Lease) Run(ctx context.Context, work func(context.Context) error) (bool
 			deadline := l.deadline
 			l.mu.Unlock()
 			if err != nil || !renewed {
-				cancel()
+				cancel(nil)
 				if err == nil {
 					err = errors.New("intake lease: lost " + Key(l.config.Name))
 				}
@@ -149,8 +167,12 @@ func (l *Lease) Run(ctx context.Context, work func(context.Context) error) (bool
 		}
 	}()
 	err = work(running)
-	cancel()
-	return true, errors.Join(err, <-done)
+	cancel(errWorkFinished)
+	renewalErr := <-done
+	if renewalErr == errWorkFinished {
+		renewalErr = nil
+	}
+	return true, errors.Join(err, renewalErr)
 }
 
 // Release expires only the revision this instance holds. A successor's lease

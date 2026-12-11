@@ -311,7 +311,7 @@ func TestTheProcessorLeavesHalfOfEachInstallation(t *testing.T) {
 
 // The reads, the reconcile and the sweep share each installation's backoff (R10): the reads meet a
 // 429 with Retry-After, the reconcile meets a secondary rate limit, and then the reads meet one,
-// each answered from GitHub's captured answers, and no caller of the installation calls before the
+// each answered from the rate-limit fixtures, and no caller of the installation calls before the
 // time GitHub named. A rate limit the sweep meets, kept in backoff.app, holds each call of the App's
 // JSON Web Token, the sweep's own and every other caller's, beside the installation's backoff.
 func TestTheReadsTheReconcileAndTheSweepShareOneBackoff(t *testing.T) {

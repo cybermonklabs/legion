@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -112,7 +113,10 @@ var checkKinds = map[string]checkClass{
 	"search_records.search_records_status_check":                               words("api.SearchRecordStatuses", goWords(&api.SearchRecordStatuses), false),
 	"search_text_versions.search_text_versions_body_from_check":                words("textversions.BodySources", goWords(&textversions.BodySources), false),
 	"search_text_versions.search_text_versions_kind_check":                     words("textversions.ItemKinds", goWords(&textversions.ItemKinds), false),
-	"spec_check_run_reads.spec_check_run_reads_outcome_check":                  words("specresults.ReadOutcomes", goWords(&specresults.ReadOutcomes), false),
+	"server_process_ci_loops.server_process_ci_loops_ci_loops_check": words("processes.CILoopsDispatch and processes.CILoopsIntake", func() []string {
+		return []string{processes.CILoopsDispatch, processes.CILoopsIntake}
+	}, false),
+	"spec_check_run_reads.spec_check_run_reads_outcome_check": words("specresults.ReadOutcomes", goWords(&specresults.ReadOutcomes), false),
 	"word_questions.word_questions_source_check": reserving(
 		words("store.WordQuestionSources", goWords(&store.WordQuestionSources), false),
 		"Migration 20261119050003 reserves event for event classification; RecordDefineUse is the only writer and writes define.", "event"),

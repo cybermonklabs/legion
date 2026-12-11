@@ -11,8 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/intake/intaketest"
-	"github.com/sjawhar/envoy/internal/intake/proctest"
+	"github.com/sjawhar/envoy/internal/cistore"
 )
 
 var updateGoldens = flag.Bool("update", false, "update golden files")
@@ -32,18 +31,40 @@ const settlementGolden = "testdata/settlement.golden.json"
 // TestTheProcessorsSettlementDecodesAsAChecksFact in the daemon's internal/intake).
 func TestEveryReaderOfTheSettlementDecodesTheFieldsItReads(t *testing.T) {
 	t.Parallel()
-	rig := stateRig(t)
-	d := githubDelivery{event: ciEvent, id: "a1d2c3e4-0000-4000-8000-000000001301", body: intaketest.GitHubFixture(t, ciFixture)}
-	h := ciHead(t, d)
-	requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the check run")
-	rig.StartProcessor(t, proctest.ProcessorSetup{Fold: true})
-	settled := awaitSettlements(t, rig, h, 1)[0]
+	w := newWindowRig(t)
+	w.start(t, "settlement-golden", "", false)
+
+	// Keep one check running while recording distinct failed and cancelled checks so the hosted
+	// fold advances Generation naturally through cistore.sealRecord without settling early.
+	w.observe(t, windowCheck("build", 1000001, "", "2026-12-10T12:00:00Z", ""))
+	w.observe(t, windowCheck("lint", 1000002, "failure", "2026-12-10T12:00:01Z", ""))
+	w.observe(t, windowCheck("smoke", 1000003, "cancelled", "2026-12-10T12:00:02Z", ""))
+	require.Empty(t, settlementsOf(t, w.rig, windowHeadOf), "the head settled while build was still running")
+	w.observe(t, windowCheck("build", 1000001, "success", "2026-12-10T12:00:03Z", ""))
+
+	w.until(t, "the head to settle with all three runs", func() bool {
+		return len(settlementsOf(t, w.rig, windowHeadOf)) == 1
+	})
+	settled := settlementsOf(t, w.rig, windowHeadOf)[0]
 	require.NoError(t, settled.Validate(), "the processor's settlement is no valid envelope")
 	var payload map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal([]byte(settled.Payload), &payload), "the settlement's payload is no JSON object")
 	for _, field := range []string{"kind", "repo", "number", "sha", "check_runs", "generation", "snapshot", "failed", "cancelled", "skipped"} {
 		require.Contains(t, payload, field, "the settlement's payload has no %s", field)
 	}
+	var summary cistore.Summary
+	require.NoError(t, json.Unmarshal([]byte(settled.Payload), &summary))
+	require.Equal(t, []cistore.CheckRunRef{
+		{Name: "build", ID: 1000001, Conclusion: "success"},
+		{Name: "lint", ID: 1000002, Conclusion: "failure"},
+		{Name: "smoke", ID: 1000003, Conclusion: "cancelled"},
+	}, summary.CheckRuns)
+	require.Equal(t, uint64(3), summary.Generation)
+	require.NotEmpty(t, summary.Snapshot)
+	require.Equal(t, 1, summary.Failed.Count)
+	require.Equal(t, []string{"lint"}, summary.Failed.Checks)
+	require.Equal(t, 1, summary.Cancelled.Count)
+	require.Equal(t, []string{"smoke"}, summary.Cancelled.Checks)
 
 	// The identities each publish mints afresh, made fixed so the golden holds every other byte.
 	settled.EventID, settled.SourceEventID, settled.TraceID = "event-id", "source-event-id", "trace-id"

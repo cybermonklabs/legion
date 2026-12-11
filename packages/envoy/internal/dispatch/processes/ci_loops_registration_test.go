@@ -57,6 +57,7 @@ func TestTheCILoopsRegistrationNamesTheLiveProcessesThatRunTheLoops(t *testing.T
 			t.Parallel()
 			database := sc.open(t)
 			if sc.upgraded {
+				processestest.SetMainProcessHeartbeat(t, database, time.Hour)
 				if _, found := ciLoopsRow(t, database.Pool, processestest.MainProcessID); found {
 					t.Fatal("the migration backfilled a CI loops row for main's process")
 				}
@@ -93,22 +94,19 @@ func TestTheCILoopsRegistrationNamesTheLiveProcessesThatRunTheLoops(t *testing.T
 			ageHeartbeat(t, database, earlier, LiveWindow+time.Second)
 			requireRunners(t, database, "the earlier build's row lapsed")
 
-			// A heartbeat that finds its row gone writes it again as it registered it.
+			// A heartbeat that finds its row gone writes it again as it registered it and commits.
+			stopped.stop()
+			<-stopped.stopped
 			if _, err := database.Pool.Exec(ctx, deregisterStatement, stopped.ID); err != nil {
 				t.Fatal(err)
 			}
-			rolledBack(t, database, func(tx pgx.Tx) {
-				if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
-					t.Fatal(err)
-				}
-				if refusal, err := admit(ctx, tx, stopped.ID, stopped.instance); refusal != nil || err != nil {
-					t.Fatalf("admit again: %v, %v", refusal, err)
-				}
-				if loops, found := ciLoopsRow(t, tx, stopped.ID); !found || loops != CILoopsIntake {
-					t.Errorf("a rejoining process's CI loops row = %q, %t; want %s", loops, found, CILoopsIntake)
-				}
-			})
-
+			if refusal, err := stopped.renew(ctx); refusal != nil || err != nil {
+				t.Fatalf("renew after row deletion: %v, %v", refusal, err)
+			}
+			if loops, found := ciLoopsRow(t, database.Pool, stopped.ID); !found || loops != CILoopsIntake {
+				t.Errorf("a rejoining process's CI loops row = %q, %t; want %s", loops, found, CILoopsIntake)
+			}
+			requireRunners(t, database, "after an intake process rejoined via heartbeat renewal")
 			pruned, err := registerInstance(t, database, Instance{Commit: "pruned", SigningKeys: fingerprints(t, processestest.MainProcessSigningKey), CILoops: CILoopsIntake, Clock: held})
 			if err != nil {
 				t.Fatal(err)

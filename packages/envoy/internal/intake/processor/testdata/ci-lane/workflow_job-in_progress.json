@@ -16,8 +16,22 @@
     "completed_at": null,
     "name": "build",
     "steps": [
-      {"name": "Set up job", "status": "completed", "conclusion": "success", "number": 1, "started_at": "2026-12-10T08:00:07Z", "completed_at": "2026-12-10T08:00:09Z"},
-      {"name": "Run tests", "status": "in_progress", "conclusion": null, "number": 2, "started_at": "2026-12-10T08:00:09Z", "completed_at": null}
+      {
+        "name": "Set up job",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 1,
+        "started_at": "2026-12-10T08:00:07Z",
+        "completed_at": "2026-12-10T08:00:09Z"
+      },
+      {
+        "name": "Run tests",
+        "status": "in_progress",
+        "conclusion": null,
+        "number": 2,
+        "started_at": "2026-12-10T08:00:09Z",
+        "completed_at": null
+      }
     ],
     "check_run_url": "https://api.example.invalid/repos/example-owner/example-repo/check-runs/9007199254740993",
     "labels": [],
@@ -30,8 +44,8 @@
     "id": 9007199254740997,
     "name": "example-repo",
     "full_name": "example-owner/example-repo",
-    "owner": {"login": "example-owner", "id": 1000001, "type": "Organization"}
+    "owner": { "login": "example-owner", "id": 1000001, "type": "Organization" }
   },
-  "organization": {"login": "example-owner", "id": 1000001},
-  "sender": {"login": "example-sender", "id": 1000002, "type": "User"}
+  "organization": { "login": "example-owner", "id": 1000001 },
+  "sender": { "login": "example-sender", "id": 1000002, "type": "User" }
 }

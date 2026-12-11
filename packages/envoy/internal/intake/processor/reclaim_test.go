@@ -478,6 +478,11 @@ func TestTheReclaimReadsEachRecordFromTheLeader(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, msgs, 1)
 	require.NoError(t, msgs[0].AckSync(natsgo.Context(t.Context())))
+	testwait.Until(t, "the interest stream to drop the acknowledged delivery", func() (uint64, bool) {
+		info, err := rig.JS.StreamInfo(bus.IntakeDeliveriesStream)
+		require.NoError(t, err)
+		return info.State.Msgs, info.State.Msgs == 0
+	})
 	close(release)
 	got := testwait.Receive(t, "the reclaim after the delivery was held and acknowledged", done)
 	require.NoError(t, got.err)

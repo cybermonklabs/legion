@@ -579,8 +579,11 @@ func (h *harness) record() (cistore.State, uint64, bool) {
 func (h *harness) recordAt(number int64, sha string) (*cistore.State, uint64) {
 	h.t.Helper()
 	entry, err := h.ci.Get(cistore.Key(gitHubOwner, gitHubName, strconv.FormatInt(number, 10), sha))
-	if err != nil {
+	if errors.Is(err, nats.ErrKeyNotFound) {
 		return nil, 0
+	}
+	if err != nil {
+		h.t.Fatalf("read record for #%d @ %s: %v", number, sha, err)
 	}
 	var state cistore.State
 	if err := json.Unmarshal(entry.Value(), &state); err != nil {

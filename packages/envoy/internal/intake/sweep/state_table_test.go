@@ -1,3 +1,5 @@
+//go:build unix
+
 package sweep_test
 
 //ci:reads packages/envoy/internal/intake/github/testdata/ratelimit-* TestTheSweepStateTable fakeGitHub.answer reads the captured rate-limit answers

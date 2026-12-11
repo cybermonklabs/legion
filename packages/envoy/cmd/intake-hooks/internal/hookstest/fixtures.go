@@ -8,13 +8,14 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"strings"
 )
 
 // Handler serves two repository hook lists and one organization hook list.
 // Hello-World's two reference pages are deliberately swapped: the hook addressed
 // elsewhere is first, and the receiver hook is second, so missing a next link loses
 // a matching hook. The fixture bytes are unchanged; Link names this server instead.
-// Spoon-Knife has no hooks. Refuse names the repository that answers the captured 403.
+// Spoon-Knife has no hooks. Refuse names a repository ("owner/repo") or organization ("org") that answers its captured 403.
 func Handler(fixtures fs.FS, refuse string) (http.Handler, error) {
 	first, err := fs.ReadFile(fixtures, "repos-hooks-2.json")
 	if err != nil {
@@ -28,31 +29,51 @@ func Handler(fixtures fs.FS, refuse string) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	captured, err := fs.ReadFile(fixtures, "repos-hooks-403.txt")
+	readRefusal := func(name string) (http.Header, int, []byte, error) {
+		raw, err := fs.ReadFile(fixtures, name)
+		if err != nil {
+			return nil, 0, nil, err
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(raw)), nil)
+		if err != nil {
+			return nil, 0, nil, fmt.Errorf("read captured refusal %s: %w", name, err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, 0, nil, err
+		}
+		return resp.Header, resp.StatusCode, body, nil
+	}
+	repoHdr, repoCode, repoRefusal, err := readRefusal("repos-hooks-403.txt")
 	if err != nil {
 		return nil, err
 	}
-	response, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(captured)), nil)
-	if err != nil {
-		return nil, fmt.Errorf("read captured refusal: %w", err)
-	}
-	defer response.Body.Close()
-	refusal, err := io.ReadAll(response.Body)
+	orgHdr, orgCode, orgRefusal, err := readRefusal("orgs-hooks-403.txt")
 	if err != nil {
 		return nil, err
+	}
+	writeRefusal := func(w http.ResponseWriter, hdr http.Header, code int, body []byte) {
+		for key, values := range hdr {
+			w.Header()[key] = values
+		}
+		w.WriteHeader(code)
+		_, _ = w.Write(body)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if refuse != "" && r.URL.Path == "/repos/"+refuse+"/hooks" {
-			for key, values := range response.Header {
-				w.Header()[key] = values
+		if refuse != "" {
+			if strings.Contains(refuse, "/") && r.URL.Path == "/repos/"+refuse+"/hooks" {
+				writeRefusal(w, repoHdr, repoCode, repoRefusal)
+				return
 			}
-			w.WriteHeader(response.StatusCode)
-			_, _ = w.Write(refusal)
-			return
+			if !strings.Contains(refuse, "/") && r.URL.Path == "/orgs/"+refuse+"/hooks" {
+				writeRefusal(w, orgHdr, orgCode, orgRefusal)
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		scheme := "http"

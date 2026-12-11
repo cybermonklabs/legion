@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -41,15 +42,25 @@ func TestTheProcessorsSettlementDecodesInTheWindow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the window does not decode the processor's settlement: %v", err)
 	}
-	want := []cistore.CheckRunRef{{Name: "Octocoders-linter", ID: 1000001, Conclusion: "success"}}
-	if len(settlement.CheckRuns) != 1 || settlement.CheckRuns[0] != want[0] {
+	want := []cistore.CheckRunRef{
+		{Name: "build", ID: 1000001, Conclusion: "success"},
+		{Name: "lint", ID: 1000002, Conclusion: "failure"},
+		{Name: "smoke", ID: 1000003, Conclusion: "cancelled"},
+	}
+	if !slices.Equal(settlement.CheckRuns, want) {
 		t.Fatalf("the window read the check runs %+v, want %+v", settlement.CheckRuns, want)
 	}
 	var snapshot string
 	if err := json.Unmarshal(fields["snapshot"], &snapshot); err != nil || snapshot == "" || settlement.Snapshot != snapshot {
 		t.Fatalf("the window read the snapshot %q, want the payload's %q (%v)", settlement.Snapshot, snapshot, err)
 	}
-	if settlement.Generation != 0 || settlement.Failed.Count != 0 || settlement.Cancelled.Count != 0 {
-		t.Fatalf("the window read generation %d, %d failed and %d cancelled, want 0, 0 and 0", settlement.Generation, settlement.Failed.Count, settlement.Cancelled.Count)
+	if settlement.Generation != 3 {
+		t.Fatalf("the window read generation %d, want 3", settlement.Generation)
+	}
+	if settlement.Failed.Count != 1 || !slices.Equal(settlement.Failed.Checks, []string{"lint"}) {
+		t.Fatalf("the window read failed %+v, want count 1 [lint]", settlement.Failed)
+	}
+	if settlement.Cancelled.Count != 1 || !slices.Equal(settlement.Cancelled.Checks, []string{"smoke"}) {
+		t.Fatalf("the window read cancelled %+v, want count 1 [smoke]", settlement.Cancelled)
 	}
 }

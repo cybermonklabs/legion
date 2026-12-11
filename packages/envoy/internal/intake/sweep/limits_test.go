@@ -1,4 +1,9 @@
+//go:build unix
+
 package sweep_test
+
+//ci:reads packages/envoy/internal/intake/github/testdata/ratelimit-* TestASweepWaitsForRetryAfter captured reads the captured rate-limit answers
+//ci:reads packages/envoy/internal/intake/github/testdata/ratelimit-* TestASweepWaitsForTheRateLimitReset captured reads the captured rate-limit answers
 
 import (
 	"bufio"

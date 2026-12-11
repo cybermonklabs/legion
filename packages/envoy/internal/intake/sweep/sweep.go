@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/intake/hooks"
 	"github.com/sjawhar/envoy/internal/intake/lease"
+	"github.com/sjawhar/envoy/internal/redirects"
 )
 
 // Keep is how long GitHub keeps a hook's deliveries, past which a failed one is given up: a
@@ -140,6 +141,7 @@ type Sweeper struct {
 
 // New is the sweep config describes. It refuses a hook that is no App's webhook, since no other
 // sweep is built, and a config that lacks a part.
+// Redirects are refused; a 3xx remains the answer to the original operation.
 func New(config Config) (*Sweeper, error) {
 	if config.Hook.Kind != hooks.App || config.Hook.ID == "" {
 		return nil, fmt.Errorf("intake sweep: %s is no App's webhook, the one hook a sweep is built for", config.Hook)
@@ -159,7 +161,7 @@ func New(config Config) (*Sweeper, error) {
 	}
 	return &Sweeper{
 		config: config,
-		client: &http.Client{Transport: config.GitHub},
+		client: redirects.Refused(&http.Client{Transport: config.GitHub}),
 		logger: config.Logger.With("hook", HookLabel(config.Hook)),
 	}, nil
 }

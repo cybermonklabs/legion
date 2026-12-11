@@ -43,7 +43,7 @@ type Hook struct {
 	Owner string `json:"owner"`
 	// ID is GitHub's id of the hook, the webhook id, as X-GitHub-Hook-ID carries it: the key a
 	// stored delivery's hook is looked up by (Lookup) and a sweep's lease is named by.
-	// Parse refuses an id longer than 32 bytes.
+	// Parse refuses an empty id or one longer than 32 bytes.
 	ID string `json:"id"`
 	// AppID is an App's id, as X-GitHub-Hook-Installation-Target-ID carries it on a delivery of
 	// the App's webhook; empty for a repository's or an organization's hook. It never takes ID's
@@ -82,8 +82,8 @@ func (l List) Lookup(id string) (Hook, bool) {
 
 // Parse reads a hook list file's bytes: one JSON object {"hooks": [<hook>, ...]}, each member under
 // its name and no other, and nothing after it but white space. It refuses an entry of a kind Kinds
-// does not name, a hook id over 32 bytes, an App's entry with no app_id or no profile, or a
-// non-positive installation id, naming the entry.
+// does not name, an empty hook id or one over 32 bytes, an App's entry with no app_id or no profile,
+// or a non-positive installation id, naming the entry.
 func Parse(data []byte) (List, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -103,6 +103,8 @@ func Parse(data []byte) (List, error) {
 		switch {
 		case !slices.Contains(Kinds(), hook.Kind):
 			return nil, fmt.Errorf("intake hooks: entry %d of the hook list, %s, is of no kind a hook list names (%v)", i+1, hook, Kinds())
+		case hook.ID == "":
+			return nil, fmt.Errorf("intake hooks: entry %d of the hook list, %s, has no webhook id", i+1, hook)
 		case len(hook.ID) > hookIDLimit:
 			return nil, fmt.Errorf("intake hooks: entry %d of the hook list, %s, has a webhook id over %d bytes", i+1, hook, hookIDLimit)
 		case hook.Kind == App && hook.AppID == "":

@@ -470,8 +470,9 @@ func retirementPreservesAMarkedListenerRecord(t *testing.T) {
 	h.noSettlement(settlements, "after retiring the marked listener record")
 	h.advanceSummaryTo(readAt.Add(11 * time.Minute))
 	h.noSettlement(settlements, "past the marked retired episode's ten-minute ERROR")
-	if h.proofEpisodeErrors(request.Revision) != 0 || !after.Checks["merge-window"].MergeWindow {
-		t.Fatalf("the marked record's retired episode logged an ERROR or lost the mark:\n%s", h.loopLogs.String())
+	later, _, ok := h.record()
+	if !ok || h.proofEpisodeErrors(request.Revision) != 0 || !later.Checks["merge-window"].MergeWindow {
+		t.Fatalf("the marked record's retired episode logged an ERROR or lost the mark (present=%t, mark=%v):\n%s", ok, later.Checks["merge-window"].MergeWindow, h.loopLogs.String())
 	}
 	if got := h.verifyRequestWrites(writes); got != 2 {
 		t.Fatalf("request puts = %d, want the retired episode and its unproved successor", got)
@@ -884,7 +885,11 @@ func oneTakeUpRestoresTheSameSHA(t *testing.T) {
 	}
 	// Repair C's currentness reads are the reads' own calls (call=read), counted in the reads'
 	// budget, the reconcile's whole read its own (call=reconcile).
-	for _, line := range h.callLines(namedPullPath) {
+	pullCallLines := h.callLines(namedPullPath)
+	if len(pullCallLines) != 3 {
+		t.Fatalf("named-pull call lines = %d, want 3 (pull 7 retirement, pull 8 retirement, pull 7 take-up): %v", len(pullCallLines), pullCallLines)
+	}
+	for _, line := range pullCallLines {
 		if line["call"] != github.CallRead {
 			t.Fatalf("a currentness read was logged as call %v, want %s: %v", line["call"], github.CallRead, line)
 		}

@@ -5,6 +5,7 @@ package reads_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -126,7 +127,7 @@ func (r *rig) newCaller(loop reads.Loop, budget *reads.Budget, fake *proctest.Fa
 // newReads is a process's reads over budget, reaching fake.
 func (r *rig) newReads(budget *reads.Budget, fake *proctest.FakeGitHub, perSecond int) *reads.Reads {
 	r.t.Helper()
-	answers, err := reads.New(reads.Config{Open: r.open, GitHub: r.newCaller(reads.LoopReads, budget, fake, perSecond), Pulls: r.pulls,
+	answers, err := reads.New(reads.Config{Open: func() (reads.Writer, error) { return r.open() }, GitHub: r.newCaller(reads.LoopReads, budget, fake, perSecond), Pulls: r.pulls,
 		Budget: budget, Clock: r.clock, Logger: r.slogger()})
 	if err != nil {
 		r.t.Fatal(err)
@@ -171,14 +172,28 @@ func (r *rig) writeVerify(head contracts.CIHead) uint64 {
 
 // readPending reports whether head's read request is still in the bucket.
 func (r *rig) readPending(head contracts.CIHead) bool {
+	r.t.Helper()
 	_, err := r.ci.Get("read." + cistore.Key(head.Owner, head.Repo, head.Number, head.SHA))
-	return err == nil
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return false
+	}
+	if err != nil {
+		r.t.Fatalf("readPending(%+v): %v", head, err)
+	}
+	return true
 }
 
 // verifyPending reports whether head's verify request is still in the bucket.
 func (r *rig) verifyPending(head contracts.CIHead) bool {
+	r.t.Helper()
 	_, err := r.ci.Get(verifyRequestKey(head))
-	return err == nil
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return false
+	}
+	if err != nil {
+		r.t.Fatalf("verifyPending(%+v): %v", head, err)
+	}
+	return true
 }
 
 // awaitListed waits until the reads' watch of the verify requests lists each of heads.
@@ -225,6 +240,14 @@ func (r *rig) readStarts(heads ...contracts.CIHead) []string {
 // runPathOf is the path of head's check runs.
 func runPathOf(head contracts.CIHead) string {
 	return "/repos/" + head.Owner + "/" + head.Repo + "/commits/" + head.SHA + "/check-runs"
+}
+
+func suitePathOf(head contracts.CIHead) string {
+	return "/repos/" + head.Owner + "/" + head.Repo + "/commits/" + head.SHA + "/check-suites"
+}
+
+func statusPathOf(head contracts.CIHead) string {
+	return "/repos/" + head.Owner + "/" + head.Repo + "/commits/" + head.SHA + "/statuses"
 }
 
 // holder holds the GitHub requests of the paths a test names until it lets each go, and counts

@@ -7,4 +7,4 @@ body: |-
   any upstream request; this change does not widen the production proxy's policy.
 time: 2026-12-09T19:13:31Z
 custom:
-    Issue: broker-rig-airlock
+  Issue: pr7752

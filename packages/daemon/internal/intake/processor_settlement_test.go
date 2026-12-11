@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // The settled checks envelope webhook intake's processor published, which Envoy's test writes
@@ -43,7 +45,30 @@ func TestTheProcessorsSettlementDecodesAsAChecksFact(t *testing.T) {
 	if len(unread) != 0 {
 		t.Fatalf("the daemon left fields of the processor's settlement unread: %q", unread)
 	}
-	if fact == nil {
-		t.Fatal("the processor's settlement decodes to no fact")
+	checks, ok := fact.(PullRequestChecks)
+	if !ok {
+		t.Fatalf("the processor's settlement decoded to %T, want PullRequestChecks", fact)
+	}
+	var snapshot string
+	if err := json.Unmarshal(fields["snapshot"], &snapshot); err != nil || snapshot == "" {
+		t.Fatalf("the settlement's snapshot: %q (%v)", snapshot, err)
+	}
+	wantRuns := []record.AttemptRun{
+		{Name: "build", ID: 1000001, GitHubConclusion: "success"},
+		{Name: "lint", ID: 1000002, GitHubConclusion: "failure"},
+		{Name: "smoke", ID: 1000003, GitHubConclusion: "cancelled"},
+	}
+	want := PullRequestChecks{
+		Repo:       "example-org/example-repo",
+		Number:     42,
+		HeadSHA:    "abcdef1234567890abcdef1234567890abcdef12",
+		CheckRuns:  wantRuns,
+		Generation: 3,
+		Snapshot:   snapshot,
+		Failing:    []string{"lint"},
+		Cancelled:  []string{"smoke"},
+	}
+	if !reflect.DeepEqual(checks, want) {
+		t.Fatalf("the daemon decoded %+v, want %+v", checks, want)
 	}
 }

@@ -14,12 +14,12 @@
     "check_run_url": "https://api.example.invalid/repos/example-owner/example-repo/check-runs/9007199254740999",
     "labels": ["ubuntu-latest"]
   },
-  "deployment": {"id": 1000004, "environment": "production"},
+  "deployment": { "id": 1000004, "environment": "production" },
   "repository": {
     "id": 9007199254740997,
     "name": "example-repo",
     "full_name": "example-owner/example-repo",
-    "owner": {"login": "example-owner", "id": 1000001, "type": "Organization"}
+    "owner": { "login": "example-owner", "id": 1000001, "type": "Organization" }
   },
-  "sender": {"login": "example-sender", "id": 1000002, "type": "User"}
+  "sender": { "login": "example-sender", "id": 1000002, "type": "User" }
 }

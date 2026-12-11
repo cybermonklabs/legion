@@ -23,6 +23,7 @@ go_test(
     name = "reconcile_test",
     srcs = [
         "caps_test.go",
+        "pagination_test.go",
         "reconcile_test.go",
     ],
     data = glob(["testdata/**"]) + [

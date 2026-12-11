@@ -66,6 +66,7 @@ The body of `raw-page1.txt` (everything after the blank line) is this file.
    It writes a token of the subject for the audience `dispatch` to the file:
 
    ```sh
+   mkdir -p "$d/run/home" "$d/run/web"
    env -i PATH=/usr/bin:/bin HOME="$d/run/home" "$d/bin/dev-oidc-issuer" \
      --token dispatch=system:serviceaccount:intake:intake-processor="$d/run/sa-token"
    # dev-oidc-issuer: issuer listening url=http://127.0.0.1:59909

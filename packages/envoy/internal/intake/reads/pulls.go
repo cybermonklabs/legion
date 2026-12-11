@@ -70,20 +70,31 @@ func (p *Pulls) Delivered(owner, repo string, pull Pull) {
 	p.rows[key][pull.Number] = pull
 }
 
-// DeliveredPayload writes the row a pull_request delivery's payload names: its repository, its
-// number, its state and its head commit. A payload that names none of them writes nothing.
-func (p *Pulls) DeliveredPayload(payload map[string]any) {
+// PullOf reads the repository and pull-request state a pull_request delivery's payload names.
+// A payload that names no valid pull request returns an empty Pull.Number.
+func PullOf(payload map[string]any) (owner, repo string, result Pull) {
 	pull, _ := payload["pull_request"].(map[string]any)
 	repository, _ := payload["repository"].(map[string]any)
 	fullName, _ := repository["full_name"].(string)
 	owner, repo, ok := strings.Cut(fullName, "/")
 	if pull == nil || !ok {
-		return
+		return "", "", Pull{}
+	}
+	number := jsonNumber(pull["number"])
+	if number == "" {
+		return "", "", Pull{}
 	}
 	head, _ := pull["head"].(map[string]any)
 	sha, _ := head["sha"].(string)
 	state, _ := pull["state"].(string)
-	p.Delivered(owner, repo, Pull{Number: jsonNumber(pull["number"]), Open: state == "open", SHA: sha})
+	return owner, repo, Pull{Number: number, Open: state == "open", SHA: sha}
+}
+
+// DeliveredPayload writes the row a pull_request delivery's payload names: its repository, its
+// number, its state and its head commit. A payload that names none of them writes nothing.
+func (p *Pulls) DeliveredPayload(payload map[string]any) {
+	owner, repo, pull := PullOf(payload)
+	p.Delivered(owner, repo, pull)
 }
 
 // Pull answers the row of owner/repo's pull request number. An in-memory record is always

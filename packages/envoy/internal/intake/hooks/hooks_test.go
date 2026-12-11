@@ -79,3 +79,53 @@ func TestInstallationIDsMustBePositiveInt64(t *testing.T) {
 		})
 	}
 }
+
+func TestAListWithNoWebhookIDIsRefusedWhole(t *testing.T) {
+	t.Parallel()
+	for _, kind := range Kinds() {
+		for _, row := range []struct {
+			name, id string
+			omitted  bool
+		}{
+			{name: "omitted", omitted: true},
+			{name: "empty"},
+			{name: "zero", id: "0"},
+			{name: "negative", id: "-1"},
+			{name: "nonnumeric", id: "example-hook"},
+			{name: "untrimmed", id: " "},
+			{name: "at cap", id: strings.Repeat("h", 32)},
+		} {
+			t.Run(string(kind)+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				entries := List{
+					{Kind: Organization, Owner: "example-first", ID: "123", Profile: "example-first-hook"},
+					{Kind: kind, Owner: "example-owner", ID: row.id, AppID: "456", Profile: "example-hook"},
+				}
+				second := map[string]any{
+					"kind": kind, "owner": entries[1].Owner, "app_id": entries[1].AppID, "profile": entries[1].Profile,
+				}
+				if !row.omitted {
+					second["id"] = row.id
+				}
+				data, err := json.Marshal(map[string]any{"hooks": []any{entries[0], second}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := Parse(data)
+				if row.id != "" {
+					if err != nil || !reflect.DeepEqual(got, entries) {
+						t.Fatalf("Parse = (%v, %v), want the nonempty IDs unchanged: %v", got, err, entries)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), "entry 2") ||
+					!strings.Contains(err.Error(), entries[1].String()) {
+					t.Errorf("Parse error = %v, want a refusal naming entry 2 and %s", err, entries[1])
+				}
+				if got != nil {
+					t.Errorf("a refused list returned entries: %v", got)
+				}
+			})
+		}
+	}
+}
