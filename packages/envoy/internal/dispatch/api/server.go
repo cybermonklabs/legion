@@ -751,10 +751,11 @@ type RouteMux interface {
 // Wait joins detached work, the hub, live sockets and their subscriptions, the relay and the test
 // hooks' listener, and stops the results reads' hour loop without flushing it. Call Wait after
 // lifetime is cancelled and the initial HTTP drain wait ends, before closing the database pool.
-// Once HTTP has fully drained, call FlushCIParity, then WaitDetached to join work requests started
-// after Wait returned, before closing the pool.
-// If shutdown abandons the HTTP drain instead, call LogCIParityIncomplete once after Wait,
-// without flushing counts or joining work that unfinished requests may still start.
+// Once HTTP has fully drained, call AfterDrain, before closing the pool: it logs the hour's
+// remaining parity counts and then joins detached work, including work requests started after
+// Wait returned. If shutdown abandons the HTTP drain instead, call LogCIParityIncomplete once
+// after Wait, in place of AfterDrain, without flushing counts or joining work that unfinished
+// requests may still start.
 // ArmExit sets the deadline for agent subscriptions and queued publishes before the server
 // drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
@@ -766,9 +767,8 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	s := register(mux, lifetime, deps)
 	return Background{
 		Wait:                  s.waitBackground,
-		FlushCIParity:         s.ciParity.flush,
+		AfterDrain:            s.afterDrain,
 		LogCIParityIncomplete: s.ciParity.incomplete,
-		WaitDetached:          s.detached.Wait,
 		ArmExit:               s.natsExit.arm,
 		ResumeDeliveries:      s.resumeOwedDeliveries,
 		EventHead:             s.eventFeedHead,
@@ -782,15 +782,12 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 type Background struct {
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
-	// FlushCIParity logs the remaining hourly counts after HTTP has fully drained.
-	FlushCIParity func()
+	// AfterDrain is the after-drain step Register describes, for shutdown (afterDrain).
+	AfterDrain func()
 	// LogCIParityIncomplete emits the unknown-interval WARN instead of final counts when
 	// shutdown abandons the HTTP drain. Call it once after Wait, with the registered process
 	// identity and the shutdown's reason. It waits for no unfinished request or recorder.
 	LogCIParityIncomplete func(instance, reason string)
-	// WaitDetached joins keyed handlers, deliveries and other work detached from requests,
-	// including work started after Wait returned. Call it after HTTP has fully drained.
-	WaitDetached func()
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
 	// Call it once, before draining HTTP.
 	ArmExit func(time.Time)
@@ -841,6 +838,16 @@ func (s *server) waitBackground() {
 	if s.testHooks != nil {
 		s.testHooks.wait()
 	}
+}
+
+// afterDrain logs the hour's remaining parity counts and then joins detached work (keyed
+// handlers, deliveries and other work detached from requests), including work requests started
+// after Wait returned. Shutdown calls it once HTTP has fully drained, when every read has counted
+// its outcome, and before closing the pool that work uses. The counts come first because the join
+// can outlast shutdown, which stops waiting for it once the database stops answering.
+func (s *server) afterDrain() {
+	s.ciParity.flush()
+	s.detached.Wait()
 }
 
 // detachedFrom is ctx for work a request hands to the server's background work (detached.Go),

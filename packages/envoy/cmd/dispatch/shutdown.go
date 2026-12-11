@@ -88,12 +88,12 @@ const httpDrainBeforeDocuments = stopGrace - shutdownExitReserve - documentShutd
 const silentProbes = 3
 
 // drainPollInterval is how often the last phase asks whether the requests in flight and the
-// connections in use are done, and a deployment's pause between the health probes waitUntilIdle,
-// waitUntilDone and closePool run (shutdownProbes); a test process's pause is shorter.
+// connections in use are done, and a deployment's pause between the health probes waitUntilIdle
+// and joinUnlessSilent run (shutdownProbes); a test process's pause is shorter.
 const drainPollInterval = 250 * time.Millisecond
 
-// silenceBounds sets the health-probe timeout, pause and clock for waitUntilIdle, waitUntilDone
-// and closePool as they detect a database that has stopped answering. probeTimeout bounds each
+// silenceBounds sets the health-probe timeout, pause and clock for waitUntilIdle and
+// joinUnlessSilent as they detect a database that has stopped answering. probeTimeout bounds each
 // probe, and pause is the wait between probes. clock times the probes and the pauses.
 // store.Pool.HealthyOn arms the store's own probe bound on the same clock. shutdownProbes names
 // every field for each process: deployments use store.HealthProbeTimeout and drainPollInterval
@@ -101,9 +101,10 @@ const drainPollInterval = 250 * time.Millisecond
 // on the wall clock, so a test whose database stops answering waits out silentProbes before exit.
 // probeTimeout can only shorten a probe: HealthyOn derives the store's deadline from its context,
 // so a shorter context ends the probe sooner, and none waits past the store's bound.
-// Two tests use a clocktest.Fake with production's probe and pause: closePool's row
-// (TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering), and the stop with the
-// database unanswering, on the fake its other waits run on
+// Three tests use a clocktest.Fake with production's probe and pause: closePool's row
+// (TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering), the late join's row
+// whose database stops answering (TestShutdownFlushesParityAfterHTTPDrainAndJoinsLateDetachedWork),
+// and the stop with the database unanswering, on the fake its other waits run on
 // (TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget).
 type silenceBounds struct {
 	clock               clock.Clock
@@ -131,19 +132,19 @@ func shutdownProbes(probe time.Duration) silenceBounds {
 // included.
 var processStarted = time.Now()
 
-// afterDrainHooks records complete parity counts after HTTP drains, or the unknown interval
-// when that drain is abandoned, and joins late detached work only on the drained path.
-// waitBackground stops and joins the hour loop earlier without flushing its remainder. Once
-// waitUntilIdle sees actual HTTP producer completion, flushParity logs that remainder, including
-// late comparisons, once; waitDetached then joins late detached work before the pool closes.
-// If database silence abandons the HTTP drain, incompleteParity emits one count-free WARN instead.
-// It adds no wait for unfinished HTTP producers or recorders and changes neither the
-// database-silence exit timing nor unrelated shutdown diagnostics.
-// Its zero value has no work to do.
+// afterDrainHooks is the api server's work once shutdown has waited for HTTP to drain, one hook
+// for each way that wait ends. drained runs once waitUntilIdle has seen every request answered
+// and no connection in use, before the wait for the outbox, deregistration and the pool's close:
+// in production api.Background.AfterDrain, which logs the hour's remaining parity counts and then
+// joins detached work that requests started after waitBackground returned. Shutdown joins it by
+// joinUnlessSilent's rule, so a database that stops answering during that join ends shutdown
+// with drained still running and the pool left open for it. abandoned runs instead, with the
+// reason, when the database stopped answering before HTTP drained: in production
+// api.Background.LogCIParityIncomplete, which logs that the hour's remaining counts are unknown
+// and waits for nothing.
 type afterDrainHooks struct {
-	flushParity      func()
-	incompleteParity func(reason string)
-	waitDetached     func()
+	drained   func()
+	abandoned func(reason string)
 }
 
 // serveUntilStopped serves on listener until ctx ends, then stops Dispatch (shutdown, with
@@ -221,8 +222,9 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 // once GitHub answered, with its message acknowledged all the same. A hold's finalizer has already
 // released its hold before waitIntakes returns.
 // The database pool closes once every request has answered and no connection of the shared,
-// document-rooms or room-appends pool is in use. At that point afterDrain flushes the final parity
-// counts before joining any detached work started after waitBackground returned. Only then does
+// document-rooms or room-appends pool is in use. At that point afterDrain.drained logs the final
+// parity counts and then joins any detached work started after waitBackground returned
+// (joinUnlessSilent). Only then does
 // shutdown wait for the events outbox to stop
 // (outboxStopped closes when its Run returns; nil is a process with no outbox), which it waits for
 // until exitDeadline: the outbox records its last batch and releases the publisher hold through
@@ -240,12 +242,14 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 // clock) holds its connections forever, so Dispatch exits without them and the database rolls
 // back whatever they held open. Dispatch deregisters nothing then, since the delete would wait on
 // that database too, and its row's heartbeat stops with the process
-// instead. The HTTP drain's share (httpDrain), the document service's timeout and the wait for
-// the outbox run on c, the wall clock in production (serveUntilStopped). A test moves a fake
-// clock through them (TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline).
-// In waitUntilIdle, waitUntilDone and closePool, probes.clock times the health probes and the
-// pauses between them. Every process uses the wall clock (shutdownProbes); the stop's row uses the
-// same fake as c.
+// instead. When it stops answering before HTTP has drained, afterDrain.abandoned logs that the
+// final parity counts are unknown. The HTTP drain's share (httpDrain), the document service's
+// timeout and the wait for the outbox run on c, the wall clock in production
+// (serveUntilStopped). A test moves a fake clock through them
+// (TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline).
+// In waitUntilIdle and joinUnlessSilent, probes.clock times the health probes and the pauses
+// between them. Every process uses the wall clock (shutdownProbes); the stop's row uses the same
+// fake as c.
 func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), afterDrain afterDrainHooks, outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
 	drained := make(chan struct{})
 	go func() {
@@ -267,17 +271,14 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	waitBackground()
 	waitIntakes()
 	if waitUntilIdle(drained, pool, probes) {
-		if afterDrain.flushParity != nil {
-			afterDrain.flushParity()
-		}
-		if afterDrain.waitDetached != nil && !waitUntilDone(afterDrain.waitDetached, pool, probes) {
+		if !joinUnlessSilent(afterDrain.drained, pool, probes) {
 			return
 		}
 		waitForOutbox(c, outboxStopped, exitDeadline)
 		deregister()
 		closePool(pool, probes)
-	} else if afterDrain.incompleteParity != nil {
-		afterDrain.incompleteParity("database stopped answering")
+	} else {
+		afterDrain.abandoned("database stopped answering")
 	}
 }
 
@@ -325,27 +326,27 @@ func waitUntilIdle(drained <-chan struct{}, pool *store.Pool, bounds silenceBoun
 	}
 }
 
-// waitUntilDone joins wait unless the database stops answering, by the same probes as closePool.
-// A failed join leaves the pool open for the work still running.
-func waitUntilDone(wait func(), pool *store.Pool, bounds silenceBounds) bool {
+// joinUnlessSilent runs work on a goroutine and reports true once it has returned, or false once
+// the database has stopped answering with work still running (silence.probe), when Dispatch exits
+// without waiting for it. Each round reads the pools' ConnectionUse, waits for work or for
+// bounds.pause on bounds.clock, whichever ends first, and then probes unless work has returned,
+// so a connection taken back during the pause or the probe starts the count again. Shutdown joins
+// the after-drain work (afterDrainHooks.drained) by it, and closePool closes the pool by it.
+func joinUnlessSilent(work func(), pool *store.Pool, bounds silenceBounds) bool {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		wait()
+		work()
 	}()
 	silent := silence{bounds: bounds}
 	for {
-		select {
-		case <-done:
-			return true
-		default:
-		}
 		before := pool.Use()
 		select {
 		case <-done:
 			return true
 		case <-bounds.clock.After(bounds.pause):
 		}
+		// Work that returned as the pause ended needs no probe.
 		select {
 		case <-done:
 			return true
@@ -369,29 +370,13 @@ func waitUntilDone(wait func(), pool *store.Pool, bounds silenceBounds) bool {
 // connections. It closes the health probe's pool last, so the probe answers while the other pools
 // close.
 func closePool(pool *store.Pool, bounds silenceBounds) {
-	closed := make(chan struct{})
-	go func() {
-		defer close(closed)
-		pool.Close()
-	}()
-	silent := silence{bounds: bounds}
-	for {
-		before := pool.Use()
-		select {
-		case <-closed:
-			return
-		case <-bounds.clock.After(bounds.pause):
-		}
-		if silent.probe(pool, before) {
-			return
-		}
-	}
+	joinUnlessSilent(pool.Close, pool, bounds)
 }
 
 // silence counts the health probes in a row that have failed with no connection of the shared,
 // document-rooms or room-appends pool taken back meanwhile; silentProbes of them mean the database
 // has stopped answering. bounds is what each probe runs within and on (silenceBounds.probeTimeout
-// and clock): the bounds of waitUntilIdle, waitUntilDone or closePool, which built it.
+// and clock): the bounds of waitUntilIdle or joinUnlessSilent, which built it.
 type silence struct {
 	failed int
 	bounds silenceBounds
