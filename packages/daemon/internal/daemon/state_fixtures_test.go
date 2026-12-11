@@ -1,8 +1,5 @@
 package daemon
 
-//ci:reads packages/contracts/fixtures/daemon-api/* TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds (testgolden.Check, paths from apifixture.Path)
-//ci:reads packages/daemon/internal/api/state_golden_test.go apiSettings (stringConstant parses apiGoldenFile, ../api/state_golden_test.go, for its settingsFixtureFile and minimalSettingsFile)
-
 import (
 	"bytes"
 	"context"
@@ -245,9 +242,8 @@ func (s *seeding) served(c composition) []byte {
 	s.must("the project token of "+cfg.Project, err)
 	// What the boot reads of the store before it serves (openSupervision): the project's claims,
 	// each restored to a machine of its own, and its sessions' capability reports.
-	claims, err := s.st.Claims(s.ctx)
+	claims, err := s.st.EveryClaimOfProject(s.ctx, projectToken)
 	s.must("the claims", err)
-	claims = ofProject(claims, projectToken)
 	reports, err := s.st.CapabilityReports(s.ctx)
 	s.must("the capability reports", err)
 	clock := &heldClock{at: c.now}
@@ -290,7 +286,7 @@ func (s *seeding) served(c composition) []byte {
 	if cfg.DispatchURL != "" {
 		stateRun = stateTestRun
 	}
-	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, admission.ArchitectStallArms, nil, stateRun)
+	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, admission, nil, stateRun)
 	view.wakes = func() []supervise.WaitingWake { return c.wakes }
 	if c.dispatchTokens != nil {
 		if !cfg.DispatchTokenBroker {
@@ -417,6 +413,23 @@ func (s *seeding) published(project string, at time.Time) {
 		_, err := tx.Exec(ctx, `insert into state_publication (project, last_seq, last_at, store_id) values ($1, 43, $2, $3)`,
 			project, at, "7c1e9a4d-3b52-4f08-a6d1-2e9b0c5f8a37")
 		return err
+	})
+}
+
+// ranked seeds the last decision Dispatch returned for the fixture's waiting line and holders,
+// read for the line's keys in waiting, the first of which in the decision's line is first. The
+// fixtures' returned issues stand in one band, so the bands give them in the line's own order.
+func (s *seeding) ranked(project string, readAt time.Time, first string, waiting []string, holders []record.RankHolder, bands ...record.RankBand) {
+	s.t.Helper()
+	var returned []string
+	for _, band := range bands {
+		returned = append(returned, band.Returned...)
+	}
+	s.in("the delivery rank decision", func(ctx context.Context, tx pgx.Tx) error {
+		return s.records.PutRankState(ctx, tx, project, record.RankState{Decision: &record.RankDecision{
+			Project: project, Setting: record.PriorityFirst, ReadAt: readAt, Bands: bands, First: first, Holders: holders,
+			Waiting: waiting, Returned: returned,
+		}})
 	})
 }
 

@@ -91,15 +91,33 @@
 //                                          the world's Dispatch records after a scored run, as
 //                                          captured.json in <run dir> (owner-walk-seed.ts
 //                                          captureScored)
+//   seed.ts separate-pod <file> <kind>
+//                                          separate-pod's world under WORLD_PROJECT, for an
+//                                          agent of <kind> (root, child, implementer or tester)
+//                                          (separate-pod-seed.ts separatePodIssues)
+//   seed.ts separate-pod-record <file> <head> <pr>
+//                                          the implementer's role, its record at <head> and its
+//                                          result, which Dispatch stores as the implementer's, for
+//                                          a kind after the implementer (separate-pod-seed.ts
+//                                          separatePodRecord)
 //   seed.ts controller-p0 <file> <project>  (controller-p0-seed.ts seedControllerP0)
 //   seed.ts capture-controller-p0 <file> <run dir>
 //                                          own and resolved priorities and statuses in captured.json
+//   seed.ts forward <file> <world dir> [scratch database]
+//                                          the run's issue tree, spec and Verification
+//                                          document (forward-seed.ts forwardIssues)
+//   seed.ts results-hold <file> <head>
+//                                          each captured pass that does not stand at <head> in the
+//                                          run's Dispatch, one a line; exit 1 when one is missing
+//   seed.ts capture-forward <file> <run dir>
+//                                          the forward issue's spec versions and approval
+//                                          requests after the run, as forward-captured.json in
+//                                          <run dir> (forward-seed.ts captureForward)
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Actor, ArtifactBlock, Ask, AskOption } from "@legion/contracts";
 import {
   answerAsk,
-  baseUrl,
   createAsk,
   createComment,
   createHandoff,
@@ -107,7 +125,6 @@ import {
   createIssueArtifact,
   createMessage,
   createProject,
-  e2eAgentToken,
   getArtifact,
   getArtifactText,
   getArtifactVersion,
@@ -122,10 +139,12 @@ import {
 import { z } from "zod";
 import { captureControllerP0, seedControllerP0 } from "./controller-p0-seed";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
+import { captureForward, forwardIssues, resultsHold } from "./forward-seed";
 import { captureScored, ownerWalkIssues } from "./owner-walk-seed";
 import { parseInstant } from "./production-dispatch";
 import { WORLD_PROJECT } from "./rig-world";
-import { APPROVE, agentPost, handoffsOf, IMPLEMENTER, PERSON } from "./seed-dispatch";
+import { APPROVE, agentGet, agentPost, handoffsOf, IMPLEMENTER, PERSON } from "./seed-dispatch";
+import { separatePodIssues, separatePodRecord } from "./separate-pod-seed";
 import { CREATED, session, sessionId, toolResults } from "./transcript";
 
 /** What `ask-on-message` writes and `capture` reads. */
@@ -223,19 +242,9 @@ function sourceEntries(file: string): { kind: string; at: bigint; body: string }
  * opened one for every block: the spec's blocks of type `ask` (`GET …/blocks`, as the agent bearer),
  * then the issue's asks, read again until each such block has its ask. */
 async function specBlockAsks(issue: string, spec: string): Promise<Ask[]> {
-  const response = await fetch(
-    new URL(`/api/v1/artifacts/${encodeURIComponent(spec)}/blocks`, baseUrl),
-    {
-      headers: { Authorization: `Bearer ${e2eAgentToken}` },
-    }
-  );
-  if (!response.ok)
-    throw new Error(
-      `GET the blocks of ${spec} failed: ${response.status} ${await response.text()}`
-    );
-  const blocks = ((await response.json()) as ArtifactBlock[]).filter(
-    (block) => block.type === "ask"
-  );
+  const blocks = (
+    await agentGet<ArtifactBlock[]>(`/api/v1/artifacts/${encodeURIComponent(spec)}/blocks`)
+  ).filter((block) => block.type === "ask");
   if (blocks.length === 0) return [];
   const deadline = Date.now() + BLOCK_ASKS_WAIT_MS;
   for (;;) {
@@ -924,7 +933,7 @@ async function captureBrainstorm(runDir: string): Promise<void> {
 }
 
 const USAGE =
-  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | askgate <file> | capture-askgate <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | capture-handoffs <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir> | controller-p0 <file> <project> | capture-controller-p0 <file> <run dir>";
+  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | askgate <file> | capture-askgate <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | capture-handoffs <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir> | separate-pod <file> <kind> | separate-pod-record <file> <head> <pr> | controller-p0 <file> <project> | capture-controller-p0 <file> <run dir> | forward <file> <world dir> [scratch database] | results-hold <file> <head> | capture-forward <file> <run dir>";
 
 /** Runs the mode `argv` names; false when argv names no mode, with its arguments. The first six
  * modes take extra arguments and ignore them, as they always did; each new mode takes exactly its
@@ -979,6 +988,16 @@ async function main(argv: string[]): Promise<boolean> {
     await ownerWalkIssues(file, second, third);
   else if (command === "capture-scored" && file !== undefined && second !== undefined && n === 3)
     await captureScored(file, second);
+  else if (command === "separate-pod" && file !== undefined && second !== undefined && n === 3)
+    await separatePodIssues(file, second);
+  else if (
+    command === "separate-pod-record" &&
+    file !== undefined &&
+    second !== undefined &&
+    third !== undefined &&
+    n === 4
+  )
+    await separatePodRecord(file, second, third);
   else if (command === "controller-p0" && file !== undefined && second !== undefined && n === 3)
     await seedControllerP0(file, second);
   else if (
@@ -988,6 +1007,17 @@ async function main(argv: string[]): Promise<boolean> {
     n === 3
   )
     await captureControllerP0(file, second);
+  else if (
+    command === "forward" &&
+    file !== undefined &&
+    second !== undefined &&
+    (n === 3 || n === 4)
+  )
+    await forwardIssues(file, second, third);
+  else if (command === "results-hold" && file !== undefined && second !== undefined && n === 3) {
+    if (!(await resultsHold(file, second))) process.exitCode = 1;
+  } else if (command === "capture-forward" && file !== undefined && second !== undefined && n === 3)
+    await captureForward(file, second);
   else return false;
   return true;
 }

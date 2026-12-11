@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"math"
 	"reflect"
 	"slices"
@@ -121,9 +122,19 @@ func sameClaim(t *testing.T, got, want supervise.Claim) {
 	}
 }
 
+// everyStoredClaim reads every claim the store holds, of every project, with its pending delivery,
+// in token order, as the boot reads each claim (claimSelect, scanClaim): what a test reads back
+// after it writes. The daemon itself never reads every row of claims (EveryClaimOfProject and the
+// keyed reads beside it), so this read lives in the tests alone.
+func everyStoredClaim(ctx context.Context, s *Store) ([]supervise.Claim, error) {
+	return ReadOnly(ctx, s.pool, "read every stored claim", func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		return queryClaims(ctx, tx, claimSelect+" order by c.token")
+	})
+}
+
 func onlyClaim(t *testing.T, store *Store) supervise.Claim {
 	t.Helper()
-	claims, err := store.Claims(context.Background())
+	claims, err := everyStoredClaim(context.Background(), store)
 	if err != nil {
 		t.Fatalf("claims: %v", err)
 	}
@@ -193,6 +204,39 @@ func TestAClaimRoundTripsTheRetroRunItServesAndTheRetroRunOfItsTask(t *testing.T
 		t.Fatalf("put delivery: %v", err)
 	}
 
+	sameClaim(t, onlyClaim(t, store), want)
+}
+
+// A claim's step-suspension mark (claims.step_suspended) and the agent its pending task carries
+// (pending_task_deliveries.agent) round-trip as a restart reads them: a claim rebuilt without the
+// mark would have a start that names no agent resume it where it must wait for its step's own agent
+// (the daemon's outbox), and a delivery rebuilt without the agent would record none at the
+// acknowledgement of its task (supervise's acked). The claim and the delivery are compared whole (sameClaim), so a column
+// written under another's name is read back as the wrong field and fails by its field.
+func TestAClaimRoundTripsItsStepSuspensionAndItsDeliverysAgent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	want.State = supervise.StateSuspended
+	want.SuspendedBy = supervise.SuspendedByDaemon
+	want.StepSuspended = true
+	want.SessionAgent = "step:2:b"
+	want.Pending = &supervise.Delivery{
+		ID:         "delivery-1",
+		Task:       "implement the plan",
+		Phase:      phase.Implementing,
+		Generation: 4,
+		CheckLook:  supervise.CheckLook{Look: 2, OpenedAt: at(3)},
+		QueuedAt:   at(1),
+		Agent:      "step:1:a",
+	}
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	if err := store.PutDelivery(ctx, want.Token, *want.Pending); err != nil {
+		t.Fatalf("put delivery: %v", err)
+	}
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
@@ -633,6 +677,50 @@ func TestAClaimsSessionAgentRoundTrips(t *testing.T) {
 	}
 }
 
+// The moments of a claim's failed launches within the hour (LaunchFailureTimes) are a column of
+// their own, and so are the re-admissions whose resets the claim took (Readmissions): a daemon
+// restarted while a claim waits out the hour of its failed launches reads them back, and with them
+// when the claim may launch again and whether a replayed start of a re-admission starts that hour
+// over. Two moments read back as the same instants in their order, the
+// re-admissions as the newest sequence taken of each issue, the child's and its root's, and a claim
+// that counts none and took none, which holds no slice and no map, is written as the empty array
+// and the empty object and reads back holding neither again.
+func TestAClaimsLaunchFailureTimesRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	want.State, want.Locator = supervise.StateLaunching, nil
+	want.LaunchFailureTimes = []time.Time{at(4), at(17)}
+	want.Readmissions = supervise.Readmissions{"LEGION-209": 12, "LEGION-208": 17}
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	got := onlyClaim(t, store)
+	if !slices.EqualFunc(got.LaunchFailureTimes, want.LaunchFailureTimes, time.Time.Equal) {
+		t.Fatalf("the claim read back the failed launches %v, want %v", got.LaunchFailureTimes, want.LaunchFailureTimes)
+	}
+	if !maps.Equal(got.Readmissions, want.Readmissions) {
+		t.Fatalf("the claim read back the re-admissions %v, want %v", got.Readmissions, want.Readmissions)
+	}
+	got.LaunchFailureTimes, want.LaunchFailureTimes = nil, nil
+	sameClaim(t, got, want)
+
+	want.Readmissions = nil
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim with no failed launches: %v", err)
+	}
+	if stored := rowsAsText(t, store, `select concat(launch_failure_times::text, ' ', readmissions::text) from claims where token = $1`,
+		string(want.Token)); !slices.Equal(stored, []string{"{} {}"}) {
+		t.Fatalf("the columns hold %q for a claim that counts no failed launch and took no re-admission, want the empty array and the empty object", stored)
+	}
+	got = onlyClaim(t, store)
+	if got.LaunchFailureTimes != nil || got.Readmissions != nil {
+		t.Fatalf("a claim that counts no failed launch read back %#v and the re-admissions %#v, want no slice and no map", got.LaunchFailureTimes, got.Readmissions)
+	}
+	sameClaim(t, got, want)
+}
+
 // The head a reviewer's launch gave it (ReviewLaunchHead) and that launch's generation
 // (ReviewLaunchGeneration) are columns of their own: a daemon restarted while the reviewer's
 // process runs reads them back, and with them where the reviewer's own clone stands, so the
@@ -1035,7 +1123,7 @@ func TestClaimsRefusesAStoredRoundRepositoryThatIsNoRepository(t *testing.T) {
 		t.Fatalf("write a repository with no slash: %v", err)
 	}
 
-	_, err := store.Claims(ctx)
+	_, err := everyStoredClaim(ctx, store)
 	if err == nil {
 		t.Fatal("claims loaded a round's repository that is no repository")
 	}
@@ -1131,7 +1219,7 @@ func TestClaimsRefusesAStoredWorkingRepositoryThatIsNoRepository(t *testing.T) {
 		t.Fatalf("write a repository with no slash: %v", err)
 	}
 
-	_, err := store.Claims(ctx)
+	_, err := everyStoredClaim(ctx, store)
 	if err == nil {
 		t.Fatal("claims loaded a working repository that is no repository")
 	}
@@ -1159,7 +1247,7 @@ func TestClaimsRefusesAStoredLocatorThatDoesNotValidate(t *testing.T) {
 		t.Fatalf("write a locator with no tmux member: %v", err)
 	}
 
-	_, err := store.Claims(ctx)
+	_, err := everyStoredClaim(ctx, store)
 	if err == nil {
 		t.Fatal("claims loaded a locator with no tmux member")
 	}
@@ -1201,8 +1289,8 @@ func TestClaimByBootTokenHashFindsTheClaimCarryingIt(t *testing.T) {
 }
 
 // The read of one claim after a refused claim write (ReadClaim) answers the row as a daemon start
-// reads it (Claims): the claim with its pending delivery where it holds one, the claim alone where
-// it holds none, and no row, with no error, for a token no claim carries.
+// reads it (EveryClaimOfProject): the claim with its pending delivery where it holds one, the
+// claim alone where it holds none, and no row, with no error, for a token no claim carries.
 func TestReadClaimAnswersTheRowAndItsDelivery(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1219,7 +1307,7 @@ func TestReadClaimAnswersTheRowAndItsDelivery(t *testing.T) {
 	if err := store.PutDelivery(ctx, pending.Token, *pending.Pending); err != nil {
 		t.Fatalf("put delivery: %v", err)
 	}
-	listed, err := store.Claims(ctx)
+	listed, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatalf("claims: %v", err)
 	}
@@ -1410,7 +1498,7 @@ func TestAClaimsEnrollmentRoundTrips(t *testing.T) {
 	if err := s.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	claims, err := s.Claims(ctx)
+	claims, err := everyStoredClaim(ctx, s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1421,7 +1509,7 @@ func TestAClaimsEnrollmentRoundTrips(t *testing.T) {
 	if err := s.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	claims, _ = s.Claims(ctx)
+	claims, _ = everyStoredClaim(ctx, s)
 	if claims[0].Enrollment != nil {
 		t.Fatalf("a cleared enrollment read back as %+v", claims[0].Enrollment)
 	}
@@ -1451,7 +1539,7 @@ func TestASuspendedClaimsSourceRoundTripsAndTheSchemaRefusesAnUnknownOne(t *test
 		if err := s.PutClaim(ctx, c); err != nil {
 			t.Fatalf("put a claim suspended by %q: %v", by, err)
 		}
-		claims, err := s.Claims(ctx)
+		claims, err := everyStoredClaim(ctx, s)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1783,7 +1871,7 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 			name: "the sweep's claim read", kinds: true,
 			read: func(t *testing.T) activityReport {
 				t.Helper()
-				held, err := st.Claims(ctx)
+				held, err := everyStoredClaim(ctx, st)
 				if err != nil {
 					t.Fatalf("read the claims: %v", err)
 				}
@@ -2044,7 +2132,7 @@ func TestAStepRecordRoundTripsThroughAReopenedStore(t *testing.T) {
 	sameStep(t, storedStep(t, store, c.Token), want, "the row's step record")
 
 	reopened := reopenStore(t, store)
-	claims, err := reopened.Claims(ctx)
+	claims, err := everyStoredClaim(ctx, reopened)
 	if err != nil {
 		t.Fatalf("claims of the reopened store: %v", err)
 	}
@@ -2289,7 +2377,7 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 	}
 	read := func(want time.Time, standing bool) {
 		t.Helper()
-		claims, err := st.Claims(ctx)
+		claims, err := everyStoredClaim(ctx, st)
 		if err != nil {
 			t.Fatal(err)
 		}

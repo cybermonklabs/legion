@@ -974,7 +974,7 @@ func (r *retrying) ran(retry bootprobe.Retry) {
 // isDue is whether at, a job's due time, has come by now; a zero at never does.
 func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 
-// refreshRepositories is the refresher: one goroutine that runs seven jobs until ctx ends, each
+// refreshRepositories is the refresher: one goroutine that runs eight jobs until ctx ends, each
 // started by its own cause, and none of them a read of a repository mapping, which Dispatch
 // keeps for no daemon any longer.
 //
@@ -1001,6 +1001,10 @@ func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 //  7. The recorded issues' follow of Dispatch's resolution (followRecorded), at once when a
 //     request wakes it (followWake; requestFollowOf says which requests do), and on
 //     reads().retry while one is owed (followReasons).
+//  8. The retry after the boot of each recorded issue a listing left out of admission on a read of
+//     the write of its listed status that failed on Dispatch's side (retryListedWritesOnce), on
+//     reads().retry while any is owed (owesListedWrites). Only the boot's listing, before the
+//     refresher starts, and the job's own passes change what is owed, so no wake asks for it.
 //
 // Each job's clock is its own (retrying), so a wake of one never moves another's wait. The jobs
 // share the goroutine, so one waits while another runs: a recovery woken during the first job's
@@ -1013,7 +1017,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	}
 	w.prepareAtStart(ctx)
 	retry := w.reads().retry
-	var reread, recovery, heard, live, follow retrying
+	var reread, recovery, heard, live, follow, listedWrites retrying
 	liveFailed := false
 	for {
 		now := time.Now()
@@ -1025,13 +1029,14 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		live.stand(liveFailed, now, retry)
 		owed := w.followReasons()
 		follow.stand(len(owed) != 0, now, retry)
+		listedWrites.stand(w.owesListedWrites(), now, retry)
 		recoverAt, cut := recovery.due, false
 		if left, due := w.recoveryHoldLeft(); due && !recoverAt.IsZero() && now.Add(left).Before(recoverAt) {
 			recoverAt, cut = now.Add(left), true
 		}
 		heldAt := w.heldDue()
 		var next time.Time
-		for _, at := range []time.Time{reread.due, recoverAt, heard.due, live.due, heldAt, follow.due} {
+		for _, at := range []time.Time{reread.due, recoverAt, heard.due, live.due, heldAt, follow.due, listedWrites.due} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at
 			}
@@ -1090,6 +1095,10 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 				w.followRecorded(ctx)
 				follow.ran(retry)
 			}
+			if isDue(listedWrites.due, now) {
+				w.retryListedWritesOnce(ctx)
+				listedWrites.ran(retry)
+			}
 		}
 	}
 }
@@ -1129,6 +1138,11 @@ func (w *workflowRuntime) republishHeard(ctx context.Context) error {
 			}
 		}
 		for _, repo := range slices.Concat(w.heardMissed, recorded) {
+			// A spelling with no capital says nothing GitHub's own spelling, held already, does not
+			// (a link's, lowercased), so it replaces none.
+			if _, held := named[strings.ToLower(repo.String())]; held && repo.String() == strings.ToLower(repo.String()) {
+				continue
+			}
 			named[strings.ToLower(repo.String())] = repo
 		}
 		heard = sortedRepositories(named)
@@ -1377,7 +1391,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 	var refused []string
 	if err == nil {
 		scope := recoveredOn(repos, silenced, issues)
-		refused, err = w.reconcileListing(attempt, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
+		refused, _, err = w.reconcileListing(attempt, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
 			repo, in := scope(records, summary)
 			if !in {
 				return false
@@ -2372,7 +2386,15 @@ func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]g
 	if err != nil {
 		return nil, err
 	}
-	// One pass over the configured pairs, not over everything heard: a deployment configures no
+	linked, err := w.linkRepositories(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	for name, repo := range linked {
+		if _, held := heard[name]; !held {
+			heard[name] = repo
+		}
+	}
 	// pair at all nearly always, and this runs at every boot and consumer re-open. A partner is
 	// added only when nothing heard already names it, so the spelling GitHub itself gave — a
 	// record's — always wins over the pair's, which NATS would otherwise match against no
@@ -2413,12 +2435,14 @@ func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]g
 // correction, as an issue no correction has reached carries none: neither has a repository the
 // issue left (record.Issue.RepoCorrection).
 //
-// A record that holds a correction has its pull request read too, in the same transaction: the
-// correction moved the issue's record alone, so a pull request opened before it keeps the
-// repository it was opened on (record.PullRequest.Repo), and one still open there is work on a
-// repository the issue no longer hears from (LeftPullRequest). The read is made for a corrected
-// record alone, which is a few issues of a project: every other launch makes the one read it
-// always made.
+// A record that holds a correction has the pull requests it left read too, in the same
+// transaction: the correction moved the issue's record alone, so a pull request opened before it
+// keeps the repository it was opened on (record.PullRequest.Repo), and one still open there is
+// work on a repository the issue no longer hears from (LeftPullRequest). It is in neither the
+// issue's tasks' pull requests nor its set, which are of the issue's own repository and its links
+// (record.Store.LeftPullRequests), so the state serves none of it and the next task is where a role
+// reads it. The read is made for a corrected record alone, which is a few issues of a project:
+// every other launch makes the one read it always made.
 //
 // The identity a launch commits as is not minted for this repository's own owner: identity maps
 // it through serving first, so a tree recorded before a transfer is authored by the App on the
@@ -2442,7 +2466,7 @@ func (w *workflowRuntime) issueRepository(ctx context.Context, key string) (ghre
 
 // repositoryOf is issueRepository, and issueLaunchRepository with launch set.
 func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch bool) (launchRepository, error) {
-	issue, pull, err := w.recordWithPullRequest(ctx, key, launch)
+	issue, left, err := w.recordWithLeftPullRequests(ctx, key, launch)
 	if err != nil {
 		return launchRepository{}, err
 	}
@@ -2467,37 +2491,40 @@ func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch b
 	}
 	if issue.RepoCorrection != nil {
 		read.Corrected = &RepositoryCorrection{RepositoryCorrection: *issue.RepoCorrection}
-		if pull != nil && pull.State == record.PullRequestOpen && !w.repositories.same(pull.Repo, issue.Repo) {
-			read.Corrected.PullRequest = &LeftPullRequest{Repo: pull.Repo, Number: pull.Number}
+		for _, pull := range left {
+			if !w.repositories.same(pull.Repo, issue.Repo) {
+				read.Corrected.PullRequests = append(read.Corrected.PullRequests, LeftPullRequest{Repo: pull.Repo, Number: pull.Number})
+			}
 		}
 	}
 	return read, nil
 }
 
-// recordWithPullRequest is key's issue record and, where withPull is set and that record holds a
-// correction of its repository, the pull request the record holds for the issue, both nil when
-// the workflow does not record the issue and the pull request nil when no row holds one. The two
-// are read in one transaction, which is what the launch read asks for (issueLaunchRepository): a
-// correction committing between two reads would name a pull request of the repository the launch
-// works. A record no correction has reached reads no pull request at all: nothing of it is
-// rendered, and the launch costs the one read it always cost.
-func (w *workflowRuntime) recordWithPullRequest(ctx context.Context, key string, withPull bool) (*record.Issue, *record.PullRequest, error) {
+// recordWithLeftPullRequests is key's issue record and, where withLeft is set and that record holds
+// a correction of its repository, each open pull request the record holds for the issue on a
+// repository other than its own that it does not link (record.Store.LeftPullRequests), the record
+// nil when the workflow does not record the issue and the pull requests none when no row is such.
+// The two are read in one transaction, which is what the launch read asks for
+// (issueLaunchRepository): a correction committing between two reads would name a pull request of
+// the repository the launch works. A record no correction has reached reads no pull request at
+// all: nothing of it is rendered, and the launch costs the one read it always cost.
+func (w *workflowRuntime) recordWithLeftPullRequests(ctx context.Context, key string, withLeft bool) (*record.Issue, []record.PullRequest, error) {
 	var issue *record.Issue
-	var pull *record.PullRequest
+	var left []record.PullRequest
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if issue, err = w.records.Issue(ctx, tx, key); err != nil || issue == nil {
 			return err
 		}
-		if !withPull || issue.RepoCorrection == nil {
+		if !withLeft || issue.RepoCorrection == nil {
 			return nil
 		}
-		pull, err = w.records.PullRequest(ctx, tx, key)
+		left, err = w.records.LeftPullRequests(ctx, tx, key)
 		return err
 	}); err != nil {
 		return nil, nil, fmt.Errorf("read the record of %s: %w", key, err)
 	}
-	return issue, pull, nil
+	return issue, left, nil
 }
 
 // unrecordedRepository is the repository an issue the workflow does not record works, and its
@@ -2717,11 +2744,13 @@ func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, 
 // ConsumerSpec.PrepareArtifact), and is the event to apply. The workflow performs no I/O, and
 // decides from Dispatch's view of the issue the review is on whether a person's approval of a
 // parked labelled root's primary document queues that root (intake.DispatchArtifact.Issue), so for
-// an approval a person made that is not Dispatch's carry of an earlier one (CarriedApproval) the
-// view is read from Dispatch, one read per such event, a read that fails leaving the event to be
-// retried. Every other review or version event — a session's or Dispatch's own review, a changes
-// request, a carried approval, a version — asks Dispatch nothing and is applied as decoded, with no
-// view, which queues nothing.
+// a person's own approval that is no carry of an earlier one (intake.DispatchArtifact.PersonApproval:
+// Dispatch records it as a person's and its carries_version is unset) the view is read from
+// Dispatch, one read per such event, a read that fails leaving the event to be retried. Every other
+// review or version event — an approval Dispatch does not record as a person's, a changes request,
+// Dispatch's carry of an approval, a version — asks Dispatch nothing and is applied as decoded,
+// with no view, which queues nothing. An approval that is no person's is logged once, by the
+// workflow that applies it, so the preparation writes no line of it.
 //
 // The view is the issue's row in the listing of its project's parked labelled issues
 // (dispatch.Client.ParkedLabelled), the issues among which such an approval can queue a root, and
@@ -2769,13 +2798,14 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 	return fact, nil
 }
 
-// prepareListed readies an issue of a listing — the boot's (reconcile, boot set) or a recovery's
-// (recoverRepositories) — as prepareRepository readies an event's, from the listing the daemon has
-// just read: a recorded issue, whatever its status, as a recorded issue's event is
-// (prepareRecorded), keeping the repository the listing resolves it to, and an unrecorded todo's
-// repository as an unrecorded issue's event's is (prepareUnrecorded), with no read of Dispatch's
-// view. Its Dispatch chain is read up walk, the one cache over the listing (listingAncestry), and
-// no other root's is read again: the listing holds every queued root's own todo.
+// prepareListed readies an issue of a listing — the boot's (reconcile, boot set), a recovery's
+// (recoverRepositories) or the retry's after the boot (retryListedWritesOnce) — as prepareRepository
+// readies an event's, from the listing the daemon has just read: a recorded issue, whatever its
+// status, as a recorded issue's event is (prepareRecorded), keeping the repository the listing
+// resolves it to, and an unrecorded todo's repository as an unrecorded issue's event's is
+// (prepareUnrecorded), with no read of Dispatch's view. Its Dispatch chain is read up walk, the one
+// cache over the listing (listingAncestry), and no other root's is read again: the listing holds
+// every queued root's own todo.
 //
 // The boot's listing reads GitHub for no repository. The reconcile has one deadline
 // (admissionReconcileBound), and per-repository installation reads would spend that budget
@@ -2783,13 +2813,17 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 // (leaveForRecovery), and the refresher reads it outside the boot deadline and takes the
 // issue from its own listing (recoverRepositories).
 // A recorded issue the listing resolves to another repository waits for the follow the
-// boot requests (prepareRecorded), since the recovery takes no recorded issue.
+// boot requests (prepareRecorded), since the recovery takes no recorded issue. The retry after the
+// boot takes the recorded issues the boot's listing left out, whose preparation reads GitHub as an
+// event's does, and owes each a follow whose correction's reads GitHub did not answer, as an
+// event's preparation does (requestFollowOf).
 func (w *workflowRuntime) prepareListed(ctx context.Context, records map[string]*record.Issue, walk ancestry, issue intake.DispatchIssue, boot bool) (intake.DispatchIssue, error) {
 	recorded := records[issue.Key]
 	if recorded != nil {
-		// The boot's listing reads nothing for a recorded issue (prepareRecorded asks for the
-		// follow instead), and a recovery's takes none (recoveredOn), so no follow here is owed.
-		issue, _ = w.prepareRecorded(ctx, issue, recorded, boot, nil)
+		var owesFollow bool
+		if issue, owesFollow = w.prepareRecorded(ctx, issue, recorded, boot, nil); owesFollow {
+			w.requestFollowOf(issue.Key)
+		}
 	} else {
 		prepared, err := w.prepareUnrecorded(ctx, issue, boot)
 		if err != nil {

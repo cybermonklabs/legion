@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -125,7 +126,7 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 		if err != nil {
 			t.Fatalf("begin a hold: %v", err)
 		}
-		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, key); err != nil {
 			t.Fatalf("take a hold: %v", err)
 		}
@@ -223,7 +224,7 @@ func uploadLockContext(t *testing.T) context.Context {
 	if deadline, bounded := t.Deadline(); bounded {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-binaryDeadlineMargin))
-		t.Cleanup(cancel)
+		testcleanup.Add(t, cancel)
 	}
 	return ctx
 }
@@ -246,11 +247,13 @@ func awaitLockWaits(t *testing.T, ctx context.Context, database *store.Store, wh
 	})
 }
 
-// awaitCopyShows waits for the copy's text (agentText) to show the source ask's state in its
-// asks member, with no settlement owed. Its one bound is the test binary's deadline.
+// awaitCopyShows waits for the text of copy as an agent reads it (agentText), whose asks member
+// shows each ask block's state, read from the store, to hold want, with no document owing a
+// settlement, reading both every 20 ms. Its one bound is the test binary's deadline
+// (testwait.UntilPolling).
 func awaitCopyShows(t *testing.T, ctx context.Context, handler http.Handler, database *store.Store, copy, want string) {
 	t.Helper()
-	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("the copy's text to hold %s with nothing owed", want), func() (string, bool) {
+	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("the copy's text to hold %s with nothing owed (owed, then the text)", want), func() (string, bool) {
 		var pending int
 		if err := database.Pool.QueryRow(ctx, `select count(*) from doc_settlements_pending`).Scan(&pending); err != nil {
 			t.Fatalf("count the owed settlements: %v", err)

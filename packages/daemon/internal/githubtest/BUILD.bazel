@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "githubtest",
+    srcs = [
+        "githubtest.go",
+        "gitrepo.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/githubtest",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/fixturegit",
+    ],
+)
+
+go_test(
+    name = "githubtest_test",
+    srcs = [
+        "gitrepo_test.go",
+        "main_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":githubtest"],
+    deps = [
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/fixturegit",
+    ],
+)

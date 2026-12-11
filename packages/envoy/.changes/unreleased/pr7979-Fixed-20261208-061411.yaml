@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `bus.RequestOnConnection` answers its caller's cancellation or deadline at once, with the
+  caller's own error, even while the request it was handed still waits for nats.go's connection
+  lock to take its reply wait out of nats.go's request map, as it does behind a write to a socket
+  whose peer has stopped reading. Before, it returned only once that request returned. An answer
+  that has already come still wins over a cancellation at the same moment, the request finishes
+  that cleanup on its own once nats.go lets the lock go, and the request of a caller whose context
+  can never end is still made on that caller's goroutine.
+time: 2026-12-08T06:14:11Z
+custom:
+    Issue: pr7979

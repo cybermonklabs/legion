@@ -1,0 +1,49 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "as_of": {
+      "type": "string"
+    },
+    "count": {
+      "type": "integer"
+    },
+    "document": {
+      "type": "string"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/AskV2"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "total": {
+      "type": "integer"
+    },
+    "waiting_on_agent": {
+      "type": "integer"
+    },
+    "waiting_on_human": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "limit",
+    "offset",
+    "count",
+    "waiting_on_human",
+    "waiting_on_agent",
+    "as_of"
+  ],
+  "type": "object"
+}

@@ -6,19 +6,37 @@ Read it before you run a build or tests in your pod or reach for a tool the imag
 
 - The issue's roles share one pod memory limit.
   In a gVisor pod, where the deployment runs the launcher's memory guard (it is on by default), the guard SIGKILLs near that limit a process that is not Legion's or an agent's, usually your command.
-  At ranked decisions, the largest CodeGraph warm-up set holding at least the floor goes first, before the ordinary growth order.
+  At ranked decisions, the largest CodeGraph warm-up set holding at least the floor (a tenth of the limit by default) goes first, before the ordinary growth order.
   The urgent rule, wait triggers and give-up selection still apply.
-  A give-up can instead end a role's agent that grew by at least the floor.
+  A give-up can instead end a role's agent that grew by at least the floor, which ends that role's turn and starts its session again with its task.
   Warm-up kills send no role report.
   For other kills the guard tells your role why.
   A faster fill ends every role's turn.
   In a microVM pod the pod's own kernel stops such a command instead (an agent too, where the pod requests less than its limit), and your role is told the same way.
 
-- In the pod: compile what you touched, run the tests you added or changed by name (`go test -run '<TestName>' ./internal/<package>/`, `bun test <files>`), and build the program a check drives.
+- In the pod: compile what you touched, run the tests you added or changed by name (`go test -run '<TestName>' ./internal/<package>/`, `bun test <files>`), build the program a check drives, and vet only the packages you touched (`go vet ./internal/<package>/`).
   For the race detector prefix `CGO_ENABLED=1`; the image sets it to 0.
 
-- A whole module's test run (`go test ./...`), a whole Postgres-backed package, a browser suite run whole, and `make -j` or `lake build` go to CI on the pull request.
-  Every other heavy run goes where your deployment's instructions say.
+- Without `-trimpath`, Go's build-cache key includes a package's directory; a new checkout path recompiles it even with a shared `GOCACHE`.
+
+- Bazel in the pod: `bazel` is bazelisk, running the image's `.bazelversion` Bazel.
+  Run one small target at a time with bounded resources, then stop the server:
+
+  ```sh
+  bazel --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m test --jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048 //path/to:target
+  bazel --output_user_root="$TMPDIR/bazel" shutdown
+  ```
+
+  Run the Bazel commands the repository's own documents name, such as its Gazelle run after a Go change, the same way.
+  Never compile a whole Go module in the pod; keep the output root under `$TMPDIR`.
+
+- In the pod, one compile, test run or build runs at a time across your role and its subagents, and a role that runs subagents at the same time gives a compile, test run or build to at most one of them at a time: the agents of an issue share one pod's memory, and a few compiles at once fill it.
+
+- No command starts many processes at once, such as a loop that ends each step with `&`: the agents of an issue share one pod's memory, and many processes at once fill it.
+
+- A whole module's test run (`go test ./...`), vet (`go vet ./...`) and build (`go build ./...`), `bazel test //...`, a whole Postgres-backed package, a browser suite run whole, and `make -j` or `lake build` go to CI on the pull request.
+  Every other heavy run of cybermonklabs/legion goes to the deployment repository's `legion/remote-test/legion-remote-test.sh`, at a pushed commit (*The tests your pod cannot run*, below).
+  Every other heavy run of another repository goes where your deployment's instructions say.
 
 ## The disk your pod works on
 
@@ -40,7 +58,7 @@ Read it before you run a build or tests in your pod or reach for a tool the imag
 - Never give a test, a migration or anything that creates or drops a database the URL in `OMP_SESSION_SQL_DSN_FILE`: it is the live sessions database every pod shares.
 
 - Give a test's database URL the value of `$LEGION_TEST_PG_DSN`, your pod's own server.
-  Give a test that migrates the database its URL names a database of your own: make one with `createdb -h 127.0.0.1 -p 5433 -U legion_test "e2e_$(date +%s)"`.
+  Give a test that migrates the database its URL names a database of your own: make one with `createdb -h 127.0.0.1 -p 5433 -U legion_test "e2e_$(date +%s)"`, or copy a seeded one with `createdb -h 127.0.0.1 -p 5433 -U legion_test -T <seeded database> "e2e_$(date +%s)"`.
 
 - Empty a database by dropping your own schemas and objects, never `public`, which takes `vector` with it.
 
@@ -73,10 +91,12 @@ Read it before you run a build or tests in your pod or reach for a tool the imag
 Cite CI's run at the head for these and name each package the pod could not run.
 A failure not listed is yours to explain.
 
+- Run a cybermonklabs/legion test that your pod cannot run with the deployment repository's `legion/remote-test/legion-remote-test.sh`, at a pushed commit.
+  Its guide, `legion-remote-test.md`, is beside it.
+  Write no Job script of your own.
+
 - Read what your work wrote, never a Kubernetes Job's phase:
   `Succeeded` means the container exited 0, and `Running` can mean zero pods under a full quota (`kubectl get pods -l batch.kubernetes.io/job-name=<job>`).
-  A Job's harness detects the failure in the text its tool prints and exits non-zero itself, rather than passing a wrapper's exit code on, and writes a verdict that matters to durable storage as it is produced, not at the end:
-  a node can vanish soon after its pod ends.
 
 - gVisor lacks `SO_PEERPIDFD` and some terminal ioctls, so a test that uses them fails in a gVisor pod.
 

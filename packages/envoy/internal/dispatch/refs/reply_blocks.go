@@ -60,7 +60,7 @@ type ItemRepair struct {
 // PlanItemIfOwed plans the index comment, message or ask itemID is owed, read and planned from
 // its stored text as IndexItemIfOwed indexes it, its short ids resolved for the author its row
 // records (NewReader); an item that owes none plans nothing.
-func PlanItemIfOwed(ctx context.Context, q Queryer, kind ItemKind, itemID string, origins text.Origins) (ItemRepair, error) {
+func PlanItemIfOwed(ctx context.Context, q store.Queryer, kind ItemKind, itemID string, origins text.Origins) (ItemRepair, error) {
 	var query string
 	switch kind {
 	case ItemAsk:
@@ -177,7 +177,7 @@ func (r ItemRepair) BlockText(blockID string) (text string, found bool) {
 // of a node of the block's own kind: a block's text is its item's text, and the store holds a
 // node for the item (graphstore.KindComment), where no writer makes a `comment_block`,
 // `message_block` or `ask_block` node, so a test over one of those always passed.
-func CurrentItemBlock(ctx context.Context, q Queryer, who model.Actor, kind ItemKind, itemID, blockID string) (nodeID, excerpt string, found bool, err error) {
+func CurrentItemBlock(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, itemID, blockID string) (nodeID, excerpt string, found bool, err error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return "", "", false, err
@@ -229,7 +229,7 @@ func ItemBlockRef(kind ItemKind, issueKey *string, project, slug, itemID, blockI
 // It answers for who: a block of an item who may not see is answered as no block, so the reply
 // that names it reads as one that names none, and neither the block's id nor its text nor its
 // post's marks are answered. That test is of the item's own node, as CurrentItemBlock's is.
-func ReplyBlocks(ctx context.Context, q Queryer, who model.Actor, kind ItemKind, replyIDs []string) (map[string]*model.ReplyBlock, error) {
+func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, replyIDs []string) (map[string]*model.ReplyBlock, error) {
 	blocks := make(map[string]*model.ReplyBlock)
 	if len(replyIDs) == 0 {
 		return blocks, nil
@@ -239,9 +239,11 @@ func ReplyBlocks(ctx context.Context, q Queryer, who model.Actor, kind ItemKind,
 		return nil, fmt.Errorf("read reply blocks of %s: not an item kind", kind)
 	}
 	replies, _ := repliesFrom(kind).tables()
-	owner, joins := `coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, '')`, `
-			left join issues i on i.key = r.issue_key
-			left join artifacts a on a.id = r.artifact_id`
+	owner, joins := `coalesce(a.project_key, ''), coalesce(a.slug, '')`, `
+			left join lateral (
+				select a.project_key, a.slug from artifacts a
+				where r.issue_key is null and r.artifact_id is not null and a.id = r.artifact_id limit 1
+			) a on true`
 	if repliesFrom(kind) == ItemMessage {
 		owner, joins = `'', ''`, ``
 	}

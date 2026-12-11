@@ -1,0 +1,37 @@
+{
+  "properties": {
+    "branch": {
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "created_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "project": {
+      "type": "string"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "project",
+    "repo",
+    "branch",
+    "enabled",
+    "created_by",
+    "created_at",
+    "updated_at"
+  ],
+  "type": "object"
+}

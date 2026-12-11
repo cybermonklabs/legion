@@ -1,0 +1,25 @@
+{
+  "properties": {
+    "comment": {
+      "$ref": "#/components/schemas/CommentWithTrees"
+    },
+    "last_activity_at": {
+      "type": "string"
+    },
+    "replies": {
+      "items": {
+        "$ref": "#/components/schemas/CommentWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "comment",
+    "replies",
+    "last_activity_at"
+  ],
+  "type": "object"
+}

@@ -310,7 +310,10 @@ func TestAFreshSessionStartsEveryClaimThatIsNotInATurn(t *testing.T) {
 					return
 				}
 				// The daemon started the claim itself, and with no recorded session the launch
-				// is a spawn rather than a resume of the session being dropped.
+				// is a spawn rather than a resume of the session being dropped. The answer is
+				// given once the start is written launching, and the start goes on past it
+				// (startUnderWay), so the runtime's calls are read once it has ended.
+				startEnded(h, token)
 				launches := h.runtime.Calls()[calls:]
 				if len(launches) == 0 {
 					t.Fatalf("the fresh session asked the runtime nothing, want the claim launched again")
@@ -543,6 +546,9 @@ func TestAFreshSessionStartsTheClaimWhenThePhaseRestartIsRefused(t *testing.T) {
 				if after.State != supervise.StateLaunching || after.Session != "" || after.SessionFile != "" {
 					t.Errorf("the claim is %s recording session %q (%q), want it launching in a new session", after.State, after.Session, after.SessionFile)
 				}
+				// The answer is given once the start is written launching, and the start goes on
+				// past it (startUnderWay), so the runtime's calls are read once it has ended.
+				startEnded(h, token)
 				if got := len(h.runtime.CallsOf("Spawn")); got != spawns+1 {
 					t.Errorf("the fresh session made %d spawns, want one more than the %d before it", got, spawns)
 				}
@@ -1268,7 +1274,10 @@ type podSupervisor struct {
 	claims []supervise.Claim
 }
 
-func (s podSupervisor) Claims(context.Context) ([]supervise.Claim, error) {
+// IssueClaims answers the pod's claims for the pod's issue, which is what places a caller that
+// states no contract (placingClaims).
+func (s podSupervisor) IssueClaims(_ context.Context, issue string) ([]supervise.Claim, error) {
+	s.noteRead("IssueClaims(%s)", issue)
 	return s.claims, nil
 }
 
@@ -1282,8 +1291,8 @@ func podPlacedHarness(t *testing.T, claims []supervise.Claim) *harness {
 		Supervisor: podSupervisor{testSupervisor: h.supervisor, claims: claims}, BootTokens: h.tokens, Project: testProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime,
 		Trees: h.store, Handlers: []intake.Handler{&phaseRestarter{}},
-		CallerPod: func(addr netip.Addr) (string, bool) {
-			return statePodUID, addr == netip.MustParseAddr("192.0.2.1")
+		CallerPod: func(addr netip.Addr) (runtime.CallerPod, bool) {
+			return runtime.CallerPod{UID: statePodUID, Issue: statePodIssue}, addr == netip.MustParseAddr("192.0.2.1")
 		},
 	}).Handler
 	return h

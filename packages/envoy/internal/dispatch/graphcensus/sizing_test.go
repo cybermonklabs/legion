@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,7 +44,7 @@ func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return storetest.
 // `envoy-dispatch census --store --sizing` runs it, and returns everything it printed.
 func sizingCensus(t *testing.T, database *store.Store) string {
 	t.Helper()
-	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true)
+	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true, nil)
 	if err != nil {
 		t.Fatalf("take the store census with its growth pass: %v", err)
 	}
@@ -154,62 +153,119 @@ func TestTheSizingPrintsNoDateWhereNothingIsOwed(t *testing.T) {
 	}
 }
 
-// The sizing refuses nothing on size. Once the store is backfilled graph_tuples stays past the
-// limit, so the gate is the migration census's bounded-write rule: a pending migration writes rows
-// of a table above the limit only as an insert of at most pgmigrate.BoundedWriteRows literal rows
-// or an update of at most that many rows by their primary key. A sizing whose graph_tuples is
-// inside the limit now and projected past it within a year, and whose document_blocks, which this
-// branch's migrations alter, is above it already, names that rule beside each of the two and beside
-// neither graph_nodes nor comments, which stay inside; it keeps each table's and each year's
-// verdict, still ends `census: sizing ok`, and refuses nothing in the store census it is part of,
-// whether that census read the store or found none.
-func TestASizingPastTheLimitNamesTheBoundedWriteRuleAndRefusesNothing(t *testing.T) {
-	limit := pgmigrate.CensusTableLimit
+// readBacklog reads the block-index backlog of database as the sizing reads it
+// (readBlockIndexBacklog), in a transaction it rolls back.
+func readBacklog(t *testing.T, database *store.Store) BlockIndexBacklog {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of the backlog: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	backlog, err := readBlockIndexBacklog(ctx, tx)
+	if err != nil {
+		t.Fatalf("read the block-index backlog: %v", err)
+	}
+	return backlog
+}
+
+// The sizing reads the block-index backlog in each of the four states a database can hold of the
+// mark's rule (store_owed_rule, migration 20261120122600) and artifact_retirements (migration
+// 20261117002045), through the text of that state (refs.OwedBlockIndexDebtsOver), with no error in
+// any of them. Each state is a database of its own, migrated and then stripped of what the state
+// lacks, holding the same four documents, each owed through its version 1 and dated an hour apart:
+// the oldest is retired and holds a null version, the next holds an indexed version and the
+// census's mark, and the two newest hold a null version. With the mark's rule and
+// artifact_retirements the sizing counts the mark and the two null versions and leaves the retired
+// document out; with the mark's rule alone it counts every null version and the mark; with
+// artifact_retirements alone it counts the two null versions of the documents that are not retired
+// and no mark; with neither it counts every null version.
+func TestTheSizingReadsTheBacklogInEachStateOfTheMarkAndTheRetirements(t *testing.T) {
+	clock := time.Now().UTC().Truncate(time.Microsecond)
+	// The retired document, the marked one and the two others, oldest first.
+	ages := []time.Duration{4 * time.Hour, 3 * time.Hour, 2 * time.Hour, time.Hour}
+	const (
+		dropTheRule        = `alter table document_block_versions drop column store_owed_rule cascade`
+		dropTheRetirements = `drop table artifact_retirements cascade`
+	)
+	for _, state := range []struct {
+		name  string
+		drops []string
+		// owed is each document the sizing counts, by its index in ages.
+		owed []int
+	}{
+		{"the mark's rule and artifact_retirements", nil, []int{1, 2, 3}},
+		{"the mark's rule and no artifact_retirements", []string{dropTheRetirements}, []int{0, 1, 2, 3}},
+		{"artifact_retirements and no mark's rule", []string{dropTheRule}, []int{2, 3}},
+		{"neither the mark's rule nor artifact_retirements", []string{dropTheRule, dropTheRetirements}, []int{0, 2, 3}},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := context.Background()
+			seedOwedDocuments(t, database, clock, ages)
+			if _, err := database.Pool.Exec(ctx, `
+				insert into artifact_retirements (artifact_id) select id from artifacts where slug = 'spec-0'
+			`); err != nil {
+				t.Fatalf("retire the oldest document: %v", err)
+			}
+			var marked string
+			if err := database.Pool.QueryRow(ctx, `
+				update document_block_versions b set version = 1
+				from artifacts a where a.id = b.artifact_id and a.slug = 'spec-1'
+				returning b.artifact_id::text
+			`).Scan(&marked); err != nil {
+				t.Fatalf("index the second document's version 1 as the block index records it: %v", err)
+			}
+			if _, err := database.Pool.Exec(ctx, BlockBatchMarkStatement, []string{marked}, refs.BlockIndexMarkingRule); err != nil {
+				t.Fatalf("mark the second document owed a block index as the census's batch marks it: %v", err)
+			}
+			for _, drop := range state.drops {
+				if _, err := database.Pool.Exec(ctx, drop); err != nil {
+					t.Fatalf("take what the state lacks out of the database (%s): %v", drop, err)
+				}
+			}
+
+			backlog := readBacklog(t, database)
+
+			oldest := clock.Add(-ages[state.owed[0]])
+			if backlog.Documents != int64(len(state.owed)) || !backlog.OldestOwedAt.Equal(oldest) {
+				t.Errorf("with %s the sizing reads %d owed document(s), the oldest owed at %s, want %d, the oldest owed at %s",
+					state.name, backlog.Documents, refs.OwedTimeText(backlog.OldestOwedAt), len(state.owed), refs.OwedTimeText(oldest))
+			}
+		})
+	}
+}
+
+// Sizes and projections remain in the report without a migration admission rule.
+func TestSizingKeepsSizesAndProjectionsWithoutAMigrationGate(t *testing.T) {
+	t.Parallel()
+	const gib int64 = 1 << 30
 	sizing := &SizingReport{
-		Limit: limit,
 		Tables: []TableSize{
-			{Name: "graph_nodes", Rows: 500_000, Bytes: limit / 8, Held: true},
-			{Name: "graph_tuples", Rows: 700_000, Bytes: limit / 2, Held: true},
-			{Name: "comments", Altered: true, Rows: 20_000, Bytes: limit / 16, Held: true},
-			{Name: "document_blocks", Altered: true, Rows: 4_000_000, Bytes: 2 * limit, Held: true},
+			{Name: "graph_nodes", Rows: 500_000, Bytes: gib / 8, Held: true},
+			{Name: "graph_tuples", Rows: 700_000, Bytes: gib / 2, Held: true},
+			{Name: "comments", Altered: true, Rows: 20_000, Bytes: gib / 16, Held: true},
+			{Name: "document_blocks", Altered: true, Rows: 4_000_000, Bytes: 2 * gib, Held: true},
 		},
 		Growth: []StoreTableGrowth{
-			{Name: "graph_nodes", Bytes: limit / 8, Rows: 500_000, RowsADay: 100, BytesARow: measuredBytesARow,
-				BytesARowSource: "measured from this database", YearBytes: limit/8 + 100*sizingYearDays*measuredBytesARow},
-			{Name: "graph_tuples", Bytes: limit / 2, Rows: 700_000, RowsADay: 4_000, BytesARow: measuredBytesARow,
-				BytesARowSource: "measured from this database", YearBytes: limit/2 + 4_000*sizingYearDays*measuredBytesARow, Past: true},
+			{Name: "graph_nodes", Bytes: gib / 8, Rows: 500_000, RowsADay: 100, BytesARow: measuredBytesARow,
+				BytesARowSource: "measured from this database", YearBytes: gib/8 + 100*sizingYearDays*measuredBytesARow},
+			{Name: "graph_tuples", Bytes: gib / 2, Rows: 700_000, RowsADay: 4_000, BytesARow: measuredBytesARow,
+				BytesARowSource: "measured from this database", YearBytes: gib/2 + 4_000*sizingYearDays*measuredBytesARow},
 		},
-	}
-	if tuples := sizing.Growth[1]; tuples.YearBytes < limit || sizing.Growth[0].YearBytes >= limit {
-		t.Fatalf("the figures put graph_tuples at %d bytes in a year and graph_nodes at %d against the limit of %d; want graph_tuples past it and graph_nodes inside",
-			tuples.YearBytes, sizing.Growth[0].YearBytes, limit)
 	}
 	var printed bytes.Buffer
 	sizing.Write(&printed)
 	lines := strings.Split(strings.TrimSuffix(printed.String(), "\n"), "\n")
 
-	bound := pgmigrate.Thousands(pgmigrate.BoundedWriteRows)
-	rule := func(table, now, year string) string {
-		return fmt.Sprintf("census: sizing bounded-writes table=%s now=%s year=%s: a pending migration that writes rows of %s"+
-			" may write them only with bounded writes once it is above the limit (pgmigrate's census: an insert of at most %s"+
-			" literal rows, or an update of at most %s rows by their primary key)", table, now, year, table, bound, bound)
-	}
-	want := []string{rule("graph_tuples", "inside", "past"), rule("document_blocks", "at-or-above", "unprojected")}
-	var named []string
-	for _, line := range lines {
-		if strings.HasPrefix(line, "census: sizing bounded-writes ") {
-			named = append(named, line)
-		}
-	}
-	if !slices.Equal(named, want) {
-		t.Errorf("the sizing names the bounded-write rule as\n\t%s\nwant\n\t%s\nin\n%s",
-			strings.Join(named, "\n\t"), strings.Join(want, "\n\t"), printed.String())
+	if strings.Contains(printed.String(), "limit_bytes") || strings.Contains(printed.String(), "bounded-writes") {
+		t.Errorf("the sizing still names a removed migration rule:\n%s", printed.String())
 	}
 	for _, verdict := range []string{
-		fmt.Sprintf("census: sizing table name=graph_tuples altered=false rows=700,000 bytes=%d limit_bytes=%d verdict=inside", limit/2, limit),
-		fmt.Sprintf("census: sizing table name=document_blocks altered=true rows=4,000,000 bytes=%d limit_bytes=%d verdict=at-or-above", 2*limit, limit),
-		fmt.Sprintf("census: sizing year table=graph_tuples bytes_now=%d bytes_at_a_year=%d limit_bytes=%d verdict=past",
-			limit/2, sizing.Growth[1].YearBytes, limit),
+		fmt.Sprintf("census: sizing table name=graph_tuples altered=false rows=700,000 bytes=%d", gib/2),
+		fmt.Sprintf("census: sizing table name=document_blocks altered=true rows=4,000,000 bytes=%d", 2*gib),
+		fmt.Sprintf("census: sizing year table=graph_tuples bytes_now=%d bytes_at_a_year=%d", gib/2, sizing.Growth[1].YearBytes),
 	} {
 		if !slices.Contains(lines, verdict) {
 			t.Errorf("the sizing prints no line\n\t%s\nin\n%s", verdict, printed.String())
@@ -491,8 +547,9 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 // retraction, a Keep, two components of one imported snapshot, one under and depending on the
 // other, with CORE-1 affecting the first, alice's dismissal of the message's thread, her snooze
 // of an ask the session ses_asker opened before the window, so that inside the window the snooze
-// is the one write of it a term counts, and a copy in the spec of an ask block of a document
-// written before the window.
+// is the one write of it a term counts, a copy in the spec of an ask block of a document written
+// before the window, and an answered ask asked before the window whose block, Dropped, the spec's
+// second version took out.
 func seedSizedRelations(t *testing.T, database *store.Store, document, comment, message string) {
 	t.Helper()
 	ctx := context.Background()
@@ -560,6 +617,12 @@ func seedSizedRelations(t *testing.T, database *store.Store, document, comment, 
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 			select $1::uuid, 'copied', (select ref_key from artifacts where id = $1::uuid) || '#copied', 'ask', '',
 			       'Which store does the copy name?', 3, now() from asked`, []any{document}},
+		{"write the answered ask whose block the second version took out", `
+			insert into asks (issue_key, author, question, state, answer, created_at, block_artifact_id, block_id)
+			values ('CORE-1', '{"kind":"user","id":"alice"}', 'Is Dropped kept?', 'answered',
+			        jsonb_build_object('user', 'bob', 'selected', jsonb_build_array(), 'text', 'No.',
+			                           'at', now() - interval '40 days'),
+			        now() - interval '40 days', $1::uuid, 'p-Dropped')`, []any{document}},
 		{"write the components", `
 			with source as (
 				insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
@@ -788,9 +851,11 @@ func seededDrives(database *store.Store) []StoreDrive {
 		// The backfill's fill of the project of a node an earlier build stored with none: the
 		// comment's, which the comment pass above wrote with its project, is put back as a build
 		// before the project stored it - no project on its row and no project tuple in its log, as
-		// the column is the projection of its tuples - and the fill states its project. The
-		// comment row stays, so the sized window holds the writes it held.
-		Name: scopeBatchDrive, Sites: []string{"graphcensus/projects_backfill.go#writeScopeBatch", "graphstore/scope.go#FillScopes"},
+		// the column is the projection of its tuples - and the fill states its project, in the lock
+		// and fill FillScopes runs as one batch of its own (store.RunWrite), which calls no other
+		// writer of the store, so the site is writeScopeBatch alone. The comment row stays, so the
+		// sized window holds the writes it held.
+		Name: scopeBatchDrive, Sites: []string{"graphcensus/projects_backfill.go#writeScopeBatch"},
 		Database: database,
 		Ready: func(t *testing.T) {
 			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -868,17 +933,20 @@ func seededDrives(database *store.Store) []StoreDrive {
 
 // writeTheStore runs every drive of the store's writers: the ones over the history
 // seedSizedHistory wrote on database (seededDrives), graphstore's own writers run on their own
-// (graphstoreDrives), the boot step's ask passes (askBackfillDrives), the seed (seedRunDrives), and
-// the drives of the sites whose packages import this one, which this package's external test
-// registers (ImportedDrives). It holds them to driving every site the register of the store's
-// writers lists (requireEveryListedSiteDriven). Each drive is the writer itself and not a copy of
-// what it writes. It answers how many tuples of each kind each drive appended, read off
-// graph_tuples by the sequences the drive's tuples took, and the terms each drive says count each
-// kind it appends; and it logs, for every listed site, what each drive that runs it appended.
+// (graphstoreDrives), the lens catalogue's writer and the backfill's passes over a run and a
+// prevented_by (runAndCatalogueDrives), the boot step's ask passes (askBackfillDrives), the seed
+// (seedRunDrives), and the drives of the sites whose packages import this one, which this
+// package's external test registers (ImportedDrives). It holds them to driving every site the
+// register of the store's writers lists (requireEveryListedSiteDriven). Each drive is the writer
+// itself and not a copy of what it writes. It answers how many tuples of each kind each drive
+// appended, read off graph_tuples by the sequences the drive's tuples took, and the terms each
+// drive says count each kind it appends; and it logs, for every listed site, what each drive that
+// runs it appended.
 func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, map[writtenKind][]string) {
 	t.Helper()
 	ctx := context.Background()
-	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), askBackfillDrives(t), seedRunDrives(t))
+	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), runAndCatalogueDrives(t), askBackfillDrives(t),
+		seedRunDrives(t))
 	if ImportedDrives == nil {
 		t.Errorf("no drive of the sites whose packages import graphcensus is registered: ImportedDrives, which this package's external test sets, is nil")
 	} else {
@@ -975,7 +1043,7 @@ func indexTheArchive(t *testing.T, database *store.Store) {
 			t.Fatalf("begin the index of version %d: %v", version.number, err)
 		}
 		_, won, write, err := refs.IndexBlocks(ctx, tx, version.artifact, version.number, version.at, version.markdown,
-			blocks, text.ExtractAt(version.markdown, text.NewOrigins(sizedServerURL)), nil, text.NewOrigins(sizedServerURL))
+			blocks, text.ExtractAt(version.markdown, text.NewOrigins(sizedServerURL)), nil, text.NewOrigins(sizedServerURL), refs.TypedFacts{})
 		if err == nil && !won {
 			err = fmt.Errorf("the pass lost the revision fence, so it wrote nothing")
 		}
@@ -1160,19 +1228,22 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		// decided_by beside its answered_by, and a resolution's value and its retraction.
 		"ask": {tuples: 3, writes: 1}, "ask_opened": {tuples: 7, writes: 1}, "ask_edit": {tuples: 2, writes: 1}, "answer": {tuples: 6, writes: 1},
 		"ask_resolved": {tuples: 3, writes: 1}, "ask_follower": {tuples: 1, writes: 1}, "keep": {tuples: 2, writes: 1},
-		// The copy of the source document's ask block, and the spec's block the settlement flagged.
+		// The copy of the source document's ask block, the spec's block the settlement flagged, and
+		// the version that took out the answered ask's block; no table dates a moved_to.
 		"ask_copy": {tuples: 1, writes: 1}, "ask_invalid": {tuples: 2, writes: 1},
+		"ask_removal": {tuples: 2, writes: 1}, "block_move": {tuples: 1, writes: 1 * sizingWindowDays, assumed: true},
 		"decision": {tuples: 5, writes: 10 * sizingWindowDays, assumed: true},
 		"reading":  {tuples: 1, writes: 10 * sizingWindowDays, assumed: true},
 		// No table holds a kind of the lenses child's yet, so each term reads the writes it
-		// is assumed at.
-		"interaction":  {tuples: 4, writes: 10 * sizingWindowDays, assumed: true},
-		"frame":        {tuples: 1, writes: 500 * sizingWindowDays, assumed: true},
-		"lens":         {tuples: 6, writes: 2 * sizingWindowDays, assumed: true},
-		"lens_finding": {tuples: 4, writes: 10 * sizingWindowDays, assumed: true},
-		"lens_kind":    {tuples: 8, writes: 11, assumed: true},
-		"constraint":   {tuples: 5, writes: 1 * sizingWindowDays, assumed: true},
-		"risk":         {tuples: 4, writes: 11 * sizingWindowDays, assumed: true},
+		// is assumed at, and the tuples its writer appends (storeKinds names each writer).
+		"interaction":   {tuples: 11, writes: 10 * sizingWindowDays, assumed: true},
+		"frame":         {tuples: 1, writes: 500 * sizingWindowDays, assumed: true},
+		"lens":          {tuples: 11, writes: 2 * sizingWindowDays, assumed: true},
+		"document_move": {tuples: 1, writes: 1 * sizingWindowDays, assumed: true},
+		"lens_finding":  {tuples: 8, writes: 10 * sizingWindowDays, assumed: true},
+		"lens_kind":     {tuples: 8, writes: 22, assumed: true},
+		"constraint":    {tuples: 11, writes: 1 * sizingWindowDays, assumed: true},
+		"risk":          {tuples: 11, writes: 11 * sizingWindowDays, assumed: true},
 	}
 	for _, name := range slices.Sorted(maps.Keys(want)) {
 		got, printedTerm := terms[name]
@@ -1222,7 +1293,7 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("take the store out of the database: %v", err)
 	}
-	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true)
+	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true, nil)
 	if err != nil {
 		t.Fatalf("take the sizing of a database with no store: %v", err)
 	}

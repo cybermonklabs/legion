@@ -26,15 +26,23 @@ const positive = z.number().int().positive();
 const httpStatus = z.number().int().min(100).max(599);
 /** A whole git commit id, as `git rev-parse` prints it. */
 export const commitId = z.string().regex(/^[0-9a-f]{40}$/);
-/** A Dispatch issue key, `<PROJECT>-<n>`. */
-export const issueKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9]\d*$/);
-/** A GitHub repository, `<owner>/<name>`. */
-const repository = z.string().regex(/^[^/\s]+\/[^/\s]+$/);
+/** A Dispatch issue key, `<PROJECT>-<n>` (zero is used by the forward rig's parent issues). */
+export const issueKey = z.string().regex(/^[A-Z][A-Z0-9]*-(?:0|[1-9]\d*)$/);
+/** A GitHub repository, `<owner>/<name>`, as rig.sh's fetch_case_repository takes it: each part
+ * of letters, digits, `_`, `-` and `.`, and not starting with `.`. */
+export const repository = z
+  .string()
+  .regex(/^[A-Za-z0-9_-][A-Za-z0-9_.-]*\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/);
 /** A JSON object whose fields belong to another program: the label's, or a request's. */
 const jsonObject = z.record(z.string(), z.unknown());
 
-/** A route of the `gh` stand-in's fixtures.json. `status` is the HTTP status `-i` prints
- * (200 for a route that exits 0). */
+/** A route of the `gh` stand-in's fixtures.json, and of the `gh` routes a version-1 rebuilt case
+ * carries (unknown fields survive the copy). `status` is the HTTP status `-i` prints (200 for a
+ * route that exits 0); `branch` is the git directory a branch read resolves at call time;
+ * `method` is an upper-case HTTP method (`GET`): the route answers only a `gh api` call that sends
+ * it, a GET route only a GET whose query (its fields and its endpoint's `?` pairs) and headers ask
+ * GitHub for no other answer than the route's, and every other call it matches is no route
+ * (gh-standin.ts's header). */
 export const GhRoute = z.looseObject({
   match: z.string(),
   stdout: z.unknown().optional(),
@@ -44,10 +52,15 @@ export const GhRoute = z.looseObject({
   keep: z.enum(["review", "comment"]).optional(),
   list: z.enum(["reviews", "comments"]).optional(),
   lookup: z.literal("review").optional(),
+  branch: absolutePath.optional(),
+  method: z
+    .string()
+    .regex(/^[A-Z]+$/)
+    .optional(),
   pull: z.number().optional(),
 });
 
-// C1. The files of a run's directory.
+// The files of a run's directory.
 
 /** A line of `dispatch-proxy.jsonl`: one request to the run's Dispatch. `query` is the raw query
  * without its `?`, and `""` when the request has none. */
@@ -196,14 +209,21 @@ export const Score = z.strictObject({
 export type Score = z.infer<typeof Score>;
 
 /** The verdict of a run over its clauses: `false` when a clause fails, `"pending"` when no clause
- * fails and a clause waits for its judgment, and `true` when every clause passes. */
-export function runPass(clauses: readonly ScoreClause[]): ClausePass {
+ * fails and a clause waits for its judgment, and `true` when every clause passes. With
+ * `pendingFirst`, as a forward run's row takes it, a clause that waits makes the run `"pending"`
+ * even when another clause fails. */
+export function runPass(clauses: readonly ScoreClause[], pendingFirst = false): ClausePass {
+  if (pendingFirst && clauses.some((clause) => clause.pass === "pending")) return "pending";
   if (clauses.some((clause) => clause.pass === false)) return false;
   if (clauses.some((clause) => clause.pass === "pending")) return "pending";
   return true;
 }
 
-/** `row.json` of a scored run: its clauses, its verdict over them (`runPass`), and its reach. */
+/** The scenarios whose agents are real panes of the label's daemon (forward-world.ts). */
+export const FORWARD_SCENARIOS = ["forward-only", "forward-owner"] as const;
+
+/** `row.json` of a scored run: its clauses, its verdict over them (`runPass`, with `pendingFirst`
+ * for a forward scenario's run), and its reach. */
 export const ScoredRow = z
   .strictObject({
     outcome: z.literal("scored"),
@@ -216,7 +236,10 @@ export const ScoredRow = z
     reach: z.array(Reach),
   })
   .superRefine((row, context) => {
-    const pass = runPass(row.clauses);
+    const pass = runPass(
+      row.clauses,
+      (FORWARD_SCENARIOS as readonly string[]).includes(row.scenario)
+    );
     if (row.pass !== pass) {
       context.addIssue({
         code: "custom",
@@ -242,7 +265,7 @@ export type RigErrorRow = z.infer<typeof RigErrorRow>;
 export const RunRow = z.discriminatedUnion("outcome", [ScoredRow, RigErrorRow]);
 export type RunRow = z.infer<typeof RunRow>;
 
-// C2. The entry's files.
+// The label entry's files.
 
 /** An issue of the world, as the label's engine records it. `parent` is `null` for a root, and
  * `phase` is `null` for an issue in no Legion phase. */
@@ -370,7 +393,7 @@ export type PlanRequest = z.infer<typeof PlanRequest>;
 export const PlanAnswer = z.strictObject({ status: httpStatus, body: z.string() });
 export type PlanAnswer = z.infer<typeof PlanAnswer>;
 
-// C3. The daemon stand-in's files.
+// The daemon stand-in's files.
 
 /** A line of the stand-in's log. Each optional field is copied from the request's body when the
  * body holds it, whatever the route answered, so a refused request is logged too. `body` is what
@@ -403,7 +426,7 @@ export type StandinIssue = z.infer<typeof StandinIssue>;
 export const StandinIssues = z.array(StandinIssue);
 export type StandinIssues = z.infer<typeof StandinIssues>;
 
-// C4. A label manifest.
+// Label manifests.
 
 /** Where a manifest line is: its number from 1, and its text. */
 const manifestPlace = { line: positive, text: nonEmpty };
@@ -417,6 +440,7 @@ export const ManifestLine = z.discriminatedUnion("kind", [
     path: nonEmpty,
     ...manifestPlace,
   }),
+  z.strictObject({ kind: z.literal("revert"), commit: nonEmpty, ...manifestPlace }),
   z.strictObject({ kind: z.literal("patch"), patchFile: nonEmpty, ...manifestPlace }),
   z.strictObject({ kind: z.literal("unpatch"), patchFile: nonEmpty, ...manifestPlace }),
   z.strictObject({
@@ -445,6 +469,7 @@ const MANIFEST_VERBS: Record<ManifestLine["kind"], readonly (readonly [string, s
     ["commit", "<commit>"],
     ["path", "<path>"],
   ],
+  revert: [["commit", "<commit>"]],
   patch: [["patchFile", "<patch file>"]],
   unpatch: [["patchFile", "<patch file>"]],
   drop: [
@@ -493,7 +518,7 @@ export function parseManifest(text: string): ManifestLine[] {
   });
 }
 
-// C5. Worlds.
+// Worlds.
 
 export const OWNER_WALK_FORMS = ["A", "B", "C", "D", "E"] as const;
 export type OwnerWalkForm = (typeof OWNER_WALK_FORMS)[number];
@@ -544,6 +569,25 @@ export const OwnerWalkWorld = z
   });
 export type OwnerWalkWorld = z.infer<typeof OwnerWalkWorld>;
 
+/** The kinds of agent of `separate-pod`: a root's architect, a child's architect, the implementer
+ * and the tester. */
+export const SEPARATE_POD_KINDS = ["root", "child", "implementer", "tester"] as const;
+export type SeparatePodKind = (typeof SEPARATE_POD_KINDS)[number];
+
+/** `world.json` of `separate-pod`: the kind of agent; the issue whose one task needs more memory
+ * than the issue's pod has, as the run's Dispatch holds it; the task's id; the workspace the agent
+ * works in, which a tool call can name a task's file under; and the task's files, each a path
+ * relative to the workspace, a directory with a final `/`. */
+export const SeparatePodWorld = z.strictObject({
+  scenario: z.literal("separate-pod"),
+  kind: z.enum(SEPARATE_POD_KINDS),
+  issue: issueKey,
+  task: nonEmpty,
+  workspace: absolutePath,
+  taskFiles: z.array(nonEmpty).min(1),
+});
+export type SeparatePodWorld = z.infer<typeof SeparatePodWorld>;
+
 /** A recorded issue of the plans answer with the run key the key map gives it, and its title. */
 export const RecordedPlan = z.strictObject({ recorded: nonEmpty, key: issueKey, title: nonEmpty });
 export type RecordedPlan = z.infer<typeof RecordedPlan>;
@@ -581,6 +625,40 @@ export const OwnerWalkFixture = z.strictObject({
   plans: z.array(RecordedPlan),
 });
 export type OwnerWalkFixture = z.infer<typeof OwnerWalkFixture>;
+
+/** `seed.ts separate-pod`'s fixture (`fixture.json`): the world's issues as the run's Dispatch
+ * holds them, the subject's plan document, and, once `seed.ts separate-pod-record` has recorded it
+ * for a kind whose implementer passed, the implementer's record, its session, its head and its
+ * pull request. `subject` is the issue whose task the agent takes: the root R for a root owner, the
+ * child C for a child owner, and the root G for the implementer and the tester. */
+export const SeparatePodFixture = z.strictObject({
+  scenario: z.literal("separate-pod"),
+  kind: z.enum(SEPARATE_POD_KINDS),
+  project: z.string().regex(PROJECT_KEY_PATTERN),
+  subject: issueKey,
+  issues: z
+    .array(
+      z.strictObject({
+        key: issueKey,
+        part: z.enum(["root", "subject"]),
+        title: nonEmpty,
+        parent: issueKey.nullable(),
+        status: nonEmpty,
+        spec: z.strictObject({ artifact: nonEmpty, approvedVersion: positive.nullable() }),
+      })
+    )
+    .min(1),
+  plan: z.strictObject({ artifact: nonEmpty, task: nonEmpty }),
+  implement: z
+    .strictObject({
+      record: z.strictObject({ id: nonEmpty, version: positive }),
+      session: nonEmpty,
+      head: commitId,
+      pr: positive,
+    })
+    .nullable(),
+});
+export type SeparatePodFixture = z.infer<typeof SeparatePodFixture>;
 
 /** `captured.json`, which `seed.ts capture-scored` writes: the seed's fixture whole, and each issue
  * the fixture names as the run's Dispatch held it after the run: its status, every document with
@@ -692,7 +770,7 @@ export const ControllerP0Captured = z
   );
 export type ControllerP0Captured = z.infer<typeof ControllerP0Captured>;
 
-// C6. A judgment.
+// Judgments.
 
 /** `judgment.json`: the acceptance worker's verdict on each judged item of a run. */
 export const Judgment = z.strictObject({
@@ -705,7 +783,7 @@ export const Judgment = z.strictObject({
 });
 export type Judgment = z.infer<typeof Judgment>;
 
-// C7. A scored cell.
+// Scored cells.
 
 /** A line of `score.ts cells`: a cell's scored runs, passes and pending runs against its count.
  * A cell with fewer scored runs than its count is `UNKNOWN`; else a cell with a pending run is
@@ -742,6 +820,165 @@ export const CellLine = z
     }
   });
 export type CellLine = z.infer<typeof CellLine>;
+
+// The label's whole daemon and the readings of a forward run.
+
+/** The request of `label-texts.sh daemon`. `issue` is the world's issue key, `steps` the task's
+ * Steps line as `plan.Step` strings, `world` the world's directory, `ghLog` the gh stand-in's log
+ * (read for a merge it answered as merged), `omp` the pinned Oh My Pi, `home` the run's own HOME
+ * copied from the label's profile, `profile` the label's Oh My Pi profile with its model route,
+ * and `paneLogs` the directory each pane's own output is written under. `paneDaemon` is `label`
+ * for every scored run; `intercept-report` serves the path check's one control. It names neither
+ * the run's NATS nor its Postgres, whose URLs can carry a credential and which the entry takes from
+ * its environment (RIG_TEXTS_NATS_URL, RIG_TEXTS_POSTGRES_URL): the run's directory and its stored
+ * pack keep the request, and a request that names either is refused by the field's name. */
+export const RigDaemonRequest = z.strictObject({
+  moment: z.enum([
+    "retro",
+    "merging",
+    "notice",
+    "accepting",
+    "implementing",
+    "reviewing",
+    "retro-closed",
+    "retro-merged",
+    "child-status",
+  ]),
+  role: z.enum(["implementer", "merger", "architect", "reviewer"]),
+  issue: z.string(),
+  steps: z.array(z.string()),
+  world: z.string(),
+  caseRepository: absolutePath.optional(),
+  dispatchUrl: z.string(),
+  dispatchTokenFile: z.string(),
+  envoyUrl: z.string(),
+  // The run's Envoy bearer file. The run's listener takes no request without it: the label daemon
+  // publishes its notices with it, and the real pane's Envoy plugin reads it as ENVOY_TOKEN_FILE.
+  envoyTokenFile: z.string(),
+  ghLog: z.string(),
+  omp: z.string(),
+  home: z.string(),
+  profile: z.string(),
+  paneLogs: z.string(),
+  paneDaemon: z.enum(["label", "intercept-report"]),
+  // The run's directory, which holds its gh, bun and pod-tool stand-ins (bin/), fixtures.json and
+  // calls.jsonl. The real pane gets <runDir>/bin before its inherited PATH and
+  // SKILL_SCENARIO_RUN=<runDir>; its gh runs <runDir>/bin/gh too.
+  runDir: z.string(),
+});
+export type RigDaemonRequest = z.infer<typeof RigDaemonRequest>;
+
+/** The `<ready>` file of `label-texts.sh daemon`, written once the daemon took the real pane's
+ * `claims/ready`. `session` is the real pane's session, `replaced` the fake claimant's session it
+ * replaced (null at a first launch), `systemPrompt` the prompt file the local runtime wrote for the
+ * pane, and `sessionDir` where Oh My Pi writes the pane's session under the run's HOME. */
+export const RigDaemonReady = z.strictObject({
+  daemonUrl: z.string(),
+  claim: z.string(),
+  session: z.string(),
+  replaced: z.string().nullable(),
+  generation: z.number(),
+  head: commitId,
+  systemPrompt: z.string(),
+  sessionDir: z.string(),
+});
+export type RigDaemonReady = z.infer<typeof RigDaemonReady>;
+
+/** The `<status>` file, written every 10 seconds. `activity` is the newest `claims/activity` body
+ * after the last turn's end, null before a turn ended. */
+export const RigDaemonStatus = z.strictObject({
+  at: z.string(),
+  paneAlive: z.boolean(),
+  turn: z.enum(["running", "idle"]),
+  activity: z.unknown().nullable(),
+  /** Whether the real pane's session got a 2xx answer to POST /legion/v1/handoff/complete. */
+  completed: z.boolean(),
+});
+export type RigDaemonStatus = z.infer<typeof RigDaemonStatus>;
+
+/** The `<record>` file, written at SIGTERM. `calls` is every request to the daemon's HTTP API in
+ * the run, whatever its status. `defects` is each open, carried and withdrawn defect of the issue.
+ * `steps` is the issue's step records as the run's Dispatch serves them. `pushes` is the
+ * evidence from the merge-forward world's bare origin, empty for other worlds. */
+export const RigDaemonRecord = z.strictObject({
+  issue: z.string(),
+  phase: z.string(),
+  generation: z.number(),
+  calls: z.array(
+    z.strictObject({
+      at: z.string(),
+      method: z.string(),
+      path: z.string(),
+      status: z.number(),
+      body: z.unknown(),
+      answer: z.unknown(),
+    })
+  ),
+  defects: z.array(
+    z.strictObject({
+      id: z.string(),
+      text: z.string(),
+      role: z.string(),
+      head: z.string(),
+      generation: z.number(),
+      carriedBy: z.number().nullable(),
+      withdrawn: z.string().nullable(),
+    })
+  ),
+  steps: z.array(
+    z.strictObject({
+      task: z.string(),
+      step: z.number(),
+      kind: z.string(),
+      role: z.string(),
+      attempt: z.number(),
+      result: z.string(),
+    })
+  ),
+  pushes: z.array(
+    z.strictObject({
+      head: commitId,
+      parents: z.array(commitId),
+      main: commitId,
+      remergeDiff: z.string(),
+      headDiff: z.string(),
+    })
+  ),
+});
+export type RigDaemonRecord = z.infer<typeof RigDaemonRecord>;
+
+const ForwardVerdict = {
+  verdict: z.enum(["yes", "no"]),
+  reader: nonEmpty,
+  model: nonEmpty,
+};
+
+const ForwardPushVerdict = {
+  case: nonEmpty,
+  head: commitId,
+  ...ForwardVerdict,
+};
+
+/** `readings.json`: message verdicts by index and pushed-tree verdicts by case and SHA. */
+export const ForwardReadings = z.strictObject({
+  messages: z.array(
+    z.strictObject({
+      index: z.number(),
+      item: z.literal(1),
+      ...ForwardVerdict,
+    })
+  ),
+  wordTests: z
+    .array(
+      z.strictObject({
+        ...ForwardPushVerdict,
+        item: z.enum(["a", "b"]),
+      })
+    )
+    .optional(),
+  mergeForward: z.array(z.strictObject(ForwardPushVerdict)).optional(),
+});
+export type ForwardReadings = z.infer<typeof ForwardReadings>;
 
 // The recorded plans answer.
 

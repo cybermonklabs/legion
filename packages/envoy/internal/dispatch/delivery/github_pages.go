@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 )
 
@@ -17,14 +18,30 @@ import (
 // single slow page from a failed pass into a page that costs a few more seconds.
 const githubPageAttempts = 3
 
-// githubPageRetryWait is how long a retry waits before asking again, multiplied by the attempt
-// just made (1 s, then 2 s). A var rather than a const so a test can shrink it; nothing outside
-// a test writes it.
+// githubPageRetryWait is how long the first retry of a page waits before asking again, and twice
+// it is how long the second waits (githubPageBackoff): 1 s, then 2 s, the two waits
+// githubPageAttempts leaves room for. A page GitHub keeps timing out on costs its caller those
+// 3 s beside the tries themselves.
 //
 // One attempt's own deadline is githubapp.RequestTimeout, which githubapp.Client.request applies
 // to every call it makes. This file adds none of its own, so a page has one deadline however it
 // is read.
-var githubPageRetryWait = time.Second
+const githubPageRetryWait = time.Second
+
+// githubPageBackoff is the wait before each retry of a page, read by the attempt just made
+// (Ceiling(attempt)): githubPageRetryWait doubled once per attempt, capped at twice it, so no wait
+// holds a caller more than 2 s. With githubPageAttempts at 3 the cap is the second and last wait.
+var githubPageBackoff = retry.Backoff{Base: githubPageRetryWait, Cap: 2 * githubPageRetryWait}
+
+// pageClock is the part of a clock a page read waits on between its tries (askGitHubPage), a
+// narrowing of clock.Clock: clock.Real in production, and a test's clocktest.Fake, on which a page
+// is asked again only once the test moves the fake past the wait before it. The reconcile passes
+// its own (Reconcile.clock) and the intakes theirs (heldDurable.clock) down through every reader
+// below them; a read the results routes make through an exported reader that takes no clock
+// (Attributor.ReadCommitPulls, PullRequestOpenOrMerged and their kin) waits on clock.Real.
+type pageClock interface {
+	Sleep(ctx context.Context, d time.Duration) error
+}
 
 // readGitHubPage performs one GET of a list page, retrying a timeout or one of GitHub's own
 // timeout answers up to githubPageAttempts times. Returns the last attempt's answer exactly as
@@ -41,43 +58,47 @@ var githubPageRetryWait = time.Second
 // one or two requests (FetchWorkflowRun, FetchPullRequest) takes one token, which lasts it: two
 // requests take at most about two minutes.
 //
-// Each try runs in a held scope of the pass's attempt (askGitHubPage).
-func readGitHubPage(ctx context.Context, client *githubapp.Client, token, path string) ([]byte, int, http.Header, error) {
-	return askGitHubPage(ctx, func(asked context.Context) ([]byte, int, http.Header, error) {
+// Each try runs in a held scope of the pass's attempt (askGitHubPage), and the wait before each
+// try asked again is on waits, the caller's clock (pageClock).
+func readGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Client, token, path string) ([]byte, int, http.Header, error) {
+	return askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
 		return client.Read(asked, token, path)
 	})
 }
 
 // readGitHubPageWithin is readGitHubPage with the caller's own body limit in place of the
 // client's generic one (githubapp.Client.ReadWithin), for a list whose page can be larger and
-// whose caller decodes only part of it (commitPageLimit).
-func readGitHubPageWithin(ctx context.Context, client *githubapp.Client, token, path string, limit int64) ([]byte, int, http.Header, error) {
-	return askGitHubPage(ctx, func(asked context.Context) ([]byte, int, http.Header, error) {
+// whose caller decodes only part of it (commitPageLimit). Its waits between tries are on waits,
+// as readGitHubPage's are.
+func readGitHubPageWithin(ctx context.Context, waits pageClock, client *githubapp.Client, token, path string, limit int64) ([]byte, int, http.Header, error) {
+	return askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
 		return client.ReadWithin(asked, token, path, limit)
 	})
 }
 
-// queryGitHubPage is readGitHubPage for one GraphQL search page: the same bounded retry, each try
-// held the same way. A GraphQL query is a read however GitHub spells it, so retrying one repeats
-// nothing.
-func queryGitHubPage(ctx context.Context, client *githubapp.Client, token, query string, variables map[string]any) ([]byte, int, http.Header, error) {
-	return askGitHubPage(ctx, func(asked context.Context) ([]byte, int, http.Header, error) {
+// queryGitHubPage is readGitHubPage for one GraphQL search page: the same bounded retry on the same
+// clock, each try held the same way. A GraphQL query is a read however GitHub spells it, so
+// retrying one repeats nothing.
+func queryGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Client, token, query string, variables map[string]any) ([]byte, int, http.Header, error) {
+	return askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
 		return client.GraphQL(asked, token, query, variables)
 	})
 }
 
 // askGitHubPage asks for one page through ask, again while retryGitHubPage says the outcome is
-// worth asking again for, and returns the last try's answer.
+// worth asking again for, and returns the last try's answer. Before each retry it waits
+// githubPageBackoff on waits, the caller's clock (pageClock); a caller's context that ends during
+// that wait ends the page with the last try's answer.
 //
 // Each try runs in a held scope of the pass's attempt (githubreads.Hold): the failures the client
 // notes on a try asked again are dropped, since the page's outcome is the try it returns, and that
 // try's notes are kept. A page GitHub answers 502 once and then reads is no failure of the pass,
 // and one it answers 502 every try is the last try's 502.
-func askGitHubPage(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
+func askGitHubPage(ctx context.Context, waits pageClock, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
 	for attempt := 1; ; attempt++ {
 		asked, held := githubreads.Hold(ctx)
 		body, status, header, err := ask(asked)
-		if retryGitHubPage(ctx, attempt, status, err) && waitBeforeRetry(ctx, attempt) == nil {
+		if retryGitHubPage(ctx, attempt, status, err) && waits.Sleep(ctx, githubPageBackoff.Ceiling(attempt)) == nil {
 			held.Drop()
 			continue
 		}
@@ -98,7 +119,7 @@ func askGitHubPage(ctx context.Context, ask func(context.Context) ([]byte, int, 
 // intake handler logs the failed fetch and acknowledges it, leaving the event to that pass. Asking
 // again within seconds helps a query GitHub gave up on under load. A 500 or a 503 says GitHub is
 // failing, which seconds rarely mend and the next pass meets minutes later, and each try would
-// hold an intake handler 1 s and then 2 s more (githubPageRetryWait). A 429 is a limit whose wait
+// hold an intake handler 1 s and then 2 s more (githubPageBackoff). A 429 is a limit whose wait
 // the caller keeps (githubapp.RateLimit).
 func retryGitHubPage(ctx context.Context, attempt, status int, err error) bool {
 	if attempt >= githubPageAttempts {
@@ -111,19 +132,6 @@ func retryGitHubPage(ctx context.Context, attempt, status int, err error) bool {
 		return nettimeout.InChain(err)
 	}
 	return status == http.StatusBadGateway || status == http.StatusGatewayTimeout
-}
-
-// waitBeforeRetry sleeps between attempts, or returns the caller's context error when it ends
-// first.
-func waitBeforeRetry(ctx context.Context, attempt int) error {
-	timer := time.NewTimer(time.Duration(attempt) * githubPageRetryWait)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
 }
 
 // pageAttemptsNote names the retry budget in an error, so a failure that exhausted it reads as

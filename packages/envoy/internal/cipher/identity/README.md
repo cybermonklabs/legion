@@ -20,13 +20,11 @@ Each provider is two things, and nothing else in the module names it:
 
 ## Adding a provider
 
-1. Write `internal/cipher/identity/<kind>`. Its `Config` is what the broker reads from the
-   environment (`LoadConfig`), and it implements `identity.ProviderConfig`: `Open` builds the
-   provider from it, and `Exchanges` and `ExchangeFields` say what the boot's token-exchange line
-   shows. Implement only the optional interfaces beside `ProviderConfig` in `settings.go` whose
-   question the provider really answers, and assert each one the package implements
-   (`var _ identity.ServingConfig = Config{}`), so a method that drifts fails to compile.
+1. Write `internal/cipher/identity/<kind>`.
+   Its `Config` is what the broker reads from the environment (`LoadConfig`), and it implements `identity.ProviderConfig`: `Open` builds the provider from it, `ExchangeListings` lists the provider's exchange identities through its own constructor without reading keys, and `Exchanges` and `ExchangeFields` say what the boot's token-exchange line shows.
+   Implement only the optional interfaces beside `ProviderConfig` in `settings.go` whose question the provider really answers, and assert each one the package implements (`var _ identity.ServingConfig = Config{}`), so a method that drifts fails to compile.
    Document each `BROKER_*` variable in a comment that opens with its name.
+
 2. Register it in `internal/cipher/identity/boot/<kind>.go`, behind `//go:build !cipher_no_<kind>`:
    its kind; its rank, the order the broker reads the providers' settings and asks them its
    questions in; its listingRank, the order its listed identities join the exchange's policy and
@@ -35,12 +33,14 @@ Each provider is two things, and nothing else in the module names it:
 3. Run the contract: a `contract_test.go` in the provider's package that calls
    `identitytest.Contract`. A provider whose tokens authenticate the broker's own callers has a
    `CallerVerifier` and names the account its fixture verifies to; one that has none names none.
-4. Add the kind to the vets of the build that leaves it out (`.github/ci-gates/envoy-go.py`,
-   which lists the kinds), which run `go vet -tags cipher_no_<kind>` over `./cmd/cipherd/`,
-   `./cmd/cipher/`, `./cmd/cipher-helper/`, `./internal/cipher/...` and
-   `./internal/cipherclient/...`. Such a build reads none of that provider's variables, so a value
-   set for one is ignored, and an account of that kind in a setting is refused as an account of no
-   form this build reads (`boot.AccountFormError`), which lists the forms it does read.
+4. Add a `go_vet_cipher_no_<kind>` target for the kind to `packages/envoy/BUILD.bazel`, beside
+   the others, and name it in the `envoy-go/skips` unit's `BAZEL_TARGETS`
+   (`.github/workflows/ci-job-envoy-go.yaml`). Each of these targets runs
+   `go vet -tags cipher_no_<kind>` over `./cmd/cipherd/`, `./cmd/cipher/`, `./cmd/cipher-helper/`,
+   `./internal/cipher/...` and `./internal/cipherclient/...`. Such a build reads none of that
+   provider's variables, so a value set for one is ignored, and an account of that kind in a
+   setting is refused as an account of no form this build reads (`boot.AccountFormError`), which
+   lists the forms it does read.
 5. The reference pages are generated: `bun scripts/generate.ts` in `docs/site` must leave no
    diff, and `cipher-refgen` refuses a variable the code reads that no comment documents.
 

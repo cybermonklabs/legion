@@ -15,10 +15,16 @@ jobs:
   tool-fallback:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries
-    # 1 (set-up, both checkouts, a merge group's base step) + 2 + 1 + 1 + 2 + 1 + 3 + 1 = 12 min + 10 = 22 min; an install step's 2 x 326 s -> 11 min.
+    # 1 (set-up, both checkouts, a merge group's base step) + 2 + 1 + 1 + 2 + 1 + 4 + 1 = 13 min + 9 = 22 min,
+    # a ceiling no change raises; an install step's 2 x 326 s -> 11 min.
     timeout-minutes: 22
     env:
       JOB_TIMEOUT_MINUTES: 22 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # The proof's one target is its step files' own, so ci.yaml's first job starts this job when
+      # a change reaches them. No step runs that target: the proof runs actions, and the target
+      # checks only that their files parse, which the steps prove by running.
+      BAZEL_UNIT: tool-fallback/tool-fallback
+      BAZEL_TARGETS: //.github/ci/jobs:tool-fallback_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -288,6 +294,15 @@ jobs:
       - timeout-minutes: 11
         uses: ./.github/actions/install-helm
 
+      # The bazelisk, bazel and bazel-diff rows, whose primaries are GitHub release assets the
+      # fault refuses, so each is read from its copy. This job runs no Bazel build or test, so it
+      # skips restoring Bazel caches (and ci-caches.yaml fills none for it).
+      - timeout-minutes: 11
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: tool-fallback
+          bazel-diff: "true"
+          restore-cache: "false"
       - name: Check every tool is the version its row pins
         run: .github/scripts/tool-fallback-installed-versions.sh "${{ steps.docker-plugin.outputs.tarball }}"
 

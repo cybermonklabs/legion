@@ -131,7 +131,7 @@ func TestAnAskTheCloseKeptFromItsRoleIsSentOnceAtTheReopen(t *testing.T) {
 			}
 			wantToldThrough(t, pool, "after the reopen", tc.toldThrough)
 			if got := messagesOfStep(t, pool, record.MergeForwardHold); len(got) != holds+1 ||
-				got[holds] != heldIn(claim.RoleTester, phase.Testing, record.ConflictRequiresCurrent) {
+				!reflect.DeepEqual(got[holds], heldIn(claim.RoleTester, phase.Testing, record.ConflictRequiresCurrent)) {
 				t.Fatalf("after the reopen the holds are %+v, want the tester held once more", got)
 			}
 			wantOwed(t, pool, "after the reopen", claim.RoleImplementer)
@@ -282,7 +282,7 @@ func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 		t.Fatalf("after the reopen at %s the record's merge forward is %+v, want %+v", forwardHead, got, wantAsk)
 	}
 	want := []record.MergeForwardMessage{{Role: claim.RoleMerger, Step: record.MergeForwardLanded,
-		Head: conflictHead, Landed: forwardHead, Base: "main", Phase: phase.Merging, PullRequest: 42, Why: asked.Why}}
+		Head: conflictHead, Landed: forwardHead, Base: "main", Phase: phase.Merging, Repo: "sjawhar/legion", PullRequest: 42, Why: asked.Why}}
 	if messages := mergeForwardMessages(t, pool); len(messages) < before || !reflect.DeepEqual(messages[before:], want) {
 		t.Fatalf("the reopen queued the merge-forward messages %+v, want %+v", messages[min(before, len(messages)):], want)
 	}
