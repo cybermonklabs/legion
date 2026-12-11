@@ -1,9 +1,10 @@
 /**
  * The newline key on a list item's line, as the Proof editor's Enter acts there: at the end of
  * the line, inside its words and at their start; the block syntax it escapes in the words it puts
- * first in the new item; where it stays the browser's; after item 999999999; a list written with
- * it and Tab; its one native command; and a box that takes no typing. The key's other cases are
- * in the `textarea-list-newline-*.test.ts` suites.
+ * first in the new item; the backslash it keeps at a paragraph's end; where it stays the
+ * browser's; after item 999999999; a list written with it and Tab; its one native command; and a
+ * box that takes no typing. The key's other cases are in the `textarea-list-newline-*.test.ts`
+ * suites.
  */
 
 import { expect, test } from "bun:test";
@@ -17,6 +18,7 @@ import {
   itemRuns,
   markedBox,
   pressNewline,
+  type Run,
   standInExecCommand,
   typeZed,
 } from "./textarea-list-fixture";
@@ -299,31 +301,44 @@ function plainItems(...words: readonly string[]) {
   return words.map((each) => [null, [[each, ""]]] as const);
 }
 
-/** Each list item's words as GFM reads them (`itemRuns`), in document order: its runs' text
- *  joined, with a code span's line endings read as the spaces CommonMark reads them as. */
-function itemWordsRead(markdown: string): readonly string[] {
+/** Each list item's runs as GFM reads them (`itemRuns`), in document order, with a code span's
+ *  line endings read as the spaces CommonMark reads them as. */
+function runsRead(markdown: string): readonly (readonly Run[])[] {
   return itemRuns(markdown).map(([, runs]) =>
-    runs
-      .map(([words, marks]) =>
-        marks.includes("inlineCode") ? words.replace(/\r?\n/g, " ") : words
-      )
-      .join("")
+    runs.map(
+      ([words, marks]) =>
+        [marks.includes("inlineCode") ? words.replace(/\r?\n/g, " ") : words, marks] as const
+    )
   );
 }
 
 /** Expects the newline key, which turned `before` into `after`, to have split one item into two
- *  that hold its words (`itemWordsRead`): the items before it as they were, then the item that
- *  keeps the start of its words and the new item that takes their end, with nothing between the
- *  two but the whitespace CommonMark drops at the split, a line break or the blanks around it. */
+ *  that hold its words (`runsRead`): the items before it as they were, then the item that keeps
+ *  the start of its words and the new item that takes their end, with nothing between the two
+ *  but the whitespace CommonMark drops at the split, a line break or the blanks around it. Inside
+ *  a code span that whitespace is code, so the two items' code spans hold the code GFM read in
+ *  the item before the key, in order, no more and no less: where the split falls inside one, its
+ *  two parts join to exactly its code. */
 function expectWordsKept(before: string, after: string): void {
-  const held = itemWordsRead(before);
-  const split = itemWordsRead(after);
+  const held = runsRead(before);
+  const split = runsRead(after);
   expect(split).toHaveLength(held.length + 1);
   let index = 0;
-  while (index < held.length - 1 && held[index] === split[index]) index++;
-  const literal = (words: string) => words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const joined = `^${literal(split[index])}[ \\t\\n]*${literal(split[index + 1])}$`;
-  expect(held[index]).toMatch(new RegExp(joined));
+  while (index < held.length - 1 && Bun.deepEquals(held[index], split[index])) index++;
+  const [first, second] = [split[index], split[index + 1]];
+  const words = (runs: readonly Run[]) => runs.map(([each]) => each).join("");
+  const literal = (each: string) => each.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const joined = `^${literal(words(first))}[ \\t\\n]*${literal(words(second))}$`;
+  expect(words(held[index])).toMatch(new RegExp(joined));
+  const code = (runs: readonly Run[]) => runs.filter(([, marks]) => marks.includes("inlineCode"));
+  const parts: Run[] = [...code(first), ...code(second)];
+  // A code span the split falls inside reads as one span before the key and two after it, the
+  // last of the item before the split and the first of the new item.
+  const at = code(first).length - 1;
+  if (at >= 0 && code(held[index]).length < parts.length) {
+    parts.splice(at, 2, [`${parts[at][0]}${parts[at + 1][0]}`, parts[at][1]]);
+  }
+  expect(code(held[index])).toEqual(parts);
 }
 
 // The words the newline key puts first in the new item's content were words where they stood, and
@@ -347,9 +362,10 @@ function expectWordsKept(before: string, after: string): void {
 // which the caret ends before: a span after the caret, a span the caret's place at the end of the
 // line moves before, the split one, which opens again there, in a numbered item, in a quote and
 // with words and lines after it. Where its code holds runs of both one and two backticks, the span
-// keeps its fence and goes on the new item's first line, each line ending in it, with the next
-// line's quotes and indent, written as one space, as GFM reads a line ending in a code span, from
-// a caret on any of its lines; a line after the span still moves with a wider number. A line after
+// keeps its fence and goes on the new item's first line as GFM reads its code, each line ending in
+// it written as one space and each column of a later line past its containers', the quotes and the
+// item's content column, kept as the code it is, from a caret before the span and from one on any
+// of its lines; a line after the span still moves with a wider number. A line after
 // the marker line that opens with such a span and closes it there goes on with the paragraph and
 // opens no fence, and one that opens with three backticks and nothing after them on that line is
 // fenced code already, which the new item takes as it is. The line the key leaves before the caret
@@ -361,14 +377,18 @@ function expectWordsKept(before: string, after: string): void {
 // break that ends the line the key leaves goes, as the editor's new item starts with the break,
 // which GFM reads as no words, for a caret at the end of that line and at the start of the next,
 // and what the line keeps is judged so too. Where a split at the start of a later line of a code
-// span would leave its closing delimiter of three or more backticks first on that line, which
-// would open fenced code, the code before the caret ends with the space GFM reads the line break
-// as, right before that delimiter on the line before, as the editor's code ends with the line
-// break it holds. GFM reads the editor's items and words after the key (`runs`) and after `Zed`
-// typed at the caret (`typed`), and the two items the key leaves, their words joined with the
-// whitespace CommonMark drops between them, hold the words GFM read in the item before the key, a
-// code span's line endings read as the spaces they are. `|` marks the caret, before the key and
-// after it.
+// span would leave its closing delimiter of three or more backticks first on that line less than
+// four columns past the item's content column, or on a line that lacks one of the item's quotes,
+// which would open fenced code, the code before the caret ends with the space GFM reads the line
+// break as, then the columns of that line past its containers' before the caret, right before that
+// delimiter on the line before, as the editor's code ends with the line break it holds and those
+// columns, in a quote, inside a mark and on a lazy line. Four or more columns past it, the
+// delimiter opens no fenced code, and it goes where the caret stands, after those columns. GFM
+// reads the editor's items and words after the key (`runs`) and after `Zed` typed at the caret
+// (`typed`), and the two items the key leaves, their words joined with the whitespace CommonMark
+// drops between them, hold the words GFM read in the item before the key, their code spans its
+// code, no more and no less, a code span's line endings read as the spaces they are
+// (`expectWordsKept`). `|` marks the caret, before the key and after it.
 for (const [before, after, runs, typed] of [
   [
     "- Monday| - Friday",
@@ -976,6 +996,238 @@ for (const [before, after, runs, typed] of [
     ],
   ],
   [
+    "- x |```\n  a`b``c ```",
+    "- x \n- |``` a`b``c ```",
+    [
+      [null, [["x", ""]]],
+      [null, [["a`b``c", "inlineCode"]]],
+    ],
+    [
+      [null, [["x", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["a`b``c", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- x |```\r\n  a`b``c ```",
+    "- x \n- |``` a`b``c ```",
+    [
+      [null, [["x", ""]]],
+      [null, [["a`b``c", "inlineCode"]]],
+    ],
+    [
+      [null, [["x", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["a`b``c", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- x |```a\n      bc ` `` d```",
+    "- x \n- |```a     bc ` `` d```",
+    [
+      [null, [["x", ""]]],
+      [null, [["a     bc ` `` d", "inlineCode"]]],
+    ],
+    [
+      [null, [["x", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["a     bc ` `` d", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- x |``` a\n  `b``c\n      ```",
+    "- x \n- |``` a `b``c     ```",
+    [
+      [null, [["x", ""]]],
+      [null, [["a `b``c    ", "inlineCode"]]],
+    ],
+    [
+      [null, [["x", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["a `b``c    ", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- x ```a\n      |bc```\n- Bravo",
+    "- x ```a\n      ```\n- |```bc```\n- Bravo",
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a\n    ", "inlineCode"],
+        ],
+      ],
+      [null, [["bc", "inlineCode"]]],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a\n    ", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["bc", "inlineCode"],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "- x ```a\n    |bc```\n- Bravo",
+    "- x ```a   ```\n- |```bc```\n- Bravo",
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a   ", "inlineCode"],
+        ],
+      ],
+      [null, [["bc", "inlineCode"]]],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a   ", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["bc", "inlineCode"],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "> - x ```a\n>       |bc```\n> - Bravo",
+    "> - x ```a\n>       ```\n> - |```bc```\n> - Bravo",
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a\n    ", "inlineCode"],
+        ],
+      ],
+      [null, [["bc", "inlineCode"]]],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a\n    ", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["bc", "inlineCode"],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "- **x ```a\n    |bc```**\n- Bravo",
+    "- **x ```a   ```**\n- **|```bc```**\n- Bravo",
+    [
+      [
+        null,
+        [
+          ["x ", "strong"],
+          ["a   ", "inlineCode+strong"],
+        ],
+      ],
+      [null, [["bc", "inlineCode+strong"]]],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", "strong"],
+          ["a   ", "inlineCode+strong"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", "strong"],
+          ["bc", "inlineCode+strong"],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "- x ```a\n |bc```\n- Bravo",
+    "- x ```a  ```\n- |```bc```\n- Bravo",
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a  ", "inlineCode"],
+        ],
+      ],
+      [null, [["bc", "inlineCode"]]],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a  ", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["bc", "inlineCode"],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
     "- Alpha\n  -|x\n- Bravo",
     "- Alpha\n  \\-\n- |x\n- Bravo",
     plainItems("Alpha\n-", "x", "Bravo"),
@@ -1049,6 +1301,125 @@ for (const [before, after, runs, typed] of [
     expect(itemRuns(text)).toEqual(runs);
     expect(itemRuns(typeZed(text, caret))).toEqual(typed);
     expectWordsKept(source, text);
+  });
+}
+
+// A backslash at the end of a paragraph's last line, or of a heading's words, is no hard break but
+// a word: GFM reads it so before the key, and the editor keeps it at the end of the item's words,
+// where GFM reads it so after the key too. Only right before the end of a line the paragraph goes
+// on past is it a hard break, which goes (above). So the newline key at the end of such a line
+// leaves the backslash where it is: on the marker line and on a later line, after a mark, before
+// the next item, and before a blank line and the item's next paragraph. The new item takes that
+// paragraph as its words: the editor's new item holds an empty paragraph before it, which
+// Markdown cannot write, so words typed there join it, as after any split at that place. GFM
+// reads the editor's items (`items`) and words (`runs`) after the key, and its words after `Zed`
+// typed at the caret (`typed`). `|` marks the caret, before the key and after it.
+for (const [before, after, items, runs, typed] of [
+  [
+    "- a\\|",
+    "- a\\\n- |",
+    [
+      ["a\\", null, 1, null],
+      ["", null, 1, null],
+    ],
+    [
+      [null, [["a\\", ""]]],
+      [null, []],
+    ],
+    plainItems("a\\", "Zed"),
+  ],
+  [
+    "- a\\|\n- b",
+    "- a\\\n- |\n- b",
+    [
+      ["a\\", null, 1, null],
+      ["", null, 1, null],
+      ["b", null, 1, null],
+    ],
+    [
+      [null, [["a\\", ""]]],
+      [null, []],
+      [null, [["b", ""]]],
+    ],
+    plainItems("a\\", "Zed", "b"),
+  ],
+  [
+    "- a\\|\n\n  more",
+    "- a\\\n\n- |\n  more",
+    [
+      ["a\\", null, 1, null],
+      ["more", null, 1, null],
+    ],
+    plainItems("a\\", "more"),
+    plainItems("a\\", "Zed\nmore"),
+  ],
+  [
+    "- # a\\|",
+    "- # a\\\n- |",
+    [
+      ["", null, 1, null],
+      ["", null, 1, null],
+    ],
+    [
+      [null, []],
+      [null, []],
+    ],
+    [
+      [null, []],
+      [null, [["Zed", ""]]],
+    ],
+  ],
+  [
+    "- *a*\\|",
+    "- *a*\\\n- |",
+    [
+      ["\\", null, 1, null],
+      ["", null, 1, null],
+    ],
+    [
+      [
+        null,
+        [
+          ["a", "emphasis"],
+          ["\\", ""],
+        ],
+      ],
+      [null, []],
+    ],
+    [
+      [
+        null,
+        [
+          ["a", "emphasis"],
+          ["\\", ""],
+        ],
+      ],
+      [null, [["Zed", ""]]],
+    ],
+  ],
+  [
+    "- Alpha\n  b\\|\n- Bravo",
+    "- Alpha\n  b\\\n- |\n- Bravo",
+    [
+      ["Alpha\nb\\", null, 1, null],
+      ["", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      [null, [["Alpha\nb\\", ""]]],
+      [null, []],
+      [null, [["Bravo", ""]]],
+    ],
+    plainItems("Alpha\nb\\", "Zed", "Bravo"),
+  ],
+] as const) {
+  test(`the newline key keeps a backslash that ends a paragraph: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    expect(gfmItems(text)).toEqual(items);
+    expect(itemRuns(text)).toEqual(runs);
+    expect(itemRuns(typeZed(text, caret))).toEqual(typed);
   });
 }
 
