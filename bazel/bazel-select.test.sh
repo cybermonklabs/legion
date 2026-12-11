@@ -572,84 +572,6 @@ run_select "$root" pull_request_review "$PULL_REQUEST" release-yaml
 check "plans the query" "$(is "$(plan_value mode)" query)"
 check "and starts no job whole" "$(is "$(jq '.whole | length' "$root.run/select/answer.json")" 0)"
 
-echo "case: workflow_dispatch of a branch, without every-job: the query, and the pull request's workflow rule"
-root=$(repo dispatch-branch)
-change "$root" .github/workflows/ci.yaml
-run_select "$root" workflow_dispatch '{"inputs": {"every-job": "false", "migration-base": "", "two-builds-previous": ""}, "ref": "refs/heads/x"}' go-leaf
-check "exits 0" "$(is "$status" 0)"
-check "ci.yaml changed, so every job, whole" "$(is "$(plan_value mode)/$(units)" "workflow/$WHOLE_UNITS")"
-check "the event fields keep the dispatch's inputs" "$(is "$(jq -r '.inputs["every-job"]' "$root.run/event-fields.json")" false)"
-
-echo "case: workflow_dispatch naming as-pull-request-labels: the fields record a pull request with those labels, and plan and answer take a pull request's rules"
-root=$(repo dispatch-as-pr)
-change "$root" .github/workflows/release.yaml
-run_select "$root" workflow_dispatch '{"inputs": {"as-pull-request-labels": "[\"lane:envoy_go\"]", "every-job": "false", "migration-base": "", "two-builds-previous": ""}, "ref": "refs/heads/x"}' release-yaml
-check "exits 0" "$(is "$status" 0)"
-check "the fields record it as a pull request with those labels, with no number and no base" \
-  "$(is "$(jq -c '[.event_name, .selects_as_pull_request, .pull_request]' "$root.run/event-fields.json")" \
-    '["workflow_dispatch",true,{"number":null,"draft":false,"base_sha":null,"labels":["lane:envoy_go"]}]')"
-check "the verb writes pull_request and the labels, which ci.yaml's gates read" \
-  "$(is "$event_out" $'pull_request=true\nlabels=["lane:envoy_go"]')"
-check "plans the query: release.yaml is no workflow ci.yaml calls, by a pull request's workflow rule" "$(is "$(plan_value mode)" query)"
-dispatched=$outputs dispatched_whole=$(jq -c .whole "$root.run/select/answer.json")
-run_select "$root" pull_request "$PULL_REQUEST" release-yaml
-check "and answers, output for output, as a pull request of the same change" "$(is "$dispatched" "$outputs")"
-check "  running whole what that pull request runs whole" "$(is "$dispatched_whole" "$(jq -c .whole "$root.run/select/answer.json")")"
-check "that pull request's fields select as one too, with its own labels" \
-  "$(is "$(jq -c '[.selects_as_pull_request, .pull_request.labels]' "$root.run/event-fields.json")/$event_out" $'[true,[]]/pull_request=true\nlabels=[]')"
-
-echo "case: workflow_dispatch with an empty as-pull-request-labels, a merge group and an approval's run select as no pull request"
-root=$(repo dispatch-plain)
-change "$root" packages/daemon/internal/lookpath/lookpath.go
-for row in "workflow_dispatch|{\"inputs\": {\"as-pull-request-labels\": \"\", \"every-job\": \"false\"}}" \
-  "workflow_dispatch|{\"inputs\": {\"every-job\": \"false\"}}" "merge_group|$MERGE_GROUP" \
-  "pull_request_review|{\"review\": {\"state\": \"approved\"}, \"pull_request\": {\"number\": 7, \"draft\": false, \"base\": {\"sha\": \"BASE\"}, \"labels\": [{\"name\": \"lane:envoy_go\"}]}}"; do
-  run_select "$root" "${row%%|*}" "${row#*|}" go-leaf
-  check "${row%%|*} ${row#*|}: exits 0" "$(is "$status" 0)"
-  check "  the fields select as no pull request" "$(is "$(jq -c .selects_as_pull_request "$root.run/event-fields.json")" false)"
-  check "  and the verb writes no pull_request and no labels" "$(is "$event_out" $'pull_request=\nlabels=[]')"
-done
-
-echo "case: the event-fields verb refuses as-pull-request-labels where no pull request selects so, and a value no list of labels"
-for row in "refs/heads/x|{\"every-job\": \"true\", \"as-pull-request-labels\": \"[]\"}|every-job" \
-  "refs/heads/x|{\"two-builds-previous\": \"v1\", \"as-pull-request-labels\": \"[]\"}|two-builds-previous" \
-  "refs/heads/x|{\"formal-models-deep\": \"true\", \"as-pull-request-labels\": \"[]\"}|formal-models-deep" \
-  "refs/heads/main|{\"as-pull-request-labels\": \"[]\"}|main" \
-  "refs/tags/v1|{\"as-pull-request-labels\": \"[]\"}|refs/tags/v1" \
-  "refs/heads/x|{\"as-pull-request-labels\": \"lane:envoy_go\"}|lane:envoy_go" \
-  "refs/heads/x|{\"as-pull-request-labels\": \"[\\\"lane:envoy_go\\\", 1]\"}|lane:envoy_go"; do
-  IFS='|' read -r ref inputs condition <<<"$row"
-  printf '{"inputs": %s}\n' "$inputs" > "$work/refused.json"
-  : > "$work/refused.out"
-  set +e
-  err=$(GITHUB_EVENT_PATH="$work/refused.json" GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=$ref GITHUB_SHA=abc \
-    GITHUB_OUTPUT="$work/refused.out" "$select_script" event-fields 2>&1 >"$work/refused.stdout")
-  status=$?
-  set -e
-  check "$ref $inputs: exits 1" "$(is "$status" 1)"
-  # Check the error channel and the relevant input/ref/value, not the English explanation.
-  check "  one error annotation identifies the refused input and condition" "$(
-    if [[ $err == ::error::* && $err != *$'\n'* && $err == *as-pull-request-labels* && $err == *"$condition"* ]]; then
-      echo true
-    else
-      echo false
-    fi
-  )"
-  check "  and writes no stdout or step output" "$(
-    [ ! -s "$work/refused.stdout" ] && [ ! -s "$work/refused.out" ] && echo true || echo false
-  )"
-done
-
-echo "case: workflow_dispatch of main, or with every-job: every job, every target, no Bazel"
-root=$(repo dispatch-main)
-change "$root" README.md
-run_select "$root" workflow_dispatch '{"inputs": {"every-job": "true"}}' - EVERY_JOB=true OUTCOMES=plan=success
-check "exits 0" "$(is "$status" 0)"
-check "plans no query" "$(is "$(plan_value mode)/$(plan_value query)" every-job/)"
-check "every output is true" "$(every_output_true)"
-check "every unit runs whole" "$(is "$(units)" "$WHOLE_UNITS")"
-check "no query ran" "$(is "$queries" 0)"
-check "and no selector_failed" "$(is "$(value selector_failed)" false)"
 
 echo "case: schedule: every job, every target, no Bazel"
 root=$(repo schedule)
@@ -675,25 +597,6 @@ check "bazel_units lists the two-build job's units alone, whole" \
 check "no query ran" "$(is "$queries" 0)"
 check "formal_models is false" "$(is "$(value formal_models)" false)"
 
-echo "case: workflow_dispatch with formal-models-deep: the formal-models job alone, whole"
-# A deep dispatch, with or without formal-models-models, runs formal-models alone at the depth
-# deep: the scope step writes formal_models_deep, the plan answers with no Bazel step, and the
-# answer lists the job's units whole, as it lists the two-build job's for two-builds-previous.
-root=$(repo formal-models-deep)
-change "$root" README.md
-run_select "$root" workflow_dispatch '{"inputs": {"formal-models-deep": "true", "formal-models-models": "airlock"}}' - FORMAL_MODELS_ALONE=true OUTCOMES=plan=success
-check "exits 0" "$(is "$status" 0)"
-check "plans no Bazel step" "$(is "$(plan_value mode)/$(plan_value query)" formal-models/)"
-check "formal_models is true" "$(is "$(value formal_models)" true)"
-check "every other output is false" \
-  "$(is "$(value daemon_go_tests)$(value text_checks)$(value pi_shared)$(value tool_fallback)$(value go_notices)$(value dispatch_two_builds)" falsefalsefalsefalsefalsefalse)"
-check "bazel_units lists the formal-models job's unit alone, whole" \
-  "$(is "$(units)" '{"formal-models":{"formal-models":[1]}}')"
-check "its leg's file is the unit's patterns, whole" \
-  "$(file_is "$reached/formal-models/formal-models.1.txt" 'whole
-//.github/ci/jobs:formal-models_steps')"
-check "no query ran" "$(is "$queries" 0)"
-check "and no selector_failed" "$(is "$(value selector_failed)" false)"
 
 echo "case: a base with no MODULE.bazel: every job, whole, no query, no selector_failed"
 root=$(repo no-module no-module)

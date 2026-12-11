@@ -1271,6 +1271,7 @@ exports_files(
         "ci-ok-report.sh",
         "ci-ok.jq",
         "ci-ok.sh",
+        "ci-pull-request-runs.sh",
         "ci-tools-proof.sh",
         "ci-tools.sh",
         "ci_images.py",
@@ -1299,6 +1300,7 @@ exports_files(
         "fetch-depth-if-shallow.sh",
         "fetch-main-history.sh",
         "gh-read.sh",
+        "gh-runs-list.sh",
         # The test job's step runs its real Runner.Worker case on the step's shell.
         "gh-read.test.sh",
         "go-cpu-exec.py",

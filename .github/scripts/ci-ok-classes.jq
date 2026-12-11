@@ -45,15 +45,21 @@ def pull_request_term: "needs\\.changes\\.outputs\\.pull_request\\s*==\\s*'[Tt][
 # an approval's run never carries, whatever it selects as.
 def merge_group_term: "github\\.event_name\\s*==\\s*'merge_group'";
 
-def tested_outputs:
+# A same-head skip is selected separately from ordinary work. Remove only this exact
+# conjunct; any other use of the source output still participates in classification.
+def work_condition:
   ((.if // "") | tostring)
+  | gsub("!needs\\.changes\\.outputs\\.same_head_run\\s*&&\\s*"; "");
+
+def tested_outputs:
+  work_condition
   | ([match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)"; "g") | .captures[0].string]
      - [match(pull_request_term; "g") | "pull_request"])
   | unique;
 
 # The outputs the `if:` tests for NOT 'true', in any case of 'true'.
 def not_true_outputs:
-  ((.if // "") | tostring)
+  work_condition
   | [match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)\\s*!=\\s*'[Tt][Rr][Uu][Ee]'"; "g") | .captures[0].string];
 
 exempt as $exempt

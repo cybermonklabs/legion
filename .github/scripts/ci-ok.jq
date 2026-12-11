@@ -37,7 +37,11 @@ def selection($job; $map; $out; $pr; $mg; $event):
   | ($pr | any(. == $job)) as $pr_only
   | ($mg | any(. == $job)) as $mg_only
   | (($out.bazel_units | try (fromjson | objects) catch empty) // {}) as $units
-  | if $value != "true" then
+  | if ($out.refusal // "") != "" then
+      {selected: false, why: "dispatch refusal: \($out.refusal)"}
+    elif ($out.same_head_run // "") != "" then
+      {selected: false, why: "same_head_run=\($out.same_head_run) did this head's work"}
+    elif $value != "true" then
       if $event == "pull_request" and $job == "dispatch-browser-pr" and $out.dispatch_browser == "true" then
         {selected: false, why: "the full dispatch-browser lane covers its rows on this head"}
       elif $event == "pull_request" and (($units[$job] // {}) | length) > 0 then

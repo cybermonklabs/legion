@@ -728,40 +728,6 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   check "passes" "$(is "$status" 0)"
 done
 
-echo "case: a dispatch naming as-pull-request-labels is judged as a pull request is"
-# (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request.) The EVENT ci.yaml's verdict
-# step hands ci-ok.sh, its expression read off ci.yaml and evaluated as the runner evaluates it
-# (ci_router_outputs.py --verdict-event) over the event and what changes wrote: pull_request where
-# the changes job's pull_request output says the run selects as one, the event's own name otherwise.
-event_of() { # event_of <event> <changes outputs>
-  "$script_dir/ci_router_outputs.py" "$script_dir/../workflows/ci.yaml" --event "$1" --changes-outputs "$2" --verdict-event
-}
-check "a dispatch whose changes says it selects as a pull request is handed pull_request" \
-  "$(is "$(event_of workflow_dispatch '{"pull_request": "true"}')" pull_request)"
-check "a dispatch that does not is handed its own event" "$(is "$(event_of workflow_dispatch '{"pull_request": ""}')" workflow_dispatch)"
-check "a pull request whose changes wrote nothing is still handed pull_request" "$(is "$(event_of pull_request '{}')" pull_request)"
-check "a merge group is handed merge_group" "$(is "$(event_of merge_group '{"pull_request": ""}')" merge_group)"
-as_pr_selects=$(jq -c '. + {pull_request: "true", dispatch_browser_pr: "true"}' <<<"$gated_selects")
-as_pr_needs=$(needs success "$as_pr_selects" success typecheck=success envoy-client=skipped worker-image=skipped docs=skipped \
-  dispatch-browser-pr=success)
-run_ci_ok "$as_pr_needs" "$(event_of workflow_dispatch "$as_pr_selects")"
-dispatched_out=$out dispatched_status=$status
-run_ci_ok "$as_pr_needs" pull_request
-check "it passes as the pull request does" "$(is "$dispatched_status/$status" 0/0)"
-check "  with the pull request's verdict, line for line" "$(is "$dispatched_out" "$out")"
-check "  which names docs as held back on a pull request and not run at this head" \
-  "$(contains "$dispatched_out" "^$not_run_docs\$")"
-check "  reads dispatch-browser-pr, which only a pull request runs, as selected" \
-  "$(contains "$dispatched_out" '^dispatch-browser-pr: success (selected: needs.changes.outputs.dispatch_browser_pr is true on a pull_request)$')"
-check "  and worker-image, which only a merge group runs, as not selected, though its output is true" \
-  "$(contains "$dispatched_out" '^worker-image: skipped (not selected: it runs only on merge_group, and this run is pull_request)$')"
-plain_selects=$(jq -c '. + {pull_request: ""}' <<<"$gated_selects")
-run_ci_ok "$(needs success "$plain_selects" success typecheck=success envoy-client=skipped worker-image=skipped docs=skipped)" \
-  "$(event_of workflow_dispatch "$plain_selects")"
-check "the same dispatch without the input names no job held back" "$(is "$(contains "$out" 'not run at this head')" false)"
-real_classes=$("$script_dir/ci-ok-classes.sh" "$script_dir/../workflows/ci.yaml")
-check "ci.yaml's one job that only a pull request runs and ci-ok judges is the one ci-ok reads as such" \
-  "$(is "$(jq -c '.pull_request_only | sort' <<<"$real_classes")" '["dispatch-browser-pr"]')"
 
 echo "case: GitHub refuses the check runs of this head"
 # The read is tried three times and the verdict is reached without it: a read that did not

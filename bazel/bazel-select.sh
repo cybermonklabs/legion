@@ -13,39 +13,26 @@
 #
 # THE VERBS, in the order the first job runs them.
 #
+#   scope
+#       Reads dispatch inputs as event data, logs inputs=<JSON>, and writes the ordinary,
+#       one-job, alone or refused scope after checkout. A refusal is a successful empty plan;
+#       ci-ok names it and fails. `job` overrides simulated-pull-request labels.
+#
 #   event-fields
-#       Prints, as one JSON object, the fields of the event this script and its harness read
-#       (the artifact event-fields): event_name, ref and sha, the merge group's base_sha and
-#       head_sha (a record: the plan measures a group from BASE, never from that base_sha), the
-#       pull request's number, draft, base sha and label names, the
-#       workflow_dispatch inputs, and selects_as_pull_request. That is true on a pull_request
-#       event and on a dispatch that gives the as-pull-request-labels input a list of label names,
-#       `[]` among them, and false on every other event: such a dispatch selects as a pull request
-#       with those labels, none for `[]` (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request),
-#       and its pull_request field holds them, with no number and no base. This verb is the one
-#       reader of that input.
-#       It refuses an input that is no JSON array of label names, and one given beside every-job,
-#       two-builds-previous or formal-models-deep, on main, or on a ref that is no branch: each of
-#       those selects every job, the two-build job alone or formal-models alone, which no pull
-#       request does. Where $GITHUB_OUTPUT is
-#       set it writes `pull_request` (true, or empty) and `labels` (the labels as JSON, [] on a run
-#       that does not select as a pull request) there: the outputs that ci.yaml's label terms and
-#       its pull-request gates read.
-#       It reads $GITHUB_EVENT_PATH, $GITHUB_EVENT_NAME, $GITHUB_REF and $GITHUB_SHA, as Actions
-#       sets them; the first job uploads the object as event-fields.
+#       Records the event, ref, sha, pull request, merge group and inputs. An obsolete every-job
+#       input is a refusal. Where GITHUB_OUTPUT is set, writes pull_request and labels.
 #
 #   plan
 #       Decides, before any Bazel step, how the run answers, and writes `mode`, `query`, `base`
 #       and `head` to $GITHUB_OUTPUT and plan.json to $BAZEL_SELECT_DIR. The modes, in the order
 #       they are tested:
-#         two-builds   TWO_BUILDS_ALONE is set (a workflow_dispatch naming two-builds-previous):
-#                      the two-build job alone, whole, and no Bazel at all.
+#         refused      invalid dispatch inputs: no jobs, no Bazel, a failed final verdict.
+#         same-head    a prior work run at this PR head: no work, a live source-verdict read.
+#         one-job      the named job and its transitive needs, whole, without Bazel.
+#         two-builds   a release comparison, whole, without Bazel.
 #         formal-models
-#                      FORMAL_MODELS_ALONE is set (a workflow_dispatch of a branch or of main with
-#                      formal-models-deep): the formal-models job alone, whole, and no Bazel at
-#                      all (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth).
-#         every-job    EVERY_JOB is set (schedule, a dispatch of main, every-job, a dispatch of a
-#                      ref that is no branch): every job, whole, and no Bazel at all.
+#                      a deep main dispatch, whole, without Bazel.
+#         every-job    schedule or an ordinary dispatch of main, whole, without Bazel.
 #         no-workspace the base holds no MODULE.bazel (a base older than the Bazel workspace):
 #                      every job, whole, no query, and no selector_failed.
 #         bazel-version
@@ -67,7 +54,7 @@
 #       The workflow rule reads the change's file list under .github/workflows/ alone: a workflow
 #       is no input of the targets that run the job it defines.
 #       Env: EVENT_FIELDS (the file event-fields wrote), BASE, HEAD, EVERY_JOB,
-#       TWO_BUILDS_ALONE, FORMAL_MODELS_ALONE. BASE is the commit ci.yaml's base step found: on a
+#       TWO_BUILDS_ALONE, FORMAL_MODELS_ALONE, SAME_HEAD_RUN. BASE is the commit ci.yaml's base step found: on a
 #       merge group main's
 #       commit under the group, never the event's base_sha, the head of the group ahead, so a
 #       group's change holds every entry ahead of it
@@ -146,55 +133,9 @@ export FETCH_IF_SHALLOW="$script_dir/../.github/scripts/fetch-depth-if-shallow.s
 
 verb=${1:-}
 case "$verb" in
-  event-fields)
-    : "${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH names the event payload}"
-    if ! fields=$(jq -c --arg event "${GITHUB_EVENT_NAME:?}" --arg ref "${GITHUB_REF:-}" --arg sha "${GITHUB_SHA:-}" '
-      def refused($why): error("as-pull-request-labels \($why)");
-      (.inputs // {}) as $inputs
-      | ($inputs["as-pull-request-labels"] // "" | tostring) as $given
-      | (if $event != "workflow_dispatch" or ($given | test("^\\s*$")) then null
-         # Collect the parse result before binding it: jq 1.6 otherwise catches downstream
-         # refusal errors here as if fromjson had failed.
-         else ($given | [try fromjson catch null][0]) as $labels
-         | if ($labels | type) != "array" or any($labels[]; type != "string") then
-             refused("is \($given | tojson), which is no JSON array of label names")
-           elif ($inputs["every-job"] | tostring) == "true" then
-             refused("and every-job are given together: a pull request never selects every job")
-           elif ($inputs["two-builds-previous"] // "" | tostring) != "" then
-             refused("and two-builds-previous are given together: a pull request never runs the two-build job alone")
-           elif ($inputs["formal-models-deep"] | tostring) == "true" then
-             refused("and formal-models-deep are given together: a pull request never runs formal-models alone")
-           elif $ref == "refs/heads/main" then
-             refused("is given on a dispatch of main, which selects every job: dispatch a branch")
-           elif ($ref | startswith("refs/heads/") | not) then
-             refused("is given on \($ref), which is no branch and so selects every job: dispatch a branch")
-           else $labels end
-         end) as $dispatched
-      | {
-          event_name: $event,
-          ref: $ref,
-          sha: $sha,
-          merge_group: (if .merge_group then {base_sha: .merge_group.base_sha, head_sha: .merge_group.head_sha} else null end),
-          pull_request: (if .pull_request then {number: .pull_request.number, draft: .pull_request.draft,
-              base_sha: .pull_request.base.sha, labels: [.pull_request.labels[]?.name]}
-            elif $dispatched then {number: null, draft: false, base_sha: null, labels: $dispatched}
-            else null end),
-          selects_as_pull_request: ($event == "pull_request" or $dispatched != null),
-          inputs: (.inputs // null)
-        }' "$GITHUB_EVENT_PATH" 2>&1); then
-      echo "::error::bazel/bazel-select.sh event-fields: $(sed -E 's/^jq: error \(at [^)]*\): //' <<<"$fields")" >&2
-      exit 1
-    fi
-    printf '%s\n' "$fields"
-    if [ -n "${GITHUB_OUTPUT:-}" ]; then
-      jq -r 'if .selects_as_pull_request then "pull_request=true", "labels=\(.pull_request.labels | tojson)"
-        else "pull_request=", "labels=[]" end' <<<"$fields" >> "$GITHUB_OUTPUT"
-    fi
-    exit 0
-    ;;
-  plan | answer | leg | units) ;;
+  scope | event-fields | plan | answer | log | leg | units) ;;
   *)
-    echo "usage: bazel/bazel-select.sh event-fields | plan | answer | leg <file> <legs> <leg> <command> | units" >&2
+    echo "usage: bazel/bazel-select.sh scope | event-fields | plan | answer | log | leg <file> <legs> <leg> <command> | units" >&2
     exit 2
     ;;
 esac
@@ -222,7 +163,8 @@ WORKFLOWS = ".github/workflows/"
 BAZEL_VERSION = ".bazelversion"
 UNIT = re.compile(r"([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)(?:\[([1-9][0-9]*)\])?")
 UNIT_KEY = re.compile(r"BAZEL_UNIT(_[2-9])?")
-MACHINERY = {"bazel_units", "selector_failed"}
+MACHINERY = {"bazel_units", "selector_failed", "refusal"}
+POLICY = {"lint", "priority_conflicts", "pr_title"}
 STEPS_PREFIX = "//.github/ci/jobs:"
 STEPS_SUFFIX = "_steps"
 RUN_SHAPE_FIELDS = {
@@ -287,6 +229,109 @@ def called(path, seen=None):
 
 def jobs_of_ci():
     return load(CI).get("jobs") or {}
+
+
+def event_fields():
+    payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    event = os.environ["GITHUB_EVENT_NAME"]
+    ref = os.environ.get("GITHUB_REF", "")
+    inputs = payload.get("inputs") or {}
+    labels = None
+    given = str(inputs.get("as-pull-request-labels") or "")
+    refusal = "every-job is no longer an input; name one job off main" if "every-job" in inputs else ""
+    # A named job always runs as a dispatch, even beside labels (including malformed labels).
+    if (event == "workflow_dispatch" and ref == "refs/heads/main"
+            and not inputs.get("job") and given.strip() and not refusal):
+        try:
+            labels = json.loads(given)
+        except ValueError as error:
+            raise Failed("as-pull-request-labels is no JSON array of label names") from error
+        if not isinstance(labels, list) or any(not isinstance(label, str) for label in labels):
+            raise Failed("as-pull-request-labels is no JSON array of label names")
+        if (inputs.get("two-builds-previous") or str(inputs.get("formal-models-deep")).lower() == "true"
+                or ref == "refs/heads/main" or not ref.startswith("refs/heads/")):
+            raise Failed("as-pull-request-labels requires an ordinary dispatch of a branch")
+    pull = payload.get("pull_request")
+    group = payload.get("merge_group")
+    return {
+        "event_name": event, "ref": ref, "sha": os.environ.get("GITHUB_SHA", ""),
+        "merge_group": {key: group.get(key) for key in ("base_sha", "head_sha")} if group else None,
+        "pull_request": {
+            "number": pull.get("number"), "draft": pull.get("draft"),
+            "base_sha": (pull.get("base") or {}).get("sha"),
+            "labels": [label["name"] for label in pull.get("labels", [])],
+        } if pull else ({"number": None, "draft": False, "base_sha": None, "labels": labels}
+                       if labels is not None else None),
+        "selects_as_pull_request": event == "pull_request" or labels is not None,
+        "inputs": inputs, "refusal": refusal,
+    }
+
+
+def scope_of(fields):
+    """Validate against this commit's job graph, without setup or a Bazel query."""
+    from ci_ok_classes import classes
+
+    inputs = fields.get("inputs") or {}
+    event, ref = fields["event_name"], fields.get("ref", "")
+    job = str(inputs.get("job") or "") if event == "workflow_dispatch" else ""
+    release = bool(inputs.get("two-builds-previous")) and event == "workflow_dispatch"
+    deep = str(inputs.get("formal-models-deep")).lower() == "true" and event == "workflow_dispatch"
+    refusal = fields.get("refusal", "")
+    if event == "workflow_dispatch" and not refusal:
+        if ref == "refs/heads/main" and (job or release):
+            refusal = "main dispatches accept neither job nor two-builds-previous"
+        elif job and release:
+            refusal = "job and two-builds-previous cannot be given together"
+        elif deep and (not ref.startswith("refs/heads/") or release
+                       or (ref != "refs/heads/main" and job != "formal-models")):
+            refusal = "formal-models-deep requires a branch, no two-builds-previous, and job=formal-models off main"
+        elif ref != "refs/heads/main" and not job and not release:
+            refusal = "a dispatch off main must name job (except a two-builds-previous release comparison)"
+        elif job:
+            read = classes(load(CI))
+            admitted = set(read["selected_by"]) - set(read["pull_request_only"]) - set(read["merge_group_only"])
+            if job not in admitted:
+                refusal = f"job {json.dumps(job)} is unknown or does no dispatch work"
+    return {
+        "every_job": "true" if not refusal and (event == "schedule" or
+                     (event == "workflow_dispatch" and ref == "refs/heads/main" and not deep)) else "",
+        "two_builds_alone": "true" if release and not refusal else "",
+        "formal_models_deep": "true" if deep and not refusal else "",
+        "job": job if not refusal else "", "refusal": refusal,
+    }
+
+
+def scope():
+    fields = event_fields()
+    print("inputs=" + json.dumps(fields["inputs"], separators=(",", ":")))
+    found = scope_of(fields)
+    output(found.items())
+    if found["refusal"]:
+        print("dispatch refusal: " + found["refusal"])
+
+
+def needs_closure(job):
+    jobs = jobs_of_ci()
+    found, pending = set(), [job]
+    while pending:
+        current = pending.pop()
+        if current in found or current in {"changes", "ci-ok"}:
+            continue
+        if current not in jobs:
+            raise Failed(f"{job} needs unknown job {current}")
+        found.add(current)
+        needed = jobs[current].get("needs") or []
+        pending.extend([needed] if isinstance(needed, str) else needed)
+    return found
+
+
+def log_outputs():
+    """Evaluate the actual output expressions over the completed steps, just as Actions does."""
+    from ci_router_outputs import Evaluator, interpolate, text_of
+
+    evaluator = Evaluator({"steps": json.loads(os.environ["STEPS"])})
+    for name, value in jobs_of_ci()["changes"]["outputs"].items():
+        print(f"{name}={text_of(interpolate(value, evaluator))}")
 
 
 def job_workflows():
@@ -492,10 +537,12 @@ def selections(answered):
     is a step gate."""
     # Imported here and not above: the answer alone reads the classes, and the leg and units verbs,
     # which .github/actions/bazel-test runs in every job, read no file of .github/scripts.
-    from ci_ok_classes import Unreadable, classes
+    from ci_ok_classes import Unreadable, classes, native_fallbacks
 
     try:
-        selected_by = classes(load(CI))["selected_by"]
+        document = load(CI)
+        classified = classes(document)
+        selected_by = classified["selected_by"]
     except Unreadable as error:
         raise Failed(f"ci-ok's classes cannot be read off {CI}: {error}") from error
     selects = {}
@@ -503,7 +550,7 @@ def selections(answered):
         output = output.lower()
         if output in answered:
             selects.setdefault(output, []).append(job_id)
-    return selects
+    return selects, set(native_fallbacks(document, classified).values())
 
 
 def query(text):
@@ -536,13 +583,21 @@ def labels_in(path):
 def plan():
     fields = json.loads(Path(os.environ["EVENT_FIELDS"]).read_text())
     event = fields.get("event_name") or ""
-    two_builds = bool(os.environ.get("TWO_BUILDS_ALONE"))
-    formal_models = bool(os.environ.get("FORMAL_MODELS_ALONE"))
-    every_job = bool(os.environ.get("EVERY_JOB"))
+    scope = scope_of(fields)
+    two_builds = bool(scope["two_builds_alone"] or os.environ.get("TWO_BUILDS_ALONE"))
+    formal_models = bool(scope["formal_models_deep"] or os.environ.get("FORMAL_MODELS_ALONE"))
+    every_job = bool(scope["every_job"] or os.environ.get("EVERY_JOB"))
     base = os.environ.get("BASE", "")
     head = os.environ.get("HEAD", "")
     record = {"event": event, "base": base, "head": head, "whole_jobs": {}, "changed_workflows": []}
-    if two_builds:
+    if scope["refusal"]:
+        record.update(mode="refused", why=scope["refusal"], refusal=scope["refusal"])
+    elif os.environ.get("SAME_HEAD_RUN"):
+        record.update(mode="same-head", why=f"run {os.environ['SAME_HEAD_RUN']} did this head's work")
+    elif scope["job"]:
+        record.update(mode="one-job", why=f"dispatch of job {scope['job']}",
+                      jobs=sorted(needs_closure(scope["job"])))
+    elif two_builds:
         record.update(mode="two-builds", why="two-builds-previous runs the two-build job alone")
     elif formal_models:
         record.update(mode="formal-models", why="formal-models-deep runs the formal-models job alone")
@@ -607,17 +662,19 @@ def outcomes():
 
 def answer():
     answered = answered_outputs()
+    # Native policy is classified even when an unrelated unit declaration is unreadable.
+
+    native = set()
     failure = None
     try:
         units = read_units()
     except Failed as error:
         units, failure = {}, str(error)
     selects = {}
-    if failure is None:
-        try:
-            selects = selections(answered)
-        except Failed as error:
-            failure = str(error)
+    try:
+        selects, native = selections(answered)
+    except Failed as error:
+        failure = failure or str(error)
     jobs_by_output = {name: selects.get(name, []) for name in answered}
     gates = [name for name in answered if not jobs_by_output[name]]
     record = None
@@ -634,9 +691,10 @@ def answer():
             wanted = set(jobs_by_output.get(ALONE[mode], []))
             missing = sorted(wanted - set(units))
         else:
-            missing = sorted({job for jobs in jobs_by_output.values() for job in jobs} - set(units))
+            missing = sorted({job for name, jobs in jobs_by_output.items() if name not in POLICY | native
+                              for job in jobs} - set(units))
         gate_units = {unit.replace("-", "_") for job in units.values() for unit in job}
-        missing_gates = [name for name in gates if name not in gate_units]
+        missing_gates = [name for name in gates if name not in gate_units and name not in POLICY | native]
         if missing or missing_gates:
             failure = ("no BAZEL_UNIT names " + ", ".join(
                 [f"the job {job}, which an output of changes selects" for job in missing]
@@ -701,6 +759,10 @@ def answer():
                                 ran.setdefault(job, {})[unit] = hit
             except Failed as error:
                 failure = str(error)
+    elif failure is None and mode in {"refused", "same-head"}:
+        pass
+    elif failure is None and mode == "one-job":
+        whole = {job: record["why"] for job in record["jobs"] if job in units}
     elif failure is None and mode in ALONE:
         for job in jobs_by_output.get(ALONE[mode], []):
             whole[job] = record["why"]
@@ -739,13 +801,30 @@ def answer():
     # them, so every job starts and ci-ok reads selector_failed.
     values = []
     listed_units = {unit.replace("-", "_") for job in listed.values() for unit in job}
+    restricted = mode in {"refused", "same-head", "one-job", *ALONE}
+    dispatch_failed = mode == "failed" and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
     for name in answered:
-        if mode == "failed":
-            values.append((name, "true"))
+        if mode in {"refused", "same-head"} or dispatch_failed:
+            value = name == "pr_title" and mode == "same-head"
+        elif mode == "one-job" and jobs_by_output[name]:
+            value = any(job in record["jobs"] for job in jobs_by_output[name])
+        elif name in POLICY:
+            value = mode != "one-job"
+        elif name in native and not restricted:
+            continue  # The original YAML policy, not the graph, decides ordinary admission.
+        elif mode == "failed":
+            value = True
+        elif name in {"tool_fallback", "tool_fallback_arm"} and mode != "one-job":
+            value = "tool-fallback" in listed or "tool-fallback-arm" in listed
         elif jobs_by_output[name]:
-            values.append((name, "true" if any(job in listed for job in jobs_by_output[name]) else "false"))
+            value = any(job in listed for job in jobs_by_output[name])
         else:
-            values.append((name, "true" if name in listed_units else "false"))
+            value = name in listed_units
+        values.append((name, "true" if value else "false"))
+    # Step gates of the named job run whole too.
+    if mode == "one-job":
+        values = [(name, "true" if name in listed_units else value) for name, value in values]
+    values.append(("refusal", (record or {}).get("refusal", "")))
     values.append(("bazel_units", json.dumps(listed, separators=(",", ":"), sort_keys=True)))
     values.append(("selector_failed", "true" if mode == "failed" else "false"))
     output(values)
@@ -764,6 +843,8 @@ def answer():
             why = whole_units.get(job, {}).get(u)
             parts.append(f"{u} {legs} (whole: {why})" if why else f"{u} {legs}")
         print(f"bazel-select answer: {job}: {how}: " + ", ".join(parts))
+    if dispatch_failed:
+        raise Failed(failure)
 
 
 # ------------------------------------------------------------------ leg
@@ -786,7 +867,21 @@ def leg(path, legs, number, command):
 
 verb = sys.argv[1]
 try:
-    if verb == "plan":
+    if verb == "scope":
+        scope()
+    elif verb == "event-fields":
+        fields = event_fields()
+        print(json.dumps(fields, separators=(",", ":")))
+        target = os.environ.get("GITHUB_OUTPUT")
+        if target:
+            pull = fields["selects_as_pull_request"]
+            with open(target, "a") as handle:
+                handle.write(f"pull_request={'true' if pull else ''}\n")
+                handle.write("labels=" + json.dumps(fields["pull_request"]["labels"] if pull else [],
+                                                   separators=(",", ":")) + "\n")
+    elif verb == "log":
+        log_outputs()
+    elif verb == "plan":
         plan()
     elif verb == "answer":
         answer()

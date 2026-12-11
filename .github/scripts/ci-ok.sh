@@ -162,6 +162,50 @@ if ! jq -e 'type == "array" and all(.[]; type == "string") and any(. == "changes
   exit 1
 fi
 
+# Refusals and serialized same-head runs test nothing here. They must leave every work
+# job skipped, not merely unselected. The latter also requires the source's final live verdict.
+refusal=$(jq -r '.changes.outputs.refusal // ""' <<<"$NEEDS")
+same_head_run=$(jq -r '.changes.outputs.same_head_run // ""' <<<"$NEEDS")
+if [ -n "$refusal" ] || [ -n "$same_head_run" ]; then
+  special_status=0
+  if ! jq -e --argjson selected "$SELECTED_BY" --argjson always "$ALWAYS_RUN" '
+    . as $needs | .changes.result == "success"
+    and .changes.outputs.selector_failed != "true"
+    and all((($selected | keys_unsorted) + $always | unique | .[] | select(. != "changes"));
+      $needs[.].result == "skipped")
+    and all(to_entries[] | select(.key != "changes"); .value.result == "skipped")
+    ' <<<"$NEEDS" >/dev/null; then
+    echo "::error::refusal/same_head_run requires successful changes and every work job skipped"
+    special_status=1
+  fi
+  if [ -n "$refusal" ]; then
+    echo "::error::dispatch refusal: $refusal"
+    exit 1
+  fi
+  if [ "$EVENT" != pull_request ] || ! [[ $same_head_run =~ ^[0-9]+$ ]] || [ "$same_head_run" = "$GITHUB_RUN_ID" ]; then
+    echo "::error::same_head_run=$same_head_run is not another pull-request work run"
+    exit 1
+  fi
+  if ! source_jobs=$(gh_read gh api --paginate \
+    "repos/$GITHUB_REPOSITORY/actions/runs/$same_head_run/jobs?filter=latest&per_page=100"); then
+    echo "::error::same_head_run=$same_head_run latest-attempt jobs could not be read"
+    exit 1
+  fi
+  if ! jq -e -s '
+    length > 0 and all(.[]; type == "object" and (.jobs | type) == "array"
+      and (.total_count | type) == "number")
+    and (map(.total_count) | unique | length) == 1
+    and ([.[].jobs[].id] | unique | length) == .[0].total_count
+    and ([.[].jobs[] | select(.name == "ci-ok")] | length) == 1
+    and all(.[].jobs[] | select(.name == "ci-ok"); .status == "completed" and .conclusion == "success")
+    ' <<<"$source_jobs" >/dev/null; then
+    echo "::error::same_head_run=$same_head_run has no completed successful latest-attempt ci-ok (or its jobs read is unusable)"
+    exit 1
+  fi
+  echo "same_head_run=$same_head_run: its latest-attempt ci-ok completed success; every work job here skipped"
+  exit "$special_status"
+fi
+
 # Which of this run's failures were a runner shutdown rather than a fault of the change: the
 # platform takes the machine away under a running job, GitHub reports that job `failure`, and
 # its check run carries the runner's shutdown annotation beside exit code 143.

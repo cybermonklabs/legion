@@ -49,8 +49,17 @@ def native_fallbacks(document: dict, classified: dict) -> dict:
     """
     selected = classified["selected_by"]
     outputs = (document.get("jobs", {}).get("changes") or {}).get("outputs") or {}
+
+    def graph_reads(output):
+        # The leading mask restricts dispatch/skip modes only. Classify ordinary admission
+        # from the original fallback, not that mask.
+        expression = str(outputs[output])
+        expression = re.sub(r"^\$\{\{\s*steps\.select\.outputs\." + re.escape(output)
+                            + r"\s*\|\|\s*", "${{ ", expression, count=1, flags=re.I)
+        return select_reads(expression)
+
     return {
         job: output
         for job, output in selected.items()
-        if output in outputs and output.lower() not in select_reads(outputs[output])
+        if output in outputs and output.lower() not in graph_reads(output)
     }

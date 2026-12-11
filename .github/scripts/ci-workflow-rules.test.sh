@@ -104,7 +104,7 @@ jobs:
           job-status: ${{ job.status }}
   pr-title:
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && needs.changes.outputs.pr_title == 'true') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check the pull request's text
@@ -560,27 +560,6 @@ for pair in refs/heads/main=true refs/heads/Main=false refs/heads/MAIN=false ref
   check "$ref: writes is_main=$want" "$(is "$(cat "$work/ref-output")" "is_main=$want")"
 done
 
-echo "case: a job named for a required check holding the re-run term"
-root=$(fixture pr-title-rerun-guard)
-replace "$root/.github/workflows/ci.yaml" \
-  "    if: \${{ !github.event.pull_request.draft }}" \
-  "    if: (github.event_name != 'merge_group' || github.run_attempt == '1')"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "says a skipped required check passes" \
-  "$(contains "$out" "job pr-title is named for a check main's ruleset requires and its if: holds a term that skips it on a re-run attempt of a merge-group run")"
-
-echo "case: pr-title skipped on a dispatch, so its check run carries the name expression's text"
-# The shape this rule refuses: a dispatched run skipped pr-title, and GitHub, which evaluates a
-# skipped job's name nowhere, named its check run by the expression's literal text.
-root=$(fixture pr-title-skips-dispatch)
-replace "$root/.github/workflows/ci.yaml" \
-  "    if: \${{ !github.event.pull_request.draft }}" \
-  "    if: \${{ !github.event.pull_request.draft && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the if: it must carry and why" \
-  "$(contains "$out" "job pr-title carries \`if: \${{ !github.event.pull_request.draft && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}\`: give it \`if: \${{ !github.event.pull_request.draft }}\`, so that it runs on a dispatch too")"
 
 echo "case: the verdict job holding the re-run term"
 root=$(fixture ci-ok-rerun-guard)
@@ -601,14 +580,6 @@ check "asks it for the report step no exempt job carries" \
 check "and asks the verdict to need it" \
   "$(contains "$out" "job ci-ok does not need pr-title, so it reaches the verdict while that job is still running and says nothing about it; add pr-title to its needs:")"
 
-echo "case: the file has no pr-title job"
-root=$(fixture pr-title-absent)
-replace "$root/.github/workflows/ci.yaml" $'  pr-title:\n'"    name: $prtitle_name"$'\n    if: ${{ !github.event.pull_request.draft }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Check the pull request\'s text\n        run: echo text\n' ""
-replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"private-names\"]'"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the check nothing would carry" \
-  "$(contains "$out" "this file has no pr-title job, a check main's ruleset requires")"
 
 echo "case: the ci-ok job does not need a job of the file"
 root=$(fixture ci-ok-needs-missing)

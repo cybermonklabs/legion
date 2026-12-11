@@ -132,7 +132,7 @@ import yaml
 # place, so one left there would be a file in the tree no change made.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_ok_classes import classes, select_reads  # noqa: E402
+from ci_ok_classes import classes, native_fallbacks, select_reads  # noqa: E402
 
 # A quoted string of an expression, where a doubled single quote is one quote inside it.
 STRING = r"'(?:[^']|'')*'"
@@ -190,7 +190,7 @@ def known(value):
 # run selects with.
 MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id|github\.run_attempt"
                       r"|github\.repository|github\.event\.pull_request\.number|github\.event\.pull_request\.draft"
-                      r"|github\.event\.pull_request\.base\.sha|github\.event\.pull_request\.head\.repo\.full_name"
+                      r"|github\.event\.pull_request\.base\.sha|github\.event\.pull_request\.head\.(?:sha|repo\.full_name)"
                       r"|github\.event\.merge_group\.base_sha"
                       r"|runner\.temp|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+|matrix(?:\.[A-Za-z0-9_-]+)*"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
@@ -693,7 +693,8 @@ def payload(context):
     pull_request = github["event"]["pull_request"]
     body = {}
     if event in ("pull_request", "pull_request_review"):
-        body["pull_request"] = {"number": pull_request["number"], "draft": False,
+        body["pull_request"] = {"number": pull_request["number"], "draft": pull_request.get("draft", False),
+                                "head": pull_request.get("head", {"sha": github["sha"]}),
                                 "base": {"sha": pull_request["base"]["sha"]}, "labels": pull_request["labels"]}
     if event == "merge_group":
         body["merge_group"] = {"base_sha": github["event"]["merge_group"]["base_sha"], "head_sha": github["sha"]}
@@ -710,7 +711,8 @@ def run_step(step, env, context):
     wrote to GITHUB_OUTPUT."""
     github = context["github"]
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_EVENT_NAME": github["event_name"],
-           "GITHUB_REF": github["ref"], "GITHUB_SHA": github["sha"], **env}
+           "GITHUB_REF": github["ref"], "GITHUB_SHA": github["sha"],
+           "TMPDIR": os.environ.get("TMPDIR", tempfile.gettempdir()), **env}
     with tempfile.TemporaryDirectory() as scratch:
         env["GITHUB_OUTPUT"] = os.path.join(scratch, "output")
         open(env["GITHUB_OUTPUT"], "w").close()
@@ -737,7 +739,7 @@ def evaluated_env(step, evaluator):
 # The steps of the changes job this reader models rather than runs: each reads the repository,
 # Bazel or the network. `select` writes the tool's answer (the --verdict values), `base` the --base
 # given, and `plan` and the Bazel steps nothing that an output reads.
-MODELLED_STEPS = ("select", "base", "plan", "setup", "affected")
+MODELLED_STEPS = ("select", "same-head", "base", "plan", "setup", "affected")
 
 
 def run_steps(job, context, answer, base, given):
@@ -953,8 +955,9 @@ def main():
         for name in sorted(select_reads(str(expression))):
             if name not in answered:
                 answered.append(name)
-    machinery = {"bazel_units": "{}", "selector_failed": "false"}
-    answer = {name: machinery.get(name, args.verdicts) for name in answered}
+    machinery = {"bazel_units": "{}", "selector_failed": "false", "refusal": ""}
+    native = set(native_fallbacks(document, classes(document)).values())
+    answer = {name: machinery.get(name, args.verdicts) for name in answered if name not in native}
     for pair in args.verdict:
         name, _, value = pair.partition("=")
         if name not in answer:
@@ -991,6 +994,7 @@ def main():
                        "event": {"pull_request": {"number": 1 if pull_request else None,
                                                   "draft": False if pull_request else None,
                                                   "labels": [{"name": label} for label in args.label],
+                                                  "head": {"sha": args.sha},
                                                   "base": {"sha": (args.pull_base or args.base) if pull_request else None}},
                                  "merge_group": {"base_sha": (args.group_base or args.base) if args.event == "merge_group" else None}}},
             "inputs": dispatch_inputs(document, args.event, args.input),

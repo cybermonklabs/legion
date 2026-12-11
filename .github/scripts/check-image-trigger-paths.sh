@@ -87,15 +87,11 @@
 #     refused, naming them.
 #     A build with no such gate needs no image target: every admitted event reaches the native
 #     job, and every input is still held to that event's filters and the job's other gates.
-#     A DISPATCH-ONLY POLICY output also needs no image target. Its whole expression is optional
-#     widening disjuncts, then `!steps.<id>.outputs.<flag> && ... && 'true'`, with an optional
-#     `|| 'false'` fallback. It must read no selector step. Every step reference must name the
-#     exact scope script pinned by DISPATCH_SCOPE_RUN below: the policy may negate only its
-#     two_builds_alone and formal_models_deep outputs, which that script sets to true only on
-#     workflow_dispatch and leaves empty on every path event. Widening disjuncts may also read
-#     its every_job output, and must end in 'true'. Unknown terms and unverified steps are
-#     refused. Such a policy cannot skip a path event, so every build input is checked against
-#     the workflow's triggers directly, with no Bazel filter.
+#   * A native policy output needs no image target. Its original scope-only expression
+#     can be preceded by its own steps.select output mask for one-job dispatches, refusals
+#     and serialized same-head skips. Ordinary path events omit that mask and keep the
+#     original policy. DISPATCH_SCOPE_RUN identifies the scope verb; only its dispatch-only
+#     two_builds_alone and formal_models_deep flags may narrow ordinary admission.
 #     One more term is
 #     admitted beside the answers, in a job's `if:` only: a
 #     CALL MODE, `inputs.<name> == ''`, exactly the empty literal, on a <name> the workflow's
@@ -1359,27 +1355,9 @@ def widening(disjunct: str) -> bool:
     return unwrap(split_top(disjunct, "&&")[-1]) == "'true'"
 
 
-# The scope step's whole run, not a search for its workflow_dispatch tests: another assignment
-# or output write could make a policy flag truthy on a path event. Pinning this small script
-# avoids interpreting shell control flow or importing a router helper absent from test fixtures.
-DISPATCH_SCOPE_RUN = """
-[ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
-if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
-  echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
-  exit 1
-fi
-[ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$FORMAL_MODELS_DEEP" = true ] && d=true || d=
-if [ -n "$d" ] && [[ $EVERY_JOB == true || -n $t || $GITHUB_REF != refs/heads/* ]]; then
-  echo "::error::formal-models-deep runs alone: dispatch a branch without every-job or two-builds-previous" >&2
-  exit 1
-fi
-[ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
-[ "$GITHUB_EVENT_NAME" != schedule ] || v=true
-echo "every_job=$v" >> "$GITHUB_OUTPUT"
-echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
-echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
-[ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
-""".strip()
+# The scope verb reads event inputs as data after checkout. Its flags specialize dispatches,
+# not ordinary path admission; the selector's leading mask also suppresses same-head work.
+DISPATCH_SCOPE_RUN = "bazel/bazel-select.sh scope"
 
 
 def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
@@ -1394,9 +1372,13 @@ def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
     if not (expression.startswith("${{") and expression.endswith("}}")):
         return False
     filter_ids = {str(s.get("id")) for s in selector_steps(upstream)}
-    if filter_reference(expression, filter_ids):
+    body = unwrap(expression)
+    # Ignore only the leading mask of this output; another selector read is graph admission.
+    body = re.sub(r"^steps\.select\.outputs\." + re.escape(output) + r"\s*\|\|\s*", "",
+                  body, count=1, flags=re.I)
+    if filter_reference(body, filter_ids):
         return False
-    disjuncts = [unwrap(part) for part in split_top(unwrap(expression), "||")]
+    disjuncts = [unwrap(part) for part in split_top(body, "||")]
     if disjuncts[-1] == "'false'":
         disjuncts.pop()
     if not disjuncts:
@@ -1439,11 +1421,11 @@ def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
 
 
 def selector_step(step) -> bool:
-    """True for a step of ci.yaml's changes job that is its Bazel answer for the jobs it gates: one
-    that runs SELECTOR_SCRIPT, but for its EVENT_VERB, which reads the event and answers nothing of
-    the change."""
+    """The selector's answer verb, not its scope, event, plan or output-log verbs."""
     run = str(step.get("run", "")) if isinstance(step, dict) else ""
-    return SELECTOR_SCRIPT in run and f"{SELECTOR_SCRIPT} {EVENT_VERB}" not in run
+    return SELECTOR_SCRIPT in run and not any(
+        f"{SELECTOR_SCRIPT} {verb}" in run for verb in (EVENT_VERB, "scope", "plan", "log")
+    )
 
 
 def pull_request_output(document: dict, needed: str) -> bool:
