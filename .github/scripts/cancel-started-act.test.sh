@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
-# Tests for cancel-started-act.sh in each of its uses. For ci.yaml's cancel-started job, which
-# runs it over the merge-group runs the queue has replaced: what it does with a run list GitHub
-# refuses. It reads the list through gh-read.sh's gh_read, so a refusal the next attempt gets past
-# leaves it doing its work, and a list refused at every attempt still fails the step. Merge-group
-# run 45467602844 went red whole for one HTTP 500 of that list, in job 138706588845. For
-# merge-group-removed.yaml, which runs it with REMOVED_REF when the queue deletes a group's branch:
-# which runs of that branch it force-cancels, and what a refused read or cancel does. For both
-# acts: that a run a webhook cancel force-cancelled first ends the act with no error, and, in the
-# `workflow:` rows, that the step each workflow runs makes the act's force-cancel, so that a
-# change that removes the act's step from its workflow, or makes the step's `run:` stop calling
-# the act, fails a row. Those rows do not evaluate the `if:` of a job or of a step.
+# Tests for cancel-started-act.sh in each of its uses. For the cancel step of ci.yaml's changes
+# job, which runs it over the merge-group runs the queue has replaced: what it does with a run
+# list GitHub refuses. It reads the list through gh-read.sh's gh_read, so a refusal the next
+# attempt gets past leaves it doing its work, and a list refused at every attempt still fails the
+# step. For merge-group-removed.yaml, which runs it with REMOVED_REF when the queue
+# deletes a group's branch: which runs of that branch it force-cancels, and what a refused read or
+# cancel does. For both acts: that a run a webhook cancel force-cancelled first ends the act with
+# no error, and, in the `workflow:` rows, that the step each workflow runs makes the act's
+# force-cancel, so that a change that removes the act's step from its workflow, or makes the
+# step's `run:` stop calling the act, fails a row. Those rows do not evaluate the `if:` of a job or
+# of a step. The `ci.yaml:` rows read where ci.yaml runs the started act and what reaches its
+# token: the step is in changes alone, right after its checkout and before every step that runs
+# code the change's dependencies bring, it alone gains continue-on-error, and the token is named in
+# its env: alone.
 #
 # Each case runs the real scripts with a stand-in `gh` first on PATH. It answers the routes the
 # act calls - `runs`, the merge-group run list; `compare`, the comparison of a run's head with
@@ -193,8 +196,8 @@ reads() { cat "$work/$1.count" 2> /dev/null || echo 0; }
 # repository's name in place of that one's.
 runs_500="failed to get runs: HTTP 500 (https://api.github.com/repos/o/r/actions/workflows/397779729/runs?event=merge_group&exclude_pull_requests=true&per_page=100)"
 
-# The merge-group run list ci.yaml's cancel-started job reads: the asking run, and the group of
-# the same pull request the queue replaced with it, whose branches carry the real shapes
+# The merge-group run list the cancel step of ci.yaml's changes job reads: the asking run, and the
+# group of the same pull request the queue replaced with it, whose branches carry the real shapes
 # (`gh-readonly-queue/main/pr-<n>-<parent sha>`).
 main_tip=04cec161128c5a1cdada47ba40626f02b1fdbe38
 main_older=7f3b9c2d5e8a1b4c6d9e0f2a3b5c7d8e9f0a1b2c
@@ -525,7 +528,7 @@ removed_yaml=${MERGE_GROUP_REMOVED_YAML:-$repo_root/.github/workflows/merge-grou
 # shellcheck source=.github/scripts/cancel-started-act-workflow-test-lib.sh
 source "$script_dir/cancel-started-act-workflow-test-lib.sh"
 
-echo "case: workflow: the step that ci.yaml runs on a merge group force-cancels the replaced group, with no call from the service"
+echo "case: workflow: the step of ci.yaml's changes job that runs on a merge group force-cancels the replaced group, with no call from the service"
 # The runner's own variables as the newer group's merge-group run has them. They give the step's
 # `${{ github.ref_name }}` and `${{ github.run_id }}` their values, and the step's run: also sees
 # GITHUB_REF_NAME, GITHUB_RUN_ID and GITHUB_EVENT_NAME, as a runner sets them.
@@ -549,6 +552,77 @@ run_step "$removed_yaml" delete GITHUB_EVENT_NAME=delete GITHUB_REF_NAME=main GI
 check "the step ends green" "$(is "$status" 0)"
 check "it makes one write, the force-cancel of the removed group's run" \
   "$(is "$(calls "runs/45500000100/force-cancel")/$(calls 'method POST')" 1/1)"
+
+# The ci.yaml rows: the file CI_YAML names, read with yq and jq as act_steps reads it, each row a
+# `<true|false>\t<what>` line. Code the change's dependencies bring is third-party code the change
+# can alter: a local action that installs a tool (./.github/actions/setup-* and install-*, which
+# fetch the rows of .github/ci-tools.yaml the change can edit) or runs Bazel
+# (./.github/actions/bazel-test), an action that sets a toolchain up (a */setup-*@ action), and a
+# run: that starts Bazel (bazel/affected.sh, bazel/bazel-select.sh answer or leg, which run
+# bazel-diff and bazel query over the change's MODULE.bazel) or a package manager. In changes the
+# first such step is `setup`, ./.github/actions/setup-bazel with bazel-diff: true, which installs
+# bazelisk, Bazel and bazel-diff; the event and plan steps before it run jq, Python and git over
+# this repository's own scripts. A step that names the token in its env:, with: or run:, as
+# github.token or secrets.GITHUB_TOKEN with any spacing inside ${{ }}, is a pinned action or comes
+# before that first step. continue_on_error lists the steps of changes whose failure the job goes
+# on past apart from the cancel step: the plan and Bazel steps, whose outcomes the select step
+# reads, and the statement step.
+read -r -d '' ci_rows <<'JQ' || true
+def act: (.run // "") | test("cancel-started-act[.]sh");
+def names_token: tojson | test("[$][{][{][^}]*(github[.]token|secrets[.]github_token)[^}]*[}][}]"; "i");
+def pinned: (.uses // "") | test("@[0-9a-f]{40}$");
+def dependency_code:
+  ((.uses // "") | test("^[.]/[.]github/actions/(setup-|install-|bazel-test)|^[^.][^@]*/setup-[^/@]*@"))
+  or ((.run // "") | test("bazel/affected[.]sh|bazel/bazel-select[.]sh +(answer|leg)|(^|[\\s;&|(])(bazel|bazelisk|bazel-diff|bun|bunx|npm|npx|pnpm|yarn|go|uv|uvx|pip|pip3) "));
+def which: if . == null then "none" else "step \(.i + 1) (\(.step.name // .step.id // .step.uses // "unnamed"))" end;
+def row($ok; $what): [if $ok then "true" else "false" end, $what] | @tsv;
+def continue_on_error: ["plan", "setup", "affected", "Say what decided each slow suite on this run"];
+(.jobs // {}) as $jobs
+| ($jobs.changes // {}) as $job
+| [($job.steps // []) | to_entries[] | {i: .key, step: .value}] as $steps
+| ([$steps[] | select((.step.uses // "") | startswith("actions/checkout@"))] | first) as $checkout
+| [$steps[] | select(.step | act)] as $acts
+| ($acts | first) as $cancel
+| ([$steps[] | select(.step | dependency_code)] | first) as $boundary
+| ($boundary.i // ($steps | length)) as $edge
+| (try (.env.CI_OK_EXEMPT | fromjson) catch null) as $exempt
+| [$jobs | to_entries[] | select(any((.value.steps // [])[]; act)) | .key] as $act_jobs
+| [$steps[] | select(.i != $cancel.i and (.step["continue-on-error"] // false) != false)
+   | .step.id // .step.name // "step \(.i + 1)"] as $continued
+| [$steps[] | select((.step | [.env // {}, .with // {}, .run // ""] | names_token)
+                     and ((.step | pinned) or .i < $edge | not)) | which] as $exposed
+| row($jobs | has("cancel-started") | not; "no job is cancel-started"),
+  row(($exempt | type) == "array" and (any($exempt[]; . == "cancel-started") | not);
+    "CI_OK_EXEMPT is a JSON array that does not name cancel-started"),
+  row($act_jobs == ["changes"] and ($acts | length) == 1;
+    "no job but changes runs cancel-started-act.sh, and changes runs it in one step (jobs that run it: \($act_jobs | join(", ")))"),
+  row($checkout != null and $cancel != null and $cancel.i == $checkout.i + 1;
+    "the cancel step comes right after the checkout of changes (the checkout: \($checkout | which); the cancel step: \($cancel | which))"),
+  row($cancel != null and $cancel.i < $edge;
+    "the cancel step comes before every step of changes that runs code the change's dependencies bring (the first: \($boundary | which))"),
+  row($cancel.step["continue-on-error"] == true; "the cancel step has continue-on-error: true"),
+  row($cancel.step["timeout-minutes"] != null
+      and ($cancel.step.env.STEP_TIMEOUT_MINUTES | tostring) == ($cancel.step["timeout-minutes"] | tostring);
+    "the cancel step's STEP_TIMEOUT_MINUTES equals its timeout-minutes"),
+  row(($continued | sort) == (continue_on_error | sort) and $job["continue-on-error"] == null;
+    "no other step of changes, nor the job, gains continue-on-error (the other steps that carry it: \($continued | join(", ")))"),
+  row($job.permissions == {contents: "read", actions: "write", checks: "write"};
+    "changes' permissions: is exactly contents: read, actions: write, checks: write"),
+  row($cancel.step.env.GH_TOKEN // "" | names_token; "the cancel step names the token in its own env: (GH_TOKEN)"),
+  row([.env // {}, $job.env // {}] | names_token | not; "the workflow env: and the env: of changes name no token"),
+  row($checkout.step.with["persist-credentials"] | . == false or . == "false";
+    "the checkout of changes sets persist-credentials: false"),
+  row(($job["timeout-minutes"] | tostring) == "40"; "changes keeps timeout-minutes: 40"),
+  row($exposed == [];
+    "each step of changes that names the token is an action pinned by its SHA or comes before \($boundary | which) (steps that are neither: \(if $exposed == [] then "none" else $exposed | join(", ") end))")
+JQ
+echo "case: ci.yaml: the started act runs in a step of changes alone, and the token reaches that step alone"
+if ! rows=$(yq -o=json '.' "$ci_yaml" | jq -r "$ci_rows"); then
+  rows=$'false\tyq and jq read '"$ci_yaml"
+fi
+while IFS=$'\t' read -r result what; do
+  check "ci.yaml: $what" "$result"
+done <<<"$rows"
 
 # The report: `cancel-started-act.sh report <since>` over the stand-in's two run lists, the bare
 # repository's refs and the canceller's job logs. Its times are relative to now, as GitHub's are
@@ -874,7 +948,7 @@ run_report "$since"
 check "it exits 2" "$(is "$status" 2)"
 check "the row says NO CAUSE" "$(contains "$out" "^$removed_ref run=45500000100 acquisition=10 processing=50 latency=60 NO CAUSE\$")"
 
-echo "case: report: cancel by cancel-started"
+echo "case: report: cancel by the started act"
 one_cancel
 job_log "$work/act.no-unfinished" > "$work/logs.body"
 run_report "$since"

@@ -13,8 +13,9 @@ queue; it deletes that branch when the group leaves, merged or removed (a failin
 conflict, a person's dequeue). A removed group's ci.yaml merge-group run tests a tree that will
 not land, and nothing else ends it: it keeps its runners to the end and decides nothing. That
 runner time is what this workflow takes back, for the case ci.yaml's own cancel act cannot see.
-That act, `cancel-started`, cancels the older groups of a pull request when a new group of it
-starts (.github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top),
+That act, a step of ci.yaml's changes job, cancels the older groups of a pull request when a
+new group of it starts
+(.github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top),
 and a pull request that left the queue builds no new group.
 
 The workflow this one replaces ran on `pull_request_target` with the activity
@@ -55,8 +56,8 @@ group:
 - It does not poll: it is one short job per deleted branch.
 - A read GitHub still refuses after gh-read.sh's ladder cancels nothing and ends the job red, with
   an `::error::` line that starts with `UNKNOWN: read refused:` and names the read.
-- `cancel-started` and its force-cancel stay: they end a pull request's older groups the moment
-  its next group starts, which is sooner than the old group's branch is deleted.
+- ci.yaml's cancel act and its force-cancel stay: they end a pull request's older groups the
+  moment its next group starts, which is sooner than the old group's branch is deleted.
 
 ## What the job does and what it holds
 
@@ -85,11 +86,11 @@ A group whose branch is never deleted fires no `delete` event, so this workflow 
 run. On 2026-11-29 at 08:12Z, `git ls-remote` listed 9 queue branches and the queue held 7
 entries, each entry's head equal to one branch's tip. The other 2 branches had outlived their
 groups: `pr-2865-52913999…` (run 42266264122, completed `success`, outside the 14 days measured)
-and `pr-4557-9f1e1d5e…` (run 45463087418, which `cancel-started` cancelled 17 s after the same
+and `pr-4557-9f1e1d5e…` (run 45463087418, which ci.yaml's cancel act cancelled 17 s after the same
 pull request's next group started). So 1 outlived branch in 14 days, against 3,787 merge-group
 runs, and it cost no runner time, because the pull request's next group ended its run.
 
-This is an accepted limit: such a run is cancelled by `cancel-started` when the same pull
+This is an accepted limit: such a run is cancelled by ci.yaml's cancel act when the same pull
 request's next group starts, or runs to its end, and no second path is built. A branch that
 outlives its group and is deleted later fires a late `delete` event, and its run is cancelled
 then.
