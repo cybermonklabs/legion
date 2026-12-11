@@ -902,11 +902,13 @@ The fresh-character positive row must fail its receiver action-count assertion.
 patch -p1 <<'PATCH'
 --- a/packages/dispatch/web/src/lib/deliberate-delete-report.ts
 +++ b/packages/dispatch/web/src/lib/deliberate-delete-report.ts
-@@ -34,3 +34,3 @@
+@@ -34,5 +34,5 @@
        // Recheck before allocating even if the caller already checked `enabled()`.
        if (!rumTracking()) return;
 -      rumMark(DELIBERATE_DELETE_MARK, buildContext(...report));
 +      void report;
+     },
+   };
 PATCH
 (cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-removed e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character$')
 ```
@@ -919,11 +921,13 @@ For an independent block-ID leak, replace the added `text: "z"` expression in th
 patch -p1 <<'PATCH'
 --- a/packages/dispatch/web/src/lib/deliberate-delete-report.ts
 +++ b/packages/dispatch/web/src/lib/deliberate-delete-report.ts
-@@ -34,3 +34,3 @@
+@@ -34,5 +34,5 @@
        // Recheck before allocating even if the caller already checked `enabled()`.
        if (!rumTracking()) return;
 -      rumMark(DELIBERATE_DELETE_MARK, buildContext(...report));
 +      rumMark(DELIBERATE_DELETE_MARK, Object.assign(buildContext(...report), { text: "z" }));
+     },
+   };
 PATCH
 (cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-leak e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character$')
 ```
@@ -938,7 +942,8 @@ The fresh-character consent-off row must fail its no-action assertion, not its i
 patch -p1 <<'PATCH'
 --- a/packages/dispatch/web/src/lib/rum.ts
 +++ b/packages/dispatch/web/src/lib/rum.ts
-@@ -199,2 +199,17 @@
+@@ -198,4 +198,19 @@
+ ): void {
    if (!rumTracking() || view === undefined) return;
 +  if (name === "dispatch.editor.deliberate-delete" && sdk !== undefined) {
 +    const current = sdk;
@@ -956,6 +961,7 @@ patch -p1 <<'PATCH'
 +    return;
 +  }
    if (sdk !== undefined) sdk.addAction(name, context);
+   else if (pending.length < 32) pending.push({ context, name });
 PATCH
 (cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-consent e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character @tracking-off$')
 ```
@@ -969,12 +975,15 @@ The unit's eager-context validator row remains useful, but this command changes 
 patch -p1 <<'PATCH'
 --- a/packages/dispatch/web/src/lib/deliberate-delete-report.ts
 +++ b/packages/dispatch/web/src/lib/deliberate-delete-report.ts
-@@ -34,3 +34,4 @@
+@@ -33,6 +33,7 @@
+     report(...report) {
        // Recheck before allocating even if the caller already checked `enabled()`.
 +      const context = buildContext(...report);
        if (!rumTracking()) return;
 -      rumMark(DELIBERATE_DELETE_MARK, buildContext(...report));
 +      rumMark(DELIBERATE_DELETE_MARK, context);
+     },
+   };
 PATCH
 (cd packages/dispatch && bun run test:web web/src/lib/deliberate-delete-report.test.ts -t 'with tracking off, the reporter checks tracking first')
 ```
