@@ -109,6 +109,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [first-message-receipt.sh](docs/first-message-receipt.md)
 
+## [first-message-phase.sh](docs/first-message-phase.md)
+
 ## [handoff-records.sh](docs/handoff-records.md)
 
 ## [left-session-claims.sh](docs/left-session-claims.md)

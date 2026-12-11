@@ -140,6 +140,8 @@ type rig struct {
 	front                      *rigFront
 	scratch                    *scratchDispatch
 	standin                    *paneStandin
+	// githubAPI is an optional GitHub server for proofs that complete a phase.
+	githubAPI string
 	// choice is the model the run takes (rigModelFor), and model the selector every pane's turns
 	// go to.
 	choice   rigModel
@@ -538,6 +540,7 @@ func (r *rig) overrides() overrides {
 	}
 	o.listen = heldSocketListen(r.apiSocket, r.cfg.Port)
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.githubAPI = r.githubAPI
 	return o
 }
 
