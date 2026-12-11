@@ -130,7 +130,7 @@ export const FAULTS: Fault[] = [
     name: "last-at-head",
     cites: "R7",
     rule: "a task finishes only when its last group read its head",
-    why: "no property reads the head that a task's last group read; attestedDone reads the attesters' passes",
+    why: "lastStepPass audits the final group's own current reports, but finishChecks independently rejects stale steps through v-confirm-stale; no counterexample of dropping only this guard is established",
   },
   {
     name: "all-attesters",
@@ -434,6 +434,8 @@ export const FAULTS: Fault[] = [
     rule: "a plan with a task that has both steps and a sub-owner is refused",
     breaks: "completionOnFixtures",
     fixture: "owner-and-implementation",
+    // Also breaks lastStepPass on the unchanged REFUSED_EXAMPLES steps-and-owner setup:
+    // workflow_test.qnt::ignoredDeclaredTesterTest completes while its declared Tester remains Idle/noRep.
   },
   {
     name: "refuse-unattested",

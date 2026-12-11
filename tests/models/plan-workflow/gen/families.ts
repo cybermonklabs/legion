@@ -2905,6 +2905,7 @@ type ShardText = (typeof SHARD_TEXTS)[number];
  */
 export const SHARD_HOLDS = [
   "attestedDone",
+  "lastStepPass",
   "noOwnPass",
   "oneStepPerAgent",
   "startOrder",

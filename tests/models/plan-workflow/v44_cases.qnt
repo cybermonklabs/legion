@@ -29,7 +29,7 @@ module v44_cases {
   val defectNotice = w::defectNotice
   val externalInterruption = w::externalInterruption
   val safe = and {
-    w::attestedDone, w::attestedMerge, w::noOwnPass, w::oneStepPerAgent, w::onlyAllowedStarts,
+    w::attestedDone, w::lastStepPass, w::attestedMerge, w::noOwnPass, w::oneStepPerAgent, w::onlyAllowedStarts,
     w::startOrder, w::mergeOrder, w::doneStays, w::noLostWork, w::oneFixPerHead, w::fixAlone,
     w::oneRetroPerMerge, w::closeOnlyWhenDone, w::completion, w::noSilentStuck, w::restartable,
     w::completionOnFixtures, w::onlyAllowedStartsOnFixtures, w::oneRetroPerMergeOnFixtures,

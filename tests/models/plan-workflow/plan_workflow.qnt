@@ -51,6 +51,7 @@ module plan_workflow {
 
   // Every property is a plain definition: a check names the ones it checks (`--invariant=<name>`).
   val attestedDone = wf::attestedDone
+  val lastStepPass = wf::lastStepPass
   val attestedMerge = wf::attestedMerge
   val noOwnPass = wf::noOwnPass
   val oneStepPerAgent = wf::oneStepPerAgent

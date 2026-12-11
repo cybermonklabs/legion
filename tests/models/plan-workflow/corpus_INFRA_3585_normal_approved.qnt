@@ -16,6 +16,7 @@ module corpus_INFRA_3585_normal_approved {
   // Every property, by its name: TLC's configuration names the ones a run checks (.github/scripts/quint-check.sh,
   // its tlc kind).
   val attestedDone = wf::attestedDone
+  val lastStepPass = wf::lastStepPass
   val noOwnPass = wf::noOwnPass
   val oneStepPerAgent = wf::oneStepPerAgent
   val startOrder = wf::startOrder

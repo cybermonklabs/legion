@@ -23,6 +23,7 @@ module fixture_composition_missing_approved {
   // Every property, by its name: a hold run names the ones it checks (.github/scripts/quint-check.sh, its hold
   // kind).
   val attestedDone = wf::attestedDone
+  val lastStepPass = wf::lastStepPass
   val noOwnPass = wf::noOwnPass
   val oneStepPerAgent = wf::oneStepPerAgent
   val startOrder = wf::startOrder

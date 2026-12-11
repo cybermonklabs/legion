@@ -51,6 +51,11 @@ module workflow_test {
   import workflow(PLANS = [replayForward, replayForwardImpl], TEXTS = Set("approved"), SETUPS = [], DROP = "",
     FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,
     STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as rf from "./workflow"
+  // The unchanged deep refusal setup: only admission is bypassed, not execution or completion guards.
+  import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = REFUSED_EXAMPLES,
+    DROP = "refuse-steps-and-owner", FOCUS = "steps-and-owner", REDUCE = true,
+    REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 1,
+    STOPS = 0, VERSIONS = 0, DEFECTS = 1, WITNESS_FLAGS = true) as ignored from "./workflow"
   // v37, the text of root spec version 37, which only the tests of findings 1 to 7 run (README.md, "Findings"),
   // unreduced and reduced with the scope `all`.
   import workflow(PLANS = examplePlans, TEXTS = Set("v37"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
@@ -69,6 +74,17 @@ module workflow_test {
     refusals(needsAddedPart, "approved") == Set("needs-part"), accepts(nested)
   })
   pure val stepsAndOwnerTest = assert(refusals(stepsAndOwner, "approved") == Set("steps-and-owner") and accepts(nested))
+  // The sub-owner branch never enters the declared Tester's group. Completion must audit that own report,
+  // independently of attestation (this task has no implementation and the Tester has no targets).
+  run ignoredDeclaredTesterTest = ignored::initSetup(REFUSED_EXAMPLES.select(r => r.name == "steps-and-owner")[0])
+    .then(ignored::startTask(0)).then(ignored::ciReport(0, "pass")).then(ignored::subReport(0))
+    .then(ignored::lastDone(0)).expect(ignored::viol == Set())
+    .then(ignored::merge(0)).expect(and {
+      ignored::state.phase.get(0) == ignored::Done, ignored::state.info.stepsOf.get(0) == Set(0),
+      ignored::state.sst.get(0) == ignored::Idle, ignored::state.rep.get(0) == ignored::noRep,
+      ignored::attestedDone, ignored::attestedMerge, ignored::noOwnPass,
+      ignored::viol.contains("lastStepPass")
+    })
   pure val unattestedTest = assert(refusals(noAttester, "approved") == Set("unattested") and accepts(independent))
   // Any attester with the key of an implementation step of its target is refused.
   pure val attesterKeyedTest = assert(and {
@@ -186,7 +202,48 @@ module workflow_test {
   action independentMerger = independentLast.then(completeReports(0))
   action independentMerged = independentMerger.then(w::merge(0))
 
-  run didMergeTest = independentMerged.expect(w::didMerge and w::viol == Set())
+  // Two targetless final joined reports, with the same serialized key, are still two own-report obligations.
+  action joinedFinalReports = w::initPlan(serialClean).then(w::startTask(0))
+    .then(report(0, false)).then(report(1, false)).then(w::settle(0)).then(completeReports(0))
+  run joinedLastStepPassTest = joinedFinalReports.then(w::merge(0))
+    .expect(w::lastStepPass and w::state.phase.get(0) == w::Done and w::viol == Set())
+
+  // Probe the independent newly-Done transition audit at a reached merge boundary. Corrupt each member in turn,
+  // leaving its joined peer intact. These snapshots are audit inputs, not new execution rules or guard faults.
+  run joinedLastStepReportAuditTest = joinedFinalReports.expect(w::lastGroup(w::state, 0).forall(s => {
+    val ended = w::state.with("phase", w::state.phase.set(0, w::Done))
+    val idle = ended.with("sst", ended.sst.set(s, w::Idle))
+    val failed = ended.with("rep", ended.rep.setBy(s, r => r.with("ok", false)))
+    val revised = ended.with("graph", ended.graph.with("revisions", ended.graph.revisions.set(0, Set(-1))))
+      .with("rep", ended.rep.setBy(s, r => r.with("rd", Set(-1))))
+    and {
+      w::broken(w::state, idle, "merge", w::arg(0)).contains("lastStepPass"),
+      w::broken(w::state, failed, "merge", w::arg(0)).contains("lastStepPass"),
+      w::broken(w::state, revised, "merge", w::arg(0)).contains("lastStepPass")
+    }
+  }))
+  run lastStepCurrentHeadAuditTest = independentMerger.expect({
+    val ended = w::state.with("phase", w::state.phase.set(0, w::Done))
+    val stale = ended.with("rep", ended.rep.setBy(1, r => r.with("rd", Set())))
+    val revised = ended.with("graph", ended.graph.with("revisions", ended.graph.revisions.set(0, Set(-1))))
+    and {
+      w::broken(w::state, stale, "merge", w::arg(0)).contains("lastStepPass"),
+      w::broken(w::state, revised, "merge", w::arg(0)).contains("lastStepPass"),
+      not(w::broken(w::state, ended, "merge", w::arg(0)).contains("lastStepPass")),
+      // Only entering Done is audited: neither an unfinished task nor an unchanged Done task is re-audited.
+      not(w::broken(w::state, stale.with("phase", w::state.phase), "pass", w::arg(1)).contains("lastStepPass")),
+      not(w::broken(stale, stale, "close", w::arg(0)).contains("lastStepPass"))
+    }
+  })
+
+  run earlierStepNeedNotReadFinalHeadTest = w::initPlan(defaultPlan).then(w::startTask(0))
+    .then(passedGroup(0, 0, false)).then(passedGroup(0, 1, true))
+    .then(report(2, false)).then(report(3, false)).then(w::settle(0)).then(passedGroup(0, 4, false))
+    .then(completeReports(0)).then(w::merge(0))
+    .expect(w::state.rep.get(0).rd != w::readHead(w::state, 0) and w::lastStepPass and w::viol == Set())
+
+  // Reuse the existing independent merge as the successful declared final-step/Done witness.
+  run didMergeTest = independentMerged.expect(w::didMerge and w::lastStepPass and w::viol == Set())
   run didRetroTest = independentMerger.expect(w::didRetro and w::viol == Set())
   run didCloseTest = independentMerged.then(w::close(0)).expect(w::didClose and w::viol == Set())
   run didMergeRefusedTest = independentMerger.then(w::refuseMerge(0))
@@ -210,6 +267,9 @@ module workflow_test {
     .then(w::startTask(2)).then(passedGroup(2, 2, true)).then(passedGroup(2, 3, false)).then(completeReports(2))
     .then(w::subReport(0))
   run didSubReportTest = partReports.expect(w::didSubReport and w::viol == Set())
+    .then(completeReports(0)).then(w::merge(0))
+    .expect(w::stepsOf(w::state, 0) == Set() and w::state.phase.get(0) == w::Done and
+      w::lastStepPass and w::viol == Set())
   run didAddPartTest = partReports.then(completeReports(0)).then(w::refuseMerge(0))
     .expect(w::didAddPart and w::state.present.contains(3) and not(w::state.present.contains(4)) and w::viol == Set())
 

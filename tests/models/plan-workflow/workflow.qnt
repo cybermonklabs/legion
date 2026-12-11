@@ -3854,6 +3854,11 @@ module workflow {
     val checks = Set(
       ("attestedDone", finished.exists(t => after.info.implTasks.contains(t) and
         not(certificateRun(after, t, after.graph.runs.get(t), after.head.get(t))))),
+      // Audit declared final-group reports, not completion guards or target-attestation certificates.
+      // Step-free owners owe no step report; a sub-owner with declared steps owes every final joined member.
+      ("lastStepPass", finished.exists(t => if (stepsOf(after, t) == Set()) false else
+        lastGroup(after, t).exists(s => not(after.sst.get(s) == Reported and after.rep.get(s).ok and
+          readHead(after, t).subseteq(after.rep.get(s).rd))))),
       ("attestedMerge", mergedUnits.exists(k => {
         val work = after.mainSet.filter(c => task(after, commitStep(after, c)) == k._1 and after.graph.commitRuns.get(c) == k._2)
         not(certificateRun(after, k._1, k._2, work))
@@ -4101,6 +4106,8 @@ module workflow {
   invariant attestedDone = not(viol.contains("attestedDone"))
   invariant attestedMerge = not(viol.contains("attestedMerge"))
   invariant noOwnPass = not(viol.contains("noOwnPass"))
+  // R7/R24: every declared final-group member passed at the task's current head and graph revisions.
+  invariant lastStepPass = not(viol.contains("lastStepPass"))
   // INFRA-6542 R2: Agents
   invariant oneStepPerAgent = not(viol.contains("oneStepPerAgent"))
   invariant onlyAllowedStarts = not(viol.contains("onlyAllowedStarts"))
