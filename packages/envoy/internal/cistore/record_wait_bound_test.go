@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The nine read and request sites besides update arm RecordWait on the store's clock. Each call
+// The ten read and request sites besides update arm RecordWait on the store's clock. Each call
 // stays pending a nanosecond before four seconds and takes its timeout path at four seconds.
 // The proxy holds the site's request in flight. Bus-owned request limits use a separate fake
 // which never advances, and ReadRequests reports the test's deadline to its legacy watch, so
@@ -147,6 +147,25 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		})
 		if kept := z.verifying[h.key()]; kept != (verifyWait{generation: 1, hash: "claimed", since: now, askedAt: now}) {
 			t.Fatalf("the verify request not written leaves the wait %+v, want it kept with no request written, asked at %d", kept, now)
+		}
+	})
+
+	t.Run("askEpisodeRequest", func(t *testing.T) {
+		r := newBoundRig(t)
+		now := r.fake.Now().UnixMilli()
+		z := newSummarizer(r.store(), 0)
+		wait := verifyWait{generation: 1, hash: "claimed", since: now}
+		// ask reads the head's request before it writes one (episodeRequest), as the stream's
+		// leader holds it (bus.KeyValue.GetFromLeader): the stream message get of the newest
+		// message on the request's subject, within ask's own bound.
+		held := r.withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)))
+		logs := &logtest.Buffer{}
+		r.bound("askEpisodeRequest", held, func() error {
+			z.ask(logging.NewWithWriter("test", logs), h.key(), ciHead, now, wait)
+			return loggedError(logs, "checks verify request not read")
+		})
+		if kept := z.verifying[h.key()]; kept != (verifyWait{generation: 1, hash: "claimed", since: now, askedAt: now}) {
+			t.Fatalf("the verify request not read leaves the wait %+v, want it kept with no request, asked at %d", kept, now)
 		}
 	})
 
