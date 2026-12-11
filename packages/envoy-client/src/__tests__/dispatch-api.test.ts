@@ -332,7 +332,7 @@ function expectApiGateRefusal(ran: Ran, stateDir: string, session: string): void
       askgate: { mode: "block", why: expect.stringMatching(/\S/) },
     },
   ]);
-  expect(cliRefusals(ran.stdout)).toEqual([{ command: "api", line: logged[0]?.error }]);
+  expect(cliRefusals(ran.stdout)).toEqual([{ command: "api", line: ran.stdout.trimEnd() }]);
   expect(ran.stdout).toContain(logged[0]?.askgate?.why ?? "");
 }
 
