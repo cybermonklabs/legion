@@ -212,6 +212,22 @@ func (c *reuseCallTrace) measure(ctx context.Context, conn *pgx.Conn, e *reuseEx
 		if _, err := conn.Exec(internal, "drop index grants_enrollment_live_expiry"); err != nil {
 			t.Fatalf("drop grants index for control: %v", err)
 		}
+		var regclass *string
+		var droppedCount int
+		var remaining []string
+		if err := conn.QueryRow(internal, `select to_regclass('grants_enrollment_live_expiry')::text,
+			(select count(*) from pg_indexes where schemaname = current_schema() and tablename = 'grants' and indexname = 'grants_enrollment_live_expiry'),
+			(select coalesce(array_agg(indexname order by indexname), '{}') from pg_indexes where schemaname = current_schema() and tablename = 'grants')`,
+			pgx.QueryExecModeSimpleProtocol).Scan(&regclass, &droppedCount, &remaining); err != nil {
+			t.Fatalf("read catalog after dropping grants index: %v", err)
+		}
+		if regclass != nil {
+			t.Fatalf("dropped grants_enrollment_live_expiry still resolves: to_regclass=%s", *regclass)
+		}
+		if droppedCount != 0 {
+			t.Fatalf("dropped grants_enrollment_live_expiry still in pg_indexes: matches=%d", droppedCount)
+		}
+		c.t.Logf("reuse dropped_index=grants_enrollment_live_expiry catalog_to_regclass=%v catalog_pg_indexes_matches=%d remaining_grants_indexes=%v", regclass, droppedCount, remaining)
 	}
 	e.envelope = explaintest.ExplainEnvelopeIn(t, internal, reuseEnvelopeConn{conn}, e.statement, c.mode, "text", c.warmups)
 	use := e.envelope.PreparedPlanUse
@@ -1142,9 +1158,15 @@ func TestReusePreloadedKindsKeepCandidateValidationOrder(t *testing.T) {
 
 func reuseCallControl(t *testing.T, st *store.Store) {
 	t.Helper()
+	const history = 10000
+	var grants, enrollments int
+	if err := st.Pool.QueryRow(t.Context(), `select (select count(*) from grants), (select count(*) from enrollments)`).Scan(&grants, &enrollments); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("reuse dropped_index_fixture grants=%d enrollments=%d per_call_candidate_expired_history=%d", grants, enrollments, history)
 	for _, mode := range reusePlanModes {
 		t.Run(fmt.Sprintf("dropped_grants_index/%s", mode.name), func(t *testing.T) {
-			trace := measureReusePlanCall(t, st, "lookup_only", mode, 10000, true)
+			trace := measureReusePlanCall(t, st, "lookup_only", mode, history, true)
 			total := trace.total(t)
 			var plans []json.RawMessage
 			for _, e := range trace.sent {
@@ -1156,6 +1178,7 @@ func reuseCallControl(t *testing.T, st *store.Store) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			t.Logf("reuse dropped_index_call mode=%s statements=%d total=%.0f candidate_expired_history=%d", mode.name, len(plans), total, history)
 			explaintest.RequireControlFails(t, "whole-call reuse block bound", "dropped grants index", "an indexed read from a history scan", raw,
 				func(tb testing.TB) { requireReuseCallBelowFifty(tb, total) })
 		})
