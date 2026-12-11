@@ -90,9 +90,10 @@ jobs:
     # same listener build (.github/workflows/ci-caches.yaml fills it on a push to main). Without
     # it the pack step would recompile the set per architecture from nothing on every push, which
     # is the runner time this change exists to cut.
-    # Broad changes to shared Envoy packages took 12m41s to a 15m27s job cutoff, with
-    # 177–249 s of Bazel tests and 449–543 s of darwin vet. Half again 15m27s rounds up
-    # to 24 minutes, leaving room for the pmdoc differential's 3-minute limit.
+    # Broad changes to shared Envoy packages took 12m41s to 15m27s. The longest
+    # run reached the old 15-minute job limit. Bazel tests took 177-249 s and
+    # darwin vet took 449-543 s. Half again 15m27s rounds up to 24 minutes,
+    # leaving room for the pmdoc differential's 3-minute limit.
     timeout-minutes: 24
     env:
       JOB_TIMEOUT_MINUTES: 24 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
