@@ -321,12 +321,10 @@ exports_files(
 # keep
 exports_files(
     [
-        ".changes/unreleased/pr2989-Added-20261108-074056.yaml",
         "src/legion-api.ts",
     ],
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
 

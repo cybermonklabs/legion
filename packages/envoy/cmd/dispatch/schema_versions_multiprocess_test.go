@@ -1,0 +1,555 @@
+//go:build multiprocess && testhooks
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const taskMetadataWriter = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
+
+// requireTreeSchemaVersions checks the versions this tree's own declarations name: the decision
+// group (decision, reading, their attributes and choices, and ask's shaped), read from 12 and
+// created from 15, and plan_task's size, skills and docs, read and created from 16. Elements this
+// tree does not declare, such as plan_role or check's ci_repo, belong to other changes, and their
+// versions are not counted; a fourth distinct version among this tree's own declarations fails.
+func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
+	t.Helper()
+	types := map[string]pmdoc.BlockTypeSchema{}
+	for _, typ := range schema.Types {
+		types[typ.Name] = typ
+	}
+	decision, reading := types["decision"], types["reading"]
+	if decision.Since == 0 || reading.Since != decision.Since || reading.CreatableSince != decision.CreatableSince {
+		t.Errorf("reading and decision must share their reader and writer bumps: decision=%d/%d reading=%d/%d", decision.Since, decision.CreatableSince, reading.Since, reading.CreatableSince)
+	}
+	owned := map[int]bool{}
+	add := func(since, creates int) {
+		if since > 1 {
+			owned[since] = true
+		}
+		if creates > 1 {
+			owned[creates] = true
+		}
+	}
+	for _, typ := range []pmdoc.BlockTypeSchema{decision, reading} {
+		add(typ.Since, typ.CreatableSince)
+		for _, attr := range typ.Attributes {
+			add(attr.Since, attr.CreatableSince)
+			for _, versions := range attr.ChoiceVersions {
+				add(versions.Since, versions.CreatableSince)
+			}
+		}
+	}
+	shaped, declared := types["ask"].Attributes.Lookup("shaped")
+	if !declared {
+		t.Fatal("the schema does not declare ask.shaped")
+	}
+	add(shaped.Since, shaped.CreatableSince)
+	for _, name := range []string{"size", "skills", "docs"} {
+		attr, declared := types["plan_task"].Attributes.Lookup(name)
+		if !declared {
+			t.Fatalf("the schema does not declare plan_task.%s", name)
+		}
+		add(attr.Since, attr.CreatableSince)
+		for _, versions := range attr.ChoiceVersions {
+			add(versions.Since, versions.CreatableSince)
+		}
+		if attr.Since != 16 || attr.CreatableSince != 16 {
+			t.Errorf("plan_task.%s is read/created at %d/%d, want 16/16", name, attr.Since, attr.CreatableSince)
+		}
+	}
+	versions := make([]int, 0, len(owned))
+	for version := range owned {
+		versions = append(versions, version)
+	}
+	sort.Ints(versions)
+	t.Logf("tree-owned schema versions: %v; installed version: %d", versions, schema.Version)
+	if len(versions) > 3 {
+		t.Fatalf("fourth tree-owned schema version: %v; at most three are allowed", versions)
+	}
+	if !slices.Equal(versions, []int{12, 15, 16}) {
+		t.Errorf("tree-owned schema versions=%v, want [12 15 16]", versions)
+	}
+	if len(versions) > 0 && schema.Version < versions[len(versions)-1] {
+		t.Errorf("schema version %d reads no declaration of version %d", schema.Version, versions[len(versions)-1])
+	}
+}
+
+// schemaBeforeTaskMetadata keeps the migration ledger at this build's version,
+// but restores just the schema nodes to 15 before either server starts. That
+// models processes that have not installed a committed type migration yet;
+// neither process's boot reruns a migration already recorded in the ledger.
+func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, taskMetadataWriter); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `delete from graph_nodes where made_by = $1::jsonb`, taskMetadataWriter); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []int{versionFifteenTypeMigration, askWaitsOnPersonMigration} {
+		text, err := store.MigrationText(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, text); err != nil {
+			t.Fatalf("restore schema migration %d: %v", version, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// schemaNotifyHold passes Postgres traffic unchanged except the responses of
+// connections that LISTEN on the schema channel. A held response stays queued
+// until release, including a LISTEN acknowledgement after a reconnect.
+// This is the real transport hold used by the two-process schema proof.
+type schemaNotifyHold struct {
+	listener net.Listener
+	upstream string
+	mu       sync.Mutex
+	held     bool
+	links    map[*schemaNotifyLink]struct{}
+	listens  int
+	named    chan struct{}
+}
+
+type schemaNotifyLink struct {
+	hold           *schemaNotifyHold
+	client, server net.Conn
+	mu             sync.Mutex
+	listening      bool
+	pending        [][]byte
+}
+
+func startSchemaNotifyHold(t *testing.T, database *store.Store) *schemaNotifyHold {
+	t.Helper()
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := database.Pool.Config().ConnConfig
+	hold := &schemaNotifyHold{
+		listener: listener, upstream: net.JoinHostPort(config.Host, strconv.Itoa(int(config.Port))),
+		links: map[*schemaNotifyLink]struct{}{}, named: make(chan struct{}),
+	}
+	t.Cleanup(func() {
+		_ = listener.Close()
+		hold.mu.Lock()
+		links := make([]*schemaNotifyLink, 0, len(hold.links))
+		for link := range hold.links {
+			links = append(links, link)
+		}
+		hold.mu.Unlock()
+		for _, link := range links {
+			link.close()
+		}
+	})
+	go hold.accept()
+	return hold
+}
+
+func (h *schemaNotifyHold) accept() {
+	for {
+		client, err := h.listener.Accept()
+		if err != nil {
+			return
+		}
+		server, err := net.Dial("tcp", h.upstream)
+		if err != nil {
+			_ = client.Close()
+			continue
+		}
+		link := &schemaNotifyLink{hold: h, client: client, server: server}
+		h.mu.Lock()
+		h.links[link] = struct{}{}
+		h.mu.Unlock()
+		go link.up()
+		go link.down()
+	}
+}
+
+func (l *schemaNotifyLink) up() {
+	defer l.close()
+	channel := []byte(schemanodes.Channel)
+	keep := len(channel) - 1
+	buffer := make([]byte, 32<<10)
+	// tail holds the last keep bytes the client sent, so a channel name split across reads is found
+	// once the read that completes it arrives; edge is tail with the start of that read, in tail's
+	// spare capacity, and no read is copied whole.
+	tail := make([]byte, 0, 2*keep)
+	for {
+		n, err := l.client.Read(buffer)
+		if n > 0 {
+			l.mu.Lock()
+			listening := l.listening
+			l.mu.Unlock()
+			if !listening {
+				read := buffer[:n]
+				edge := append(tail, read[:min(n, keep)]...)
+				if bytes.Contains(read, channel) || bytes.Contains(edge, channel) {
+					l.mu.Lock()
+					l.listening = true
+					l.mu.Unlock()
+					l.hold.mu.Lock()
+					l.hold.listens++
+					close(l.hold.named)
+					l.hold.named = make(chan struct{})
+					l.hold.mu.Unlock()
+				}
+				if n >= keep {
+					tail = append(tail[:0], read[n-keep:]...)
+				} else {
+					tail = append(tail[:0], edge[max(0, len(edge)-keep):]...)
+				}
+			}
+			if _, err := l.server.Write(buffer[:n]); err != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (l *schemaNotifyLink) down() {
+	defer l.close()
+	buffer := make([]byte, 32<<10)
+	for {
+		n, err := l.server.Read(buffer)
+		if n > 0 {
+			l.mu.Lock()
+			l.hold.mu.Lock()
+			held := l.hold.held
+			l.hold.mu.Unlock()
+			if l.listening && held {
+				// The next read reuses buffer, so a held response keeps a copy of its own.
+				l.pending = append(l.pending, append([]byte(nil), buffer[:n]...))
+				l.mu.Unlock()
+			} else {
+				writeErr := l.flushLocked()
+				if writeErr == nil {
+					_, writeErr = l.client.Write(buffer[:n])
+				}
+				l.mu.Unlock()
+				if writeErr != nil {
+					return
+				}
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (l *schemaNotifyLink) flushLocked() error {
+	for _, chunk := range l.pending {
+		if _, err := l.client.Write(chunk); err != nil {
+			return err
+		}
+	}
+	l.pending = nil
+	return nil
+}
+
+func (l *schemaNotifyLink) close() {
+	_ = l.client.Close()
+	_ = l.server.Close()
+	l.hold.mu.Lock()
+	delete(l.hold.links, l)
+	l.hold.mu.Unlock()
+}
+
+func (h *schemaNotifyHold) hold() {
+	h.mu.Lock()
+	h.held = true
+	h.mu.Unlock()
+}
+
+func (h *schemaNotifyHold) release() {
+	h.mu.Lock()
+	h.held = false
+	links := make([]*schemaNotifyLink, 0, len(h.links))
+	for link := range h.links {
+		links = append(links, link)
+	}
+	h.mu.Unlock()
+	for _, link := range links {
+		link.mu.Lock()
+		_ = link.flushLocked()
+		link.mu.Unlock()
+	}
+}
+
+func (h *schemaNotifyHold) cut() int {
+	h.mu.Lock()
+	listens := h.listens
+	links := make([]*schemaNotifyLink, 0, len(h.links))
+	for link := range h.links {
+		links = append(links, link)
+	}
+	h.mu.Unlock()
+	// Never take a link lock under h.mu: down holds the link while it reads held.
+	for _, link := range links {
+		link.mu.Lock()
+		listening := link.listening
+		link.mu.Unlock()
+		if listening {
+			link.close()
+		}
+	}
+	return listens
+}
+
+func (h *schemaNotifyHold) awaitListen(t *testing.T, after int) {
+	t.Helper()
+	testwait.UntilChanged(t, fmt.Sprintf("a schema LISTEN after connection %d", after), func() (int, bool, <-chan struct{}) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.listens, h.listens > after, h.named
+	})
+}
+
+func (p *dispatchPair) startHeldSchemaProcess(t *testing.T, hold *schemaNotifyHold) *dispatchProcess {
+	t.Helper()
+	address, err := url.Parse(p.databaseURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	address.Host = hold.listener.Addr().String()
+	proxy := testnats.StartProxy(t, p.nats)
+	process := startDispatchProcessWith(t, address.String(), dispatchOptions{NATSURL: proxy.URL(), SigningKey: multiprocessSigningKey})
+	p.proxies[process] = proxy
+	return process
+}
+
+const schemaPageWords = "A paragraph both processes read."
+
+func (p *dispatchProcess) openSchemaPage(t *testing.T, artifactID string, page schemaNumbers, doc *crdt.Doc) (*docstest.Peer, string) {
+	t.Helper()
+	address := fmt.Sprintf("ws://127.0.0.1:%d/ws/doc/%s?schema_version=%d&schema_creatable=%d", p.port, artifactID, page.version, page.creatable)
+	peer := docstest.Dial(t, address, http.Header{"X-Dispatch-User": {dispatchTestLogin}}, artifactID, doc)
+	scope, err := peer.AwaitAuthentication(t, strconv.Itoa(page.version))
+	if err != nil {
+		t.Fatalf("authenticate schema page: %v\n%s", err, p.Output.String())
+	}
+	testwait.Until(t, "the schema page to hold its paragraph", func() (withOutput[string], bool) {
+		held := markdown(peer)
+		return readWith(held, p.Output), strings.Contains(held, schemaPageWords)
+	})
+	return peer, scope
+}
+
+func writeTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
+	t.Helper()
+	appendMarkdown(t, page, ":::plan_task{#"+id+" size=\"45m\" skills=\"[]\" docs=\"[]\"}\nMetadata the stale process cannot read.\n:::\n")
+}
+
+func awaitSchemaFleet(t *testing.T, database *store.Store, version, creatable int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("two live processes at %d/%d", version, creatable), func() ([]processes.Process, bool) {
+		live, err := processes.Live(context.Background(), database.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		agreed := len(live) == 2
+		for _, process := range live {
+			agreed = agreed && process.SchemaVersion == version && process.SchemaCreatable == creatable
+		}
+		return live, agreed
+	})
+}
+
+// TestTwoProcessesNeverAdmitAStaleSchemaWrite drives actual server processes, Postgres
+// notifications, document sockets and durable Yjs updates. The process whose schema notify is held
+// serves the stale 15 and must refuse an obsolete editor's write while the notify is held and
+// after its listener reconnects. Once the notify is released and both processes install 16, a
+// restarted process boots at 16 from the store, and an obsolete editor stays read-only on it. Only
+// an installed fleet admits the newer page.
+func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	ctx := context.Background()
+	pair := newPair(t)
+	if !t.Run("the three tree-owned versions agree in the file and store", func(t *testing.T) {
+		held, err := schemanodes.Read(ctx, pair.database.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireTreeSchemaVersions(t, held)
+		requireTreeSchemaVersions(t, readBlockSchemaFile(t))
+	}) {
+		return
+	}
+	schemaBeforeTaskMetadata(t, pair.database)
+	before, err := schemanodes.Read(ctx, pair.database.Pool)
+	if err != nil || before.Version != 15 {
+		t.Fatalf("schema before metadata=%d: %v, want 15", before.Version, err)
+	}
+	for _, typ := range before.Types {
+		if typ.Name == "plan_task" {
+			for _, name := range []string{"size", "skills", "docs"} {
+				if _, present := typ.Attributes.Lookup(name); present {
+					t.Fatalf("schema 15 already has %s", name)
+				}
+			}
+		}
+	}
+	hold := startSchemaNotifyHold(t, pair.database)
+	pair.a = pair.startProcess(t, nil)
+	pair.b = pair.startHeldSchemaProcess(t, hold)
+	pair.a.waitHealthy(t)
+	pair.b.waitHealthy(t)
+	for _, process := range []*dispatchProcess{pair.a, pair.b} {
+		if schema := process.servedSchema(t); schema.Version != 15 {
+			t.Fatalf("process %s serves %d, want 15", pair.name(process), schema.Version)
+		}
+	}
+	awaitSchemaFleet(t, pair.database, 15, 12)
+	hold.awaitListen(t, 0)
+	project := uniqueProjectKey(t, "SCH")
+	pair.a.createProject(t, project, "Schema versions")
+	_, document := pair.a.createIssueIn(t, project, "The schema switch", "# Versions\n\n"+schemaPageWords+"\n")
+	older := schemaNumbers{version: 15, creatable: 12}
+	current := schemaNumbers{version: 16, creatable: 16}
+	editor, scope := pair.a.openSchemaPage(t, document, older, crdt.New())
+	if scope != "read-write" {
+		t.Fatalf("before the bump old page is %s, want read-write", scope)
+	}
+	built, scope := pair.a.openSchemaPage(t, document, current, crdt.New())
+	if scope != "readonly" {
+		t.Fatalf("before the bump new page is %s, want readonly", scope)
+	}
+	hold.hold()
+	migration, err := store.MigrationText(planTaskMetadataMigration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pair.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, migration); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pair.a.waitForServedSchema(t, "version 16 task metadata", func(schema pmdoc.BlockSchema) bool { return schema.Version == 16 })
+	testwait.Until(t, "process A to register 16/16", func() ([]processes.Process, bool) {
+		live, err := processes.Live(ctx, pair.database.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return live, slices.ContainsFunc(live, func(p processes.Process) bool { return p.SchemaVersion == 16 && p.SchemaCreatable == 16 })
+	})
+	for _, page := range []*docstest.Peer{editor, built} {
+		testwait.Receive(t, "the schema switch to close the existing page socket", page.Ended)
+		if code := page.CloseCode(); code != contracts.DocumentSchemaCloseCode {
+			t.Errorf("schema switch close=%d, want %d", code, contracts.DocumentSchemaCloseCode)
+		}
+	}
+	if schema := pair.b.servedSchema(t); schema.Version != 15 {
+		t.Fatalf("held process serves schema %d, want stale 15", schema.Version)
+	}
+	stages := 0
+	refused := func(stage string, uninstalled bool) {
+		stages++
+		if uninstalled {
+			for _, page := range []schemaNumbers{older, current} {
+				peer, scope := pair.b.openSchemaPage(t, document, page, crdt.New())
+				if scope != "readonly" {
+					t.Errorf("%s: page %d/%d admitted %s before fleet installation", stage, page.version, page.creatable, scope)
+				}
+				peer.Close()
+			}
+		}
+		peer, scope := pair.b.openSchemaPage(t, document, older, editor.Doc)
+		if scope != "readonly" {
+			t.Errorf("%s: obsolete editor admitted %s, want readonly", stage, scope)
+		}
+		before := storedHead(t, pair, document)
+		writeTaskMetadata(t, peer, "refused"+strconv.Itoa(stages))
+		testwait.Span(t, 3*time.Second, "a read-only room drops an update without answering it, so no state "+
+			"or later action on that socket shows the refusal, and the server processes run outside synctest; "+
+			"an update the room accepted would be stored within the span")
+		head := storedHead(t, pair, document)
+		if head != before {
+			t.Errorf("%s: accepted incompatible task metadata from obsolete editor", stage)
+		}
+		t.Logf("%s: editor=%s; stored head %d before the write, %d after", stage, scope, before, head)
+		peer.Close()
+	}
+	refused("notify held", true)
+	after := hold.cut()
+	hold.awaitListen(t, after)
+	refused("listener reconnect", true)
+	hold.release()
+	pair.b.waitForServedSchema(t, "version 16 after releasing notify", func(schema pmdoc.BlockSchema) bool { return schema.Version == 16 })
+	awaitSchemaFleet(t, pair.database, 16, 16)
+	// A restarted process installs the schema from the store as it boots (schemanodes'
+	// InstallFromStore), so it answers 16 at once, and the obsolete editor stays read-only on it.
+	pair.b.Terminate(t)
+	pair.b.WaitExit(t, "SIGTERM")
+	pair.b = pair.startHeldSchemaProcess(t, hold)
+	pair.b.waitHealthy(t)
+	if schema := pair.b.servedSchema(t); schema.Version != 16 {
+		t.Fatalf("restarted process serves schema %d, want 16", schema.Version)
+	}
+	awaitSchemaFleet(t, pair.database, 16, 16)
+	refused("process restart", false)
+	if text := pair.a.documentText(t, document); strings.Contains(text, ":::plan_task{#refused") {
+		t.Errorf("after the refused writes the document still holds a refused task:\n%s", text)
+	}
+	for index, process := range []*dispatchProcess{pair.a, pair.b} {
+		peer, scope := process.openSchemaPage(t, document, current, built.Doc)
+		if scope != "read-write" {
+			t.Errorf("installed fleet re-admitted current page %s on %s, want read-write", scope, pair.name(process))
+			peer.Close()
+			continue
+		}
+		before := storedHead(t, pair, document)
+		writeTaskMetadata(t, peer, "admitted"+strconv.Itoa(index))
+		head := testwait.Until(t, fmt.Sprintf("installed process %s to store the metadata update", pair.name(process)), func() (int64, bool) {
+			head := storedHead(t, pair, document)
+			return head, head > before
+		})
+		t.Logf("installed fleet: process=%s editor=%s; stored head %d before the write, %d after", pair.name(process), scope, before, head)
+		peer.Close()
+	}
+}
