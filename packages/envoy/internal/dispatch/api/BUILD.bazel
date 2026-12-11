@@ -1272,6 +1272,7 @@ go_test(
         "issue_route_writer_guard_test.go",
         "issue_status_write_test.go",
         "issue_steps_plan_test.go",
+        "issue_summary_json_test.go",
         "issue_summary_test.go",
         "issue_title_test.go",
         "issue_tree_history_fields_generated_test.go",
