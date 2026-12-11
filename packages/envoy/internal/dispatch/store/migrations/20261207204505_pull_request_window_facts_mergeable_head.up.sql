@@ -8,9 +8,9 @@
 -- conflicting pair is null for a head GitHub answered MERGEABLE, for an UNKNOWN answer without a
 -- recorded conflict, and for a head no read has answered at all. The two columns record the
 -- mergeable answer as the same kind of pair:
---   mergeable_head      the head GitHub answered the pull request MERGEABLE at, written by the
---                       reconcile's read in the write that writes head_sha, under the same fence
---                       against events (delivery.WindowReconcile, writePull). It is null until a
+--   mergeable_head      the head GitHub answered the pull request MERGEABLE at, written by
+--                       writeWindowMergeableRead, under its caller's facts-row lock and event
+--                       fence (writePull or writeMergeableTarget). It is null until a
 --                       read answers MERGEABLE, and after CONFLICTING, UNKNOWN, or no answer.
 --                       UNKNOWN or an absent answer clears this affirmative pair but preserves
 --                       the separate conflicting pair while GitHub computes its next answer.
