@@ -1,9 +1,7 @@
 import {
   type ClientFacts,
-  checkDiscoveryAgreement,
   consumerAfterFailures,
   consumerBeforeFailures,
-  type Discovered,
   type IndependentDiscovery,
   laterSendFailures,
   laterStoredFailures,
@@ -14,7 +12,10 @@ import {
   transcriptFailures,
 } from "./relay-too-large-criteria";
 import {
+  type DiscoveryFiles,
+  discoveryFailures,
   fileIn,
+  healthzFailures,
   httpOf,
   MANIFEST,
   makeReader,
@@ -27,19 +28,12 @@ import {
   at,
   fault,
   type HealthzKind,
-  healthzHealthy,
   LABELS,
   type Label,
   objectOf,
   type Path,
   parseConsumerInfo,
-  parseHealthz,
   parseJson,
-  parseNatsdLog,
-  parseNatsdVarz,
-  parsePortFile,
-  parseServeBanner,
-  parseSessions,
   parseSharedListenerLog,
   parseStoredPublish,
   parseStreamGet,
@@ -216,6 +210,15 @@ function verdictOf(failures: string[], summary: Record<string, unknown>): Verdic
   return { pass: unique.length === 0, failures: unique, summary };
 }
 
+const RUN_DISCOVERY: DiscoveryFiles = {
+  banner: "serve.stdout",
+  listener: "discovery/ports/keep-listener-shared.port",
+  dispatch: "discovery/ports/keep-dispatch.port",
+  natsd: "discovery/natsd.log",
+  sessions: "discovery/sessions.body",
+  varz: "discovery/natsd-varz.body",
+};
+
 const RUN_HEALTHZ: readonly [string, HealthzKind][] = [
   ["discovery/listener-shared-healthz.body", "listener"],
   ["discovery/dispatch-healthz.body", "dispatch"],
@@ -241,23 +244,8 @@ export function judgeRun(dir: string): Verdict {
   if (!run.natsdLaunched) {
     failures.push("natsd's two ports were not held by the one natsd the harness launches");
   }
-  const listenerFile = "discovery/ports/keep-listener-shared.port";
-  const dispatchFile = "discovery/ports/keep-dispatch.port";
-  const found: Discovered = {
-    banner: r.parsed("serve.stdout", parseServeBanner),
-    listenerPort: r.read(listenerFile, () => parsePortFile(r.file(listenerFile))),
-    dispatchPort: r.read(dispatchFile, () => parsePortFile(r.file(dispatchFile))),
-    natsd: r.parsed("discovery/natsd.log", parseNatsdLog),
-    sessions: r.parsed("discovery/sessions.body", parseSessions),
-    varz: r.parsed("discovery/natsd-varz.body", parseNatsdVarz),
-  };
-  failures.push(...checkDiscoveryAgreement(found, run.independent));
-  for (const [name, kind] of RUN_HEALTHZ) {
-    const health = r.parsed(name, (text) => parseHealthz(kind, text));
-    if (health !== null && !healthzHealthy(health)) {
-      failures.push(`${name}: ${kind} answered /healthz ${JSON.stringify(health)}, not healthy`);
-    }
-  }
+  failures.push(...discoveryFailures(r, RUN_DISCOVERY, run.independent));
+  healthzFailures(r, RUN_HEALTHZ, failures);
   const clients: ClientFacts[] = [];
   for (const label of LABELS) {
     const facts = r.read(`${MANIFEST} (${label})`, () => runClientOf(root, label));

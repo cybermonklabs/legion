@@ -142,6 +142,10 @@ The check fails unless:
   A mutation that changes or names a PID, a port or a session ID reads that value from the fixtures' own `manifest.json` rather than pinning the captured one.
 
 The mutations cover a missing fixture, source or expected value; a missing, duplicated or misordered notice or later-message record; a probe's text in a transcript; malformed `413` and later-send answers and wrong probe sizes; a consumer floor that did not advance; a missing, duplicated or wrong-session WARN line; a wrong publish stream or sequence; a later send answered other than `200`; missing, duplicated, empty or misordered banner fields; missing, non-numeric and out-of-range port files; a natsd log with no client or monitor port; and discovered IDs, paths and ports that disagree with the independent record.
+Both entry points use `discoveryFailures` and `healthzFailures` from [`lib/relay-too-large-files.ts`](../lib/relay-too-large-files.ts).
+Each supplies its file names and independent expected values.
+The fixture mutations therefore exercise the live judge's discovery and health rules.
+The baseline uses `discoveryFailures` with no `/varz` file and runs no health check, because no baseline `/varz` or `/healthz` body was captured.
 [`lib/relay-too-large-parser.test.ts`](../lib/relay-too-large-parser.test.ts) runs the check, each reader, each mutation and the judge.
 
 | Fixture | Source in its capture | Read as |

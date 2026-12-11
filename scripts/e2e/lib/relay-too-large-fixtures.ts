@@ -1,9 +1,7 @@
 import {
   type ClientFacts,
-  checkDiscoveryAgreement,
   consumerAfterFailures,
   consumerBeforeFailures,
-  type Discovered,
   type IndependentDiscovery,
   laterSendFailures,
   laterStoredFailures,
@@ -15,7 +13,10 @@ import {
   transcriptFailures,
 } from "./relay-too-large-criteria";
 import {
+  type DiscoveryFiles,
+  discoveryFailures,
   fileIn,
+  healthzFailures,
   httpOf,
   MANIFEST,
   makeReader,
@@ -28,18 +29,10 @@ import {
   countOf,
   fault,
   type HealthzKind,
-  healthzHealthy,
   type Label,
-  type NatsdVarz,
   objectOf,
   parseConsumerInfo,
-  parseHealthz,
   parseJson,
-  parseNatsdLog,
-  parseNatsdVarz,
-  parsePortFile,
-  parseServeBanner,
-  parseSessions,
   parseSharedListenerLog,
   parseStoredPublish,
   parseStreamGet,
@@ -281,16 +274,7 @@ export function readFixtureManifest(value: unknown): FixtureManifest {
   };
 }
 
-/** The discovery fixtures of one side. */
-interface DiscoveryFiles {
-  banner: string;
-  listener: string;
-  dispatch: string;
-  natsd: string;
-  sessions: string;
-  varz: string | null;
-}
-
+/** The head's discovery fixtures, and below them the baseline's, which hold no natsd /varz. */
 const HEAD_DISCOVERY: DiscoveryFiles = {
   banner: "serve-banner-head.txt",
   listener: "ports/keep-listener-shared-head.port",
@@ -315,31 +299,12 @@ const HEALTHZ: readonly [string, HealthzKind][] = [
   ["natsd-healthz.body", "natsd"],
 ];
 
-function fixtureDiscovery(r: Reader, names: DiscoveryFiles, want: IndependentDiscovery): string[] {
-  let varz: NatsdVarz | null = null;
-  if (names.varz !== null) varz = r.parsed(names.varz, parseNatsdVarz);
-  const found: Discovered = {
-    banner: r.parsed(names.banner, parseServeBanner),
-    listenerPort: r.read(names.listener, () => parsePortFile(r.file(names.listener))),
-    dispatchPort: r.read(names.dispatch, () => parsePortFile(r.file(names.dispatch))),
-    natsd: r.parsed(names.natsd, parseNatsdLog),
-    sessions: r.parsed(names.sessions, parseSessions),
-    varz,
-  };
-  return checkDiscoveryAgreement(found, want);
-}
-
 /** The head's fixtures against their expected values and every criterion of the check. */
 function headFixtureFailures(r: Reader, m: FixtureManifest, failures: string[]): void {
   const side = m.head;
   const { pi, cc } = side.clients;
-  failures.push(...fixtureDiscovery(r, HEAD_DISCOVERY, side.independent));
-  for (const [name, kind] of HEALTHZ) {
-    const health = r.parsed(name, (text) => parseHealthz(kind, text));
-    if (health !== null && !healthzHealthy(health)) {
-      failures.push(`${name}: ${kind} answered /healthz ${JSON.stringify(health)}, not healthy`);
-    }
-  }
+  failures.push(...discoveryFailures(r, HEAD_DISCOVERY, side.independent, "first"));
+  healthzFailures(r, HEALTHZ, failures);
   const publish = r.read("stored-publish", () => {
     return parseStoredPublish(r.text("stored-publish.stdout"), r.text("stored-publish.stderr"));
   });
@@ -383,7 +348,7 @@ function headFixtureFailures(r: Reader, m: FixtureManifest, failures: string[]):
 function baselineFixtureFailures(r: Reader, m: FixtureManifest, failures: string[]): string[] {
   const side = m.baseline;
   const { pi, cc } = side.clients;
-  for (const failure of fixtureDiscovery(r, BASELINE_DISCOVERY, side.independent)) {
+  for (const failure of discoveryFailures(r, BASELINE_DISCOVERY, side.independent, "first")) {
     failures.push(`baseline: ${failure}`);
   }
   const rejection: string[] = [];
