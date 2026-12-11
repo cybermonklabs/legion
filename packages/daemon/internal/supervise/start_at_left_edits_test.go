@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -690,5 +691,432 @@ func TestAMarkThatCouldNotBeWrittenCountsNoAnswerAndGoesAgainOnAHelloDuringTheSe
 	h.wantCalls("StartAtBranch", 1)
 	if sent := h.wantPrompts(1)[0]; sent.Message != startedPrompt(nextChangeTask().Task) {
 		t.Fatalf("sent %q, want the task behind what the one start moved", sent.Message)
+	}
+}
+
+// heldStartAnswer holds the runtime's successful answer before startRan can keep it. It uses the
+// same embedded-runtime pattern as gatedRuntime, but leaves Suspend and the other calls ungated.
+type heldStartAnswer struct {
+	runtime.Runtime
+	entered chan string
+	release chan struct{}
+}
+
+func holdStartAnswer(h *harness) *heldStartAnswer {
+	h.t.Helper()
+	g := &heldStartAnswer{Runtime: h.m.deps.Runtime, entered: make(chan string, 1), release: make(chan struct{}, 1)}
+	h.m.deps.Runtime = g
+	h.t.Cleanup(func() { close(g.release) })
+	return g
+}
+
+func (g *heldStartAnswer) StartAtBranch(ctx context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
+	started, err := g.Runtime.StartAtBranch(ctx, loc, at)
+	if err != nil {
+		return started, err
+	}
+	g.entered <- string(loc.Claim)
+	select {
+	case <-g.release:
+		return started, nil
+	case <-ctx.Done():
+		return runtime.StartedAt{}, ctx.Err()
+	}
+}
+
+// A task that replaces the send's own while its start of the working copy is out takes no answer
+// of that start: startRan keeps the answer on the task the send was made for alone (sending.task,
+// or the task the row holds under that id with that start), and the replacement, queued with the
+// same start at the same branch, is another task. The ended send raised the issue's mark, so the
+// replacement's own send starts nothing again, and its prompt is its own text alone.
+//
+// The negative control I4-task-fence removes startRan's task comparison. The replacement then
+// holds the answer in memory and in the store, and its prompt opens with the replaced task's
+// moved sentence.
+func TestAStartAnswerIsNotKeptOnTheTaskThatReplacedTheSendsOwn(t *testing.T) {
+	mark := &branchMark{}
+	h := identityHarness(t, mark.wire)
+	h.rt.ScriptStartAtBranch(movedTo)
+	replacement := startedTask("outbox:101")
+	replacement.Task = "implement the replacement task"
+	// Confirm the send's task before replacing it. An unconfirmed task refuses a replacement
+	// while its send is out, even though no prompt has reached the agent yet.
+	start := holdStartAnswer(h)
+	if err := h.m.Handle(h.ctx, startedTask("outbox:100")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the start's answer before the task replacement", start.entered)
+	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.m.Handle(h.ctx, replacement); err != nil {
+		t.Fatal(err)
+	}
+	start.release <- struct{}{}
+	h.m.Wait()
+
+	if p := h.pending(); p.ID != replacement.ID {
+		t.Fatalf("control: the pending task is %+v, want the replacement %s, or this row proves nothing", p, replacement.ID)
+	}
+	h.wantCalls("StartAtBranch", 1)
+	p, stored := h.pending(), h.store.load(h.token).Pending
+	if p.StartAt.Started != nil || stored == nil || stored.ID != replacement.ID || stored.StartAt.Started != nil {
+		t.Fatalf("the replacement is %+v in memory and %+v in the store, want no answer of the replaced task's start", p, stored)
+	}
+	if first := h.wantPrompts(1)[0]; first.DeliveryID != "outbox:100" || first.Message != startedPrompt(nextChangeTask().Task) {
+		t.Fatalf("the send went with %+v, want outbox:100 behind what its own start moved", first)
+	}
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.wantCalls("StartAtBranch", 1)
+	if next := h.wantPrompts(2)[1]; next.DeliveryID != replacement.ID || next.Message != replacement.Task {
+		t.Fatalf("the replacement was sent %+v, want %q alone", next, replacement.Task)
+	}
+}
+
+// A start whose answer lands after the process died keeps nothing: startRan acts only in the
+// generation its send was made in, and the death's relaunch raised the claim's generation. The
+// send that died still raised the issue's mark of its generation's start, which the delivery's
+// generation names rather than the claim's, so the task sent to the relaunched process starts
+// nothing again and says nothing of what the dead process's start moved.
+//
+// The negative control I5-generation-fence removes startRan's generation comparison. The task
+// then holds the answer in memory and in the store, and the relaunched process gets the moved
+// sentence behind the record of the death.
+func TestAStartAnswerIsNotKeptWhereTheProcessDiedWhileTheStartWasOut(t *testing.T) {
+	mark := &branchMark{}
+	h := identityHarness(t, mark.wire)
+	h.rt.ScriptStartAtBranch(movedTo)
+	start := holdStartAnswer(h)
+	generation := h.generation()
+
+	if err := h.m.Handle(h.ctx, startedTask("outbox:102")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the start's answer before the process ends", start.entered)
+	if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{
+		Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(), Detail: "pod ended: \"OOMKilled\""}}); err != nil {
+		t.Fatal(err)
+	}
+	h.wantState(StateLaunching)
+
+	if now := h.generation(); now == generation {
+		t.Fatalf("control: the claim is still at generation %d, want the death's relaunch to have raised it", now)
+	}
+	start.release <- struct{}{}
+	h.m.Wait()
+	h.wantCalls("StartAtBranch", 1)
+	if p, stored := h.pending(), h.store.load(h.token).Pending; p.StartAt.Started != nil ||
+		stored == nil || stored.StartAt.Started != nil {
+		t.Fatalf("the task is %+v in memory and %+v in the store, want no answer of the dead process's start", p, stored)
+	}
+
+	h.relaunched()
+
+	h.wantCalls("StartAtBranch", 1)
+	if p, stored := h.pending(), h.store.load(h.token).Pending; p.StartAt.Started != nil ||
+		stored == nil || stored.StartAt.Started != nil {
+		t.Fatalf("the re-sent task is %+v in memory and %+v in the store, want it still owing its start", p, stored)
+	}
+	resent := h.wantPrompts(2)[1]
+	if !strings.HasSuffix(resent.Message, nextChangeTask().Task) {
+		t.Fatalf("the relaunched process was sent %q, want the task last", resent.Message)
+	}
+	wantSaysNot(t, resent.Message, startedNote(nextChangeAt, movedTo))
+}
+
+// A start that answers while a read of the claim's row is owed is carried and not kept: memory
+// holds what the refused decision left, so startRan writes nothing on it (rereadWait) and the read
+// that lands keeps the answer instead (keepCarriedStart). The send of such a start can end with no
+// prompt and no outcome — its adoption names the commits a stale working copy's update left the
+// edits in, and that record is not written while the read is owed — so the carry is the only
+// keeper: once the read lands and the window after it ends, the task the row holds keeps the
+// answer in memory and in the store, and its next send starts nothing again and says what moved.
+//
+// The negative control owed-read-start-carry removes startRan's carryStart in the rereadWait
+// branch. The answer is then lost with the send, and the next prompt omits the moved sentence.
+// The issue's mark still prevents another start.
+func TestAStartIsCarriedWhereAReadOfTheRowIsOwedBeforeItAnswers(t *testing.T) {
+	mark := &branchMark{}
+	h := identityHarness(t, mark.wire)
+	s := &refusingStore{memStore: h.store, err: checkRefusal(), now: h.clock.Now}
+	h.m.deps.Store = s
+	var refusal error
+	// The mark is read before the start. Refuse a turn's write and fail the read after it here,
+	// so the claim read is already owed before the start answers.
+	mark.oweAtRead = func() {
+		h.store.fail("ReadClaim", brokenConnection())
+		s.refuseWhere(func(string, Claim) bool { return true })
+		refusal = h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token})
+		s.refuseWhere(nil)
+	}
+	h.rt.ScriptStartAtBranch(movedTo)
+	h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{staleEditsCommit}})
+
+	h.must(startedTask("outbox:103"))
+
+	if refusal == nil {
+		t.Fatal("control: the turn's start during the send was written, want it refused, or this row proves nothing")
+	}
+	if lines := h.logs.lines("level=ERROR", "a read of the claim's row is owed", staleEditsCommit); len(lines) != 1 {
+		t.Fatalf("control: the adoption's commits were logged as %v, want one Error line of a read owed, or this row proves nothing", lines)
+	}
+	h.wantCalls("StartAtBranch", 1)
+	h.wantPrompts(0)
+	h.m.mu.Lock()
+	p, carried, readOwed := copyClaim(h.m.claim).Pending, h.m.carriedStart, h.m.rereadOwed
+	h.m.mu.Unlock()
+	if p == nil || p.ID != "outbox:103" || p.StartAt.Started != nil || readOwed == "" ||
+		carried.task != p.ID || carried.at != nextChangeAt || carried.started == nil || *carried.started != movedTo {
+		t.Fatalf("control: memory holds task %+v, carried start %+v and read owed %q, want the answer carried but not kept on outbox:103",
+			p, carried, readOwed)
+	}
+
+	h.store.fail("ReadClaim", nil)
+	h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+	h.advance(testProbe) // the read lands, and its window holds the carried write
+	h.advance(testProbe) // the window ends, and the carried write lands
+	h.wantStartKept("outbox:103", "once the window after the read ends")
+
+	h.observe(runtime.Alive)
+	h.wantCalls("StartAtBranch", 1)
+	if sent := h.wantPrompts(1)[0]; sent.Message != startedAndNamed() {
+		t.Fatalf("the next send went with %q, want what the one start moved, the task and the commit", sent.Message)
+	}
+}
+
+// A send whose adoption names commits moves its task to a new id and writes the claim and that
+// task together (leftEdits). Where the store does not take that write for a cause the rule owes,
+// the send goes on under the new id — one Warn line says the write is made again at the next
+// decision — and the prompt it carries holds both what the start moved and the commit. The row
+// still holds the task under the id it was queued with, with neither the commit nor the start's
+// answer, so a later refused claim write, which builds the machine again over that row, leaves
+// both to the carries alone (Machine.carriedStart, Machine.carriedEdits): once the windows end,
+// the task the row holds keeps the answer and the record, and its next prompt says both again.
+//
+// The negative control owed-rewrite-loses-start clears carriedStart after the rewritten write
+// becomes owed. The commit survives the later rebuild, but the moved sentence does not.
+func TestAStartSurvivesARewrittenTasksOwedWriteAndALaterRefusal(t *testing.T) {
+	mark := &branchMark{}
+	h := identityHarness(t, mark.wire)
+	s := &refusingStore{memStore: h.store, err: checkRefusal(), now: h.clock.Now}
+	h.m.deps.Store = s
+	// The write of the claim with the commit and the task's new id fails for a cause the rule
+	// owes: the mark is written after the start and before the adoption.
+	mark.owe = func() { h.store.fail("PutDelivery", brokenConnection()) }
+	h.rt.ScriptStartAtBranch(movedTo)
+	h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{staleEditsCommit}})
+
+	h.must(startedTask("outbox:104"))
+
+	if lines := h.logs.lines("level=WARN", leftEditsOwedLine); len(lines) != 1 {
+		t.Fatalf("control: the owed write was logged as %v, want one Warn line, or this row proves nothing", lines)
+	}
+	rewritten := h.pending()
+	if rewritten.ID == "outbox:104" {
+		t.Fatalf("control: the adoption left the task at %s, want it moved to a new id", rewritten.ID)
+	}
+	h.wantCalls("StartAtBranch", 1)
+	if sent := h.wantPrompts(1)[0]; sent.DeliveryID != rewritten.ID || sent.Message != startedAndNamed() {
+		t.Fatalf("the send went with %+v, want %s behind what the start moved and the commit", sent, rewritten.ID)
+	}
+	if stored := h.store.load(h.token).Pending; stored == nil || stored.ID != "outbox:104" ||
+		stored.StartAt.Started != nil || len(h.store.load(h.token).LeftEdits.Commits) != 0 {
+		t.Fatalf("control: the row holds %+v, want the task as it was queued, with neither the commit nor the answer", stored)
+	}
+
+	// The later event first repairs the owed write. Refuse that repair before the turn starts,
+	// so the machine is built again over the old row rather than writing the rewritten task.
+	h.store.fail("PutDelivery", nil)
+	h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+	s.refuseWhere(func(string, Claim) bool { return true })
+	refused := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token})
+	s.refuseWhere(nil)
+	if refused == nil {
+		t.Fatal("control: the later repair was not refused, or this row proves nothing")
+	}
+
+	h.advance(testProbe) // the window after the refusal ends, and the carried writes land
+	h.wantStartKept("outbox:104", "once the window after the later refusal ends")
+	h.wantLeftEdits([]string{staleEditsCommit}, "", "once the window after the later refusal ends")
+
+	h.observe(runtime.Alive)
+	h.wantCalls("StartAtBranch", 1)
+	if next := h.wantPrompts(2)[1]; next.Message != startedAndNamed() {
+		t.Fatalf("the recovered prompt is %q, want what the one start moved, the task and the commit", next.Message)
+	}
+}
+
+// An adoption that names commits for a task that is no longer the send's writes the record on the
+// claim alone (leftEdits, the branch where nothing moves). A refused write ends the send without
+// a prompt or an outcome. The earlier start's carry survives an owed confirmation and the task's
+// replacement, but the reread then drops it because the stored task has another id. The commits
+// remain the claim's record across that rebuild. The replacement's own prompt names those commits
+// and says nothing of what the replaced task's start moved.
+//
+// The negative control replaced-refusal-prompts removes the early return after the refused
+// !moves write. The ended send then emits its old prompt and outcome, which this row forbids.
+func TestAReplacedTasksRefusedCommitWriteKeepsTheCommitsAndNotTheStartsAnswer(t *testing.T) {
+	mark := &branchMark{}
+	h := identityHarness(t, mark.wire)
+	owed := brokenConnection()
+	s := &refusingStore{memStore: h.store, err: owed, now: h.clock.Now}
+	h.m.deps.Store = s
+	replacement := startedTask("outbox:106")
+	replacement.Task = "implement the replacement task"
+	var confirmation, replaced error
+	var before carriedStart
+	var asked int
+	// The confirmation's write is owed, so it cannot clear the start's carry. Retirement and
+	// the replacement's PutDelivery still succeed because neither uses PutClaimAndDelivery.
+	mark.owe = func() {
+		s.refuseWhere(func(method string, _ Claim) bool { return method == "PutClaimAndDelivery" })
+		confirmation = h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token})
+		replaced = h.m.Handle(h.ctx, replacement)
+		h.m.mu.Lock()
+		before = h.m.carriedStart
+		h.m.mu.Unlock()
+		s.mu.Lock()
+		s.err = checkRefusal()
+		s.mu.Unlock()
+		s.refuseWhere(func(method string, c Claim) bool {
+			return (method == "PutClaim" || method == "PutClaimAndDelivery") && len(c.LeftEdits.Commits) > 0
+		})
+		asked = s.mark()
+	}
+	h.rt.ScriptStartAtBranch(movedTo)
+	h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{staleEditsCommit}})
+
+	h.must(startedTask("outbox:105"))
+
+	s.refuseWhere(nil)
+	if !errors.Is(confirmation, owed) {
+		t.Fatalf("control: the confirmation returned %v, want its owed write error %v", confirmation, owed)
+	}
+	if replaced != nil {
+		t.Fatalf("queue the replacement after the owed confirmation: %v", replaced)
+	}
+	if before.task != "outbox:105" || before.at != nextChangeAt || before.started == nil || *before.started != movedTo {
+		t.Fatalf("control: before the !moves refusal the carry is %+v, want outbox:105's live start answer", before)
+	}
+	s.wantOneRefusalLast(t, asked, "PutClaim")
+	h.m.mu.Lock()
+	after, inFlight := h.m.carriedStart, h.m.send
+	h.m.mu.Unlock()
+	if after.started != nil || inFlight != nil || len(h.outstanding()) != 0 {
+		t.Fatalf("after the replacement was reread, carry is %+v, send is %+v and outstanding prompts are %v, want none",
+			after, inFlight, h.outstanding())
+	}
+	if p := h.pending(); p.ID != replacement.ID {
+		t.Fatalf("control: the pending task is %+v, want the replacement %s, or this row proves nothing", p, replacement.ID)
+	}
+	if lines := h.logs.lines("level=ERROR", refusedEditsLine, staleEditsCommit); len(lines) != 1 {
+		t.Fatalf("control: the refused write of the commits was logged as %v, want one Error line naming the commit", lines)
+	}
+	h.wantCalls("StartAtBranch", 1)
+	h.wantPrompts(0)
+
+	h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+	h.advance(testProbe) // the window after the refusal ends, and the carried write lands
+	h.wantLeftEdits([]string{staleEditsCommit}, "", "once the window after the refusal ends")
+
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.wantCalls("StartAtBranch", 1)
+	p, stored := h.pending(), h.store.load(h.token).Pending
+	if p.ID != replacement.ID || p.StartAt.Started != nil || stored == nil || stored.StartAt.Started != nil {
+		t.Fatalf("the replacement is %+v in memory and %+v in the store, want no answer of the ended send's start", p, stored)
+	}
+	want := replacement.Task + "\n\n" + staleEditsSentence([]string{staleEditsCommit})
+	if sent := h.wantPrompts(1)[0]; sent.DeliveryID != replacement.ID || sent.Message != want {
+		t.Fatalf("the replacement was sent %+v, want %q", sent, want)
+	}
+}
+
+// Where a send's start answers with no task pending at all, startRan keeps nothing and carries
+// nothing, and the send's outcome is the one keeper left (fenceOutcome): a newer task's
+// retirement of the pending one that the rule owes drops that task from memory while the row
+// keeps it, and the refused claim write after it builds the machine again over that row, so the
+// task is back, still owing the start that ran for it, when the acknowledgement arrives. The
+// fence keeps the answer there, and the task's next send starts nothing again and says what moved.
+//
+// The negative control outcome-start-keep removes fenceOutcome's keepStarted. No other keeper
+// saw a pending task, so the answer is lost and the next prompt omits the moved sentence.
+func TestAStartIsKeptByItsOutcomeWhereAnOwedRetirementDroppedItsTask(t *testing.T) {
+	mark := &branchMark{}
+	h := identityHarness(t, mark.wire)
+	s := &refusingStore{memStore: h.store, err: checkRefusal(), now: h.clock.Now}
+	h.m.deps.Store = s
+	h.rt.ScriptStartAtBranch(movedTo)
+	gated := newGatedConn()
+	h.conns.Register(h.token, gated)
+	newer := startedTask("outbox:108")
+	newer.Task = "implement the newer task"
+	start := holdStartAnswer(h)
+
+	if err := h.m.Handle(h.ctx, startedTask("outbox:107")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the start's answer before the owed retirement", start.entered)
+	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token}); err != nil {
+		t.Fatal(err)
+	}
+	owed := brokenConnection()
+	h.store.fail("RetireDelivery", owed)
+	if err := h.m.Handle(h.ctx, newer); !errors.Is(err, owed) {
+		t.Fatalf("control: the newer task's retirement returned %v, want its owed error %v", err, owed)
+	}
+	if p := h.claim().Pending; p != nil {
+		t.Fatalf("control: the owed retirement left %+v pending before the start answers", p)
+	}
+	start.release <- struct{}{}
+	sent := waitFor(t, "the prompt of the send whose task the owed retirement dropped", gated.entered)
+	if p := h.claim().Pending; p != nil {
+		t.Fatalf("control: the claim holds %+v, want the owed retirement to have dropped it from memory", p)
+	}
+	if stored := h.store.load(h.token).Pending; stored == nil || stored.ID != sent {
+		t.Fatalf("control: the row holds %+v, want the dropped task %s, which the owed retirement did not delete", stored, sent)
+	}
+	h.m.mu.Lock()
+	carried := h.m.carriedStart
+	h.m.mu.Unlock()
+	if carried.started != nil {
+		t.Fatalf("control: startRan carried %+v with no pending task, want the outcome to be the only keeper", carried)
+	}
+	// Refuse the retirement's repair before it can delete the stored task. The event is
+	// dropped at that repair, and the reread restores the old confirmed task instead.
+	s.refuseWhere(func(method string, _ Claim) bool { return method == "RetireDelivery" })
+	refused := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token})
+	s.refuseWhere(nil)
+	h.store.fail("RetireDelivery", nil)
+	if !errors.Is(refused, s.err) {
+		t.Fatalf("control: the retirement's repair returned %v, want its refusal %v", refused, s.err)
+	}
+	if p := h.claim().Pending; p == nil || p.ID != sent || p.ConfirmedAt.IsZero() || p.StartAt.Started != nil {
+		t.Fatalf("the rebuilt claim holds %+v, want confirmed task %s back from the row, still owing its start", p, sent)
+	}
+
+	h.conns.Register(h.token, h.conn)
+	gated.release <- struct{}{}
+	h.m.Wait()
+
+	h.wantCalls("StartAtBranch", 1)
+	if p := h.claim().Pending; p == nil || p.StartAt.Started == nil || *p.StartAt.Started != movedTo {
+		t.Fatalf("the acknowledgement left %+v, want the start's answer %+v kept by the fence", p, movedTo)
+	}
+	// The reread's window withholds writes. Let it end before the no-turn result takes the
+	// confirmation back. A working claim reads that result as busy and waits for its turn's end.
+	h.clock.Advance(testProbe)
+	if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: sent,
+		Outcome: runtime.OutcomeNoTurnRun, Error: "the command ran locally"}); err != nil {
+		t.Fatal(err)
+	}
+	next := h.pending()
+	if next.ID == sent {
+		t.Fatalf("control: the no-turn result kept task id %s, want a new id", sent)
+	}
+	h.wantStartKept(next.ID, "after the late acknowledgement kept the answer")
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.wantCalls("StartAtBranch", 1)
+	if retry := h.wantPrompts(1)[0]; retry.DeliveryID != next.ID || retry.Message != startedPrompt(nextChangeTask().Task) {
+		t.Fatalf("the next prompt was %+v, want %s behind what the one start moved", retry, next.ID)
 	}
 }
