@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchblocks"
 	"github.com/sjawhar/envoy/httpoutage"
 )
 
@@ -932,11 +931,6 @@ type DocumentBlock struct {
 	Text       string
 	// Math is Text's effective grammar, not the document's renderer number.
 	Math bool
-}
-
-// GrammarIndependent reports whether text has one meaning in both rendering grammars.
-func GrammarIndependent(text string) bool {
-	return !dispatchblocks.GrammarOf(text, new(dispatchblocks.MathRendererVersion))
 }
 
 // ErrNoBlocks is PlanDocument's answer to a version read that carries no blocks: a Dispatch of a

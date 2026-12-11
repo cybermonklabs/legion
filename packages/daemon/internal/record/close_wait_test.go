@@ -609,8 +609,6 @@ func TestUnapprovedChecksNamesEachRemovedOrRewordedCheck(t *testing.T) {
 			want:     []string{"c-dollars"}},
 		{name: "same effective math grammar",
 			approval: cwApproval([]dispatch.DocumentBlock{dollars(true, nil)}, []dispatch.DocumentBlock{dollars(true, nil)})},
-		{name: "legacy dollar text without provenance awaits a refreshed read, not approval",
-			approval: &CheckApproval{Version: 3, Approved: []dispatch.DocumentBlock{dollars(false, nil)}, Current: []dispatch.DocumentBlock{dollars(true, nil)}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := UnapprovedChecks(tc.approval); !reflect.DeepEqual(got, tc.want) {

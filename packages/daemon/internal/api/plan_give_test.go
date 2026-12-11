@@ -283,7 +283,7 @@ func TestAPlanVersionPassedOverIsStoredWhenGivenAgain(t *testing.T) {
 // (testdb.TableRows), so a row changed in place counts.
 //
 // The faults it catches: a give of the version in force judged as a later version (its control:
-// versionRefusal taking no give as the version in force, sameVersion false, under which each give
+// record.PlanComparisonOf classifying it as record.PlanIsOlderVersion, under which each give
 // is refused 409 PLAN_VERSION_OLD), and a give of it that writes its row again (its control:
 // record.Store.AddPlanGiver without its guard, under which a giver's give again rewrites the
 // version's givers and the time it was given, in place, which a count of rows does not see).
@@ -535,8 +535,8 @@ func (w planWorld) handedOver(t *testing.T, run bool) {
 // its own at generation 2, whose owner is its own architect.
 //
 // The fault it catches is the carried version refused PLAN_VERSION_OLD to the owner of the run
-// that walks it (its control: versionRefusal taking no give as the version in force, sameVersion
-// false).
+// that walks it (its control: record.PlanComparisonOf classifying it as
+// record.PlanIsOlderVersion).
 func TestTheNewOwnersGiveOfAHandedOverVersion(t *testing.T) {
 	t.Run("a hand-over that carries its run", func(t *testing.T) {
 		w := newPlanWorld(t, true)

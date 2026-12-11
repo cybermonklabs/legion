@@ -32,6 +32,12 @@ func GrammarOf(text string, stamp *int) bool {
 	return pmdoc.GrammarOf(text, pmdoc.StampReadsMath(stamp))
 }
 
+// ReadsAlikeInEitherGrammar reports whether text reads the same in the base and math rendering
+// grammars. Dollar-bearing text may read differently and needs its rendering's grammar.
+func ReadsAlikeInEitherGrammar(text string) bool {
+	return pmdoc.ReadsAlikeInEitherGrammar(text)
+}
+
 // Block is one typed block of a document version: its id as the markdown writes it ("" for a
 // block whose markdown names none), its type as the block schema names it (`requirement`,
 // `check`, `plan_task`, …) and every reference its `block[]` attributes hold, a block's

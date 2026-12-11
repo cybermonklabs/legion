@@ -13,10 +13,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchblocks"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -160,6 +160,65 @@ func GivenByEarlierOwners(ctx context.Context, store Store, tx pgx.Tx, version P
 	}
 	owners, err := GivenByOwner(ctx, store, tx, version, issue)
 	return !owners && err == nil, err
+}
+
+// PlanVersionRelation is how a proposed version relates to the plan the generation will run.
+type PlanVersionRelation uint8
+
+const (
+	PlanIsFirst PlanVersionRelation = iota
+	PlanIsSameVersion
+	PlanIsOtherDocument
+	PlanIsOlderVersion
+	PlanIsLaterVersion
+)
+
+// PlanComparison holds the plan a proposed version is judged against and its relation to it.
+// PassedOver is a version only earlier owners gave, which the write removes before a first plan.
+// Only PlanIsLaterVersion compares task text; the other relations take or refuse without it.
+type PlanComparison struct {
+	Stored     *StoredPlan
+	PassedOver *PlanVersion
+	Relation   PlanVersionRelation
+}
+
+// BeforeItsWork says whether issue stands before its first step: admitted, or a root waiting
+// there on a person. Its task has not started, so a first plan takes it.
+func BeforeItsWork(issue Issue) bool {
+	return issue.Phase == phase.Admitted || issue.Phase == phase.AwaitingPerson
+}
+
+// PlanComparisonOf chooses the held plan for both a registration's pre-fact reads and the
+// workflow's judgement. Before the issue's work, a plan only earlier owners gave is passed over.
+// An unrecorded issue has no tree to judge those owners by, so its held plan stays in force.
+// A give of the version in force is taken again; another document or an older version is refused.
+// Default steps that no document wrote allow a first document, but still enforce version order.
+func PlanComparisonOf(ctx context.Context, store Store, tx pgx.Tx, issue *Issue, stored *StoredPlan, next plan.Plan) (PlanComparison, error) {
+	comparison := PlanComparison{Stored: stored}
+	if stored != nil && issue != nil && BeforeItsWork(*issue) {
+		earlier, err := GivenByEarlierOwners(ctx, store, tx, stored.Version, *issue)
+		if err != nil {
+			return PlanComparison{}, err
+		}
+		if earlier {
+			comparison.PassedOver, comparison.Stored = &stored.Version, nil
+		}
+	}
+	if comparison.Stored == nil {
+		return comparison, nil
+	}
+	held := comparison.Stored.Version
+	switch {
+	case held.ArtifactID != "" && held.ArtifactID == next.ArtifactID && held.Version == next.Version:
+		comparison.Relation = PlanIsSameVersion
+	case held.ArtifactID != "" && held.ArtifactID != next.ArtifactID:
+		comparison.Relation = PlanIsOtherDocument
+	case next.Version <= held.Version:
+		comparison.Relation = PlanIsOlderVersion
+	default:
+		comparison.Relation = PlanIsLaterVersion
+	}
+	return comparison, nil
 }
 
 // TaskPlace is where a task stands: at a step (PlaceStep, Position from 1), at its retro or its
@@ -598,7 +657,7 @@ func NamedSteps(steps []PlanStep) []plan.Step {
 // MathKnown reports whether the row records its text's grammar, or the shared grammar rule
 // proves its text reads alike in both grammars. A missing binding never guesses at dollar text.
 func (t *PlanTask) MathKnown() bool {
-	return t.Math != nil || dispatch.GrammarIndependent(t.BlockText)
+	return t.Math != nil || dispatchblocks.ReadsAlikeInEitherGrammar(t.BlockText)
 }
 
 // Block returns the stored block. Call MathKnown before comparing its text: an unknown grammar
@@ -768,6 +827,8 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 // (NameAgents names them before this write; PutPlan has no rule of its own). Each name a step of a
 // key but the owner's holds is kept in the lasting record of the names keys held (KeyNames), with
 // the latest generation that gave it, which no write or deletion of a plan removes.
+// Each task's grammar is written with its text and version; the binding reuses the block_text
+// and plan_version arguments, so it cannot describe a different snapshot.
 func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error {
 	describe := fmt.Sprintf("put version %d of the plan of %s at generation %d", v.Version, v.Issue, v.Generation)
 	given := make([]string, 0, len(tasks))
@@ -1278,6 +1339,8 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 // ran before plans goes on as it did; a generation to that holds a plan already is refused. The
 // names keys held (KeyNames) are the issue's in every generation, so the copy keeps them where
 // they stand and writes none.
+// Both carry branches copy block_math, block_math_text and block_math_version with the task's
+// text and version, preserving a known grammar or an unknown binding without reinterpreting it.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
 	describe := fmt.Sprintf("carry the plan of %s from generation %d to %d", issue, from, to)
 	if from == to {

@@ -537,12 +537,6 @@ func (e *Engine) spendLateHandoff(ctx context.Context, tx pgx.Tx, fact intake.Ha
 	return e.store.PutPhase(ctx, tx, row)
 }
 
-// beforeItsWork says whether issue stands before its first step: admitted, or a root waiting
-// there on a person (enterAwaiting). Its task has not started, so a first plan takes it.
-func beforeItsWork(issue record.Issue) bool {
-	return issue.Phase == phase.Admitted || issue.Phase == phase.AwaitingPerson
-}
-
 // planRatingRefusal is the rule of which completion carries the rating of the plan, judged where
 // the retro ends: handoff reads it on the issue as the completion's own transaction reads it, under
 // the lock every fact applies under, which is the read its TriggerRetroCompleted ends the retro on.

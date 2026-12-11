@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchblocks"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -198,7 +200,7 @@ func (a *CheckApproval) NeedsGrammarRead() bool {
 	}
 	for _, blocks := range [][]dispatch.DocumentBlock{a.Approved, a.Current} {
 		for _, block := range blocks {
-			if block.Type == checkBlockType && !dispatch.GrammarIndependent(block.Text) {
+			if block.Type == checkBlockType && !dispatchblocks.ReadsAlikeInEitherGrammar(block.Text) {
 				return true
 			}
 		}
@@ -224,8 +226,9 @@ const (
 //     verifying. Each check's basis must count for the recorded merge under its class's rule
 //     (checkAtNewestMerge). A check with no counted basis makes the read Unread and is not listed.
 //     Each check that counts and does not pass is listed with its state (CloseCheckOf).
-//   - Unapproved compares the approved version's check blocks with the current ones
-//     (unapprovedSince).
+//   - An approval snapshot with no recorded grammar for a dollar-bearing check makes the read
+//     Unread, so the next read refreshes it (NeedsGrammarRead). Otherwise Unapproved compares the
+//     approved version's check blocks with the current ones (unapprovedSince).
 //   - The production term reads every check of the issue's generation (productionTerm).
 //     It waits for a check of the newest merge to open and for each check to close as recorded.
 //   - Defects is each open defect that is no check's reason, no production check's reason and no
@@ -539,7 +542,7 @@ func unapprovedSince(approval *CheckApproval) bool { return len(UnapprovedChecks
 // the close like any other check. Where no version is approved, no approved set exists to
 // weaken, and it is nil.
 func UnapprovedChecks(approval *CheckApproval) []string {
-	if approval == nil || approval.Version == 0 || approval.NeedsGrammarRead() {
+	if approval == nil || approval.Version == 0 {
 		return nil
 	}
 	current := make(map[string]dispatch.DocumentBlock, len(approval.Current))
@@ -560,9 +563,9 @@ func UnapprovedChecks(approval *CheckApproval) []string {
 	return unapproved
 }
 
-// sameCheckBlock says whether now is the check approved approved: the same text and attributes,
-// or, where the approved block holds neither subject nor program, the same once both are taken
-// out of each.
+// sameCheckBlock says whether now is the check approved approved: the same text read in the same
+// grammar (Math) and the same attributes, or, where the approved block holds neither subject nor
+// program, the same once both are taken out of each.
 func sameCheckBlock(approved, now dispatch.DocumentBlock) bool {
 	if approved.Text != now.Text || approved.Math != now.Math {
 		return false

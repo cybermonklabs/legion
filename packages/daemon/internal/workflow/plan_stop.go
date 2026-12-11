@@ -279,7 +279,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		return intake.Result{Refusal: intake.TaskNotFound(issue.Key, fact.Task, tasks)}, nil
 	}
 	switch {
-	case !target.walk.Stored && beforeItsWork(*issue):
+	case !target.walk.Stored && record.BeforeItsWork(*issue):
 		// The stop's task is one of the plan the issue's first step would walk: the newest its
 		// owner gave, or the task default of the project's default steps.
 		waiting, err := record.OwnersNewestPlan(ctx, e.store, tx, *issue)

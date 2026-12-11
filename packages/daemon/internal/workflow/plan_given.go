@@ -120,7 +120,7 @@ func (g givenVersion) writesAnew(task string) bool {
 
 // versionRefusal judges fact's version, and answers what it read for the write, or the refusal.
 // A generation's first plan is taken where its task has not started: an issue the daemon has not
-// recorded, and one standing before its first step (beforeItsWork); each task waits at no act, and
+// recorded, and one standing before its first step (record.BeforeItsWork); each task waits at no act, and
 // the opening of the gate starts the first step of its line (walk). An issue recorded with no plan
 // rows whose work started ran before Legion took plans, and walks today's line to its end: its plan
 // is refused. A plan given at generation 0, for an issue the route read unrecorded, of an issue the
@@ -141,7 +141,7 @@ func (g givenVersion) writesAnew(task string) bool {
 // A later version is compared, task by task, with the version in force as its owner gave it
 // (heldPlan, plan.ChangedTasks). A version of another document than the one the version in force
 // was read from is refused, but over version 0 of the default steps, which no document wrote, and
-// so is a version below it (laterVersionRefusal). Whatever the plan's count of tasks, a task the
+// so is a version below it (record.PlanComparisonOf). Whatever the plan's count of tasks, a task the
 // version adds waits, and each task it changes or removes must wait or be stopped, but for a
 // running task whose text alone it changes, which it takes (plan.RunningChange): every other change
 // of a running task, a held one among them, is refused, one reason for each, and so is a version
@@ -260,36 +260,33 @@ func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	return record.NameClaimsOf(claims), nil
 }
 
-// compareVersion reads into given the plan in force at fact's generation and what fact's version
-// changes over it (versionRefusal's second and third paragraphs), and answers the refusal that
-// comparison makes, nil for none. Before the generation's first step, a version in force that only
-// earlier owners gave is passed over (passedOver), and the version is judged as the generation's
-// first plan; a give of the version in force itself is taken (sameVersion), and compares nothing.
+// compareVersion uses record.PlanComparisonOf to choose the plan in force at fact's generation
+// and judge whether task text must be compared. It reads into given what fact's version changes
+// over that plan and answers any refusal. A passed-over plan is removed by the write; a give of
+// the version in force is taken again without comparing its tasks.
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
-	var err error
-	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
+	stored, err := e.store.Plan(ctx, tx, fact.Issue, fact.Generation)
+	if err != nil {
 		return nil, err
 	}
-	if given.stored != nil && given.issue != nil && beforeItsWork(*given.issue) {
-		earlier, err := record.GivenByEarlierOwners(ctx, e.store, tx, given.stored.Version, *given.issue)
-		if err != nil {
-			return nil, err
-		}
-		if earlier {
-			given.passedOver, given.stored = &given.stored.Version, nil
-		}
+	comparison, err := record.PlanComparisonOf(ctx, e.store, tx, given.issue, stored, fact.Plan)
+	if err != nil {
+		return nil, err
 	}
-	if given.stored == nil {
-		if given.recorded && !beforeItsWork(*given.issue) {
+	given.stored, given.passedOver = comparison.Stored, comparison.PassedOver
+	switch comparison.Relation {
+	case record.PlanIsFirst:
+		if given.recorded && !record.BeforeItsWork(*given.issue) {
 			return intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans(given.issue.Key)}), nil
 		}
 		return nil, nil
-	}
-	if given.taken = sameVersion(given.stored.Version, fact.Plan); given.taken {
+	case record.PlanIsSameVersion:
+		given.taken = true
 		return nil, nil
-	}
-	if refusal := laterVersionRefusal(fact.Issue, given.stored.Version, fact.Plan); refusal != nil {
-		return refusal, nil
+	case record.PlanIsOtherDocument:
+		return intake.PlanDocumentChanged(fact.Issue, given.stored.Version.ArtifactID), nil
+	case record.PlanIsOlderVersion:
+		return intake.PlanVersionOld(fact.Issue, given.stored.Version.Version, fact.Plan.Version), nil
 	}
 	held, err := heldPlan(given.stored, fact.HeldTexts)
 	if err != nil {
@@ -418,7 +415,7 @@ func refusalUnless(err error, refusal *intake.Refusal) *intake.Refusal {
 // writtenVersion is what writeVersion read of the version in force before it wrote fact's over
 // it: each task of it that was stopped and that the version changes (stopped), and whether the
 // run's work started (started): a task of the version in force stood at an act of its line. A first
-// plan is taken only before the work (beforeItsWork), so without stored rows it did not.
+// plan is taken only before the work (record.BeforeItsWork), so without stored rows it did not.
 type writtenVersion struct {
 	stopped []string
 	started bool
@@ -600,7 +597,7 @@ func stopsEnded(fact intake.PlanGiven, given givenVersion, written writtenVersio
 
 // waitsAtZero says whether a plan given at generation 0 for issue, which the daemon recorded after
 // the route read it unrecorded, still waits there for the issue's first step: the issue stands
-// before that step (beforeItsWork), and its generation holds no plan the step keeps — none, or
+// before that step (record.BeforeItsWork), and its generation holds no plan the step keeps — none, or
 // only one earlier owners gave (record.GivenByEarlierOwners), which the step passes over
 // (passOverEarlierOwners) — so the step takes the newest plan its owner gave, or passes it over
 // too for an issue whose group takes none (planFirstStep). Once a plan of the generation is the
@@ -610,7 +607,7 @@ func stopsEnded(fact intake.PlanGiven, given givenVersion, written writtenVersio
 // issue whose group takes none is answered PLAN_STALE_GENERATION once its run went on, and
 // PLAN_NOT_TAKEN while it still waits.
 func (e *Engine) waitsAtZero(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	if !beforeItsWork(issue) {
+	if !record.BeforeItsWork(issue) {
 		return false, nil
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
@@ -618,34 +615,6 @@ func (e *Engine) waitsAtZero(ctx context.Context, tx pgx.Tx, issue record.Issue)
 		return err == nil, err
 	}
 	return record.GivenByEarlierOwners(ctx, e.store, tx, stored.Version, issue)
-}
-
-// sameVersion says whether next is held, the version in force, as an owner gave it: a version of
-// the same document, at the same number. Every version an owner gave names its document: an
-// owner's (record.PlanSourceOwner), and a version of the default steps whose text an owner changed
-// (versionRefusal), which keeps the source default. Version 0 of the default steps names none, so
-// no give is it. A give of held is no later version: it is the version that runs or that the first
-// step will run, and versionRefusal answers it taken, but an owner's version of an issue whose
-// group runs the project's default steps (retakesDefault).
-func sameVersion(held record.PlanVersion, next plan.Plan) bool {
-	return held.ArtifactID != "" && held.ArtifactID == next.ArtifactID && held.Version == next.Version
-}
-
-// laterVersionRefusal is the refusal of next, given for issue over held, the version in force:
-// a version of another document than the one held was read from (PlanDocumentChanged), but over
-// version 0 of the project's default steps, which no document wrote, and a version at or below
-// held (PlanVersionOld), which versionRefusal asks only of a version that is not held itself
-// (sameVersion). nil for a later version of the same document. A version of the default steps
-// that an owner changed the text of default in (versionRefusal) keeps the source default and
-// names its document, so the owner's later versions are of that document too.
-func laterVersionRefusal(issue string, held record.PlanVersion, next plan.Plan) *intake.Refusal {
-	if held.ArtifactID != "" && next.ArtifactID != held.ArtifactID {
-		return intake.PlanDocumentChanged(issue, held.ArtifactID)
-	}
-	if next.Version <= held.Version {
-		return intake.PlanVersionOld(issue, held.Version, next.Version)
-	}
-	return nil
 }
 
 // heldPlan is the plan in force as its owner's blocks gave it, for plan.ChangedTasks. Every text
