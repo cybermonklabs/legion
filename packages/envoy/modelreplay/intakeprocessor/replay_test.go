@@ -97,17 +97,17 @@ func TestTheProcessorAgreesWithTheIntakeProcessorModel(t *testing.T) {
 	}
 }
 
-// workflowRun is a workflow_run delivery of a default branch's push, GitHub's payload as
-// scripts/fixtures/github/workflow-run-default-branch-push.json holds it, with the repository id
+// workflowRun is a synthetic workflow_run delivery of a default branch's push, shaped like
+// scripts/fixtures/github/workflow-run-default-branch-push.json with the repository id
 // the CI lane's routing identity needs: it maps to two envelopes of the GitHub lane and one CI-lane
 // publication, as each of the model's deliveries does.
-const workflowRun = `{"action":"completed","workflow_run":{"id":46040978654,"name":"Release Envoy Listener",` +
+const workflowRun = `{"action":"completed","workflow_run":{"id":4000000005,"name":"Release Envoy Listener",` +
 	`"path":".github/workflows/release-envoy-listener.yaml","event":"push","head_branch":"main",` +
 	`"head_sha":"b45ed05c4f8599f408bb67f225778922c4c64e33","status":"completed","conclusion":"cancelled",` +
 	`"run_attempt":1,"run_started_at":"2026-11-27T17:19:57Z","updated_at":"2026-11-27T17:28:57Z",` +
-	`"html_url":"https://github.com/cybermonklabs/legion/actions/runs/46040978654","pull_requests":[],` +
-	`"head_repository":{"full_name":"cybermonklabs/legion"}},"repository":{"id":9007199254740997,"name":"legion",` +
-	`"full_name":"cybermonklabs/legion","default_branch":"main","owner":{"login":"cybermonklabs"}}}`
+	`"html_url":"https://example.invalid/example-owner/example-repo/actions/runs/4000000005","pull_requests":[],` +
+	`"head_repository":{"full_name":"example-owner/example-repo"}},"repository":{"id":9007199254740997,"name":"example-repo",` +
+	`"full_name":"example-owner/example-repo","default_branch":"main","owner":{"login":"example-owner"}}}`
 
 const workflowRunEvent = "workflow_run"
 

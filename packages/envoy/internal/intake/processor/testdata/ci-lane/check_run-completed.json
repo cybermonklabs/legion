@@ -22,11 +22,11 @@
       "conclusion": "success"
     },
     "app": {
-      "id": 15368,
-      "slug": "github-actions",
+      "id": 1000015,
+      "slug": "example-ci",
       "node_id": "CI_LANE_NODE_5",
-      "name": "GitHub Actions",
-      "owner": { "login": "github", "id": 1000008 }
+      "name": "Example CI",
+      "owner": { "login": "example-app-owner", "id": 1000008 }
     },
     "pull_requests": []
   },

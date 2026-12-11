@@ -388,7 +388,7 @@ func TestTheProcessorPublishesTheCompactCILane(t *testing.T) {
 		require.NotContains(t, unlisted, "started_at")
 		check := job(6)
 		require.Equal(t, int64(9007199254741005), check["check_run_id"])
-		require.Equal(t, map[string]any{"id": int64(15368)}, check["app"], "the check run's App holds more than its id")
+		require.Equal(t, map[string]any{"id": int64(1000015)}, check["app"], "the check run's App holds more than its id")
 		run := job(7)
 		require.Equal(t, int64(9007199254740995), run["run_id"])
 		require.Contains(t, run, "conclusion")
@@ -444,21 +444,64 @@ func recordedDir(t testing.TB) string {
 // action of the pinned schema, which the recorded payloads' sibling records.
 var recordedWorkflowJobs = []string{"workflow_job-queued.json", "workflow_job-in_progress.json", "workflow_job-waiting.json", "workflow_job-completed.json"}
 
+// recordedCommittedDigests parses dir/SOURCES.md at runtime and returns each payload section's
+// Committed SHA256 digest keyed by filename.
+func recordedCommittedDigests(t testing.TB, dir string) map[string]string {
+	t.Helper()
+	sourcesPath := filepath.Join(dir, "SOURCES.md")
+	raw, err := os.ReadFile(sourcesPath)
+	require.NoError(t, err, "read %s", sourcesPath)
+
+	digests := make(map[string]string)
+	var current string
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if name, ok := strings.CutPrefix(line, "### "); ok {
+			current = strings.TrimSpace(name)
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			current = ""
+			continue
+		}
+		if current == "" {
+			continue
+		}
+		rest, ok := strings.CutPrefix(line, "- Committed SHA256: ")
+		if !ok {
+			continue
+		}
+		rest = strings.TrimSpace(rest)
+		require.True(t, strings.HasPrefix(rest, "`") && strings.HasSuffix(rest, "`"),
+			"%s section %s has malformed Committed SHA256 line %q", sourcesPath, current, line)
+		digest := strings.TrimSuffix(strings.TrimPrefix(rest, "`"), "`")
+		decoded, err := hex.DecodeString(digest)
+		require.NoError(t, err, "%s section %s has non-hex Committed SHA256 %q", sourcesPath, current, digest)
+		require.Len(t, decoded, sha256.Size, "%s section %s has wrong Committed SHA256 length %q", sourcesPath, current, digest)
+		require.Equal(t, strings.ToLower(digest), digest, "%s section %s has uppercase Committed SHA256 %q", sourcesPath, current, digest)
+		_, dup := digests[current]
+		require.False(t, dup, "%s section %s defines Committed SHA256 more than once", sourcesPath, current)
+		digests[current] = digest
+	}
+	return digests
+}
+
 // For each kind and action, the exact UTF-8 bytes of the CI-lane payload and of the encoded
 // Envelope, apart from the subject and the headers, of the recorded payloads under
 // packages/envoy/scripts/fixtures/github/recorded (R20; the contract's "Encoded-size evidence"):
 // workflow_job-queued.json, workflow_job-in_progress.json, workflow_job-waiting.json,
 // workflow_job-completed.json, and each check_run-*.json and workflow_run-*.json. Each file is a
-// row of its own, which fails where the file does not project, or does not decode with the strict
-// decoder; a kind with no recorded file fails its own row. It writes one line for each, the format
-// and the encoder pinned: the file, its kind and action, the source body's bytes and sha256, the
-// payload's bytes and the Envelope's. The recorded payloads are octokit/webhooks' payload examples
-// at a pinned commit, scrubbed (each file's .source.md), not live captures, so the bytes are
-// observed sizes of examples and no bound. A recorded workflow_job payload that is absent fails its
-// own row, naming the issue that records it.
+// row of its own, which fails where the file has no matching Committed SHA256 entry in SOURCES.md,
+// does not project, or does not decode with the strict decoder; a kind with no recorded file fails
+// its own row. It writes one line for each, the format and the encoder pinned: the file, its kind
+// and action, the source body's bytes and sha256, the payload's bytes and the Envelope's. The
+// recorded payloads are octokit/webhooks' payload examples at a pinned commit, scrubbed (documented
+// in SOURCES.md), not live captures, so the bytes are observed sizes of examples and no bound. A
+// recorded workflow_job payload that is absent fails its own row, naming the issue that records it.
 func TestTheCILaneMeasuresEachKind(t *testing.T) {
 	t.Parallel()
 	dir := recordedDir(t)
+	committed := recordedCommittedDigests(t, dir)
 	files := slices.Clone(recordedWorkflowJobs)
 	for _, kind := range []string{cilane.CheckRun, cilane.WorkflowRun} {
 		matched, err := filepath.Glob(filepath.Join(dir, kind+"-*.json"))
@@ -479,6 +522,11 @@ func TestTheCILaneMeasuresEachKind(t *testing.T) {
 				t.Fatalf("the recorded payload %s is absent: workflow_job-*.json absent; waiting on INFRA-8775", file)
 			}
 			require.NoError(t, err, "read the recorded payload %s", file)
+			wantDigest, ok := committed[file]
+			require.True(t, ok, "SOURCES.md has no Committed SHA256 entry for %s", file)
+			sum := sha256.Sum256(body)
+			gotDigest := hex.EncodeToString(sum[:])
+			require.Equal(t, wantDigest, gotDigest, "the recorded payload %s differs from SOURCES.md's Committed SHA256", file)
 			kind, action, _ := strings.Cut(strings.TrimSuffix(file, ".json"), "-")
 			item, err := cilane.Envelope(kind, "a1d2c3e4-0000-4000-8000-0000000c1b00", body)
 			require.NoError(t, err, "the recorded payload %s does not project", file)
@@ -489,8 +537,7 @@ func TestTheCILaneMeasuresEachKind(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, json.Valid([]byte(item.Payload)) && !strings.ContainsAny(item.Payload, "\n\t"), "the payload is not compact JSON")
 			require.Contains(t, string(envelope), `"payload":"{\"schema_version\":1,`, "the Envelope does not carry the payload as a JSON string")
-			sum := sha256.Sum256(body)
-			t.Logf("| %s | %s | %s | %d | %s | %d | %d |", file, kind, action, len(body), hex.EncodeToString(sum[:]), len(item.Payload), len(envelope))
+			t.Logf("| %s | %s | %s | %d | %s | %d | %d |", file, kind, action, len(body), gotDigest, len(item.Payload), len(envelope))
 		})
 	}
 }

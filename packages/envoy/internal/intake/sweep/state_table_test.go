@@ -32,8 +32,9 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// The captured fixtures the fake GitHub answers with (testdata/*.source.md and
-// internal/intake/github/testdata/*.source.md say where each comes from).
+// The fixtures the fake GitHub answers with (testdata/*.source.md documents the reference-derived
+// App webhook fixtures; internal/intake/github/testdata/*.source.md documents the captured
+// rate-limit answers).
 const (
 	// firstPage and lastPage are the two pages of GET /app/hook/deliveries, split by cursor;
 	// lastCursor is the cursor of the last.
@@ -52,19 +53,19 @@ var failedAt = time.Date(2019, 6, 2, 0, 57, 16, 0, time.UTC)
 var withinTheKeep = time.Date(2019, 6, 4, 1, 0, 0, 0, time.UTC)
 
 // fakeGitHub is the App webhook's deliveries as GitHub's REST API answers them, served from the
-// captured fixtures, with each request it received.
+// test fixtures, with each request it received.
 type fakeGitHub struct {
 	t      *testing.T
 	server *httptest.Server
 	mu     sync.Mutex
 	calls  []string
 	// list and attempt answer GET /app/hook/deliveries and POST /app/hook/deliveries/<id>/attempts
-	// with the captured answer of their file, by the count of calls of their kind so far.
+	// with the fixture answer at their file, by the count of calls of their kind so far.
 	list    func(calls int) string
 	attempt func(calls int) string
 }
 
-// newFakeGitHub is a fake GitHub whose deliveries list answers with the two captured pages, and
+// newFakeGitHub is a fake GitHub whose deliveries list answers with the two fixture pages, and
 // whose redelivery request answers with attempts-202.txt, unless a row sets list or attempt.
 func newFakeGitHub(t *testing.T) *fakeGitHub {
 	t.Helper()
@@ -112,7 +113,7 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// page answers with the captured page file and the Link header link, where not empty.
+// page answers with the fixture page file and the Link header link, where not empty.
 func (f *fakeGitHub) page(w http.ResponseWriter, file, link string) {
 	body, err := os.ReadFile(filepath.Join("testdata", file))
 	if err != nil {
@@ -126,7 +127,7 @@ func (f *fakeGitHub) page(w http.ResponseWriter, file, link string) {
 	_, _ = w.Write(body)
 }
 
-// answer answers with the captured HTTP answer at path: its status, its headers and its body.
+// answer answers with the HTTP answer fixture at path: its status, its headers and its body.
 func (f *fakeGitHub) answer(w http.ResponseWriter, path string) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -165,7 +166,7 @@ type sweepRig struct {
 	records bus.KeyValue
 	clock   *clocktest.Fake
 	logs    *logtest.Buffer
-	// github is the fake GitHub of the captured pages, proxy the stand-in every call of the
+	// github is the fake GitHub of the fixture pages, proxy the stand-in every call of the
 	// sweep goes through and apiBase the address it calls; a row that serves a delivery log of
 	// its own sets the last two (serve).
 	github  *fakeGitHub
@@ -192,7 +193,7 @@ func openBucket(t *testing.T, base *intaketest.Rig, bucket string) bus.KeyValue 
 	return kv
 }
 
-// serve has the rig's sweeps call log, through a stand-in of their own, in place of the captured
+// serve has the rig's sweeps call log, through a stand-in of their own, in place of the fixture
 // pages.
 func (r *sweepRig) serve(log *hookLog) *standIn {
 	r.proxy, r.apiBase = newStandIn(log.server.Client().Transport, r.clock), log.server.URL
@@ -275,9 +276,10 @@ func (r *sweepRig) asked() int {
 // failed, its redelivery asked, a refusal's backoff, a redelivery Cipher's proxy refuses, a rate
 // limit, and a delivery given up at GitHub's 3-day keep. The rows run under each of intaketest's
 // two example Apps, each the one App an installation configures. Each row is a sweep of that App's
-// hook against a fake GitHub that serves the captured pages of its deliveries and the captured
-// answers of a redelivery and of a rate limit, reached through the stand-in transport for Cipher's
-// proxy (standIn), on the stores of the declaration on a NATS account of its own, on a fake clock.
+// hook against a fake GitHub that serves the fixture pages of its deliveries, the fixture answers
+// of a redelivery, and the captured answers of a rate limit, reached through the stand-in
+// transport for Cipher's proxy (standIn), on the stores of the declaration on a NATS account of
+// its own, on a fake clock.
 func TestTheSweepStateTable(t *testing.T) {
 	t.Parallel()
 	for _, app := range proctest.ExampleApps() {

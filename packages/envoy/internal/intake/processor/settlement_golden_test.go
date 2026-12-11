@@ -16,17 +16,17 @@ import (
 
 var updateGoldens = flag.Bool("update", false, "update golden files")
 
-// settlementGolden is the settled checks envelope the processor published for the check run of
-// ciFixture, which each reader of the settlement decodes in its own package: Dispatch's
-// decodeWindowSettlement (internal/dispatch/delivery) and the daemon's decodeChecks
-// (packages/daemon/internal/intake).
+// settlementGolden is the settled checks envelope the processor published for the synthetic
+// windowCheck observations (merge_window_test.go), which each reader of the settlement decodes in
+// its own package: Dispatch's decodeWindowSettlement (internal/dispatch/delivery) and the daemon's
+// decodeChecks (packages/daemon/internal/intake).
 const settlementGolden = "testdata/settlement.golden.json"
 
 // The settlement the processor publishes from the fold it hosts is the one each reader decodes
-// (R9): the processor records a check run and publishes the head's settled checks envelope, and
-// the test writes that envelope, its identities made fixed, as settlementGolden, byte for byte:
-// under -update it rewrites the file, and otherwise it fails with the difference. Each reader's
-// own test reads the same file with that reader's production decode
+// (R9): the processor records the synthetic windowCheck observations and publishes the head's
+// settled checks envelope, and the test writes that envelope, its identities made fixed, as
+// settlementGolden, byte for byte: under -update it rewrites the file, and otherwise it fails with
+// the difference. Each reader's own test reads the same file with that reader's production decode
 // (TestTheProcessorsSettlementDecodesInTheWindow in internal/dispatch/delivery,
 // TestTheProcessorsSettlementDecodesAsAChecksFact in the daemon's internal/intake).
 func TestEveryReaderOfTheSettlementDecodesTheFieldsItReads(t *testing.T) {
