@@ -405,6 +405,7 @@ go_test(
         "first_message_phase_live_test.go",
         "first_message_revalidate_live_test.go",
         "first_message_scope_live_test.go",
+        "first_message_suspension_live_test.go",
         "first_message_turn_test.go",
         "fleet_alerts_test.go",
         "foreground_test.go",
