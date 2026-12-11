@@ -1072,6 +1072,7 @@ job_steps_test(
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-merge-window-image.yaml",
         "//.github/scripts:check-intake-receiver-image.sh",
+        "//.github/scripts:test-intake-receiver-image.sh",
     ],
 )
 

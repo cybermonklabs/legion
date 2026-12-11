@@ -1020,22 +1020,19 @@ step_test(
     ],
 )
 
-# The receiver image's exact Dockerfile inputs, with Go's own dependency closure.
+# Native receiver image proof, followed by an altered image with the canonical listener binary.
+# Both checks retain their own outputs. The listener is a real Bazel build input, not a fixture.
 # keep
 step_test(
     name = "intake_receiver_image",
     timeout = "long",
     command = [
-        "docker",
-        "buildx",
-        "build",
-        "--load",
-        "--provenance=false",
-        "--tag",
+        "bash",
+        ".github/scripts/test-intake-receiver-image.sh",
         "$${INTAKE_RECEIVER_IMAGE}",
+        "$${TEST_SRCDIR}/$(rlocationpath //packages/envoy/cmd/listener:listener)",
         "--file",
         "packages/envoy/docker/intake-receiver.Dockerfile",
-        ".",
     ],
     data = [
         "docker/intake-receiver.Dockerfile",
@@ -1043,6 +1040,9 @@ step_test(
         "go.sum",
         ":intake_receiver_go_srcs",
         "//:.dockerignore",
+        "//.github/scripts:check-intake-receiver-image.sh",
+        "//.github/scripts:test-intake-receiver-image.sh",
+        "//packages/envoy/cmd/listener:listener",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
     ],
