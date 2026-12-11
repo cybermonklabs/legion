@@ -407,10 +407,13 @@ func (m *missingBuckets) reportRequired(logger *logging.Logger) {
 // read of it holds the start. Beside one, the wait's read is the report's read of every store the
 // listener opens, that bucket's stream included, so the report and envoy_topology_store_missing
 // name it from the start's read, and the wait goes on only while the report holds a store that
-// holds a start (topologyMissingStore.holdsStart): every missing store but that one. The wait logs
-// that bucket at no level (reportRequired, not report): the store's open after it logs the start's
-// one WARN for it (session.OpenKnownSessions, foundMissingAtStart), and a bucket still missing
-// with no such WARN is logged at the self-health monitor's first tick (report).
+// holds a start (topologyMissingStore.holdsStart): every missing copied bucket's store but that
+// one. A missing store of a bucket the listener does not copy holds no start either: the report
+// names it, and the start leaves it to that store's own open after the wait (openSpentProofBucket
+// ends the start, naming the bucket). The wait logs optionalCopiedBucket at no level
+// (reportRequired, not report): the store's open after it logs the start's one WARN for it
+// (session.OpenKnownSessions, foundMissingAtStart), and a bucket still missing with no such WARN is
+// logged at the self-health monitor's first tick (report).
 func awaitCopiedBuckets(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, buckets []string, missing *missingBuckets) error {
 	return awaitCopiedBucketsOn(ctx, logger, js, buckets, missing, clock.Real())
 }

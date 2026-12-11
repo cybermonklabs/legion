@@ -878,8 +878,8 @@ func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets,
 }
 
 // startingHealth is /healthz's answer before main publishes deps. A start still waiting for a
-// store has not reached the bind: beside a topology report it answers 503 "waiting" for a store
-// that report finds missing, but the known-session bucket's (listenerTopology.health,
+// store has not reached the bind: beside a topology report it answers 503 "waiting" for a copied
+// bucket's store that report finds missing, but the known-session bucket's (listenerTopology.health,
 // topologyMissingStore.holdsStart), and without one for a required copied bucket it found missing,
 // from one read of them (missingBuckets.required), so a bucket created while it answers cannot
 // turn a due not_ready into starting. Waiting is answered before not_ready, and while it waits no
@@ -1796,9 +1796,11 @@ func main() {
 	// the whole start, the NATS connect and the cache warm-ups included, into an ordered shutdown of
 	// a start not yet serving.
 	starting := context.Background()
-	// Read the deployed topology before opening copied stores. Every needed store found missing
+	// Read the deployed topology before opening copied stores. Every copied bucket found missing
 	// holds the start but the known-session bucket (optionalCopiedBucket), which the listener
-	// serves without and the report names; an older version or refused read is reported degraded.
+	// serves without. The report names every needed store it finds missing; one that holds no start
+	// is left to its own open below, which makes nothing (the spent-proof bucket's ends the start,
+	// naming it). An older version or refused read is reported degraded.
 	// openExisting repeats this read if a bucket disappears before its store opens.
 	// Provisioning owns every stream and bucket; the listener only observes their metadata.
 	// The copied buckets this listener opens, which the start's wait and every self-health tick

@@ -7,6 +7,8 @@ body: |-
   its 200 `degraded`. It fails no self-health check and still logs the bucket missing once at
   WARN, on which the AWS listener's `bucket-missing` alarm raises, at the start or when the bucket
   is lost while the listener runs. The first read after provisioning makes the bucket clears the
-  report and the gauge; the store then opens the bucket with no restart. Every other missing store
-  still holds the start at 503 `waiting`.
+  report and the gauge; the store then opens the bucket with no restart. Every other missing bucket
+  the listener copies still holds the start at 503 `waiting`. A missing store it does not copy holds
+  no start and is named in the report too: the spent-proof bucket's (`envoy_dpop_proofs`) open then
+  ends the start, naming the bucket.
 time: 2026-12-10T21:04:45Z

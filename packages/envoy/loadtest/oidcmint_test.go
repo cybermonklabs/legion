@@ -335,10 +335,14 @@ const identityProbeBody = `{"message":"identity probe","role":"-identity-probe"}
 // (testnats.Provisioned, each byte limit capped for a server with no file store limit of its own),
 // as cluster.sh's nats_provision applies it in the copy (fixturebuckets): no listener creates a
 // bucket it copies, and a start that finds one missing waits, answering /healthz 503 "waiting".
+// The table is applied without the session consumers' selection bucket
+// (testnats.WithoutSessionConsumersBucket), as fixturebuckets applies it: the listener runs the
+// fixed consumer names, which it runs on a server with no such bucket, and waits at its start on
+// one whose bucket holds no sentinel, which the table's row alone makes.
 func startCopysListener(t *testing.T, what, binary, issuer, accounts string) (*cmdtest.Process, int) {
 	t.Helper()
 	_, natsURL := testnats.Start(t)
-	testnats.Provisioned(t, natsURL, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	testnats.Provisioned(t, natsURL, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
 	held := cmdtest.HoldPort(t)
 	cmd := exec.Command(binary)
 	cmd.Env = []string{

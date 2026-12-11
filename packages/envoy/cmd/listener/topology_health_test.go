@@ -100,7 +100,7 @@ type topologyHealthRig struct {
 
 func newTopologyHealthRig(t *testing.T) *topologyHealthRig {
 	t.Helper()
-	stores := []string{bus.Stream, "KV_" + bus.SessionBucket, "KV_" + bus.InterestBucket, "KV_" + bus.KnownSessionBucket}
+	stores := []string{bus.Stream, "KV_" + bus.SessionBucket, "KV_" + bus.InterestBucket, "KV_" + bus.KnownSessionBucket, "KV_" + bus.DPoPProofBucket}
 	js := &topologyStatusBus{
 		infos: map[string]nats.StreamConfig{}, errors: map[string]error{}, calls: map[string]int{}, entered: make(chan context.Context, 1),
 	}
@@ -182,6 +182,43 @@ func (r *topologyHealthRig) health(t *testing.T, starting bool) (int, topologyHe
 		t.Fatalf("decode /healthz: %v: %s", err, recorder.Body.String())
 	}
 	return recorder.Code, body
+}
+
+// startWaits runs the start's wait (awaitCopiedBucketsOn) on the rig's bus and tracker, and
+// reports whether it waits, its next read armed bucketWaitInterval on, rather than return. Its
+// read is the report's read of every store, so it waits exactly while that report holds a store
+// that holds a start (topologyMissingStore.holdsStart). A wait that returns an error fails the test,
+// and a wait that waits is ended before startWaits returns.
+func (r *topologyHealthRig) startWaits(t *testing.T) bool {
+	t.Helper()
+	ctx, stop := context.WithCancel(r.ctx)
+	defer stop()
+	done := make(chan error, 1)
+	go func() {
+		done <- awaitCopiedBucketsOn(ctx, r.logger, r.bus, listenerCopiedBuckets(false), r.missing, r.clk)
+	}()
+	var err error
+	outcome := testwait.Until(t, "the start's wait to return or to wait", func() (string, bool) {
+		select {
+		case err = <-done:
+			return "returned", true
+		default:
+		}
+		next := r.clk.Now().Add(bucketWaitInterval)
+		if slices.ContainsFunc(r.clk.Armed(), next.Equal) {
+			return "waiting", true
+		}
+		return "", false
+	})
+	if outcome == "returned" {
+		if err != nil {
+			t.Fatalf("the start's wait: %v", err)
+		}
+		return false
+	}
+	stop()
+	testwait.Receive(t, "the start's wait to end with its context", done)
+	return true
 }
 
 func requireTopologyMissing(t *testing.T, report listenerTopologyReport, store, reason string) {
@@ -415,12 +452,14 @@ func TestTheListenerReadsTheTopologyAtStartAndEachInterval(t *testing.T) {
 
 // Each row is a row of the topology report's state table, read on the tracker main attaches, a
 // fake clock and a bus that answers StreamInfo alone. A row's store is the interest bucket's,
-// which a start needs; the known-session row is the one store a listener serves without
-// (optionalCopiedBucket), which a start reads as 200 "degraded" while the report and the gauge
-// name it, where a needed store holds the start at 503 "waiting".
+// which a start needs; the known-session row is the one copied store a listener serves without
+// (optionalCopiedBucket), and the spent-proof row a store the listener opens but does not copy
+// (bus.CopiedBuckets): a start reads each of those two as 200 "degraded", and its wait goes on to
+// the store's own open, while the report and the gauge name it, where a needed copied store holds
+// the start at 503 "waiting" and its wait waits (startWaits).
 func TestTheTopologyReportFollowsEachRead(t *testing.T) {
 	t.Parallel()
-	interest, known := bus.InterestBucket, bus.KnownSessionBucket
+	interest, known, proof := bus.InterestBucket, bus.KnownSessionBucket, bus.DPoPProofBucket
 	for _, row := range []struct {
 		name     string
 		bucket   string
@@ -434,6 +473,7 @@ func TestTheTopologyReportFollowsEachRead(t *testing.T) {
 		{"starting/current", interest, true, "", "current", "starting", 200, ""},
 		{"starting/missing", interest, true, "", "missing", "waiting", 503, "missing"},
 		{"starting/known-sessions-missing", known, true, "", "missing", "degraded", 200, "missing"},
+		{"starting/spent-proof-missing", proof, true, "", "missing", "degraded", 200, "missing"},
 		{"starting/older", interest, true, "", "older", "degraded", 200, ""},
 		{"running/deleted", interest, false, "current", "missing", "degraded", 200, "missing"},
 		{"running/recreated", interest, false, "missing", "current", "healthy", 200, ""},
@@ -550,6 +590,11 @@ func TestTheTopologyReportFollowsEachRead(t *testing.T) {
 				}
 			} else if body.Topology.ReadFailedAt != "" {
 				t.Fatalf("successful read has read_failed_at = %q", body.Topology.ReadFailedAt)
+			}
+			if row.starting {
+				if waits := r.startWaits(t); waits != (row.status == "waiting") {
+					t.Fatalf("the start's wait waits %t with /healthz %s, want it to wait only while /healthz answers waiting", waits, row.status)
+				}
 			}
 			if row.event == "stale" || row.event == "unreadable" || row.event == "timeout" {
 				apply("new-inputs")

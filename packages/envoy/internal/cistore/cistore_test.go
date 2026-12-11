@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -27,7 +28,8 @@ import (
 
 // connectNATS connects to the package's shared NATS server, in the JetStream account
 // testnats.URL hands t, where no earlier test made a CI bucket. The connection is a fixture's
-// (bustest.Connect), so Open creates the bucket it finds missing.
+// (bustest.Connect), which provisions the account's stores first, the CI bucket among them at the
+// table's age: Open only opens the bucket, and creates none.
 func connectNATS(t testing.TB) (*natsgo.Conn, func()) {
 	t.Helper()
 	conn := bustest.Connect(t, testnats.URL(t))
@@ -41,11 +43,39 @@ func openStore(t testing.TB, conn *natsgo.Conn, options ...Option) *Store {
 	return openStoreWithTTL(t, conn, time.Hour, options...)
 }
 
-// openStoreWithTTL is openStore with the bucket's expiry ttl.
+// openStoreWithTTL is openStore with the bucket's expiry ttl. The bucket's maximum age is first set
+// to the TTL the options name once every option is applied (WithTTL: ttl, unless a caller's own
+// WithTTL follows it), as the provisioning step with that age would have made it: the test's own
+// update of the bucket's stream (testnats.UpdateStream), with the duplicate window no longer than
+// the age, as a bucket made with that age carries it. No program changes the bucket's age, and the
+// server expires a record by the age the bucket carries, so a test whose records expire at an age
+// of their own sets it here. A bucket the server does not hold is left to the open, which reports
+// it.
 func openStoreWithTTL(t testing.TB, conn *natsgo.Conn, ttl time.Duration, options ...Option) *Store {
 	t.Helper()
-	defaults := []Option{WithTTL(ttl), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}
-	st, err := Open(t.Context(), conn, logging.New("test"), append(defaults, options...)...)
+	options = append([]Option{WithTTL(ttl), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}, options...)
+	opts := openOpts{ttl: Retention}
+	for _, o := range options {
+		o(&opts)
+	}
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("JetStream for the CI bucket: %v", err)
+	}
+	info, err := js.StreamInfo("KV_" + bus.CIStateBucket)
+	switch {
+	case errors.Is(err, natsgo.ErrStreamNotFound):
+	case err != nil:
+		t.Fatalf("read the CI bucket's stream: %v", err)
+	case info.Config.MaxAge != opts.ttl:
+		aged := info.Config
+		aged.MaxAge = opts.ttl
+		if opts.ttl > 0 {
+			aged.Duplicates = min(aged.Duplicates, opts.ttl)
+		}
+		testnats.UpdateStream(t, js, aged)
+	}
+	st, err := Open(t.Context(), conn, logging.New("test"), options...)
 	if err != nil {
 		t.Fatalf("open cistore: %v", err)
 	}
