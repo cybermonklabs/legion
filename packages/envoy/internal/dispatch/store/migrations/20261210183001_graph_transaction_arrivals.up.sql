@@ -4,7 +4,9 @@
 -- ("GRPA", 0; store.GraphArrivalGateNamespace and GraphArrivalGateKey), not the owner-lock gate.
 -- No graph table is altered. The preceding migration creates these side tables before any build
 -- can write them.
+-- squawk-ignore prefer-bigint-over-int -- Protocol selector, not an unbounded row counter.
 alter table public.server_processes add column graph_transaction_protocol integer not null default 0;
+-- squawk-ignore prefer-bigint-over-int -- Protocol selector, not an unbounded row counter.
 alter table public.dashboard_builds add column graph_transaction_protocol integer not null default 0;
 
 -- A dashboard publish keeps its own 60-second boot deadline, without a new retry or timeout.

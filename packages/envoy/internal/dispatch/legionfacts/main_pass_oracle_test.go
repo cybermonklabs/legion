@@ -25,9 +25,14 @@ package legionfacts
 // Two statements of the file are not 6fe28d84's, each put in the place of 6fe28d84's text when the
 // change that rewrote it met this file: legionProjects' read (scope.go's legionProjectsQuery), which
 // main rewrote after 6fe28d84, and the server registry's read (processes.Live), which reads its
-// keyword registration from server_process_keyword_spec_vectors (missing reads as 0) and whether
-// it registered a row in server_process_excerpts_owed_by_document. Both registrations are tables
-// of their own so their migrations take no lock on server_processes.
+// keyword registration from server_process_keyword_spec_vectors (missing reads as 0), whether it
+// registered a row in server_process_excerpts_owed_by_document, and the graph transaction protocol
+// its build advertises (graph_transaction_protocol, migration 20261210183001; an earlier row reads
+// 0, the column's default). Live reads the protocol into Process.GraphTransactionProtocol because a
+// later graph publication waits until every live process advertises 1, which only the release
+// whose graph close is active does. Both registrations are tables of their own so their migrations
+// take no lock on server_processes; the protocol is a column of server_processes, which its
+// migration adds with a constant default and so without rewriting the table.
 
 import (
 	"bytes"

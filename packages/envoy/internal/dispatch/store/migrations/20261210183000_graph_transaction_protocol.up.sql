@@ -18,6 +18,7 @@ create table public.graph_transactions (
   seq_floor bigint not null,
   event_floor bigint not null,
   node_mode_events boolean not null default false,
+  -- squawk-ignore prefer-bigint-over-int -- Protocol selector, not an unbounded row counter.
   protocol integer not null default 0 check (protocol >= 0),
   discovery text not null check (discovery in ('scan', 'noted')),
   check ((writer_kind = 'migration') = (discovery = 'noted')),
@@ -94,6 +95,7 @@ insert into public.graph_head_state (singleton) values (true);
 
 -- Same reset-detection shape as event_horizon: safe_at identifies the positioned row at safe.
 create table public.graph_horizon (
+  -- squawk-ignore prefer-bigint-over-smallint -- CHECK (id = 1) makes this a singleton, not a row counter.
   id smallint primary key check (id = 1),
   safe bigint not null,
   safe_at timestamptz not null,
