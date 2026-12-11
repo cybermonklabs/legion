@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -963,6 +964,31 @@ func TestASecondFailOfTheSameCheckJoinsTheOpenChange(t *testing.T) {
 	}
 }
 
+// A fresh read can pass the check an open change carries and fail another check. The new fail
+// joins that change on the same read, before resolving its reasons, so it cannot end with no pull
+// request while the new reason waits for another generation.
+func TestAFailedCheckJoinsAnOpenChangeOnTheSameRead(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	mergedRoot(t, rig)
+	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-a", waitRootMerge)))
+	rig.started(waitRoot, changeGeneration, 1)
+
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-a", waitRootMerge), failing("c-b", waitRootMerge)))
+
+	rows := rig.defectRows(waitRoot)
+	if len(rows) != 2 || rows[0].kind != record.DefectKindCheck || rows[0].check != "c-a" || rows[0].carriedBy != changeGeneration ||
+		rows[1].kind != record.DefectKindCheck || rows[1].check != "c-b" || rows[1].carriedBy != changeGeneration {
+		t.Fatalf("the reasons after the read = %+v, want c-a and c-b both carried by the open change %d", rows, changeGeneration)
+	}
+	rig.started(waitRoot, changeGeneration, 1)
+	stored := rig.stored(waitRoot)
+	if stored.Ended != nil || stored.Unread != nil || stored.NextChange == nil ||
+		stored.NextChange.Generation != changeGeneration || len(stored.NextChange.Reasons) != 2 {
+		t.Fatalf("the stored wait after the read = %+v, want change %d still open with both check reasons and a fresh read", stored, changeGeneration)
+	}
+}
+
 // A reason that comes once the open change has passed its last step waits for the change after
 // it: the implementer's defect in the change's retro is carried by no generation until the change
 // merges, and then starts the change after it.
@@ -1228,6 +1254,70 @@ func TestAChangeEndsWithNoPullRequestWhenTheMergeItFollowsComesBack(t *testing.T
 	}
 }
 
+// A held production repair stays open when the predecessor's merged row comes back and a fresh
+// read still has no result for its production-look check. Passing before_merge and CI-owned
+// after_merge checks cannot replace that check, so the stopped task and its hold stay in place.
+func TestAHeldProductionChangeWithPredecessorMergedRowStaysOpen(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	mergedRoot(t, rig)
+	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+	rig.report(waitRoot, 1, "fail", "the widget cache serves a stale page in production", nil)
+	rig.started(waitRoot, changeGeneration, 1)
+
+	rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: waitRootNumber, Branch: claim.IssueBranch(waitRoot), Base: "main", HeadSHA: headOne})
+	rig.mergeRoot()
+	if pr := recordedPR(t, rig.pool, waitRoot); pr.Number != waitRootNumber || pr.State != record.PullRequestMerged {
+		t.Fatalf("%s's pull request after its opened and its merge came again = #%d %s, want #%d merged", waitRoot, pr.Number, pr.State, waitRootNumber)
+	}
+	firstStep(t, rig.pool, rig.engine, waitRoot)
+	rig.stands(waitRoot, phase.Planning, "in_progress")
+	if result := rig.fact(ownersStop(t, rig.issue(waitRoot), plan.DefaultTask)); result.Refusal != nil {
+		t.Fatalf("the owner's stop of the production repair's task = %+v, want it taken", result.Refusal)
+	}
+	before := rig.issue(waitRoot)
+	if before.Phase != phase.Held || before.Hold == nil || before.Hold.Reason != record.HoldTaskStopped || before.Hold.From != phase.Planning ||
+		before.NextChangeFollows != waitRootNumber || before.NextChangeFollowsRepo != waitRepo {
+		t.Fatalf("%s before the read = %+v, want a production repair held from planning for its stopped task, following %s#%d", waitRoot, before, waitRepo, waitRootNumber)
+	}
+	reasons := rig.defectRows(waitRoot)
+	if len(reasons) != 1 || reasons[0].kind != record.DefectKindProduction || reasons[0].carriedBy != changeGeneration {
+		t.Fatalf("the reasons before the read = %+v, want only a production failure carried by change %d", reasons, changeGeneration)
+	}
+	checkBefore := rig.check(waitRoot)
+	if checkBefore.Generation != waitGeneration || checkBefore.Number != waitRootNumber || checkBefore.MergeSHA != waitRootMerge ||
+		checkBefore.Outcome != record.CheckDefect || checkBefore.Open() {
+		t.Fatalf("the production check before the read = %+v, want the predecessor's failed check, closed", checkBefore)
+	}
+	looks := len(rig.lookStarts(waitRoot))
+
+	beforeMerge := passing("c-before", waitRootMerge)
+	beforeMerge.When = dispatch.CheckBeforeMerge
+	beforeMerge.PassStands.Subjects = []dispatch.PassStandsSubject{{Basis: dispatch.CheckBasis{Commit: headOne}, Answer: dispatch.PassStandsYes}}
+	ciAfter := passing("c-ci-after", waitRootMerge)
+	ciAfter.CICheck = "after-merge-ci"
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge), beforeMerge, ciAfter))
+
+	after := rig.issue(waitRoot)
+	if after.Generation != changeGeneration || after.NextChange != changeGeneration || after.NextChanges != 1 ||
+		after.Phase != before.Phase || after.Status != before.Status || !reflect.DeepEqual(after.Hold, before.Hold) {
+		t.Fatalf("the check read completed or moved the held production repair: before %+v, after %+v", before, after)
+	}
+	if stored := rig.stored(waitRoot); stored.Ended != nil || stored.Unread != nil || stored.NextChange == nil ||
+		stored.NextChange.Generation != changeGeneration || len(stored.NextChange.Reasons) != 1 {
+		t.Fatalf("the stored wait after the read = %+v, want the production change %d still open with a fresh read", stored, changeGeneration)
+	}
+	if got := rig.defectRows(waitRoot); !reflect.DeepEqual(got, reasons) {
+		t.Fatalf("the production reasons after the read = %+v, want them unchanged, %+v", got, reasons)
+	}
+	if got := rig.check(waitRoot); !reflect.DeepEqual(got, checkBefore) {
+		t.Fatalf("the check read reopened production on the predecessor: before %+v, after %+v", checkBefore, got)
+	}
+	if got := len(rig.lookStarts(waitRoot)); got != looks {
+		t.Fatalf("the production look starts after the read = %d, want the %d already recorded", got, looks)
+	}
+}
+
 // A check's reason of a next change resolves only when that check passes (D7), not when it merely
 // stops failing: a read of the change's generation that answers the check no result leaves the
 // change open. Resolved on any state but fail, the change ended with no pull request on a check
@@ -1437,6 +1527,109 @@ func TestAProductionReasonEndsAtItsOwnMergeWithAnUnknownCheck(t *testing.T) {
 		check("c-after", waitLaterMerge, dispatch.PassStandsUnknown, dispatch.PassStandsReasonReadFailed)))
 	if got := rig.check(waitRoot); !got.Open() || got.Generation != changeGeneration || got.Number != 44 || got.MergeSHA != waitLaterMerge {
 		t.Fatalf("the production check after the merge = %+v, want generation %d's check open at #44, %s", got, changeGeneration, waitLaterMerge)
+	}
+}
+
+// An all-pass read retained from the preceding generation answers no production reason of the
+// open change, even when a withdrawal judges it again or a later read of that old generation
+// replaces it. A fresh all-pass read of the change's own generation can end it with no pull request.
+func TestAProductionReasonNeedsAReadOfItsChangeGeneration(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	mergedRoot(t, rig)
+	passes := answerOf(waitRoot, nil, passing("c-after", waitRootMerge))
+	rig.read(waitRoot, passes)
+	retained := rig.newestRead(waitRoot)
+	defect := rig.seedDefect(waitRoot, "The page is blank after a save.")
+	rig.report(waitRoot, 1, "fail", "the widget cache serves a stale page in production", nil)
+	rig.started(waitRoot, changeGeneration, 1)
+	rows := rig.defectRows(waitRoot)
+	if len(rows) != 2 || rows[0].id != defect || rows[0].kind != record.DefectKindDefect || rows[0].carriedBy != changeGeneration ||
+		rows[1].kind != record.DefectKindProduction || rows[1].carriedBy != changeGeneration {
+		t.Fatalf("the reasons = %+v, want the reported defect and production failure carried by change %d", rows, changeGeneration)
+	}
+	checkBefore := rig.check(waitRoot)
+	looks := len(rig.lookStarts(waitRoot))
+	assertOpen := func() {
+		t.Helper()
+		rig.started(waitRoot, changeGeneration, 1)
+		if stored := rig.stored(waitRoot); stored.Ended != nil || stored.Unread != nil || stored.NextChange == nil ||
+			stored.NextChange.Generation != changeGeneration || len(stored.NextChange.Reasons) != 1 {
+			t.Fatalf("the stored wait = %+v, want the production change %d still open on a readable check read", stored, changeGeneration)
+		}
+		if got := rig.check(waitRoot); !reflect.DeepEqual(got, checkBefore) {
+			t.Fatalf("the predecessor's production check = %+v, want it unchanged, %+v", got, checkBefore)
+		}
+		if got := len(rig.lookStarts(waitRoot)); got != looks {
+			t.Fatalf("the production look starts = %d, want the %d already recorded", got, looks)
+		}
+	}
+
+	rig.withdraw(waitRoot, defect, "The saved fixture was empty.")
+
+	assertOpen()
+	if read := rig.newestRead(waitRoot); read.Generation != waitGeneration || !reflect.DeepEqual(read, retained) {
+		t.Fatalf("the read after withdrawal = %+v, want the retained generation %d read, %+v", read, waitGeneration, retained)
+	}
+	if rows := rig.defectRows(waitRoot); len(rows) != 2 || !rows[0].withdrawn || rows[1].withdrawn || rows[1].merged {
+		t.Fatalf("the reasons after withdrawal = %+v, want only the reported defect withdrawn", rows)
+	}
+
+	rig.readAt(waitRoot, waitGeneration, passes)
+
+	assertOpen()
+	if read := rig.newestRead(waitRoot); read.Generation != waitGeneration || !read.ReadAt.After(retained.ReadAt) {
+		t.Fatalf("the late read = %+v, want generation %d with ReadAt later than %s", read, waitGeneration, retained.ReadAt)
+	}
+
+	rig.readAt(waitRoot, changeGeneration, passes)
+
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	if got := rig.issue(waitRoot); got.Generation != changeGeneration || got.NextChange != 0 {
+		t.Fatalf("after the change's own all-pass read the issue stands at generation %d with change %d open, want %d with none",
+			got.Generation, got.NextChange, changeGeneration)
+	}
+	if read := rig.newestRead(waitRoot); read.Generation != changeGeneration {
+		t.Fatalf("the final read is of generation %d, want the change's generation %d", read.Generation, changeGeneration)
+	}
+	if ended := rig.stored(waitRoot).Ended; ended == nil || ended.Generation != changeGeneration || ended.PullRequest != 0 {
+		t.Fatalf("the stored wait's end = %+v, want change %d ended with no pull request", ended, changeGeneration)
+	}
+}
+
+// Passing the production-look checks does not answer another defect the change carries. That
+// defect keeps the change open until its owner withdraws it, after which the same fresh read counts.
+func TestAnUnresolvedDefectHoldsAProductionChangeWhoseChecksPass(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	mergedRoot(t, rig)
+	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+	defect := rig.seedDefect(waitRoot, "The page is blank after a save.")
+	rig.report(waitRoot, 1, "fail", "the widget cache serves a stale page in production", nil)
+	rig.started(waitRoot, changeGeneration, 1)
+
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+
+	rig.started(waitRoot, changeGeneration, 1)
+	if rows := rig.defectRows(waitRoot); len(rows) != 2 || rows[0].id != defect || rows[0].kind != record.DefectKindDefect ||
+		rows[0].carriedBy != changeGeneration || rows[0].withdrawn || rows[0].merged ||
+		rows[1].kind != record.DefectKindProduction || rows[1].carriedBy != changeGeneration {
+		t.Fatalf("the reasons after the all-pass read = %+v, want the unresolved defect and production failure carried by change %d", rows, changeGeneration)
+	}
+	if stored := rig.stored(waitRoot); stored.Ended != nil || stored.Unread != nil || len(stored.Checks) != 0 ||
+		stored.NextChange == nil || stored.NextChange.Generation != changeGeneration || len(stored.NextChange.Reasons) != 2 {
+		t.Fatalf("the stored wait after the all-pass read = %+v, want change %d open with both reasons and no check waiting", stored, changeGeneration)
+	}
+
+	rig.withdraw(waitRoot, defect, "The saved fixture was empty.")
+
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	if got := rig.issue(waitRoot); got.Generation != changeGeneration || got.NextChange != 0 {
+		t.Fatalf("after the defect's withdrawal the issue stands at generation %d with change %d open, want %d with none",
+			got.Generation, got.NextChange, changeGeneration)
+	}
+	if ended := rig.stored(waitRoot).Ended; ended == nil || ended.Generation != changeGeneration || ended.PullRequest != 0 {
+		t.Fatalf("the stored wait's end = %+v, want change %d ended with no pull request", ended, changeGeneration)
 	}
 }
 

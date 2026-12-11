@@ -88,7 +88,8 @@ func ownServer(t *testing.T) url.URL {
 	port := strconv.Itoa(ownServerPort)
 	sockets := testtmp.Dir(t, ".s.PGSQL."+port)
 	server := exec.Command(ownServerPostgres, "-D", data, "-p", port,
-		"-c", "listen_addresses=", "-c", "unix_socket_directories="+sockets, "-c", "fsync=off")
+		"-c", "listen_addresses=", "-c", "unix_socket_directories="+sockets, "-c", "fsync=off",
+		"-c", "pg_textsearch.compress_segments=off")
 	// One writer for both, so exec copies them through one pipe on one goroutine; it is read only
 	// once that goroutine is done, after the process has exited.
 	var output bytes.Buffer
