@@ -8,8 +8,13 @@ body: |-
   or dropped the spaces. Go's writer, which stores a document, and the browser's strikethrough
   wrote the same marks beside such whitespace. Each now writes the character that would keep the
   run from opening or closing as a numeric character reference, and every shape that read back
-  before keeps its reading. The renderer version is now 8, so Dispatch renders a stored rendering
-  of an earlier version again when it reads it.
+  before keeps its reading. No writer spells a character as a reference that a reader decodes as
+  U+FFFD, such as a vertical tab, which the headless writer wrote beside a strong or emphasis run:
+  it writes the character itself, so the text survives where the mark cannot. The browser
+  editor's writer writes with `*` a mark held with `_` that cannot open or close where it stands,
+  so two touching marks a person typed with `_` are no longer written `__Zed___More_`, which read
+  back as text. The renderer version is now 8, so Dispatch renders a stored rendering of an
+  earlier version again when it reads it.
 time: 2026-12-10T23:40:36Z
 custom:
   Issue: LINUX-3461
