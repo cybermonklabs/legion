@@ -3,7 +3,7 @@ type: requirement
 id: plan-workflow-model-is-whole
 kind: property
 text:
-  - Every production run checks only the approved text, which states root spec version 48.
+  - Every production run checks only the approved text, which states root spec version 49.
   - Version 37 runs only in the fixed-action tests of findings 1 to 7; the four variants have no modules or executions, and their measured results and traces remain historical evidence in the model's README.
   - The modules of the plan workflow model and its generators typecheck, and their tests pass.
   - Each planted fault removes one rule of the model.

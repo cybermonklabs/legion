@@ -30,7 +30,7 @@ module workflow_test {
   import plan_form.REDUCE_ALL from "./plan_form"
   import plan_form.REDUCE_CHAINS_UNCODED from "./plan_form"
   import examples.* from "./examples"
-  // The approved text, which states dispatch://INFRA-3570/spec at version 48: unreduced, and reduced with the scope
+  // The approved text, which states dispatch://INFRA-3570/spec at version 49: unreduced, and reduced with the scope
   // `all`, where every move of Legion runs to quiescence first.
   import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
     REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,

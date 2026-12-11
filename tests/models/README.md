@@ -11,7 +11,7 @@ A model of a protocol across products lives under `tests/models/<protocol>/`, an
 
 ## The plan-workflow model
 
-The approved source targets root spec v48 under issue spec v44, Verification v42 and plan v77.
+The approved source targets root spec v49 under issue spec v44, Verification v42 and plan v77.
 It exports 34 properties and 43 witness predicates; their proof and CI/declaration synchronization are separate from source declarations.
 The job structure and counts below describe the current CI configuration, not a passing result.
 The fast check is five jobs under the one `ci.yaml` job: `model-plan-workflow` with the legs `checks-typecheck`, `checks-typecheck-facades`, `checks-test`, `approved` and `gen`, `model-plan-workflow-tests` with the legs `workflow`, `rules` and `faults`, `model-plan-workflow-composition-tests` with the legs `workflow`, `continuation` and `faults`, `model-plan-workflow-witnesses` with a leg for each of eleven witness groups, and `model-plan-workflow-fixtures` with a leg for each of fifteen generated fixture cases, a second, at seed 0x6543, for `composition-interruption-scope`, a second for each of `composition-needs` and `composition-cycle`, whose typecheck and hold take a leg each, and a second and a third for `composition-missing`, whose typecheck takes a leg and whose hold two, one at each seed.

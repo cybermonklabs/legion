@@ -1,6 +1,6 @@
-# The plan workflow — dispatch://INFRA-3570/spec, approved version 48
+# The plan workflow — dispatch://INFRA-3570/spec, approved version 49
 
-A Quint model targeting dispatch://INFRA-3570/spec at its newest approved version, v48.
+A Quint model targeting dispatch://INFRA-3570/spec at its newest approved version, v49.
 The only production text is `approved`.
 It represents tasks, canonical child workflows, qualified needs, steps and sessions, attestation, returns, CI fixes, merges, retros, later plans, retained work and external interruption.
 The issue is dispatch://INFRA-6542, approved spec v44, Verification v42 and execution plan v77.
@@ -28,7 +28,7 @@ No model-to-daemon refinement check is claimed.
 Version 37 remains only in the fixed-action tests of historical findings 1–7.
 No production run selects v37 or any of the four deleted variants.
 All prior measurements, revisions, traces, plans and links remain in the historical sections below.
-Those results do not transfer to v48 or to this candidate.
+Those results do not transfer to v49 or to this candidate.
 
 ## Run it
 
@@ -464,7 +464,7 @@ No history-only action is added, and no measured state-count increase is claimed
 ## The approved text
 
 `plan_form.isV40`, `workflow.v40` and `v40Rule` are retained helper names.
-The approved target is root v48. These retained helper names do not select a second production text.
+The approved target is root v49. These retained helper names do not select a second production text.
 The `v-`, `v2-`, `v3-` and `v4-` rule prefixes retain historical rule identity, not runtime variants.
 The three main modules and generated facades bind only `approved`.
 The detailed v40 return/replay/fix explanations remain below as source history.
@@ -963,7 +963,7 @@ No input corpus plan was rewritten as a new foreign-composition example.
 
 ## The root spec's requirements
 
-The clause map retains the original root-v44 inventory and adds the R32 delta of dispatch://INFRA-3570/spec at approved version 45 and the R33 delta at approved version 48.
+The clause map retains the original root-v44 inventory and adds the R32 delta of dispatch://INFRA-3570/spec at approved version 45, the R33 delta at approved version 48 and the V49 delta of R13, R24 and R27 at approved version 49, the current target.
 The original v44 source body SHA-256 remains `3a447d2d8ed45f03de7021f179a880539be0fa64b738bcb782f0db4edf2a5fac`.
 Its 812 stable IDs retain their original slices: 555 requirement clauses and 257 operational Design clauses.
 A split clause retains its parent sentence's conditions. Read the cited sentence when the quote starts mid-sentence.
@@ -974,9 +974,13 @@ A source ID `R22.L151.S6.C1` means requirement R22, line 151, sentence 6, clause
 The 169 original supplemental Design IDs also retain their v44 line anchors.
 R32 uses the separate `V45.R32` namespace below: 24 new normative clause IDs and eight consequence-mapping row IDs.
 R33 uses the separate `V48.R33` namespace below: 22 new normative clause IDs, with no consequence-mapping rows.
+The V49 delta uses the separate `V49.R13`, `V49.R24` and `V49.R27` namespaces below: 15 new normative clause IDs for the sentences that v49 adds or changes in three paragraphs, with no consequence-mapping rows.
 These additions do not renumber the original 981 rows or change the original counter's expected counts.
 The existing original-row counter checks those 981 rows only. R32's 32 rows are counted separately.
 R33's 22 rows are counted separately from both.
+The V49 delta's 15 rows are counted separately from all three.
+Root v49 replaces the original rows `R13.L111.S11.C1`–`R13.L111.S18`, `R24.L165.S4`–`R24.L165.S5` and `R27.L181.S8.C1`–`R27.L181.S9`.
+They stay verbatim and in order as v44 source history, with a note before each of their tables.
 Design prefixes identify “Waits in a circle” (D-WAITS), “When an issue is done, and a defect after the last step” (D-DONE), and “One work graph, issue and task views” (D-GRAPH).
 Action/helper symbols are in workflow.qnt unless prefixed otherwise.
 `targets`, `original`, `resolveWork`, `issueDefs`, `composedPlan`, `blockedEvents`, `waitCycleWith`, `waitCycle`, `mergesBy`, `repositoryMerges`, `repositoryPlan`, `workIssue` and `workRepository` are in plan_form.qnt.
@@ -1220,6 +1224,12 @@ Finding codes refer to the source limitations below. They are not permitted gaps
 
 ### R13
 
+Root v49 replaces the forward-merge rule of rows `R13.L111.S11.C1`–`R13.L111.S18` below.
+They keep their v44 text and mapping as source history. Their read of a resolution, recorded as an approving review of the new head, and their per-check rerun are no current obligation.
+The current rule is `V49.R13.L113.S11.C1`–`V49.R13.L113.S15`, in “V49 — a forward merge of main (R13, R24 and R27)” below.
+`R13.L111.S10` and `R13.L111.S19`–`R13.L111.S25` keep their exact text at root v49, as sentences S10 and S16–S22 of line 113.
+The verdict cell of `R13.L111.S10` and `R13.L111.S19`–`R13.L111.S22` still names v44's conflict resolution, approving review and per-check rereads. At v49 a forward merge needs no Legion read of its resolution, no new approval and no rerun of a check by a step; a review that the repository requires stays required (`V49.R13.L113.S15`).
+
 | Exact clause ID and quote | Actual action/helper | Independent property | Planted fault | Source verdict / external proof |
 | --- | --- | --- | --- | --- |
 | `R13.L111.S1` — Legion itself runs a retro and a merge for each task that merges. | lastDone / doMerge / retros | oneRetroPerMerge | merge-retro | Stated |
@@ -1456,6 +1466,11 @@ Finding codes refer to the source limitations below. They are not permitted gaps
 
 ### R24
 
+Root v49 replaces rows `R24.L165.S4` and `R24.L165.S5` below with `V49.R24.L167.S4`: a forward merge of main makes no pass stale, whether or not it resolved a conflict.
+The two rows keep their v44 text and mapping as source history. Their read of a resolved conflict as v44's R13 and R27 said is no current obligation.
+The other `R24.L165` rows keep their exact text at root v49, where that paragraph is line 167.
+The original `R24.L167` rows below are a different paragraph, line 167 of v44.
+
 | Exact clause ID and quote | Actual action/helper | Independent property | Planted fault | Source verdict / external proof |
 | --- | --- | --- | --- | --- |
 | `R24.L159.S1` — A step of the type testing or review attests implementation work. | targets / certificateRun / attestedRun | attestedDone, attestedMerge | all-attesters | Each pass names the exact task/run it judges. |
@@ -1563,6 +1578,11 @@ Finding codes refer to the source limitations below. They are not permitted gaps
 | `R26.L177.S12.C2` — no gate refuses such a pass until scored runs show that the texts fail | External mechanism | — | — | External: role judgments and prompt-before-program policy. [v-own-work] |
 
 ### R27
+
+Root v49 replaces rows `R27.L181.S8.C1`–`R27.L181.S9` below with `V49.R27.L183.S8.C1`–`V49.R27.L183.S8.C3`: a forward merge of main is no change of the task's work, a pass that counts before it counts after it, and no testing or review round starts again for it.
+The replaced rows keep their v44 text and mapping as source history. Their `git show --remerge-diff` read and rerun of changed checks are no current obligation.
+`R27.L181.S1`–`R27.L181.S7.C2` and `R27.L181.S10`–`R27.L181.S17` keep their exact text at root v49, as sentences S1–S7 and S9–S16 of line 183.
+The “Conflict resolution uses v-merge” verdict of `R27.L181.S1`–`R27.L181.S7.C2` refers to v44's read. The current merge procedure is [v49-merge].
 
 | Exact clause ID and quote | Actual action/helper | Independent property | Planted fault | Source verdict / external proof |
 | --- | --- | --- | --- | --- |
@@ -1766,6 +1786,7 @@ The Design assigns R32's implementation to its child after #7710. This mapping a
 
 Source: dispatch://INFRA-3570/spec#b-w-issue-create@v48, lines 231, 233 and 235 of the approved root-v48 source copy.
 That version's served content SHA-256 is `79d6d011bc62753d968f56d933cf90ee0a195bdfed4bd66fec548e5efb4194e2`.
+Root v49 leaves R33's text unchanged, so these 22 clauses carry forward to the current target with this v48 source citation and hash as their provenance.
 Dispatch's enforcement of who can create an issue, by credential, scope, route, client and grant, is an external permission boundary.
 The model has no Dispatch credential, `issue-create` scope, HTTP create route or client-authorization state.
 No action of the model creates an issue: `initialGraph` fixes `graph.issues` from the input composition and the plan's inline sub-workflows (`issueDefs`).
@@ -1816,6 +1837,90 @@ The child view of a selected sub-workflow (R31) follows the rules of the plan th
 The model does not implement credentials, HTTP create routes, grants or deployment order.
 Its existing child-view identity is mapped above.
 This mapping adds no model merge dependency, and claims neither merged enforcement nor an active setting.
+
+Two checks of dispatch://INFRA-4117, Verification v41, name cases of rows above. The rows stay as they are.
+[c-controller-exchange] boots the daemon in the kind sandbox with a real broker and a real Dispatch, in five configurations of `exchange_audience`, `dispatch_token_broker` and the controller-only exchange setting.
+Let A be an exchange audience that the broker accepts. In its configuration (3), with `exchange_audience` A, `dispatch_token_broker` off and the setting on, it expects only the controller's pod to hold a projected token with audience A, under the controller service account.
+In that configuration it expects the controller to present the credential that the broker traded for its own session, again after a resume and after a replacement, and the issue-pod role and the daemon to present the same credential kind, owner, service, session, project, project scope and scopes as in configuration (1), where all three present the configured shared credential.
+Configurations (2) to (5) all set `exchange_audience` A. It expects configuration (2), with `dispatch_token_broker` and the setting off, to match the base commit with the same configuration, and configuration (5), with both on, to match configuration (4), with `dispatch_token_broker` on and the setting off.
+Its cases concern the controller's credential of `V48.R33.L233.S5.C1` and the other roles of `V48.R33.L233.S5.C3`. It sends no create, and the project limit of `V48.R33.L233.S5.C2` stays with [v-issue-create-scope].
+[c-issue-create-other-writes] is the comment and ask case of `V48.R33.L231.S3.C2`.
+With `DISPATCH_ISSUE_CREATE_SCOPE` on, it expects a Legion role's broker credential, which holds neither `person` nor `issue-create`, to get `403 ISSUE_CREATE_SCOPE_REQUIRED` on both create routes, with no issue added, and `201` on both comment routes and both ask routes, with one new comment or ask for each and the role's session as its actor.
+Both stay gaps of the model: it has no controller credential, broker exchange, comment or ask. The “Gap” verdict of `V48.R33.L231.S3.C2` stands; this paragraph adds only its external procedure.
+Neither check is claimed to have run or passed, and no implementation, deployment or active setting is claimed.
+
+### V49 — a forward merge of main (R13, R24 and R27)
+
+Source: dispatch://INFRA-3570/spec at approved version 49, lines 113 (R13), 167 (R24's stale-pass paragraph) and 183 (R27) of the approved root-v49 source copy.
+That version's served content SHA-256 is `a0782bc7283a6c1e3252be873f80b8a553f14250b4d2365d4248911ba1bbfe04`.
+Root v49 is the model's current target.
+The architect's direction, dispatch://INFRA-6542/comment/3fb079c9-7711-45ba-b760-290dd31aabaa, names these three paragraphs as the only change at v49, and the rows they replace as external mechanisms.
+
+Whether a commit is a forward merge is a Git classification outside the model.
+It rests on the commit's parent count, on whether a parent is a commit of main, and on a comparison of the commit's tree with the clean merge of its parents.
+The repository's required checks, the merger's decisions at GitHub and its conflict resolution are external too, and so is the rule that a forward merge needs no read and no new approval.
+The model's `Head` is a `Set[int]` of commit IDs (`workflow.qnt`), with no parent edges, trees or file contents.
+`startTask` is the only action that reads `mainSet` into a task's head, and no action merges main forward into a started task.
+So a valid forward merge is no input of the model, and this delta adds no model action for it.
+
+A change of the task's work still enters the model only through the existing paths: the commit of a step or a fix, and `receiveHead` in `startTask`, `rejoin`, `confirm`, `doSubReport` and `doTakeHead`.
+At a task's merge, the model's change of work is a head that a needed task offers and `doTakeHead` takes, as the rows `R13.L111.S6`–`R13.L111.S8.C2` map.
+`stepsWithStalePass` marks a pass whose read does not hold its target's current head, and `staleSteps` selects each step of the task that must run again.
+`confirm` runs such a step again at the head that holds the change, and `canMerge` requires `finishChecks`, which holds only when `staleSteps` is empty.
+`behavior` keeps the implementation-step commits of a head; it reads the same commit IDs and no Git metadata.
+The model has no commit that the merger makes. So the three commit classes of `V49.R13.L113.S13` have no model action of their own.
+Their consequence under R24, a pass gone stale and its step run again while the task stays at its merge, is the existing stale-step path that `V49.R13.L113.S13.C4` names.
+No model property checks Git classification, and no property checks that a forward merge starts no step.
+This delta adds no model action, property, planted fault, bound or check.
+
+The current merge procedure is [v49-merge], the `v-merge` check of root Verification v38; “Forward-merge verification at root v49” below gives its scope.
+It has no case of a commit that merges nothing or of a merge of more than two parents, and its text names no parent order. The rows of those clauses name no external procedure.
+[v49-merge] is an approved procedure, not a claim that it ran or passed, or that its implementation merged.
+
+The 15 normative IDs below form the v49 inventory delta. They cover each sentence that v49 adds or changes in these paragraphs.
+`L` is the root-v49 source line of each paragraph. `S` numbers the sentences of each line from 1. `C` splits a sentence without dropping its conditions.
+`V49.R24.L167` is R24's stale-pass paragraph at root-v49 line 167, which the original inventory anchors at v44 line 165 (`R24.L165`). It is not the original `R24.L167` paragraph.
+In `V49.R13.L113.S11` and `V49.R27.L183.S8`, the condition “whether or not it resolved a conflict” governs every clause of its sentence.
+In `V49.R13.L113.S13`, C4 is the predicate of C1, C2 and C3.
+The source attributions after sentence S22 of line 113 and sentence S16 of line 183 are not normative clauses.
+
+The first table below names the original rows that each group of new rows replaces. The second maps each root-v49 sentence whose text v49 keeps to its original row.
+
+| Paragraph | Current root-v49 rows | Original v44 rows they replace | What changed |
+| --- | --- | --- | --- |
+| R13, line 113 | `V49.R13.L113.S11.C1`–`V49.R13.L113.S11.C4` | `R13.L111.S11.C1`–`R13.L111.S16` | After a resolved conflict, v44 asked for a read of the resolution, recorded as an approving review of the new head, and a rerun of each affected check by its step. v49 asks for none of them, whether or not the merge resolved a conflict, and the required checks run again at the new head. A review that the repository requires stays required (`V49.R13.L113.S15`). |
+| R13, line 113 | `V49.R13.L113.S12`, `V49.R13.L113.S13.C1`–`V49.R13.L113.S13.C4` | None: new at v49 | What a forward merge is, and three commit classes that are changes of the task's work. |
+| R13, line 113 | `V49.R13.L113.S14` | `R13.L111.S17` | Only a required check finds the fault; no read does. |
+| R13, line 113 | `V49.R13.L113.S15` | `R13.L111.S18` | The rule stays. It now cites dispatch://INFRA-1098/ask/f35102ef-7458-48f3-929a-775fbdcc09a4 and R2 of dispatch://INFRA-6534/spec at version 59. |
+| R24, line 167 | `V49.R24.L167.S4` | `R24.L165.S4`, `R24.L165.S5` | No pass goes stale for a forward merge, whether or not it resolved a conflict. |
+| R27, line 183 | `V49.R27.L183.S8.C1`–`V49.R27.L183.S8.C3` | `R27.L181.S8.C1`–`R27.L181.S9` | No read of the resolution and no rerun of changed checks; a pass that counts before the merge counts after it; the citation is the INFRA-1098 ask. |
+
+| Root-v49 sentences whose text v49 keeps | Original rows that keep their text and mapping |
+| --- | --- |
+| R13, line 113, S1–S10 | `R13.L111.S1`–`R13.L111.S10` |
+| R13, line 113, S16–S22 | `R13.L111.S19`–`R13.L111.S25` |
+| R24, line 167, S1–S3 | `R24.L165.S1.C1`–`R24.L165.S3` |
+| R24, line 167, S5–S12 | `R24.L165.S6`–`R24.L165.S13` |
+| R27, line 183, S1–S7 | `R27.L181.S1`–`R27.L181.S7.C2` |
+| R27, line 183, S9–S16 | `R27.L181.S10`–`R27.L181.S17` |
+
+| New clause ID and exact source text | Boundary or actual model action | Property / planted fault | Source mapping or agreed external proof |
+| --- | --- | --- | --- |
+| `V49.R13.L113.S11.C1` — It needs no read of its resolution and no new approval | External merge and review mechanism; the model has no resolution, read or approving-review state | — | Replaces the conflict condition of `R13.L111.S11.C1` and the read and approval of `R13.L111.S12.C2`–`R13.L111.S14`, `R13.L111.S15.C3` and `R13.L111.S16`. [v49-merge] fifth run, cases one to three: nobody is asked to read the resolution or to approve the new head. Its control that asks the reviewer for a review of the merged-forward head must fail in those cases. |
+| `V49.R13.L113.S11.C2` — and no step of the task runs again for it, whether or not it resolved a conflict | No model input: no action merges main forward into a started task, so `readHead`, `stepsWithStalePass` and `staleSteps` see no change | — | Replaces `R13.L111.S15.C1`–`R13.L111.S15.C2`, where the task stayed at its merge for the step that decides an affected check to run it again. No property checks that a forward merge starts no step. [v49-merge] fifth run, cases one to three: no step of the task starts again, and the task does not leave its merge. |
+| `V49.R13.L113.S11.C3` — the checks that the repository requires run again at the new head | External repository-required checks at the merged-forward Git head | — | Replaces `R13.L111.S12.C1`, which ran them again only after a resolved conflict. The model's CI results bind to the task's model head (`V45.R32.EFFECT.HEAD`), which a forward merge does not change. [v49-merge] fifth run: the checks that the fake GitHub requires run at the new head. |
+| `V49.R13.L113.S11.C4` — and the merger merges once they pass | External GitHub and merger decision | — | Replaces `R13.L111.S11.C2` and `R13.L111.S16`. `doMerge` adds the task's model head to `mainSet`; the merged-forward Git head is external. [v49-merge] fifth run: the merger merges once the required checks pass. |
+| `V49.R13.L113.S12` — A forward merge is a commit with two parents, the task's head and a commit of main, in either order. | External Git classification: parent count, parent order and membership in main | — | New at v49. `Head` is a `Set[int]` with no parent edges, and `mainSet` holds only the model heads that `doMerge` merged. [v49-merge]'s fifth run merges forward in a real git repository. Its text names neither the parent count nor the parent order, so no case covers each order. |
+| `V49.R13.L113.S13.C1` — A commit that merges nothing | External Git classification | — | New at v49. No case of [v49-merge] makes such a commit, and no named external procedure covers it. |
+| `V49.R13.L113.S13.C2` — a merge of more than two parents | External Git classification | — | New at v49. No case of [v49-merge] makes such a merge, and no named external procedure covers it. |
+| `V49.R13.L113.S13.C3` — and a merge whose parents merge cleanly but whose tree differs from that clean merge | External clean-merge and tree comparison | — | New at v49. [v49-merge] fifth run, case four: the merge does not conflict, but the merger's merge commit also edits a file of the task. Its control that takes that merge as a forward merge must fail in case four. |
+| `V49.R13.L113.S13.C4` — are changes of the task's work (R24), not forward merges | Existing R24 staleness: `stepsWithStalePass` / `staleStep` / `staleSteps` / `confirm` / `finishChecks`; at a task's merge, `doTakeHead` / `receiveHead` | `attestedDone`, `completion`, `attestedMerge` / `fail-records-verdicts`, `v-confirm-stale`, `v-adopt-head` | Existing R24 and R13 behavior, with the mappings of `R24.L165.S1.C2`–`R24.L165.S3`, `R24.L165.S6` and `R13.L111.S6`–`R13.L111.S8.C2`. The classification is external, and the model has no commit that the merger makes: its change of work at a merge is a taken head. [v49-merge] fifth run, case four: the step that attests the task runs again at the new head while the task stays at its merge, and the merger merges only after that step passed there and the required checks passed. |
+| `V49.R13.L113.S14` — A fault that a required check finds returns the task as R4 to R7 say. | External required-check fault and merger return decision | — | Replaces `R13.L111.S17`, where the read could also find the fault. The unchanged row `R13.L111.S21` keeps the merger's return decision external. [v49-merge]'s third run returns a task after one refusal of the fake GitHub; its text names no required check that fails at a merged-forward head. |
+| `V49.R13.L113.S15` — A review that the repository requires stays required (dispatch://INFRA-1098/ask/f35102ef-7458-48f3-929a-775fbdcc09a4, which replaces dispatch://INFRA-6534/ask/03b6f9b1-46cf-4d57-87a2-97e6037e006c and the read that dispatch://INFRA-3570/ask/5a7ba87d-677d-416a-b809-0b44c780d07a asked for on its basis, and R2 of dispatch://INFRA-6534/spec at version 59). | External repository review rule | — | Replaces `R13.L111.S18`, which cited dispatch://INFRA-6534/ask/03b6f9b1-46cf-4d57-87a2-97e6037e006c, dispatch://INFRA-3570/ask/5a7ba87d-677d-416a-b809-0b44c780d07a and R2 of dispatch://INFRA-6534/spec at version 39. [v49-merge] fourth run: the fake GitHub requires a review, the merge waits, no task returns, and the owner gets one notice that names the missing review. |
+| `V49.R24.L167.S4` — A forward merge of main (R13) makes no pass stale, whether or not it resolved a conflict. | No model input: a forward merge adds nothing to `readHead`, so `stepsWithStalePass` and `staleStep` find no stale pass for it | — | Replaces `R24.L165.S4`, which covered only a merge that resolved no conflict, and `R24.L165.S5`, which read a resolved conflict as v44's R13 and R27 said. The classification is external (`V49.R13.L113.S12`–`V49.R13.L113.S13.C4`). No property checks it. [v49-merge] fifth run, cases one to three, two of which resolve a conflict: no step of the task starts again. |
+| `V49.R27.L183.S8.C1` — A forward merge of main (R13) is no change of the task's work | No model input; the model's changes of work are those of `V49.R13.L113.S13.C4` | — | Replaces `R27.L181.S8.C1`, which read a merge that resolved a conflict the same way as a change. The classification is external. [v49-merge] fifth run, cases one to three. |
+| `V49.R27.L183.S8.C2` — a pass that counts at the head before it counts at the head after it, whether or not it resolved a conflict | External `before_merge` check pass at the merged-forward head | — | Replaces `R27.L181.S8.C2`–`R27.L181.S8.C4`: no `git show --remerge-diff` read, and no rerun of the checks whose behavior or inputs changed. The original R27 rows keep each `before_merge` check decision external. [v49-merge] fifth run, case three: the check of the task that no CI job runs does not run again, and its pass at the old head counts at the new head. |
+| `V49.R27.L183.S8.C3` — and no testing or review round starts again for it (dispatch://INFRA-1098/ask/f35102ef-7458-48f3-929a-775fbdcc09a4) | No model input: no step of the task starts again (`V49.R13.L113.S11.C2`) | — | Replaces `R27.L181.S9`, which held only where nothing changed and cited dispatch://INFRA-6534/ask/03b6f9b1-46cf-4d57-87a2-97e6037e006c. [v49-merge] fifth run, cases one to three, and its control that asks the reviewer for a review of the merged-forward head. |
 
 
 ### D-WAITS
@@ -2525,7 +2630,7 @@ Historical tables retain their measured sources and do not supply these results.
 | --- | --- |
 | Five fast job definitions, with fifteen generated fixture facades in nineteen fixture legs | Candidate outcomes and hosted checker times for the configured jobs. Every ordinary hold must check all 34 properties. F-INTERRUPTION-DEFECT remains pre-v40 measured evidence. |
 | Deep setups and family | Final-head 34-property grouped holds, states, elapsed times and measured limits. No standalone approved-text expected loss. |
-| Configured 512 family shards | Measure at the final v48 candidate; a shard part that passes four hours splits the family further. Keep every plan; no new cutoff or successful result is claimed. |
+| Configured 512 family shards | Measure at the final v49 candidate; a shard part that passes four hours splits the family further. Keep every plan; no new cutoff or successful result is claimed. |
 | Three standalone corpus parts | Final-head grouped 34-property results, states, elapsed times and measured limits. |
 | Other ten corpus plans | New approved-source sizing and samples. Historical bounds establish no new cutoff. |
 | sim_deep.qnt | Final-head grouped 34-property sampled hold, trace on failure, elapsed time and limit; no TLC expected-loss fallback. |
@@ -2538,6 +2643,7 @@ The provisional pilot is not that evidence.
 
 These are approved procedures, not run results.
 The original citations identify dispatch://INFRA-3570/artifact/verification-md at version 35. R32 and R33 name their owning-child checks separately below.
+The root-v49 forward-merge rule cites root Verification v38's `v-merge` as [v49-merge]. The original rows keep their v35 [v-merge] citations.
 The quoted procedure lead-in preserves the check identity. Read the full check for its cases and negative control.
 A row above that marks an omitted case does not claim that this approved procedure proves that case.
 
@@ -2640,6 +2746,27 @@ No merged enforcement, active setting or completed result is asserted.
 | [c-issue-create-clients] | Before merge, from the first head that lets a real client request or grant the scope, and at the complete implementation carrier head: real sign-in consent; agent-token mint, edit, removal and restoration; Settings saves; refused read-plus-`issue-create` mints; P0, token-mint and read-only limits; old clients with enforcement off; eight negative controls. |
 | [c-issue-create-rollout] | After deployment and activation: released commits and applies in the approved order before the enforcement apply; each controller's account and broker entry; unmarked issue-pod entries; deployed owner, phase-worker and controller instructions; child-view selection without either scope before enforcement; the broker production script where a broker program changed; four planted development faults. |
 
+Verification v41 of dispatch://INFRA-4117 holds two additional procedures that serve R33.
+Its served content SHA-256 is `ed4d8110fda18018170978a2e0cd351a5ebdf6c523239fd179bebe7a76a91f83`; the scope below is from its v41 text.
+No implementation, deployment, active setting or completed result is asserted.
+
+| Agreed check | Approved proof scope |
+| --- | --- |
+| [c-controller-exchange] | Before merge, at the head that adds the daemon's controller-only exchange setting, at each later head that changes it, and at the complete implementation carrier head: in the repository's kind sandbox, the daemon with the Kubernetes runtime, a real broker and a real Dispatch, in five configurations of `exchange_audience`, `dispatch_token_broker` and the setting; each pod's service account and projected token audiences; the kind, owner, service, session, project, project scope and scopes of the credential that the controller, an issue-pod role and the daemon present, never its value; in configuration (3), the controller's credential after a resume and after a replacement; two configs that the daemon must refuse at load; four negative controls. |
+| [c-issue-create-other-writes] | Before merge, at the complete implementation carrier head and before `DISPATCH_ISSUE_CREATE_SCOPE` turns on in any deployment: a real Dispatch and broker with a development database and the setting on; a Legion role's broker credential that holds neither `person` nor `issue-create`; a create on both issue APIs, and a comment and an ask on both API versions of an existing issue; the issue list, comments and asks after each request; two negative controls. |
+
+### Forward-merge verification at root v49
+
+[v49-merge] is the `v-merge` check of root Verification v38, dispatch://INFRA-3570/artifact/verification-md@v38.
+Its served approved content SHA-256 is `84e171bb16e4a4401596b1e4bf1ba0d4b8abea1158b332ec192bd1058615a312`.
+It serves `b-w-merge`, `b-w-retro-merge` and `b-w-change` of dispatch://INFRA-3570/spec.
+The original rows keep their [v-merge] citations of Verification v35; the `V49` rows cite [v49-merge].
+No run, pass or merged implementation of it is claimed.
+
+| Agreed check | Approved proof scope |
+| --- | --- |
+| [v49-merge] | Before merge: a whole-daemon test with the fake runtime, a real git repository and a fake GitHub, in seven runs. Its third run has the fake GitHub refuse one merge, and its fourth run has the fake GitHub require a review. Its fifth run merges a task forward after main moved and the task's last step passed, in four cases: no conflict; a conflict whose resolution leaves the task's own change as it was; a conflict whose resolution changes the behavior of the task's own change and an input of a check of the task that no CI job runs; and no conflict, with a merge commit that also edits a file of the task, so that its tree differs from the clean merge of its parents. Its seventh run has the merger take a needed task's new head while a task waits at its merge. Seven negative controls, each alone; three concern the merge rules above: a review of the merged-forward head asked of the reviewer must fail cases one to three, the edited merge of case four taken as a forward merge must fail case four, and no run again of a stale step at the merge must fail the seventh run. Its text names no parent count or parent order, and it has no case of a commit that merges nothing or of a merge of more than two parents. |
+
 
 [v-steps]: dispatch://INFRA-3570/artifact/verification-md@v35#b-v-steps
 [v-return]: dispatch://INFRA-3570/artifact/verification-md@v35#b-v-return
@@ -2691,6 +2818,9 @@ No merged enforcement, active setting or completed result is asserted.
 [c-issue-create-receiver]: dispatch://INFRA-4117/artifact/verification-md#b-c-issue-create-receiver@v39
 [c-issue-create-clients]: dispatch://INFRA-4117/artifact/verification-md#b-c-issue-create-clients@v39
 [c-issue-create-rollout]: dispatch://INFRA-4117/artifact/verification-md#b-c-issue-create-rollout@v39
+[c-controller-exchange]: dispatch://INFRA-4117/artifact/verification-md#b-c-controller-exchange@v41
+[c-issue-create-other-writes]: dispatch://INFRA-4117/artifact/verification-md#b-c-issue-create-other-writes@v41
+[v49-merge]: dispatch://INFRA-3570/artifact/verification-md@v38#b-v-merge
 
 
 ## Historical results
@@ -2834,7 +2964,7 @@ the guards, so that a state where nothing can happen is visible to an invariant.
 
 ##### The approved text
 
-`plan_form.isV40` and `workflow.v40` take their names from root spec version 40 and identify `approved`, which states root spec version 48.
+`plan_form.isV40` and `workflow.v40` take their names from root spec version 40 and identify `approved`, which states root spec version 49.
 `v40Rule` applies its rules unless a test drops one.
 The `v-`, `v2-`, `v3-` and `v4-` prefixes are retained rule names, not runtime variants.
 `v37` is a test-only text in `workflow_test.qnt` for findings 1 to 7.

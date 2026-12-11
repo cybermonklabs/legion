@@ -1,5 +1,5 @@
 // The fast check's module (R4 of the issue's spec; README.md, "Run it"): the approved text, which states
-// dispatch://INFRA-3570/spec at version 48, every move of Legion to quiescence (REDUCE, with the scope `all`:
+// dispatch://INFRA-3570/spec at version 49, every move of Legion to quiescence (REDUCE, with the scope `all`:
 // REDUCE_ALL), the setups of examples.qnt (FIXTURES and WITNESSES) with their own bounds, and the corpus plan
 // INFRA-1232 normal with one failed report per step and no other act of the environment or the owner. It drops no
 // fault (DROP and FOCUS ""). TLC runs each module alone in its file: `quint verify` writes the types of every module
