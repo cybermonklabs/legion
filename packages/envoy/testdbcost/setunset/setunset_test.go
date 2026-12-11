@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
+	_ "github.com/sjawhar/envoy/testdbcost"
 )
 
 // Diagnostic labels and the existing bound for closing every proxy connection.
@@ -23,8 +24,8 @@ const (
 	connectionsBound = time.Minute
 )
 
-// serverEnv names the server the harness's own tests send statements to. They make no database
-// there: each works in a temporary table of its own session.
+// serverEnv names the server the harness's own tests send statements to. They create no database
+// or temporary table there: they send read-only SELECT queries and sessions refused after sign-in.
 const serverEnv = "DISPATCH_TEST_DATABASE_URL"
 
 // serverAddress is the host:port of the server serverEnv names, and its URL, skipping t where the
