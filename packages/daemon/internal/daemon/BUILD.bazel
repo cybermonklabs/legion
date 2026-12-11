@@ -391,6 +391,7 @@ go_test(
         "dispatch_broker_live_test.go",
         "dispatch_copy_refill_test.go",
         "dispatch_copy_test.go",
+        "dispatch_status_write_fixture_test.go",
         "dispatchcredential_test.go",
         "document_versions_scratch_dispatch_test.go",
         "done_by_checks_rig_test.go",

@@ -3,7 +3,6 @@
 package daemon
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -118,9 +117,10 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*
 	defer releaseDelivery()
 	var historyReads atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues/"+blocker+"/events" {
+		if req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues/"+blocker+"/events" && !req.URL.Query().Has("ids") {
 			// The unrecorded labelled triage root's label-setter read is in preparation,
 			// outside ApplyFact and its advisory lock. It cannot prevent the independent close.
+			// The intake's read-back of the event by its id comes before it and passes.
 			select {
 			case deliveryBlocked <- struct{}{}:
 			default:
@@ -147,16 +147,12 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*
 		// This is a different root, absent from the project listing. Its real envelope keeps
 		// the consumer behind the target without delivering the child's history-only change.
 		subject := "notifications.dispatch.issue." + blocker + ".issue.updated"
-		raw, err := json.Marshal(map[string]any{
-			"id": 1, "issue_key": blocker, "project": r.cfg.Project, "seq": 1, "type": "issue.updated",
+		r.publishDispatch(subject, map[string]any{
+			"issue_key": blocker, "project": r.cfg.Project, "seq": 1, "type": "issue.updated",
 			"actor": map[string]string{"kind": "session", "id": "unrelated-session"}, "notify": true,
 			"payload": map[string]any{"key": blocker, "status": "triage", "title": blocker, "rank": "Z",
 				"labels": []string{"legion"}, "resolved_repo": liveRepo, "changed": []string{"labels"}},
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.publish(subject, "dispatch", "held-listing-delivery", string(raw))
 		stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
 		if err != nil {
 			t.Fatal(err)

@@ -271,16 +271,17 @@ func (r *parentWaitsCloseLive) retainedStatus(status string, marked bool) liveDi
 	return liveDispatchEvent{}
 }
 
+// publishRetained publishes event, one the board retained of the child, as Dispatch's publisher
+// does: stored under the board's next event id first (publishDispatch), so the intake's read-back
+// of it by that id finds the event it delivers.
 func (r *parentWaitsCloseLive) publishRetained(event liveDispatchEvent) {
 	r.t.Helper()
-	var envelope struct {
-		Type string `json:"type"`
-	}
-	if err := json.Unmarshal(event.raw, &envelope); err != nil {
+	var stored map[string]any
+	if err := json.Unmarshal(event.raw, &stored); err != nil {
 		r.t.Fatal(err)
 	}
-	id := r.publish("notifications.dispatch.issue."+r.child+"."+envelope.Type, "dispatch",
-		fmt.Sprintf("retained-%s-%d", r.child, event.seq), string(event.raw))
+	kind, _ := stored["type"].(string)
+	id := r.publishDispatch("notifications.dispatch.issue."+r.child+"."+kind, stored)
 	testwait.Eventually(r.t, "the native retained Dispatch event to apply", func() bool {
 		var applied bool
 		if err := r.st.Pool().QueryRow(context.Background(), "select exists(select 1 from processed_events where source = 'dispatch' and event_id = $1)", id).Scan(&applied); err != nil {
@@ -288,7 +289,7 @@ func (r *parentWaitsCloseLive) publishRetained(event liveDispatchEvent) {
 		}
 		return applied
 	})
-	r.note("native event applied: %s at %d", envelope.Type, event.seq)
+	r.note("native event applied: %s at %d", kind, event.seq)
 }
 
 func (r *parentWaitsCloseLive) assertClosedTodoReading(seq int64) {

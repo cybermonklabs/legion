@@ -307,8 +307,8 @@ func (w *workflowRuntime) readBlocker(ctx context.Context, key string, readings 
 // sequence (intake.NewestStatusChange), read here, outside any intake transaction
 // (intake.TodoSource). Each such issue gets one log read for the reading, and no other reading gets
 // one. The workflow judges each source again in the tick's own transaction (workflow's
-// keepStaleTodo), which grants it nothing but the record of the reading with the committed done
-// kept, and only where the source proves the todo the issue's own stale write.
+// keepStaleTodo). It can record the reading with committed done kept only if the newest status
+// change is already applied, or an exact identity proves the issue's own stale next-change write.
 //
 // The read is of the issue's whole log, from sequence 0 through its current end, paged by the
 // client (dispatch.Client.EventsAfter), unlike the boot listing's read after the record's applied
@@ -395,7 +395,7 @@ func (w *workflowRuntime) todoReadingSource(reading intake.DispatchIssue, after 
 		if err != nil {
 			return nil, err
 		}
-		if mark.Seq > after && slices.ContainsFunc(unread, func(field string) bool { return strings.HasPrefix(field, "external_links ") }) {
+		if mark.Seq > after && slices.ContainsFunc(unread, func(field string) bool { return strings.HasPrefix(field, intake.UnreadExternalLinksPrefix) }) {
 			return nil, fmt.Errorf("the event of %s at %d names unreadable links", reading.Key, mark.Seq)
 		}
 		if fact, ok := decoded.(intake.DispatchIssue); ok {

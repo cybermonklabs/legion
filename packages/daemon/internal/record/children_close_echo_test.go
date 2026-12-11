@@ -45,14 +45,15 @@ func TestACommittedChildCloseCountsBeforeItsDispatchEcho(t *testing.T) {
 	}
 }
 
-// A newer mirrored todo is no phase echo. The one todo the daemon writes to an issue it closed is
-// the marked write that starts the issue's next change, and only the controller turn's read of the
-// issue's event log tells that stale write from a reopen (workflow's keepStaleTodo), which then
-// records the reading, so the row is no longer newer than the record. Until the record takes it, a
-// newer todo holds a member's parent whatever Dispatch status the record last applied: before the
-// close echo, after it, and over a todo the record already applied, which the record alone would
-// close as no newer status (closedByRecord). A child that is a tree of its own is read by its own
-// record, and a todo at or below the record's sequence holds nothing.
+// A newer mirrored todo is no phase echo. The controller uses the issue's event log to distinguish
+// a stale marked next-change todo from a genuine newer todo (workflow's keepStaleTodo).
+// A consumed source or an exact write identity proving the next change ended before the close
+// lets it record the reading with committed done kept, so the row is no longer newer than the record.
+// A daemon actor alone proves nothing: rerun_child also writes an unmarked todo.
+// Until the record takes it, a newer todo holds a member's parent whatever Dispatch status the
+// record last applied: before the close echo, after it, and over a todo the record already applied,
+// which the record alone would close as no newer status (closedByRecord). A child that is a tree
+// of its own is read by its own record, and a todo at or below the record's sequence holds nothing.
 func TestANewerTodoOfAClosedMemberHoldsItsParentUntilItsRecordTakesIt(t *testing.T) {
 	const parent, child = "LEGION-770", "LEGION-771"
 	for _, tc := range []struct {
