@@ -11,8 +11,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPost, Pattern: "/me/agent-tokens", Auth: authAny, Versions: onlyV2,
 		CreatesCredential: true,
 		Description: "Mint a personal agent token: scopes is the set the new token holds, defaulting " +
-			"to every scope the caller's own credential holds but p0 and issue-create, which a token holds only where the body names " +
-			"it, and [] is a token that holds none. A blank name is 400 " +
+			"to every scope the caller's own credential holds but p0 and issue-create; a token holds p0 only where " +
+			"the body names it, and no mint gives issue-create. [] is a token that holds none. A blank name is 400 " +
 			"AGENT_TOKEN_INPUT. Read alone or with person mints a read-only token. An unknown scope, approve without " +
 			"person, or read with approve or p0 is 400 TOKEN_SCOPES_INPUT. Except for read, a scope the caller does not " +
 			"hold itself, p0 among them, is 403 OAUTH_SCOPE_REQUIRED. expires_at, an RFC 3339 time, is when the " +
