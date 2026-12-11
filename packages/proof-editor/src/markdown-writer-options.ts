@@ -5,12 +5,13 @@
  * Strong, emphasis and delete marks containing only spaces or tabs write character references,
  * with neighbouring characters encoded where needed. Around such a strong or emphasis mark, the
  * strong and emphasis siblings are regrouped and their delimiters chosen so that no two delimiter
- * runs merge (`attentionDelimiters`): touching marks of one type may become one mark, and a word
- * mark there may take a different delimiter. A word mark whose delimiter cannot open or close
- * where it stands takes the standard handler's flanking encoding; other word marks keep their
- * previous handlers (Milkdown's in the live editor). The transformer keeps spaces inside every
- * space-only mark, including links and record marks, rather than moving them outside it. Sharing
- * these options keeps both writers from drifting.
+ * runs merge (`attentionDelimiters`), including touching siblings around a nested space-only mark
+ * and the strong and emphasis marks nested in a region's marks: touching marks of one type may
+ * become one mark, and a word mark there may take a different delimiter. A word mark whose
+ * delimiter cannot open or close where it stands takes the standard handler's flanking encoding;
+ * other word marks keep their previous handlers (Milkdown's in the live editor). The transformer
+ * keeps spaces inside every space-only mark, including links and record marks, rather than moving
+ * them outside it. Sharing these options keeps both writers from drifting.
  * A handler given here replaces the one a remark plugin installs for the same node type as an
  * extension of the writer, since remark-stringify's options win over its extensions: the delete
  * wrapper writes every delete through the handler remark-gfm installs
@@ -36,7 +37,6 @@ import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import { hardBreakHandlers, indexIn } from "./hard-break-before-html.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
 
-/** A text of U+0020 spaces or U+0009 tabs alone. */
 const spacesOrTabs = /^[ \t]+$/;
 
 /** The marks written with delimiter runs: strong, emphasis and delete. */
@@ -122,6 +122,16 @@ interface PhrasingNode {
 /** Strong and emphasis: a delimiter run of either merges with a neighbour's of one character. */
 const attentionTypes: Record<string, true> = { strong: true, emphasis: true };
 
+/** A region also needs delimiter selection when one of its word marks holds the space-only mark:
+ *  stored markers can split a continuous outer mark into siblings that the default handler writes
+ *  with one delimiter. */
+function holdsSpaceOnlyAttention(node: PhrasingNode): boolean {
+  return (
+    (attentionTypes[node.type] === true && hasOnlySpaceText(node)) ||
+    node.children?.some(holdsSpaceOnlyAttention) === true
+  );
+}
+
 /** An empty text writes nothing, so it separates no two delimiter runs. */
 function isEmptyText(node: PhrasingNode): boolean {
   return node.type === "text" && node.value === "";
@@ -186,6 +196,8 @@ interface AttentionWriting {
   readonly selected: WeakSet<PhrasingNode>;
   /** Of those, the parents that the first handler call regrouped rather than the root handler. */
   readonly late: WeakSet<PhrasingNode>;
+  /** The marks of regions, whose own strong and emphasis children form regions too. */
+  readonly regionMarks: WeakSet<PhrasingNode>;
 }
 
 /**
@@ -193,11 +205,12 @@ interface AttentionWriting {
  * children and selects their delimiters before any of them is written.
  *
  * A region is a run of strong and emphasis siblings, empty texts between them dropped, that holds
- * a mark of spaces or tabs alone (a space mark); siblings outside a region keep their nodes and
- * delimiters. In a region, touching space marks of one type become one mark, since their merged
- * delimiter run could neither close one nor open the other. Word marks joined by space marks form
- * a chain, and a lone word mark is a chain too. When any word mark's own handler writes `*` first
- * (the standard handlers read the writer's option, Milkdown's the node's marker), or `_` cannot
+ * a mark of spaces or tabs alone (a space mark). A nested space mark also puts touching siblings
+ * in a region. Siblings outside a region keep their nodes and delimiters. In a region, touching
+ * space marks of one type become one mark, since their merged delimiter run could neither close
+ * one nor open the other. Word marks joined by space marks form a chain, and a lone word mark is
+ * a chain too. When any word mark's own handler writes `*` first (the standard handlers read the
+ * writer's option, Milkdown's the node's marker), or `_` cannot
  * open or close one of its word marks at the region's outer text, every word mark of the chain
  * writes `*` and each space mark takes `_`; otherwise the space marks take `*`. Space marks beside
  * no word mark take the writer's option. Two chains meet where two word marks touch. Where those
@@ -205,7 +218,9 @@ interface AttentionWriting {
  * marks with it, since one delimiter run between two words cannot both close the first and open
  * the second wherever punctuation stands on one side of it. Where they are of one type and write
  * one delimiter, they become one mark, which keeps every word under the same marks. Only siblings
- * count: nested bold and italic may share one delimiter run.
+ * count: nested bold and italic may share one delimiter run. Each run of strong and emphasis
+ * children of a region's mark is a region too, whether or not it holds a space mark: a stored `_`
+ * there can stand between letters, where it can neither open nor close.
  *
  * A word mark whose selected delimiter still cannot flank its content takes the standard
  * handler's encoding of the flanking characters, including when punctuation faces an outer
@@ -232,6 +247,7 @@ function attentionDelimiters(handlers: Options["handlers"]) {
         encoded: new WeakSet(),
         selected: new WeakSet(),
         late: new WeakSet(),
+        regionMarks: new WeakSet(),
       };
       writings.set(state, writing);
     }
@@ -346,9 +362,10 @@ function attentionDelimiters(handlers: Options["handlers"]) {
 
   /** Regroups each region of `parent`'s children in place. */
   const selectChildren = (parent: PhrasingNode, state: State, info: Info): void => {
-    const { delimiters, encoded, selected } = writingOf(state);
+    const { delimiters, encoded, regionMarks, selected } = writingOf(state);
     selected.add(parent);
     const children = parent.children ?? [];
+    const inRegion = regionMarks.has(parent);
     let start = 0;
     while (start < children.length) {
       if (attentionTypes[children[start].type] !== true) {
@@ -356,17 +373,26 @@ function attentionDelimiters(handlers: Options["handlers"]) {
         continue;
       }
       let end = start + 1;
-      let spaced = hasOnlySpaceText(children[start]);
+      let spaced = inRegion || hasOnlySpaceText(children[start]);
       for (let at = end; at < children.length; at++) {
         if (attentionTypes[children[at].type] === true) {
           end = at + 1;
           if (hasOnlySpaceText(children[at])) spaced = true;
         } else if (!isEmptyText(children[at])) break;
       }
+      if (!spaced && end > start + 1) {
+        for (let at = start; at < end; at++) {
+          if (holdsSpaceOnlyAttention(children[at])) {
+            spaced = true;
+            break;
+          }
+        }
+      }
       if (!spaced) {
         for (let at = start; at < end; at++) {
           delimiters.delete(children[at]);
           encoded.delete(children[at]);
+          regionMarks.delete(children[at]);
         }
         start = end;
         continue;
@@ -376,6 +402,7 @@ function attentionDelimiters(handlers: Options["handlers"]) {
       const after = attentionEdge(children, end, 1);
       const region = regroup(marks, parent, before, after, state, info);
       children.splice(start, end - start, ...region);
+      for (const mark of region) regionMarks.add(mark);
       start += region.length;
     }
   };

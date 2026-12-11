@@ -3,7 +3,6 @@ import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 
 import { withBlockIdSpec } from "./editor/schema/block-ids";
-import { headingChildrenAsWritten } from "./hard-break-before-html";
 
 /** A remark-stringify `join` rule. */
 type Join = NonNullable<RemarkStringifyOptions["join"]>[number];
@@ -14,15 +13,19 @@ type FlowNode = Parameters<Join>[0];
 /** Whether `node` is a paragraph that the writer writes as nothing. One that holds nothing is: the
  *  preset's paragraph writer writes it so, since the live editor leaves out the preset's
  *  preserved-line plugin (`PRESET_REMARK_PLUGINS` in ./lib.ts) and the headless engine registers
- *  none. So is one that holds hard breaks alone: the writer writes a paragraph's final run of hard
- *  breaks as nothing (./hard-break-before-html.ts), as the Go renderer's `asWritten` drops it
- *  before its list writer asks whether a paragraph is empty. A soft line break (a hard break with
- *  `isInline`) is written as a line ending, so a paragraph holding one is not empty. */
+ *  none. Milkdown's `serializeText` (@milkdown/preset-commonmark) drops the paragraph's last child
+ *  when it is a `hardbreak`, whether `isInline` or not. Earlier soft breaks write line endings,
+ *  while a final run of hard breaks writes nothing (./hard-break-before-html.ts), as the Go
+ *  renderer's `asWritten` drops it before its list writer asks whether a paragraph is empty. */
 function isEmptyParagraph(node: ProseMirrorNode | null | undefined): boolean {
   if (node?.type.name !== "paragraph") return false;
   for (let index = 0; index < node.childCount; index++) {
     const child = node.child(index);
-    if (child.type.name !== "hardbreak" || child.attrs.isInline === true) return false;
+    if (
+      child.type.name !== "hardbreak" ||
+      (child.attrs.isInline === true && index < node.childCount - 1)
+    )
+      return false;
   }
   return true;
 }
@@ -52,22 +55,10 @@ function withoutEmptyParagraph(item: ProseMirrorNode): ProseMirrorNode {
 
 /** Whether `item` is a task that holds another block after a first paragraph written as nothing:
  *  the shape a task takes when its words are deleted, and the shape Tab makes when it moves an
- *  item into such a task. Milkdown's paragraph writer drops its last hard break, even a soft line
- *  break (`serializeText` in @milkdown/preset-commonmark); any earlier soft break writes text,
- *  while hard breaks alone are written as nothing (`isEmptyParagraph`). */
+ *  item into such a task. `isEmptyParagraph` accounts for the last break Milkdown drops and the
+ *  final run of hard breaks the writer omits. */
 function isEmptiedTaskBeforeBlock(item: ProseMirrorNode): boolean {
-  if (item.attrs.checked == null || item.childCount < 2) return false;
-  const first = item.firstChild;
-  if (first?.type.name !== "paragraph") return false;
-  for (let index = 0; index < first.childCount; index++) {
-    const child = first.child(index);
-    if (
-      child.type.name !== "hardbreak" ||
-      (child.attrs.isInline === true && index < first.childCount - 1)
-    )
-      return false;
-  }
-  return true;
+  return item.attrs.checked != null && item.childCount >= 2 && isEmptyParagraph(item.firstChild);
 }
 
 /**
@@ -310,9 +301,9 @@ function holdsBreak(nodes: readonly Phrasing[]): boolean {
 
 /** Whether `node`, a node of the tree Milkdown's serializer hands remark, is a paragraph that the
  *  writer writes as nothing (`isEmptyParagraph` says why): it holds nothing, where Milkdown's
- *  serializer leaves `children` off, or hard breaks alone, which Milkdown writes as `break` nodes,
- *  less the paragraph's last. Milkdown writes a soft line break as a text, so a paragraph holding
- *  one is not empty. */
+ *  serializer leaves `children` off, or hard breaks alone before the root handler takes that run
+ *  off. Milkdown's `serializeText` has already dropped a final `hardbreak`, even a soft break;
+ *  earlier soft breaks reach this tree as text and are not empty. */
 function isEmptyMdastParagraph(
   node:
     | { readonly type: string; readonly children?: readonly { readonly type: string }[] }
@@ -360,13 +351,13 @@ function endsInEmptyItem(block: FlowNode): boolean {
  * line as its own text; a table does not, since after a container its header row reads as one
  * more line of the paragraph the container ends in; a heading does where it is written on one
  * line, holding no hard break after the `root` handler's pass takes its final run off
- * (`headingChildrenAsWritten` in ./hard-break-before-html); and so do a quote, a code block
- * (which remark writes fenced), a rule, a footnote definition and a typed block, whatever they hold.
+ * (./hard-break-before-html); and so do a quote, a code block (which remark writes fenced), a
+ * rule, a footnote definition and a typed block, whatever they hold.
  * It copies `opensAfterBlock` in the Go renderer (render_list_spacing.go) for a quote or a list
  * before `block`, with `opensAfterParagraphAlone`.
  */
 function opensAfterContainer(block: FlowNode): boolean {
-  if (block.type === "heading") return !holdsBreak(headingChildrenAsWritten(block));
+  if (block.type === "heading") return !holdsBreak(block.children ?? []);
   switch (block.type as string) {
     case "list":
     case "blockquote":
@@ -384,8 +375,8 @@ function opensAfterContainer(block: FlowNode): boolean {
  * Whether `block`'s first line, written on the line right after a table's last row, would read
  * back as more of the table rather than as `block`: a paragraph's text, or the text of a heading
  * remark writes setext (a level-one or level-two heading still holding a hard break after the
- * `root` handler's pass takes its final run off, as `headingChildrenAsWritten` reads it), which
- * both readers read as a row; another table's header row, a row too; an ordered list starting past 1, which
+ * `root` handler's pass takes its final run off), which both readers read as a row; another
+ * table's header row, a row too; an ordered list starting past 1, which
  * interrupts no paragraph and which Go's reader refuses there; and a list whose first item holds
  * only an empty paragraph, which remark writes as its marker alone (a task's box left off too),
  * which interrupts no paragraph either.
@@ -403,7 +394,7 @@ function continuesTable(block: FlowNode): boolean {
     case "table":
       return true;
     case "heading":
-      return block.depth <= 2 && holdsBreak(headingChildrenAsWritten(block));
+      return block.depth <= 2 && holdsBreak(block.children ?? []);
     case "list": {
       if (block.ordered && (block.start ?? 1) !== 1) return true;
       const first = block.children[0];
@@ -444,9 +435,9 @@ function continuesTable(block: FlowNode): boolean {
  * Between a quote or a list that ends in a paragraph holding text (`endsInParagraph`) and a block
  * that cannot open on the line right after it (`opensAfterContainer`), it writes one blank line,
  * and one between two quotes.
- * The heading checks in `opensAfterContainer` and `continuesTable` read `headingChildrenAsWritten`:
- * no children where Milkdown leaves them off, and otherwise already without the final run the
- * `root` handler's pass takes off before any block is written.
+ * The heading checks in `opensAfterContainer` and `continuesTable` read the children already
+ * without the final run the `root` handler takes off before any block is written, or none where
+ * Milkdown leaves them off.
  * On the line right after that paragraph, the block's first line would read back as a lazy line of
  * its text (`    > q\n    y` reads back as a quote holding `q y`), and a quote right after a quote
  * would read back as more of it.

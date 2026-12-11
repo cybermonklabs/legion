@@ -934,6 +934,46 @@ for (const [state, seed, make, written, spread] of [
     spread: { holds: (block) => block.type.name === "table", value: spread },
   });
 
+// The paragraph before the sublist writes nothing: Milkdown drops its final soft break, and the
+// writer omits the hard breaks before it. The sublist opens with an empty item, so only the
+// table-adjacent marker-line rule can keep its parent's bare marker off the line after the table.
+for (const [name, inline] of [
+  ["a soft break", [true]],
+  ["hard breaks ending in a soft break", [false, false, true]],
+] as const) {
+  const seed = "- P\n  | a |\n  | - |\n  | b |\n\n  - Z\n\n    -\n    - Kid\n";
+  const written = "* P\n  | a |\n  | - |\n  | b |\n  * *\n    * Kid\n";
+  for (const inQuote of [false, true]) {
+    test(`a table then an item opening with ${name} and a sublist ${inQuote ? "in a quote" : "at the top level"}`, async () => {
+      const engine = await createHeadlessProof();
+      const read = tightRead(engine, inQuote ? quoted(seed) : seed);
+      const at = wordAt(read, "Z");
+      const doc = new Transform(read).replaceWith(
+        at,
+        at + 1,
+        inline.map((isInline) => engine.schema.nodes.hardbreak.create({ isInline }))
+      ).doc;
+      const expected = heldByMarkdown(shapeOf(doc));
+      const check = (saved: string) => {
+        expect(saved).toBe(inQuote ? quoted(written) : written);
+        expect(saved).not.toMatch(/\| b \|\n[> \t]*(?:[*+-]|\d+\.)[ \t]*\n/);
+        const reopened = engine.parseMarkdown(saved);
+        expect(shapeOf(reopened)).toEqual(expected);
+      };
+      check(engine.serializeMarkdown(doc));
+      await withMarksEditor(
+        "",
+        ({ handle, view }) => {
+          handle.setDocumentJSON(doc.toJSON());
+          check(handle.getMarkdown());
+          expect(shapeOf(view.state.doc)).toEqual(shapeOf(doc));
+        },
+        { proofMarks: false }
+      );
+    });
+  }
+}
+
 // A heading's final breaks must not make the default join spread a tight item: the root handler's
 // pass takes them off before any block is written, so the heading is written ATX and opens right
 // after the paragraph. A spread item keeps its blank line.

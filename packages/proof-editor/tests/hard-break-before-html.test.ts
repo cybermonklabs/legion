@@ -1245,6 +1245,54 @@ for (const [name, content] of [
   });
 }
 
+// Different stored markers split the outer emphasis into siblings, even though the default
+// handler writes both with `*`. The nested space-only strong must make the outer siblings part of
+// the delimiter-selection region too, or their delimiter runs can merge and lose both marks.
+for (const [first, second] of [
+  ["*", "_"],
+  ["_", "*"],
+] as const) {
+  for (const space of [" ", "\t"]) {
+    for (const where of ["at the top level", "in a bullet list item", "in a quote"] as const) {
+      test(`both writers preserve a nested ${JSON.stringify(space)} with mixed ${first}/${second} markers ${where}`, async () => {
+        const engine = await createHeadlessProof();
+        const content: DocumentJSON[] = [
+          {
+            type: "text",
+            text: "d",
+            marks: [
+              { type: "strong", attrs: { marker: first } },
+              { type: "emphasis", attrs: { marker: first } },
+            ],
+          },
+          textNode("x", { type: "emphasis", attrs: { marker: first } }),
+          {
+            type: "text",
+            text: space,
+            marks: [
+              { type: "strong", attrs: { marker: second } },
+              { type: "emphasis", attrs: { marker: second } },
+            ],
+          },
+          textNode("!", { type: "emphasis", attrs: { marker: second } }),
+        ];
+        const read = content.map((node) => ({
+          ...node,
+          marks: node.marks?.map(({ type }) => ({ type })),
+        }));
+        const wanted = withoutBlockIds(
+          documentFromJSON(engine.schema, rowTree(engine, where, read)).toJSON()
+        );
+        for (const markdown of await bothWritings(engine, rowTree(engine, where, content))) {
+          expect(
+            withoutBlockIds(engine.parseMarkdown(markdown ?? "").toJSON() as DocumentJSON)
+          ).toEqual(wanted);
+        }
+      });
+    }
+  }
+}
+
 // Emoji at either edge of a word mark must allow that delimiter in both readers, including flags
 // and ZWJ sequences. The Go reader treats them as punctuation; the browser sees a surrogate as a
 // letter. These marks use the standard handler's encoding when a letter stands on the other side.

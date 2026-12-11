@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
+import { toMarkdown } from "mdast-util-to-markdown";
 
+import { hardBreakHandlers } from "../src/hard-break-before-html";
 import { createHeadlessProof } from "../src/lib-headless";
 import { withMarksEditor } from "./marks-editor";
 
@@ -60,4 +62,25 @@ for (const [container, seed] of [
       );
     });
   }
+}
+
+for (const type of ["paragraph", "heading"] as const) {
+  test(`a ${type}'s final break run is read once before writing`, () => {
+    const count = 2_000;
+    let reads = 0;
+    const children = [
+      { type: "text" as const, value: "Zed" },
+      ...Array.from({ length: count }, () => ({
+        get type() {
+          reads++;
+          return "break" as const;
+        },
+      })),
+    ];
+    const block = type === "paragraph" ? { type, children } : { type, depth: 2 as const, children };
+    expect(toMarkdown({ type: "root", children: [block] }, { handlers: hardBreakHandlers })).toBe(
+      type === "paragraph" ? "Zed\n" : "## Zed\n"
+    );
+    expect(reads).toBe(count);
+  });
 }
