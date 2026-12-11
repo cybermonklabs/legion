@@ -16,12 +16,10 @@ const agentMessageKindVersion = 20261203093000
 // failure to read that block names it.
 const agentMessageKindRelease = "the release that adds the outbox kind agent_message"
 
-// 20261203093000 inserts agent_message into outbox_kinds, so the table admits every kind of the
-// outbox lanes but those a later migration inserts (20261204085751's cap_prompt, and
-// pullRequestsByRepositoryKinds, the two reads 20261204192929 inserts), and the foreign key
-// outbox_kind_fkey holds outbox.kind to it.
-// The negative controls are an agent_message row before the migration and a retired kind after it;
-// the foreign key refuses both (SQLSTATE 23503).
+// 20261203093000 inserts agent_message into outbox_kinds, so the table after the migration is the
+// table before it with agent_message added, and the foreign key outbox_kind_fkey holds outbox.kind
+// to it. The negative controls are an agent_message row before the migration and a kind no lane
+// holds after it; the foreign key refuses both (SQLSTATE 23503).
 func TestMigrationOutboxKindAgentMessage(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)

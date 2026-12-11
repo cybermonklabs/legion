@@ -105,16 +105,12 @@ var mainsOutboxKinds = []string{
 	"hook_prompt", "design_gates_publish",
 }
 
-// queueRowOfKind writes one outbox row with an empty payload, using the bare project key for a
-// controller publication and the issue key otherwise. The caller checks whether the kind is
-// accepted or refused.
+// queueRowOfKind writes one outbox row of kind for LEGION-208, with an empty payload, and answers
+// the write's error rather than failing the test: a caller requires either that the outbox's kind
+// check takes the row or that it refuses it.
 func queueRowOfKind(store *Store, kind string) error {
-	issue := "LEGION-208"
-	if kind == "project_controller_publish" {
-		issue = "LEGION"
-	}
 	_, err := store.pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, $2, '{}', 0, now(), '')`, kind, issue)
+		values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind)
 	return err
 }
 

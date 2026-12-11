@@ -11,12 +11,13 @@
 -- does not know. The store held the same list a
 -- second time: the check outbox_kind_check, which each migration that added a kind wrote again
 -- whole, and from 20261203030347_outbox_kinds the table outbox_kinds, the forty-one kinds of that
--- migration, the row of cap_prompt 20261204085751_cap_prompt inserted and the rows of
+-- migration, the row of cap_prompt 20261204085751_cap_prompt inserted, the rows of
 -- pull_request_link_read and pull_request_branch_read
--- 20261204192929_pull_requests_by_repository_and_number inserted, which the foreign key
--- outbox_kind_fkey from outbox.kind refers to. So each new kind took a migration beside its
--- constant. This migration drops the foreign key and then the table: the store takes a row of any
--- kind, and a new kind is its constant, with no migration.
+-- 20261204192929_pull_requests_by_repository_and_number inserted and, on a store that applied
+-- 20261203093000_outbox_kind_agent_message before this migration, its row of agent_message, which
+-- the foreign key outbox_kind_fkey from outbox.kind refers to. So each new kind took a migration
+-- beside its constant. This migration drops the foreign key and then the table: the store takes a
+-- row of any kind, and a new kind is its constant, with no migration.
 --
 -- It rewrites no row, and every row the outbox holds stays. The release before reads neither the
 -- table nor the key, and it queues rows only of its own constants, each a kind the table held, so a
