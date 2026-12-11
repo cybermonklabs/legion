@@ -253,7 +253,7 @@ func (r *parentWaitsCloseLive) retainedStatus(status string, marked bool) liveDi
 	r.t.Helper()
 	r.board.mu.Lock()
 	defer r.board.mu.Unlock()
-	for _, event := range slices.Backward(r.board.events[r.child]) {
+	for _, event := range slices.Backward(r.board.retained[r.child]) {
 		var envelope struct {
 			Payload struct {
 				Status  string `json:"status"`

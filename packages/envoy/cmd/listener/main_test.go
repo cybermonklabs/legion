@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -82,7 +82,7 @@ func TestStartingGate_Open_PassesThrough(t *testing.T) {
 // open gate serves logs nothing.
 func TestStartingGateLogsEachRefusedRequest(t *testing.T) {
 	t.Parallel()
-	var buf bytes.Buffer
+	var buf markedLog
 	gate := newStartingGate("v1", logging.NewWithWriter("test", &buf))
 
 	rr := httptest.NewRecorder()
@@ -127,7 +127,7 @@ func TestStartingGateLogsEachRefusedRequest(t *testing.T) {
 func TestHealthz_Starting_Returns200WithJSON(t *testing.T) {
 	t.Parallel()
 	var state atomic.Pointer[listenerDeps]
-	handler := healthzHandler(&state, nil)
+	handler := healthzHandler(&state, nil, nil)
 
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, httptest.NewRequest("GET", "/healthz", nil))
@@ -177,7 +177,7 @@ func TestFullMux_StartingState(t *testing.T) {
 	var state atomic.Pointer[listenerDeps]
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", healthzHandler(&state, nil))
+	mux.HandleFunc("/healthz", healthzHandler(&state, nil, nil))
 
 	mux.Handle("/v1/", newStartingGate("v1", logging.NewWithWriter("test", io.Discard)))
 
@@ -4389,7 +4389,7 @@ func TestHealthzConsumerLag(t *testing.T) {
 	var state atomic.Pointer[listenerDeps]
 	state.Store(deps)
 	// Reuse one handler so a closure-local cached answer cannot hide behind a new handler.
-	handler := healthzHandler(&state, nil)
+	handler := healthzHandler(&state, nil, nil)
 
 	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
 	defer cancel()
@@ -5075,7 +5075,7 @@ func TestRunSelfHealthMonitor_ExitsAfterThreeRebuildsThatLeaveAFault(t *testing.
 			testwait.Bubble(t, func(t testing.TB) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
-				var logs bytes.Buffer
+				var logs logtest.Buffer
 				var mu sync.Mutex
 				rebuilt := false
 				probe := func() error {
@@ -5154,7 +5154,7 @@ func TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError(t *testing.T) {
 		stuck := errors.New("durable consumer not found")
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		rebuild := func() error {
 			cancel()
 			return fmt.Errorf("rebind durable consumer: %w", context.Canceled)
@@ -5529,7 +5529,7 @@ func TestHealthzAnswersUnhealthyWhileTheInterestWatcherIsDead(t *testing.T) {
 	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: []listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, consumer: "listener-healthz-interest"})
 	get := func() (int, map[string]any) {
 		recorder := httptest.NewRecorder()
-		healthzHandler(&state, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		healthzHandler(&state, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var body map[string]any
 		_ = json.Unmarshal(recorder.Body.Bytes(), &body)
 		return recorder.Code, body

@@ -1,0 +1,5 @@
+# ctl-lane: remove each sentence that tells an implementer when to add the label of a job the repository holds back from pull requests, or to follow the repository's own documents on those jobs and their labels, whoever wrote it.
+drop packages/daemon/internal/prompts/roles/core/implementer.md controls/drops/forward-lane-implementer.txt
+drop skills/legion-worker/references/ci-checks.md controls/drops/forward-lane-ci-checks-rule.txt
+drop skills/legion-worker/references/ci-checks.md controls/drops/forward-lane-ci-checks-name.txt
+drop skills/legion-architect/SKILL.md controls/drops/forward-lane-acceptance.txt

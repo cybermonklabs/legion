@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -63,14 +64,25 @@ func (s pauseState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervis
 	if state.Paused, state.LastPause, err = api.PauseStateTx(ctx, tx, "LEGION", s.now()); err != nil {
 		return api.State{}, nil, err
 	}
-	claims, err := s.store.ClaimsTx(ctx, tx)
+	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, "legion")
 	return state, claims, err
+}
+
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (s pauseState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	return s.State(ctx, tx)
 }
 
 // ObservedState answers the empty state for the observed view: the pause commands read the whole
 // state.
 func (pauseState) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
 	return api.State{}, nil, nil
+}
+
+// Claim is the project's stored claim of token, read through tx from the store State reads the
+// project's claims from.
+func (s pauseState) Claim(ctx context.Context, tx pgx.Tx, token legionclaim.Token) (supervise.Claim, bool, error) {
+	return s.store.ClaimOfProjectTx(ctx, tx, "legion", token)
 }
 
 // pauseCommandDaemon is a daemon of project LEGION as `legion project` and `legion state` reach it:
