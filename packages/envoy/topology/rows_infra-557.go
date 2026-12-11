@@ -14,10 +14,10 @@ const keyedSizingSource = "dispatch://INFRA-7052/artifact/plan-md, s-limits step
 // which each keyed row's sources cite by its item.
 const keyedRowsDecision = "dispatch://INFRA-7052/comment/c4e29965-8206-4afa-9679-7994672ba44f"
 
-// listenerStateCountDecision is that architect's later decision on ListenerStateBucket's keys: one
-// read of the bucket's own subject count bounds them, in place of the lease and ledger counters of
-// the decisions before it.
-const listenerStateCountDecision = "dispatch://INFRA-7052/comment/1130fafc-b6a3-4372-9058-989ed2d847d6"
+// listenerStateNoWriterDecision is that architect's decision 74 (2) on ListenerStateBucket's input
+// while #6206 has not merged: where no code of the build writes the bucket at all, the row states
+// zero keys with that source and keeps the 64 MiB floor, as the task bucket does.
+const listenerStateNoWriterDecision = "dispatch://INFRA-6725/comment/62aaf842-7f7f-404a-93db-a2bb24f1034a (dispatch://INFRA-7052/artifact/plan-md@v126, decision 74 (2))"
 
 // The listener branches whose code writes the listener state and last-seen buckets: INFRA-557's
 // lease, and its Part F, the delivery ledger, the clean-hand-back marks and the last-seen records.
@@ -49,20 +49,18 @@ const maxSessionToken = 128
 // plain put writes with no header (#6206's internal/session/lastseen.go recordSeen).
 var lastSeenRecordBytes = recordBytes(len("$KV."+LastSeenBucket+".seen.")+maxSessionToken, 0, len(`{"at":`)+20+len(`}`))
 
-// listenerStateSizing is ListenerStateBucket's input: every key the bucket keeps, the delivery
-// ledger's keys, the machines' leases and the clean-hand-back marks, counted by one read of the
-// bucket's own subject count, each at the largest record of the three kinds; and the hold barrier.
-// With History 1 and the 20-minute age, that count is every key the bucket keeps
-// (listenerStateCountDecision). Both numbers are owed: the read needs 7 full days of production
-// running #6206's build, and the record size is the row's MaxValueSize, set once #6206 has merged.
-// So the row keeps the 64 MiB floor meanwhile, and its part stops, as decision 48 says.
+// listenerStateSizing is ListenerStateBucket's input: no code of this build writes the bucket, so
+// it holds no key but the hold barrier, as legionTasksSizing (listenerStateNoWriterDecision). Its
+// leases, ledger keys and hand-back marks come with the listener of #6206, which brings their
+// bound when it merges.
 func listenerStateSizing() *Sizing {
+	const none = "no code of this build writes the bucket: no listener opens it yet (internal/bus ListenerStateBucket), so it holds no lease, delivery-ledger key or hand-back mark until " + partFBranch + " merges, which brings their bound (" + listenerStateNoWriterDecision + ")"
 	return &Sizing{
 		Terms: []Term{
 			{
 				What:    "ledger keys, leases and hand-back marks",
-				Size:    Number{Owed: "INFRA-7052: the largest record of the three kinds, the row's MaxValueSize with the key and its headers. MaxValueSize, which the server enforces on every value of the bucket, is the largest lease record a test builds (16 former boots, leaseFormerBootsMax, and the longest instance listenerInstance takes, 63 bytes), rounded up, and comes with that test once " + partFBranch + " has merged (" + keyedRowsDecision + ", item 5; " + listenerStateCountDecision + "). The code at #6206 bounds neither a lease nor a mark: each names the pod's instance, ENVOY_INSTANCE_ID or the host name, which no code there bounds in length (cmd/listener/main.go listenerInstance), and a lease record keeps every JSON key a newer build adds (cmd/listener/lease_record.go leaseRecordKeys), so only the hub's max payload bounds them"},
-				Count:   &Number{Owed: "INFRA-7052: 10 × the 7-day maximum of max by (stream_name) (nats_stream_subject_count{namespace=\"envoy\",stream_name=\"KV_envoy_listener\"}), read once production has run " + partFBranch + "'s build for 7 full days: with History 1 and the 20-minute age (listenerStateMaxAge), that count is every ledger key, lease and hand-back mark the bucket keeps (" + listenerStateCountDecision + ")"},
+				Size:    Number{Value: "0", Source: none},
+				Count:   &Number{Value: "0", Source: none},
 				History: oneRecordPerKey(),
 			},
 			holdBarrier(ListenerStateBucket),
@@ -125,7 +123,7 @@ func rowsINFRA557() []Store {
 			Owner:     "INFRA-557",
 			Writer:    "each machine's listener pods (internal/bus)",
 			WriteRule: "a machine's delivery lease (ListenerLeaseKey), its stopping pods' clean-hand-back marks and its delivery ledger, each expiring with the bucket's TTL",
-			Source:    leaseBranch + ", cmd/listener/lease_bucket.go, ensureAgedBucket and listenerStateMaxAge; the byte limit is Sizing's, and the 64 MiB floor while its key count and its largest record are owed (" + listenerStateCountDecision + ")",
+			Source:    leaseBranch + ", cmd/listener/lease_bucket.go, ensureAgedBucket and listenerStateMaxAge; the byte limit is Sizing's 64 MiB floor, since no code of this build writes the bucket (" + listenerStateNoWriterDecision + ")",
 			Sizing:    listenerStateSizing(),
 		},
 		{

@@ -338,9 +338,8 @@ func newStoreFaults(stores []topology.Store, held map[string]bool, version strin
 // the code's cap on them, each with its source. A number not known yet fails, naming who owes it,
 // and so does a row that states no input. The controls drop the source of the revisions row's
 // rate, as storage-v-bytes' negative control does, the basis of that rate, the source of the cap
-// on the listener state bucket's hold barrier, the code's cap that row states while its keys'
-// count is owed, and the source of the CI events stream's bytes at ten times, and the check names
-// each.
+// on the listener state bucket's hold barrier, and the source of the CI events stream's bytes at
+// ten times, and the check names each.
 func TestEveryNewStoreRowNamesTheSourceOfEachNumber(t *testing.T) {
 	t.Parallel()
 	readings, _ := measured(t)
