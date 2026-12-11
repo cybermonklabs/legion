@@ -767,6 +767,17 @@ harness_test(
     ],
 )
 
+# Job test: the migration lint's file selection and transaction mode (fixture git repositories;
+# a stand-in Squawk).
+harness_test(
+    name = "squawk_migrations_test",
+    src = "squawk-migrations.test.sh",
+    data = [
+        "squawk-migrations.sh",
+        "test-lib.sh",
+    ],
+)
+
 # Job test: the fetch that gives a depth to a shallow checkout alone (fixture git remotes; no
 # GitHub).
 harness_test(
@@ -1075,20 +1086,6 @@ harness_test(
     ],
 )
 
-# Job lint: "Test the citation check". Its last case scans this repository's own .github, whose
-# tokens cite files anywhere in the tree, with the go run and bun run of the scanners beside it, so
-# it runs in the checkout and reads the whole tree, on every change, as lint runs it.
-harness_test(
-    name = "ci_citations_test",
-    src = "ci-citations.test.sh",
-    checkout = True,
-    data = ["//:tree"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
 # Job tooling-checks: every changelog fragment renders (release-push.sh fold-check over the
 # packages .github/changelog-packages lists). Not a harness: the check, over the fragments each
 # listed package's HEAD holds (it lists them with git), so it runs in the checkout. It renders them
@@ -1242,6 +1239,7 @@ exports_files(
 # The scripts a job's steps run and the files they read, which the step targets of
 # //.github/ci/jobs name (each in the data of a job's _steps target), the suites and the scripts
 # the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run,
+# ci_unit_results.py, which the native stable-proof jobs of envoy-go-build and envoy-infra-build run,
 # go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
 # ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
 exports_files(
@@ -1267,6 +1265,7 @@ exports_files(
         "ci_images.py",
         "ci_ok_classes.py",
         "ci_router_outputs.py",
+        "ci_unit_results.py",
         "disk_watch.py",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
