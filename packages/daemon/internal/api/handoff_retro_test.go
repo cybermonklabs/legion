@@ -432,7 +432,7 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 	if got := c.ServingRetro(); got != supervise.RetroRun(run) {
 		t.Fatalf("with the returned phase's task queued the claim serves retro run %d, want run %d", got, run)
 	}
-	if serving, entry := c.ServingAt(run, phase.Implementing); serving != run || entry != 1 {
+	if serving, entry := c.ServingAt(run, phase.Implementing, claim.RoleImplementer); serving != run || entry != 1 {
 		t.Fatalf("the claim serves run %d entry %d, want run %d entry 1: the unread task must not supply its entry", serving, entry, run)
 	}
 	reported := len(facts.recorded())
