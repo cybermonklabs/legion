@@ -23,9 +23,9 @@
 #     or `api.github.com` is never taken for a login's word, and the `<login>` of a clone URL's
 #     `<login>.git` is.
 #   - Hosts: the host of each URL (`<scheme>://<host>`, and `ssh://git@<host>` with its `git@`
-#     kept) in any string becomes `example.invalid`, its scheme, port, path and query kept, and
-#     so does the host of a `git@<host>:<path>` address and of GitHub's SSH address for an
-#     organization, `org-<digits>@<host>:<path>`, its user kept.
+#     kept) in any string becomes `example.invalid`, with its scheme and port kept, and so
+#     does the host of a `git@<host>:<path>` or `org-<digits>@<host>:<path>` address.
+#     Ids in the path, query and organization's user follow the id rules below.
 #   - Emails: an email address in any string, a whole `email` value or a word in a text, becomes
 #     `<scrubbed login>@example.invalid`. Its login is the one the body already maps the local
 #     part to (less a `<digits>+` prefix and `[bot]` suffix, as in

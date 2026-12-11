@@ -81,7 +81,8 @@ Each `login` and `username` value becomes `scrubbed-login-<n>` (a `[bot]` suffix
 word of another string that is such a login, in any letter case, becomes the same value; a login
 before `.git` (`<login>.git` in a clone URL) is such a word. Each URL's host, and the host of each
 git address (`git@<host>:`, `ssh://git@<host>` and an organization's `org-<digits>@<host>:`), becomes
-`example.invalid`, its user kept, and each email becomes `<scrubbed login>@example.invalid`.
+`example.invalid`, with `git@` kept and the organization's id mapped as below.
+Each email becomes `<scrubbed login>@example.invalid`.
 A GitHub noreply email, including `<digits>+<login>[bot]@users.noreply.github.com`, reuses the
 login's number without its numeric prefix or `[bot]` suffix.
 Each number under an `id` or `*_id` key becomes `1000000 + <n>`, and each string under a `node_id` or

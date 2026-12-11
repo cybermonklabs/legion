@@ -26,6 +26,9 @@ body: |-
   Refusals hide URL userinfo and token-shaped values, and the input scan accepts
   scrubbed URLs next to punctuation. Vendored octokit examples and schemas
   include their upstream MIT notices.
+  The fixture scrub maps identifiers inside URL paths, queries and address
+  users consistently, preserves non-identifier numeric contexts and refuses
+  ambiguous numbers or collisions in consumer fields.
 time: 2026-12-11T08:17:40Z
 custom:
     Issue: webhook-corpus
