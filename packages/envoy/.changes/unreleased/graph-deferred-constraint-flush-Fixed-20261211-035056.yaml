@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Opened Dispatch graph transactions finish BeforeCommit, flush current schema-qualified
+  deferred constraint groups on trigger relations already locked by their backend, then seal
+  immediately before COMMIT or PREPARE TRANSACTION on the same pinned connection.
+  Cascading tails flush newly reached groups before sealing without repeating groups already
+  made immediate. Empty lists send no SET CONSTRAINTS, and the graph-close group stays deferred.
+  Discovery or flush errors roll back all work and retain named, inspectable database errors.
+  Transactions that never open a graph identity keep their existing commit path without catalog
+  discovery. The graph close remains inert and publishes no position, tuple link or head revision.
+time: 2026-12-11T03:50:56Z
+custom:
+  Issue: INFRA-8072

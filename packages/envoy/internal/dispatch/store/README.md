@@ -129,8 +129,15 @@ Issue creation declares its new spec exclusive before its inline node batch, so 
 The publisher's outcome and fallback records, and the role and session backfills, each send their arms on a batch inside one pool transaction.
 They retain their existing non-opening behavior until enabled.
 
-Only `trackedTx`'s commit path seals an opened identity, after every `BeforeCommit` statement and immediately before `COMMIT`.
-`PrepareTransaction(ctx, tx, gid)` is the prepared-transaction test helper: it takes those same steps immediately before `PREPARE TRANSACTION`.
+An opened identity's commit path finishes every `BeforeCommit` statement, then discovers and flushes the current catalog's distinct schema-qualified deferrable constraint groups on trigger relations already locked by that backend in that database.
+Discovery and `SET CONSTRAINTS` use the same pinned native transaction as the writes.
+Both identifiers are quoted; an empty list sends no `SET`, and the graph-close group is never selected.
+A tail may reach another trigger relation, so discovery continues until every newly reached group has been made immediate once; already-immediate groups need no second flush.
+Discovery or flush failure rolls back the whole transaction and retains the inspectable database error.
+Deferred graph work must stay inside the declared plan; an omitted node is refused, not locked late.
+Only `trackedTx`'s commit path then seals the identity, immediately before `COMMIT`.
+`BeforeCommit` may open the identity itself; a transaction that never opens one pays no catalog discovery or flush.
+`PrepareTransaction(ctx, tx, gid)` is the prepared-transaction test helper: it takes this same sequence immediately before `PREPARE TRANSACTION`.
 A rollback never seals.
 Ordinary batches never seal.
 The close remains inert, so these commits allocate no position, publish no head revision and link no tuple or event.
@@ -150,6 +157,12 @@ The consumer invariants are in `graphstore/transaction_plan_test.go`.
 The real-ledger identity proof is `docs#TestLedgerBatchesShareIdentity`; it stays outside graphstore's test binary so that importing the document service does not change that binary's closed read-registry fixture.
 `store#TestOnlyTheCommitPathsSealAGraphTransaction` inventories Go and SQL seal callers and rejects sender aliases; it walks packages/envoy and opens no database, so it runs with the module's tree among the store's module-wide source guards (`store_source_guards_test`), and refuses a tree in which it does not find the seal's one Go definition, Go sender and SQL definition.
 `store#TestTheCommitPathsSealLastBeforeCommitOrPrepare` traces the real driver's commit, `pgx.BeginFunc`, prepare, rollback, failed `BeforeCommit` and no-open paths against a database.
+`store#TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition` supplies the deferred-tail and actual-group schedules using real PostgreSQL triggers, row-lock observations and graph effects.
+These store rows prove tail/flush/last-work/seal ordering and non-publication against the inert close, not the active close's position or link ordering.
+`store#TestDeferredFlushControlsRejectSemanticFaults` runs the omitted-flush, late-flush, omitted-group, stale-list, graph-close and empty-list ALL controls at the native driver boundary.
+`store#TestDeferredFlushRollsBackAnErrorOrAnOmittedDeclaredNode` requires atomic rollback before the seal.
+`store#TestDeferredFlushReachesNewTriggerRelationsBeforeSealing` covers cascading tails and an identity opened by `BeforeCommit`, through COMMIT and PREPARE.
+`store#TestDeferredFlushDiscoveryFailureRollsBackBeforeSealing` retains both named and inspectable errors from a failed catalog read.
 
 `InstrumentTransactionForTest` instruments only a fresh top-level pool transaction, before any statement, raw connection escape or graph enabling.
 It replaces only the private driver delegate; the caller keeps the same tracked transaction, graph state, `BeforeCommit` step, hold and commit-only seal.

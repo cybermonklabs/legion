@@ -14,10 +14,10 @@ import (
 // A graph transaction is a transaction of this pool that writes the node and tuple store under
 // one identity (graph_tx_open, migration 20261210183000_graph_transaction_protocol): it takes
 // every document gate it plans, one at a time in document-id byte order, then every node head
-// it plans in (kind, id) byte order, and records one graph_transactions row. Its commit path
-// seals it (graph_tx_seal) as the last statement before COMMIT, so the deferred close
-// (graph_tx_close) finds the seal and passes; a close fired before then, by SET CONSTRAINTS,
-// refuses the whole transaction.
+// it plans in (kind, id) byte order, and records one graph_transactions row. After BeforeCommit,
+// its commit path flushes current deferred constraint groups on already-locked trigger relations,
+// then seals (graph_tx_seal) as the last statement before COMMIT. The deferred close
+// (graph_tx_close) finds that seal; a close fired before then refuses the whole transaction.
 //
 // The pool wraps every transaction it begins (trackedTx), since it cannot know at begin whether
 // a transaction will open. A transaction opens only once a writer names its typed writer
@@ -429,6 +429,63 @@ func graphPrefix(tx pgx.Tx, registration graphRegistration) (*pgx.QueuedQuery, e
 	return tracked.graph.lock(registration)
 }
 
+// flushGraphConstraints drains the current catalog's groups on this backend's held trigger
+// relations. A tail can reach another relation, so discovery continues until no new group is
+// found. Each schema/name group is made immediate once: later writes to it then fire immediately.
+// The graph-close group stays deferred until the commit path has sealed the transaction.
+func (t *trackedTx) flushGraphConstraints(ctx context.Context) error {
+	if t.graph.identity == "" {
+		return nil
+	}
+	type constraintGroup struct{ schema, name string }
+	var flushed map[constraintGroup]struct{}
+	for {
+		rows, err := t.Tx.Query(ctx, `
+			select distinct n.nspname, c.conname
+			from pg_catalog.pg_constraint c
+			join pg_catalog.pg_namespace n on n.oid = c.connamespace
+			join pg_catalog.pg_trigger tr on tr.tgconstraint = c.oid
+			join pg_catalog.pg_locks l on l.relation = tr.tgrelid
+			where c.condeferrable
+			  and l.locktype = 'relation' and l.granted
+			  and l.pid = pg_catalog.pg_backend_pid()
+			  and l.database = (select d.oid from pg_catalog.pg_database d
+			                    where d.datname = pg_catalog.current_database())
+			  and not (n.nspname = 'public' and c.conname = 'graph_transactions_close')
+			order by n.nspname, c.conname`)
+		if err != nil {
+			return fmt.Errorf("discover deferred graph constraint groups: %w", classifyGraphError(err))
+		}
+		var statement strings.Builder
+		var group constraintGroup
+		if _, err := pgx.ForEachRow(rows, []any{&group.schema, &group.name}, func() error {
+			if _, done := flushed[group]; done {
+				return nil
+			}
+			if flushed == nil {
+				flushed = make(map[constraintGroup]struct{})
+			}
+			flushed[group] = struct{}{}
+			if statement.Len() == 0 {
+				statement.WriteString("set constraints ")
+			} else {
+				statement.WriteString(", ")
+			}
+			statement.WriteString(pgx.Identifier{group.schema, group.name}.Sanitize())
+			return nil
+		}); err != nil {
+			return fmt.Errorf("read deferred graph constraint groups: %w", classifyGraphError(err))
+		}
+		if statement.Len() == 0 {
+			return nil
+		}
+		statement.WriteString(" immediate")
+		if _, err := t.Tx.Exec(ctx, statement.String()); err != nil {
+			return fmt.Errorf("flush deferred graph constraint groups: %w", classifyGraphError(err))
+		}
+	}
+}
+
 // classifyGraphError names a database refusal of the protocol by its Go error, keeping the
 // database error beside it: the close fired before the seal (P0001, with the close's own
 // message), a batch on a sealed transaction (GX010) and an open inside a savepoint (GX004). Any
@@ -540,11 +597,11 @@ func (t *savepointTx) Prepare(ctx context.Context, name, sql string) (*pgconn.St
 }
 
 // PrepareTransaction prepares tx for a two-phase commit under gid (PREPARE TRANSACTION), for a
-// test that holds a transaction prepared: the prepared-transaction counterpart of Commit, which
-// seals an open graph transaction as the last statement before the PREPARE, as Commit seals it
-// before COMMIT, so its close passes at COMMIT PREPARED. tx must be one this pool began; the
-// caller rolls it back as usual, which clears its hold, and resolves the prepared transaction
-// with COMMIT PREPARED or ROLLBACK PREPARED.
+// test that holds a transaction prepared. Like Commit, it finishes BeforeCommit, flushes deferred
+// constraint groups and seals an opened graph identity immediately before PREPARE, so its close
+// passes at COMMIT PREPARED. tx must be one this pool began; the caller rolls it back as usual,
+// which clears its hold, and resolves the prepared transaction with COMMIT PREPARED or ROLLBACK
+// PREPARED.
 func PrepareTransaction(ctx context.Context, tx pgx.Tx, gid string) error {
 	tracked, place := graphPlaceOf(tx)
 	switch place {

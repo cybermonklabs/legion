@@ -1404,11 +1404,11 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 }
 
 // trackedTx is every transaction this pool begins. It clears the caller's mark however the
-// transaction ends, takes the caller's BeforeCommit step before it commits, and, for a graph
-// transaction that opened (graphState), seals it after that step as the last statement before
-// COMMIT. Callers commit and then run a deferred rollback; the release absorbs that second call.
+// transaction ends and takes the caller's BeforeCommit step before it commits. For an opened
+// graph identity, it then flushes deferred constraint groups and seals as the last statement
+// before COMMIT. Callers commit and then run a deferred rollback; the release absorbs that call.
 // Each part may be absent: a context the pool does not track has no mark, one with no step
-// commits with none, and a transaction that never opened is never sealed. A rollback never seals.
+// commits with none, and a transaction that never opened sends neither a flush nor a seal.
 type trackedTx struct {
 	pgx.Tx
 	release      func()
@@ -1422,10 +1422,10 @@ type trackedTx struct {
 	sent bool
 }
 
-// Commit takes the BeforeCommit step, then seals an opened graph transaction, then commits. A
-// transaction that has already failed takes neither and is not sealed: pgx answers its commit
-// with its own rollback error. A step or a seal that fails rolls the transaction back, and Commit
-// returns that failure.
+// Commit takes the BeforeCommit step, flushes an opened graph transaction's deferred constraint
+// groups, seals it, then commits. A transaction that has already failed takes none of these:
+// pgx answers its commit with its own rollback error. A step, discovery, flush or seal failure
+// rolls the transaction back, and Commit returns that failure.
 func (t *trackedTx) Commit(ctx context.Context) error {
 	defer t.end()
 	t.sent = true
@@ -1435,8 +1435,8 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 	return t.Tx.Commit(ctx)
 }
 
-// prepareCommit is the common commit and prepared-transaction path. Its seal follows every
-// BeforeCommit statement, including a graph batch the step itself sends.
+// prepareCommit is the common commit and prepared-transaction path. Deferred tails finish
+// after BeforeCommit, which may itself open the graph identity, and before the final seal.
 func (t *trackedTx) prepareCommit(ctx context.Context) error {
 	if (t.beforeCommit != nil || t.graph.identity != "") && t.Tx.Conn().PgConn().TxStatus() == 'T' {
 		if t.beforeCommit != nil {
@@ -1444,6 +1444,10 @@ func (t *trackedTx) prepareCommit(ctx context.Context) error {
 				_ = t.Tx.Rollback(ctx)
 				return err
 			}
+		}
+		if err := t.flushGraphConstraints(ctx); err != nil {
+			_ = t.Tx.Rollback(ctx)
+			return err
 		}
 		if err := t.sealGraphTransaction(ctx); err != nil {
 			_ = t.Tx.Rollback(ctx)
