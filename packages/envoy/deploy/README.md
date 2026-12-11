@@ -449,11 +449,7 @@ With a nonempty `DISPATCH_APP_CLIENT_ID`, Dispatch ignores `app.json` and runs w
 Compose passes `DISPATCH_SIGNIN_*`, `DISPATCH_IDENTITY_HEADER_TRUSTED`, `DISPATCH_NATS_DISABLED` and `ENVOY_TOKEN` without requiring a value or setting a nonempty default.
 See the configuration reference for what Dispatch does with these settings.
 
-Behind the NATS auth service, also pass `ENVOY_STREAMS_OPERATOR_MADE=1` to Dispatch.
-Its start reads `ENVOY_NOTIFICATIONS` and its webhook redelivery bucket and makes or raises neither, and runs no keeper.
-A missing notification stream fails the reconnect hook, which runs again; a missing redelivery bucket fails the sweep's open, which the next sweep tries again.
-Each names the stream and `envoy-infra streams update`.
-Unset or `0` keeps the create-and-reconcile behavior.
+[Running Dispatch](../../../docs/site/src/content/docs/dispatch/running-dispatch.md) describes Dispatch's NATS stream modes, provisioning order and missing-stream behavior.
 
 The Dispatch signing material is a named volume; the database is external.
 

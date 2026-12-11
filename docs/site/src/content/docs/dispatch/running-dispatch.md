@@ -58,16 +58,32 @@ A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet side
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
 handed each server's host name unresolved.
-Dispatch's server creates and updates the `ENVOY_NOTIFICATIONS` stream as the Envoy listener
-does, so give it the listener's `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES`
-([Running the listener](/legion/dispatch/envoy/#running-the-listener)): it creates the stream and
-its webhook redelivery bucket with that many copies, raises one it finds with fewer, raises a
-smaller byte limit, or none, to its own, never lowers either, and with no byte limit of its own
-keeps the one the stream has. The stream holds the most copies and the largest limit any Envoy
-program of the deployment carries, so a clustered deployment sets both alike in every listener and
-in Dispatch's server. Like the listener, it reads the stream again every 30 seconds and raises
-copies and a limit a start with other settings lowered
+
+With `ENVOY_STREAMS_OPERATOR_MADE` unset or `0` (the default), Dispatch creates and reconciles
+`ENVOY_NOTIFICATIONS` as the Envoy listener does.
+The webhook redelivery sweep opens or creates its bucket on its first connected sweep, not during boot.
+Give Dispatch the listener's `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES`
+([Running the listener](/legion/dispatch/envoy/#running-the-listener)).
+It creates the stream and bucket at that replica count and raises either when it finds fewer copies.
+For `ENVOY_NOTIFICATIONS`, a set byte limit raises a smaller limit, or none, to its value.
+With no byte limit set, Dispatch creates the stream with no byte limit and keeps the limit an existing stream has.
+A start never writes fewer copies or a smaller limit than it reads, but a concurrent start with other settings can overwrite a raise.
+Every 30 seconds, the client's keeper restores the stream's copies and configured byte limit and raises the redelivery bucket's copies.
+Set both settings alike in every listener and Dispatch server of a clustered deployment
 ([Keeping the stream](/legion/dispatch/envoy/#keeping-the-stream)).
+
+With `ENVOY_STREAMS_OPERATOR_MADE=1`, Dispatch reads the existing stream and redelivery bucket configuration instead of creating or reconciling them.
+It raises neither and runs no keeper.
+Provision both first with the held operator's `envoy-infra streams update` workflow, using the deployment's replica count and notification-stream byte limit.
+Then start Dispatch with `ENVOY_STREAMS_OPERATOR_MADE=1`.
+Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the NATS auth service starts in this mode.
+The auth service then removes stream create, update, delete and restore permissions from every non-operator client's grant.
+The operator procedures and deployment order are in `packages/envoy/infra/README.md`, under `envoy-infra streams`.
+
+Neither missing stream ends Dispatch's boot in operator-made mode.
+The publisher connects in the background, and a missing `ENVOY_NOTIFICATIONS` fails its client's reconnect hook, which the client's recovery retries.
+A missing redelivery bucket fails the sweep's open, and the next sweep tries again.
+Each error names the missing stream and `envoy-infra streams update`; Dispatch creates neither while it waits.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the

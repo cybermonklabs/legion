@@ -4668,8 +4668,9 @@ with `ENVOY_STREAMS_OPERATOR_MADE=1`, reads its streams and makes none. A missin
 named, with `envoy-infra streams update`: a listener's start stops there; Dispatch, which connects
 in the background, fails its client's reconnect hook on a missing `ENVOY_NOTIFICATIONS`, which its
 client runs again, and each webhook sweep's open on a missing redelivery bucket, which the next
-sweep tries again ([the deploy README](../deploy/README.md)). A missing copied bucket is
-`envoy-infra buckets create`'s to make, and a listener waits for it.
+sweep tries again
+([Running Dispatch](../../../docs/site/src/content/docs/dispatch/running-dispatch.md)). A missing
+copied bucket is `envoy-infra buckets create`'s to make, and a listener waits for it.
 
 The declared set is built from the code's own names, never written as a list:
 `ENVOY_NOTIFICATIONS`, each listener bucket, the webhook redelivery bucket, the Legion daemons'
