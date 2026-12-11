@@ -1,0 +1,16 @@
+# go-equal-source-metadata-clears-held: let an equal full webhook observation clear Held and LastFull on a genuine sparse source run without bypassing guard semantics, violating foldAgrees.
+--- a/packages/envoy/internal/cistore/evidence_fold.go
++++ b/packages/envoy/internal/cistore/evidence_fold.go
+@@ -91,10 +91,10 @@ func (value *evidenceValue) takeRun(incoming cievidence.CheckRun, seq uint64) bo
+ 		value.Record.CheckRuns[i] = current
+ 		return true
+ 	case cievidence.Equal:
+-		if incoming.Read == nil || value.Read != nil && incoming.Read.ReadAt.Before(value.Read.ReadAt) {
++		if incoming.Read == nil && (!current.Held || incoming.Held) || incoming.Read != nil && value.Read != nil && incoming.Read.ReadAt.Before(value.Read.ReadAt) {
+ 			return false
+ 		}
+-		if incoming.Status == cievidence.RunCompleted {
++		if incoming.Read != nil && incoming.Status == cievidence.RunCompleted {
+ 			if value.EqualReads == nil {
+ 				value.EqualReads = make(map[int64]cievidence.ReadPoint)
+ 			}

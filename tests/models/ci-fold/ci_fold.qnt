@@ -17,6 +17,13 @@ module ci_fold_core {
   pure val SUCCESS = "success"
   pure val FAILURE = "failure"
 
+  // The class of the one time a PR record's primary entry keeps (`observed_at`): none, the run's
+  // start or its completion. With the entry's run id it names exactly the rig's empty string,
+  // `startedAt(id)` or `completedAt(id)`; the model keeps no clock and no time input.
+  pure val TIME_ABSENT = 0
+  pure val TIME_STARTED = 1
+  pure val TIME_COMPLETED = 2
+
   // Two check runs of one name on the head: 2 is GitHub's rerun of 1 by the same App, or, where a
   // second App runs a check of the same name (`github.shared`), App B's run beside App A's run 1.
   // Either way the higher check-run id is the newer run of the name.
@@ -105,21 +112,23 @@ module ci_fold_core {
   // One check entry of a pull request's record: its run id, status and conclusion, and whether
   // the record's marker (`ext.unresolved_runs`) holds that run.
   type Projected = { id: int, status: int, conclusion: str, guarded: bool }
-  // A pull request's persisted record of the name: the name's run (`checks[name]`), whether the
-  // marker holds it, whether the build before wrote the record last (`legacy`: no `ext`, schema 1),
-  // and the other App's newest run of a shared name (`ext.other_runs`).
-  type Projection = { id: int, status: int, conclusion: str, guarded: bool, legacy: bool, other: Projected }
+  // A pull request's persisted record of the name: the name's run (`checks[name]`) with the class
+  // of its one time (`observed_at`, `timeClass`), whether the marker holds it, whether the build
+  // before wrote the record last (`legacy`: no `ext`, schema 1), and the other App's newest run of
+  // a shared name (`ext.other_runs`), which keeps no time class: no re-arm or snapshot reads it.
+  type Projection = { id: int, status: int, conclusion: str, timeClass: int, guarded: bool, legacy: bool, other: Projected }
 
   // A settlement's entry for the name: the run of the highest check-run id, the name's group
   // (failed where any App's newest run of it failed), and whether the evidence held a run of the
   // entry unresolved or guarded when it was published.
   type Entry = { id: int, conclusion: str, unresolved: bool }
   type Published = { generation: int, entry: Entry }
-  // Publication state is separate from the current persisted per-PR projection. `entry` is the
-  // claimed/published snapshot, not the bridge's input. Each changed snapshot advances generation,
-  // including one not claimed yet (sealRecord). passSafe records the emission-time group check,
-  // not a comparison of an old publication against evidence that arrived after it.
-  type Settlement = { generation: int, entry: Entry, marked: bool, top: int, published: Published, passSafe: bool }
+  type Claim = { present: bool, gen: int }
+  // Publication state is separate from the current persisted per-PR projection. A claim retains
+  // its generation through re-arms; I1 and K=P (README) let its snapshot and fourth generation
+  // register be omitted. passSafe records the emission-time group check, not a comparison of an
+  // old publication against evidence that arrived after it.
+  type Settlement = { generation: int, entry: Entry, claim: Claim, top: int, published: Published, passSafe: bool }
   type Emission = { pull: int, published: Published }
 
   type Events = { expiries: int, crashes: int }
@@ -152,10 +161,11 @@ module ci_fold_core {
     provenance: 0, held: false, full: NO_RUN_TEXT, guard: 0, covered: false }
   pure val NO_ENTRY: Entry = { id: 0, conclusion: NONE, unresolved: false }
   pure val NO_PROJECTED: Projected = { id: 0, status: ABSENT, conclusion: NONE, guarded: false }
-  pure val NO_PROJECTION: Projection = { id: 0, status: ABSENT, conclusion: NONE, guarded: false, legacy: false, other: NO_PROJECTED }
+  pure val NO_PROJECTION: Projection = { id: 0, status: ABSENT, conclusion: NONE, timeClass: TIME_ABSENT, guarded: false, legacy: false, other: NO_PROJECTED }
   pure val NO_PUBLISHED: Published = { generation: 0, entry: NO_ENTRY }
+  pure val NO_CLAIM: Claim = { present: false, gen: 0 }
   pure val NO_SETTLEMENT: Settlement =
-    { generation: 0, entry: NO_ENTRY, marked: true, top: 0, published: NO_PUBLISHED, passSafe: true }
+    { generation: 0, entry: NO_ENTRY, claim: NO_CLAIM, top: 0, published: NO_PUBLISHED, passSafe: true }
 
   pure def noRecord(series: int): Record = {
     present: false,
@@ -195,8 +205,9 @@ module ci_fold_core {
   // Status first, whether either side is a read answer; then, of two completed states: an
   // unresolved run is settled by a read answer's boundary; the same conclusion is equal; of two
   // read answers the later read is newer; a read answer settles what the record took at or before
-  // its boundary; and two differing observations are unresolved. The model has no start or
-  // completion times, so one status and conclusion is one observation.
+  // its boundary; and two differing observations are unresolved. Evidence runs keep no start or
+  // completion times here: the rig gives each run one of each, so one status and conclusion is one
+  // observation.
   pure def compareRun(held: Run, incoming: Incoming): int =
     if (incoming.status > held.status) NEWER
     else if (incoming.status < held.status) OLDER
@@ -409,10 +420,17 @@ module ci_fold_core {
       guarded: hiddenRun(r, id),
     }
 
+  // The one time a run's state carries (evidenceCheck, as the rig's observationOf stamps it): none
+  // while absent or queued, the run's start while in progress, and its completion once completed,
+  // also while unresolved. Masking changes a status and conclusion, never this class.
+  pure def timeClassOf(status: int): int =
+    if (status == COMPLETED) TIME_COMPLETED else if (status == IN_PROGRESS) TIME_STARTED else TIME_ABSENT
+
   // evidenceCheck loses an unresolved or guarded completion's conclusion: the persisted PR entry is
   // in_progress with no conclusion, and the marker holds the run's id with no conclusion. For a
   // shared name the name's entry projects so while either App's newest run of it is unresolved or
-  // guarded. A bare read answer changes no PR projection.
+  // guarded. The entry's time class is the named run's own, from its unmasked status. A bare read
+  // answer changes no PR projection.
   pure def projectionOf(r: Record, shared: bool): Projection = {
     val other = otherOf(r, shared)
     val named = projectedRun(r, r.named, hiddenRun(r, r.named) or hiddenRun(r, other))
@@ -420,6 +438,7 @@ module ci_fold_core {
       id: named.id,
       status: named.status,
       conclusion: named.conclusion,
+      timeClass: timeClassOf(namedRunOf(r).status),
       guarded: named.guarded,
       legacy: false,
       other: projectedRun(r, other, hiddenRun(r, other)),
@@ -458,31 +477,55 @@ module ci_fold_core {
   // The build before settled the current generation of a record (its claim and mark).
   pure def legacySettled(s: Settlement, l: Published): bool = l.entry.id > 0 and l.generation == s.generation
 
-  // Whether a write of a pull request's record re-arms it: a change of the snapshot's entries.
-  // The marker alone changes no snapshot. Where the build before wrote the record last, or writes
-  // it, only the name's entry counts, since that build keeps no other runs; this build's write that
-  // restores `ext` there re-arms only where the build before settled the current generation and
-  // its group differs (buildBeforesGroupsDiffer).
+  // Both builds share SettledEmitted, including after a non-rearming derived restoration.
+  pure def settled(s: Settlement, l: Published): bool =
+    not(s.claim.present) and ((s.published.entry.id > 0 and s.published.generation == s.generation) or legacySettled(s, l))
+
+  // Whether a write of a pull request's record re-arms it: a change of the time-free snapshot's
+  // entries. The marker alone changes no snapshot. Where the build before wrote the record last, or
+  // writes it, only the name's entry counts, since that build keeps no other runs; this build's
+  // write that restores `ext` there re-arms only where the build before settled the current
+  // generation and its group differs (buildBeforesGroupsDiffer).
   pure def rearms(before: Projection, after: Projection, settledBefore: bool): bool =
     if (before.legacy or after.legacy)
       checkOf(before) != checkOf(after) or (before.legacy and not(after.legacy) and settledBefore and groupOf(before) != groupOf(after))
     else
       checkOf(before) != checkOf(after) or otherCheckOf(before) != otherCheckOf(after)
 
+  // A change of the name's entry's time class alone, at the same id, status and conclusion. Its
+  // write re-arms (diffChecks compares the whole entry) and so loses the restore-only exemption,
+  // but the time-free snapshot moves only where it restores a legacy record with another App's
+  // entry. It advances C where that hash moves, where the record is settled, or where the current
+  // generation's claim holds it (rearm, sealRecord); otherwise C stays, though the write happens.
+  // The build before's write hashes neither side's `ext`, so its own hash never moves here.
+  pure def classRearms(before: Projection, after: Projection, s: Settlement, l: Published): bool = and {
+    checkOf(before) == checkOf(after),
+    before.timeClass != after.timeClass,
+    or {
+      before.legacy and not(after.legacy) and after.other.id > 0,
+      settled(s, l),
+      s.claim.present and s.claim.gen == s.generation,
+    },
+  }
+
   // Each snapshot-changing write of an existing record advances generation by one, except a
-  // restoring-only write. Creation is 0 to 1; the build before's snapshot hash ignores `ext`.
+  // restoring-only write; a class-only write advances it where classRearms holds, and no write
+  // advances it twice. Creation is 0 to 1; the build before's snapshot hash ignores `ext`.
   pure def rearmProjections(ss: int -> Settlement, before: int -> Projection, after: int -> Projection, ls: int -> Published): int -> Settlement =
     PULL_REQUESTS.mapBy(p => {
       val s = ss.get(p)
       val settledBefore = legacySettled(s, ls.get(p))
-      if (not(rearms(before.get(p), after.get(p), settledBefore))) s
-      else { ...s, generation: s.generation + 1, marked: true }
+      if (not(rearms(before.get(p), after.get(p), settledBefore) or classRearms(before.get(p), after.get(p), s, ls.get(p)))) s
+      else { ...s, generation: s.generation + 1 }
     })
 
-  // Rank all three live names together, preserving zero, equality and order even when P or L
-  // is ahead of C. Ranking neither filters invalid tuples nor refuses a fresh successor.
-  pure def generationRank(g: int, names: Set[int]): int =
-    if (g == 0) 0 else names.filter(n => n > 0 and n <= g).size()
+  // Count distinct positive names at or below g once, at their first occurrence in (C, P, L).
+  // Zero stays zero; the original tuple need not be ordered or canonical.
+  pure def generationRank(g: int, c: int, pub: int, leg: int): int =
+    if (g == 0) 0 else
+      (if (c > 0 and c <= g) 1 else 0) +
+      (if (pub > 0 and pub <= g and pub != c) 1 else 0) +
+      (if (leg > 0 and leg <= g and leg != c and leg != pub) 1 else 0)
 
   type GenerationState = {
     settlements: int -> Settlement,
@@ -495,11 +538,11 @@ module ci_fold_core {
       val ranked = PULL_REQUESTS.mapBy(p => {
         val s = ss.get(p)
         val l = ls.get(p)
-        val names = Set(s.generation, s.published.generation, l.generation)
         {
-          settlement: { ...s, generation: generationRank(s.generation, names),
-            published: { ...s.published, generation: generationRank(s.published.generation, names) } },
-          legacy: { ...l, generation: generationRank(l.generation, names) },
+          settlement: { ...s, generation: generationRank(s.generation, s.generation, s.published.generation, l.generation),
+            claim: if (s.claim.present) { ...s.claim, gen: generationRank(s.claim.gen, s.generation, s.published.generation, l.generation) } else NO_CLAIM,
+            published: { ...s.published, generation: generationRank(s.published.generation, s.generation, s.published.generation, l.generation) } },
+          legacy: { ...l, generation: generationRank(l.generation, s.generation, s.published.generation, l.generation) },
         }
       })
       {
@@ -784,19 +827,37 @@ module ci_fold_core {
     mbtStep' = if (NORMALIZE) MBT_IDLE else { ...MBT_IDLE, leaf: "crashBeforeRevisionMark" },
   }
 
-  // The build before's fold of observation o into pull request p's record (applyCheckRun): a lower
-  // check-run id changes nothing; a higher one replaces the entry; and the same id is replaced by
-  // a state of an equal or higher status, since the model has no times and the build before
-  // replaces an in-progress entry with a completion at an equal time (observationMayReplace). A
-  // state the record holds already changes nothing, and writes nothing.
-  pure def legacyReplaces(e: Projection, o: Observation): bool =
-    o.id > e.id or (o.id == e.id and o.status >= e.status and (o.status != e.status or o.conclusion != e.conclusion))
+  // The build before's rank of a status at an equal time (statusRank): a completion above the rest.
+  pure def statusRank(status: int): int = if (status == COMPLETED) 1 else 0
 
-  // The build before writes pull request p's record from a webhook observation that names p. Its
-  // write drops `ext`, the marker and the other App's run with it, and stores schema 1. A change of
-  // the entry re-arms the record. It never writes the evidence record.
+  // Whether the build before lets observation o replace entry e of the same run by their times
+  // (observationMayReplace), o's time being its own state's class: an entry with no time takes any
+  // time; o with no time never displaces a timed entry; a later time replaces an earlier one and an
+  // earlier one never replaces a later; at an equal time the status rank decides.
+  pure def observationMayReplace(e: Projection, o: Observation): bool = {
+    val at = timeClassOf(o.status)
+    if (e.timeClass == TIME_ABSENT) true
+    else if (at == TIME_ABSENT) false
+    else if (at != e.timeClass) at > e.timeClass
+    else statusRank(o.status) >= statusRank(e.status)
+  }
+
+  // The build before's fold of observation o into pull request p's record (applyCheckRun): a lower
+  // check-run id changes nothing; a higher one replaces the entry; and the same id is replaced where
+  // observationMayReplace admits o. So a masked in-progress entry with no time takes both an
+  // in-progress observation, which supplies its start, and a queued one. A state the record holds
+  // already, with its time, changes nothing, and writes nothing.
+  pure def legacyReplaces(e: Projection, o: Observation): bool =
+    o.id > e.id or (o.id == e.id and observationMayReplace(e, o)
+      and (o.status != e.status or o.conclusion != e.conclusion or timeClassOf(o.status) != e.timeClass))
+
+  // The build before writes pull request p's record from a webhook observation that names p, with
+  // the observation's own time class. Its write drops `ext`, the marker and the other App's run with
+  // it, and stores schema 1. A change of the entry's id, status or conclusion re-arms the record; a
+  // change of its time alone advances the generation only where rearm does (classRearms). It never
+  // writes the evidence record.
   action legacyWrite(p: int, o: Observation): bool = {
-    val ps = projections.set(p, { id: o.id, status: o.status, conclusion: o.conclusion, guarded: false, legacy: true, other: NO_PROJECTED })
+    val ps = projections.set(p, { id: o.id, status: o.status, conclusion: o.conclusion, timeClass: timeClassOf(o.status), guarded: false, legacy: true, other: NO_PROJECTED })
     val generations = normalizeGenerations(rearmProjections(settlements, projections, ps, legacySettlements), legacySettlements)
     all {
       github.pullRequests.contains(p),
@@ -818,7 +879,8 @@ module ci_fold_core {
   }
 
   // The build before's metadata-only MarkVerified rewrite drops `ext` while carrying the masked
-  // primary CI entry unchanged. It changes no generation and supplies no evidence input.
+  // primary CI entry unchanged, its time class included. It changes no generation and supplies no
+  // evidence input.
   action legacyCarryMasked(p: int): bool = {
     val o = projections.get(p)
     all {
@@ -840,18 +902,19 @@ module ci_fold_core {
     }
   }
 
-  // The build before's summary loop settles pull request p from its record by its own rules, the
-  // name's entry alone, and publishes on its own channel, which this build's property does not
-  // judge. Its claim and its mark write the record: they drop `ext`, the marker and the other App's
-  // run with it, and move no generation. It settles no in-progress entry, so a run this build
-  // projects unresolved or guarded never passes there.
+  // Frozen main refuses settled records. An unclaimed record claims and marks at C; an existing
+  // claim is reclaimed only, advancing C and dropping ext without a publication or a new claim.
+  // Either branch keeps the primary entry and its time class.
   action legacyObserve(p: int): bool = {
     val o = projections.get(p)
-    val published: Published = { generation: settlements.get(p).generation, entry: { id: o.id, conclusion: o.conclusion, unresolved: false } }
-    val generations = normalizeGenerations(settlements, legacySettlements.set(p, published))
+    val s = settlements.get(p)
+    val published: Published = { generation: s.generation, entry: { id: o.id, conclusion: o.conclusion, unresolved: false } }
+    val ss = if (s.claim.present) settlements.set(p, { ...s, generation: s.generation + 1, claim: NO_CLAIM }) else settlements
+    val ls = if (s.claim.present) legacySettlements else legacySettlements.set(p, published)
+    val generations = normalizeGenerations(ss, ls)
     all {
       o.status == COMPLETED,
-      legacySettlements.get(p) != published,
+      not(settled(s, legacySettlements.get(p))),
       github' = github,
       record' = record,
       seq' = seq,
@@ -867,33 +930,26 @@ module ci_fold_core {
     }
   }
 
-  // One settlement decision supplies both the protocol update and the emission diagnostic.
-  // An unmarked resend emits even when its persisted publication fields are identical.
-  pure def settle(s: Settlement, o: Projection, marked: bool, r: Record, shared: bool): { settlement: Settlement, emits: bool } = {
-    val e = entryOf(o, r)
-    if (not(settles(o))) { settlement: s, emits: false }
-    else if (not(s.marked)) {
-      settlement: { ...s, marked: marked, published: { generation: s.generation, entry: s.entry },
-        passSafe: s.entry.conclusion != SUCCESS or not(evidenceBlocksPass(r, shared)) },
-      emits: true,
-    }
-    else if (e != s.entry or s.published.generation != s.generation) {
+  // One authorization decision supplies both the protocol update and the emission diagnostic.
+  // An identical renewed claim emits even when its persisted publication fields do not change.
+  pure def settle(s: Settlement, o: Projection, marked: bool, r: Record, shared: bool, authorized: bool): { settlement: Settlement, emits: bool } = {
+    val e = if (s.claim.present) s.entry else entryOf(o, r)
+    if (not(authorized)) { settlement: s, emits: false }
+    else {
       settlement: {
         generation: s.generation,
         entry: e,
-        marked: marked,
+        claim: if (marked) NO_CLAIM else { present: true, gen: s.generation },
         top: if (entryRank(e) > s.top) entryRank(e) else s.top,
         published: { generation: s.generation, entry: e },
         passSafe: e.conclusion != SUCCESS or not(evidenceBlocksPass(r, shared)),
       },
       emits: true,
     }
-    else { settlement: s, emits: false }
   }
 
-  // One summary pass visits PRs in order. Before a claim or publish, the same restore path
-  // refreshes legacy and derived PR records whose readiness, groups or snapshot differ from the
-  // live evidence's projection. Marker/schema and sequence/listing metadata alone do not defer it.
+  // The bridge is shared by pre-claim and pre-publish authorization. A write defers an unclaimed
+  // pass; a renewed claim instead rechecks its generation and snapshot after this same bridge.
   type SummaryPass = {
     evidence: Record,
     sequence: int,
@@ -912,19 +968,15 @@ module ci_fold_core {
 
   pure def requiresRestore(r: Record, o: Projection, shared: bool): bool = {
     val derived = projectionOf(r, shared)
+    val differs =
     r.present and (checkOf(o) != checkOf(derived) or otherCheckOf(o) != otherCheckOf(derived))
+    (r.present and o.legacy) or differs
   }
 
-  // A bare read answer writes no PR record. A later real summary authorization restores a legacy
-  // or stale derived projection, only after record eligibility, debounce and claim selection.
-  pure def summarizePull(result: SummaryResult, p: int, marked: bool, shared: bool, ls: int -> Published): SummaryResult = {
-    val pass = result.pass
+  // Apply bridgeRead once, retaining whether it wrote even on a restore-only conversion.
+  pure def restorePull(pass: SummaryPass, p: int, shared: bool, ls: int -> Published): { pass: SummaryPass, wrote: bool } = {
     val o = pass.projections.get(p)
-    val s = pass.settlements.get(p)
-    val e = entryOf(o, pass.evidence)
-    val pending = not(s.marked) or s.entry.id != e.id or s.entry.conclusion != e.conclusion or s.published.generation != s.generation
-    // The build before's mark stands on a record it wrote last and settled at this generation.
-    if (not(settles(o)) or not(pending) or (o.legacy and legacySettled(s, ls.get(p)))) result
+    if (not(pass.valid)) { pass: pass, wrote: false }
     else {
       val active = pass.evidence.present
       val base = if (active) pass.evidence else newRecord(pass.evidence.series + 1)
@@ -945,15 +997,35 @@ module ci_fold_core {
             settlements: ss,
             valid: pass.valid and pass.sequence < MAX_SEQ and pass.sender.owed.length() < SLOTS,
           }
-        { ...result, pass: nextPass }
-      } else {
-        val decision = settle(s, o, marked, pass.evidence, shared)
-        {
-          pass: { ...pass, settlements: pass.settlements.set(p, decision.settlement) },
-          emissions: if (decision.emits)
-            result.emissions.append({ pull: p, published: decision.settlement.published })
-            else result.emissions,
-        }
+        { pass: nextPass, wrote: true }
+      } else { pass: pass, wrote: false }
+    }
+  }
+
+  // One native pass skips, renews, reclaims, or claims, in the summary loop's order. Reclaim
+  // precedes bridgeBeforeClaim but its generation bump makes the cached generation CAS fail.
+  pure def summarizePull(result: SummaryResult, p: int, marked: bool, shared: bool, ls: int -> Published): SummaryResult = {
+    val pass = result.pass
+    val o = pass.projections.get(p)
+    val s = pass.settlements.get(p)
+    if (not(settles(o)) or settled(s, ls.get(p))) result
+    else {
+      val renew = s.claim.present and s.claim.gen == s.generation
+      val reclaim = s.claim.present and s.claim.gen < s.generation
+      val ss = if (reclaim) pass.settlements.set(p, { ...s, generation: s.generation + 1, claim: NO_CLAIM }) else pass.settlements
+      val restored = restorePull({ ...pass, settlements: ss }, p, shared, ls)
+      val after = restored.pass
+      val current = after.settlements.get(p)
+      val projection = after.projections.get(p)
+      val authorized = not(reclaim) and
+        (if (renew) current.generation == s.generation and checkOf(projection) == checkOf(o) and otherCheckOf(projection) == otherCheckOf(o)
+         else not(restored.wrote))
+      val decision = settle(current, projection, marked, after.evidence, shared, authorized)
+      {
+        pass: { ...after, settlements: after.settlements.set(p, decision.settlement) },
+        emissions: if (decision.emits)
+          result.emissions.append({ pull: p, published: decision.settlement.published })
+          else result.emissions,
       }
     }
   }
@@ -1263,9 +1335,9 @@ module ci_fold {
       .then(core::advance(1))
       .then(core::recreate(core::completed(1, core::SUCCESS)))
       .then(core::crashBeforeSettlementMark)
-      .expect(not(core::settlements.get(1).marked) and core::settlements.get(1).published.generation == 1)
+      .expect(core::settlements.get(1).claim.present and core::settlements.get(1).published.generation == 1)
       .then(core::publishSettlements)
-      .expect(core::settlements.get(1).marked and core::settlements.get(1).generation == 1 and core::neverBackward)
+      .expect(not(core::settlements.get(1).claim.present) and core::settlements.get(1).generation == 1 and core::neverBackward)
 
   // After expiry the bridge keeps a settled failure. A late success makes it unresolved; a read
   // begun after that version settles it, so the old success never makes another generation.
@@ -1565,8 +1637,6 @@ module ci_fold {
       .then(core::advance(2))
       .then(core::observe(core::completed(2, core::SUCCESS)))
       .expect(core::projections.get(1).id == 2 and core::projections.get(1).conclusion == core::SUCCESS and core::projections.get(1).other.id == 1 and core::projections.get(1).other.conclusion == core::FAILURE)
-      .then(core::publishSettlements)
-      .expect(core::settlements.get(1).published.entry == { id: 2, conclusion: core::FAILURE, unresolved: false } and core::neverBackward)
       .then(core::expire)
       .then(core::legacyObserve(1))
       .expect(core::legacySettlements.get(1).entry == { id: 2, conclusion: core::SUCCESS, unresolved: false } and core::projections.get(1).legacy and core::projections.get(1).other == core::NO_PROJECTED and core::neverBackward)
@@ -1631,7 +1701,7 @@ module ci_fold {
       .then(core::publishSettlements)
       .expect(core::seq == 3)
       .then(core::observe(core::completed(1, core::FAILURE)))
-      .expect(core::seq == 3 and core::record.runs.get(1).guard == 0 and not(core::record.readAsked) and core::projections.get(1) == { id: 1, status: core::COMPLETED, conclusion: core::FAILURE, guarded: false, legacy: false, other: core::NO_PROJECTED })
+      .expect(core::seq == 3 and core::record.runs.get(1).guard == 0 and not(core::record.readAsked) and core::projections.get(1) == { id: 1, status: core::COMPLETED, conclusion: core::FAILURE, timeClass: core::TIME_COMPLETED, guarded: false, legacy: false, other: core::NO_PROJECTED })
       .then(core::publishSettlements)
       .expect(core::settlements.get(1).published.entry == { id: 1, conclusion: core::FAILURE, unresolved: false } and core::settlements.get(1).published.generation > 1 and core::neverBackward)
 
@@ -2137,8 +2207,8 @@ module ci_fold {
         and core::sender.owed.length() == 2 and core::sender.owed[1].seq == 2 and core::sender.owed[1].text == core::text(core::record)
         and core::record.readAsked and not(core::record.complete) and core::sourceNeverAhead and core::neverBackward and core::settlementGroupsSafe)
 
-  // Active evidence restores at g+1. After expiry, Option X guards at g+1 and the qualifying
-  // answer plus a real projection write completes at g+2, with no extra generations on repeats.
+  // Active evidence restores at g+1 and crashes after publication. Frozen main then reclaims and
+  // settles in two passes; Option X guards at that L+1 and completes at L+2, with stable repeats.
   run optionXGenerationsMatchBothEvidenceBranchesTest =
     core::init
       .then(core::advance(1))
@@ -2155,26 +2225,38 @@ module ci_fold {
       .expect(core::seq == 2 and core::settlements.get(1).generation == 3 and core::projections.get(1).other.conclusion == core::FAILURE)
       .then(core::observe(core::completed(2, core::SUCCESS)))
       .expect(core::seq == 2 and core::settlements.get(1).generation == 3)
-      .then(core::publishSettlements)
+      .then(core::crashBeforeSettlementMark)
       .expect(core::settlements.get(1).published.generation == core::legacySettlements.get(1).generation + 1
+        and core::settlements.get(1).published.generation == 3 and core::legacySettlements.get(1).generation == 2
+        and core::settlements.get(1).claim == { present: true, gen: 3 }
         and core::settlements.get(1).published.entry.conclusion == core::FAILURE and core::neverBackward and core::settlementGroupsSafe)
       .then(core::expire)
       .then(core::legacyObserve(1))
-      .expect(core::legacySettlements.get(1).generation == 3 and not(core::record.present))
+      .expect(core::settlements.get(1).generation == 4 and not(core::settlements.get(1).claim.present)
+        and core::legacySettlements.get(1).generation == 2 and core::settlements.get(1).published.generation == 3
+        and core::projections.get(1).legacy and core::projections.get(1).other == core::NO_PROJECTED
+        and not(core::record.present))
+      .then(core::legacyObserve(1))
+      .expect(core::settlements.get(1).generation == 4 and core::legacySettlements.get(1).generation == 4
+        and core::legacySettled(core::settlements.get(1), core::legacySettlements.get(1))
+        and core::projections.get(1).legacy and core::projections.get(1).other == core::NO_PROJECTED
+        and not(core::record.present))
       .then(core::recreate(core::completed(2, core::SUCCESS)))
-      .expect(core::seq == 3 and core::settlements.get(1).generation == 4
+      .expect(core::seq == 3 and core::settlements.get(1).generation == 5
+        and core::settlements.get(1).generation == core::legacySettlements.get(1).generation + 1
         and core::record.runs.get(2).guard == 3 and core::projections.get(1).status == core::IN_PROGRESS)
       .then(core::observe(core::completed(2, core::SUCCESS)))
-      .expect(core::seq == 3 and core::settlements.get(1).generation == 4)
+      .expect(core::seq == 3 and core::settlements.get(1).generation == 5)
       .then(core::startRead)
       .then(core::answerReadOf(1))
-      .expect(core::seq == 4 and core::settlements.get(1).generation == 4 and core::record.runs.get(2).guard == 0)
+      .expect(core::seq == 4 and core::settlements.get(1).generation == 5 and core::record.runs.get(2).guard == 0)
       .then(core::observe(core::completed(2, core::SUCCESS)))
-      .expect(core::seq == 4 and core::settlements.get(1).generation == 5)
+      .expect(core::seq == 4 and core::settlements.get(1).generation == 6)
       .then(core::observe(core::completed(2, core::SUCCESS)))
-      .expect(core::seq == 4 and core::settlements.get(1).generation == 5)
+      .expect(core::seq == 4 and core::settlements.get(1).generation == 6)
       .then(core::publishSettlements)
       .expect(core::settlements.get(1).published.generation == core::legacySettlements.get(1).generation + 2
+        and core::settlements.get(1).published.generation == 6
         and core::settlements.get(1).published.entry.conclusion == core::FAILURE and core::neverBackward and core::settlementGroupsSafe)
 
   // Test-only views of the raw traversal; neither diagnostic participates in crash enablement.
@@ -2199,7 +2281,7 @@ module ci_fold {
       .then(core::recreate(core::completed(1, core::SUCCESS)))
       .expect(rawCrashResult.pass != rawSummaryBefore and rawCrashResult.pass.valid)
       .then(core::crashBeforeSettlementMark)
-      .expect(core::PULL_REQUESTS.forall(p => not(core::settlements.get(p).marked)
+      .expect(core::PULL_REQUESTS.forall(p => core::settlements.get(p).claim.present
           and core::settlements.get(p).published ==
             { generation: 1, entry: { id: 1, conclusion: core::SUCCESS, unresolved: false } })
         and core::settlementEmissions == List(
@@ -2209,7 +2291,7 @@ module ci_fold {
         and rawCrashResult.emissions == core::settlementEmissions
         and rawCrashResult != { pass: rawSummaryBefore, emissions: List() })
       .then(core::publishSettlements)
-      .expect(core::PULL_REQUESTS.forall(p => core::settlements.get(p).marked
+      .expect(core::PULL_REQUESTS.forall(p => not(core::settlements.get(p).claim.present)
           and core::settlements.get(p).published ==
             { generation: 1, entry: { id: 1, conclusion: core::SUCCESS, unresolved: false } })
         and core::settlementEmissions == List(
@@ -2246,6 +2328,140 @@ module ci_fold {
       .expect(core::settlementEmissions == List(
           { pull: 1, published: { generation: 2, entry: { id: 2, conclusion: core::FAILURE, unresolved: false } } })
         and core::settlements.get(1).published.generation == 2 and core::neverBackward)
+
+  // Equal legacy entries still need one deferred schema/ext restoration under active evidence.
+  run anEqualLegacyRestoreDefersWithoutRearmingTest =
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .then(core::legacyWrite(1, core::completed(1, core::SUCCESS)))
+      .then(core::publishSettlements)
+      .expect(core::seq == 1 and not(core::projections.get(1).legacy)
+        and core::settlements.get(1).generation == 1 and not(core::settlements.get(1).claim.present)
+        and core::settlements.get(1).published == core::NO_PUBLISHED and core::settlementEmissions == List())
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.generation == 1 and core::neverBackward)
+
+  // A renewed claim rechecks authorization after an expiry bridge; a preserved H/C still emits.
+  run aRenewedClaimPublishesAfterAHashPreservingBridgeTest =
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::crashBeforeSettlementMark)
+      .then(core::expire)
+      .then(core::publishSettlements)
+      .expect(core::record.present and core::record.series == 2 and core::seq == 2
+        and core::settlements.get(1).generation == 1 and not(core::settlements.get(1).claim.present)
+        and core::settlementEmissions == List(
+          { pull: 1, published: { generation: 1, entry: { id: 1, conclusion: core::SUCCESS, unresolved: false } } })
+        and core::neverBackward)
+
+  // Refusal keeps the old claim. The next pass reclaims only; a third pass can emit at new C.
+  run aRenewedClaimRefusalRetainsItsGenerationUntilReclaimTest =
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::crashBeforeSettlementMark)
+      .then(core::rerun)
+      .then(core::advance(2))
+      .then(core::advance(2))
+      .then(core::changeConclusion(2))
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).generation == 2
+        and core::settlements.get(1).claim == { present: true, gen: 1 }
+        and core::settlements.get(1).published.generation == 1 and core::settlementEmissions == List())
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).generation == 3 and not(core::settlements.get(1).claim.present)
+        and core::settlements.get(1).published.generation == 1 and core::settlementEmissions == List())
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published.generation == 3
+        and core::settlements.get(1).published.entry.conclusion == core::FAILURE and core::neverBackward)
+
+  // Reclaim + restore-only legacy conversion adds one generation, not two.
+  run aReclaimBeforeAnEqualLegacyRestoreAdvancesOnceTest =
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::crashBeforeSettlementMark)
+      .then(core::changeConclusion(1))
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .then(core::legacyWrite(1, core::completed(1, core::FAILURE)))
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).generation == 3 and not(core::settlements.get(1).claim.present)
+        and not(core::projections.get(1).legacy) and core::projections.get(1).conclusion == core::FAILURE
+        and core::settlements.get(1).published.generation == 1 and core::settlementEmissions == List()
+        and core::seq == 2 and core::neverBackward)
+
+  // Reclaim + a hash-changing bridge adds two generations and leaves no new claim or emission.
+  run aReclaimBeforeARearmingBridgeAdvancesTwiceTest =
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::crashBeforeSettlementMark)
+      .then(core::changeConclusion(1))
+      .then(core::legacyWrite(1, core::completed(1, core::FAILURE)))
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).generation == 4 and not(core::settlements.get(1).claim.present)
+        and core::projections.get(1).status == core::IN_PROGRESS and core::record.runs.get(1).unresolved
+        and core::settlements.get(1).published.generation == 1 and core::settlementEmissions == List()
+        and core::seq == 2 and core::neverBackward)
+
+  // Frozen main reclaims a claim without publishing; its following unclaimed pass can mark C.
+  run aClaimedLegacyObserveOnlyReclaimsTest =
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::crashBeforeSettlementMark)
+      .then(core::legacyObserve(1))
+      .expect(core::settlements.get(1).generation == 2 and not(core::settlements.get(1).claim.present)
+        and core::projections.get(1).legacy and core::legacySettlements.get(1) == core::NO_PUBLISHED
+        and core::settlements.get(1).published.generation == 1 and core::settlementEmissions == List())
+      .then(core::legacyObserve(1))
+      .expect(core::legacySettlements.get(1).generation == 2
+        and core::settled(core::settlements.get(1), core::legacySettlements.get(1)) and core::neverBackward)
+
+  // A legacy in-progress write after expiry leaves a start time; recreation restores the derived
+  // record with another App's run, clears that time and advances the generation once.
+  run aLegacyPrimaryTimestampClearsOnRecreationTest =
+    core::init
+      .then(core::listOnSecondPullRequest)
+      .then(core::recreate(core::QUEUED_1))
+      .then(core::observe(core::QUEUED_1))
+      .then(core::advance(1))
+      .then(core::secondApp)
+      .then(core::publishSettlements)
+      .then(core::publishRevision)
+      .then(core::advance(1))
+      .then(core::changeConclusion(1))
+      .then(core::startRead)
+      .then(core::advance(2))
+      .then(core::publishSettlements)
+      .then(core::answerPartialReadOf(1))
+      .then(core::advance(2))
+      .then(core::publishRevision)
+      .then(core::legacyWrite(2, { id: 2, status: core::IN_PROGRESS, conclusion: core::NONE }))
+      .then(core::observe(core::QUEUED_2))
+      .then(core::expire)
+      .then(core::legacyWrite(1, { id: 2, status: core::IN_PROGRESS, conclusion: core::NONE }))
+      .expect(core::projections.get(1) == { id: 2, status: core::IN_PROGRESS, conclusion: core::NONE,
+          timeClass: core::TIME_STARTED, guarded: false, legacy: true, other: core::NO_PROJECTED }
+        and core::settlements.get(1).generation == 3 and not(core::settlements.get(1).claim.present)
+        and not(core::settled(core::settlements.get(1), core::legacySettlements.get(1))))
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .expect(core::projections.get(1) == { id: 2, status: core::IN_PROGRESS, conclusion: core::NONE,
+          timeClass: core::TIME_ABSENT, guarded: true, legacy: false,
+          other: { id: 1, status: core::IN_PROGRESS, conclusion: core::NONE, guarded: true } }
+        and core::settlements.get(1).generation == 4)
 }
 
 // TLC sees only this instance, with jointly ranked live names and constant diagnostics.
