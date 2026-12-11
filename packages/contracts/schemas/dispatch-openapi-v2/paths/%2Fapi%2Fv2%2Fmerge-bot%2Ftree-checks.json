@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Reads tested-tree check intents created for one repository on one UTC day, oldest first. Repo is required as owner/name. Day is required as a real YYYY-MM-DD date. Each intent includes its immutable subject, ordered member binding, reused staging evidence, current phase, GitHub check, dispatched CI run, send counts and times, including later updates. No intent that day returns an empty tree_checks list. An unread or unfinished result does not assert a passed tree. Rank fields are redacted when the viewer cannot see the linked issue project. An instance without the merge-bot record reader returns 404 FEATURE_OFF. This read writes nothing to GitHub.",
+    "description": "Reads tested-tree check intents created for one repository on one UTC day, oldest first. Repo is required as owner/name. Day is required as a real YYYY-MM-DD date. Each intent includes its immutable subject, ordered member binding, reused staging evidence, current phase, GitHub check, dispatched CI run, send counts and times, including later updates. No intent that day returns an empty tree_checks list. An unread or unfinished result does not assert a passed tree. Bound members contain only public pull-request numbers, heads and queue positions, never private issue rank fields. An instance without the merge-bot record reader returns 404 FEATURE_OFF. This read writes nothing to GitHub.",
     "operationId": "getApiV2MergeBotTreeChecks",
     "parameters": [
       {

@@ -187,8 +187,9 @@ erase the original failure. Recovery pushes after a retry preserve the pairs sti
 
 Before judging a concluded non-incomplete run, [stagingReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
 uses the bot's latest judged window evaluation. If this process has no judged evaluation yet,
-that step makes no transition; the stall bounds still apply. Once an evaluation exists, a failed
-read or a fact that is read and fails is not ready.
+or the window's recorded input has moved past that evaluation, the step makes no transition;
+the stall bounds still apply. Once the evaluation matches the recorded input, a failed read or
+a fact that is read and fails is not ready.
 
 A moved head keeps the staging's existing run-verdict rule; tree checks reject inactive heads.
 In stage mode, a member queued at its staged head, or absent because it merged, is treated the
@@ -223,8 +224,8 @@ uses **30 database-time minutes** for the initial build/first-send budget from s
 each later push's send budget from its own intent time, and a concluded-run verdict budget from
 its first persisted completion observation. Completed jobs alone do not start the last budget.
 
-The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go):
-SHA, tree, latest push/run, sent time and completion time. Another process's progress prevents a
+The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
+SHA, push number, run, send time and completion time. Another process's progress prevents a
 stale stall result. Other transitions compare their expected phase. A lost conditional build
 write requests a fresh state read instead of ending the old snapshot stalled.
 
