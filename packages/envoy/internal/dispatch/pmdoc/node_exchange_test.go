@@ -1547,6 +1547,48 @@ func TestExchangeReadsBackAFormulaBoundaryAndDisplayCarriageReturnsAsItsWriterWr
 	}
 }
 
+// An exchange writes each inline body from the tree its writer writes (asWritten), whose formulas
+// hold their canonical and contextual sources, and not from the tree as given: a source typed with
+// an edge space is written in its canonical form, and an open `\text{a` right before raw HTML whose
+// `}` no line slot can keep off the formula's line is written `\text {a`, as the document's own
+// rendering writes both. The inline writer writes each formula's source as the tree holds it, so
+// only asWritten gives these bodies; the exchange reads back those sources.
+func TestExchangeWritesEachInlineFormulaAsTheDocumentsRenderingDoes(t *testing.T) {
+	// Not parallel: a build that creates math is CreateStagedForTest's, which is process-wide.
+	tree := &Node{Type: "doc", Children: []*Node{
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("typed")}, Children: []*Node{
+			{Type: "text", Text: "Before "},
+			{Type: "math_inline", Children: mathText("a ")},
+			{Type: "text", Text: " after."},
+		}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("apart")}, Children: []*Node{
+			{Type: "math_inline", Children: mathText(`\text{a`)},
+			{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(`<i data-x="}">`)}}},
+		}},
+	}}
+	want := joinExchangeLines([]string{
+		`dispatch-exchange-v1 {"base":"tx-41","document":"CORE-1/spec","math":true}`,
+		`::::dispatch-node {"attrs":{},"id":"typed","kind":"node","revision":"r:typed","type":"paragraph"}`,
+		"Before $a$ after.",
+		`::::dispatch-children`,
+		`::::`,
+		`::::dispatch-node {"attrs":{},"id":"apart","kind":"node","revision":"r:apart","type":"paragraph"}`,
+		"$\\text {a$<i data-x=\"}\">",
+		`::::dispatch-children`,
+		`::::`,
+	})
+	var exchange string
+	onMathBuild(true, func() { exchange = renderExchangeForTest(t, tree) })
+	if exchange != want {
+		t.Fatalf("the exchange is written otherwise: %s\n got: %q\nwant: %q", firstDifferentLine(want, exchange), exchange, want)
+	}
+	var read Exchange
+	onMathBuild(true, func() { read = parseExchangeForTest(t, exchange) })
+	if got := formulaSources(read.Doc, "math_inline"); !slices.Equal(got, []string{"a", `\text {a`}) {
+		t.Errorf("the exchange reads back the inline sources %q, want %q", got, []string{"a", `\text {a`})
+	}
+}
+
 // Inline HTML on the line a hard break of the written tree opens, in each inline body, a heading's
 // included, reads back from an exchange as the written tree, and the tree read back writes the same
 // exchange (roundTripExchange).

@@ -391,6 +391,28 @@ func TestMathWWWSpellingChangesOnlyAtAHeldGroupBoundary(t *testing.T) {
 			t.Fatalf("%q beside %q = %q, %v; want %q", row.source, row.url, written, err, row.written)
 		}
 	}
+	// A level-3 heading has no line slot, so the explicit link the scan selects (boundaryWWWNodes)
+	// is what keeps the www link's braces escapable and both formulas' bytes: written bare, the
+	// link's `}` would close the second formula's group, which would then be written apart.
+	heading := &Node{Type: "doc", Children: []*Node{{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(3.0)}}, Children: []*Node{
+		{Type: "math_inline", Children: mathText(`\text{a`)},
+		{Type: "text", Text: " "},
+		{Type: "math_inline", Children: mathText(`\text{b`)},
+		{Type: "text", Text: " "},
+		{Type: "text", Text: "www.a.b/}", Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("http://www.a.b/}"), Title: Null[string]()}}}}},
+	}}}}
+	const want = "### $\\text{a$ $\\text{b$ [www.a.b/\\}](http://www.a.b/\\})\n"
+	written, err := Render(heading)
+	if err != nil || written != want {
+		t.Fatalf("the level-3 heading is written %q, %v; want %q", written, err, want)
+	}
+	back, err := ParseRendered(written, true)
+	if err != nil {
+		t.Fatalf("read %q: %v", written, err)
+	}
+	if got := formulaSources(back, "math_inline"); len(got) != 2 || got[0] != `\text{a` || got[1] != `\text{b` {
+		t.Fatalf("%q reads back the formulas %q, want %q and %q", written, got, `\text{a`, `\text{b`)
+	}
 }
 
 // The adjacent HTML tree is editor-only: no line slot can keep its raw brace away from the

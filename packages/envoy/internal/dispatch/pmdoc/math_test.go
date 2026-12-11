@@ -944,32 +944,29 @@ func TestMathARunWrittenAgainWritesItsFormulaAsItsSource(t *testing.T) {
 }
 
 // A text `<` whose tag the bytes written after it would close, through a formula's dollars, is
-// written escaped (writeInlineRun's openers): unescaped, `<i title="$x$">` reads as one tag whose
-// attribute holds the dollars, and no formula. Escaped, the writing reads back as the tree, the
-// formula's source with it.
+// written escaped (writeInlineRun's openers): unescaped, `a <i title="$x$"> b` reads as one tag
+// whose attribute holds the dollars, and no formula. The `<` stands inside its line, where the
+// escape of a line's first character (endLine) does not reach it. Escaped, the writing is Go's
+// exact text and reads back as the tree, the formula's source with it.
 func TestMathALessThanSignWhoseTagWouldHoldAFormulaIsWrittenEscaped(t *testing.T) {
 	restore := CreateStagedForTest()
 	defer restore()
 	tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
-		{Type: "text", Text: `<i title="`},
+		{Type: "text", Text: `a <i title="`},
 		{Type: "math_inline", Children: mathText("x")},
-		{Type: "text", Text: `">`},
+		{Type: "text", Text: `"> b`},
 	}}}}
 	EnsureBlockIDs(tree)
-	written, err := Render(tree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.HasPrefix(written, "<") || !strings.Contains(written, "$x$") {
-		t.Fatalf("the text is written %q, want its `<` escaped and the formula written `$x$`", written)
+	if written, err := Render(tree); err != nil || written != "a \\<i title=\"$x$\"> b\n" {
+		t.Fatalf("the text is written %q, %v; want %q, its `<` escaped and the formula `$x$`", written, err, "a \\<i title=\"$x$\"> b\n")
 	}
 	back, err := ReadBack(tree)
 	if err != nil || !back.Equal(tree) {
 		again, _ := Render(back)
-		t.Fatalf("%q reads back as a tree written %q, %v", written, again, err)
+		t.Fatalf("the text reads back as a tree written %q, %v", again, err)
 	}
 	if got := formulaSources(back, "math_inline"); !slices.Equal(got, []string{"x"}) {
-		t.Fatalf("%q reads back the formulas %q, want %q", written, got, []string{"x"})
+		t.Fatalf("the text reads back the formulas %q, want %q", got, []string{"x"})
 	}
 }
 
