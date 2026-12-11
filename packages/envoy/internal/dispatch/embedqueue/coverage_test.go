@@ -1529,7 +1529,7 @@ func (p *pausingProxy) serve(client net.Conn) {
 }
 
 // Run's coverage pass and its scan loop run side by side, so each must hold a connection of its
-// own: the pass is never refused as a second connection of one caller (store.ErrNestedAcquire)
+// own: the pass is never refused as a second connection of one caller (poolguard.ErrNestedAcquire)
 // because the scan loop has a cursor open at that moment, which ends the pass until the next tick,
 // 10 minutes later, and leaves content no trigger saw with no vector of its own. Here the scan
 // loop's claim has received its first row (a long title) and waits for the rest, cursor open,

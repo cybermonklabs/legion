@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 type agentInterruptInput struct {
@@ -63,12 +64,12 @@ type pressTime struct {
 // ends by deadline, the Stop's answer deadline, so a late answer finds it ended. It is detached
 // from the request (detachedFrom): a keyed Stop whose handler returns early does not cut the read
 // mid-query and lose its pool connection. It runs on a hold mark of its own
-// (store.ForConcurrentWorker): the request's own mark can hold a connection while it runs, once
+// (poolguard.ForConcurrentWorker): the request's own mark can hold a connection while it runs, once
 // the handler has answered and the keyed write records that answer.
 func (s *server) readPressTime(ctx context.Context, deadline time.Time) *pressTime {
 	press := &pressTime{done: make(chan struct{})}
 	clock := s.clock()
-	read, cancel := clock.WithDeadline(store.ForConcurrentWorker(detachedFrom(ctx)), deadline)
+	read, cancel := clock.WithDeadline(poolguard.ForConcurrentWorker(detachedFrom(ctx)), deadline)
 	// A read worker, not detached work that shutdown waits out: it only reads, and it ends by
 	// deadline.
 	s.goReadWorker(func() {
@@ -255,7 +256,7 @@ func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 	if answer.Outcome == agentstream.Stopped {
 		// This is not the keyed handler's commit. It must not share the
 		// handler's connection mark or try to change its already decided answer.
-		write, cancelWrite := clock.WithTimeout(store.ForConcurrentWorker(store.WithoutBeforeCommit(ctx)), s.keyedRunLimit())
+		write, cancelWrite := clock.WithTimeout(poolguard.ForConcurrentWorker(store.WithoutBeforeCommit(ctx)), s.keyedRunLimit())
 		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer.Withdrawn, press)
 		cancelWrite()
 	}

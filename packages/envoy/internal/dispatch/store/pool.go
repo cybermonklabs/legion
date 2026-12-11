@@ -10,186 +10,16 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/poolguard"
 )
-
-// ErrNestedAcquire is the shared pool refusing a second connection to a caller that already
-// holds one of its connections.
-//
-// One caller, one connection, is the rule the pool cannot survive without. A transaction
-// holds its connection until it commits; a caller that asks for a second one while it holds a
-// row or advisory lock waits for a connection only the callers queued behind that lock can
-// release, and they are waiting for the lock. Two anchored writes and two document
-// settlements on one issue closed that cycle on a four-connection pool, and nothing but
-// pg_terminate_backend recovered it. Rationing connections cannot fix it, and neither can
-// sharedPoolSize's size: the queue behind one writer's issue lock is unbounded - a
-// settlement per document, every issue-owned event append, the architecture importer - so a
-// bigger pool only moves the number of callers it takes.
-//
-// So work that genuinely needs a connection of its own while a transaction is open takes it
-// from a pool of its own - the rooms pool (Pool.Rooms) for a document load, the health pool
-// (Pool.Healthy) for the load balancer's probe - not from here. Everything else reads through
-// the transaction it is already inside.
-//
-// This error makes the rule enforce itself. Every entry point that opens one of this pool's
-// transactions marks its context (api.Register marks every route; settlement, the architecture
-// importer, the outbox publisher, the CLI backfills, the startup seeds and the migrations mark
-// their own goroutines), and an acquisition that arrives under a held connection fails here,
-// loudly, instead of wedging production.
-var ErrNestedAcquire = errors.New(
-	"this caller already holds a connection of the pool: a second one would deadlock it",
-)
-
-// holding records whether the context's caller holds a connection of this pool: its
-// transaction, or one it acquired directly. One writer sets it and one reader tests it, so a
-// flag is the whole state - a transaction never opens a second transaction of its own. wrote
-// records that a test's statement tracer saw the transaction write (OpenXidWindow), which is what
-// gives it its transaction id; the release that clears connection clears it too.
-type holding struct {
-	connection atomic.Bool
-	wrote      atomic.Bool
-}
-
-type holdingKey struct{}
-
-// WithTransactionTracking marks ctx so the pool can refuse a second connection while one of its
-// transactions is open. API requests are marked by middleware; every background entry point
-// that opens a transaction - settlement, the architecture importer, the outbox publisher, the
-// CLI backfills, startup seeding and the migrations - marks its own context.
-func WithTransactionTracking(ctx context.Context) context.Context {
-	if ctx.Value(holdingKey{}) != nil {
-		return ctx
-	}
-	return context.WithValue(ctx, holdingKey{}, &holding{})
-}
-
-// HoldsConnection marks ctx as already holding a pooled connection until the returned release
-// runs, so an acquisition under it is refused like one inside a transaction. The durable
-// document appends hold their connection directly, outside any transaction of this pool's.
-func HoldsConnection(ctx context.Context) (context.Context, func()) {
-	ctx = WithTransactionTracking(ctx)
-	return ctx, hold(ctx)
-}
-
-// hold records that ctx's caller now holds a connection of this pool and returns the release
-// that clears it, or nil for a context the pool cannot see, which has no mark to clear. The
-// release runs at most once: a holder that releases twice - a transaction that commits and
-// then runs its deferred rollback, a cursor drained and then closed - must not clear the mark
-// of whatever holds a connection by then.
-func hold(ctx context.Context) func() {
-	state, ok := ctx.Value(holdingKey{}).(*holding)
-	if !ok {
-		return nil
-	}
-	state.connection.Store(true)
-	return sync.OnceFunc(func() {
-		state.connection.Store(false)
-		state.wrote.Store(false)
-	})
-}
-
-func holdsConnection(ctx context.Context) bool {
-	state, ok := ctx.Value(holdingKey{}).(*holding)
-	return ok && state.connection.Load()
-}
-
-// HoldsPooledConnection reports whether ctx's caller already holds one of this pool's connections:
-// its transaction, an open cursor, or a connection it acquired. Work that may be skipped asks
-// before it takes one of its own - storing a display tree beside a write (texttrees) is the one
-// such caller - because a second connection taken while one is held is the deadlock
-// ErrNestedAcquire refuses, and for optional work a quiet skip is better than that refusal, whose
-// stack names a call site that is working as intended.
-func HoldsPooledConnection(ctx context.Context) bool { return holdsConnection(ctx) }
-
-// InXidWindow reports whether ctx's caller holds one of this pool's connections and its
-// transaction is inside its xid window: a test's statement tracer saw a statement of it write
-// (OpenXidWindow), so it holds a transaction id from there until it ends. storetest.XidTracer's
-// openWindow reads it before it opens a window (store.OpenXidWindow), and a rig that wraps a
-// collaborator can read it to refuse a call made inside the window; no rig wraps one today.
-// Nothing in production opens a window, so there it is always false, and nothing in production
-// reads it.
-func InXidWindow(ctx context.Context) bool {
-	state, ok := ctx.Value(holdingKey{}).(*holding)
-	return ok && state.connection.Load() && state.wrote.Load()
-}
-
-// OpenXidWindow is the xid window rigs' hook: storetest.XidTracer, a pgx tracer a test installs on
-// its pool, calls it with the context of the first statement whose own result says it wrote, inline
-// or in a batch, and from then until the transaction ends InXidWindow answers true for that context
-// and every context derived from it. It reports whether it marked anything: a context the pool
-// cannot see, or one that holds no connection, has nothing to mark. No production code calls it.
-func OpenXidWindow(ctx context.Context) bool {
-	state, ok := ctx.Value(holdingKey{}).(*holding)
-	if !ok || !state.connection.Load() {
-		return false
-	}
-	state.wrote.Store(true)
-	return true
-}
-
-// ForConcurrentRead returns a context for one of a caller's reads that run side by side: ctx's
-// deadline, cancellation and values, with a hold mark of its own, so that read takes one
-// connection and the pool still refuses it a second. Reads sharing one mark would refuse each
-// other, since one read's open cursor marks the context they share. A caller already holding a
-// connection (its transaction, a cursor, an acquired connection) is refused with
-// ErrNestedAcquire, because each of its reads would be a second connection taken while it holds
-// one.
-func ForConcurrentRead(ctx context.Context) (context.Context, error) {
-	if holdsConnection(ctx) {
-		logRefusal()
-		return nil, ErrNestedAcquire
-	}
-	return context.WithValue(ctx, holdingKey{}, &holding{}), nil
-}
-
-// ReadSideBySide runs reads at once and answers the first error. Each runs on a hold mark of its
-// own (ForConcurrentRead), so it takes at most one connection of the pool and one read's open
-// cursor refuses no other; a read holds no lock past its own statements and waits on no other
-// read, so none waits on another: a read opens no transaction, or one of its own that only reads
-// and commits once its statements end (the board's reads of its stored facts,
-// legionfacts.ReadOpen and ReadShownClosed), or reads in one that only reads, which its caller
-// opened before the group on a hold mark of its own and the read commits once its statements end
-// (legion/metrics' read opens it, and readSampled reads in it and commits it). A caller that holds
-// a connection is refused (ErrNestedAcquire) before any read starts.
-func ReadSideBySide(ctx context.Context, reads ...func(ctx context.Context) error) error {
-	group, groupCtx := errgroup.WithContext(ctx)
-	for _, read := range reads {
-		readCtx, err := ForConcurrentRead(groupCtx)
-		if err != nil {
-			_ = group.Wait()
-			return err
-		}
-		group.Go(func() error { return read(readCtx) })
-	}
-	return group.Wait()
-}
-
-// ForConcurrentWorker returns a context for one of a caller's goroutines that run side by side
-// for as long as the caller lives: ctx's deadline, cancellation and values, with a hold mark of
-// its own, always a fresh one. A worker that takes a connection - a transaction, a cursor - marks
-// only itself, so its siblings are still free to take theirs, and the pool still refuses each
-// worker a second connection of its own.
-//
-// It differs from the other two marks by never reusing ctx's: WithTransactionTracking hands back
-// the mark ctx already carries, which siblings sharing it would set and clear under each other,
-// and ForConcurrentRead refuses a caller that holds a connection. A worker's mark is its own
-// whatever the parent carries, so the caller must start these goroutines outside any transaction
-// or connection of this pool's: a process-lifetime context, as room sync's lanes run off
-// (docs.Service.RegisterRoomSync), or a request's once its write has committed, as a broadcast's
-// detached delivery runs on (api.server.deliverBroadcast). A fresh mark cannot see a connection
-// the parent holds.
-func ForConcurrentWorker(ctx context.Context) context.Context {
-	return context.WithValue(ctx, holdingKey{}, &holding{})
-}
 
 // loggedSites remembers the call sites that have already logged a refusal, so a caller that
 // trips the guard in a loop reports its stack once instead of flooding the log. The error
@@ -206,11 +36,11 @@ func logRefusal() {
 		return
 	}
 	slog.Error("dispatch: second pooled connection requested while one is held",
-		"error", ErrNestedAcquire, "stack", string(debug.Stack()))
+		"error", poolguard.ErrNestedAcquire, "stack", string(debug.Stack()))
 }
 
 // Pool is the shared Dispatch connection pool. Every way it hands out a connection refuses one
-// asked for while the caller already holds one; see ErrNestedAcquire. The pgx pool is private
+// asked for while the caller already holds one; see poolguard.ErrNestedAcquire. The pgx pool is private
 // so no caller can reach past the refusal.
 //
 // Under a context that carries a cut (asof.WithCut), the pool binds each statement that it
@@ -307,7 +137,7 @@ const roomsApplicationName = "dispatch-rooms"
 // waits until one is given back.
 //
 // It cannot deadlock. A batch holds its connection and the document's advisory lock and takes no
-// other connection (store.HoldsConnection stays on its context, so a read of the shared pool under
+// other connection (poolguard.HoldsConnection stays on its context, so a read of the shared pool under
 // it is refused), and no holder of a document lock ever waits for a connection of this pool:
 // settlements, live writes and the other withRoomLock callers take theirs where they always have,
 // so every holder of a lock a batch can wait on finishes without one of these connections.
@@ -358,7 +188,7 @@ var ErrPoolClosed = errors.New("connection pool is closed")
 // triggered it holds an open transaction on this pool - it happens when an anchored write
 // stamps its mark in a room nobody has opened yet - and it is deliberately not part of that
 // transaction, because the loaded room outlives the request and must not roll back with it. A
-// second connection from the shared pool is exactly what deadlocks it (ErrNestedAcquire), so
+// second connection from the shared pool is exactly what deadlocks it (poolguard.ErrNestedAcquire), so
 // the loads have their own, opened on demand and closed with this pool: one per store, not one
 // per caller who wants to read a document.
 func (p *Pool) Rooms() (*pgxpool.Pool, error) {
@@ -496,7 +326,7 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 
 // Dedicated returns one connection of its own, as Listener does, that pg_stat_activity names
 // applicationName. The caller closes it. It is outside the nested-acquire guard
-// (ErrNestedAcquire) for the reason the other separate pools are: a connection that belongs to no
+// (poolguard.ErrNestedAcquire) for the reason the other separate pools are: a connection that belongs to no
 // shared-pool caller cannot close the cycle the guard prevents, so a request holding one of the
 // shared pool's transactions may use one. Two such connections are held per process: the shared
 // listener hub that cmd/dispatch dials, whose name is how every Dispatch process reads which
@@ -614,7 +444,7 @@ const LeasePoolSize = 33
 // (duty.Exclusive): the lease is a session-level advisory lock, so it lives on one connection for
 // the length of the pass and dies with it; a connection of the shared pool held that long would
 // be one fewer for every request, and a pass that then read through the shared pool - which is
-// what a pass does - would be a caller holding two of its connections (ErrNestedAcquire). The
+// what a pass does - would be a caller holding two of its connections (poolguard.ErrNestedAcquire). The
 // intakes - the delivery intakes and the Legion state intake - and the keyword fill take and renew
 // their holds here too (duty.Hold), so a renewal never waits behind a request for a shared
 // connection, and the keyword fill writes its batches here beside its hold.
@@ -842,7 +672,7 @@ var productionPoolSizes = PoolSizes{
 // deadlock, the floor ScaledPoolSizes keeps it at:
 //
 //   - Shared, 2: a caller that holds a connection asks for no second one on the same context
-//     (ErrNestedAcquire), except the decisions step, which holds one for its session lock while
+//     (poolguard.ErrNestedAcquire), except the decisions step, which holds one for its session lock while
 //     its pass's statements and transactions take another, one at a time (docs.DecisionStep,
 //     acquireStepConn), so two connections serve every caller.
 //   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).
@@ -1166,11 +996,11 @@ func (p *Pool) RoomPoolStats() (rooms, roomAppends *pgxpool.Stat) {
 }
 
 func (p *Pool) guard(ctx context.Context) error {
-	if !holdsConnection(ctx) {
-		return nil
+	if err := poolguard.Check(ctx); err != nil {
+		logRefusal()
+		return err
 	}
-	logRefusal()
-	return ErrNestedAcquire
+	return nil
 }
 
 // Query runs a query on a pooled connection. The rows hold that connection until they close,
@@ -1190,10 +1020,10 @@ func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, er
 	if err != nil {
 		return nil, err
 	}
-	release := hold(ctx)
-	if release == nil {
+	if !poolguard.Tracked(ctx) {
 		return rows, nil
 	}
+	release := poolguard.Hold(ctx)
 	return &trackedRows{Rows: rows, release: release}, nil
 }
 
@@ -1367,10 +1197,9 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	if err != nil {
 		return nil, err
 	}
-	release := hold(ctx)
 	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-	if release != nil || beforeCommit != nil {
-		tx = &trackedTx{Tx: tx, release: release, beforeCommit: beforeCommit}
+	if poolguard.Tracked(ctx) || beforeCommit != nil {
+		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}
 	}
 	if atCut {
 		tx = &cutTx{Tx: tx, cut: cut}

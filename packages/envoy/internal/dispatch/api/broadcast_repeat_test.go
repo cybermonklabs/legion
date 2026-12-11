@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // countMessages counts every message the test's database holds: a repeat that wrote a second
@@ -218,7 +219,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	handler, database, deps := newTestServer(t, testServerOptions{store: lapsed, envoyURL: listener.URL})
 	direct := directServer(deps)
 	actor := model.Actor{Kind: "user", ID: "alice"}
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 
 	// The send as the stopped process left it: writeBroadcast commits the broadcast and one
 	// pending, unclaimed attempt per recipient, the key holds the broadcast as its recovery point

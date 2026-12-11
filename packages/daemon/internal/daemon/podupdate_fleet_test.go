@@ -31,6 +31,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -98,7 +99,7 @@ type fleetRig struct {
 	// ctx is the rig's own calls' context — its sweeps, ticks and reads — with a
 	// hold mark of its own, as the orphan sweep's goroutine has in production
 	// (store.ForConcurrentWorker(s.supervisor.ctx)), so the pool refuses one of those calls a
-	// second connection while another holds one (store.ErrNestedAcquire). It is the mark of one
+	// second connection while another holds one (poolguard.ErrNestedAcquire). It is the mark of one
 	// sequential flow: a goroutine a test starts beside it takes worker() instead. On an unmarked
 	// context the pool refuses nothing, and a rig built on one passes whatever its calls do
 	// (TestTheFleetRigsGuardRefusesASecondConnectionOfItsOwnContext).
@@ -301,7 +302,7 @@ func (r *fleetRig) tick() {
 // Handle while the runtime holds its Resume — with a hold mark of its own
 // (store.ForConcurrentWorker), as each of production's goroutines takes. On r.ctx the two would
 // share one mark: the goroutine's transaction would set it, and the pool would refuse the rig's
-// next read a connection the read does not hold (store.ErrNestedAcquire).
+// next read a connection the read does not hold (poolguard.ErrNestedAcquire).
 func (r *fleetRig) worker() context.Context {
 	return store.ForConcurrentWorker(r.ctx)
 }
@@ -336,9 +337,9 @@ func TestTheFleetRigsGuardRefusesASecondConnectionOfItsOwnContext(t *testing.T) 
 		what string
 		ctx  context.Context
 	}{{"the rig's own read", rig.ctx}, {"a read on the restarted supervisor's context, a machine goroutine's with no Deps.Worker", rig.sup.ctx}} {
-		if _, err := rig.pool.Exec(shared.ctx, "select 1"); !errors.Is(err, store.ErrNestedAcquire) {
+		if _, err := rig.pool.Exec(shared.ctx, "select 1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
 			t.Fatalf("%s while the planted holder holds a connection = %v, want %v: that context carries no hold mark, so no test of this rig can catch a goroutine that shares it",
-				shared.what, err, store.ErrNestedAcquire)
+				shared.what, err, poolguard.ErrNestedAcquire)
 		}
 	}
 	if rig.sup.deps.Worker == nil {

@@ -9,117 +9,18 @@ import (
 	"runtime/debug"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// ErrNestedAcquire is the daemon's pool refusing a second connection to a caller that already
-// holds one of its connections.
-//
-// One caller, one connection, is the rule this pool cannot survive without. A transaction holds
-// its connection until it commits, and a caller that asks for a second one while it holds the
-// first waits for a connection only the callers queued behind it can give back. INFRA-3169 is
-// that cycle measured: three call sites asked the pool for a connection while holding one of
-// their own — the boot's report of stranded claims, the repository refresh and the state route —
-// and one of them held the global fact serializer (intake.ApplyFact's advisory lock) while it
-// waited, which is the lock every other fact of every tree queues behind. On the production
-// deployment all 32 connections sat `idle in transaction` with `active` at 1 to 2, Postgres
-// reported no deadlock — it sees connections waiting for a client, not for each other — and
-// every claim write and state read timed out.
-//
-// A bigger pool does not fix it and rationing connections does not either: what queues behind
-// the fact serializer is unbounded — every Dispatch event, every supervision terminal, every
-// outbox row's fact — so a larger pool only moves the number of callers it takes to close the
-// cycle. Work that genuinely needs a connection of its own while it holds one has to read
-// through the transaction it is already inside, which is how all three sites were repaired.
-//
-// This error makes the rule enforce itself: every entry point that opens one of this pool's
-// transactions marks its context (api.NewServer marks every route; the intake of a message, the
-// outbox's lanes, the boot's own steps and the supervision callbacks that apply facts mark their
-// own), and a connection asked for under a held one fails here, loudly, at the call that asked
-// for it, rather than wedging the deployment.
-//
-// Its limit is the mark. A context nothing marked is not tracked, so a caller holding a
-// connection under such a context is refused nothing and can still close the cycle; what the
-// guard proves is only as wide as the entry points that mark. That is why a new long-lived
-// goroutine, a new route or a new fact source marks its context where it starts, and why a
-// refusal is a defect at the call it names rather than a mark to take off.
-//
-// This guard is the envoy pool's, ported, and two of its forms were left behind: a mark a caller
-// sets around a connection it holds itself (envoy's HoldsConnection, for a connection taken with
-// envoy's Acquire, which this pool hands out only through acquire, and acquire sets that mark
-// itself) and a per-read mark for reads of one caller that run side by side (envoy's
-// ForConcurrentRead). No call site of this daemon does either, so neither form is here; a daemon
-// that grows one ports back the form it needs rather than keeping an untested copy of both.
-var ErrNestedAcquire = errors.New(
-	"this caller already holds a connection of the pool: a second one would deadlock it",
-)
-
-// holding records whether the context's caller holds a connection of this pool: its transaction
-// or an open cursor of its own. One writer sets it and one reader tests it, so a flag is the
-// whole state — a transaction never opens a second transaction of its own.
-type holding struct {
-	connection atomic.Bool
-}
-
-// holdingKey is the context key the mark lives under. It holds a pointer, so a transaction body
-// that runs on the context it was opened with is covered with no threading of its own.
-type holdingKey struct{}
-
-// WithTransactionTracking marks ctx so the pool can refuse its caller a second connection while
-// one of its transactions or cursors is open, and hands back a context already marked as it is,
-// so a caller inside a marked one does not get a mark that cannot see the connection the caller
-// holds. It is the mark of a sequential flow, one call after another on one goroutine: every API
-// route (api's trackTransactions, where the mux is built), the boot's steps, its readiness probes
-// and its replay of the terminal facts no daemon applied. A goroutine that runs beside others
-// takes ForConcurrentWorker instead.
-func WithTransactionTracking(ctx context.Context) context.Context {
-	if ctx.Value(holdingKey{}) != nil {
-		return ctx
-	}
-	return context.WithValue(ctx, holdingKey{}, &holding{})
-}
-
-// hold records that ctx's caller now holds a connection of this pool and returns the release that
-// clears it, or nil for a context the pool cannot see, which has no mark to clear. The release
-// runs at most once: a holder that releases twice — a transaction that commits and then runs its
-// deferred rollback, a cursor drained and then closed — must not clear the mark of whatever holds
-// a connection by then.
-func hold(ctx context.Context) func() {
-	state, ok := ctx.Value(holdingKey{}).(*holding)
-	if !ok {
-		return nil
-	}
-	state.connection.Store(true)
-	return sync.OnceFunc(func() { state.connection.Store(false) })
-}
-
-// heldRelease is hold's release for a caller that runs its release however it ends, so it is never
-// nil: noRelease for a context the pool cannot see.
-func heldRelease(ctx context.Context) func() {
-	if release := hold(ctx); release != nil {
-		return release
-	}
-	return noRelease
-}
-
-// noRelease is the release of a hold that marked nothing: one on a context the pool cannot see,
-// and a savepoint's, which ends inside the transaction that holds the connection.
+// noRelease is a savepoint's release: its enclosing transaction holds the connection.
 func noRelease() {}
-
-// holdsConnection answers whether ctx's caller holds a connection of this pool now. A context
-// nothing marked holds none as far as the pool can tell, which is the guard's own limit
-// (ErrNestedAcquire).
-func holdsConnection(ctx context.Context) bool {
-	state, ok := ctx.Value(holdingKey{}).(*holding)
-	return ok && state.connection.Load()
-}
 
 // ForConcurrentWorker returns a context for one of a caller's goroutines that run side by side
 // for as long as the caller lives: ctx's deadline, cancellation and values, with a hold mark of
@@ -127,13 +28,11 @@ func holdsConnection(ctx context.Context) bool {
 // transaction, a cursor — marks only itself, so its siblings are still free to take theirs, and
 // the pool still refuses each worker a second connection of its own. A goroutine that runs beside
 // others and reaches this pool takes one. A caller that takes none is one the guard cannot see,
-// since a context nothing marked holds no connection as far as the pool can tell
-// (holdsConnection): the sandbox launcher's frame loop is such a caller, applying a launcher's
-// memory-kill report on a context made from context.Background() (runtime/sandbox/launcher.go,
-// memoryKilled), and the pool refuses it nothing.
+// since a context nothing marked holds no connection as far as poolguard can tell. The sandbox
+// launcher's frame loop is such a caller: it applies a memory-kill report on a background context.
 //
-// It differs from WithTransactionTracking, this package's other mark, by never reusing ctx's:
-// that one hands back the mark ctx already carries, which siblings sharing it would set and
+// It differs from poolguard.WithTransactionTracking by never reusing ctx's mark: that form hands
+// back the mark ctx already carries, which siblings sharing it would set and
 // clear under each other. A worker's mark is its own whatever the parent carries, so the caller
 // must start these goroutines outside any transaction or connection of this pool's — a
 // process-lifetime context, as the daemon's loops run off — since a fresh mark cannot see a
@@ -141,7 +40,7 @@ func holdsConnection(ctx context.Context) bool {
 // inside a TransactWith body would otherwise join that body's transaction, run statements on its
 // connection beside the body, and append to its hook list from a second goroutine.
 func ForConcurrentWorker(ctx context.Context) context.Context {
-	return context.WithValue(context.WithValue(ctx, holdingKey{}, &holding{}), commitHooksKey{}, (*commitScope)(nil))
+	return context.WithValue(poolguard.ForConcurrentWorker(ctx), commitHooksKey{}, (*commitScope)(nil))
 }
 
 // refusalSites is the calling stacks that have already logged a refusal on one pool: one line per
@@ -184,11 +83,11 @@ func (p *Pool) logRefusal() {
 		return
 	}
 	p.logger().Error("legion: second pooled connection requested while one is held",
-		"error", ErrNestedAcquire, "stack", string(debug.Stack()))
+		"error", poolguard.ErrNestedAcquire, "stack", string(debug.Stack()))
 }
 
 // Pool is the daemon's connection pool. Every way it hands out a connection refuses one asked for
-// while the caller already holds one; see ErrNestedAcquire. The pgx pool is private so no caller
+// while the caller already holds one; see poolguard.ErrNestedAcquire. The pgx pool is private so no caller
 // can reach past the refusal: Store.Pool hands out this type and nothing else.
 type Pool struct {
 	pool *pgxpool.Pool
@@ -207,7 +106,7 @@ type Pool struct {
 
 // NewPool wraps an open pgx pool. The daemon's own pool is opened by Open; a test that builds a
 // pool of its own wraps it here, so that it exercises what this type adds to any pool it wraps:
-// the guard (ErrNestedAcquire), the argument rule (storableArgs) and the fact turn (FactTurn). The
+// the guard (poolguard.ErrNestedAcquire), the argument rule (storableArgs) and the fact turn (FactTurn). The
 // codec rule, which is what makes a string storable, belongs to the pgx pool instead: it runs only
 // on a pool built from PoolConfig (testpg.ClonePool's is), and a pool built without it sends a NUL,
 // an invalid byte or a \u0000 escape to the server as pgx's own codecs write it, and the server
@@ -278,11 +177,11 @@ func storableArgs(args []any) []any {
 // (logRefusal). Every exported method that hands out a connection runs it before it asks pgx for
 // anything, so a refusal touches neither the pool nor the database.
 func (p *Pool) guard(ctx context.Context) error {
-	if !holdsConnection(ctx) {
-		return nil
+	if err := poolguard.Check(ctx); err != nil {
+		p.logRefusal()
+		return err
 	}
-	p.logRefusal()
-	return ErrNestedAcquire
+	return nil
 }
 
 // Query runs a query on a pooled connection. The rows hold that connection until they close, so
@@ -297,10 +196,10 @@ func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, er
 	if err != nil {
 		return nil, err
 	}
-	release := hold(ctx)
-	if release == nil {
+	if !poolguard.Tracked(ctx) {
 		return rows, nil
 	}
+	release := poolguard.Hold(ctx)
 	return &trackedRows{Rows: rows, release: release}, nil
 }
 
@@ -377,7 +276,7 @@ func (p *Pool) acquire(ctx context.Context) (conn *pgxpool.Conn, release func(),
 	if err != nil {
 		return nil, nil, err
 	}
-	return conn, heldRelease(ctx), nil
+	return conn, poolguard.Hold(ctx), nil
 }
 
 // BeginTx opens a transaction with options and marks the caller as holding a connection. It is
@@ -433,7 +332,7 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 		}
 		tx, err := conn.BeginTx(writing, options)
 		if err == nil {
-			held := heldRelease(ctx)
+			held := poolguard.Hold(ctx)
 			return &storeTx{Tx: tx, release: func() { conn.Release(); held() }, handedOut: handedOut}, nil
 		}
 		closed := conn.Conn().IsClosed()

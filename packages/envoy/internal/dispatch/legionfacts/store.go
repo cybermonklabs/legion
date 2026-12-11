@@ -558,7 +558,7 @@ func readBoardRows(ctx context.Context, pool *store.Pool, project string, at tim
 // board's reads (readBoardRows), and the one their plan test takes the board's plans in, so the
 // plans the test judges are the ones the reads run. It takes one connection and holds no lock
 // another read waits on, so it is one of the reads the board runs side by side
-// (store.ReadSideBySide), as the board's snapshot read is.
+// (poolguard.ReadSideBySide), as the board's snapshot read is.
 func readByIndex(ctx context.Context, pool *store.Pool, read func(tx pgx.Tx) error) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {

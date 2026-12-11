@@ -9,8 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A settlement's stages are tested one at a time, each over a live service and its PostgreSQL:
@@ -48,7 +48,7 @@ func openStageTransaction(t *testing.T, settle *settlement, parent context.Conte
 	service, artifactID := settle.service, settle.room
 	ledger := &Ledger{service: service, ownTx: true}
 	settle.cursor = service.cursorOf(settle.doc)
-	ctx := withRoomCursor(store.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
+	ctx := withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the settlement's transaction: %v", err)

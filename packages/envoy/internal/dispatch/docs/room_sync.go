@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Room sync is how the envoy-dispatch processes on one Postgres learn of each other's document
@@ -27,7 +28,7 @@ import (
 //     it with its socket, so membership needs no heartbeat and nothing to collect.
 //   - one NOTIFY connection (roomSyncSender), which sends what a process announces outside a
 //     transaction of its own. It is not a connection of the shared pool, so a request holding one
-//     of that pool's transactions sends through it without taking a second (store.ErrNestedAcquire).
+//     of that pool's transactions sends through it without taking a second (poolguard.ErrNestedAcquire).
 //
 // A document's durable change is still announced inside the transaction that made it
 // (announceDocumentChange, appendUpdateTxClass, Ledger.announceAppends), not through the sender:
@@ -227,7 +228,7 @@ func (r *roomSync) connected(ctx context.Context) {
 // gets a lane of its own, and what the hub calls - on its own goroutine, which must not block -
 // only queues work there.
 //
-// Each lane runs on a context with a pool hold mark of its own (store.ForConcurrentWorker). The
+// Each lane runs on a context with a pool hold mark of its own (poolguard.ForConcurrentWorker). The
 // pool's one-connection guard is per mark, so lanes sharing one would refuse each other: while
 // the catch-up lane held a transaction or an open cursor, the issue-open lane's read of the
 // issue would be taken for the same caller's second connection and refused, and the close or
@@ -256,7 +257,7 @@ func (r *roomSync) register(hub *pglisten.Hub) (run func(ctx context.Context)) {
 	return func(ctx context.Context) {
 		var running sync.WaitGroup
 		for _, lane := range lanes {
-			laneCtx := store.ForConcurrentWorker(ctx)
+			laneCtx := poolguard.ForConcurrentWorker(ctx)
 			running.Add(1)
 			go func() {
 				defer running.Done()

@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The three routes of an answer: the POST that asks a question, the stream that carries the
@@ -170,12 +170,12 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	// request or the lifetime would be cut off with frames it had not stored, and a reader would
 	// wait out the deadline for frames nothing was writing.
 	//
-	// On a connection mark of the run's own (store.ForConcurrentRead) and never the request's,
+	// On a connection mark of the run's own (poolguard.ForConcurrentRead) and never the request's,
 	// which detachedFrom keeps: the run outlives this handler, and its first search
 	// holds one of the pool's connections while its cursor is open (store.Pool.Query). This
 	// request's own mark is still in use at that moment - keyedWrites settles the
 	// Idempotency-Key with an Exec on it the moment this handler returns - and the pool refuses
-	// a second connection taken under a held mark (store.ErrNestedAcquire), so a shared mark
+	// a second connection taken under a held mark (poolguard.ErrNestedAcquire), so a shared mark
 	// would lose that settle to the run's first search and the key would store no answer: a
 	// repeat would then be recorded as a second question instead of being answered this run's
 	// id.
@@ -184,7 +184,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	// its refusal (comment_create.go): a run that cannot be detached is a run nothing would
 	// answer, so recording the question first would leave the caller a 201 and a stream that
 	// only runs out its deadline.
-	answering, err := store.ForConcurrentRead(detachedFrom(r.Context()))
+	answering, err := poolguard.ForConcurrentRead(detachedFrom(r.Context()))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

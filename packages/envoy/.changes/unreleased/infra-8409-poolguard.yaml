@@ -1,0 +1,5 @@
+kind: Changed
+body: Share the database connection guard with the daemon through the poolguard package.
+time: 2026-12-11T04:16:47Z
+custom:
+    Issue: INFRA-8409

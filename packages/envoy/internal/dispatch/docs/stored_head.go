@@ -48,7 +48,7 @@ func (s *Service) flushOtherRooms(ctx context.Context, tx store.Queryer, artifac
 // against (roomHoldsHead): the greatest stored version, as the gate and a version capture read it
 // (currentUpdateCursor). It reads through the caller's transaction when there is one, since a
 // second connection of the shared pool taken under it is what deadlocks the pool
-// (store.ErrNestedAcquire), and otherwise on the pool that owns loads, as a cold read reads the
+// (poolguard.ErrNestedAcquire), and otherwise on the pool that owns loads, as a cold read reads the
 // store's stamp (PgVersioned.DocumentStamp), so a caller holding a pooled connection it did not
 // join, settlement's transaction, takes no second one either. It takes no lock and waits for
 // nothing. It is the one place a read learns the head.

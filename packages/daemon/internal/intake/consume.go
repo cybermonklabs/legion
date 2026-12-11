@@ -1218,7 +1218,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	// own (store.ForConcurrentWorker): the three durable consumers run beside each other on one
 	// context, so a mark they shared would have one consumer's open transaction refuse the other
 	// two their first connection, while a mark per message refuses only the handling that already
-	// holds one (store.ErrNestedAcquire). A consumer delivers its messages one at a time, so this
+	// holds one (poolguard.ErrNestedAcquire). A consumer delivers its messages one at a time, so this
 	// mark covers one handling and is gone with it.
 	work, cancel := context.WithTimeout(store.ForConcurrentWorker(ctx), spec.HandlerLimit)
 	defer cancel()

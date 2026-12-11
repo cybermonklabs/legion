@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // decidedWordingEdits finds the wording a decided ask's decision was given on, where a task of an
@@ -123,7 +124,7 @@ const decidedWordingRollbackTimeout = 5 * time.Second
 // its copy lock and an answer or a resolution its ask's owner lock before SettleCopiesOf, so none
 // of them waits on a lock this holds once it holds the copy lock.
 func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies int, err error) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return 0, 0, fmt.Errorf("begin restoring decided asks' wordings: %w", err)

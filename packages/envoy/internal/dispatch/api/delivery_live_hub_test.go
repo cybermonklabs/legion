@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // hubRig is a delivery hub on the API test server: the handler a test writes through, the store
@@ -1856,7 +1857,7 @@ func appendHubEvent(t *testing.T, rig *hubRig, event model.Event) model.Event {
 // is what Broker.Append writes: one QueueAppend on a batch of its own.
 func appendHubEvents(t *testing.T, rig *hubRig, count int, event model.Event) model.Event {
 	t.Helper()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	tx, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)

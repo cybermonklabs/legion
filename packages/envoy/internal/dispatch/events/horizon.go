@@ -1040,8 +1040,8 @@ func (h *Horizon) stalled(now time.Time) *horizonObservation {
 // warnStall logs that oldest has waited pendingFor to be proven safe, naming the oldest event
 // writer of this database (StallHolderSQL). It runs on a goroutine of its own (see run), and the
 // diagnosis runs on a context of its own under a short deadline, never one derived from the
-// caller's: that one carries the caller's store hold mark (store.WithTransactionTracking,
-// store.ForConcurrentRead), with which a Horizon on the shared pool (the fallback when the
+// caller's: that one carries the caller's store hold mark (poolguard.WithTransactionTracking,
+// poolguard.ForConcurrentRead), with which a Horizon on the shared pool (the fallback when the
 // horizon pool cannot open) would have the diagnosis's QueryRow refused as a nested acquire. A
 // failed diagnosis is logged in the warning, never returned.
 func (h *Horizon) warnStall(oldest horizonObservation, pendingFor time.Duration, safe int64) {

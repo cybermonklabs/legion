@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // openServerStore opens the server's database at production's pool sizes (store.Open), or for a
@@ -70,8 +71,8 @@ func (startup *startupState) openDatabase() {
 	// stops the boot as a failed migration does. The reinstall on each change is a loop of its
 	// own, started beside the other woken loops in startStoreLoops. Each opens the pool's
 	// transactions, so each marks its context for the pool's nested-acquire guard
-	// (store.WithTransactionTracking).
-	if err := schemanodes.InstallFromStore(store.WithTransactionTracking(ctx), database.Pool); err != nil {
+	// (poolguard.WithTransactionTracking).
+	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		os.Exit(1)
 	}
@@ -213,7 +214,7 @@ func (startup *startupState) openDatabase() {
 	// processes it would have replaced. The build is what serve registers (joinRegistry) as the
 	// build this process serves, and its entry chunk what GET /api/v1/dashboard/builds answers as
 	// this process's and GET /api/v2/dashboard-builds marks as serving.
-	dashboardBuild, err := publishDashboard(store.WithTransactionTracking(ctx), database.Pool, webDistDir, dashboardPublishTimeout)
+	dashboardBuild, err := publishDashboard(poolguard.WithTransactionTracking(ctx), database.Pool, webDistDir, dashboardPublishTimeout)
 	if err != nil {
 		slog.Error("dispatch: publish dashboard assets", "error", err)
 		os.Exit(1)

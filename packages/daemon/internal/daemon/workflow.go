@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
@@ -62,7 +63,7 @@ type workflowRuntime struct {
 	// pool is the daemon's guarded pool (store.Pool): every transaction the runtime's loops,
 	// lanes and callbacks open comes from it, and each of them marks a context of its own so a
 	// second connection asked for under a held one is refused at that call rather than waited for
-	// (store.ErrNestedAcquire).
+	// (poolguard.ErrNestedAcquire).
 	pool      *store.Pool
 	records   record.Store
 	engine    *workflow.Engine
@@ -836,10 +837,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		return nil, nil
 	}
 	// The steps below are the boot's and run one after another, so they share one hold mark for
-	// the pool (store.WithTransactionTracking): the repository backfill and the two publications
+	// the pool (poolguard.WithTransactionTracking): the repository backfill and the two publications
 	// it queues are refused a second connection taken under one of their own transactions
-	// (store.ErrNestedAcquire) instead of waiting for a boot that can no longer finish.
-	ctx = store.WithTransactionTracking(ctx)
+	// (poolguard.ErrNestedAcquire) instead of waiting for a boot that can no longer finish.
+	ctx = poolguard.WithTransactionTracking(ctx)
 	log.Info("legion workflow boot stage", "stage", "config")
 	tokens := suppliedTokens
 	var owned *appauth.Manager
@@ -3452,7 +3453,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	// mark of its own for the pool (store.ForConcurrentWorker): on one shared mark the first loop
 	// to open a transaction would have the pool refuse every other loop its first connection,
 	// while on a mark apiece each is refused only the second connection it asks for while holding
-	// one (store.ErrNestedAcquire). The intake marks each message it hands a loop of its own
+	// one (poolguard.ErrNestedAcquire). The intake marks each message it hands a loop of its own
 	// (intake's consumeMessage), and the outbox each of its lanes (outbox.runLane).
 	group.Go(func() error {
 		if err := w.consumers.Run(store.ForConcurrentWorker(running), w.consumerHandlers()...); err != nil {

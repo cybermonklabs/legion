@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"golang.org/x/sync/errgroup"
 
@@ -478,12 +479,12 @@ func handed(listener net.Listener) func(network, address string) (net.Listener, 
 
 // bootBudget is a budget of bootTimeout for a step of the boot, on ctx's values but not its
 // cancellation: a step run on it ends at that bound and not on the signal. It carries the boot's
-// hold mark (store.WithTransactionTracking), since the boot's steps run one after another on it: a
+// hold mark (poolguard.WithTransactionTracking), since the boot's steps run one after another on it: a
 // step that asks the pool for a connection while one of its own transactions holds one is refused
-// at that call (store.ErrNestedAcquire) rather than waiting out a boot that can no longer finish.
+// at that call (poolguard.ErrNestedAcquire) rather than waiting out a boot that can no longer finish.
 // Which context each step of the boot runs on, this budget or ctx, is said where run calls it.
 func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(store.WithTransactionTracking(context.WithoutCancel(ctx)), bootTimeout)
+	return context.WithTimeout(poolguard.WithTransactionTracking(context.WithoutCancel(ctx)), bootTimeout)
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) error {
@@ -562,7 +563,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		"attempts", openRetry.Attempts, "attemptLimit", storeOpenAttempt.String(), "firstWait", openRetry.Initial.String(),
 		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry).String())
 	var st *store.Store
-	err = bootprobe.Run(store.WithTransactionTracking(ctx), "Postgres store", openRetry, log,
+	err = bootprobe.Run(poolguard.WithTransactionTracking(ctx), "Postgres store", openRetry, log,
 		readinessAttempt(func(attempt context.Context) error {
 			var err error
 			st, err = store.OpenTraced(attempt, cfg.PostgresDSN, o.storeTracer)
@@ -886,7 +887,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// record while the pass writes it. Each write is bounded by its own budget, and nothing the
 		// pass meets stops the boot. It runs on ctx: a stop ends the pass, and the boot stops at its
 		// next step. dispatch://INFRA-3532's own change removes it.
-		workflow.renameAtBoot(store.WithTransactionTracking(ctx), s.runtime)
+		workflow.renameAtBoot(poolguard.WithTransactionTracking(ctx), s.runtime)
 		// The durable consumers exist before the listing is read: a consumer created now delivers
 		// only what is published after it, so everything earlier is the listing's, and what the
 		// listing misses (a move published while it is read) the consumer delivers. Both wait out
@@ -910,7 +911,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// probes and the cutover repair after them run one after another on this goroutine, so they
 		// share one hold mark (a sequential flow); whether the daemon is stopping is still read from
 		// ctx.
-		probing := store.WithTransactionTracking(ctx)
+		probing := poolguard.WithTransactionTracking(ctx)
 		// The runs no start of this release counted, which an earlier release began, get their
 		// open row first (openUncountedRuns): before the listing's reconcile, the boot's first
 		// admission pass, and before any fact, so the settle of each fact ends such a run as an
@@ -1034,7 +1035,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	var settle func() error
 	if workflow != nil {
 		settle = func() error {
-			settling := store.WithTransactionTracking(ctx)
+			settling := poolguard.WithTransactionTracking(ctx)
 			restoring, cancelRestoring := store.BoundAfterAcquire(settling, replayAcquire, bootTimeout)
 			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
 			cancelRestoring()

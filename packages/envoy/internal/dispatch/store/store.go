@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Store is the shared Dispatch database handle.
@@ -561,7 +562,7 @@ func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, 
 	// From here the caller holds a connection of this pool, so the pool refuses it a second one
 	// exactly as it refuses one asked for inside a transaction (ErrNestedAcquire). The mark goes
 	// on after the acquisition, which would otherwise refuse itself.
-	ctx, unmark := HoldsConnection(ctx)
+	ctx, unmark := poolguard.HoldsConnection(ctx)
 	defer unmark()
 	if err := s.lockMigrations(ctx, conn.Conn()); err != nil {
 		// This connection may hold the key: a server-side error can arrive after the grant - a

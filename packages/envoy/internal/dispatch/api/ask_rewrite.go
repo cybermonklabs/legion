@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // ask_rewrite.go serves POST /asks/{id}/rewrites at /api/v1 and /api/v2, a person's Rewrite of an
@@ -202,7 +203,7 @@ func (s *server) postContext() context.Context {
 	if lifetime == nil {
 		lifetime = context.Background()
 	}
-	return store.WithTransactionTracking(lifetime)
+	return poolguard.WithTransactionTracking(lifetime)
 }
 
 // recordRewriteRequest records one Rewrite request in writing_check_events: rewrite_requested,

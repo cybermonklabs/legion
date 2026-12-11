@@ -3,8 +3,8 @@ package main
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func (startup *startupState) startStoreLoops() {
@@ -37,7 +37,7 @@ func (startup *startupState) startStoreLoops() {
 			}
 			documentService.CloseDocumentSockets()
 		},
-	}).Run(store.WithTransactionTracking(ctx))
+	}).Run(poolguard.WithTransactionTracking(ctx))
 	// project_key (migration 20261109120000) is the project each embeddings row belongs to, the
 	// predicate every arm of a project-scoped meaning search reads (api/search.go). Both write
 	// functions set it from the deploy on, and this labels the rows stored before it, in

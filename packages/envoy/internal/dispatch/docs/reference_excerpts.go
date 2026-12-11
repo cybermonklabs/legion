@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // deferBlockIndexBlocks is the number of blocks above which a document write leaves the block
@@ -751,7 +752,7 @@ func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases 
 }
 
 func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule excerptSchedule) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	// marked is whether a pass of this process has marked the stale excerpts; a marking that
 	// failed is tried again by the next pass that runs.
 	marked := false

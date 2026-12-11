@@ -795,7 +795,7 @@ func (m *memoryGuardKills) bind(pool *store.Pool, handlers []intake.Handler) {
 // session, which logs it and drops the report. Every launcher's frame loop runs beside the others
 // and beside the daemon's own loops, so each report applies under a hold mark of its own
 // (store.ForConcurrentWorker): this is a fact source, and a fact source marks its context where
-// it starts (store.ErrNestedAcquire).
+// it starts (poolguard.ErrNestedAcquire).
 //
 // The event id is the kill's own identity, the guard's id and its sequence
 // (memoryGuardKillEventID), and never the daemon's receipt: a launcher that wrote a report on a
@@ -880,7 +880,7 @@ func (v *volumeTrimReports) bind(pool *store.Pool, handlers []intake.Handler) {
 // trimmer that switched itself off is not sent again. Every launcher's frame loop runs beside
 // the others and beside the daemon's own loops, so each report applies under a hold mark of its
 // own (store.ForConcurrentWorker): this is a fact source, and a fact source marks its context
-// where it starts (store.ErrNestedAcquire).
+// where it starts (poolguard.ErrNestedAcquire).
 //
 // The event id is unique per report and never per sweep: nothing in the frame numbers a report,
 // and ApplyFact applies one id exactly once — an id built from the report's own contents would

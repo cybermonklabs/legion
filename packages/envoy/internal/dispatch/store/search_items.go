@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // search_items (migration 20261201082431) holds one row for every item today's five keyword
@@ -402,7 +403,7 @@ type searchItemKey struct{ kind, id string }
 // again, and a write whose row was taken committed before the read, which sees it. The rows go
 // with the commit, so a batch that fails leaves them for the next one.
 func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
-	ctx = WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("begin a search items worker batch: %w", err)
@@ -667,7 +668,7 @@ type searchItemsFillBatchResult struct {
 // end, and moves the cursor to the next kind, at its start; after the message kind, the last, it
 // records the pass done and when.
 func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItemsFillBatchResult, error) {
-	ctx = WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return searchItemsFillBatchResult{}, fmt.Errorf("begin a search items fill batch: %w", err)

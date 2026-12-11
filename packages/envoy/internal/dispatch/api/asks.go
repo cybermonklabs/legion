@@ -542,7 +542,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	// The person this credential acts for, where it holds the `person` scope, resolved here and
 	// not at the author check below: resolving a credential reads the store, and the pool
 	// refuses a second connection inside the transaction the next line opens
-	// (store.ErrNestedAcquire). It is nil for every credential that is nobody's person. The same
+	// (poolguard.ErrNestedAcquire). It is nil for every credential that is nobody's person. The same
 	// read is the writer the check of who writes an issue's spec or Verification document judges.
 	var asThePerson *model.Actor
 	writer := s.specWriterOf(r, actor)

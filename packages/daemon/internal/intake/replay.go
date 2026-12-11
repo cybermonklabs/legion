@@ -283,7 +283,7 @@ type replayCloseKey struct{}
 // withReplayClose is ctx carrying replay, for ApplyFact to close the replayed give-up in the
 // fact's own transaction (closeReplayed). The close cannot be a transaction of its own held open
 // across the apply, since the daemon's pool refuses a second connection under the hold mark the
-// replay takes (store.ErrNestedAcquire), and one after the commit, which can fail, would leave the
+// replay takes (poolguard.ErrNestedAcquire), and one after the commit, which can fail, would leave the
 // fact applied and its record open.
 func withReplayClose(ctx context.Context, replay replayClose) context.Context {
 	return context.WithValue(ctx, replayCloseKey{}, replay)

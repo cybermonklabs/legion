@@ -15,8 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The xid window rig (INFRA-636) measures how long a write transaction holds its transaction id
@@ -43,9 +42,9 @@ import (
 // the window the rig checks two things. Its shape reads no clock and holds in every build: the
 // window holds at most the statements the measurement declared (XidShape), and nothing else. The
 // tracer also opens the window on the transaction's own context the moment a statement's result
-// says it wrote, inline or in a batch (store.OpenXidWindow, until the transaction ends), so a
+// says it wrote, inline or in a batch (poolguard.OpenXidWindow, until the transaction ends), so a
 // decorator of a collaborator can read off the context of a call that the call is inside it
-// (store.InXidWindow); no rig wraps a collaborator today. The second check holds where the build
+// (poolguard.InXidWindow); no rig wraps a collaborator today. The second check holds where the build
 // judges a window's time at all (XidJudgesGaps), D6 of the INFRA-636 plan: every statement-free
 // gap is at most its bound (XidGap.Bound), and the gaps together take no longer than the
 // statements do and the time their CPUs' device softirqs may hold. A gap's bound is XidMaxGap,
@@ -90,7 +89,7 @@ import (
 //     of this process, between two statements of the window;
 //   - a write whose command tag is SELECT - a writing CTE that ends in a select (refs/blocks.go's
 //     writeWindows), a writing function called through select - opens no window on the
-//     transaction's context (xidAssigned reads the tag), so store.InXidWindow answers false after
+//     transaction's context (xidAssigned reads the tag), so poolguard.InXidWindow answers false after
 //     it, before the transaction's next tagged write or its COMMIT. Such a write is not always
 //     its transaction's last statement: api/ask_snooze.go's snooze, a writing CTE that ends in a
 //     select, reads the ask and appends the snooze's event after it, and
@@ -171,11 +170,11 @@ type xidSpanKey struct{}
 
 // MarkXid marks ctx as the operation an XidTracer.Measure judges, or a Record records: every
 // statement run under it, or under a context derived from it, is the operation's. It also gives
-// ctx the pool's hold mark (store.WithTransactionTracking, a no-op on a context that has one, as
+// ctx the pool's hold mark (poolguard.WithTransactionTracking, a no-op on a context that has one, as
 // every request and every background entry point of production does), which is where the tracer
-// opens a transaction's xid window (store.OpenXidWindow).
+// opens a transaction's xid window (poolguard.OpenXidWindow).
 func MarkXid(ctx context.Context) context.Context {
-	return context.WithValue(store.WithTransactionTracking(ctx), xidMarkKey{}, true)
+	return context.WithValue(poolguard.WithTransactionTracking(ctx), xidMarkKey{}, true)
 }
 
 func markedXid(ctx context.Context) bool {
@@ -231,8 +230,8 @@ func (c xidThreadClock) stamp() time.Time {
 // XidTracer is a pgx QueryTracer, BatchTracer and CopyFromTracer that records the statements each
 // backend runs while Measure or Record runs. Install it on a pool with Traced. Whether either runs
 // or not, it opens each transaction's xid window on that transaction's context at the first
-// statement whose own result says it wrote (store.OpenXidWindow), which a rig's decorator of a
-// collaborator reads (store.InXidWindow).
+// statement whose own result says it wrote (poolguard.OpenXidWindow), which a rig's decorator of a
+// collaborator reads (poolguard.InXidWindow).
 type XidTracer struct {
 	mu sync.Mutex
 	// recording is read at the start of every statement, before the statement's Start, so it is
@@ -464,11 +463,11 @@ func (x *XidTracer) unlockTransaction(pid uint32) {
 }
 
 // openWindow opens the xid window of the transaction ctx's statement wrote in, the first time one
-// of its statements writes (store.OpenXidWindow). A context the pool cannot see opens nothing
+// of its statements writes (poolguard.OpenXidWindow). A context the pool cannot see opens nothing
 // (MarkXid gives every measured operation's context the pool's mark).
 func (x *XidTracer) openWindow(ctx context.Context) {
-	if !store.InXidWindow(ctx) {
-		store.OpenXidWindow(ctx)
+	if !poolguard.InXidWindow(ctx) {
+		poolguard.OpenXidWindow(ctx)
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -195,9 +196,9 @@ func withSuggestions(payload any, advice *writeAdvice, suggestions *model.Sugges
 // project, and the leg's warning says whether it waited for a slot or its read did not answer
 // (relatedMeaningStage).
 //
-// Each check reads and records under a connection mark of its own (store.ForConcurrentRead): on
+// Each check reads and records under a connection mark of its own (poolguard.ForConcurrentRead): on
 // the request's one mark, one check's open cursor would have the pool refuse the others' reads
-// and records (store.ErrNestedAcquire).
+// and records (poolguard.ErrNestedAcquire).
 func (s *server) decisionBlockChecks(
 	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor,
 ) []decisionBlockCheck {
@@ -230,7 +231,7 @@ func (s *server) decisionBlockChecks(
 			})
 			continue
 		}
-		checkCtx, err := store.ForConcurrentRead(bounded)
+		checkCtx, err := poolguard.ForConcurrentRead(bounded)
 		if err != nil {
 			slog.Warn("dispatch: related-item check not made", "error", err)
 			checks[index].Suggestions = s.relatedCheckNotRun(ctx, input, relatedReasonSearchFailed, relatedSearchFailedMissing)
@@ -422,7 +423,7 @@ func (s *server) runRelatedCheck(
 		return notMade(relatedReasonBlankText, relatedBlankTextMissing)
 	}
 
-	keywordCtx, err := store.ForConcurrentRead(bounded)
+	keywordCtx, err := poolguard.ForConcurrentRead(bounded)
 	if err != nil {
 		slog.Warn("dispatch: related-item check not made", "error", err)
 		return notMade(relatedReasonSearchFailed, relatedSearchFailedMissing)
@@ -467,7 +468,7 @@ func (s *server) runRelatedCheck(
 	default:
 		meaningCtx, endMeaning = clk.WithDeadline(bounded, started.Add(meaningAllowance))
 		defer endMeaning()
-		meaningRead, err := store.ForConcurrentRead(meaningCtx)
+		meaningRead, err := poolguard.ForConcurrentRead(meaningCtx)
 		if err != nil {
 			reason = relatedReasonMeaningFailed
 			break
@@ -476,7 +477,7 @@ func (s *server) runRelatedCheck(
 		// write is a question, since no other check runs that leg. Both marks are taken here,
 		// before beginMeaningScan opens the one-project transaction: Pool.Begin marks the
 		// context it is given, and a later ForConcurrentRead on a marked context is refused
-		// (store.ErrNestedAcquire). Where this mark is refused, that leg alone is dropped and
+		// (poolguard.ErrNestedAcquire). Where this mark is refused, that leg alone is dropped and
 		// the stage runs as it runs without it.
 		//
 		// One check held two marks; a question's makes three. One document edit runs up to
@@ -484,7 +485,7 @@ func (s *server) runRelatedCheck(
 		// connections of a shared pool of 64 (store.sharedPoolSize). That is accepted.
 		var crossRead context.Context
 		if input.question {
-			read, crossErr := store.ForConcurrentRead(meaningCtx)
+			read, crossErr := poolguard.ForConcurrentRead(meaningCtx)
 			if crossErr != nil {
 				// The leg is dropped, and the check's own record names no reason, because a
 				// contained failure of the leg records none (INFRA-2337, R3). The store logs
