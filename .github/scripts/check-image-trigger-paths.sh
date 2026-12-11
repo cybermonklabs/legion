@@ -230,10 +230,14 @@ cd "$(dirname "$0")/../.."
 # repository this check inspects. PYTHONDONTWRITEBYTECODE keeps the imports from leaving a
 # __pycache__ in the tree.
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts:bazel python3 <<'PY'
+import ast
+import functools
 import json
 import posixpath
 import re
+import shlex
 import sys
+import warnings
 from pathlib import Path
 
 import bazel_patterns
@@ -318,6 +322,95 @@ def step_files(job_name: str) -> set[str]:
         sources, _ = bazel_query(f'kind("source file", deps(//.github/ci/jobs:{job_name}_steps))')
         STEP_TARGETS[job_name] = source_paths(sources or [])
     return STEP_TARGETS[job_name]
+
+
+# The image target of a build that copies a directory whole may hold that directory by its
+# context_tree: bazel/tree-aggregates.sh writes one for each directory its CONTEXT_TREES names,
+# listing the context_files of every Bazel package under it, which are every file of the package
+# but those bazel/go/defs.bzl's CONTEXT_EXCLUDED matches. A package added under such a directory is
+# in no list until the script runs again, so the refusal of a file the target's data miss names the
+# script where the file is one that list can hold (data_remedy). Both lists are read from those two
+# files, which keep them.
+TREE_AGGREGATES = "bazel/tree-aggregates.sh"
+CONTEXT_RULES = "bazel/go/defs.bzl"
+
+
+def bash_array(text: str, name: str) -> list[str] | None:
+    """The words of the array `name=( ... )` that a line of the bash script `text` starts, as bash
+    splits them (quotes, comments), or None where no line assigns one or the closing parenthesis
+    is missing. A quote that does not close raises ValueError."""
+    start = re.search(rf"^{name}=\(", text, re.M)
+    if start is None:
+        return None
+    lexer = shlex.shlex(text[start.end() :], posix=True, punctuation_chars="()")
+    lexer.whitespace_split = True  # a word ends at white space or a parenthesis alone
+    words = []
+    for word in lexer:
+        if word == ")":
+            return words
+        words.append(word)
+    return None
+
+
+def starlark_strings(text: str, name: str) -> list[str] | None:
+    """The list of strings a top-level `name = [...]` of the Starlark file `text` assigns, or None
+    where it assigns no such list. A file Python's grammar does not parse, or a value that is no
+    literal, raises."""
+    for node in ast.parse(text).body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == name for target in node.targets
+        ):
+            value = ast.literal_eval(node.value)
+            if isinstance(value, list) and all(isinstance(each, str) for each in value):
+                return value
+            return None
+    return None
+
+
+@functools.cache
+def context_trees() -> tuple[list[str], list[re.Pattern]] | None:
+    """(the directories CONTEXT_TREES names, CONTEXT_EXCLUDED's patterns as regexes), or None where
+    either file or either list is missing, which leaves every refusal its remedy of the data. So
+    does any failure to read, decode or parse either file, or to compile a pattern, whatever it
+    raises, and any warning those steps give, which this turns into a failure rather than print:
+    the remedy is advice, and the refusal and every later problem must print as they would without
+    it."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            trees = bash_array(Path(TREE_AGGREGATES).read_text(encoding="utf-8"), "CONTEXT_TREES")
+            rules = Path(CONTEXT_RULES).read_text(encoding="utf-8")
+            excluded = starlark_strings(rules, "CONTEXT_EXCLUDED")
+            if trees is None or excluded is None:
+                return None
+            return trees, [glob_regex(pattern) for pattern in excluded]
+    except Exception:
+        return None
+
+
+# Read once, here, before any workflow or Dockerfile: changing a warnings filter clears Python's
+# record of the warnings already printed, so a first read inside the build loop would let a warning
+# an earlier build printed print again.
+context_trees()
+
+
+def data_remedy(path: str) -> str:
+    """The remedy of a refusal for `path`, a file an image target's data miss: the script for a file
+    under a context tree whose path below the tree CONTEXT_EXCLUDED does not match, and the data
+    alone for any other."""
+    remedy = "add it to that target's data"
+    lists = context_trees()
+    if lists is None:
+        return remedy
+    trees, excluded = lists
+    tree = next((each for each in trees if path.startswith(f"{each}/")), None)
+    if tree is None or any(regex.fullmatch(path[len(tree) + 1 :]) for regex in excluded):
+        return remedy
+    return (
+        f"{path} is under {tree}, whose context_tree lists the context_files of every Bazel package "
+        f"under it: for a file of a package that list does not hold yet, run {TREE_AGGREGATES}, and "
+        f"add any other such file to that target's data"
+    )
 
 
 class Selected:
@@ -2046,7 +2139,7 @@ for workflow, job_name, step, context, dockerfile, _, selected_call in builds:
                     f"::error file={label.split()[0]}::{label} does not cover {name}: "
                     f"{uncovered[0]}{more} built into the image and no source file of the data of "
                     f"{', '.join(image[0])}, the build's image target, so a commit touching only that "
-                    f"reaches no target of the job and builds no image; add it to that target's data"
+                    f"reaches no target of the job and builds no image; {data_remedy(uncovered[0])}"
                 )
             else:
                 problems.append(
