@@ -41,6 +41,9 @@ const termLineDetail = `it is no term line, and a term line has the form "- **<t
 // maxWords is R49's bound on a sentence, which is also ste-lint's.
 const maxWords = 25
 
+// MaxWords returns the word limit for a descriptive sentence.
+func MaxWords() int { return maxWords }
+
 // steRules is the words of each hard rule of ste-lint that the refusal names, by ste-lint's own
 // rule name: all seven, so each hard finding of ste-lint is a finding of the form (R49). Its
 // long-sentence counts the words between two stops that white space follows, as ste-lint reads a

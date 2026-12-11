@@ -617,8 +617,9 @@ func TestTheOwedRowAddsNoTriggerToRefs(t *testing.T) {
 // and holds exactly the null rows, that is not a read of refs_pkey keyed by from_id: a sequential
 // scan of either among them. It takes any read of reference_excerpt_owed, a whole one included,
 // since that table holds a row only while its document is owed whole, beside the rows the release
-// before's records leave behind. A plan that reads neither the owed rows nor refs_excerpt_drift
-// proves nothing, and fails too.
+// before's records leave behind. It holds artifact_retirements to probes of its key
+// (requireRetirementsReadThroughKey). A plan that reads neither the owed rows nor
+// refs_excerpt_drift proves nothing, and fails too.
 func requireDriftReadThroughKeys(t testing.TB, subject string, plan json.RawMessage) {
 	t.Helper()
 	readOwed, readDrift := false, false
@@ -646,6 +647,32 @@ func requireDriftReadThroughKeys(t testing.TB, subject string, plan json.RawMess
 	if !readOwed || !readDrift {
 		t.Errorf("%s reads the owed rows %t and refs_excerpt_drift %t, so the check proves nothing:\n%s", subject, readOwed, readDrift, explaintest.Outline(t, plan))
 	}
+	requireRetirementsReadThroughKey(t, subject, plan)
+}
+
+// requireRetirementsReadThroughKey fails the test for each read of plan, subject's, of
+// artifact_retirements that is not a probe of its primary key, artifact_retirements_pkey, keyed by
+// an index condition on artifact_id (DocumentRetired): a sequential scan of it, or a read of its
+// index with no index condition, which a hashed or merged anti-join makes of the whole table. A
+// plan that reads no artifact_retirements proves nothing, and fails too.
+func requireRetirementsReadThroughKey(t testing.TB, subject string, plan json.RawMessage) {
+	t.Helper()
+	read := false
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Type == "Bitmap Heap Scan" || node.Relation != "artifact_retirements" && node.Index != "artifact_retirements_pkey" {
+			// A bitmap heap scan's bitmap index scan, a node of its own, names the index and its
+			// condition.
+			continue
+		}
+		read = true
+		if node.Index != "artifact_retirements_pkey" || !strings.Contains(node.IndexCond, "artifact_id") {
+			t.Errorf("%s reads artifact_retirements by %s (index condition %q), not a probe of artifact_retirements_pkey's key on artifact_id:\n%s",
+				subject, node, node.IndexCond, explaintest.Outline(t, plan))
+		}
+	}
+	if !read {
+		t.Errorf("%s reads no artifact_retirements, so the check proves nothing:\n%s", subject, explaintest.Outline(t, plan))
+	}
 }
 
 // The drift query (driftedExcerptsAtQuery) reads refs and the freshness through indexes, under its
@@ -657,8 +684,21 @@ func requireDriftReadThroughKeys(t testing.TB, subject string, plan json.RawMess
 // whole, as the release before reads it. A fixture this small is read fastest whole, so sequential
 // scans are off and what is left is the read the statement is written for.
 //
-// Its control is the query with the owed arm's probe of a mention written so that no index keys
-// it, which reads refs with no index condition and which the check must fail.
+// The drift query, both retry reads (nextExcerptRetryQuery, nextExcerptRetryAtQuery) and
+// MarkStaleExcerpts' walk and statement (staleExcerptDocumentsQuery, markStaleDocumentStatement)
+// read artifact_retirements only through probes of its primary key on artifact_id
+// (DocumentRetired), whose test leaves a retired document out of the drift, its backoff row out of
+// the retry reads' count, and its rows out of the marking. The
+// fixture holds a retired document that owes in both arms, a mention row owed and an owed row
+// above its freshness, beside the two documents that owe, and a backoff row for each of the three,
+// so the planner reads each relation over rows. The drift lists the two and not the retired one.
+// nextExcerptRetryQuery binds no value, so its plan under no value is its one plan; each other
+// statement's is read under bound values and as its generic plan.
+//
+// Its controls are the drift query with the owed arm's probe of a mention written so that no index
+// keys it, which reads refs with no index condition, and each statement that probes a retirement
+// with each such probe written so, which reads artifact_retirements with no index condition: the
+// check must fail each.
 func TestTheDriftQueryReadsTheOwedRowsAndRefsThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -666,14 +706,40 @@ func TestTheDriftQueryReadsTheOwedRowsAndRefsThroughAnIndex(t *testing.T) {
 	createMarkingProject(t, database)
 	nullRow := markedDocument{id: markedID(1), state: excerptState{latest: 1, rows: []excerptRow{{"CORE-1", stampedExcerpt{}}}}}
 	owedWhole := markedDocument{id: markedID(2), state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{{"CORE-1", stampedExcerpt{version: 1, block: "b1", text: "cut one"}}}}}
-	writeMarkedDocuments(t, database, nullRow, owedWhole)
+	retired := markedDocument{id: markedID(3), state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{
+		{"CORE-1", stampedExcerpt{}}, {"CORE-2", stampedExcerpt{version: 1, block: "b2", text: "cut two"}},
+	}}}
+	writeMarkedDocuments(t, database, nullRow, owedWhole, retired)
 	writeOwedRow(t, database.Pool, owedWhole.id, 2)
-	if got := driftOf(t, database.Pool, 20, nil); len(got) != 2 {
-		t.Fatalf("the fixture's drift lists %+v, want both documents", got)
+	writeOwedRow(t, database.Pool, retired.id, 2)
+	if _, err := database.Pool.Exec(ctx, `insert into artifact_retirements (artifact_id) values ($1::uuid)`, retired.id); err != nil {
+		t.Fatalf("retire the document %s: %v", retired.id, err)
+	}
+	// Each document failed at its latest version an hour before the moment the fixture is read at,
+	// so each backoff row is due then.
+	at := time.Date(2026, time.December, 5, 12, 0, 0, 0, time.UTC)
+	failed := at.Add(-time.Hour)
+	for _, document := range []markedDocument{nullRow, owedWhole, retired} {
+		if err := DeferExcerptsAt(ctx, database.Pool, document.id, document.state.latest, time.Minute, time.Hour, &failed); err != nil {
+			t.Fatalf("defer %s: %v", document.id, err)
+		}
+	}
+	listed := []ExcerptDrift{{FromID: nullRow.id, Version: 1, BackedOff: true}, {FromID: owedWhole.id, Version: 2, BackedOff: true}}
+	if got := driftOf(t, database.Pool, 20, &at); !slices.Equal(got, listed) {
+		t.Fatalf("the fixture's drift lists %+v, want %+v: both documents that owe, and not the retired one", got, listed)
 	}
 	const seqScansOff = "set local enable_seqscan = off"
 	requireDriftReadThroughKeys(t, "the drift query under bound values", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool,
 		driftedExcerptsAtQuery, []string{seqScansOff}, 20, nil))
+	requireRetirementsReadThroughKey(t, "the retry read under no value", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool,
+		nextExcerptRetryQuery, []string{seqScansOff}))
+	requireRetirementsReadThroughKey(t, "the retry read of a wait under bound values", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool,
+		nextExcerptRetryAtQuery, []string{seqScansOff}, at))
+	walkStart, walkBatch := "'"+staleExcerptsWalkStart+"'", fmt.Sprint(staleExcerptsBatch)
+	requireRetirementsReadThroughKey(t, "the walk of stale documents under bound values", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool,
+		staleExcerptDocumentsQuery, []string{seqScansOff}, staleExcerptsWalkStart, staleExcerptsBatch))
+	requireRetirementsReadThroughKey(t, "a document's marking under bound values", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool,
+		markStaleDocumentStatement, []string{seqScansOff}, retired.id))
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
@@ -681,6 +747,12 @@ func TestTheDriftQueryReadsTheOwedRowsAndRefsThroughAnIndex(t *testing.T) {
 	defer connection.Release()
 	requireDriftReadThroughKeys(t, "the drift query, its generic plan", explaintest.GenericPlan(t, ctx, connection,
 		"drifted_excerpts_at", driftedExcerptsAtQuery, []string{"bigint", "timestamptz"}, []string{"20", "null"}, seqScansOff))
+	requireRetirementsReadThroughKey(t, "the retry read of a wait, its generic plan", explaintest.GenericPlan(t, ctx, connection,
+		"next_excerpt_retry_at", nextExcerptRetryAtQuery, []string{"timestamptz"}, []string{"null"}, seqScansOff))
+	requireRetirementsReadThroughKey(t, "the walk of stale documents, its generic plan", explaintest.GenericPlan(t, ctx, connection,
+		"stale_excerpt_documents", staleExcerptDocumentsQuery, []string{"uuid", "bigint"}, []string{walkStart, walkBatch}, seqScansOff))
+	requireRetirementsReadThroughKey(t, "a document's marking, its generic plan", explaintest.GenericPlan(t, ctx, connection,
+		"mark_stale_document", markStaleDocumentStatement, []string{"text"}, []string{"'" + retired.id + "'"}, seqScansOff))
 
 	probe := documentHoldsMention("o.artifact_id")
 	if !strings.Contains(driftedExcerptsAtQuery, probe) {
@@ -689,7 +761,39 @@ func TestTheDriftQueryReadsTheOwedRowsAndRefsThroughAnIndex(t *testing.T) {
 	unkeyed := `(select 1 from refs m where m.from_kind || '/' || m.from_id = 'artifact/' || o.artifact_id::text limit 1) is not null`
 	control := explaintest.GenericPlan(t, ctx, connection, "drifted_excerpts_at_unkeyed", strings.Replace(driftedExcerptsAtQuery, probe, unkeyed, 1),
 		[]string{"bigint", "timestamptz"}, []string{"20", "null"}, seqScansOff)
-	explaintest.RequireControlFails(t, "the drift query whose owed arm probes a mention by no key", "the control",
+	explaintest.RequireControlFails(t, "the drift query whose owed arm probes a mention by no key", "a control",
 		"a probe of refs_pkey for each owed document's mention from a read of refs with no index condition", control,
 		func(tb testing.TB) { requireDriftReadThroughKeys(tb, "the control", control) })
+
+	// unkeyedRetired is DocumentRetired(id) compared as text, which no index of
+	// artifact_retirements keys.
+	unkeyedRetired := func(id string) string {
+		return `(select 1 from artifact_retirements x where x.artifact_id::text = ` + id + `::text limit 1) is not null`
+	}
+	for _, statement := range []struct {
+		subject, name, sql, id string
+		probes                 int
+		parameters, literals   []string
+		check                  func(testing.TB, string, json.RawMessage)
+	}{
+		{"the drift query", "drifted_excerpts_at_retired_unkeyed", driftedExcerptsAtQuery, "owing.from_id::uuid", 1,
+			[]string{"bigint", "timestamptz"}, []string{"20", "null"}, requireDriftReadThroughKeys},
+		{"the retry read of a wait", "next_excerpt_retry_at_retired_unkeyed", nextExcerptRetryAtQuery, "b.artifact_id", 2,
+			[]string{"timestamptz"}, []string{"null"}, requireRetirementsReadThroughKey},
+		{"the walk of stale documents", "stale_excerpt_documents_retired_unkeyed", staleExcerptDocumentsQuery, "a.id", 1,
+			[]string{"uuid", "bigint"}, []string{walkStart, walkBatch}, requireRetirementsReadThroughKey},
+		{"a document's marking", "mark_stale_document_retired_unkeyed", markStaleDocumentStatement, "$1::text::uuid", 1,
+			[]string{"text"}, []string{"'" + retired.id + "'"}, requireRetirementsReadThroughKey},
+	} {
+		retiredProbe := DocumentRetired(statement.id)
+		if held := strings.Count(statement.sql, retiredProbe); held != statement.probes {
+			t.Fatalf("%s holds %d probes of a retirement as %q, want %d, so the control cannot replace them:\n%s",
+				statement.subject, held, retiredProbe, statement.probes, statement.sql)
+		}
+		retiredControl := explaintest.GenericPlan(t, ctx, connection, statement.name,
+			strings.ReplaceAll(statement.sql, retiredProbe, unkeyedRetired(statement.id)), statement.parameters, statement.literals, seqScansOff)
+		explaintest.RequireControlFails(t, statement.subject+" whose probes of a retirement read by no key", "a control",
+			"a probe of artifact_retirements_pkey for each document from a read of artifact_retirements with no index condition", retiredControl,
+			func(tb testing.TB) { statement.check(tb, "the control", retiredControl) })
+	}
 }

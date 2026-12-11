@@ -138,7 +138,7 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 		refusedBy(refusal.what, refusal.sql, refusal.constraint)
 	}
 
-	wayBack := headerWayBack(t, deploymentRolesVersion)
+	wayBack := wayBackOf(t, deploymentRolesVersion, "the release whose deployment defines roles")
 	for _, stand := range []struct {
 		named, then string
 	}{

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -225,16 +226,10 @@ func TestTheOneSourceDrainConvergesWhatAnOlderBuildIndexed(t *testing.T) {
 	notes := createIndexedNotes(t, database, service, inCode)
 
 	// The document holding an answered ask block, and the block's ask: the question names
-	// CORE-3, the opening line's answer names CORE-4.
-	decision := createIndexedDocument(t, database, service, "decision", oneSourceAnswerMarkdown("CORE-3", "CORE-4"))
-	// This build takes those attributes off every version it writes (withoutUnkeptAskAttributes)
-	// and off the text it serves, so the stored version is written here, as only a build that
-	// kept an answered ask's words in its opener leaves it.
-	if _, err := database.Pool.Exec(ctx, `
-		update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1
-	`, decision, oneSourceAnswerMarkdown("CORE-3", "CORE-4")); err != nil {
-		t.Fatalf("store the latest version in the shape of ask-answered.md: %v", err)
-	}
+	// CORE-3, the opening line's answer names CORE-4. This build takes those attributes off every
+	// text it writes (withoutUnkeptAskAttributes), so the document is stored here as only a build
+	// that kept an answered ask's words in its opener leaves it (createOlderBuildDocument).
+	decision := createOlderBuildDocument(t, database, "decision", oneSourceAnswerMarkdown("CORE-3", "CORE-4"))
 	var stored string
 	if err := database.Pool.QueryRow(ctx,
 		`select markdown from artifact_versions where artifact_id = $1::uuid and number = 1`, decision).Scan(&stored); err != nil {
@@ -368,4 +363,45 @@ func TestTheOneSourceDrainConvergesWhatAnOlderBuildIndexed(t *testing.T) {
 		t.Errorf("the document whose live text is ahead was indexed at its latest version: %s",
 			fmt.Sprint(refsFrom(t, database, "artifact", ahead)))
 	}
+}
+
+// olderBuildRenderer is the renderer version the builds that kept an answered ask's words in its
+// opening line stamped on each version they wrote: another renderer version than this build's
+// (pmdoc.OtherRenderer).
+const olderBuildRenderer = 4
+
+// createOlderBuildDocument creates a document of CORE-1 as a build that kept an answered ask's
+// words in its ask block's opening line left it: markdown read as stored text is read
+// (pmdoc.ParseRendering, which keeps those words) as the document's whole stored history, its
+// version 1 holding markdown stamped with that build's renderer version (olderBuildRenderer), no
+// settlement pending and its blocks indexed at version 1, as the earlier release indexes them.
+// This build reads its live state as that version's text (holdsRendering), so its block index
+// runs as it runs for any document whose read holds its latest version.
+func createOlderBuildDocument(t *testing.T, database *store.Store, slug, markdown string) string {
+	t.Helper()
+	ctx := context.Background()
+	var document string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ('CORE-1', 'CORE', $1, $1 || '.md', 'doc', '{"kind":"user","id":"alice"}')
+		returning id::text
+	`, slug).Scan(&document); err != nil {
+		t.Fatalf("create %s: %v", slug, err)
+	}
+	tree, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		t.Fatalf("read %s as stored text: %v", slug, err)
+	}
+	storeFixture(t, database, document, tree)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, renderer_version, created_at, authors)
+		values ($1, 1, $2, $3, $4, '[{"kind":"user","id":"alice"}]')
+	`, document, markdown, olderBuildRenderer, refsGrammarWritten); err != nil {
+		t.Fatalf("write version 1 of %s: %v", slug, err)
+	}
+	settle(t, database, document)
+	if _, err := database.Pool.Exec(ctx, `update document_block_versions set version = 1 where artifact_id = $1`, document); err != nil {
+		t.Fatalf("index the version as the earlier release does: %v", err)
+	}
+	return document
 }

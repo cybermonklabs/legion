@@ -9,6 +9,7 @@ go_library(
         "decisions.go",
         "deploys.go",
         "display_tree.go",
+        "issue_tree_history.go",
         "issues.go",
         "item_blocks.go",
         "my_answers.go",
