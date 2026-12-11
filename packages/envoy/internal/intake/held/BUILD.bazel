@@ -15,6 +15,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/intake/admission",
         "//packages/envoy/internal/intake/bodies",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/lease",
