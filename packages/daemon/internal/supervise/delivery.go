@@ -162,9 +162,8 @@ type Delivery struct {
 	// row uses the existing entry as a fence. The promotion's resume of a mid-phase worker carries
 	// the entry it raised (workflow.Engine.StartPromotedWorker).
 	Entry int64
-	// PhaseAssignment marks a phase task eligible to record completion. An update answer clears
-	// the mark on the confirmed task it stopped. Its entry is separate because a level resume's
-	// delivery carries Entry zero for the entry handshake.
+	// PhaseAssignment marks a phase task eligible to record completion. Its entry is separate
+	// because a level resume's delivery carries Entry zero for the entry handshake.
 	PhaseAssignment      bool
 	PhaseAssignmentEntry int64
 	// PhaseAssignmentRevision binds an eligible task to the claim's work revision.
@@ -2250,8 +2249,7 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 // completion the worker's next turn reports.
 //
 // ErrNoSuchDelivery means an earlier retirement committed its claim write and deletion together.
-// The machine rebuilds from that stored claim instead of writing its older in-memory copy over it.
-// If the read fails, the machine waits for a successful read before making another decision.
+// The later claim write remains owed, preserving any actions and decisions it carries.
 //
 // The store's other refusal of a delete that removed no row — the claim's row holding a delivery
 // under another id (ErrOtherDelivery) — is no retirement already made, and is returned as the
@@ -2316,7 +2314,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	if completed && p.PhaseAssignment {
 		completion = PhaseCompletion{Session: m.claim.Session, Generation: p.Generation, Phase: p.Phase,
 			PlanTask: p.PlanTask, Entry: p.PhaseAssignmentEntry, Revision: p.PhaseAssignmentRevision}
-		if completion.Matches(m.claim.Session, p.Generation, p.Phase, p.PlanTask, p.PhaseAssignmentEntry, m.claim.WorkRevision) {
+		if completion.Matches(retired.Session, p.Generation, p.Phase, p.PlanTask, p.PhaseAssignmentEntry, m.claim.WorkRevision) {
 			retired.CompletedPhase = completion
 			retired.CompletionWrite = completion
 		} else {
@@ -2344,16 +2342,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 		m.unsaved = true
 		return err
 	}
-	if errors.Is(err, ErrNoSuchDelivery) {
-		m.log.Warn("supervise: the store holds no such delivery; rebuilding from its committed retirement",
-			"delivery", p.ID, "error", err)
-		m.rereadRetirement(ctx)
-		if m.rereadOwed != "" {
-			return err
-		}
-		return nil
-	}
-	if err != nil && m.sortWriteFailure("RetireDelivery", err) == WriteRefused {
+	if err != nil && !errors.Is(err, ErrNoSuchDelivery) && m.sortWriteFailure("RetireDelivery", err) == WriteRefused {
 		m.recorded(ctx, err)
 		return err
 	}
@@ -2375,6 +2364,12 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	m.forgetOutstanding()
 	m.clearRestoredDoubt()
 	switch {
+	case errors.Is(err, ErrNoSuchDelivery):
+		m.log.Warn("supervise: the store holds no such delivery; the refusal is of a retirement it has already made",
+			"delivery", p.ID, "error", err)
+		m.oweWrite("RetireDelivery", err)
+		m.recorded(ctx, err)
+		return nil
 	case err != nil:
 		// Owed: the retirement stands in memory and on the mark, for the repair to make.
 		m.oweWrite("RetireDelivery", err)

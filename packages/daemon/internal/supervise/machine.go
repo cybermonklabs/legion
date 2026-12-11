@@ -2016,8 +2016,8 @@ type Machine struct {
 	// the rule neither logs nor tells again. The decision ends by reading the claim's row and
 	// building the machine again over it (settleRefusal), which clears it.
 	refusal *claimRefusal
-	// rereadOwed names a failed read after a refused claim write or a retirement already committed
-	// (settleRefusal, rereadRetirement), "" for none and once the read lands. The line of each
+	// rereadOwed names a failed read after a refused claim write (settleRefusal), "" for none and
+	// once the read lands. The line of each
 	// retry names it. While it stands the machine decides nothing: memory is the state left by
 	// the decision, given back of what it held
 	// (giveBackHeld), and no reader reads it — Claim answers the view published before that
@@ -2956,9 +2956,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	// The write a decision owes is made before anything reads or writes the claim again: settle
 	// can retire a delivery, and the repair must write what the failed decision left.
 	m.repair(ctx)
-	if m.rereadOwed != "" {
-		return m.awaitRead(ctx, ev)
-	}
 	// A repair the store refused ends the decision: the event would be decided over a claim the
 	// rebuild is about to replace, and no write of it would reach the store.
 	if m.refusal != nil {
@@ -3230,7 +3227,7 @@ func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, publish fu
 		return 0, err
 	}
 	m.repair(ctx)
-	if m.refusal != nil || m.rereadOwed != "" {
+	if m.refusal != nil {
 		return 0, fmt.Errorf("%w: %w", ErrMachineBusy, writesHeldUntil(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe)))
 	}
 	switch {
@@ -6371,9 +6368,8 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	if keepsWakePlace(cause) {
 		m.keepWakePlace()
 	}
-	m.recordEnd(ctx, cause, "", false, false, false)
-	if m.claim.Locator != nil && m.claim.EndedWork.Generation == m.claim.Generation &&
-		m.claim.EndedWork.Background && !m.claim.EndedWork.Outlived {
+	mayHaveLostBackground := m.recordEnd(ctx, cause, "", false, false, false)
+	if m.claim.Locator != nil && mayHaveLostBackground {
 		m.invalidateWork(fmt.Sprintf("loss:%d:%d:%s", m.claim.TreeEpoch, m.claim.Generation, m.claim.Locator.Incarnation))
 	}
 	m.disarmAll()
@@ -6907,10 +6903,11 @@ func (m *Machine) forgetSend() {
 // dispatch://INFRA-3904). A call made again may have been applied the first time, whatever its
 // answer said, so each call that comes here must be safe to make twice, each for a reason of its
 // own: PutClaim, PutClaimAndDelivery and PauseStopped are the writes the repair itself makes again
-// (repair); PutDelivery is an upsert of one row; RetireDelivery reads ErrNoSuchDelivery after a
-// landed first try as the retirement made; MarkDeliveryRan sets a mark the first try may have
-// set, and folds a copy whose second fold changes nothing; HoldSessions inserts on conflict do
-// nothing; StartAtRefused tells each task once (Deps.StartAtRefused). A new caller of write must
+// (repair); PutDelivery is an upsert of one row; RetireDelivery treats ErrNoSuchDelivery after a
+// landed first try as a completed delete, while owing any later claim write; MarkDeliveryRan sets
+// a mark the first try may have set, and folds a copy whose second fold changes nothing;
+// HoldSessions inserts on conflict do nothing; StartAtRefused tells each task once
+// (Deps.StartAtRefused). A new caller of write must
 // have such a reason too. The one bounded write that has none is the exception to the retry and
 // does not come here: ReleaseHolds answers the names it freed, so ReleaseNames makes it once under
 // bounded. A second cut is owed as every write the database did not take is (claimWriteFailed,

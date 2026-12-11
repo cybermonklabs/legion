@@ -514,18 +514,20 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // untold record, or replaces one told already, keeps that record whole, its told state included
 // (EndedWork.Earlier), so a verdict that finds the process running puts it back as it stood
 // (reportedProcess): a false death erases nothing.
-func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.DeathCauseKind, fromOutside, displaced, died bool) {
+func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.DeathCauseKind, fromOutside, displaced, died bool) bool {
 	m.untellInFlight()
-	if cause == noEnd || m.claim.Locator == nil {
-		return
+	if m.claim.Locator == nil {
+		return false
 	}
-	if m.claim.DeathCharged {
-		return
+	// A prior observation may have recorded this end before the process was actually let go.
+	// A later report can settle what that observation could not.
+	if held := m.claim.EndedWork; held.Cause != "" && held.Generation == m.claim.Generation && !held.Outlived && held.Background {
+		return true
 	}
-	// A record of this launch stands for its end, but one a running verdict outlived
-	// (EndedWork.Outlived): the process ran on after it, so this end is recorded as its own.
-	if held := m.claim.EndedWork; held.Cause != "" && held.Generation == m.claim.Generation && !held.Outlived {
-		return
+	if cause == noEnd || m.claim.DeathCharged || (m.claim.EndedWork.Cause != "" &&
+		m.claim.EndedWork.Generation == m.claim.Generation && !m.claim.EndedWork.Outlived) {
+		report, held := m.launchActivity(ctx)
+		return !held || report.Background || report.At.Before(m.claim.LastTurnStart)
 	}
 	state := m.endState()
 	ended := EndedWork{Cause: cause, Death: death, FromOutside: fromOutside, Displaced: displaced, Died: died,
@@ -546,6 +548,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	// no turn has run one where the compaction took it from idle (endState).
 	ranTurn := state == StateWorking || state == StateIdle
 	report, reported := m.launchActivity(ctx)
+	mayHaveLostBackground := !reported || report.Background || report.At.Before(m.claim.LastTurnStart)
 	if reported && report.Background {
 		ended.Background, ended.Kinds = true, slices.Clone(report.Kinds)
 	}
@@ -557,7 +560,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	ended.Reported = reported && !(ranTurn && report.At.Before(m.claim.LastTurnStart))
 	kept := ended.Death != "" && HoldsTask(m.claim.Pending)
 	if !kept && !ended.Turn && !ended.TaskTurn && !ended.Background && (ended.Reported || !ranTurn) {
-		return
+		return mayHaveLostBackground
 	}
 	ended.At = m.deps.Clock.Now()
 	m.log.Warn("supervise: the relaunch ended work the agent had running",
@@ -583,6 +586,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	}
 	ended.SentAgain = m.claim.EndedWork.SentAgain
 	m.claim.EndedWork, m.carried.ended = ended, false
+	return mayHaveLostBackground
 }
 
 // recordGoneEnd is recordEnd for the decisions that find the claim's process already gone and

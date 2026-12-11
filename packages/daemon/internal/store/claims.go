@@ -130,22 +130,6 @@ func (s *Store) PutClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) er
 	return s.putClaim(ctx, tx, c)
 }
 
-// PutPauseClaimTx records a pause stop's claim and optional delivery in its caller's transaction.
-// Completion and work revision are owned by their own transactional transitions.
-func (s *Store) PutPauseClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
-	pending := c.Pending
-	if pending != nil {
-		c = supervise.StoredClaim(c)
-	}
-	if err := s.putClaim(ctx, tx, c); err != nil {
-		return err
-	}
-	if pending != nil {
-		return putDelivery(ctx, tx, c.Token, *pending)
-	}
-	return nil
-}
-
 // PutClaimActivity writes the four activity columns of token's claim row and nothing else: what
 // that claim's session last reported of what it is doing (INFRA-945). The report is no part of
 // the claim's machine state — it arrives between a machine's writes, and the machine's in-memory
@@ -1474,9 +1458,9 @@ func (s *Store) PutClaimAndDeliveryTx(ctx context.Context, tx pgx.Tx, c supervis
 //
 // A delete that removes no row is refused two ways, because pending_task_deliveries is keyed on
 // the claim: the row holds no delivery at all, or it holds one under another id. The first is
-// the retirement this call already committed and whose answer the caller lost, and it carries
-// supervise.ErrNoSuchDelivery so that the caller can read it as its own write made good rather
-// than as a fresh failure. The second is a different claim altogether — a write that rotated the
+// an earlier retirement whose answer the caller lost. It carries supervise.ErrNoSuchDelivery so
+// the caller can retire in memory and write any later claim changes separately. The second is a
+// different claim altogether — a write that rotated the
 // delivery's id committed after its answer was cut off, so the row holds the new delivery while
 // the caller is retiring the old one — and it carries supervise.ErrOtherDelivery, naming both
 // ids, which is not ErrNoSuchDelivery and must never be read as one: that would drop the
@@ -1485,7 +1469,7 @@ func (s *Store) PutClaimAndDeliveryTx(ctx context.Context, tx pgx.Tx, c supervis
 // nothing (fencedRefusal).
 func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := lockCompletionTarget(ctx, tx, c); err != nil {
+		if err := lockCompletionTarget(ctx, tx, &c); err != nil {
 			return err
 		}
 		if err := s.putClaim(ctx, tx, c); err != nil {
@@ -1508,7 +1492,7 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 			(assignmentID != deliveryID || uint64(completion.Revision) != uint64(assignmentRevision) ||
 				issueGeneration < 0 || completion.Generation != uint64(issueGeneration) ||
 				string(completion.Phase) != phaseName || completion.PlanTask != planTask || completion.Entry != assignmentEntry) {
-			return refusedRow(supervise.RuleWorkRevision, "completion of %s does not match delivery %s", c.Token, deliveryID)
+			c.CompletionWrite = supervise.PhaseCompletion{}
 		}
 		if err := writePhaseCompletion(ctx, tx, c); err != nil {
 			return err

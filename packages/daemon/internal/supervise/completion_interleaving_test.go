@@ -83,7 +83,7 @@ func TestOwedSuccessCannotOutliveBackgroundLoss(t *testing.T) {
 	}
 }
 
-func TestRereadKeepsALaterUnwrittenBackgroundInvalidation(t *testing.T) {
+func TestRepairKeepsALaterUnwrittenBackgroundInvalidation(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
@@ -108,10 +108,10 @@ func TestRereadKeepsALaterUnwrittenBackgroundInvalidation(t *testing.T) {
 			h.must(IssueTurnEnded{Claim: h.token})
 			got := h.store.load(h.token).CompletedPhase
 			if tc.invalidate && got.Session != "" {
-				t.Fatalf("the reread restored %+v over later background loss", got)
+				t.Fatalf("repair restored %+v over later background loss", got)
 			}
 			if !tc.invalidate && got != completion {
-				t.Fatalf("the reread lost a valid completion: got %+v, want %+v", got, completion)
+				t.Fatalf("repair lost a valid completion: got %+v, want %+v", got, completion)
 			}
 		})
 	}
@@ -134,6 +134,21 @@ func TestAnOrdinaryUpdateCannotEraseACommittedRetirement(t *testing.T) {
 				t.Fatalf("the non-invalidating update changed %+v to %+v", completion, got)
 			}
 		})
+	}
+}
+
+func TestAnOwedRetirementKeepsTheNewRegisteredSession(t *testing.T) {
+	t.Parallel()
+	h, completed := owedCompletedAssignment(t)
+	h.m.mu.Lock()
+	h.m.claim.Session = "fresh-session"
+	h.m.mu.Unlock()
+	h.store.fail("RetireDelivery", nil)
+	h.must(IssueTurnEnded{Claim: h.token})
+	got := h.store.load(h.token)
+	if got.Session != "fresh-session" || got.Pending != nil || got.CompletedPhase.Session != "" {
+		t.Fatalf("the retirement left session %q, pending %+v and completion %+v from %q; want the fresh session and no stale completion",
+			got.Session, got.Pending, got.CompletedPhase, completed.Session)
 	}
 }
 

@@ -12,7 +12,7 @@ import (
 )
 
 // A stale delivery cannot install a certificate at either its old revision or the new one.
-// Its failed retirement leaves the delivery available for recovery.
+// Its retirement leaves the claim available without a completion certificate.
 func TestAStaleDeliveryCannotCertifyANewerWorkRevision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -49,21 +49,6 @@ func TestAStaleDeliveryCannotCertifyANewerWorkRevision(t *testing.T) {
 			t.Fatalf("invalid operations changed the row to %+v, found %v, error %v", after, ok, err)
 		}
 	}
-	if _, err := st.Pool().Exec(ctx, `update pending_task_deliveries set plan_task='changed' where claim_token=$1`, string(c.Token)); err != nil {
-		t.Fatal(err)
-	}
-	staleTask := c
-	staleTask.WorkAdvance = supervise.WorkAdvance{}
-	staleTask.CompletionWrite = supervise.PhaseCompletion{Session: c.Session, Generation: 1, Phase: phase.Testing, Entry: 4, Revision: 1}
-	if err := st.RetireDelivery(ctx, staleTask, d.ID); err == nil {
-		t.Fatal("a completion for an older task was accepted on the same delivery id")
-	}
-	if held, found, err := st.ReadClaim(ctx, c.Token); err != nil || !found || held.Pending == nil {
-		t.Fatalf("the refused task completion left %+v, found %v, error %v; want the delivery kept", held, found, err)
-	}
-	if _, err := st.Pool().Exec(ctx, `update pending_task_deliveries set plan_task='' where claim_token=$1`, string(c.Token)); err != nil {
-		t.Fatal(err)
-	}
 	c.WorkRevision = 2
 	c.WorkAdvance = supervise.WorkAdvance{Base: 1, IDs: []string{"background-loss"}}
 	if err := st.PutClaim(ctx, c); err != nil {
@@ -72,15 +57,66 @@ func TestAStaleDeliveryCannotCertifyANewerWorkRevision(t *testing.T) {
 	c.WorkAdvance = supervise.WorkAdvance{}
 	for _, revision := range []supervise.WorkRevision{1, 2} {
 		c.CompletionWrite = supervise.PhaseCompletion{Session: c.Session, Generation: 1, Phase: phase.Testing, Entry: 4, Revision: revision}
-		err := st.RetireDelivery(ctx, c, d.ID)
-		var refused *supervise.RowRefusedError
-		if !errors.As(err, &refused) || refused.Rule != supervise.RuleWorkRevision {
-			t.Fatalf("retire the old delivery with revision %d: %v, want a work-revision refusal", revision, err)
+		if err := st.RetireDelivery(ctx, c, d.ID); err != nil {
+			t.Fatalf("retire the old delivery with revision %d: %v", revision, err)
 		}
 		got, found, err = st.ReadClaim(ctx, c.Token)
-		if err != nil || !found || got.WorkRevision != 2 || got.Pending == nil || got.CompletedPhase.Session != "" {
-			t.Fatalf("the refused retirement left %+v, found %v, error %v", got, found, err)
+		if err != nil || !found || got.WorkRevision != 2 || got.Pending != nil || got.CompletedPhase.Session != "" {
+			t.Fatalf("the stale retirement left %+v, found %v, error %v", got, found, err)
 		}
+		if revision == 1 {
+			if err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestAStaleCompletionDoesNotRefuseRetirement(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		freshSession  bool
+		otherSession  bool
+		differentTask bool
+	}{
+		{name: "fresh session", freshSession: true},
+		{name: "another certificate session", otherSession: true},
+		{name: "different task", differentTask: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			st := migratedStore(t)
+			c := tmuxClaim("legion-LEGION-209-tester")
+			if err := st.PutClaim(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			c.WorkRevision = 1
+			c.WorkAdvance = supervise.WorkAdvance{IDs: []string{"assignment"}}
+			d := supervise.Delivery{ID: "phase-task", Task: "test", Phase: phase.Testing, Generation: 1,
+				PhaseAssignment: true, PhaseAssignmentEntry: 4, PhaseAssignmentRevision: 1}
+			if err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
+				t.Fatal(err)
+			}
+			c.WorkAdvance = supervise.WorkAdvance{}
+			c.CompletionWrite = supervise.PhaseCompletion{Session: c.Session, Generation: 1, Phase: phase.Testing, Entry: 4, Revision: 1}
+			if tc.freshSession {
+				c.Session = "fresh-session"
+			}
+			if tc.otherSession {
+				c.CompletionWrite.Session = "another-session"
+			}
+			if tc.differentTask {
+				c.CompletionWrite.PlanTask = "another-task"
+			}
+			if err := st.RetireDelivery(ctx, c, d.ID); err != nil {
+				t.Fatalf("retire the delivery without its stale certificate: %v", err)
+			}
+			got, found, err := st.ReadClaim(ctx, c.Token)
+			if err != nil || !found || got.Pending != nil || got.Session != c.Session || got.CompletedPhase.Session != "" {
+				t.Fatalf("the retirement left %+v, found %v, error %v; want session %q, no delivery and no completion", got, found, err, c.Session)
+			}
+		})
 	}
 }
 
@@ -103,15 +139,6 @@ func TestAnOrdinaryClaimWriteCannotEraseAPhaseCompletion(t *testing.T) {
 	}
 	c.WorkAdvance = supervise.WorkAdvance{}
 	want := supervise.PhaseCompletion{Session: c.Session, Generation: 1, Phase: phase.Testing, Entry: 4, Revision: 1}
-	wrong := c
-	wrong.CompletionWrite = want
-	wrong.CompletionWrite.Session = "another-session"
-	if err := st.RetireDelivery(ctx, wrong, d.ID); err == nil {
-		t.Fatal("a completion for another registered session was accepted")
-	}
-	if held, found, err := st.ReadClaim(ctx, c.Token); err != nil || !found || held.Pending == nil {
-		t.Fatalf("the refused completion left %+v, found %v, error %v; want the delivery kept", held, found, err)
-	}
 	c.CompletionWrite = want
 	if err := st.RetireDelivery(ctx, c, d.ID); err != nil {
 		t.Fatal(err)

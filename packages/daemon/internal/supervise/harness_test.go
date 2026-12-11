@@ -445,21 +445,17 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 	} else {
 		c.CompletedPhase, c.WorkRevision, c.WorkRevisionOp = PhaseCompletion{}, 0, ""
 	}
-	advance := c.WorkAdvance
-	if len(advance.IDs) > 0 {
-		if proposedRevision != advance.Base+WorkRevision(len(advance.IDs)) {
-			return &RowRefusedError{Rule: RuleWorkRevision, Err: fmt.Errorf("work revision does not match pending operations")}
+	if len(c.WorkAdvance.IDs) > 0 {
+		next, operation, changed, err := c.WorkAdvance.Apply(c.WorkRevision, c.WorkRevisionOp, proposedRevision)
+		if err != nil {
+			rule := RuleWorkRevision
+			if err == ErrWorkAdvanceTooLarge {
+				rule = RuleBigintFit
+			}
+			return &RowRefusedError{Rule: rule, Err: err}
 		}
-		prefix := 0
-		if i := slices.Index(advance.IDs, c.WorkRevisionOp); i >= 0 {
-			prefix = i + 1
-		}
-		if c.WorkRevision != advance.Base+WorkRevision(prefix) {
-			return &RowRefusedError{Rule: RuleWorkRevision, Err: fmt.Errorf("work revision does not match pending operations")}
-		}
-		if prefix < len(advance.IDs) {
-			c.WorkRevision = advance.Base + WorkRevision(len(advance.IDs))
-			c.WorkRevisionOp = advance.IDs[len(advance.IDs)-1]
+		if changed {
+			c.WorkRevision, c.WorkRevisionOp = next, operation
 			c.CompletedPhase = PhaseCompletion{}
 		}
 	}
@@ -542,13 +538,13 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 		revision = c.WorkAdvance.Base + WorkRevision(len(c.WorkAdvance.IDs))
 	}
 	if c.CompletionWrite.Revision != 0 &&
-		(c.CompletionWrite.Session == "" || c.CompletionWrite.Session != storedClaim.Session ||
+		(c.CompletionWrite.Session == "" || c.CompletionWrite.Session != c.Session ||
+			c.CompletionWrite.Session != storedClaim.Session ||
 			c.CompletionWrite.Revision != storedClaim.WorkRevision || c.CompletionWrite.Revision != revision ||
 			!held.PhaseAssignment || held.PhaseAssignmentRevision != c.CompletionWrite.Revision ||
 			held.Generation != c.CompletionWrite.Generation || held.Phase != c.CompletionWrite.Phase ||
 			held.PlanTask != c.CompletionWrite.PlanTask || held.PhaseAssignmentEntry != c.CompletionWrite.Entry) {
-		s.mu.Unlock()
-		return &RowRefusedError{Rule: RuleWorkRevision, Err: fmt.Errorf("completion has a stale work revision")}
+		c.CompletionWrite = PhaseCompletion{}
 	}
 	s.mu.Unlock()
 	// The store writes the claim and the delete together; a failure injected on either leaves

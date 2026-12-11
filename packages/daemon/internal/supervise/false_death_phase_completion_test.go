@@ -3,6 +3,7 @@ package supervise
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -36,6 +37,48 @@ func TestAFalseDeathKeepsTheCompletedPhaseOfTheRunningProcess(t *testing.T) {
 			}
 			if got := h.store.load(h.token).CompletedPhase; got != want {
 				t.Fatalf("the stored completion after a false death is %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestAnUnknownActivityReportCannotPreserveCompletedWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		report     bool
+		readFails  bool
+		stale      bool
+		invalidate bool
+	}{
+		{name: "missing", invalidate: true},
+		{name: "read failed", report: true, readFails: true, invalidate: true},
+		{name: "before the last turn", report: true, stale: true, invalidate: true},
+		{name: "fresh report of no background work", report: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateIdle)
+			completion := PhaseCompletion{Session: h.claim().Session, Generation: 1, Phase: "testing", Entry: 1, Revision: 1}
+			seedCompletedWork(h, completion)
+			if tc.report {
+				h.reportActivity()
+			}
+			if tc.stale {
+				h.clock.Advance(time.Second)
+				h.m.mu.Lock()
+				h.m.claim.LastTurnStart = h.clock.Now()
+				h.m.mu.Unlock()
+			}
+			if tc.readFails {
+				h.store.fail("ClaimActivity", errBoom)
+			}
+			h.observe(runtime.Gone)
+			stored := h.store.load(h.token)
+			matches := stored.CompletedPhase.Matches(completion.Session, completion.Generation, completion.Phase,
+				completion.PlanTask, completion.Entry, stored.WorkRevision)
+			if matches == tc.invalidate {
+				t.Fatalf("after %s, completion current = %v at revision %d; want %v", tc.name, matches, stored.WorkRevision, !tc.invalidate)
 			}
 		})
 	}

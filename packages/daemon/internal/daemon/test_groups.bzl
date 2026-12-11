@@ -988,7 +988,7 @@ GROUPS = [
         "TestEachKeptFaultSeedReachesTheStateOfItsFault",
         "TestEachRefresherJobRunsOnItsOwnCause",
         "TestEveryClaimShapeOfARoleThePauseOwesALaunchIsReadByOneRule",
-        "TestEveryComeBackToReadyGivesAPhaseHolderItsTaskWithinTwoMinutes",
+        "TestEveryComeBackDeliversOwedWorkWithinTwoMinutes",
         "TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt",
         "TestEveryLaunchCarriesTheIdentityOfEachRole",
         "TestEveryLaunchCarriesTheNatsSeedTheDaemonResolved",

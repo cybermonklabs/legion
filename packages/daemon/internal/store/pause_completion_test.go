@@ -41,7 +41,7 @@ func TestAPauseClaimKeepsACompletionCommittedWhileItWaits(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return st.PutPauseClaimTx(ctx, tx, c)
+			return st.PutClaimTx(ctx, tx, c)
 		})
 	}()
 	testwait.Eventually(t, "the pause upsert to wait on the retirement's row lock", func() bool {
@@ -66,7 +66,7 @@ func TestAPauseClaimKeepsACompletionCommittedWhileItWaits(t *testing.T) {
 	c.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"pause-loss"}}
 	c.WorkRevision = 1
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return st.PutPauseClaimTx(ctx, tx, c)
+		return st.PutClaimTx(ctx, tx, c)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestAWorkInvalidationCanClearACompletionDuringPause(t *testing.T) {
 	c.WorkAdvance = supervise.WorkAdvance{Base: 1, IDs: []string{"pause-loss"}}
 	c.WorkRevision = 2
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return st.PutPauseClaimTx(ctx, tx, c)
+		return st.PutClaimTx(ctx, tx, c)
 	}); err != nil {
 		t.Fatal(err)
 	}

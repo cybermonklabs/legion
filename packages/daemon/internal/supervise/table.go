@@ -4618,8 +4618,6 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	// cannot certify the interrupted work, even if the turn-start frame or round end arrives later.
 	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
 		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
-		p.PhaseAssignment = false
-		return m.saved(m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
 	}
 	return m.persist(ctx)
 }

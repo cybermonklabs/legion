@@ -216,6 +216,7 @@ go_test(
         "wake_cause_test.go",
         "wake_kept_test.go",
         "wake_test.go",
+        "work_revision_test.go",
         "working_copy_test.go",
         "writefirst_test.go",
     ],

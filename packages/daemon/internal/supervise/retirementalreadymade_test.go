@@ -17,8 +17,7 @@ import (
 // event was dropped by supervisor.decisionFailed in internal/daemon: the claim stopped deciding
 // anything at all, for good, and only a daemon restart moved it.
 //
-// The row holds the claim written by that transaction. The machine reads it rather than writing
-// the older claim it held in memory over a retirement that already committed.
+// The row holds the claim written by that transaction. Later claim changes remain owed.
 func TestARetirementAlreadyMadeIsReadAsTheStoresOwnRatherThanAFailure(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateWorking)
@@ -35,6 +34,7 @@ func TestARetirementAlreadyMadeIsReadAsTheStoresOwnRatherThanAFailure(t *testing
 
 	// A retry of that retirement meets the missing delivery before making another claim write.
 	h.m.mu.Lock()
+	h.m.claim.State = StateIdle
 	err := h.m.retirePending(h.ctx)
 	h.m.mu.Unlock()
 	if err != nil {
@@ -45,8 +45,8 @@ func TestARetirementAlreadyMadeIsReadAsTheStoresOwnRatherThanAFailure(t *testing
 	if p := h.claim().Pending; p != nil {
 		t.Fatalf("pending = %+v, want %s gone: the store holds no such delivery, so memory holds none either", p, delivery)
 	}
-	if h.m.owedWrite != nil {
-		t.Fatal("a committed retirement left a claim write owed")
+	if h.m.owedWrite == nil {
+		t.Fatal("the later claim write was not left owed")
 	}
 	if lines := h.logs.lines("the store holds no such delivery", delivery); len(lines) != 1 {
 		t.Fatalf("the refusal is logged %d times, want once: %v", len(lines), lines)
@@ -65,8 +65,7 @@ func TestARetirementAlreadyMadeIsReadAsTheStoresOwnRatherThanAFailure(t *testing
 	h.wantState(StateWorking)
 }
 
-// If the retirement committed before its answer was lost, rebuilding must preserve the
-// completion the transaction wrote, rather than replacing it with the older in-memory claim.
+// An ordinary claim write must preserve the completion the committed retirement wrote.
 func TestARetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateWorking)
@@ -89,13 +88,9 @@ func TestARetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
 	if got := h.store.load(testToken).CompletedPhase; got != want {
 		t.Fatalf("the stored completion after a committed retirement is %+v, want %+v", got, want)
 	}
-	if got := h.claim().CompletedPhase; got != want {
-		t.Fatalf("the rebuilt claim's completion is %+v, want %+v", got, want)
-	}
 }
 
-// A retirement whose reply was lost is first marked owed. Its retry reads the committed claim
-// rather than overwriting the completion that arrived with the deleted delivery.
+// A retirement whose reply was lost is marked owed. Its retry preserves the completion.
 func TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateWorking)
@@ -115,9 +110,35 @@ func TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
 	if got := h.store.load(testToken).CompletedPhase; got != want {
 		t.Fatalf("the stored completion after repairing the retirement is %+v, want %+v", got, want)
 	}
-	if got := h.claim().CompletedPhase; got != want {
-		t.Fatalf("the rebuilt claim's completion is %+v, want %+v", got, want)
+}
+
+// A cut retirement can have committed while another owed claim write holds its actions.
+func TestACommittedRetirementKeepsOwedActionsAndTheNextEvent(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	broker := h.withSecrets()
+	h.reach(StateWorking)
+	pending := h.pending()
+	loc := h.locator()
+	h.store.mu.Lock()
+	delete(h.store.deliveries, h.token)
+	h.store.mu.Unlock()
+	h.m.mu.Lock()
+	h.m.claim.Pending = nil
+	h.m.owedWrite = &owedClaimWrite{
+		retire: pending.ID,
+		after: afterRecord{
+			stops:  []processStop{{loc: &loc}},
+			revoke: []Enrollment{{ID: "owed-enrollment"}},
+		},
 	}
+	h.m.mu.Unlock()
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.wantCalls("Suspend", 1)
+	if got := broker.revocations(); !slices.Equal(got, []string{"owed-enrollment"}) {
+		t.Fatalf("revocations = %v, want the owed enrollment revoked", got)
+	}
+	h.wantState(StateIdle)
 }
 
 // A pause stop can be owed beside a retirement. It must not write an older completion over the
@@ -196,34 +217,6 @@ func TestAnOwedPauseDoesNotEraseOtherStoredCompletion(t *testing.T) {
 		t.Fatalf("the pause repair overwrote the stored completion %+v with %+v", want, got)
 	}
 	stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7}, landed: true})
-}
-
-// A failed read after an already-committed retirement holds later decisions, so no later event
-// writes the stale in-memory claim over the committed one.
-func TestARetirementAlreadyMadeWaitsForTheStoredClaim(t *testing.T) {
-	h := newHarness(t)
-	h.reach(StateWorking)
-	want := PhaseCompletion{Session: "ses-worker", Generation: 1, Phase: "testing", Entry: 4}
-	h.store.mu.Lock()
-	row := h.store.claims[testToken]
-	row.State, row.CompletedPhase = StateIdle, want
-	h.store.claims[testToken] = row
-	delete(h.store.deliveries, testToken)
-	h.store.mu.Unlock()
-	h.store.fail("ReadClaim", errBoom)
-	h.m.mu.Lock()
-	err := h.m.retirePending(h.ctx)
-	h.m.mu.Unlock()
-	if !errors.Is(err, ErrNoSuchDelivery) {
-		t.Fatalf("the retirement returned %v, want the refusal while the read is owed", err)
-	}
-	h.observe(runtime.Alive)
-	if got := h.store.load(testToken).CompletedPhase; got != want {
-		t.Fatalf("a decision while the read was owed overwrote %+v with %+v", want, got)
-	}
-	if h.m.rereadOwed == "" {
-		t.Fatal("the failed read was not retained for retry")
-	}
 }
 
 // The store's other refusal of a delete that removed no row is no retirement already made, and

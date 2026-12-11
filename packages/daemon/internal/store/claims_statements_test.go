@@ -703,12 +703,12 @@ func writeRows() []planRow {
 			},
 		},
 		one("internal/store lockCompletionTarget 1", byToken(), func(ctx context.Context, f *planFixture) error {
-			c := supervise.Claim{Token: "legion-legion-legion-44-implementer", CompletionWrite: supervise.PhaseCompletion{Session: "ses-44a", Revision: 1}}
+			c := supervise.Claim{Token: "legion-legion-legion-44-implementer", Session: "ses-44a", CompletionWrite: supervise.PhaseCompletion{Session: "ses-44a", Revision: 1}}
 			if _, err := f.st.pool.Exec(ctx, `update claims set work_revision=1 where token=$1`, string(c.Token)); err != nil {
 				return err
 			}
 			f.meter.Reset()
-			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return lockCompletionTarget(ctx, tx, c) })
+			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return lockCompletionTarget(ctx, tx, &c) })
 		}),
 		one("internal/store writePhaseCompletion 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			c := supervise.Claim{Token: "legion-legion-legion-45-implementer", CompletionWrite: supervise.PhaseCompletion{Session: "ses-45a", Revision: 1}}

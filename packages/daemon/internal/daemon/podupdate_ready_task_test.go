@@ -154,8 +154,8 @@ func TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds(t *testing.T) {
 	rig.awaitRound(worker, podUpdateRound)
 	rig.signal(worker, "a1b2c3d")
 	stored, found, err := rig.st.ReadClaim(rig.ctx, token)
-	if err != nil || !found || stored.Pending == nil || stored.Pending.PhaseAssignment {
-		t.Fatalf("after the answer the stored claim is %+v, found %v, error %v; want the task without a completion mark", stored, found, err)
+	if err != nil || !found || stored.Pending == nil || stored.Pending.PhaseAssignmentRevision == stored.WorkRevision {
+		t.Fatalf("after the answer the stored claim is %+v, found %v, error %v; want the assignment at an earlier work revision", stored, found, err)
 	}
 	rig.handle(worker, supervise.StreamTurnEnd{Claim: token})
 	rig.handle(worker, supervise.PodUpdateEnded{Claim: token, Round: podUpdateRound})
@@ -176,7 +176,7 @@ func TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds(t *testing.T) {
 // so the later result cannot certify that it completed uninterrupted.
 func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
 	t.Parallel()
-	rig, _ := aWorkerWithItsPhasesTask(t)
+	rig, task := aWorkerWithItsPhasesTask(t)
 	worker := claim.RoleImplementer
 	token := rig.tokens[worker]
 	pending := rig.claimOf(worker).Pending
@@ -189,8 +189,8 @@ func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
 	rig.awaitRound(worker, podUpdateRound)
 	rig.signal(worker, "a1b2c3d")
 	stored, found, err := rig.st.ReadClaim(rig.ctx, token)
-	if err != nil || !found || stored.Pending == nil || stored.Pending.PhaseAssignment {
-		t.Fatalf("the answer before the turn frame left %+v, found %v, error %v; want the prompted task unable to record completion", stored.Pending, found, err)
+	if err != nil || !found || stored.Pending == nil || stored.Pending.PhaseAssignmentRevision == stored.WorkRevision {
+		t.Fatalf("the answer before the turn frame left %+v, found %v, error %v; want the assignment at an earlier work revision", stored, found, err)
 	}
 	rig.handle(worker, supervise.StreamTurnStart{Claim: token})
 	rig.handle(worker, supervise.StreamTurnEnd{Claim: token})
@@ -199,6 +199,12 @@ func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
 	rig.awaitClaim(worker, "the answered assignment to retire", func(c supervise.Claim) bool { return c.Pending == nil })
 	if completed := rig.claimOf(worker).CompletedPhase; completed.Session != "" {
 		t.Fatalf("the interrupted task recorded a completion: %+v", completed)
+	}
+	rig.displacedInto(worker, podUpdateReplacementPod)
+	testwait.Eventually(t, "the replacement's ready to queue the unfinished task", func() bool { return len(rig.starts()) > 0 })
+	rig.drain()
+	if held := rig.claimOf(worker).Pending; held == nil || held.Task != task {
+		t.Fatalf("the replacement holds %+v, want the unfinished phase task %q", held, task)
 	}
 }
 

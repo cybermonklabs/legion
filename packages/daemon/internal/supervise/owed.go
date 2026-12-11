@@ -325,8 +325,8 @@ func (m *Machine) repairWrite(ctx context.Context) bool {
 // now, written with the delete of the delivery that retirement dropped from memory, in the
 // store's one transaction (Store.RetireDelivery), as retirePending would have written it.
 //
-// A row holding no delivery has already committed a retirement (ErrNoSuchDelivery). Its claim
-// write committed with the delete, so the machine rebuilds from that row rather than overwriting it.
+// A row holding no delivery has already committed a retirement (ErrNoSuchDelivery). The later
+// claim write remains owed and is made without overwriting the stored completion.
 //
 // A row that holds another delivery under the claim (ErrOtherDelivery) is a refusal of this very
 // retirement: the same RetireDelivery meets the same answer for as long as memory holds what it
@@ -335,7 +335,7 @@ func (m *Machine) repairWrite(ctx context.Context) bool {
 // rather than made again at every decision.
 func (m *Machine) repairRetirement(ctx context.Context) {
 	id, c := m.owedWrite.retire, m.stored()
-	if completion := m.owedWrite.completion; completion.Revision != 0 && completion.Revision == c.WorkRevision {
+	if completion := m.owedWrite.completion; completion.Revision != 0 && completion.Revision == c.WorkRevision && completion.Session == c.Session {
 		c.CompletedPhase = completion
 		c.CompletionWrite = completion
 	}
@@ -348,9 +348,10 @@ func (m *Machine) repairRetirement(ctx context.Context) {
 		}
 		m.retirementLanded(ctx, c.State)
 	case errors.Is(err, ErrNoSuchDelivery):
-		m.log.Warn("supervise: the owed retirement's delivery is no longer in the row; rebuilding from its committed retirement",
+		m.log.Warn("supervise: the owed retirement's delivery is no longer in the row; the claim write it carried is made alone",
 			"delivery", id, "error", err)
-		m.rereadRetirement(ctx)
+		m.owedWrite.retire = ""
+		m.repairWrite(ctx)
 	case errors.Is(err, ErrOtherDelivery):
 		m.dropOwedWrite("RetireDelivery", err)
 	default:
