@@ -1044,7 +1044,7 @@ A captured clone or an answers file is the only source of Git answers.
 With neither, every conflict and carry question of that repository stays unanswered.
 
 `internal/windowjudge` connects `windowfeed` to `github.com/sjawhar/envoy/mergewindowreplay`, outside the simulator's network- and store-free packages.
-It calls `Prepare` once per judged snapshot with the repository's queue cap, asks `CarryQuestions`, derives approval proofs with `ProveCarry`, asks `Window.Questions`, then evaluates those answers with `Window.Judge`.
+It calls `Prepare` once per judged snapshot with the repository's queue cap, asks `CarryQuestions`, derives approval proofs with `ProveCarry`, asks `Window.MovableQuestions`, then evaluates those answers with `Window.Judge`.
 Snapshot building derives rank from recorded issue facts, never from the simulated queue's numeric rank.
 Repository facts use the judged moment; each pull request's facts use the recorded moment its own simulated work has reached.
 
@@ -1252,8 +1252,16 @@ A run lists at most 10,000 merges; one more refuses the run: it fails with exit 
 
 #### Git questions and their files
 
-The observer lists each snapshot's carry questions, and its directional conflict questions where the snapshot has a read moment and a base commit, whatever source of Git answers the repository has.
-It counts them for each observed repository; listing and counting them changes no verdict.
+The observer lists each snapshot's carry questions, and its movable directional conflict questions where the snapshot has a read moment and a base commit, whatever source of Git answers the repository has.
+The strict movable-question filter asks nothing for a repository that is unread as a whole or giving way.
+For a subject whose own rank and readiness are read and whose questions include no peer without a head, it keeps every question.
+Otherwise it keeps only actual questions that can confirm a holder: a confirmed queue entry at any rank, or a ready holder strictly above every rank of the subject's landing run.
+An older, unread queue head cannot confirm a holder, and a peer without a head is an unread fact, not an executable Git question.
+An unread subject still asks about confirmed holders because a conflict can make it Held rather than Not judged.
+The filter keeps selected order, deduplication and the directional Base/Below inputs.
+Omitted questions get no inferred clean answer; their absence can change secondary unread wording on an already Not judged subject, but not verdict kinds.
+`Window.Questions` remains the complete planner, and the live evaluator, carry selection and historical merge list's question family are unchanged.
+The observer counts the selected questions for each observed repository; listing and counting them changes no verdict.
 JSON output adds `questions`, one entry for each observed repository in the order of their names, for the first seed only.
 Its counts are of the entry-base family, the questions the snapshots plan; its `listing` is the merge list's, counted apart (above).
 `steps` is the judgements, and `unplanned` those with no read moment or no base commit, at which no conflict question is listed.

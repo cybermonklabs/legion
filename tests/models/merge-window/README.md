@@ -609,6 +609,8 @@ Its explicitly local Git executor and the conflict worker's direct batch and tem
 | `window.go` | `window.joinsStack` | Modeled | `judgeIn` (`excluded`, a stack mate of another open request at the head); `TestStackJoinAgreesWithTheModel` |
 | `window.go` | `window.stackMates` | Modeled | `stackMates`; `TestStackJoinAgreesWithTheModel` |
 | `window.go` | `counts` | Modeled | `counts`; `TestVerdictAgreesWithTheModel` |
+| `window.go` | `window.canHold` | Modeled | the confirmed-holder condition in `judgeRun` (`queueHolds`, `holds` and `ranksAbove`); an unread older queue head remains a gap; `TestVerdictAgreesWithTheModel` through `Evaluate` |
+| `window.go` | `window.ownUnread` | Modeled | `ownUnread` (the subject's own rank or readiness is unread); `TestVerdictAgreesWithTheModel` through `Evaluate` |
 | `window.go` | `window.ask` | Modeled | `judgeRun` (the requests it asks about); `TestVerdictAgreesWithTheModel` |
 | `window.go` | `window.askQueueHead` | Outside the model | the question about a last-read `QueueHead` (the unread queue place gap) |
 | `window.go` | `window.questions` | Modeled | `judgeRun` over the run's layers; `Below` is a gap ("Stacks"); `TestVerdictAgreesWithTheModel` through `Needed` |
@@ -618,7 +620,9 @@ Its explicitly local Git executor and the conflict worker's direct batch and tem
 | `window.go` | `window.ranksAbove` | Modeled | `ranksAbove`; `TestVerdictAgreesWithTheModel` |
 | `window.go` | `window.addUnreadRanks` | Modeled | `unreadRanks`; `TestVerdictAgreesWithTheModel` |
 | `window.go` | `Needed` | Replayed | `TestVerdictAgreesWithTheModel` and `TestStackJoinAgreesWithTheModel`: `modelAnswers` supplies answers only for these questions, then `compareJudged` compares head conclusions, member kinds, holders and unread facts after `Evaluate`; batching and question order stay gaps (`Needed` in "Record coverage and gaps") |
+| `window.go` | `MovableQuestions` | Outside the model | strict recorded-history question selection; no Quint definition or registered model comparison checks that selection |
 | `window.go` | `window.needed` | Replayed | `TestVerdictAgreesWithTheModel` and `TestStackJoinAgreesWithTheModel`, through `Needed`: `compareJudged` compares the verdicts computed from the questions' supplied answers; batching and question order stay gaps |
+| `window.go` | `window.planQuestions` | Replayed | its complete mode through `Needed` in `TestVerdictAgreesWithTheModel` and `TestStackJoinAgreesWithTheModel`: compared verdicts depend on the supplied answers; its strict movable mode and question order remain outside the model |
 | `window.go` | `facts.add` | Modeled | the unread set of `judgeRun` (the code keeps the order found, the model a set); `TestVerdictAgreesWithTheModel` |
 | `window.go` | `window.judge` | Modeled | `judgeIn`, `judgeRun`; `TestVerdictAgreesWithTheModel` |
 | `window.go` | `score` | Modeled | `verdictScore`; `TestVerdictAgreesWithTheModel` |
@@ -748,8 +752,8 @@ Its explicitly local Git executor and the conflict worker's direct batch and tem
 | `checkrun.go` | `window.headOfNumber` | Outside the model | rendered holder-layer text and `judgeHead`'s holder-layer deduplication; `codeView` compares distinct holder numbers, not layers or multiplicity (the holder-layer and rendered-text gaps) |
 | `checkrun.go` | `mergeGroupVerdict` | Outside the model | the `MergeGroup` success and its rendered text ("Not bound": merge-group check verdicts) |
 
-The table has 173 rows, one for each declaration: 3 of `rank.go`, 7 of `ready.go`, 44 of `window.go`, 47 of `evaluator.go`, 22 of `evaluator_state.go`, 18 of `queuecap.go`, 2 of `tail.go`, 5 of `snapshot.go`, 2 of `approvalcheck.go`, 3 of `carryproof.go` and 20 of `checkrun.go`.
-Of the rows, 66 are Modeled, 25 Replayed and 82 Outside the model; none is left not classified.
+The table has 177 rows, one for each declaration: 3 of `rank.go`, 7 of `ready.go`, 48 of `window.go`, 47 of `evaluator.go`, 22 of `evaluator_state.go`, 18 of `queuecap.go`, 2 of `tail.go`, 5 of `snapshot.go`, 2 of `approvalcheck.go`, 3 of `carryproof.go` and 20 of `checkrun.go`.
+Of the rows, 68 are Modeled, 26 Replayed and 83 Outside the model; none is left not classified.
 
 #### Delivery window functions the replays drive
 

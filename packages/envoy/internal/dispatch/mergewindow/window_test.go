@@ -137,6 +137,169 @@ func requireKind(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, kind m
 	}
 }
 
+func TestMovableQuestionsKeepHoldersWithoutAnsweringUnmovableUncertainty(t *testing.T) {
+	t.Parallel()
+	unreadReviews := func(p *mergewindow.PullRequest) {
+		p.Approvals, p.Unread = nil, []string{mergewindow.UnreadReviews}
+	}
+	uncertain := pull(3, issueRank(1, "ACME", "A"), func(p *mergewindow.PullRequest) {
+		p.Approvals, p.Unread, p.QueueHead = nil, []string{mergewindow.UnreadQueue}, "q3"
+	})
+	noHead := pull(4, noIssue, func(p *mergewindow.PullRequest) {
+		p.Approvals, p.Unread = nil, []string{mergewindow.UnreadQueue}
+		p.Head, p.FactsHead, p.ChecksHead = "", "", ""
+	})
+	currentHolder := pull(2, issueRank(1, "ACME", "A"), func(p *mergewindow.PullRequest) {
+		p.Queued, p.QueueHead, p.Unread = true, "q2", []string{mergewindow.UnreadQueue}
+	})
+	heldQuestion := conflicts.Question{Head: headOf(1), Protected: headOf(2)}
+	readyQuestions := []conflicts.Question{
+		heldQuestion,
+		{Head: headOf(2), Protected: headOf(3)},
+		{Head: headOf(2), Protected: "q3"},
+	}
+	for _, row := range []struct {
+		name      string
+		snapshot  mergewindow.Snapshot
+		complete  int
+		want      []conflicts.Question
+		canBeHeld bool
+	}{
+		{"unread reviews with a lower-ranked queued holder", window(
+			pull(1, issueRank(2, "ACME", "M"), unreadReviews),
+			pull(2, issueRank(3, "ACME", "A"), queued), uncertain,
+		), 3, []conflicts.Question{heldQuestion}, true},
+		{"unread rank with a queued holder", window(
+			pull(1, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #1"}),
+			pull(2, issueRank(3, "ACME", "A"), queued), uncertain,
+		), 3, []conflicts.Question{heldQuestion}, true},
+		{"unread reviews with a ready higher-ranked holder", window(
+			pull(1, issueRank(2, "ACME", "M"), unreadReviews),
+			pull(2, issueRank(1, "ACME", "A")), uncertain,
+		), 5, readyQuestions, true},
+		{"only the current head of a ready holder can hold", window(
+			pull(1, issueRank(2, "ACME", "M"), unreadReviews), currentHolder, uncertain,
+		), 6, readyQuestions, true},
+		{"no-head uncertainty with a confirmed holder", window(
+			pull(1, issueRank(2, "ACME", "M")),
+			pull(2, issueRank(3, "ACME", "A"), queued), uncertain, noHead,
+		), 3, []conflicts.Question{heldQuestion}, true},
+		{"unread subject with only non-holder uncertainty", window(
+			pull(1, issueRank(2, "ACME", "M"), unreadReviews), uncertain,
+		), 2, nil, false},
+		{"no-head uncertainty with no confirmed holder", window(
+			pull(1, issueRank(2, "ACME", "M")), uncertain, noHead,
+		), 2, nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			complete := mergewindow.Needed(row.snapshot)
+			selected := mergewindow.MovableQuestions(row.snapshot)
+			if len(complete) != row.complete || !slices.Equal(selected, row.want) || len(selected) >= len(complete) {
+				t.Fatalf("complete=%+v, movable=%+v; want %d complete and movable %+v", complete, selected, row.complete, row.want)
+			}
+			for _, verdict := range []conflicts.Verdict{conflicts.VerdictClean, conflicts.VerdictConflict, conflicts.VerdictChangeConflictsBase} {
+				all, kept := mergewindow.Answers{}, mergewindow.Answers{}
+				for _, q := range complete {
+					key := mergewindow.ConflictKeyOf(row.snapshot.BaseSHA, q)
+					a := conflicts.Answer{Question: q, Verdict: verdict, Files: []string{"shared.txt"}}
+					all[key] = a
+					if slices.Contains(selected, q) {
+						kept[key] = a
+					}
+				}
+				full := mergewindow.Evaluate(row.snapshot, all).Heads
+				filtered := mergewindow.Evaluate(row.snapshot, kept).Heads
+				if row.canBeHeld && verdict == conflicts.VerdictConflict {
+					requireKind(t, filtered, 1, mergewindow.Held, "Held by #2", 2)
+				} else {
+					requireKind(t, filtered, 1, mergewindow.NotJudged, "")
+				}
+				for _, h := range full {
+					for _, want := range h.PullRequests {
+						_, got := verdictOf(t, filtered, want.Number)
+						if got.Kind != want.Kind || !slices.EqualFunc(got.Holders, want.Holders, func(a, b mergewindow.Holder) bool {
+							return a.Number == b.Number && a.Layer == b.Layer && slices.Equal(a.Files, b.Files)
+						}) {
+							t.Fatalf("answer %s changed #%d: full=%+v, movable=%+v", verdict, want.Number, want, got)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestMovableQuestionsSkipUnreadAndGiveWayRepositories(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		unread  string
+		giveWay bool
+		kind    mergewindow.VerdictKind
+	}{
+		{"unread", "GitHub not read yet", false, mergewindow.NotJudged},
+		{"giving way", "", true, mergewindow.GivesWay},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := window(pull(1, issueRank(1, "ACME", "A")), pull(2, issueRank(3, "ACME", "A"), queued))
+			s.Unread, s.GiveWay = row.unread, row.giveWay
+			if complete, selected := mergewindow.Needed(s), mergewindow.MovableQuestions(s); len(complete) != 1 || len(selected) != 0 {
+				t.Fatalf("complete=%+v, movable=%+v; want one complete question and no movable question", complete, selected)
+			}
+			verdicts := mergewindow.Evaluate(s, nil).Heads
+			requireKind(t, verdicts, 1, row.kind, "")
+			requireKind(t, verdicts, 2, mergewindow.Queued, queuedTitle(2))
+		})
+	}
+}
+
+func TestMovableQuestionsKeepFullyReadDirectionalStackQuestions(t *testing.T) {
+	t.Parallel()
+	s := window(
+		pull(1, issueRank(2, "ACME", "M"), layerOf(7, "main")),
+		pull(2, issueRank(2, "ACME", "M"), layerOf(7, "b1")),
+		pull(3, issueRank(3, "ACME", "A"), queued),
+		pull(4, issueRank(3, "ACME", "A"), func(p *mergewindow.PullRequest) {
+			p.Approvals, p.Unread, p.QueueHead = nil, []string{mergewindow.UnreadQueue}, "q4"
+		}),
+	)
+	want := []conflicts.Question{
+		{Head: headOf(1), Protected: headOf(3)},
+		{Head: headOf(1), Protected: headOf(4)},
+		{Head: headOf(1), Protected: "q4"},
+		{Below: headOf(1), Head: headOf(2), Protected: headOf(3)},
+		{Below: headOf(1), Head: headOf(2), Protected: headOf(4)},
+		{Below: headOf(1), Head: headOf(2), Protected: "q4"},
+	}
+	if selected := mergewindow.MovableQuestions(s); !slices.Equal(selected, want) {
+		t.Fatalf("movable=%+v; want the complete, ordered, deduplicated stack questions %+v", selected, want)
+	}
+	if complete := mergewindow.Needed(s); !slices.Equal(complete, want) {
+		t.Fatalf("complete=%+v; want %+v", complete, want)
+	}
+	clean := answer(s)
+	requireKind(t, mergewindow.Evaluate(s, clean).Heads, 2, mergewindow.Free, freeTitle(2))
+	upper := want[3]
+	key := mergewindow.ConflictKeyOf(s.BaseSHA, upper)
+	clean[key] = conflicts.Answer{Question: upper, Verdict: conflicts.VerdictConflict, Files: []string{"shared.txt"}}
+	e := mergewindow.Evaluate(s, clean).Heads
+	requireKind(t, e, 1, mergewindow.Free, freeTitle(1))
+	requireKind(t, e, 2, mergewindow.Held, "Held by #3", 3)
+	if _, v := verdictOf(t, e, 2); v.Holders[0].Layer != 2 {
+		t.Fatalf("upper-layer conflict attributed to %+v", v.Holders)
+	}
+	for _, wrong := range []mergewindow.ConflictKey{
+		{Base: "another-base", Below: upper.Below, Head: upper.Head, Protected: upper.Protected},
+		{Base: s.BaseSHA, Head: upper.Head, Protected: upper.Protected},
+		{Base: s.BaseSHA, Below: upper.Below, Head: upper.Protected, Protected: upper.Head},
+	} {
+		answers := answer(s)
+		delete(answers, key)
+		answers[wrong] = conflicts.Answer{Verdict: conflicts.VerdictConflict}
+		requireKind(t, mergewindow.Evaluate(s, answers).Heads, 2, mergewindow.NotJudged, "")
+	}
+}
+
 func TestWindowHoldsOnlyConflictsAboveIt(t *testing.T) {
 	t.Parallel()
 	p := pull(1, issueRank(2, "ACME", "M"))

@@ -313,6 +313,62 @@ func TestJudgeReadsTheAnswersOfTheConflictQuestions(t *testing.T) {
 	}
 }
 
+func TestMovableQuestionsRetainAnUnreadSubjectsCarryProvenHolder(t *testing.T) {
+	t.Parallel()
+	holder, subject, uncertain := waiting(1), waiting(2), opened(3)
+	holder.Approvals = []Approval{{Reviewer: "holder-reviewer", Commit: "older"}}
+	subject.Unread = []string{UnreadReviews}
+	uncertain.Unread, uncertain.QueueHead = []string{UnreadQueue}, "q3"
+	in := record(nil, holder, subject, uncertain)
+	in.RequiredChecks, in.ApprovalCheck = []string{"ci-ok"}, ApprovalCheck{}
+	p := prepared(t, in, 0)
+	carry := CarryQuestion{Base: in.BaseSHA, Pair: ForwardMergePair{From: "older", To: holder.Head}}
+	if got := p.CarryQuestions(); !slices.Equal(got, []CarryQuestion{carry}) {
+		t.Fatalf("carry selection=%+v; want %+v", got, carry)
+	}
+	unproved := p.ProveCarry(CarryLookups{})
+	if complete, selected := unproved.Questions(), unproved.MovableQuestions(); len(complete) != 5 || len(selected) != 0 {
+		t.Fatalf("before carry: complete=%+v, movable=%+v; want five complete questions and none movable", complete, selected)
+	}
+	_, unread := verdictOf(t, unproved.Judge(nil), 2)
+	if unread.Kind != NotJudged || !slices.Contains(unread.Unread, "the reviews of #2") {
+		t.Fatalf("missing carry or omitted questions freed the unread subject: %+v", unread)
+	}
+	w := p.ProveCarry(CarryLookups{
+		Answer: func(base string, pair ForwardMergePair) (ForwardMergeAnswer, bool) {
+			if (CarryQuestion{Base: base, Pair: pair}) != carry {
+				t.Fatalf("unselected carry question at %s: %+v", base, pair)
+			}
+			return ForwardMergeAnswer{Pair: pair, BaseMergesOnly: true}, true
+		},
+	})
+	want := []Question{
+		{Head: holder.Head, Protected: uncertain.Head},
+		{Head: holder.Head, Protected: uncertain.QueueHead},
+		{Head: subject.Head, Protected: holder.Head},
+	}
+	selected := w.MovableQuestions()
+	if complete := w.Questions(); len(complete) != 5 || !slices.Equal(selected, want) {
+		t.Fatalf("after carry: complete=%+v, movable=%+v; want five complete questions and movable %+v", complete, selected, want)
+	}
+	answers := Answers{}
+	for _, q := range selected {
+		answers[ConflictKeyOf(in.BaseSHA, q)] = Answer{Question: q, Verdict: VerdictClean}
+	}
+	clean := w.Judge(answers)
+	requireVerdict(t, clean, 1, Free, freeTitle(1))
+	_, unread = verdictOf(t, clean, 2)
+	if unread.Kind != NotJudged || !slices.Contains(unread.Unread, "the reviews of #2") || !slices.Contains(unread.Unread, "the state of #3") {
+		t.Fatalf("omitted non-holder question became a clean answer: %+v", unread)
+	}
+	q := want[2]
+	answers[ConflictKeyOf(in.BaseSHA, q)] = Answer{Question: q, Verdict: VerdictConflict, Files: []string{"shared.txt"}}
+	_, held := verdictOf(t, w.Judge(answers), 2)
+	if held.Kind != Held || !reflect.DeepEqual(held.Holders, []Holder{{Number: 1, Layer: 2, Files: []string{"shared.txt"}}}) {
+		t.Fatalf("the unread subject lost its carry-proven holder: %+v", held)
+	}
+}
+
 // Window.Questions lists the questions mergewindow.Needed asks of the snapshot under the queue
 // cap, and only those: here each layer of #4's landing run, the layer #3 below it on its own and #4
 // on top of #3, against the queued #1, and nothing of #3, which has no approval check and holds

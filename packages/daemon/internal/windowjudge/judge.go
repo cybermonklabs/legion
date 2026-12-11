@@ -484,8 +484,8 @@ func (r *Rule) record(q sim.Queue, pulls []sim.QueuePull, evaluation bridge.Eval
 
 // judge prepares once, with the repository's queue cap (caps), so carry proof, conflict
 // planning and evaluation share one snapshot. It lists the snapshot's carry questions, and its
-// conflict questions where it has a read moment and a base, whatever source of Git answers the
-// repository has, and counts them in the repository's book, apart for a recorded moment rather
+// movable conflict questions where it has a read moment and a base, whatever source of Git answers
+// the repository has, and counts them in the repository's book, apart for a recorded moment rather
 // than a step (between). Answers the repository's Git gaps cover are never asked and stay
 // unanswered; a clone is asked only what its memo lacks, and an answers file is never asked. It
 // answers the evaluation and the directional answers the evaluation read: those of the
@@ -540,7 +540,7 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time, between bool) (bridg
 	planned := in.ReadAt != nil && in.BaseSHA != ""
 	var questions []bridge.Question
 	if planned {
-		questions = preparedWindow.Questions()
+		questions = preparedWindow.MovableQuestions()
 	}
 	if err := book.count(in.BaseSHA, planned, questions, carryQuestions, between); err != nil {
 		r.err = err
