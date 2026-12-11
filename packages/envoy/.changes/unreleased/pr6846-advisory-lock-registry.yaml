@@ -10,14 +10,17 @@ body: |-
   for its wait alone and keeps a bound its transaction set of its own, as the server's other lock
   waits do: it goes out between the statements that save the bound in force, lift the default
   and give the saved bound back, in the take's round trip, whether it goes out alone, in a batch
-  beside other takes and the read they guard, or on a write phase's batch. A try, and a take a
-  statement of the caller's embeds, go out alone under the bound in force. A take behind a
-  statement that failed answers that failure and records no wait and no hold.
+  beside other takes and the read they guard, or on a write phase's batch. A direct conditional
+  take (`Take.Try`) or a caller's statement embedding a take runs alone under the bound in force.
+  A take behind a statement that failed answers that failure and records no wait and no hold.
   `/metrics` gives `envoy_dispatch_advisory_lock_wait_seconds{lock}` and
   `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name, with 20 ms and
   50 ms among the buckets. A take in a batch is timed on the server's clock, since Postgres
   answers a batch only at its end: its wait runs from its own statement's start to its grant, so
-  a statement queued before it counts in no wait, and its hold starts at its grant. Such a take
+  a statement queued before it counts in no wait, and its hold starts at its grant.
+  Its client-clock reference is the first write carrying the batch's opening clock statement,
+  after preparation or deallocation and before later TLS records. TLS control records cannot
+  claim that reference, including with the driver's direct execution mode. Such a take
   sends its statement inside a select that also answers the server's clock, which
   `pg_stat_activity` shows. A batched take whose context ends before it answers records no wait
   and no hold, and counts in `envoy_dispatch_advisory_lock_cancelled_total{lock}` instead. The

@@ -18,6 +18,7 @@ go_library(
         "//packages/envoy/internal/metrics",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
@@ -36,6 +37,7 @@ go_test(
         "recorder_test.go",
         "rows_test.go",
         "timers_test.go",
+        "writeclock_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
@@ -50,6 +52,8 @@ go_test(
         "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@org_golang_x_crypto//chacha20poly1305",
     ],
 )

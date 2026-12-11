@@ -151,17 +151,25 @@ A take that goes out alone, a try or a statement that embeds a take, is timed by
 
 pgx sends a batch as one pipeline, and Postgres sends its answers only at the batch's end, so no client clock can time one statement of a batch.
 A take in a batch, where every take that waits goes, is timed on the server's clock instead (`Batch.Send`).
-Each part of a batch that holds a take starts with `select clock_timestamp()`, the server's time T0, against S, the client's clock at the start of the connection's latest write before the part's first answer, and a server time T is the client time S + (T - T0).
-S comes from the write clock that `TraceConn` puts on every traced connection with the tracer (`TracePool` through it), never from the time pgx was handed the part.
-A cold batch's preparation round trip, in which pgx prepares the statements its connection has not cached, comes before that write, and so stays out of the hold.
-A part that pgx writes in more than one write still takes S from a write of the part, and the gap between those writes is local, not a network leg.
-A part on a connection with no write clock logs an error and times nothing: its takes observe no wait and no hold, while the connection still keeps their holds for the skip rule and the lock-order recorder.
+Each part of a batch that holds a take starts with `select clock_timestamp()`, the server's time T0, against S, the client's clock at the start of the write carrying that statement, and a server time T is the client time S + (T - T0).
+S comes from the write clock that `TraceConn` installs with the tracer (`TracePool` through it), never from the time pgx was handed the part.
+The opening query's `pgx.QueryRewriter` arms the clock for this part after any deallocation round trip, without changing its SQL or server arguments, even on a connection without the tracer.
+For frontend writes, S is the first flush after the latest frontend response read, above TLS.
+A cold batch's preparation round trip ends in a response read before that flush, so preparation stays out of the hold.
+`QueryExecModeExec` sends the batch through `pgconn.ExecBatch`, which bypasses the frontend writer: S is its first transport write that can carry T0, and stays fixed until the part ends.
+Later writes and TLS records cannot overwrite the selected start; a large write's later records can block on the network while the server already runs the part.
+A part with no clock, or no eligible write for its own capture, logs an error, also where no timer is installed, and times nothing: its takes observe no wait and no hold, while the connection still keeps their holds for the skip rule and the lock-order recorder.
 A take's start is the clock that the lift just before a take that waits answers, or a clock read just before a take that does not wait, and its grant is the clock that its own statement answers after its lock.
 Its wait runs from its start to its grant, and its hold starts at its grant, also when a later statement of the batch fails.
 A take whose statement fails waits from its start to its failure's arrival, and starts no hold.
 A batched owner try that took no key answers no clock, and observes no wait.
 
-On a TLS connection the clock is the connection beneath TLS, whose writes are the TLS records of the connection's writes, since pgx's SCRAM channel binding reads the server's certificate only off the TLS connection itself.
+On a TLS connection the clock's carrier sits beneath TLS, so the final connection remains a `*tls.Conn` for pgx's SCRAM channel binding.
+Only direct `ExecBatch` captures use the carrier's writes, and beneath TLS only a record that can carry T0, as Go's TLS client writes records in go1.27.3.
+A part is armed after authentication and therefore after the TLS handshake; subsequent records each use their own transport write.
+Beneath TLS 1.2 or earlier the record header names its type in the clear, and only an application data record counts, whatever its size.
+Beneath TLS 1.3 every record's outer type is application data; the client's only post-handshake controls are its KeyUpdate answer, 27 bytes, and an alert, 24 bytes, while the first record that carries an opening T0 is at least 57 bytes, so a record of 27 bytes or fewer does not count.
+`TestADirectPartTakesNoGoTLSControlRecord` drives a real Go client through a KeyUpdate request and its close alerts, and pins these sizes on the running Go.
 
 A take in a batch sends its statement inside a select that answers the server's clock first, and hides that column from every reader of its result.
 A test that finds a take waiting in `pg_stat_activity` reads that text from the take (`Take.SQL`); a statement that embeds a take embeds the row's own statement (`Take.Fragment`).

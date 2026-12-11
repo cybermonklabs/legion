@@ -24,27 +24,31 @@ import (
 // batch (Batch.Send), where every take that waits goes, is timed on the server's clock, since pgx
 // sends a batch as one pipeline and Postgres sends its answers only at its end. Each part of a
 // batch that holds a take starts with the server's clock, T0, against S, the client's clock at the
-// start of the connection's latest write before the part's first answer, and a server time T is
-// the client time S + (T - T0). S comes from the write clock that TraceConn puts on every traced
-// connection with the tracer (writeClock): a cold batch's preparation round trip comes before that
-// write, and so stays out of the hold; a part that pgx writes in more than one write still takes S
-// from a write of the part, and the gap between those writes is local, not a network leg. A part
-// on a connection with no write clock logs an error and times nothing: its takes observe no wait
-// and no hold, while the connection's holds, the skip rule and the recorder, which need no S, keep
-// working. A take's start is the clock that the lift just before a take that waits answers, or
-// the clock read just before a take that does not; its grant is the clock its own statement
-// answers after it took its lock, the last row's for a statement of several rows. Its wait runs
-// from its start to its grant, and its hold starts at its grant, also where a later statement of
-// the batch fails. A take whose statement fails - a statement_timeout, a lock_timeout, a cancel
-// the server answers - waits from its start to its failure's arrival, and starts no hold. A
-// batched take that answers no row answers no clock and observes nothing, as a batched owner try
-// that took no key does. A batched take whose part its context cancelled before the take answered
-// reads no answer, since pgx closes the connection: it observes no wait, starts no hold and adds no
-// take to the recorder. It counts one cancellation for each row of it with an unheld key where the
-// tracer saw its part go out (TraceBatchStart); a part the tracer never saw go out - its context
-// ended before it had a connection, or it went on a connection without the tracer's mark - counts
-// nothing, since nothing shows that its take waited. A batched take behind a statement of its part
-// that failed never ran, and records nothing.
+// start of the write carrying T0's statement, and a server time T is the client time S + (T - T0).
+// The opening query's rewriter arms the connection's clock for this part, after deallocation and
+// before preparation or execution (sentPart.RewriteQuery). The frontend writer supplies S above
+// TLS: the first flush after the latest frontend response read, after any preparation answers.
+// QueryExecModeExec bypasses that writer through pgconn.ExecBatch, so its first transport write
+// that can carry T0 supplies S instead: beneath Go's TLS client, the first application data record,
+// and beneath TLS 1.3 the first record longer than the client's control records (writeClock). Later
+// writes and TLS records leave the selected start alone. A part with no clock, or no eligible write
+// for its own capture, logs an error even without installed metrics, and times nothing: its takes
+// observe no wait and no hold, while the connection's holds, the skip rule and the recorder, which
+// need no S, keep working.
+// A take's start is the clock that the lift just before a take that waits answers, or the clock
+// read just before a take that does not; its grant is the clock its own statement answers after it
+// took its lock, the last row's for a statement of several rows. Its wait runs from its start to
+// its grant, and its hold starts at its grant, also where a later statement of the batch fails. A
+// take whose statement fails - a statement_timeout, a lock_timeout, a cancel the server answers -
+// waits from its start to its failure's arrival, and starts no hold. A batched take that answers no
+// row answers no clock and observes nothing, as a batched owner try that took no key does. A batched
+// take whose part its context cancelled before the take answered reads no answer, since pgx closes
+// the connection: it observes no wait, starts no hold and adds no take to the recorder. It counts
+// one cancellation for each row of it with an unheld key where the tracer saw its part go out
+// (TraceBatchStart); a part the tracer never saw go out - its context ended before it had a
+// connection, or it went on a connection without the tracer's mark - counts nothing, since nothing
+// shows that its take waited. A batched take behind a statement of its part that failed never ran,
+// and records nothing.
 //
 // On a traced connection, a transaction-scope take skips each key whose transaction lock the
 // connection already holds in the same mode, or exclusive when the take is shared, where a try
@@ -240,9 +244,9 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 		return
 	}
 	// waitStart is when the take's wait began, and waitEnd when it ended: at its grant, where its
-	// hold starts, or at its failure's arrival. metrics is nil where nothing is timed: where the
+	// hold starts, or at its failure's arrival. timers is nil where nothing is timed: where the
 	// registry is not instrumented, or a batched take's part has no S (sentPart.readS).
-	waitStart, waitEnd, metrics := a.started, at, a.metrics
+	waitStart, waitEnd, timers := a.started, at, a.metrics
 	if !a.pollStarted.IsZero() {
 		waitStart = a.pollStarted
 	}
@@ -251,7 +255,7 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 			return
 		}
 		if p.at.IsZero() {
-			metrics = nil
+			timers = nil
 		} else {
 			waitStart = p.client(a.serverStart)
 			if ok {
@@ -268,8 +272,8 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 	}
 	for idx, id := range t.unheld(state) {
 		row, key := id.row, id.key
-		if metrics != nil && waits&(1<<idx) == 0 {
-			observe(metrics.wait, row, waitEnd.Sub(waitStart))
+		if timers != nil && waits&(1<<idx) == 0 {
+			observe(timers.wait, row, waitEnd.Sub(waitStart))
 			waits |= 1 << idx
 		}
 		if state == nil || !ok || !a.hasGrant(key) {
@@ -277,8 +281,8 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 		}
 		if holds[idx] == nil {
 			h := &hold{row: row, started: waitEnd}
-			if metrics != nil {
-				h.metric = metrics.hold
+			if timers != nil {
+				h.metric = timers.hold
 			}
 			if rec {
 				h.class, h.site = classOf(ctx, row, key), a.site
@@ -569,17 +573,18 @@ func TracePool(config *pgxpool.Config) {
 	config.BeforeClose = ReportClosed
 }
 
-// TraceConn installs the registry's tracer on every connection config opens, and in the same call
-// the write clock that times the connection's batched takes (writeClock), so that no traced
-// connection lacks it. The tracer marks a connection as tracked and ends its transaction holds at
-// transaction and savepoint boundaries; the clock keeps the start of the connection's latest
-// write, from which a batched take's part reads its S (sentPart). Install it on every Dispatch
-// connection configuration, a pool's through TracePool: store.PoolConfig installs it through
-// TracePool, and store.ConnConfig and store.Connect install it themselves, so the connections each
-// configures time their takes. It keeps the config's own AfterNetConnect and dial, and calls each
-// first. A config that sets, after it, an AfterNetConnect that wraps the connection, or a dial that
-// wraps the conn beneath TLS, loses the clock but keeps the tracer: its batched takes log an error
-// and are not timed (sentPart.readS).
+// TraceConn installs the registry's tracer and write clock together on every connection config
+// opens. The tracer tracks holds through transaction and savepoint boundaries; the clock captures
+// each batched part's first execution write (sentPart). Frontend captures start above TLS; direct
+// pgconn.ExecBatch captures start at the first transport write that can carry T0 (writeClock). The
+// opening T0 query's rewriter arms each part's capture even without the tracer, without recording
+// a substitute time.
+// Install it on every Dispatch connection configuration, a pool's through TracePool:
+// store.PoolConfig uses TracePool, while store.ConnConfig and store.Connect call TraceConn.
+// It preserves the config's dial and AfterNetConnect, calling each first, and builds each frontend
+// with its existing BuildFrontend. A later AfterNetConnect that hides the carrier, a dial that
+// wraps it beneath TLS, or a replacement BuildFrontend can lose the clock while keeping the tracer:
+// batched parts then log an error and are not timed (sentPart.readS).
 func TraceConn(config *pgx.ConnConfig) {
 	config.Tracer = tracer{}
 	installWriteClock(config)
@@ -627,8 +632,8 @@ func (tracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQ
 
 // TraceBatchStart marks the takes of a part that Batch.Send sent as traced, and starts the
 // connection's reading of the part's queries (TraceBatchQuery). It sets no S: pgx calls it before
-// any round trip of its own for the batch, such as the preparation of a cold batch's statements, so
-// the part reads its S at its first answer, from the connection's write clock (sentPart.readS).
+// deallocation and preparation. The opening T0 query's rewriter later arms this part's write
+// capture; the part reads S from that capture at its first answer (sentPart.readS).
 func (tracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	s := tracked(conn)
 	if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil {

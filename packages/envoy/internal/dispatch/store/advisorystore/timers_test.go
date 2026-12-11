@@ -457,12 +457,7 @@ func TestABatchedTakeWithNoWriteClockLogsAndTimesNothing(t *testing.T) {
 	}
 	must(t, tx.Commit(r.ctx))
 	r.counts(&IssueRank, 0, 0)
-	var failures []slog.Record
-	for _, record := range logged.Records() {
-		if record.Level == slog.LevelError {
-			failures = append(failures, record)
-		}
-	}
+	failures := slices.DeleteFunc(logged.Records(), func(record slog.Record) bool { return record.Level != slog.LevelError })
 	var named []string
 	if len(failures) == 1 {
 		failures[0].Attrs(func(attr slog.Attr) bool {

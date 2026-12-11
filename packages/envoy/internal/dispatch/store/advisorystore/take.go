@@ -513,15 +513,16 @@ func (r *takeRows) Next() bool {
 		r.decode(values, 0, &a.serverGrant)
 	}
 	if a.traced && a.take.statement.Mode == Tried {
-		if !a.take.owners {
+		switch {
+		case !a.take.owners:
 			r.decode(values, column, &a.granted)
-		} else if key := string(values[column]); a.ownerGrant == "" {
-			a.ownerGrant = key
-		} else {
+		case a.ownerGrant == "":
+			a.ownerGrant = string(values[column])
+		default:
 			if a.ownerGrants == nil {
 				a.ownerGrants = map[string]struct{}{a.ownerGrant: {}}
 			}
-			a.ownerGrants[key] = struct{}{}
+			a.ownerGrants[string(values[column])] = struct{}{}
 		}
 	}
 	return true
