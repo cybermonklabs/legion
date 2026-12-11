@@ -88,6 +88,33 @@ func registrationSchemaCases() []registrationSchemaCase {
 	}
 }
 
+// The upgraded templates serve present-time search as a small-table boot does.
+func TestUpgradedMainFixturesHaveSearchIndexes(t *testing.T) {
+	t.Parallel()
+	for _, sc := range registrationSchemaCases() {
+		if !sc.upgraded {
+			continue
+		}
+		t.Run(sc.name, func(t *testing.T) {
+			t.Parallel()
+			control := sc.open(t)
+			if _, err := control.Pool.Exec(t.Context(), "drop index search_items_bm25_issue"); err != nil {
+				t.Fatalf("remove an index from the control: %v", err)
+			}
+			ready, err := control.SearchIndexesReady(t.Context())
+			if err != nil || ready {
+				t.Fatalf("the control with a missing index is ready=%t, err=%v; want false and no error", ready, err)
+			}
+
+			database := sc.open(t)
+			ready, err = database.SearchIndexesReady(t.Context())
+			if err != nil || !ready {
+				t.Fatalf("the upgraded fixture is ready=%t, err=%v; want true and no error", ready, err)
+			}
+		})
+	}
+}
+
 // assertSchemaInvariants checks which old columns exist, the original identities where their text
 // ran, the carry's identity, and main's unchanged column values without backfilled registrations.
 // The fixture is unchanged here, before registrations or transitions begin, so these reads share
