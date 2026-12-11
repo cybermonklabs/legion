@@ -25,6 +25,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [daemon-go-job.sh](docs/daemon-go-job.md)
 
+## [review-clone-refs-job.sh](docs/review-clone-refs-job.md)
+
 ## [repository-cache-burst-job.sh](docs/repository-cache-burst-job.md)
 
 ## [claude-backend-tmux.sh](docs/claude-backend-tmux.md)
@@ -224,8 +226,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/own-group.ts](docs/lib/own-group.md)
 
 ## [lib/row-waits.ts](docs/lib/row-waits.md)
-
-## [lib/arg-max-force.sh](docs/lib/arg-max-force.md)
 
 ## [lib/proc-root.ts](docs/lib/proc-root.md)
 

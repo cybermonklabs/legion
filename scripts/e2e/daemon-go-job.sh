@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run Go tests or shell commands in a build Job with its own PostgreSQL and NATS.
+# Run named Go tests in a build Job with its own PostgreSQL and NATS.
 # Needs git, jq, python3, kubectl, gcloud, a manager kubeconfig and the build bucket in LEGION_BUILD_JOB_SETTINGS.
 set -euo pipefail
 ref='' out='' patch='' image=''
@@ -12,10 +12,10 @@ while [ "$#" -gt 0 ]; do
     --race) race=true; shift ;;
     --no-nats) nats=false; shift ;;
     --dry-run) dry=true; shift ;;
-    --ref|--step|--command|--patch|--image|--timeout|--deadline|--cpu|--memory|--env|--session|--session-title|--out)
+    --ref|--step|--patch|--image|--timeout|--deadline|--cpu|--memory|--env|--session|--session-title|--out)
       [ "$#" -ge 2 ] || refuse "$1 needs a value"
       case "$1" in
-        --ref) ref=$2 ;; --step) steps+=("step:$2") ;; --command) steps+=("command:$2") ;; --patch) patch=$2 ;; --image) image=$2 ;;
+        --ref) ref=$2 ;; --step) steps+=("$2") ;; --patch) patch=$2 ;; --image) image=$2 ;;
         --timeout) timeout=$2 ;; --deadline) deadline=$2 ;; --cpu) cpu=$2 ;; --memory) memory=$2 ;;
         --env) envs+=("$2") ;; --session) session=$2 ;; --session-title) title=$2 ;; --out) out=$2 ;;
       esac
@@ -25,7 +25,7 @@ while [ "$#" -gt 0 ]; do
 done
 here=$(cd "$(dirname "$0")" && pwd)
 image=${image:-$(awk '/^# default-image: / {print $3; exit}' "$here/daemon-go-job.yaml")}
-[ -n "$ref" ] && [ -n "$out" ] && [ "${#steps[@]}" -gt 0 ] || refuse '--ref, --out and at least one --step or --command are required'
+[ -n "$ref" ] && [ -n "$out" ] && [ "${#steps[@]}" -gt 0 ] || refuse '--ref, --out and at least one --step are required'
 [[ $image =~ ^[^[:space:]@]+@sha256:[0-9a-f]{64}$ ]] || refuse '--image must be a digest'
 [[ $deadline =~ ^[1-9][0-9]*$ ]] || refuse '--deadline must be seconds'
 [[ $timeout = 0 || $timeout =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h)(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))*$ ]] || refuse '--timeout must be a Go duration'
@@ -42,13 +42,6 @@ root=$(cd "$here/../.." && pwd)
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
 step_json='[]'
 for step in "${steps[@]}"; do
-  if [[ $step == command:* ]]; then
-    command=${step#command:}
-    [ -n "$command" ] || refuse 'empty --command'
-    step_json=$(jq -cn --argjson list "$step_json" --arg command "$command" '$list + [{command:$command}]')
-    continue
-  fi
-  step=${step#step:}
   [[ $step != *$'\n'* && $step != *$'\r'* && $step == *:*:* && ${step//[^:]/} == '::' ]] || refuse "invalid step: $step"
   IFS=: read -r dir pkgs tests <<< "$step"
   [[ $dir =~ ^[A-Za-z0-9_./-]+$ && $dir != /* && /$dir/ != *'/../'* && -n $pkgs && -n $tests ]] || refuse "invalid step: $step"
@@ -56,10 +49,6 @@ for step in "${steps[@]}"; do
   [[ $pkgs != ,* && $pkgs != *, && $pkgs != *,,* && $tests != ,* && $tests != *, && $tests != *,,* ]] || refuse "empty package or test in $step"
   IFS=, read -r -a package_list <<< "$pkgs"
   for name in "${package_list[@]}"; do [[ $name =~ ^[A-Za-z0-9_./-]+$ && $name != -* ]] || refuse "invalid package: $name"; done
-  if [ "$tests" = - ]; then
-    step_json=$(jq -cn --argjson list "$step_json" --arg dir "$dir" --arg pkgs "$pkgs" '$list + [{dir:$dir, packages:($pkgs|split(",")), tests:[], whole:true}]')
-    continue
-  fi
   IFS=, read -r -a test_list <<< "$tests"
   for name in "${test_list[@]}"; do [[ $name =~ ^Test[A-Za-z0-9_]*$ ]] || refuse "invalid test: $name"; done
   step_json=$(jq -cn --argjson list "$step_json" --arg dir "$dir" --arg pkgs "$pkgs" --arg tests "$tests" '$list + [{dir:$dir, packages:($pkgs|split(",")), tests:($tests|split(","))}]')
@@ -175,7 +164,7 @@ while :; do
   sleep 15
 done
 [[ $downloaded = true && -s "$out/verdict.tsv" ]] || { echo 'no verdict' >&2; exit 3; }
-jq -r 'to_entries[] as $s | if $s.value | has("command") then "\($s.key + 1)\tcommand-\($s.key + 1)" elif $s.value.whole then "\($s.key + 1)\tpackage-\($s.key + 1)" else $s.value.tests[] | "\($s.key + 1)\t\(.)" end' <<<"$step_json" > "$work/expected"
+jq -r 'to_entries[] as $s | $s.value.tests[] | "\($s.key + 1)\t\(.)"' <<<"$step_json" > "$work/expected"
 awk -F '\t' 'NF != 3 { exit 1 }' "$out/verdict.tsv" || { echo 'malformed verdict' >&2; exit 3; }
 cut -f 1,2 "$out/verdict.tsv" > "$work/actual"
 diff -u "$work/expected" "$work/actual" || { echo 'verdict does not match the requested tests' >&2; exit 3; }

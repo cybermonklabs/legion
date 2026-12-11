@@ -50,57 +50,20 @@ daemon_go_main() {
   : > "$out/verdict.pending"
   while IFS= read -r step; do
     n=$((n + 1))
-    if jq -e 'has("command")' <<<"$step" >/dev/null; then
-      local command limit
-      command=$(jq -r '.command' <<<"$step")
-      limit=$(python3 -c 'import re,sys; s=sys.argv[1]; units={"ns":1e-9,"us":1e-6,"µs":1e-6,"μs":1e-6,"ms":1e-3,"s":1,"m":60,"h":3600}; print(sum(float(n)*units[u] for n,u in re.findall(r"([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)",s)))' "$(jq -r '.timeout' "$config")")
-      set +e
-      # The inner shell expands its own positional arguments and pipeline statuses.
-      # shellcheck disable=SC2016
-      timeout --signal=KILL "$limit" bash -c '
-        bash -c "$1" </dev/null 2>&1 | tee "$2"
-        results=("${PIPESTATUS[@]}")
-        printf "%s\n" "${results[1]}" > "$3" || exit 125
-        exit "${results[0]}"
-      ' _ "$command" "$out/step-$n.log" "$out/tee-$n.status" </dev/null
-      status=$?
-      set -e
-      if [ -f "$out/tee-$n.status" ]; then
-        [ "$(cat "$out/tee-$n.status")" = 0 ] || { echo "step $n: could not write its log" >&2; return 3; }
-      elif [ "$status" -ne 124 ] && [ "$status" -ne 137 ]; then
-        echo "step $n: no log writer status" >&2
-        return 3
-      fi
-      gcloud storage cp "$out/step-$n.log" "$destination/step-$n.log"
-      result=PASS
-      [ "$status" -eq 0 ] || result=FAIL
-      printf '%s\tcommand-%s\t%s\n' "$n" "$n" "$result" >> "$out/verdict.pending"
-      continue
-    fi
     dir=$(jq -r '.dir' <<<"$step")
     mapfile -t packages < <(jq -r '.packages[]' <<<"$step")
     mapfile -t tests < <(jq -r '.tests[]' <<<"$step")
-    local pattern whole
-    local -a race=() run_filter=()
-    whole=$(jq -r '.whole // false' <<<"$step")
-    if [ "$whole" != true ]; then
-      pattern=$(IFS='|'; echo "${tests[*]}")
-      run_filter=(-run "^($pattern)\$")
-    fi
+    local pattern
+    local -a race=()
+    pattern=$(IFS='|'; echo "${tests[*]}")
     [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
     set +e
-    go -C "$dir" test -v -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" "${run_filter[@]}" "${packages[@]}" 2>&1 | tee "$out/step-$n.log"
+    go -C "$dir" test -v -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>&1 | tee "$out/step-$n.log"
     local -a statuses=("${PIPESTATUS[@]}")
     set -e
     [ "${statuses[1]}" -eq 0 ] || { echo "step $n: could not write its log" >&2; return 3; }
     status=${statuses[0]}
     gcloud storage cp "$out/step-$n.log" "$destination/step-$n.log"
-    if [ "$whole" = true ]; then
-      result=PASS
-      [ "$status" -eq 0 ] || result=FAIL
-      printf '%s\tpackage-%s\t%s\n' "$n" "$n" "$result" >> "$out/verdict.pending"
-      continue
-    fi
     for name in "${tests[@]}"; do
       result=$(daemon_go_result "$out/step-$n.log" "$name")
       if [ "$status" -ne 0 ] && [ "$result" = PASS ]; then result=FAIL; fi

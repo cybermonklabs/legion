@@ -1,6 +1,6 @@
 # daemon-go-job.sh
 
-Run named Go tests or shell commands in a build Job on a checkout of a commit.
+Run named Go tests in a build Job on a checkout of a commit.
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
 The PostgreSQL server has the extensions installed by `legion-testpg`.
 
@@ -17,17 +17,11 @@ scripts/e2e/daemon-go-job.sh --ref HEAD \
 Repeat `--step` to run steps in order in one pod.
 Each step is `<module directory>:<comma-separated packages>:<comma-separated top-level test names>`.
 The directory is relative to the repository root.
-Use `-` as the test names to run every test in the named packages and judge the step by `go test`'s exit status.
-Its result is named `package-<step number>`.
-Use `--command '<shell command>'` to run a command in the checkout with the same environment as the Go tests.
-Repeat it or mix it with `--step`; the Job runs both in the given order.
 The checkout is a full clone with `origin/main` available.
-The command's exit status decides its result, named `command-<step number>`.
 
 `--race` enables the Go race detector; it is off by default.
 The runner enables cgo for Go tests.
 When NATS is enabled, the runner passes `-p 1` to each Go test step because packages share one server.
-A shell command that runs Go tests against that server must pass `-p 1` itself.
 `--patch <file>` applies a patch to the selected commit before the tests.
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 The runner owns `LEGION_TESTPG_DIR`, `LEGION_TEST_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`; `--env` refuses those names.
