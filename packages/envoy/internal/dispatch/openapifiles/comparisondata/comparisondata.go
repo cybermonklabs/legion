@@ -157,11 +157,11 @@ func GenerateSpecs(seed uint64, count int, metas []RecordedMeta) ([]NamedSpec, e
 
 	// Deterministic boundary cases first so every required edge case is guaranteed present.
 	fixed := [...]NamedSpec{
-		NamedSpec{
+		{
 			Name: fmt.Sprintf("generated 0 (seed %d): empty paths and empty components", seed),
 			Spec: makeSpec(metas[0], nil, nil),
 		},
-		NamedSpec{
+		{
 			Name: fmt.Sprintf("generated 1 (seed %d): empty paths with populated components", seed),
 			Spec: makeSpec(metas[len(metas)-1], nil, map[string]any{
 				"schemas": map[string]any{
@@ -175,7 +175,7 @@ func GenerateSpecs(seed uint64, count int, metas []RecordedMeta) ([]NamedSpec, e
 				},
 			}),
 		},
-		NamedSpec{
+		{
 			Name: fmt.Sprintf("generated 2 (seed %d): populated paths with empty components", seed),
 			Spec: makeSpec(metas[0], map[string]openapi31.PathItem{
 				"/api/{id}/a%b~c.d e<f>&g\u2028café/日本語": {
@@ -183,7 +183,7 @@ func GenerateSpecs(seed uint64, count int, metas []RecordedMeta) ([]NamedSpec, e
 				},
 			}, nil),
 		},
-		NamedSpec{
+		{
 			Name: fmt.Sprintf("generated 3 (seed %d): multiple component sections beside schemas and default with numeric codes", seed),
 			Spec: makeSpec(metas[len(metas)-1], map[string]openapi31.PathItem{
 				"/api/v2/{key}/items": {
@@ -209,14 +209,14 @@ func GenerateSpecs(seed uint64, count int, metas []RecordedMeta) ([]NamedSpec, e
 				},
 			}),
 		},
-		NamedSpec{
+		{
 			Name: fmt.Sprintf("generated 4 (seed %d): paths U+E000 beside U+10000", seed),
 			Spec: makeSpec(metas[0], map[string]openapi31.PathItem{
 				"/\ue000":     {Get: makeOp("getBMP", true, []string{"200"}, "U+E000")},
 				"/\U00010000": {Get: makeOp("getSupplementary", true, []string{"200"}, "U+10000")},
 			}, nil),
 		},
-		NamedSpec{
+		{
 			Name: fmt.Sprintf("generated 5 (seed %d): components.schemas U+E000 beside U+10000", seed),
 			Spec: makeSpec(metas[0], nil, map[string]any{
 				"schemas": map[string]any{
@@ -225,7 +225,7 @@ func GenerateSpecs(seed uint64, count int, metas []RecordedMeta) ([]NamedSpec, e
 				},
 			}),
 		},
-		NamedSpec{
+		{
 			Name: fmt.Sprintf("generated 6 (seed %d): combined paths and components U+E000 beside U+10000", seed),
 			Spec: makeSpec(metas[0], map[string]openapi31.PathItem{
 				"/\ue000":     {Get: makeOp("getBMP", true, []string{"200"}, "U+E000")},
