@@ -281,7 +281,12 @@ services_up 1
 R=$(map_run controller-p0-claude-capture-1)
 evidence=$R
 mkdir -p "$R/logs"
-capture_cleanup() { stop_run; stop_batch; }
+capture_cleanup() {
+  local status=$? run_swept=0 batch_swept=0
+  (stop_run) || run_swept=$?
+  (stop_batch) || batch_swept=$?
+  [ "$run_swept" = 0 ] && [ "$batch_swept" = 0 ] || exit "$((status == 0 ? 1 : status))"
+}
 on_exit capture_cleanup
 own_dispatch project
 seed_ts controller-p0 "$R/fixture.json" W012345678
