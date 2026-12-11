@@ -328,10 +328,10 @@ func requireItemLinkAndCitation(t *testing.T, database *store.Store, what string
 	if !named {
 		t.Errorf("the link row of %s's block %s names no node", what, block)
 	}
-	if !mentions(t, database, refs.BlockNodeKind, block, issue) {
+	if !hasItemIssueMention(t, database, refs.BlockNodeKind, block, issue) {
 		t.Errorf("%s's block %s states no current mentions of issue %s", what, block, issue)
 	}
-	if !mentions(t, database, string(sort.kind), id, issue) {
+	if !hasItemIssueMention(t, database, string(sort.kind), id, issue) {
 		t.Errorf("%s states no current mentions of issue %s out of its own node", what, issue)
 	}
 	var stored bool
@@ -363,8 +363,8 @@ func blockHoldingLink(t *testing.T, database *store.Store, sort itemBlockSort, i
 	return blocks[0]
 }
 
-// mentions reports whether the node kind:id states a current mentions tuple of issue.
-func mentions(t *testing.T, database *store.Store, kind, id, issue string) bool {
+// hasItemIssueMention reports whether the node kind:id states a current mentions tuple of issue.
+func hasItemIssueMention(t *testing.T, database *store.Store, kind, id, issue string) bool {
 	t.Helper()
 	current, err := graphstore.CurrentOut(context.Background(), database.Pool, kind, id, []string{"mentions"})
 	if err != nil {
@@ -386,9 +386,9 @@ func requireRetracted(t *testing.T, database *store.Store, what, kind, id, issue
 	`, kind, id, issue).Scan(&retractions); err != nil {
 		t.Fatalf("count the retractions of %s: %v", what, err)
 	}
-	if retractions != 1 || mentions(t, database, kind, id, issue) {
+	if retractions != 1 || hasItemIssueMention(t, database, kind, id, issue) {
 		t.Errorf("%s: the store holds %d retractions and a current mention=%v, want one retraction and no current mention",
-			what, retractions, mentions(t, database, kind, id, issue))
+			what, retractions, hasItemIssueMention(t, database, kind, id, issue))
 	}
 }
 
