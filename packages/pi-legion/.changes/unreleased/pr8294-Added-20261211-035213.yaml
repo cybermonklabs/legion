@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `scored-job.sh <forward-only|forward-owner> <ctl-label> --tree-only` runs a forward control label's selection alone, as a scored Job selects it: the label's check, the label checkout, and the tree of the label's committed manifest that `rig.sh label-tree` builds. It prints `tree <label> <manifest> <tree>` and the tree's record and exits 0, or the label's `UNKNOWN` line and exits 3. It needs no model, and restores, installs, profiles, starts and launches nothing; it refuses `--cases`, `--path-check`, `--path-control`, `--smoke`, `--count` and the label `head`.
+  `tooling/label-cuts.sh --tool-checkout <dir> --text-head <commit>` compares, for each of the twelve forward control labels, the cut `--tree-only` makes at the tool checkout's head with the cut of the label's manifest recipe at the text head, built by that commit's own `rig.sh label-tree` from its own manifest, patches and texts. It prints one line per label, reading `cut same`, `cut differs: <file>: <line>` or `cut unknown: <UNKNOWN line>`, exits 0 only when every label reads `cut same`, and removes every worktree it made on every exit.
+time: 2026-12-11T03:52:13Z
+custom:
+  Issue: pr8294

@@ -10490,6 +10490,70 @@ export default function routeProbe(pi) {
     expect({ code: strict.code, calls: strict.calls }).toEqual({ code: 2, calls: "" });
     expect(strict.stderr).toContain("the label group 'strict' is none of head and controls");
   });
+
+  // Catches: a --tree-only selection that installs, profiles, restores or launches anything, reads
+  // a model route, or builds its tree from another manifest than the label's committed one. The
+  // committed manifest finds the label's change even when the head holds it as one squash commit.
+  test("scored-job.sh --tree-only builds a control label's tree from its committed manifest, prints its tree line and record, and calls no install, profile or batch", () => {
+    const job = plantedTextsJob("squashed", ({ base }) => `file ${base} retro.txt\n`);
+    const tree = path.join(job.work, "label-trees", "ctl-thread", "tree");
+    try {
+      // No SKILL_SCENARIOS_MODEL and none of a pod's services: the selection reads neither.
+      const built = job.run(["forward-only", "ctl-thread", "--tree-only"]);
+      expect({ code: built.code, stderr: built.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(built.stdout).toBe(
+        [
+          `tree ctl-thread ${job.threadManifestFile} ${tree}`,
+          `commit ${job.head}`,
+          `manifest ${sha256(job.threadManifestFile)}`,
+          "",
+        ].join("\n")
+      );
+      expect(built.calls).toBe(`label-tree ctl-thread ${job.head} ${job.threadManifestFile}\n`);
+      expect(readFileSync(path.join(tree, "retro.txt"), "utf8")).toBe("base\n");
+    } finally {
+      if (existsSync(tree)) git(job.repo, "worktree", "remove", "--force", tree);
+    }
+  });
+
+  // Catches: a --tree-only label with no committed manifest that falls back to a commit subject,
+  // builds a tree, or exits as a selection that held.
+  test("scored-job.sh --tree-only of a control label with no committed manifest prints its UNKNOWN line, builds no tree and exits 3", () => {
+    const job = plantedTextsJob();
+    const missing = job.run(["forward-only", "ctl-thread", "--tree-only"]);
+    expect({ code: missing.code, stderr: missing.stderr, calls: missing.calls }).toEqual({
+      code: 3,
+      stderr: "",
+      calls: "",
+    });
+    expect(missing.stdout).toBe(
+      `UNKNOWN: ctl-thread at ${job.head}: no committed manifest controls/forward-thread.txt\n`
+    );
+    expect(existsSync(path.join(job.work, "label-trees", "ctl-thread"))).toBe(false);
+  });
+
+  // Catches: --tree-only taken beside an option of a Job that runs, which it would leave unread,
+  // or at the label head, which has no tree; and a refusal that comes after a call of the rig.
+  test("scored-job.sh --tree-only beside --cases, --path-check, --path-control, --smoke or --count, or at the label head, is refused before any call", () => {
+    const job = plantedTextsJob();
+    const label = ["forward-only", "ctl-thread", "--tree-only"];
+    for (const args of [
+      [...label, "--cases", job.cases],
+      [...label, "--path-check"],
+      [...label, "--path-control", "intercept"],
+      [...label, "--smoke"],
+      [...label, "--count", "1"],
+      ["forward-only", "head", "--tree-only"],
+    ] as const) {
+      const refused = job.run([...args], { SKILL_SCENARIOS_MODEL: "standin" });
+      expect({ args, code: refused.code, calls: refused.calls }).toEqual({
+        args,
+        code: 2,
+        calls: "",
+      });
+      expect(refused.stderr).toContain("--tree-only");
+    }
+  });
 });
 
 // ---- The scored scenario separate-pod ----

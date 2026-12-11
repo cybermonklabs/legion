@@ -23,6 +23,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -35,6 +36,7 @@ import type { Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
 import { z } from "zod";
+import { scriptFunctions } from "../../../../../scripts/e2e/lib/script-functions";
 import { fileRowLimit } from "../test-limit";
 
 /** One run of a tooling script. The slowest, run-cell.sh's control cell (two job.sh runs, a
@@ -534,6 +536,35 @@ function writeExecutable(file: string, text: string) {
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, text);
   chmodSync(file, 0o755);
+}
+
+function fixtureGit(fx: Fixture, repo: string) {
+  return (...args: string[]) => {
+    const result = Bun.spawnSync(
+      [
+        REAL.git,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        ...args,
+      ],
+      {
+        cwd: repo,
+        env: {
+          HOME: fx.home,
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_NOSYSTEM: "1",
+          PATH: process.env.PATH ?? "/usr/bin:/bin",
+        },
+      }
+    );
+    if (result.exitCode !== 0)
+      throw new Error(`git ${args.join(" ")}: ${result.stderr.toString()}`);
+    return result.stdout.toString().trim();
+  };
 }
 
 describe.skipIf(missing)("the scored-runs tooling", () => {
@@ -1923,32 +1954,7 @@ describe.skipIf(missing)("the scored-runs tooling", () => {
       path.join(fx.bin, "nats-server"),
       `#!/usr/bin/env bash\nexec "${process.execPath}" "${path.join(fx.bin, "nats-server.ts")}" "$@"\n`
     );
-    const git = (...args: string[]) => {
-      const result = Bun.spawnSync(
-        [
-          REAL.git,
-          "-c",
-          "user.name=Fixture",
-          "-c",
-          "user.email=fixture@example.invalid",
-          "-c",
-          "commit.gpgsign=false",
-          ...args,
-        ],
-        {
-          cwd: repo,
-          env: {
-            HOME: fx.home,
-            GIT_CONFIG_GLOBAL: "/dev/null",
-            GIT_CONFIG_NOSYSTEM: "1",
-            PATH: process.env.PATH ?? "/usr/bin:/bin",
-          },
-        }
-      );
-      if (result.exitCode !== 0)
-        throw new Error(`git ${args.join(" ")}: ${result.stderr.toString()}`);
-      return result.stdout.toString().trim();
-    };
+    const git = fixtureGit(fx, repo);
     git("init", "-q", "-b", "main");
     git("commit", "-q", "--allow-empty", "-m", "the commit before the base");
     git("add", "-A");
@@ -2077,6 +2083,344 @@ describe.skipIf(missing)("the scored-runs tooling", () => {
     // The driver ran for the relay fault and the other fault alone.
     expect(lines(path.join(fx.state, "driver.log"))).toHaveLength(2);
   });
+
+  // ---- label-cuts.sh ----
+
+  /** The forward control labels label-cuts.sh compares, each by its name: the label without its
+   * `ctl-`, which names the label's manifest, controls/forward-<name>.txt. */
+  const CONTROL_NAMES = [
+    "main-texts",
+    "forward-only",
+    "thread",
+    "owner",
+    "stacked",
+    "lane",
+    "word-tests",
+    "accept-return",
+    "retro-closed",
+    "merged-task",
+    "take-back",
+    "return-names",
+  ];
+  const LABEL_TREE_FUNCTIONS = [
+    "fail",
+    "label_dir",
+    "cmd_label_tree",
+    "label_tree_apply",
+    "label_tree_text",
+  ].map(scriptFunctions(path.join(HERE, "..", "rig.sh")));
+  /** rig.sh's label-tree as a checkout holds it, made of rig.sh's own functions: the patch and text
+   * files a manifest names come from the planted rig's own directory, so from the checkout or the
+   * worktree it runs in, and the manifest is parsed by this checkout's scored-runs-contracts.ts
+   * (RIG_SOURCES), whose packages are installed here. Each call is recorded with the directory it
+   * ran from. */
+  const LABEL_TREE_RIG = String.raw`#!/usr/bin/env bash
+set -euo pipefail
+rig_files=$(cd "$(dirname -- "$0")" && pwd -P)
+root=$(cd "$rig_files/../../../.." && pwd -P)
+here=$RIG_SOURCES
+work=$(realpath -m -- "$SKILL_SCENARIOS_WORK")
+maps=$work/maps
+printf '%s %s\n' "$rig_files" "$*" >>"$TOOL_STANDIN/rig.log"
+${LABEL_TREE_FUNCTIONS.join("\n")}
+[ "$1" = label-tree ] || { echo "the planted rig has no $1" >&2; exit 2; }
+shift
+cmd_label_tree "$@"
+`;
+
+  /** cutsCheckout's repository: its path, its skill-scenarios directory as a real path, its three
+   * commits, and git in it. */
+  interface CutsCheckout {
+    repo: string;
+    scenarios: string;
+    textHead: string;
+    head: string;
+    cut: string;
+    git: (...args: string[]) => string;
+  }
+
+  /**
+   * A tool checkout: a repository whose commit TEXT_HEAD holds the manifest of each of the twelve
+   * labels, each a `drop` of the label's one sentence of prompts/texts.md, but ctl-lane's, which
+   * drops two sentences of skills/ci-checks.md, and ctl-stacked's, which drops one sentence of
+   * prompts/texts.md and one of prompts/merger.md; `head`, above it, which adds a first line to each
+   * text and changes no manifest; and `cut`, above `head`, whose ctl-lane and ctl-stacked manifests
+   * each lack their second line, with the drop text that line named deleted, and which holds no
+   * ctl-take-back manifest. It holds scored-job.sh and the planted label-tree rig, and stands at
+   * `head`. The bun first on the PATH records an install, and runs every other command as Bun.
+   */
+  function cutsCheckout(fx: Fixture): CutsCheckout {
+    const repo = path.join(fx.root, "tool-checkout");
+    const scenarios = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
+    const put = (file: string, text: string) => {
+      mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+      writeFileSync(path.join(repo, file), text);
+    };
+    const control = (file: string, text: string) =>
+      put(path.join(path.relative(repo, scenarios), "controls", file), text);
+    mkdirSync(scenarios, { recursive: true });
+    copyFileSync(path.join(HERE, "..", "scored-job.sh"), path.join(scenarios, "scored-job.sh"));
+    writeExecutable(path.join(scenarios, "rig.sh"), LABEL_TREE_RIG);
+    rmSync(path.join(fx.bin, "bun"));
+    writeExecutable(
+      path.join(fx.bin, "bun"),
+      [
+        "#!/usr/bin/env bash",
+        'if [ "$1 $2" = "install --frozen-lockfile" ]; then',
+        '  printf \'%s\\n\' "$PWD" >>"$TOOL_STANDIN/bun-install.log"',
+        "  exit 0",
+        "fi",
+        `exec "${process.execPath}" "$@"`,
+        "",
+      ].join("\n")
+    );
+    const sentence = (name: string) => `The ${name} sentence.\n`;
+    const texts = CONTROL_NAMES.filter((name) => name !== "lane");
+    put("prompts/texts.md", texts.map(sentence).join(""));
+    put("prompts/merger.md", `The merger's own sentence.\n${sentence("stacked-merger")}`);
+    put(
+      "skills/ci-checks.md",
+      `${sentence("lane")}A sentence no label takes out.\n${sentence("lane-two")}`
+    );
+    for (const name of [...CONTROL_NAMES, "stacked-merger", "lane-two"]) {
+      control(`drops/${name}.txt`, sentence(name));
+    }
+    for (const name of texts.filter((each) => each !== "stacked")) {
+      control(`forward-${name}.txt`, `drop prompts/texts.md controls/drops/${name}.txt\n`);
+    }
+    const lane = "drop skills/ci-checks.md controls/drops/lane.txt\n";
+    const stacked = "drop prompts/texts.md controls/drops/stacked.txt\n";
+    control("forward-lane.txt", `${lane}drop skills/ci-checks.md controls/drops/lane-two.txt\n`);
+    control(
+      "forward-stacked.txt",
+      `${stacked}drop prompts/merger.md controls/drops/stacked-merger.txt\n`
+    );
+    const git = fixtureGit(fx, repo);
+    git("init", "-q", "-b", "main");
+    git("add", "-A");
+    git("commit", "-qm", "the texts and the manifest of each label");
+    const textHead = git("rev-parse", "HEAD");
+    for (const file of ["prompts/texts.md", "prompts/merger.md", "skills/ci-checks.md"]) {
+      put(file, `A line the head adds above.\n${readFileSync(path.join(repo, file), "utf8")}`);
+    }
+    git("commit", "-qam", "the head moves each text");
+    const head = git("rev-parse", "HEAD");
+    git("checkout", "-q", "-b", "cut");
+    control("forward-lane.txt", lane);
+    control("forward-stacked.txt", stacked);
+    for (const file of [
+      "drops/lane-two.txt",
+      "drops/stacked-merger.txt",
+      "forward-take-back.txt",
+    ]) {
+      rmSync(path.join(scenarios, "controls", file));
+    }
+    git("add", "-A");
+    git("commit", "-qm", "two manifests each lose a line, and one is gone");
+    const cut = git("rev-parse", "HEAD");
+    git("checkout", "-q", "main");
+    return { repo, scenarios: realpathSync(scenarios), textHead, head, cut, git };
+  }
+  /** A label-cuts.sh run left no worktree of the checkout's repository but the checkout, no
+   * scratch directory, and the checkout's files as its commit holds them. */
+  function expectNoTreeLeft(fx: Fixture, cuts: CutsCheckout) {
+    const worktrees = cuts.git("worktree", "list", "--porcelain").split("\n");
+    expect(worktrees.filter((line) => line.startsWith("worktree "))).toEqual([
+      `worktree ${realpathSync(cuts.repo)}`,
+    ]);
+    expect(cuts.git("status", "--porcelain", "--untracked-files=all")).toBe("");
+    expect(readdirSync(fx.tmp)).toEqual([]);
+  }
+
+  // Catches: a tool cut selected otherwise than scored-job.sh selects it, a recipe built from the
+  // tool head's manifest, rig or texts rather than TEXT_HEAD's, a comparison that reads where a
+  // line stands, a label of the twelve left out, and a worktree left behind.
+  test("label-cuts.sh reads cut same for each of the twelve labels whose manifest at TOOL_HEAD is TEXT_HEAD's, and exits 0", async () => {
+    const fx = fixture();
+    const cuts = cutsCheckout(fx);
+    const result = await run(
+      [tool("label-cuts.sh"), "--tool-checkout", cuts.repo, "--text-head", cuts.textHead],
+      environment(fx, { RIG_SOURCES: path.join(HERE, "..") })
+    );
+    expect({ code: result.code, err: result.err }).toEqual({ code: 0, err: "" });
+    const files: Record<string, string> = {
+      lane: "skills/ci-checks.md",
+      stacked: "prompts/merger.md,prompts/texts.md",
+    };
+    expect(result.out.split("\n").filter((line) => line.startsWith("label "))).toEqual(
+      CONTROL_NAMES.map(
+        (name) =>
+          `label ctl-${name} manifest controls/forward-${name}.txt files ${files[name] ?? "prompts/texts.md"} cut same`
+      )
+    );
+    expect(result.out).toContain("label-cuts: 12 of 12 labels cut the same\n");
+    // Each tool cut is scored-job.sh's selection at the head, by the checkout's rig; each recipe
+    // cut is TEXT_HEAD's own manifest, by the rig of the one worktree whose packages it installed.
+    const calls = lines(path.join(fx.state, "rig.log"));
+    expect(calls.filter((call) => !call.includes("-recipe "))).toEqual(
+      CONTROL_NAMES.map(
+        (name) =>
+          `${cuts.scenarios} label-tree ctl-${name} ${cuts.head} ${cuts.scenarios}/controls/forward-${name}.txt`
+      )
+    );
+    const installed = lines(path.join(fx.state, "bun-install.log"));
+    expect(installed).toHaveLength(1);
+    const text = installed[0] ?? "";
+    expect(path.relative(fx.tmp, text)).toMatch(/^label-cuts\.[A-Za-z0-9]{6}\/text$/);
+    const textScenarios = path.join(
+      realpathSync(fx.tmp),
+      path.relative(fx.tmp, text),
+      "packages/pi-legion/scripts/skill-scenarios"
+    );
+    expect(calls.filter((call) => call.includes("-recipe "))).toEqual(
+      CONTROL_NAMES.map(
+        (name) =>
+          `${textScenarios} label-tree ctl-${name}-recipe ${cuts.textHead} ${path.dirname(text)}/forward-${name}.txt`
+      )
+    );
+    expectNoTreeLeft(fx, cuts);
+  });
+
+  // Catches: a relative scratch path resolved by git from the tool checkout but by install and
+  // cleanup from the caller's different cwd, leaving a registered worktree behind.
+  test("label-cuts.sh compares all twelve cuts with a relative TMPDIR from outside the tool checkout and removes every scratch worktree", async () => {
+    const fx = fixture();
+    const cuts = cutsCheckout(fx);
+    const result = await run(
+      [tool("label-cuts.sh"), "--tool-checkout", cuts.repo, "--text-head", cuts.textHead],
+      environment(fx, {
+        RIG_SOURCES: path.join(HERE, ".."),
+        TMPDIR: path.relative(fx.root, fx.tmp),
+      }),
+      fx.root
+    );
+    expect({ code: result.code, err: result.err }).toEqual({ code: 0, err: "" });
+    const labels = result.out.split("\n").filter((line) => line.startsWith("label "));
+    expect(labels.map((line) => line.split(" ")[1])).toEqual(
+      CONTROL_NAMES.map((name) => `ctl-${name}`)
+    );
+    expect(labels.every((line) => line.endsWith(" cut same"))).toBe(true);
+    expect(result.out).toContain("label-cuts: 12 of 12 labels cut the same\n");
+    expect(lines(path.join(fx.state, "rig.log"))).toHaveLength(24);
+    expectNoTreeLeft(fx, cuts);
+  });
+
+  // Catches: a comparison that misses a line a manifest no longer takes out, or a file it no longer
+  // names, or that names another file or line; a label with no manifest at TOOL_HEAD read as a cut
+  // or left out; and an exit of 0 over a cut that is not the same.
+  test("label-cuts.sh reads cut differs naming the file and the line a TOOL_HEAD manifest no longer takes out, cut unknown for a label with no manifest, and exits 1", async () => {
+    const fx = fixture();
+    const cuts = cutsCheckout(fx);
+    cuts.git("checkout", "-q", "cut");
+    const result = await run(
+      [tool("label-cuts.sh"), "--tool-checkout", cuts.repo, "--text-head", cuts.textHead],
+      environment(fx, { RIG_SOURCES: path.join(HERE, "..") })
+    );
+    expect({ code: result.code, err: result.err }).toEqual({ code: 1, err: "" });
+    const labels = result.out.split("\n").filter((line) => line.startsWith("label "));
+    const of = (label: string) => labels.find((line) => line.startsWith(`label ${label} `));
+    expect(labels).toHaveLength(12);
+    expect(of("ctl-lane")).toBe(
+      "label ctl-lane manifest controls/forward-lane.txt files skills/ci-checks.md cut differs: skills/ci-checks.md: The lane-two sentence."
+    );
+    expect(of("ctl-stacked")).toBe(
+      "label ctl-stacked manifest controls/forward-stacked.txt files prompts/merger.md,prompts/texts.md cut differs: prompts/merger.md: The stacked-merger sentence."
+    );
+    expect(of("ctl-take-back")).toBe(
+      `label ctl-take-back manifest controls/forward-take-back.txt files prompts/texts.md cut unknown: UNKNOWN: ctl-take-back at ${cuts.cut}: no committed manifest controls/forward-take-back.txt`
+    );
+    expect(labels.filter((line) => line.endsWith(" cut same"))).toHaveLength(9);
+    expect(result.out).toContain("label-cuts: 9 of 12 labels cut the same\n");
+    expectNoTreeLeft(fx, cuts);
+  });
+
+  // Catches: two failed filename lists read as matching empty cuts, or a failed per-file diff
+  // hidden by a later successful file. Both trees build; only the commands that read their cuts
+  // fail, on both sides, so the former runner would report all twelve cuts as the same and exit 0.
+  test("label-cuts.sh reports cut unknown and exits 1 when filename-list and per-file git diffs fail after the trees build", async () => {
+    const fx = fixture();
+    const cuts = cutsCheckout(fx);
+    rmSync(path.join(fx.bin, "git"));
+    writeExecutable(
+      path.join(fx.bin, "git"),
+      String.raw`#!/usr/bin/env bash
+fault=''
+if [ "$1" = -C ] && [ "$3" = diff ] && [ "$4" = --cached ]; then
+  case "$2:$5" in
+  */label-trees/ctl-thread/tree:--no-renames | */label-trees/ctl-thread-recipe/tree:--no-renames)
+    fault=filenames
+    ;;
+  */label-trees/ctl-stacked/tree:--no-color | */label-trees/ctl-stacked-recipe/tree:--no-color)
+    case "$*" in *" -- prompts/merger.md") fault=lines ;; esac
+    ;;
+  esac
+fi
+if [ -n "$fault" ]; then
+  printf '%s %s\n' "$fault" "$2" >>"$TOOL_STANDIN/cut-diff-failures.log"
+  echo "git: planted cut-reading $fault failure" >&2
+  exit 1
+fi
+exec "${REAL.git}" "$@"
+`
+    );
+    const result = await run(
+      [tool("label-cuts.sh"), "--tool-checkout", cuts.repo, "--text-head", cuts.textHead],
+      environment(fx, { RIG_SOURCES: path.join(HERE, "..") })
+    );
+    expect(result.code).toBe(1);
+    const labels = result.out.split("\n").filter((line) => line.startsWith("label "));
+    expect(labels).toHaveLength(12);
+    for (const name of ["thread", "stacked"]) {
+      const line = labels.find((each) => each.startsWith(`label ctl-${name} `)) ?? "";
+      expect(line).toContain(
+        ` cut unknown: UNKNOWN: ctl-${name} at ${cuts.head}: cannot read the cut of `
+      );
+      expect(line).not.toEndWith(" cut same");
+    }
+    expect(labels.filter((line) => line.endsWith(" cut same"))).toHaveLength(10);
+    expect(result.out).toContain("label-cuts: 10 of 12 labels cut the same\n");
+    expect(lines(path.join(fx.state, "rig.log"))).toHaveLength(24);
+    expect(
+      lines(path.join(fx.state, "cut-diff-failures.log")).map((line) =>
+        line.replace(/ .+\/label-trees\//, " ")
+      )
+    ).toEqual([
+      "filenames ctl-thread/tree",
+      "filenames ctl-thread-recipe/tree",
+      "lines ctl-stacked/tree",
+      "lines ctl-stacked-recipe/tree",
+    ]);
+    expectNoTreeLeft(fx, cuts);
+  });
+
+  // Catches: label-cuts.sh run without one of its two inputs, which would compare no head or a
+  // default one, or that reaches git, or makes a scratch directory, before it refuses.
+  test.each(["--tool-checkout", "--text-head"])(
+    "label-cuts.sh refuses with %s unset, naming it, before any git call",
+    async (name) => {
+      const fx = fixture();
+      rmSync(path.join(fx.bin, "git"));
+      writeExecutable(
+        path.join(fx.bin, "git"),
+        [
+          "#!/usr/bin/env bash",
+          'printf \'%s\\n\' "$*" >>"$TOOL_STANDIN/git.log"',
+          `exec "${REAL.git}" "$@"`,
+          "",
+        ].join("\n")
+      );
+      const given: Record<string, string> = { "--tool-checkout": fx.root, "--text-head": COMMIT };
+      const args = Object.entries(given).flatMap(([flag, value]) =>
+        flag === name ? [] : [flag, value]
+      );
+      const result = await run([tool("label-cuts.sh"), ...args], environment(fx));
+      expect(result.code).toBe(2);
+      expect(result.err).toContain(`${name} is unset`);
+      expect(existsSync(path.join(fx.state, "git.log"))).toBe(false);
+      expect(outsideCalls(fx)).toEqual([]);
+      expect(readdirSync(fx.tmp)).toEqual([]);
+    }
+  );
 
   // ---- each required input ----
 

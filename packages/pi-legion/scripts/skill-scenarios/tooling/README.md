@@ -3,14 +3,18 @@
 These scripts stage rebuilt forward cases, hold their bundles, and run the forward scenarios of the skill-scenario rig as build Jobs.
 They render one Job for an exact commit, submit it on a MultiKueue manager, read it back, and decide a cell with the rig's own scorer.
 They also run the unscored one-case smoke of each world and the live controls of the count of returns.
+`label-cuts.sh` compares, for each forward control label, the cut `scored-job.sh` selects and builds at one commit with the cut of the label's manifest recipe at another.
 Each script's header holds its whole contract; this page lists the commands and the inputs they take.
 
 Every deployment value is a required input.
 No script holds a default for a bucket, namespace, cluster, kubeconfig, image, account, host, database, gateway, audience, class or size.
 Each script checks every input it needs, and every input of the tooling scripts it calls, before its first network call or write, and refuses with exit 2 naming the variable.
 The rebuild tool checks its own Dispatch settings and leak guard (`../README.md`, "Rebuild a recorded case").
-The scripts write nothing into the checkout: every generated file goes under `SKILL_TOOL_WORK`, which must lie outside every git or jj checkout.
+Normal run artifacts go under `SKILL_TOOL_WORK`, which must lie outside every git or jj checkout.
 Some of those files hold the text of real sessions (case files, held lists, run packs and logs), so keep that directory under the same access restrictions as the cases, and delete the run packs after each report.
+
+`label-cuts.sh` instead uses temporary worktrees under `TMPDIR` and transient Git worktree registration metadata.
+It removes both and changes no tracked file.
 
 ## Programs and identity
 
@@ -85,6 +89,7 @@ The Job itself always uses the public endpoints.
 | `collect-final.sh` | `SKILL_TOOL_MANAGER_KUBECONFIG`, `SKILL_TOOL_NAMESPACE`, `SKILL_TOOL_STORE_PREFIX`, `SKILL_TOOL_LOG_PROJECT`, `SKILL_TOOL_WORK` |
 | `collect-final.ts` | `SKILL_TOOL_WORK`, `SKILL_TOOL_NAMESPACE`, `SKILL_TOOL_STORE_PREFIX`, `SKILL_TOOL_LOG_PROJECT` |
 | `count-control-baseline.sh`, `count-control-fault-relay.sh` | `SKILL_SCENARIOS_WORK` and `FW_COMMIT`, which the Job sets |
+| `label-cuts.sh` | Its two arguments, `--tool-checkout` and `--text-head`, each refused unset, naming it, before any git call; no variable |
 
 `lib.sh` holds the input checks and the storage calls the shell scripts share; `forward-job.yaml` is the Job template `job.sh` fills, and `worlds.tsv` maps each world of the case catalog to its scenario and its `scored-job.sh` world.
 `forward-logs.ts` is `forward-collect.sh`'s read of Cloud Logging.
@@ -156,6 +161,22 @@ packages/pi-legion/scripts/skill-scenarios/tooling/job.sh <commit> script head c
 
 The baseline runs `scripts/e2e/forward-count-control.sh` at the commit as it stands and keeps each line the driver named, checked against the count's summaries.
 The relay fault runs it on one control commit that changes the classifier alone, and passes only when the driver's failed lines are exactly those of the relay fault (DECOY-5 reads `mixed`); a patch that changes another file is refused before anything runs.
+
+## Compare the control labels' cuts
+
+```sh
+packages/pi-legion/scripts/skill-scenarios/tooling/label-cuts.sh --tool-checkout <checkout at TOOL_HEAD> --text-head <TEXT_HEAD>
+```
+
+Use a clean git tool checkout with its packages installed (`bun install --frozen-lockfile --ignore-scripts`), so its working-tree manifests match its `HEAD`.
+Its repository must hold `TEXT_HEAD`, a 40-hex commit.
+For each of the twelve forward control labels, `label-cuts.sh` makes two cuts.
+The tool cut is `scored-job.sh <scenario> <label> --tree-only` in the tool checkout: the label's selection as a scored run makes it, its committed manifest at the checkout's `HEAD` built into a tree by `rig.sh label-tree`, against that `HEAD`.
+The recipe cut is `TEXT_HEAD`'s own manifest of the label, built by `TEXT_HEAD`'s own `rig.sh label-tree` with its own patch and text files, from a worktree of `TEXT_HEAD` whose packages the script installs, against `TEXT_HEAD`.
+A cut is the files its diff names and the lines it takes out of each, in order; where a line stands, and the lines a cut puts in, are not compared.
+Each label's line reads `label <label> manifest controls/forward-<name>.txt files <paths> cut same`, `... cut differs: <file>: <line>`, naming the first line one cut takes out and the other does not, or `... cut unknown: <UNKNOWN line>` for a label either side refused or whose cut git could not read.
+The script exits 0 only when every label reads `cut same`.
+It makes its worktrees under a scratch directory of `TMPDIR`, removes each one and that directory on every exit, and writes nothing in the tool checkout's tracked files.
 
 ## Tests
 

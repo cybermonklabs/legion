@@ -9,6 +9,7 @@
 #   scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <dir> [--smoke]
 #   scored-job.sh forward-only head --world retro-defect --path-check [--count <n>]
 #                 [--path-control intercept]
+#   scored-job.sh <forward-only|forward-owner> <ctl-label> --tree-only [--world <world>]
 #
 # Its scenarios are owner-walk, separate-pod and controller-p0. Their label groups use the commit
 # of the label checkout (SKILL_SCENARIOS_LABEL_CHECKOUT, default this checkout).
@@ -70,6 +71,16 @@
 # `label-texts.sh build --compile` and prints, for each run, the path check's one line
 # (`score.ts path-check`); --path-control intercept gives each run's pane the intercepting proxy
 # (paneDaemon intercept-report), the path check's control.
+# --tree-only, at a control label, runs that label's selection alone, as a forward Job selects it:
+# the label's check against its scenario's labels (and --world's against the label's worlds), the
+# label checkout, and the label's tree from its committed manifest (rig.sh label-tree), which looks
+# up no commit subject. It prints `tree <label> <manifest> <tree>`, then the tree's label-tree
+# record, and exits 0; a label whose manifest is absent or does not apply prints its
+# `UNKNOWN: <why>` line and exits 3. It needs no SKILL_SCENARIOS_MODEL and reads no model route;
+# it restores, installs and profiles nothing, starts no service and launches no run. It refuses
+# --cases, --path-check, --path-control, --smoke, --count and the label head.
+# tooling/label-cuts.sh compares each control label's tree with the tree its manifest's recipe
+# builds at another commit.
 #
 # In order: the pod's own Postgres and NATS (LEGION_TEST_PG_DSN, LEGION_TEST_NATS_URL) as the rig's
 # SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL, so the batch starts no container, and
@@ -132,6 +143,7 @@ root=$(cd "$here/../../../.." && pwd -P)
 rig=$here/rig.sh
 usage="usage: scored-job.sh <owner-walk|separate-pod|controller-p0> <label group> [--case <case>] [--count <n>] | scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <dir> [--smoke]"
 usage+=" | scored-job.sh forward-only head --world retro-defect --path-check [--count <n>] [--path-control intercept]"
+usage+=" | scored-job.sh <forward-only|forward-owner> <ctl-label> --tree-only [--world <world>]"
 # The model for forward scenario Jobs that do not use a stand-in.
 forward_model=claude-opus-5-5
 
@@ -156,7 +168,7 @@ install_label_tree() {
 [ $# -ge 2 ] || refuse "$usage"
 scenario=$1 group=$2
 shift 2
-one_case='' count='' one_world='' path_check='' path_control='' cases_dir='' smoke=''
+one_case='' count='' one_world='' path_check='' path_control='' cases_dir='' smoke='' tree_only=''
 while [ $# -gt 0 ]; do
   case $1 in
   --case | --count | --world | --path-control | --cases)
@@ -176,6 +188,10 @@ while [ $# -gt 0 ]; do
     ;;
   --path-check)
     path_check=1
+    shift
+    ;;
+  --tree-only)
+    tree_only=1
     shift
     ;;
   *) refuse "$1 is no option; $usage" ;;
@@ -330,9 +346,31 @@ forward_label_tree() {
   printf '%s\n' "$why"
 }
 
+# forward_tree_only LABEL: --tree-only (the header). Past forward_job's check of LABEL, the label
+# checkout and LABEL's tree from its committed manifest (forward_label_tree), as a forward Job
+# selects them, then `tree <label> <manifest> <tree>` and the tree's record. A label
+# forward_label_tree refuses keeps its UNKNOWN line and exits 3. The work directory is
+# pod_services' default; nothing else of a Job runs.
+forward_tree_only() {
+  local label=$1 record
+  export SKILL_SCENARIOS_WORK=${SKILL_SCENARIOS_WORK:-${TMPDIR:-/tmp}/scored-job}
+  select_checkout
+  if ! record=$(forward_label_tree "$label" "$commit"); then
+    printf '%s\n' "$record"
+    exit 3
+  fi
+  printf 'tree %s %s %s\n' "$label" "$here/controls/forward-${label#ctl-}.txt" "$SKILL_SCENARIOS_WORK/label-trees/$label/tree"
+  printf '%s\n' "$record"
+}
+
 forward_job() {
   local label=$group worlds=() world tree dir family bundle
   local -a batch_env=() families=()
+  if [ -n "$tree_only" ]; then
+    [ -z "$cases_dir$path_check$path_control$smoke$count" ] ||
+      refuse "--tree-only builds a control label's tree and nothing else: it takes no --cases, --path-check, --path-control, --smoke or --count"
+    [ "$label" != head ] || refuse "--tree-only builds a control label's tree, and the label head has none: it is the label checkout itself"
+  fi
   if [ -n "$smoke" ]; then
     [ "${SKILL_SCENARIOS_MODEL:-}" = standin ] ||
       refuse "--smoke requires the plain stand-in model; refused model ${SKILL_SCENARIOS_MODEL_ID:-${SKILL_SCENARIOS_MODEL:-$forward_model (default gateway route)}}"
@@ -348,6 +386,10 @@ forward_job() {
     printf '%s\n' "${worlds[@]}" | grep -qxF -- "$one_world" ||
       refuse "--world '$one_world' is no world of the label $label of $scenario: its worlds are ${worlds[*]}"
     worlds=("$one_world")
+  fi
+  if [ -n "$tree_only" ]; then
+    forward_tree_only "$label"
+    return 0
   fi
   local bundle_count=0
   if [ -n "$cases_dir" ]; then
@@ -449,6 +491,7 @@ forward_job() {
 case $scenario in
 owner-walk | separate-pod | controller-p0)
   [ -z "$one_world$path_check$path_control$cases_dir$smoke" ] || refuse "--world, --cases, --smoke, --path-check and --path-control are a forward Job's options; $usage"
+  [ -z "$tree_only" ] || refuse "--tree-only builds a forward control label's tree; $usage"
   # An owner-walk, separate-pod or controller-p0 run writes no standin-script.json, so the
   # scripted model would play nothing.
   [ "${SKILL_SCENARIOS_MODEL:-}" != standin-report ] ||
