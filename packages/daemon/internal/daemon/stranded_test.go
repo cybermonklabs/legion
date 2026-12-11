@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -439,7 +440,7 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 			t.Fatal("the stranded report did not reach the database lock within the boot deadline")
 		}
 		err := st.Pool().QueryRow(ctx, `select exists(select 1 from pg_stat_activity
-			where pid = $1 and state = 'active' and wait_event_type = 'Lock')`, reportPID).Scan(&waiting)
+			where pid = $1 and `+lockwaittest.WaitingOn("relation")+`)`, reportPID).Scan(&waiting)
 		if err != nil {
 			t.Fatalf("read the report connection's wait: %v", err)
 		}
