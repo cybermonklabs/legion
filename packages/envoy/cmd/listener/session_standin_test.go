@@ -24,22 +24,18 @@ func TestAStandInClosedWhileItAnswersAFrameReportsNothing(t *testing.T) {
 	url := testnats.URL(t)
 	const sessionID = "ses_standin_closed_while_answering"
 	answering, release := make(chan struct{}), make(chan struct{})
-	var standIn *sessionStandIn
 	passed := t.Run("the stand-in's own test", func(t *testing.T) {
-		// Registered before the stand-in's own cleanup, so it runs after it: once the stand-in's
-		// connection is closed, it lets the held answer reply and waits for the frame it answered.
-		// A stand-in that never started has no frame to wait for.
-		t.Cleanup(func() {
-			close(release)
-			if standIn == nil {
-				return
-			}
-			testwait.Receive(t, "the stand-in to finish answering the frame", standIn.frames)
-		})
-		standIn = startSessionStandIn(t, url, sessionID, func(relayedFrame) []string {
+		standIn := startSessionStandIn(t, url, sessionID, func(relayedFrame) []string {
 			close(answering)
 			<-release
 			return []string{relayReplyReceived, relayReplyDone}
+		})
+		// Run before the builder's callback join: close the real connection under the held
+		// answer, release it, then receive the frame it answered.
+		t.Cleanup(func() {
+			standIn.close()
+			close(release)
+			testwait.Receive(t, "the stand-in to finish answering the frame", standIn.frames)
 		})
 		sender := testnats.Connect(t, url)
 		defer sender.Close()

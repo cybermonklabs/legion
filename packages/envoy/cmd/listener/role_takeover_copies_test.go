@@ -112,11 +112,7 @@ type copiesRig struct {
 func newCopiesRig(t *testing.T) *copiesRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
-	if err != nil {
-		t.Fatalf("connect the listener: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := setupPublishTestClientOn(t, url)
 	sessionClock := &stateClock{}
 	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(sessionClock.Now))
 	listenerClock := &copiesClock{}
@@ -140,7 +136,7 @@ func newCopiesRig(t *testing.T) *copiesRig {
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
-	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
+	t.Cleanup(func() { testwait.Returns(t, "the session relays to stop", func() { relays.stop(testwait.Context(t)) }) })
 	// Set before the first relay starts, which gaining the binding is what does.
 	relays.pauseFirst, relays.pauseMax, relays.receiptWait = relayPauseFirst, relayPauseMax, relayReceiptWait
 	relays.clock = newRelayBounds()
@@ -219,12 +215,8 @@ func (rig *copiesRig) claim(t *testing.T, sessionID, role string, soft bool) {
 // holder and stored the message for it, on holder's own subject.
 func (rig *copiesRig) publish(t *testing.T, role, sender, message, holder string) string {
 	t.Helper()
-	body, err := json.Marshal(roleMessage(role, sender, message))
-	if err != nil {
-		t.Fatal(err)
-	}
 	recorder := httptest.NewRecorder()
-	rig.mux.ServeHTTP(recorder, postJSON("/v1/messages/publish", string(body)))
+	rig.mux.ServeHTTP(recorder, postJSON("/v1/messages/publish", payloadJSON(t, roleMessage(role, sender, message))))
 	var answer struct {
 		EventID string `json:"event_id"`
 		Holder  string `json:"holder"`
@@ -499,7 +491,18 @@ func (rig *copiesRig) holdRoleLaneForward(t *testing.T, eventID string) copiesHe
 	}
 	cfg = wireTestRoleForwarder(t, cfg)
 	releaseForward := func() { release.Do(func() { close(released) }) }
-	t.Cleanup(releaseForward)
+	t.Cleanup(func() {
+		releaseForward()
+		wait := testwait.UntilGiveUp(t)
+		if t.Failed() {
+			wait = testwait.CleanupShare
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		defer cancel()
+		if !cfg.roleForwards.wait(ctx) {
+			t.Errorf("%d private role forwards were still outstanding after release in cleanup", cfg.roleForwards.outstanding())
+		}
+	})
 	return copiesHeldForward{deliver: coreNATSDeliveryHandler(cfg), started: started, release: releaseForward}
 }
 
