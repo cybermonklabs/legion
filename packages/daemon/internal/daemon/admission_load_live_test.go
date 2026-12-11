@@ -135,7 +135,7 @@ func newRun(t *testing.T, shape func(scale float64) loadShape) (*loadRig, *loadR
 	run := &loadRun{Arm: in.arm, Legion: in.legion, Commit: in.commit, DelayMs: in.delay.Milliseconds(),
 		LiveIssuesSleep: in.liveIssuesSleep.Seconds(), PassReadSleep: in.passReadSleep.Seconds(), SleepPatch: in.sleepPatch, TurnPatch: in.turnPatch,
 		RankPatch: in.rankPatch, Scale: in.scale, Started: time.Now(),
-		Shape: map[string]int{"live": s.live, "line": s.line, "holders": s.holders, "p0Holders": s.p0Holders, "cap": s.cap, "free": s.free,
+		Shape: map[string]int{"live": s.live, "line": s.line, "holders": s.holders, "cap": s.cap, "free": s.free,
 			"completions": s.completions, "reviewers": s.reviewers}}
 	r.resetStatements()
 	// The boot's first tick applies before any step begins, so no tick falls inside a burst or a
@@ -235,10 +235,10 @@ func (r *loadRig) bootApplied() bool {
 }
 
 // freeAtBoot is the free slots the state route shows once the first boot's own passes have run
-// (one settle after the boot settled): its admission block's cap, less the slots in use,
-// plus the P0 slots, which start outside the cap. Only the roots a step mints may take a free
-// slot, since every root of the seeded line waits on a blocker, so the count must be the seed's
-// free on both arms; a run where it is not fails, naming the count.
+// (one settle after the boot settled): its admission block's cap less its slots in use, every
+// holder counted alike. Only the roots a step mints may take a free slot, since every root of the
+// seeded line waits on a blocker, so the count must be the seed's free on both arms; a run where
+// it is not fails, naming the count.
 func (r *loadRig) freeAtBoot() int {
 	time.Sleep(loadSettle)
 	var state struct {
@@ -246,7 +246,6 @@ func (r *loadRig) freeAtBoot() int {
 			Slots *struct {
 				InUse int `json:"inUse"`
 				Cap   int `json:"cap"`
-				P0    int `json:"p0"`
 			} `json:"slots"`
 		} `json:"admission"`
 	}
@@ -257,9 +256,9 @@ func (r *loadRig) freeAtBoot() int {
 	if slots == nil {
 		r.t.Fatal("the state route names no admission.slots, so the free slots at the boot cannot be read")
 	}
-	free := slots.Cap - slots.InUse + slots.P0
-	r.note("at the boot's settle %d slot(s) stand free (cap %d, %d in use, %d P0); the seed holds %d free", free, slots.Cap, slots.InUse,
-		slots.P0, r.seed.shape.free)
+	free := slots.Cap - slots.InUse
+	r.note("at the boot's settle %d slot(s) stand free (cap %d, %d in use); the seed holds %d free", free, slots.Cap, slots.InUse,
+		r.seed.shape.free)
 	if free != r.seed.shape.free {
 		r.t.Fatalf("at the boot's settle %d slot(s) stand free, want the seed's %d: a root of the blocked line took a slot, or a seeded holder gave one back",
 			free, r.seed.shape.free)
@@ -437,7 +436,7 @@ func (r *loadRig) driveListed() []loadListed {
 	record(loadListedFacts[1], "dispatch", project, driven, time.Minute)
 
 	// The held root is a root the step mints while the daemon is down, so no blocker holds it.
-	held := r.seed.newRoot(false)
+	held := r.seed.newRoot()
 	r.stop()
 	behind := r.publishIssue(held)
 	driven = time.Now()
@@ -791,10 +790,10 @@ type loadRestartReading struct {
 }
 
 // TestAdmissionPassLoadSameDecisions drives c-same-decisions' steps one at a time, each settled
-// for loadSettle and dumped: roots up to and above the cap, a P0 root at the bound, a catch-up
-// hold and its release, a slot released, a queued root moved under a live tree and back 200 ms
-// later, the planted failure of a pass, and a stop while a pass is owed, booted again with nothing
-// published.
+// for loadSettle and dumped: roots up to and above the cap, a second root above the cap, a
+// catch-up hold and its release, a slot released, a queued root moved under a live tree and back
+// 200 ms later, the planted failure of a pass, and a stop while a pass is owed, booted again with
+// nothing published.
 func TestAdmissionPassLoadSameDecisions(t *testing.T) {
 	// Not parallel: it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 2) })
@@ -809,19 +808,19 @@ func TestAdmissionPassLoadSameDecisions(t *testing.T) {
 			report.Steps = append(report.Steps, loadStepReport{Name: name, Began: began, Dumped: dumped, Dump: r.dump(sent), Note: note})
 		})
 	}
-	root := func(p0 bool) string {
-		i := r.seed.newRoot(p0)
+	root := func() string {
+		i := r.seed.newRoot()
 		r.placeOnBoard(i)
 		id := r.publishIssue(i)
 		r.awaitProcessed("dispatch", 2*time.Minute, id)
 		return i.key
 	}
-	step("a-root-under-the-cap", func() string { return root(false) })
-	step("a-root-at-the-cap", func() string { return root(false) })
-	step("a-root-above-the-cap", func() string { return root(false) })
-	step("a-p0-root-at-the-bound", func() string { return root(true) })
+	step("a-root-under-the-cap", root)
+	step("a-root-at-the-cap", root)
+	step("a-root-above-the-cap", root)
+	step("a-second-root-above-the-cap", root)
 	step("a-catch-up-hold-and-its-release", func() string {
-		held := r.seed.newRoot(false)
+		held := r.seed.newRoot()
 		r.stop()
 		id := r.publishIssue(held)
 		r.boot()
@@ -829,7 +828,7 @@ func TestAdmissionPassLoadSameDecisions(t *testing.T) {
 		return held.key
 	})
 	step("a-slot-released", func() string {
-		holder := r.nonP0Holder(0)
+		holder := r.plainHolder(0)
 		holder.status = "done"
 		id := r.publishIssue(holder)
 		r.awaitProcessed("dispatch", 2*time.Minute, id)
@@ -837,7 +836,7 @@ func TestAdmissionPassLoadSameDecisions(t *testing.T) {
 	})
 	step("a-queued-root-moved-under-a-live-tree-and-back", func() string {
 		moved := r.issue(r.firstWaiting())
-		tree := r.nonP0Holder(1)
+		tree := r.plainHolder(1)
 		moved.parent = tree.key
 		there := r.publishIssue(moved)
 		time.Sleep(200 * time.Millisecond)
@@ -860,18 +859,19 @@ func TestAdmissionPassLoadSameDecisions(t *testing.T) {
 	r.writeReport("c-same-decisions", report)
 }
 
-// nonP0Holder is the n-th slot holder that is neither P0 nor a completion root nor in reviewing.
-func (r *loadRig) nonP0Holder(n int) *loadIssue {
+// plainHolder is the n-th slot holder of the seed, not done, that is neither a completion root nor
+// in reviewing.
+func (r *loadRig) plainHolder(n int) *loadIssue {
 	for _, key := range r.seed.holders {
 		i := r.seed.byKey[key]
-		if !i.p0 && !i.completion && i.class == classHolder && i.status != "done" && !slices.Contains(r.seed.reviewers, key) {
+		if !i.completion && i.class == classHolder && i.status != "done" && !slices.Contains(r.seed.reviewers, key) {
 			if n == 0 {
 				return i
 			}
 			n--
 		}
 	}
-	r.t.Fatal("the seed holds too few non-P0 slot holders")
+	r.t.Fatal("the seed holds too few slot holders that are neither completion roots nor in reviewing")
 	return nil
 }
 
@@ -881,11 +881,11 @@ func (r *loadRig) nonP0Holder(n int) *loadIssue {
 // line in, waits for the event's commit, and stops the daemon at once. After the boot it publishes
 // nothing, and reads whether the root was admitted and, on the head, by which pass.
 func (r *loadRig) restartOwed() loadRestartReading {
-	// Queue an unblocked non-P0 root for the slot this step releases. If the preceding parent
+	// Queue an unblocked root for the slot this step releases. If the preceding parent
 	// move left capacity, fill it one root per settle first, so stopping with debt cannot merely
 	// find the target already admitted. At most cap holders can take slots before one waits.
 	for n := 0; n <= r.seed.shape.cap; n++ {
-		root := r.seed.newRoot(false)
+		root := r.seed.newRoot()
 		r.awaitProcessed("dispatch", 2*time.Minute, r.publishIssue(root))
 		time.Sleep(loadSettle)
 		if !r.slotted(root.key) {
@@ -895,10 +895,10 @@ func (r *loadRig) restartOwed() loadRestartReading {
 			r.t.Fatal("no scripted root waits after filling the cap one root per settle")
 		}
 	}
-	holder := r.nonP0Holder(0)
+	holder := r.plainHolder(0)
 	waiting := r.firstWaiting()
 	reading := loadRestartReading{Root: waiting, Released: holder.key}
-	prime := r.nonP0Holder(1)
+	prime := r.plainHolder(1)
 	since := time.Now()
 	r.publishIssue(prime)
 	if r.in.arm == "head" {
@@ -942,9 +942,8 @@ func (r *loadRig) restartOwed() loadRestartReading {
 	return reading
 }
 
-// firstWaiting is the first non-P0 root of the admission line, as the state route shows it, that
-// waits on no blocker: a root a step minted, never a root of the seeded line. A P0 root held at
-// its bound cannot use the non-P0 slot the restart step releases.
+// firstWaiting is the first root of the admission line, as the state route shows it, that waits
+// on no blocker: a root a step minted, never a root of the seeded line.
 func (r *loadRig) firstWaiting() string {
 	var state struct {
 		Admission struct {
@@ -955,11 +954,11 @@ func (r *loadRig) firstWaiting() string {
 		r.t.Fatal(err)
 	}
 	for _, key := range state.Admission.Waiting {
-		if i := r.issue(key); i != nil && !i.p0 && len(i.blockers) == 0 {
+		if i := r.issue(key); i != nil && len(i.blockers) == 0 {
 			return key
 		}
 	}
-	r.t.Fatalf("no unblocked non-P0 scripted root waits in the line (%d issues wait)", len(state.Admission.Waiting))
+	r.t.Fatalf("no unblocked scripted root waits in the line (%d issues wait)", len(state.Admission.Waiting))
 	return ""
 }
 

@@ -230,24 +230,25 @@ const (
 )
 
 // loadShape is the size of a seed: the issues the daemon records live, those of them waiting in
-// the line, the roots holding a slot (P0 among them), the admission cap, the non-P0 slots left free
-// under it, the roots whose planner's claim is mid-launch for a completion, the slot holders in
-// reviewing, and the issues Dispatch holds that the daemon records not, of each of the two
-// unrecorded classes.
+// the line, the roots holding a slot, the admission cap, the slots left free under it, the roots
+// whose planner's claim is mid-launch for a completion, the slot holders in reviewing, and the
+// issues Dispatch holds that the daemon records not, of each of the two unrecorded classes.
 type loadShape struct {
-	live, line, holders, p0Holders, cap, free, completions, reviewers, unrecorded int
+	live, line, holders, cap, free, completions, reviewers, unrecorded int
 }
 
-// infraShape is INFRA's admission at scale, read from the state route of 2026-12-09: a cap of 157
-// and no P0 bound, 157 non-P0 slot holders and 227 P0 holders above the cap, 300 roots waiting
-// (the spec's R3, beside the 282 the reading held), and 3,600 live records in all; 20 roots whose
-// planner completes during a run and 5 holders whose review is approved. free is the non-P0 slots
-// a mode leaves open under the cap (0 is INFRA's).
+// infraShape is INFRA's admission at scale. Its state route read on 2026-12-09 held 157
+// ordinary slot holders and 227 P0 holders above a cap of 157; a P0 holder counts against the
+// cap like any holder, so the seed holds the same 384 holders as ordinary holders under a cap of
+// 384, each part scaled with its own floor. The seed also holds 300 roots waiting (the spec's R3,
+// beside the 282 the reading held) and 3,600 live records in all; 20 roots whose planner completes
+// during a run and 5 holders whose review is approved. free is the slots a mode leaves open under
+// the cap (0 is INFRA's), so the seed holds cap - free holders.
 func infraShape(scale float64, free int) loadShape {
 	of := func(n, least int) int { return max(least, int(math.Round(float64(n)*scale))) }
-	s := loadShape{live: of(3600, 120), line: of(300, 12), cap: of(157, 6), p0Holders: of(227, 4),
+	s := loadShape{live: of(3600, 120), line: of(300, 12), cap: of(157, 6) + of(227, 4),
 		completions: of(20, 3), reviewers: of(5, 2), unrecorded: of(200, 20), free: free}
-	s.holders = s.cap - free + s.p0Holders
+	s.holders = s.cap - free
 	return s
 }
 
@@ -259,7 +260,7 @@ type loadIssue struct {
 	phase             phase.Phase
 	status            string
 	role              claim.Role
-	p0, handed        bool
+	handed            bool
 	recorded          bool
 	rank              string
 	seq               int64
@@ -299,8 +300,8 @@ var loadHolderPhases = []struct {
 }
 
 // newLoadSeed generates the seed of shape. The keys are ACME-1 and on, in this order: the slot
-// holders (the P0 holders first, then the completion roots, the reviewers, and the rest), the line,
-// the children of the running trees, and the two unrecorded pools.
+// holders (the completion roots first, then the reviewers, and the rest), the line, the children
+// of the running trees, and the two unrecorded pools.
 func newLoadSeed(shape loadShape) *loadSeed {
 	s := &loadSeed{shape: shape, byKey: map[string]*loadIssue{}}
 	add := func(i *loadIssue) *loadIssue {
@@ -316,11 +317,11 @@ func newLoadSeed(shape loadShape) *loadSeed {
 		return i
 	}
 	for n := range shape.holders {
-		i := &loadIssue{class: classHolder, status: "in_progress", handed: true, recorded: true, p0: n < shape.p0Holders}
-		switch rest := n - shape.p0Holders; {
-		case rest >= 0 && rest < shape.completions:
+		i := &loadIssue{class: classHolder, status: "in_progress", handed: true, recorded: true}
+		switch {
+		case n < shape.completions:
 			i.phase, i.role, i.completion = phase.Planning, claim.RolePlanner, true
-		case rest >= shape.completions && rest < shape.completions+shape.reviewers:
+		case n < shape.completions+shape.reviewers:
 			i.phase, i.role = phase.Reviewing, claim.RoleReviewer
 		default:
 			step := loadHolderPhases[n%len(loadHolderPhases)]
@@ -375,10 +376,10 @@ func newLoadSeed(shape loadShape) *loadSeed {
 }
 
 // newRoot mints a labelled root in todo with no parent, which the daemon records not yet, at the
-// end of the board's rank, P0 where p0 asks.
-func (s *loadSeed) newRoot(p0 bool) *loadIssue {
+// end of the board's rank.
+func (s *loadSeed) newRoot() *loadIssue {
 	s.next++
-	i := &loadIssue{key: fmt.Sprintf("%s-%d", loadProject, s.next), class: classNewRoot, status: "todo", handed: true, p0: p0,
+	i := &loadIssue{key: fmt.Sprintf("%s-%d", loadProject, s.next), class: classNewRoot, status: "todo", handed: true,
 		rank: fmt.Sprintf("M%06d", s.next)}
 	s.issues = append(s.issues, i)
 	s.byKey[i.key] = i
@@ -559,8 +560,8 @@ func startLoadRig(t *testing.T, in loadInputs, shape loadShape) *loadRig {
 	if r.projectToken, err = claim.ProjectToken(loadProject); err != nil {
 		t.Fatal(err)
 	}
-	r.note("arm %s: %s, seed of %d live issues (%d waiting, %d holding slots, %d of them P0), cap %d, delay %s, Y %s in each live records read, X %s in each pass's read",
-		in.arm, in.legion, shape.live, shape.line, shape.holders, shape.p0Holders, shape.cap, in.delay, in.liveIssuesSleep, in.passReadSleep)
+	r.note("arm %s: %s, seed of %d live issues (%d waiting, %d holding slots), cap %d, delay %s, Y %s in each live records read, X %s in each pass's read",
+		in.arm, in.legion, shape.live, shape.line, shape.holders, shape.cap, in.delay, in.liveIssuesSleep, in.passReadSleep)
 	r.openDatabase()
 	r.openStream()
 	r.startBoard()
@@ -751,17 +752,13 @@ func (r *loadRig) placeOnBoard(i *loadIssue) {
 	if i.blockers != nil {
 		r.board.block(i.key, i.blockers)
 	}
-	level := i.priorityLevel()
+	level := loadPriorityLevel
 	r.board.prioritize(i.key, liveDispatchPriority{own: &level, resolved: &level, from: i.key})
 }
 
-// priorityLevel is i's Dispatch priority level: 0 for a P0, 2 for every other issue of the seed.
-func (i *loadIssue) priorityLevel() int {
-	if i.p0 {
-		return 0
-	}
-	return 2
-}
+// loadPriorityLevel is the Dispatch priority level of every issue of the seed and of every root a
+// step mints: 2, the P2 the seed records (record.P2).
+const loadPriorityLevel = 2
 
 // serveBoard answers the listings a whole daemon makes that the board answers whole (every issue,
 // whatever the query asks), the children of an issue and the parked labelled roots, by the query,
@@ -833,9 +830,6 @@ func (r *loadRig) seedRecords() {
 			}
 			parent := record.ParentOf(i.parent)
 			priority := record.P2
-			if i.p0 {
-				priority = record.P0
-			}
 			issue := record.Issue{
 				Key: i.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Project: loadProject, Tree: i.tree, Parent: parent,
 				Title: i.key, Phase: i.phase, Generation: 1, Status: i.status, DispatchStatus: i.status, Rank: i.rank,
@@ -1285,7 +1279,7 @@ func (r *loadRig) publishIssue(i *loadIssue) string {
 	if i.parent != "" {
 		parent, ancestors = i.parent, []string{i.parent}
 	}
-	level := i.priorityLevel()
+	level := loadPriorityLevel
 	number, _ := strconv.Atoi(strings.TrimPrefix(i.key, loadProject+"-"))
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	labels := liveDispatchLabels(i.handed)
@@ -1402,7 +1396,7 @@ func (r *loadRig) drawIssue(class loadClass) *loadIssue {
 	case classTodoUnlabelled:
 		return pick(r.seed.unlabelled)
 	default:
-		return r.seed.newRoot(false)
+		return r.seed.newRoot()
 	}
 }
 
