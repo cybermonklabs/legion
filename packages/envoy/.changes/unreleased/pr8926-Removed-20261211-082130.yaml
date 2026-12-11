@@ -7,4 +7,4 @@ body: |-
   `listenerMachineId` user replaces its VM once, with NATS down. A clustered hub reloads its users.
 time: 2026-12-11T08:21:30Z
 custom:
-  Issue: listener-task-bucket-reads
+  Issue: pr8926
