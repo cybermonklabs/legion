@@ -298,6 +298,86 @@ func TestAStaleStepsRerunThatFailsReturnsItsTaskOnce(t *testing.T) {
 	}
 }
 
+// placeRun is one run of a step of task a as step_starts holds it (placeRuns): its count of starts,
+// its mark, the number of the pull request it names and the commit it started at.
+type placeRun struct {
+	starts int64
+	run    string
+	number int
+	commit string
+}
+
+// placeRuns is each run of step place of f's task a, by its count of starts, read in one query: a
+// run that names no pull request reads the number 0, and one that names no start commit "".
+func placeRuns(t *testing.T, f *attestationFixture, place int) []placeRun {
+	t.Helper()
+	rows, err := f.pool.Query(t.Context(), `select starts, run, coalesce(pr_number, 0), coalesce(start_commit, '') from step_starts
+		where issue = $1 and task = 'a' and kind = 'step' and place = $2 order by starts`, f.issue.Key, place)
+	if err != nil {
+		t.Fatalf("read the runs of step %d of task a: %v", place, err)
+	}
+	runs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (placeRun, error) {
+		var r placeRun
+		err := row.Scan(&r.starts, &r.run, &r.number, &r.commit)
+		return r, err
+	})
+	if err != nil {
+		t.Fatalf("read the runs of step %d of task a: %v", place, err)
+	}
+	return runs
+}
+
+// A step that runs again for a stale pass starts on the pull request its task's branch has when it
+// starts again, which its new run records, and an ended run keeps the one it named (root R24). Task
+// a, `implementer tester reviewer`: its tester passes a at head-a and its reviewer approves head-a
+// (staleTesterWalk), each run naming a's pull request #44, X, and ending with it, and a waits at its
+// last step's gate. #45, Y, then opens from a's branch onto main, the issue's default branch, so it
+// ranks first, and X closes. The merge of main forward onto head-a lands on Y at merged-forward-a
+// (landMergeForward), which makes the tester's pass stale, and the tester runs again: its start
+// names sjawhar/legion#45 and no other pull request, its new run records #45 and starts at
+// merged-forward-a, Y's head, and the tester's ended run, which judged a at head-a, keeps #44. The
+// rerun comes in a fact after the last step's run ended: a rerun the approval starts reads the run
+// that approval ends, which each write of a pull request of the branch named the ranked one while
+// it was open (record's nameRunsPullRequest), so there the two cannot differ.
+//
+// The fault it catches is a rerun's start composed on the pull request an ended run names:
+// rerunStale reads its pull request through childrenHoldingTaskStart and scopePullRequest from the
+// latest run of the place a stands at, its last step's ended run, which names X, so the start's
+// task names sjawhar/legion#44 and its run starts at no commit (headOf of a pull request closed
+// unmerged), while that run records #45 (record's insertRun ranks the branch's rows itself). Its
+// control is that read: rerunStale handing its start the pull request the ended run names, under
+// which the check of the start fails with "the start of a's tester again is told ...: want it to
+// name sjawhar/legion#45 ...".
+func TestAStaleStepsRerunStartsOnItsTasksPullRequestAndItsEndedRunKeepsTheOneItJudged(t *testing.T) {
+	t.Parallel()
+	f := staleTesterWalk(t, "head-a")
+	seedPR(t, f.pool, record.PullRequest{State: record.PullRequestOpen, Issue: f.issue.Key, Repo: "sjawhar/legion", Number: 45,
+		Branch: f.pulls["a"].Branch, Base: "main", HeadSHA: "head-a", Failing: []string{}})
+	pulls := pullRequestsOf(t, f.pool, f.issue.Key)
+	replaced := pulls[44]
+	replaced.State = record.PullRequestClosed
+	seedPR(t, f.pool, replaced)
+	if reviews := placeRuns(t, f, 3); len(reviews) != 1 || reviews[0].run != string(record.RunEnded) || reviews[0].number != 44 {
+		t.Fatalf("once #45 opened onto main and #44 closed while a waited at its gate, the runs of a's last step are %+v: want its one run ended, still naming #44, the premise of a rerun composed on an ended run's pull request",
+			reviews)
+	}
+	f.pulls["a"] = pulls[45]
+	landMergeForward(t, f, "head-a", "merged-forward-a", phase.Reviewing)
+	assertTesterRunsAgain(t, f, "merged-forward-a")
+
+	task := startsOfTask(t, f.pool, f.issue.Key, claim.RoleTester, "a")[0].Task
+	if strings.Count(task, " Pull request: sjawhar/legion#45.") != 1 || strings.Count(task, " Pull request: ") != 1 {
+		t.Fatalf("the start of a's tester again is told %q: want it to name sjawhar/legion#45, the pull request a's branch has now, once and no other pull request", task)
+	}
+	runs := placeRuns(t, f, 2)
+	if len(runs) != 2 || runs[1].starts != 2 || runs[1].run != string(record.RunOpen) || runs[1].number != 45 || runs[1].commit != "merged-forward-a" {
+		t.Fatalf("once a's tester runs again, the runs of its step are %+v: want a second, open, naming #45 and started at merged-forward-a, the head of #45", runs)
+	}
+	if runs[0].starts != 1 || runs[0].run != string(record.RunEnded) || runs[0].number != 44 {
+		t.Fatalf("once a's tester runs again, its first run is %+v: want it ended, still naming #44, the pull request it judged a's work on", runs[0])
+	}
+}
+
 // A forward merge of the base into a task makes the pass of each earlier step stale on this release
 // (root R24): cleanMainMerge, the place where the read of a merge that resolved no conflict will
 // exempt it, answers false for every later commit, a merge of main among them. a's reviewer's run
