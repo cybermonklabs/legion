@@ -271,17 +271,11 @@ func (r *parentWaitsCloseLive) retainedStatus(status string, marked bool) liveDi
 	return liveDispatchEvent{}
 }
 
-// publishRetained publishes event, one the board retained of the child, as Dispatch's publisher
-// does: stored under the board's next event id first (publishDispatch), so the intake's read-back
-// of it by that id finds the event it delivers.
+// publishRetained publishes event, one the board retained of the child (sendRetained), and waits
+// for the running daemon to apply it natively.
 func (r *parentWaitsCloseLive) publishRetained(event liveDispatchEvent) {
 	r.t.Helper()
-	var stored map[string]any
-	if err := json.Unmarshal(event.raw, &stored); err != nil {
-		r.t.Fatal(err)
-	}
-	kind, _ := stored["type"].(string)
-	id := r.publishDispatch("notifications.dispatch.issue."+r.child+"."+kind, stored)
+	kind, id := r.sendRetained(event)
 	testwait.Eventually(r.t, "the native retained Dispatch event to apply", func() bool {
 		var applied bool
 		if err := r.st.Pool().QueryRow(context.Background(), "select exists(select 1 from processed_events where source = 'dispatch' and event_id = $1)", id).Scan(&applied); err != nil {
@@ -290,6 +284,22 @@ func (r *parentWaitsCloseLive) publishRetained(event liveDispatchEvent) {
 		return applied
 	})
 	r.note("native event applied: %s at %d", kind, event.seq)
+}
+
+// sendRetained publishes event, one the board retained of the child, as Dispatch's publisher
+// does: stored under the board's next event id first (publishDispatch), so the intake's read-back
+// of it by that id finds the event it delivers. It waits for nothing, so a proof can put the event
+// on the stream while no daemon runs (restart). It answers the event's type and its envelope id.
+func (r *parentWaitsCloseLive) sendRetained(event liveDispatchEvent) (kind, id string) {
+	r.t.Helper()
+	var stored map[string]any
+	if err := json.Unmarshal(event.raw, &stored); err != nil {
+		r.t.Fatal(err)
+	}
+	kind, _ = stored["type"].(string)
+	id = r.publishDispatch("notifications.dispatch.issue."+r.child+"."+kind, stored)
+	r.note("published the retained %s of %s at %d", kind, r.child, event.seq)
+	return kind, id
 }
 
 func (r *parentWaitsCloseLive) assertClosedTodoReading(seq int64) {

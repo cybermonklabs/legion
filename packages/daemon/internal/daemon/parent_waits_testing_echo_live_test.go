@@ -7,9 +7,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// The mirror already shows the daemon's own testing, newer than the child's record, when the real
+// checks close commits. The close's own source read finds that testing in Dispatch's event log as
+// the daemon's phase echo, so the child keeps its close and the parent keeps its work.
 func TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
 	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark := closeBeforeTestingEcho(t)
@@ -17,10 +21,12 @@ func TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
 }
 
 // The testing echo that the close overtook arrives after the close, and the close echo after it.
-// Neither event is a move of the child's own: both are the daemon's writes coming back.
+// Neither event is a move of the child's own: both are the daemon's writes coming back. The close
+// sees the mirror at the record's own sequence, so the late echo's own event is the first the
+// daemon reads of that testing.
 func TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive(t *testing.T) {
 	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
-	r, before, mark := closeBeforeTestingEcho(t)
+	r, before, mark := closeUnderTestingEcho(t, false, false)
 	r.publishIssue(r.child, "testing", r.key, true)
 	testwait.Eventually(t, "the late testing echo to reach the child's record", func() bool {
 		child, _ := r.childAndMirror(r.child)
@@ -45,25 +51,34 @@ func TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive(t *testing.T)
 
 // closeBeforeTestingEcho brings a child through its merge to verifying (mergeChildToVerifying)
 // and commits its checks close before its record applies the echo of the daemon's testing write,
-// which a controller listing has already put in the mirror. The close's done write waits at its
-// outbox barrier. It answers the parent's persisted work and the durable outbox mark at the close.
+// which a controller listing has already put in the mirror (closeUnderTestingEcho, mirrored). The
+// close's done write waits at its outbox barrier. It answers the parent's persisted work and the
+// durable outbox mark at the close.
 func closeBeforeTestingEcho(t *testing.T) (*parentWaitsCloseLive, parentWaitsWork, int64) {
 	t.Helper()
-	return closeUnderTestingEcho(t, false)
+	return closeUnderTestingEcho(t, false, true)
 }
 
 // closeUnderTestingEcho is closeBeforeTestingEcho with the close's done write held unrun in the
 // outbox (holdDone) where held is set, rather than waiting at its barrier, so no write of the
 // daemon's is under way when a proof stops it (parentWaitsCloseLive.restart).
-func closeUnderTestingEcho(t *testing.T, held bool) (*parentWaitsCloseLive, parentWaitsWork, int64) {
+//
+// Where mirrored is set, a controller listing puts the daemon's testing in the mirror at the next
+// sequence before the close: the close's own source read then finds that testing in Dispatch's
+// event log, and the close may consume it. Otherwise the close sees the mirror at the record's own
+// sequence, with nothing newer to consume, and the testing first reaches the daemon later, by its
+// own event or a restart's listing.
+func closeUnderTestingEcho(t *testing.T, held, mirrored bool) (*parentWaitsCloseLive, parentWaitsWork, int64) {
 	t.Helper()
 	r := newParentWaitsCloseLive(t)
 	r.mergeChildToVerifying()
-	// A controller listing can observe testing before its issue event reaches the child's record.
-	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "testing", Seq: r.seq + 1})
+	if mirrored {
+		// A controller listing can observe testing before its issue event reaches the child's record.
+		r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "testing", Seq: r.seq + 1})
+	}
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.Phase != phase.Verifying || child.DispatchStatus != "retro" || child.LastDispatchSeq != r.seq ||
-		mirror.Status != "testing" || mirror.Seq != r.seq+1 {
+		mirrored && (mirror.Status != "testing" || mirror.Seq != r.seq+1) || !mirrored && mirror.Seq != r.seq {
 		t.Fatalf("the delayed-testing-echo ordering was not established: child %+v, mirror %+v", child, mirror)
 	}
 	returned := r.imp.takeTask("")
@@ -90,12 +105,12 @@ func closeUnderTestingEcho(t *testing.T, held bool) (*parentWaitsCloseLive, pare
 		testwait.Receive(t, "the checks close to commit before its done write", r.closeBlocked)
 	}
 	child, mirror = r.childAndMirror(r.child)
-	if child == nil || child.Phase != phase.Done || child.Status != "done" || child.DispatchStatus != "retro" ||
-		mirror.Status != "testing" || !child.Behind(mirror.Seq) {
-		t.Fatalf("the close did not precede its testing echo: child %+v, mirror %+v", child, mirror)
+	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.Generation != 1 || child.ClosedOnChecksAt == nil ||
+		!mirrored && (child.DispatchStatus != "retro" || mirror.Seq != child.LastDispatchSeq) {
+		t.Fatalf("the checks close did not commit before the testing echo reached the child's record: child %+v, mirror %+v", child, mirror)
 	}
-	r.note("the checks close committed before the testing echo: record done, DispatchStatus retro at %d, mirror testing at %d",
-		child.LastDispatchSeq, mirror.Seq)
+	r.note("the checks close committed before the testing echo reached the child's record: record done, DispatchStatus %s at %d, mirror %s at %d",
+		child.DispatchStatus, child.LastDispatchSeq, mirror.Status, mirror.Seq)
 	return r, before, mark
 }
 

@@ -16,10 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The daemon restarts after a child's checks close commits and before Dispatch echoes the
-// daemon's earlier testing write, with the close's done write not made yet. While no daemon runs,
-// that echo reaches the stream, and Dispatch's listing shows the child at testing with its event
-// log, which holds the echo too, run to it. The boot's listing finds the child behind that log, so
+// The daemon restarts after a child's checks close commits, with the mirror at the record's own
+// sequence, and before Dispatch echoes the daemon's earlier testing write, with the close's done
+// write not made yet. Dispatch's event log has held that testing since the write landed. While no
+// daemon runs, its echo reaches the stream, and Dispatch's listing shows the child at testing with
+// its event log run to it. The boot's listing finds the child behind that log, so
 // admission holds its summary back until the Dispatch consumer reaches the stream position the
 // boot measured (admit's Reconcile, applySummary with hold). The consumer then applies the echo,
 // whose actor is the daemon's, and the record keeps the committed done (workflow's
@@ -28,10 +29,11 @@ import (
 // echoes still holds it.
 func TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
 	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
-	r, before, mark := closeUnderTestingEcho(t, true)
+	r, before, mark := closeUnderTestingEcho(t, true, false)
+	echo := r.retainedStatus("testing", false)
 	r.restart(func() {
-		r.publishIssue(r.child, "testing", r.key, true)
-		r.board.retainStatusChange(r.child, r.seq, "testing", r.key, true)
+		r.sendRetained(echo)
+		r.seq = echo.seq
 		r.board.listing()
 	})
 	testwait.Eventually(t, "the late testing echo to reach the child's record after the restart", func() bool {
@@ -66,25 +68,27 @@ func TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
 
 // The same restart, but the stream never carries the echo of the daemon's testing write: only
 // Dispatch's event log holds it, as that log holds every event of the issue, and the listing shows
-// the child at testing with its log run to the echo. No envelope reaches the stream while no
-// daemon runs, so the Dispatch consumer stands caught up at the boot (dispatchCaughtUp) and
-// admission applies the boot's listing at once (admit's Reconcile). The listing's preparation
-// reads the child's log over the HTTP route, since its record holds a close committed, and the
-// newest status change at or below the listing's sequence is the daemon's own (listedWrite): the
-// listed testing is the echo it is, and the record keeps the committed done at the listing's
-// sequence. The parent keeps its phase, phase entry, slot, admission place and confirmed task, with
-// no parent effect in the durable outbox history, before the restart and after it. Two further
-// caught-up restarts show a person's title edit and same-status write, without a new status change:
-// neither replaces the done or interrupts the parent. The done write and its echo still preserve
-// the parent's work, and a person's reopen after both echoes still holds it.
+// the child at testing with its log run to the echo. The close saw the mirror at the record's own
+// sequence, so this listing is the first the daemon reads of that testing. No envelope reaches the
+// stream while no daemon runs, so the Dispatch consumer stands caught up at the boot
+// (dispatchCaughtUp) and admission applies the boot's listing at once (admit's Reconcile). The
+// listing's preparation reads the child's log over the HTTP route, since its record holds a close
+// committed, and the newest status change at or below the listing's sequence is the daemon's own
+// (listedWrite): the listed testing is the echo it is, and the record keeps the committed done at
+// the listing's sequence. The parent keeps its phase, phase entry, slot, admission place and
+// confirmed task, with no parent effect in the durable outbox history, before the restart and
+// after it. Two further caught-up restarts show a person's title edit and same-status write,
+// without a new status change: neither replaces the done or interrupts the parent. The done write
+// and its echo still preserve the parent's work, and a person's reopen after both echoes still
+// holds it.
 func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *testing.T) {
 	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
-	r, before, mark := closeUnderTestingEcho(t, true)
+	r, before, mark := closeUnderTestingEcho(t, true, false)
 	echo := r.seq + 1
-	r.undisturbed(before, mark, "testing", echo)
+	r.parentKeeps(before, mark, "the checks close interrupted the parent before the caught-up restart")
 	r.restart(func() {
+		// The daemon's testing has stood in the log at echo since its write landed (mergeChildToVerifying).
 		r.seq = echo
-		r.board.retainStatusChange(r.child, echo, "testing", r.key, true)
 		r.board.listing()
 		r.dispatchCaughtUp()
 	})
@@ -135,20 +139,21 @@ func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *te
 
 // The same caught-up restart, but a person moved the closed child to in_progress after the echo of
 // the daemon's testing write, and the stream carries neither event: Dispatch's event log holds
-// both, and the listing shows in_progress with the log run to the person's move. The listing's
-// preparation reads the log as above, and the newest status change at or below the listing's
-// sequence is the person's, so the listed fact carries no daemon author (listedWrite) though the
-// daemon wrote the status before it, and the listing applies the move as the move's own event
-// would: the record takes in_progress at the listing's sequence, and the open child holds its
+// both, and the listing shows in_progress with the log run to the person's move. The close saw the
+// mirror at the record's own sequence, so this listing is the first the daemon reads of either. The
+// listing's preparation reads the log as above, and the newest status change at or below the
+// listing's sequence is the person's, so the listed fact carries no daemon author (listedWrite)
+// though the daemon wrote the status before it, and the listing applies the move as the move's own
+// event would: the record takes in_progress at the listing's sequence, and the open child holds its
 // parent at the next admission pass.
 func TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive(t *testing.T) {
 	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
-	r, before, mark := closeUnderTestingEcho(t, true)
+	r, before, mark := closeUnderTestingEcho(t, true, false)
 	echo, moved := r.seq+1, r.seq+2
-	r.undisturbed(before, mark, "testing", echo)
+	r.parentKeeps(before, mark, "the checks close interrupted the parent before the person's move")
 	r.restart(func() {
 		r.seq = moved
-		r.board.retainStatusChange(r.child, echo, "testing", r.key, true)
+		// The daemon's testing has stood in the log at echo since its write landed (mergeChildToVerifying).
 		r.board.retainStatusChange(r.child, moved, "in_progress", r.key, false)
 		r.board.listing()
 		r.dispatchCaughtUp()
@@ -174,7 +179,7 @@ func TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive(t *testing.T) {
 // person's testing even though its endpoint equals the record's last observed Dispatch status.
 func TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive(t *testing.T) {
 	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
-	r, before, mark := closeUnderTestingEcho(t, true)
+	r, before, mark := closeUnderTestingEcho(t, true, false)
 	r.publishIssue(r.child, "testing", r.key, true)
 	consumer, err := r.js.Consumer(t.Context(), "ENVOY_NOTIFICATIONS", "legion-go-"+r.cfg.Project+"-dispatch")
 	if err != nil {
@@ -189,8 +194,8 @@ func TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive(t *testing
 		return child != nil && child.Phase == phase.Done && child.Status == "done" && child.DispatchStatus == "testing" &&
 			child.LastDispatchSeq == r.seq && mirror.Status == "testing" && mirror.Seq == r.seq && info.NumPending == 0 && info.NumAckPending == 0
 	})
+	// The daemon's testing at observed has stood in the log since its write landed (mergeChildToVerifying).
 	observed, away, back := r.seq, r.seq+1, r.seq+2
-	r.board.retainStatusChange(r.child, observed, "testing", r.key, true)
 	r.undisturbed(before, mark, "testing", observed)
 	r.restart(func() {
 		r.seq = back

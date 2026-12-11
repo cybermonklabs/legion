@@ -57,6 +57,49 @@ func TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive(t *te
 	}
 }
 
+// A person moves the closed child to in_progress after its record applied the daemon's testing
+// echo, while the close's done write stays unrun, so neither the close echo nor the move's own
+// event reaches the record. The actual controller reading puts that in_progress in the mirror,
+// and the newest status change Dispatch's event log holds at or below it is the person's, not the
+// daemon's. The parent waits on the child before the move's event applies, with the child still
+// recorded done, and stays held once the event applies, the close echo still withheld.
+func TestAPersonsNewerInProgressReadingHoldsBeforeItsEventAndTheCloseEchoLive(t *testing.T) {
+	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
+	r := newParentWaitsCloseLive(t)
+	r.mergedChildReturnsTheParent()
+	r.holdDone.Store(true)
+	r.holdReads.Store(false)
+	testwait.Eventually(t, "the real checks close with its done write unrun", func() bool {
+		child, _ := r.childAndMirror(r.child)
+		return child != nil && child.Phase == phase.Done && child.Status == record.DoneStatus && child.ClosedOnChecksAt != nil
+	})
+	applied := r.seq
+	r.board.listing()
+	r.board.retainStatusChange(r.child, applied+1, "in_progress", r.key, false)
+	moved := r.retainedStatus("in_progress", false)
+	r.readControllerTurn()
+	if work := r.parentWork(); work.phase != phase.AwaitingChildren || work.slot != -1 {
+		t.Fatalf("the person's newer in_progress reading did not hold its parent before its own event: %+v", work)
+	}
+	child, mirror := r.childAndMirror(r.child)
+	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.LastDispatchSeq != applied ||
+		mirror.Status != "in_progress" || mirror.Seq != moved.seq || r.board.wrote(r.child, "done") {
+		t.Fatalf("the in_progress reading is not the mirror's alone, ahead of a close whose echo is withheld: child %+v, mirror %+v, writes %+v",
+			child, mirror, r.board.writes())
+	}
+	r.heldOn(r.child, "the person's newer in_progress reading holds the parent before its event")
+	r.publishRetained(moved)
+	child, _ = r.childAndMirror(r.child)
+	if child == nil || child.Status != "in_progress" || child.DispatchStatus != "in_progress" || child.LastDispatchSeq != moved.seq ||
+		r.board.wrote(r.child, "done") {
+		t.Fatalf("the person's applied in_progress did not reopen the closed child before its close echo: %+v", child)
+	}
+	for range 3 {
+		r.tick()
+		r.heldOn(r.child, "the person's applied in_progress still holds the parent")
+	}
+}
+
 // A closed child that ran as a tree of its own is moved back to in_progress by a person, and a
 // controller listing puts that move in the mirror before its event. Without the legion label the
 // move re-admits nothing, so the child's own record reads it closed once the event applies: the

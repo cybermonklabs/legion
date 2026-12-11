@@ -200,10 +200,11 @@ func (s *shownApprovals) serve(w http.ResponseWriter, req *http.Request) bool {
 
 // liveDispatchIssue is one issue as the board holds it: its status, its parent ("" for none),
 // whether it is handed to Legion, which its labels say, its priorities, nil for an issue the
-// test gave none, and the sequence the listing reports for its event log, 0 for the 1 every
-// read reports: retainIssueUpdate sets it to the event it retains, trackStatusWrites sets it,
-// retainCue and a retained status write (takeStatusWrite) advance it, place clears it, and every
-// other status write leaves it.
+// test gave none, and the sequence the listing reports for its event log, which every other read
+// of an issue whose event log the board retains reports too (issueBody), 0 for the 1 every read
+// reports: retainIssueUpdate sets it to the event it retains, trackStatusWrites sets it, retainCue
+// and a retained status write (takeStatusWrite) advance it, place clears it, and every other status
+// write leaves it.
 type liveDispatchIssue struct {
 	status, parent string
 	handed         bool
@@ -297,8 +298,8 @@ func (b *liveDispatch) listing() {
 // its stream still carries the event, so a test that publishes no envelope of a move shows the
 // daemon that move in the log alone (serveEvents). Each event of key's log comes after the one
 // before it. The listing then reports key's log run to seq, as Dispatch's listing reports each
-// issue's last_seq; the board's other reads of key still report 1, except where the board retains
-// key's status writes, where every read reports the listed sequence (issueBody).
+// issue's last_seq, and so do the board's row and detail reads of key (issueBody), so a complete
+// reading of key matches the log a test retained.
 func (b *liveDispatch) retainStatusChange(key string, seq int64, status, parent string, daemon bool) {
 	b.retainIssueUpdate(key, seq, status, parent, daemon, "status")
 }
@@ -611,10 +612,11 @@ func (b *liveDispatch) takeCloseWait(key string, req *http.Request, w http.Respo
 
 // issueBody is one issue as Dispatch answers it, the listing's row, the row read and the detail
 // read alike, with its three priority keys only where the test gave it priorities (prioritize),
-// and its primary document where it has one. An issue whose status writes the board retains
-// (retainedWrites) it sends at last_seq max(listedSeq, 1) with an empty external_links, an issue
-// the board feeds (feed) at the last_seq the feed gave, and every other one at last_seq 1; only a
-// retained issue carries external_links. The caller holds the lock.
+// and its primary document where it has one. An issue whose event log the board retains
+// (retainIssueUpdate, retainCue) or whose status writes it retains (retainedWrites) it sends at
+// last_seq max(listedSeq, 1), an issue the board feeds (feed) at the last_seq the feed gave, and
+// every other one at last_seq 1. Only an issue whose status writes the board retains carries
+// external_links, empty. The caller holds the lock.
 func (b *liveDispatch) issueBody(key string) map[string]any {
 	issue := b.issues[key]
 	var parent any
@@ -629,8 +631,10 @@ func (b *liveDispatch) issueBody(key string) map[string]any {
 		"key": key, "project": b.project, "title": key, "status": issue.status, "parent": parent, "rank": "U",
 		"labels": liveDispatchLabels(issue.handed), "last_seq": lastSeq, "resolved_repo": liveRepo,
 	}
-	if b.retainedWrites[key] {
+	if b.retainedWrites[key] || len(b.retained[key]) > 0 {
 		body["last_seq"] = max(issue.listedSeq, 1)
+	}
+	if b.retainedWrites[key] {
 		body["external_links"] = []any{}
 	}
 	if issue.priority != nil {

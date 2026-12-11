@@ -245,13 +245,16 @@ func (r *parentWaitsCloseLive) tick(observed ...intake.IssueStatus) {
 	r.note("applied real controller/admission pass %s with %d Dispatch observations", id, len(observed))
 }
 
-// mergeChildToVerifying is the merging-child setup shared by mergedChildReturnsTheParent and
-// closeBeforeTestingEcho. The child's merge is real; only the child at merging is seeded.
+// mergeChildToVerifying is the merging-child setup every close ordering of these proofs shares.
+// The child's merge is real; only the child at merging is seeded.
 // The parent's wait and return run through admission. Its implementer first takes the phase task
 // its ready is given (workflow's readyWorkerTask), so no earlier prompt is left unread on its
 // connection for a later read to take as the return's. It returns once the child is verifying,
 // the parent is back in implementing with a slot and Dispatch has accepted the daemon's testing
-// write of the child. Each caller orders the echo and acknowledges the returned task.
+// write of the child. Dispatch keeps that write in the child's event log at the next sequence from
+// the moment it lands, whether or not its echo is ever delivered (retainStatusChange), so every
+// later read of that log, the close's own source read among them, finds the daemon's change there.
+// Each caller orders the echo and acknowledges the returned task.
 func (r *parentWaitsCloseLive) mergeChildToVerifying() {
 	r.t.Helper()
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
@@ -269,6 +272,7 @@ func (r *parentWaitsCloseLive) mergeChildToVerifying() {
 			root.PhaseEntry > 0 && root.PhaseEntry == root.GivenEntry
 	})
 	testwait.Eventually(r.t, "the child's testing write to reach Dispatch", func() bool { return r.board.wrote(r.child, "testing") })
+	r.board.retainStatusChange(r.child, r.seq+1, "testing", r.key, true)
 }
 
 // mergedChildReturnsTheParent applies the testing echo before the close. The return's task is
