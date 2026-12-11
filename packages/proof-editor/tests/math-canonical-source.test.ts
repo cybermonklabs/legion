@@ -465,7 +465,11 @@ function typesAround(doc: ProseMirrorNode, type: string): string[] {
 test("a display formula's carriage returns read back in a typed block, a spread list item and a quote in a footnote", async () => {
   const engine = await creatingEngine();
   expect(mathCanonicalData.display_line_ending_containers.length).toBeGreaterThan(0);
-  for (const { name: place, markdown, around } of mathCanonicalData.display_line_ending_containers) {
+  for (const {
+    name: place,
+    markdown,
+    around,
+  } of mathCanonicalData.display_line_ending_containers) {
     const template = engine.parseMarkdown(markdown);
     expect([place, typesAround(template, "math_block")]).toEqual([place, around]);
     template.descendants((node) => {
