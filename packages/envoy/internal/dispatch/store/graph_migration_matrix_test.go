@@ -108,6 +108,28 @@ var graphLaterMigrationRows = []graphMigrationExpectation{
 		Name: "20261208053027_pg_textsearch.up.sql",
 		Mode: "transactional",
 	},
+	// insert into graph_nodes, insert into graph_tuples and update graph_nodes … where kind = …
+	// and id = …: rows written to graph_nodes and graph_tuples, which the first lock leaves out. The
+	// updated graph_nodes rows are reached by the foreign keys of document_blocks, block_refs and
+	// comments (20261109022248_graph_projections.up.sql) and of asks and ask_followers
+	// (20261125163550_asks_node.up.sql), as in the row of
+	// 20261203111020_graph_supertags_ask_waits_on_person.up.sql. A pinned legacy writer, it calls no
+	// protocol operation.
+	{
+		Name:     "20261210181500_graph_supertags_plan_task_size_skills_docs.up.sql",
+		Mode:     "transactional",
+		Allowed:  []string{"ask_followers", "asks", "block_refs", "comments", "document_blocks", "graph_nodes", "graph_tuples"},
+		Required: []string{"graph_nodes", "graph_tuples"},
+	},
+	// alter table agent_tokens drop constraint …, add constraint … check (…) not valid: one touch,
+	// which the first lock takes, as in the row of 20261126005333_agent_token_scopes_p0.up.sql.
+	{
+		Name:     "20261211035406_agent_token_scopes_issue_create.up.sql",
+		Mode:     "transactional",
+		Allowed:  []string{"agent_tokens"},
+		Required: []string{"agent_tokens"},
+		First:    []string{"agent_tokens"},
+	},
 }
 
 func graphMigrationExpectations() (map[string]graphMigrationExpectation, error) {

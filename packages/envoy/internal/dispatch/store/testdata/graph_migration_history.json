@@ -539,5 +539,6 @@
   "20261208152428_definition_question_owed.up.sql": "a394408923ef482de34851ae4c3cbf193f7de40581718107da69ea9d25801449",
   "20261209083726_primary_version_issue_lock_order.up.sql": "8d19a6d758bde46046602608647751bcd7f1f2c71773305ff765c2cb33a67599",
   "20261210003351_events_issue_person_events.up.sql": "c5f84a6220f1143e0589f128f76ef573e45b5b301ab586025ddfd14a4b07cbe2",
-  "20261210003352_events_issue_session_writes.up.sql": "cc5998b3b2f9713d530d24b6c4a5fac8fd8f365f65c6effc4155d7327eee4cf4"
+  "20261210003352_events_issue_session_writes.up.sql": "cc5998b3b2f9713d530d24b6c4a5fac8fd8f365f65c6effc4155d7327eee4cf4",
+  "20261210181500_graph_supertags_plan_task_size_skills_docs.up.sql": "3e7e7c2151e244b64be95c58f3f2f98280efb4dfd82b3c020df516f26fc1d7fd"
 }

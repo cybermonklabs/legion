@@ -95,7 +95,7 @@ Postgres fires them in name order after the corresponding owner-lock arrival tri
 `TestGraphArrivalTriggersFireAfterTheOwnerArrival` reads that order from `pg_trigger` on both tables; its negative control renames both triggers so each sorts before its owner-lock trigger.
 `TestBothArrivalTriggersTakeTheGraphArrivalGate` observes both triggers waiting on the exact two-key advisory lock named by `GraphArrivalGateNamespace` and `GraphArrivalGateKey`, with the registration's five-second refusal and the publish's continuing wait.
 
-The sixteen historical graph-writing files at main `db3dc1a40c24cf7cae401d611683e515de2ca8ad` stay unchanged and unlinked.
+The seventeen historical graph-writing files stay unchanged and unlinked: the sixteen at main `db3dc1a40c24cf7cae401d611683e515de2ca8ad`, and `20261210181500_graph_supertags_plan_task_size_skills_docs`, which main's commit `c45f34c8894d6a032bc1ceb82ce8cdf506eeb754` added below the foundation.
 `TestEveryGraphWritingMigrationOpensAndSealsItsTransaction` pins those names, including `20261203111020_graph_supertags_ask_waits_on_person`; no timestamp range admits another legacy writer.
 A later graph-writing migration starts with `select set_config('dispatch.migration_file', '<its own full .up.sql filename>', true);`, then directly calls `graph_tx_open` with writer kind `migration`, service `migration:<filename>` and literal paired arrays.
 It writes only declared or exclusively locked nodes, appends through `graph_tx_append_tuples` with at most 1,000 tuples in total, and ends with `graph_tx_seal()` followed by `set constraints graph_transactions_close immediate`.
@@ -110,25 +110,25 @@ A window function inside a scalar subquery does not prevent writes through the v
 The reader also refuses a table made an inheritance child of a graph or protocol table (`CREATE TABLE … INHERITS` or `PARTITION OF`, `ALTER TABLE … INHERIT`).
 A write through either route reaches the graph table under a name the reader does not match, so the file would pass as one that writes no graph table, and an untaken branch's write would pass the observer too.
 It admits a view with one of those blocking clauses, a select-list window function at the view query's own level or more than one relation in `FROM`, including the `graph_edges` UNION view: PostgreSQL does not write through such a view.
-Below the foundation, `testdata/graph_migration_history.json` pins every forward migration's name and whole-text SHA256 at base `401c644ab0bad18ea2ef87aebd462c9db13e3da9`.
+Below the foundation, `testdata/graph_migration_history.json` pins every forward migration's name and whole-text SHA256 at main `6cece6d2631cdcae657df24b08c873a9acc6e08d`.
 An unlisted file is refused by name, whatever its contents, with an instruction to give it a version after the foundation.
 A listed file whose bytes differ is refused with its name, actual checksum and receipt checksum; a reviewed edit under `-- replaces:` updates its receipt in the same change.
 An exact receipt match admits graph-table DDL, including `CREATE INDEX`, directly, in `DO` or through a defined function or trigger.
 It does not permit graph-data or protocol writes: both version modes use one classifier for writers and view or inheritance routes.
 The reader refuses an unreadable executable body or a definition whose body hides a graph or protocol writer, even without a call.
 It reads SQL-standard bodies with or without explicit `LANGUAGE SQL`, and follows calls through wrapper and trigger functions at any depth.
-Only the sixteen pinned historical graph writers are exempt from those writer checks, after their receipt matches.
+Only the seventeen pinned historical graph writers are exempt from those writer checks, after their receipt matches.
 `TestEveryGraphWritingMigrationOpensAndSealsItsTransaction` skips the foundation's two files.
 `TestGraphMigrationHistoryReceiptsCoverEveryEmbeddedPreFoundationFile` compares the committed receipts with every embedded historical file.
 `TestGraphMigrationHistoryInventoryRefusesMissingChangedAndExtraReceipts` runs missing, changed and extra receipt controls through the same comparison.
-To generate the original receipt file from the authoritative base, run this command from the repository root, not in CI:
+To generate the receipt file from the authoritative base, run this command from the repository root, not in CI:
 
 ```sh
 (
   set -o pipefail
   out=$(mktemp) || exit
   trap 'rm -f -- "$out"' EXIT
-  git archive 401c644ab0bad18ea2ef87aebd462c9db13e3da9 packages/envoy/internal/dispatch/store/migrations |
+  git archive 6cece6d2631cdcae657df24b08c873a9acc6e08d packages/envoy/internal/dispatch/store/migrations |
     python3 -c 'import hashlib,json,sys,tarfile; t=tarfile.open(fileobj=sys.stdin.buffer,mode="r|"); print(json.dumps({m.name.rsplit("/",1)[-1]:hashlib.sha256(t.extractfile(m).read()).hexdigest() for m in t if m.isfile() and m.name.endswith(".up.sql") and int(m.name.rsplit("/",1)[-1].split("_",1)[0])<20261210183000},indent=2,sort_keys=True))' > "$out" &&
     mv -- "$out" packages/envoy/internal/dispatch/store/testdata/graph_migration_history.json
 )
