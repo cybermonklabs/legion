@@ -63,7 +63,6 @@
 //.github/scripts:check_biome_tree_test
 //.github/scripts:check_bun_version_test
 //.github/scripts:check_bun_workspace_manifests_test
-//.github/scripts:check_changelog_fragments_test
 //.github/scripts:check_ci_images_package
 //.github/scripts:check_ci_images_test
 //.github/scripts:check_ci_tools_test
@@ -72,11 +71,9 @@
 //.github/scripts:check_gh_version_test
 //.github/scripts:check_gitleaks_version_test
 //.github/scripts:check_go_work_sum
-//.github/scripts:check_go_work_sum_test
 //.github/scripts:check_image_build_inputs_test
 //.github/scripts:check_image_trigger_paths_test
 //.github/scripts:check_kept_for_one_release_test
-//.github/scripts:check_legion_release_paths_test
 //.github/scripts:check_playwright_version_test
 //.github/scripts:check_plugin_names_test
 //.github/scripts:check_private_names_keys_test
@@ -117,7 +114,6 @@
 //.github/scripts:merge_group_cancels_test
 //.github/scripts:mirror_ci_images_test
 //.github/scripts:mirror_ci_tools_test
-//.github/scripts:postgres_service_settings_test
 //.github/scripts:priority_conflicts_test
 //.github/scripts:private_names_sweep_test
 //.github/scripts:release_build_legion_test

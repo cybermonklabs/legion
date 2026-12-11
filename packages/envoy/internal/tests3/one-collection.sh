@@ -38,7 +38,7 @@
 set -eu
 
 # This file also runs alone inside the SeaweedFS image, without a repository checkout.
-# Keep the verified inline template here so failure logs stay text in both callers.
+# Keep the inline template here so failure logs stay text in both callers.
 # shellcheck disable=SC3043 # dash and busybox sh support the template's local variables.
 ci_log_guard_stderr() {
   local t s=0

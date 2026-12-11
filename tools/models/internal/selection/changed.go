@@ -93,8 +93,10 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 			if test.Postgres {
 				// The settings script reads a Postgres service's settings back, and it
 				// fetches the workflow revision it holds the server to through
-				// fetch-depth-if-shallow.sh, so a change to either selects the model.
-				keys = append(keys, ".github/scripts/postgres-service-settings.sh", ".github/scripts/fetch-depth-if-shallow.sh")
+				// fetch-depth-if-shallow.sh, under ci-log-guard.sh, so a change to any
+				// of the three selects the model.
+				keys = append(keys, ".github/scripts/postgres-service-settings.sh", ".github/scripts/fetch-depth-if-shallow.sh",
+					".github/scripts/ci-log-guard.sh")
 			}
 		}
 		keys = append(keys, model.LinkTargets(keys)...)
