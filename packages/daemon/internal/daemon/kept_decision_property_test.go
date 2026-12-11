@@ -1222,9 +1222,8 @@ func (r *keptRun) restart() {
 	}
 }
 
-// storedClaims is every claim of the project the store holds, each with the delivery the store
-// holds for it, as the boot reads them (store.Store.EveryClaimOfProject): a restart rebuilds the
-// machines from these alone.
+// storedClaims reads the test's claim history, with each claim's pending delivery.
+// This run does not drive the tree-close rows that retire claims.
 func (r *keptRun) storedClaims() []supervise.Claim {
 	stored, err := snapshotClaims(r.ctx, r.claims.Store, "legion")
 	if err != nil {
