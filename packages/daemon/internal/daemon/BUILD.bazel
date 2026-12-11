@@ -831,6 +831,7 @@ go_test(
         "state_fixtures_populated_test.go",
         "state_fixtures_seeds_test.go",
         "state_fixtures_test.go",
+        "state_lane_backlog_test.go",
         "state_pod_hold_test.go",
         "state_route_deadline_test.go",
         "state_route_statement_bound_scope_test.go",

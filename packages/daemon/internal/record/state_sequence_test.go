@@ -76,6 +76,18 @@ func stateSeqs(rows []OutboxRow) []int64 {
 	return seqs
 }
 
+// stateChangeRow is a state change of project that moves issue's phase, queued as the workflow
+// queues any payload (NewOutboxRow) with the bare project key as its issue, due at at.
+func stateChangeRow(t *testing.T, project, issue string, at time.Time) OutboxRow {
+	t.Helper()
+	payload := StateChange{Project: project, Run: stateRun, Issue: issue, Changes: []StateFieldChange{
+		{Field: StateFieldPhase, Old: json.RawMessage(`null`), New: json.RawMessage(`"planning"`)},
+	}}
+	row, err := NewOutboxRow(project, payload, at)
+	must(t, err)
+	return row
+}
+
 // stateRowOf is one state row of project of kind, queued as the workflow queues any payload
 // (NewOutboxRow) with the bare project key as its issue, due at at: a state change moves the phase
 // of the project's issue 1, an admission names a cap of 4 and a boot a Dispatch URL.
@@ -84,9 +96,7 @@ func stateRowOf(t *testing.T, project string, kind OutboxKind, at time.Time) Out
 	var payload OutboxPayload
 	switch kind {
 	case OutboxKindStateChange:
-		payload = StateChange{Project: project, Run: stateRun, Issue: project + "-1", Changes: []StateFieldChange{
-			{Field: StateFieldPhase, Old: json.RawMessage(`null`), New: json.RawMessage(`"planning"`)},
-		}}
+		return stateChangeRow(t, project, project+"-1", at)
 	case OutboxKindStateAdmission:
 		payload = StateAdmission{Project: project, Run: stateRun, Admission: json.RawMessage(`{"cap":4}`)}
 	case OutboxKindStateBoot:
@@ -180,19 +190,6 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 	now := time.Date(2026, 11, 18, 16, 0, 0, 0, time.UTC)
 	const project = "LEGION"
 
-	stateRow := func(project string, payload OutboxPayload) OutboxRow {
-		t.Helper()
-		row, err := NewOutboxRow(project, payload, now)
-		must(t, err)
-		return row
-	}
-	// change is a state change of project that moves issue's phase.
-	change := func(project, issue string) OutboxRow {
-		t.Helper()
-		return stateRow(project, StateChange{Project: project, Run: stateRun, Issue: issue, Changes: []StateFieldChange{
-			{Field: StateFieldPhase, Old: json.RawMessage(`null`), New: json.RawMessage(`"planning"`)},
-		}})
-	}
 	// begin opens a transaction on a connection of its own, which the test commits or rolls back.
 	begin := func() pgx.Tx {
 		t.Helper()
@@ -234,8 +231,8 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 
 	// Two transactions that commit in the reverse of the order they queued their rows in.
 	first, second := begin(), begin()
-	enqueue(first, change(project, "LEGION-1"))
-	enqueue(second, change(project, "LEGION-2"))
+	enqueue(first, stateChangeRow(t, project, "LEGION-1", now))
+	enqueue(second, stateChangeRow(t, project, "LEGION-2", now))
 	if own := stateRowsOf(t, first, project); len(own) != 1 || own[0].StateSeq != 0 || !own[0].StateAt.IsZero() || own[0].StateTx != 0 {
 		t.Fatalf("the row read inside its own transaction before the commit = %+v, want one row with no sequence, time or transaction yet", own)
 	}
@@ -255,10 +252,10 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 
 	// A rolled-back transaction, and a transaction that deleted the row it queued, take no step.
 	rolled := begin()
-	enqueue(rolled, change(project, "LEGION-3"))
+	enqueue(rolled, stateChangeRow(t, project, "LEGION-3", now))
 	must(t, rolled.Rollback(ctx))
 	deleted := begin()
-	id, err := records.EnqueueID(ctx, deleted, change(project, "LEGION-4"))
+	id, err := records.EnqueueID(ctx, deleted, stateChangeRow(t, project, "LEGION-4", now))
 	must(t, err)
 	if _, err := deleted.Exec(ctx, "delete from outbox where id = $1", id); err != nil {
 		t.Fatalf("delete the row inside the transaction that queued it: %v", err)
@@ -268,7 +265,7 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 		t.Fatalf("StateSeq after a rollback and a deleted row = %d, want 2: neither leaves a row, so neither may take a step", seq)
 	}
 	after := begin()
-	enqueue(after, change(project, "LEGION-5"))
+	enqueue(after, stateChangeRow(t, project, "LEGION-5", now))
 	commit(after)
 	rows = committed()
 	if got, seqs := stateLabels(t, rows), stateSeqs(rows); !slices.Equal(got, []string{"LEGION-2", "LEGION-1", "LEGION-5"}) || !slices.Equal(seqs, []int64{1, 2, 3}) {
@@ -278,7 +275,7 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 
 	// Every row of one transaction shares its time and its transaction, in the order queued.
 	together := begin()
-	enqueue(together, change(project, "LEGION-6"))
+	enqueue(together, stateChangeRow(t, project, "LEGION-6", now))
 	enqueue(together, stateRowOf(t, project, OutboxKindStateAdmission, now))
 	enqueue(together, stateRowOf(t, project, OutboxKindStateBoot, now))
 	commit(together)
@@ -301,7 +298,7 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 	// for that commit, and no longer. The holder takes the lock as its own commit would, by
 	// running the deferred trigger now, and stays open.
 	holder := begin()
-	enqueue(holder, change(project, "LEGION-7"))
+	enqueue(holder, stateChangeRow(t, project, "LEGION-7", now))
 	if _, err := holder.Exec(ctx, "set constraints outbox_state_sequence immediate"); err != nil {
 		t.Fatalf("run the holder's commit trigger before its commit: %v", err)
 	}
@@ -309,7 +306,7 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 		t.Fatalf("the holder's row = %+v, want sequence 7, taken with the counter row's lock", own[len(own)-1])
 	}
 	waiter := begin()
-	enqueue(waiter, change(project, "LEGION-8"))
+	enqueue(waiter, stateChangeRow(t, project, "LEGION-8", now))
 	var pid int
 	if err := waiter.QueryRow(ctx, "select pg_backend_pid()").Scan(&pid); err != nil {
 		t.Fatalf("read the waiting transaction's backend: %v", err)
@@ -354,11 +351,11 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 		t.Fatalf("set LEGION's counter an hour ahead of the clock: %v", err)
 	}
 	behind := begin()
-	enqueue(behind, change(project, "LEGION-9"))
+	enqueue(behind, stateChangeRow(t, project, "LEGION-9", now))
 	commit(behind)
 	both := begin()
-	enqueue(both, change(project, "LEGION-10"))
-	enqueue(both, change(project, "LEGION-11"))
+	enqueue(both, stateChangeRow(t, project, "LEGION-10", now))
+	enqueue(both, stateChangeRow(t, project, "LEGION-11", now))
 	commit(both)
 	rows = committed()
 	tail := rows[len(rows)-3:]
@@ -386,7 +383,7 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 
 	// The lane: only the lowest unfinished state row of the project is claimable.
 	inTx(t, st, func(tx pgx.Tx) {
-		enqueue(tx, change("INFRA", "INFRA-1"))
+		enqueue(tx, stateChangeRow(t, "INFRA", "INFRA-1", now))
 		must(t, records.EnqueueGatedSteps(ctx, tx, GatedStepsPublish{Project: project, Steps: []DesignStep{DesignStepSpec}}, now))
 	})
 	due := func(project string, at time.Time) (state []OutboxRow, other []OutboxKind) {

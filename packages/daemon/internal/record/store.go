@@ -6219,8 +6219,6 @@ var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from ou
 		order by head.state_seq limit 1) outbox
 		where split_part(outbox.issue, '-', 1) = $2 and outbox.kind = any($4::text[]) and ` + outboxUnleasedDue
 
-// onlyStateKinds reports whether kinds names a kind and every kind it names is the state lane's:
-// the lists DueRows reads from the lane's head (stateHeadSQL).
 func onlyStateKinds(kinds []OutboxKind) bool {
 	if len(kinds) == 0 {
 		return false
@@ -7468,8 +7466,7 @@ func (s *Postgres) StateRowsAfter(ctx context.Context, tx pgx.Tx, head OutboxRow
 // in one message (StateRowsAfter). A lease no longer head's is ErrOutboxLeaseLost, as
 // FinishLeasedOutbox answers, and the caller's transaction then finishes none of them, so only the
 // runner that holds head finishes the rows of its message. Those rows hold no lease of their own
-// to fence on: while head is unfinished no lane can claim them (outboxInOrder). The delete reads
-// them through outbox_state_tx, as StateRowsAfter does.
+// to fence on: while head is unfinished no lane can claim them (outboxInOrder).
 func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRow, through int64) error {
 	if err := s.FinishLeasedOutbox(ctx, tx, head.ID, head.LeaseToken); err != nil {
 		return err
