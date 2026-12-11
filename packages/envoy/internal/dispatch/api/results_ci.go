@@ -65,8 +65,8 @@ const ciResultRole = "ci"
 // GitHub App that created the run.
 const ciResultActorKind = "github_app"
 
-// ciResultIDPrefix is what a derived result's id begins with, before the check run's own id, so
-// no derived id can be read as a stored row's uuid.
+// ciResultIDPrefix begins every job- or target-derived result's id, so no derived id can be
+// read as a stored row's uuid.
 const ciResultIDPrefix = "ci-run:"
 
 // ciObservedOutputRunes is how much of the run's output title and summary, taken together, a
@@ -505,9 +505,10 @@ func newerResultFirst(a, b displaymodel.CheckResult) int {
 	return strings.Compare(b.ID, a.ID)
 }
 
-// provedCI is a check CI proves, name, the run its `ci_check` names, and repo, the repository its
-// `ci_repo` names or "" where it names none, each as the rules read it, trimmed
-// (docs.CheckAttributesOfBlock): the block as served keeps `ci_check` and `ci_repo` as written.
+// provedCI is a check CI proves. name is its GitHub job name or Bazel target label; target is
+// that label for a target check and "" for a job check. repo is the repository its `ci_repo`
+// names or "" where it names none. Each selector is normalized as the rules read it
+// (docs.CheckAttributesOfBlock); the served block keeps its spelling, except for blank ci_config.
 // scope is repo's scope (ciRepoScopeOf), the key of the heads it is read at; repo, as the check
 // writes it, is what its `ci` names.
 type provedCI struct {
@@ -748,15 +749,18 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 func ciUnconcluded(check displaymodel.CheckBlock, name string, head *delivery.NewestHead, state, ciCase, detail string, words lineWords) *model.CheckCI {
 	ci := &model.CheckCI{
 		Run: name, State: state, Case: ciCase, Detail: detail,
-		Line: fmt.Sprintf("- Check %s (%s): %s has no result (%s)", check.BlockID, check.When, ciRunOfLine(name, words), ciCase),
 	}
 	if head != nil {
 		ci.Commit, ci.Repo = head.HeadSHA, head.Repo
 	}
+	var subject string
 	if attributes := docs.CheckAttributesOfBlock(check); attributes.CITarget != "" {
 		ci.Target, ci.Test = attributes.CITarget, attributes.CITest
-		ci.Line = fmt.Sprintf("- Check %s (%s): %s has no result (%s)", check.BlockID, check.When, ciTargetOfLine("Bazel target "+attributes.CITarget, words), ciCase)
+		subject = ciTargetOfLine("Bazel target "+attributes.CITarget, words)
+	} else {
+		subject = ciRunOfLine(name, words)
 	}
+	ci.Line = fmt.Sprintf("- Check %s (%s): %s has no result (%s)", check.BlockID, check.When, subject, ciCase)
 	return ci
 }
 
