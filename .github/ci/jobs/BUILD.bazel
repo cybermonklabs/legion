@@ -247,6 +247,7 @@ filegroup(
     srcs = [
         ":ci_tools",
         "//:bazel_pins",
+        "//.github/actions/remote-cache-drain:all_files",
         "//.github/actions/setup-bazel:all_files",
     ],
 )
@@ -460,11 +461,10 @@ job_steps_test(
     data = [
         ":action_ci_ok_report",
         "//:.github/ci-images.yaml",
-        "//:.github/docker/browser.Dockerfile",
         "//:.github/workflows/browser-image.yaml",
         "//.github/scripts:ci_images.py",
         "//.github/scripts:browser-image.sh",
-        "//:github_pgvector_textsearch",
+        "//:github_docker",
     ],
 )
 
@@ -1088,6 +1088,7 @@ job_steps_test(
     data = [
         ":action_ci_ok_report",
         "//:.github/ci-images.yaml",
+        "//:.github/workflows/ci-image-build.yaml",
         "//:.github/workflows/ci.yaml",
         "//.github/actions:pgvector-textsearch-image/action.yml",
         "//.github/scripts:ci_images.py",
