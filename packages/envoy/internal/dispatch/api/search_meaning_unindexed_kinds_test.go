@@ -718,7 +718,7 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 
 	until := time.Now().Add(time.Hour)
 	arguments := func(project string, projects []string, end *time.Time) []any {
-		subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit}
+		subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit, viewer: everyProjectViewer}
 		return searchMeaningQueryArguments(subject, queryVector(), fixture.embedder.Identity())
 	}
 	every, one, several := arguments("", nil, nil), arguments(fixture.project, nil, nil), arguments("", []string{fixture.project, "OPS"}, nil)
@@ -787,12 +787,15 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		})
 	}
 
-	controls := []struct{ name, text string }{
-		{"main's meaningEvery at 497581c7", mainAt4975Statements(0).meaningEvery},
-		{"this build's meaningEvery reading every window of each kind", ownWindowScanControl(searchKinds(0).statements().meaningEvery)},
+	controls := []struct {
+		name, text string
+		args       []any
+	}{
+		{"main's meaningEvery at 497581c7", mainAt4975Statements(0).meaningEvery, withoutViewer(every)},
+		{"this build's meaningEvery reading every window of each kind", ownWindowScanControl(searchKinds(0).statements().meaningEvery), every},
 	}
 	for index, control := range controls {
-		for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_control_%d", index), control.text, every) {
+		for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_control_%d", index), control.text, control.args) {
 			problems, tested, _ := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), catalog)
 			explaintest.RequireControlFails(t, control.name+", "+plan.mode+" plan", "the control",
 				"a statement that reads every comment or document window from one that reads its candidates' own", plan.plan, func(tb testing.TB) {

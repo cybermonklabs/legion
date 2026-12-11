@@ -2252,7 +2252,7 @@ func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Sto
 	}
 	parameters.limit, parameters.offset = len(searchIndexedKinds)*contracts.SearchKindDepth, 0
 	answer := readStatementAnswer(t, ctx, database, mainAt4975Statements(uint8(parameters.kinds)).keyword,
-		searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound))
+		withoutViewer(searchQueryArguments(parameters)), searchScanSettings(searchKeywordScan, searchStatementBound))
 	if int64(len(answer.items)) != answer.reachable {
 		t.Fatalf("main's keyword page of %d rows holds %d items, want all %d it reaches", parameters.limit, len(answer.items), answer.reachable)
 	}
@@ -2366,7 +2366,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								scope = project
 							}
 							t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
-								parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, offset: offset}
+								parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, offset: offset, viewer: everyProjectViewer}
 								if filter.narrow != nil {
 									filter.narrow(&parameters)
 								}
@@ -2392,7 +2392,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 										"set local enable_bitmapscan = off",
 										searchWithoutUnkeptWindows(searchKeptByKeywords(t, ctx, fixture.database, parameters)))
 								}
-								want := readStatementAnswer(t, ctx, fixture.database, main, arguments, referenceSettings)
+								want := readStatementAnswer(t, ctx, fixture.database, main, withoutViewer(arguments), referenceSettings)
 								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
 								if !slices.Equal(got.rows, want.rows) {
 									t.Fatalf("this build's statement answered\n%s\nwant main's\n%s",
@@ -2533,7 +2533,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				continue
 			}
 			for _, page := range pages {
-				parameters := searchParameters{text: word, limit: page.limit, offset: page.offset}
+				parameters := searchParameters{text: word, limit: page.limit, offset: page.offset, viewer: everyProjectViewer}
 				if filter.narrow != nil {
 					filter.narrow(&parameters)
 				}
@@ -2557,7 +2557,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					live:       live,
 					arguments:  arguments,
 					settings:   settings,
-					main:       readStatementAnswer(t, ctx, w.database, main, arguments, settings),
+					main:       readStatementAnswer(t, ctx, w.database, main, withoutViewer(arguments), settings),
 				})
 			}
 		}

@@ -106,7 +106,7 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 
 	parameters := searchParameters{text: query, limit: searchDefaultLimit}
 	main := readStatementAnswer(t, context.Background(), database, mainAt4975Statements(0).meaningEvery,
-		searchMeaningQueryArguments(parameters, queryVector(), embedder.Identity()),
+		withoutViewer(searchMeaningQueryArguments(parameters, queryVector(), embedder.Identity())),
 		searchScanSettings(searchMeaningScan, searchStatementBound))
 	got, want := ownWindowItemPositions(hits, items), ownWindowItemPositions(main.items, items)
 	if !slices.Equal(got, want) {
@@ -247,7 +247,7 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	seedExec(t, database, "relabel them back", `update embeddings set model = $2
 		where kind = 'comment_block' and split_part(id, '#', 1) = $1`, "comment/"+first, embedder.Identity())
 	set := searchNoKind &^ (1 << searchCommentKind)
-	parameters := searchParameters{text: "astrolabe", kinds: set, limit: searchDefaultLimit}
+	parameters := searchParameters{text: "astrolabe", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
 	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, set.statements().meaningEvery,
 		searchScanSettings(searchMeaningScan, searchStatementBound),
 		searchMeaningQueryArguments(parameters, queryVector(), embedder.Identity())...)
@@ -338,7 +338,7 @@ func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 	}
 
 	set := searchNoKind &^ (1 << searchCommentKind)
-	parameters := searchParameters{text: "astrolabe", kinds: set, limit: searchDefaultLimit}
+	parameters := searchParameters{text: "astrolabe", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
 	plan := explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, set.statements().meaningEvery,
 		searchScanSettings(searchMeaningScan, searchStatementBound),
 		searchMeaningQueryArguments(parameters, queryVector(), embedder.Identity())...)
