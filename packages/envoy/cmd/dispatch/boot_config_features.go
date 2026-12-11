@@ -208,7 +208,6 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	return boot, nil
 }
 
-// strictOnOffSetting accepts only on, off or unset, and names any refused setting and value.
 func strictOnOffSetting(env settingValues, name string) (bool, error) {
 	switch value := env.get(name); value {
 	case "", "off":

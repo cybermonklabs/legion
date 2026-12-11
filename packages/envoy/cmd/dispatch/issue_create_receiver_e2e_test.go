@@ -170,9 +170,14 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		RoleSubjectFile: roleFile, Proxy: proxy.URL,
 	}
 	secrets := []string{apiToken, registrarToken, podEnrollment, podSubject, cookieClientSecret}
-	if database, err := url.Parse(databaseURL); err == nil && database.User != nil {
-		if password, ok := database.User.Password(); ok {
-			secrets = append(secrets, password)
+	for _, dsn := range []string{databaseURL, brokerDatabase} {
+		if database, err := url.Parse(dsn); err == nil && database.User != nil {
+			if password, ok := database.User.Password(); ok && password != "" {
+				secrets = append(secrets, database.User.String()+"@", "password="+password)
+				if len(password) >= 8 {
+					secrets = append(secrets, password)
+				}
+			}
 		}
 	}
 	// Nothing exports raw process logs, even on failure. Check known credentials and token/key
@@ -247,7 +252,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	if err := conn.QueryRow(t.Context(), "select exists (select 1 from schema_migrations where version::text = $1)", receiverMigration).Scan(&applied); err != nil || applied {
 		t.Fatal("pre-migration: the earlier binary must not carry the issue-create migration")
 	}
-	receiverClient(t, root, private, &config, "seed")
+	receiverClient(t, &config, "seed")
 	before := receiverTokenScopes(t, conn)
 	if len(before) != 5 {
 		t.Fatal("pre-migration: the real token API must populate all five old scope sets")
@@ -273,7 +278,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 				}
 			}
 			config.Setting = setting
-			receiverClient(t, root, private, &config, "matrix")
+			receiverClient(t, &config, "matrix")
 			receiverStop(t, p.Process)
 			receiverStop(t, broker)
 		})
@@ -427,15 +432,15 @@ type receiverClientConfig struct {
 	Setting         string `json:"setting,omitempty"`
 }
 
-func receiverClient(t *testing.T, root, private string, config *receiverClientConfig, mode string) {
+func receiverClient(t *testing.T, config *receiverClientConfig, mode string) {
 	t.Helper()
 	raw, err := json.Marshal(config)
 	if err != nil {
 		t.Fatal("encode private driver input")
 	}
-	cmd := exec.CommandContext(testwait.Context(t), "bun", filepath.Join(root, "scripts/e2e/issue-create-receiver.ts"), mode)
-	cmd.Dir = root
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + private, "TMPDIR=" + private}
+	cmd := exec.CommandContext(testwait.Context(t), "bun", filepath.Join(config.Root, "scripts/e2e/issue-create-receiver.ts"), mode)
+	cmd.Dir = config.Root
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + config.Private, "TMPDIR=" + config.Private}
 	cmd.Stdin = bytes.NewReader(raw)
 	procgroup.Prepare(cmd)
 	cmd.WaitDelay = testwait.CleanupShare

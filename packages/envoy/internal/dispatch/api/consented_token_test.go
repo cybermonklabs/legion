@@ -86,10 +86,6 @@ func storedAuthor(t *testing.T, database *store.Store, id string) model.Actor {
 // approve, since the verifier refuses any answer holding approve before it reads the consented
 // shape, so a row holding approve reaches none of that shape's code. Controls: a person-scoped
 // token reaches the inbox, and the person's browser cookie reviews the same version.
-//
-// The named reverts: give a consented caller brokerPersonScopes, and the empty consent reaches the
-// inbox; drop the consentable check from shapeOf's consented shape, and the token claiming
-// legion-status answers whoami.
 func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 	t.Parallel()
 	rig := newConsentedTokenRig(t)

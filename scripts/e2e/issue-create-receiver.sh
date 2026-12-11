@@ -114,10 +114,20 @@ run_case() {
     "$work/bin/receiver.test" -test.v -test.run '^TestIssueCreateReceiverLive$' -test.timeout 12m
   ) >"$evidence/$label.log" 2>&1
 }
+print_log() {
+  # An earlier bun command on the same pipe leaves O_NONBLOCK set on fd 1/2,
+  # which makes cat fail with EAGAIN once a log fills the 64 KiB pipe buffer.
+  python3 -c 'import os, shutil, sys
+os.set_blocking(1, True)
+os.set_blocking(2, True)
+with open(sys.argv[1], "rb") as src:
+  shutil.copyfileobj(src, sys.stdout.buffer)
+sys.stdout.buffer.flush()' "$1"
+}
 stage=baseline
 status=0
 run_case baseline "$dispatch_bin" || status=$?
-cat "$evidence/baseline.log"
+print_log "$evidence/baseline.log"
 [ "$status" -eq 0 ] || fail "real-process baseline exited $status"
 missing=$(go_tests_passed "$evidence/baseline.log" TestIssueCreateReceiverLive) || fail "$missing printed no PASS line"
 if [ "$baseline_only" = true ]; then
@@ -140,7 +150,7 @@ for control in v1-only owner unknown-off no-person backfill; do
   patch --batch --fuzz=0 -R -p1 -d "$work/source" <"$fixture" || fail 'control source restore failed'
   status=0
   run_case "$control" "$binary" || status=$?
-  cat "$evidence/$control.log"
+  print_log "$evidence/$control.log"
   [ "$status" -ne 0 ] || fail 'the mutation passed the real-process check'
   case "$control" in
     v1-only) assertion='ASSERT on-p0-only-v2-root FAIL' ;;
