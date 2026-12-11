@@ -12,6 +12,23 @@ A blank line separates list items.
 Add a new item next to the item it belongs with, never at the end of a list unless it belongs there, so two pull requests that add items or change different sentences do not conflict.
 `bun scripts/semantic-line-breaks.ts packages/envoy/cmd/dispatch/README.md` checks the layout, and `--write` fixes it.
 
+## Adopting the route-file layout
+
+A branch made before routes moved into files (one `internal/dispatch/api/route_<path>+<method>.go` per route) adopts that layout with `dispatch-route-adopt`.
+The command makes the merge of main itself, so do not merge first.
+It writes the branch's route changes into route files and lists what is left for the person to finish.
+The branch does not hold the command, so run it from `packages/envoy` of a checkout that holds it (a checkout of `main` does), with `-C` naming the branch's worktree:
+
+```sh
+go run ./cmd/dispatch-route-adopt -C <worktree>             # merges origin/main, or main@origin under jj
+go run ./cmd/dispatch-route-adopt -C <worktree> <revision>  # merges that revision instead
+```
+
+The worktree must be clean: the command refuses one that is mid-merge or has changes, and names the commands to run before trying again.
+The route rule in `cmd/dispatch/AGENTS.md` lists the same commands.
+Returning a mid-merge worktree that way loses every resolution already made in that merge.
+The package comment of `cmd/dispatch-route-adopt/main.go` gives each step and the exit statuses.
+
 ## Required configuration
 
 Each Dispatch setting has a row declared in one `cmd/dispatch/settings_<feature>.go` file, and `cmd/dispatch/settings.go` orders the rows into one table.
