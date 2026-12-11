@@ -36,6 +36,7 @@ load(
     _go_test = "go_test",
 )
 load("//bazel/sh:defs.bzl", "step_test", "test_tags")
+load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tool_env", "without_tool_env")
 
 # The files the root .dockerignore drops from an image build's context: testdata wherever it is
 # (`**/testdata/**`), and the Go test files of packages/daemon and packages/envoy
@@ -76,12 +77,16 @@ def go_binary(**kwargs):
     all_files()
     _go_binary(**kwargs)
 
-def go_test(name, data = [], tags = [], **kwargs):
+def go_test(name, data = [], tags = [], tools = [], cacheable = False, **kwargs):
     all_files()
+    if tools:
+        declared = tool_attributes(tools)
+        data = merge_data(data, declared.data)
+        kwargs["env"] = with_tool_env(kwargs.pop("env", {}), declared)
     _go_test(
         name = name,
-        data = data + [":all_files", "//:bazel_pins"],
-        tags = test_tags(tags),
+        data = merge_data(data, [":all_files", "//:bazel_pins"]),
+        tags = test_tags(tags, cacheable = cacheable),
         **kwargs
     )
 
@@ -96,7 +101,7 @@ def anchored(names):
 # holds for `of`.
 _PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout", "tags"]
 
-def go_test_part(name, of, args, data = None, **kwargs):
+def go_test_part(name, of, args, data = None, tools = [], cacheable = False, **kwargs):
     """A second go_test of the go_test `of` written before it in this package: the same sources,
     dependencies and embedded library, with its own args (a `-test.run` of the tests it takes).
     A test group of a package: `of` passes the complementary `-test.skip`, so a test added later
@@ -104,14 +109,25 @@ def go_test_part(name, of, args, data = None, **kwargs):
 
     The part reads what `of` reads: `of`'s data, unless `data` names the part's own (the package's
     all_files and //:bazel_pins are added to it); and `of`'s env, env_inherit, x_defs, gc_goopts,
-    size, timeout and tags, unless the part gives its own."""
+    size, timeout and tags, unless the part gives its own. Tool activation is per
+    target: a part names its own tools, not the base target's tools."""
     base = native.existing_rule(of)
     if not base:
         fail("go_test_part %s: no go_test %s is written before it in this package" % (name, of))
+    if cacheable and "tags" not in kwargs:
+        # Opting out is per target, not inherited from `of`; discard its inherited
+        # protection, but preserve an external tag supplied on this part itself.
+        kwargs["tags"] = [tag for tag in base.get("tags", []) if tag != "external"]
+    inherit_env = "env" not in kwargs
     for attr in _PART_INHERITS:
         if attr not in kwargs and base.get(attr):
             kwargs[attr] = base[attr]
-    kwargs["tags"] = test_tags(kwargs.get("tags", []))
+    if inherit_env and kwargs.get("env"):
+        kwargs["env"] = without_tool_env(kwargs["env"])
+    declared = tool_attributes(tools)
+    if declared.env:
+        kwargs["env"] = with_tool_env(kwargs.get("env", {}), declared)
+    kwargs["tags"] = test_tags(kwargs.get("tags", []), cacheable = cacheable)
     common = dict(
         name = name,
         srcs = base["srcs"],
@@ -121,11 +137,11 @@ def go_test_part(name, of, args, data = None, **kwargs):
         args = args,
         **kwargs
     )
-    if data == None:
-        # `of`'s data already holds the package's all_files and //:bazel_pins.
-        _go_test(data = base["data"], **common)
-    else:
-        go_test(data = data, **common)
+    # `of`'s data already holds all_files and bazel_pins; an explicit data list
+    # takes those as before. Tool activation (env) is per part; merge_data drops
+    # labels already present in part_data.
+    part_data = base["data"] if data == None else merge_data(data, [":all_files", "//:bazel_pins"])
+    _go_test(data = merge_data(part_data, declared.data), **common)
 
 def go_vet_darwin(name, data = [], tags = []):
     """The darwin vet of the Go module whose root is this package.
