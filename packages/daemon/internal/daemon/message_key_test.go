@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,16 +15,20 @@ import (
 
 func TestPostMessageSendsTheRowsKeyOnEveryTry(t *testing.T) {
 	t.Parallel()
+	var mu sync.Mutex
 	var keys []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, "[]")
+			_, _ = fmt.Fprint(w, "[]")
 			return
 		}
 		key := r.Header.Get("Idempotency-Key")
+		mu.Lock()
 		keys = append(keys, key)
-		if len(keys) == 1 {
+		first := len(keys) == 1
+		mu.Unlock()
+		if first {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -49,6 +54,8 @@ func TestPostMessageSendsTheRowsKeyOnEveryTry(t *testing.T) {
 	if err := runner.message(context.Background(), row, payload); err != nil {
 		t.Fatalf("another project: %v", err)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	want := []string{"legion-LEGION-outbox-42", "legion-LEGION-outbox-42", "legion-LEGION-outbox-43", "legion-OTHR-outbox-43"}
 	if fmt.Sprint(keys) != fmt.Sprint(want) {
 		t.Fatalf("post keys = %q, want %q", keys, want)
