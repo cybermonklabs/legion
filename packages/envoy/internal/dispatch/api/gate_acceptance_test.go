@@ -209,7 +209,7 @@ func (m *acceptanceMintTransport) RoundTrip(r *http.Request) (*http.Response, er
 			Permissions   map[string]string `json:"permissions"`
 		}
 		err = json.NewDecoder(body).Decode(&grant)
-		body.Close()
+		_ = body.Close()
 		if err != nil {
 			return nil, err
 		}
@@ -221,7 +221,7 @@ func (m *acceptanceMintTransport) RoundTrip(r *http.Request) (*http.Response, er
 	}
 	// The first scoped token is live but inside the window's renewal margin.
 	body, err := io.ReadAll(response.Body)
-	response.Body.Close()
+	_ = response.Body.Close()
 	if err != nil {
 		return nil, err
 	}
