@@ -24,12 +24,12 @@ func TestWithNameNamesEveryConnectionTheClientDials(t *testing.T) {
 	srv, uri := testnats.Start(t)
 	connections := serverConnections(t, srv)
 
-	named, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithName("dispatch-intake"), bus.WithLogger(logs.logger))...)
+	named, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithName("dispatch-intake"), bus.WithLogger(logs.logger), bus.WithConnectTimeout(bus.UntilGiveUp(t)))...)
 	if err != nil {
 		t.Fatalf("connect a named client: %v", err)
 	}
 	t.Cleanup(named.Close)
-	unnamed, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithLogger(logs.logger))...)
+	unnamed, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithLogger(logs.logger), bus.WithConnectTimeout(bus.UntilGiveUp(t)))...)
 	if err != nil {
 		t.Fatalf("connect an unnamed client: %v", err)
 	}
