@@ -5,3 +5,5 @@ body: |-
   own tests are removed. Bazel build events supply target times, and docs/testing describes Go CPU
   profiling on demand. The opt-in testdbcost recorder and database-users.sh remain available.
 time: 2026-12-11T07:49:38Z
+custom:
+  Issue: pr8860
