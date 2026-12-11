@@ -75,17 +75,10 @@ the stubbed layer alone" to the rest of the run; set by hand it tells `globalSet
 stack at all, for the whole run and real-stack projects included, which then find no server to
 address.
 
-A recording run's server creates the math nodes: `bun run e2e:stub:record`, and the nightly's
-re-record job, set `DISPATCH_TEST_CREATE_STAGED=1` beside `DISPATCH_E2E_STUB_RECORD=1`, which the
-harness hands its server (`e2e/run-server.sh`). The math rows of `e2e/layout-rule.stub.e2e.ts`
-read a display formula as a math node, which only staged creation makes of it: an ordinary
-server reads the formula's dollars as text, and the rows' seed refuses it
-(`requireFormulaAsMath`, `e2e/layout-seed.ts`). It changes nothing any other row records: no other
-stubbed row's seed writes text a creating server reads another way (a `$` pair, a `$$` line, a
-fenced `math` block or a dollar before a digit), the block schema the server answers is the same,
-and the page under test is still the ordinary build, which takes its schema from its own build
-and whose document sockets the server admits writable either way. The build is not staged: the
-script sets the variable on Playwright's command alone, after `build:web`.
+A recording run's server creates the math nodes: `bun run e2e:stub:record`, and the nightly's re-record job, set `DISPATCH_TEST_CREATE_STAGED=1` beside `DISPATCH_E2E_STUB_RECORD=1`, which the harness hands its server (`e2e/run-server.sh`).
+The math rows of `e2e/layout-rule.stub.e2e.ts` read a display formula as a math node, which only staged creation makes of it: an ordinary server reads the formula's dollars as text, and the rows' seed refuses it (`requireFormulaAsMath`, `e2e/layout-seed.ts`).
+It changes nothing any other row records: no other stubbed row's seed writes text a creating server reads another way (a `$` pair, a `$$` line, a fenced `math` block or a dollar before a digit), the block schema the server answers is the same, and the page under test is still the ordinary build, which takes its schema from its own build and whose document sockets the server admits writable either way.
+The build is not staged: the script sets the variable on Playwright's command alone, after `build:web`.
 
 Apply the nightly job's re-recorded set by replacing `e2e/__recordings__` with its artifact
 (`dispatch-browser-recordings-<attempt>`), never by copying it over the directory: a copy keeps
