@@ -459,7 +459,7 @@ Inside the answer box they type text.
 
 **Rewrite** asks Dispatch to write an open question again, for you, from what Dispatch holds on its issue.
 When the session that asked has not ended and its host takes side questions, Dispatch first asks it one side question and waits up to a minute for the answer.
-A badge under who asked reads **Rewriting…** while Dispatch works, then **Rewritten** once the new wording is in place.
+A badge after the time in the card header reads **Rewriting…** while Dispatch works, then **Rewritten** once the new wording is in place.
 Press the badge, or `w`, to see the agent's own wording in place; the badge then reads **Original**, and a second press shows the rewrite again.
 
 Dispatch keeps the agent's wording whenever a rewrite would lose what the question needs: its options, their order, a link, a picture or more than two thirds of its words.
@@ -587,7 +587,7 @@ a later version does to an approval.
 
 ## How an ask reaches its agents
 
-The asking agent's name, at the end of the question's first line, opens a panel.
+The asking agent's name in the card header opens a panel.
 The panel copies the session's ID, and its title and tmux target where it has them.
 It also holds **Reaches N**: every agent session that receives this ask's answer and replies, in two groups:
 
