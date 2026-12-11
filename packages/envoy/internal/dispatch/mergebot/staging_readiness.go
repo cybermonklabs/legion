@@ -10,6 +10,8 @@ import (
 
 // Only still-current staged heads need a new readiness decision. A moved head
 // keeps the staging's existing result rule; tree checks reject inactive heads.
+// In stage mode GitHub's queue still takes and lands members independently;
+// those movements do not discard this staging's historical verdict.
 func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, judged bool) {
 	seen, found := b.latest[s.Repo]
 	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() || seen.evaluation.InputFingerprint == "" {
@@ -26,6 +28,9 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 	for _, member := range s.Members {
 		index := slices.IndexFunc(seen.snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == member.Number })
 		if index < 0 {
+			if b.Modes[s.Repo] == ModeStage {
+				continue
+			}
 			return false, true
 		}
 		pr := seen.snapshot.PullRequests[index]
@@ -33,6 +38,9 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 			return false, true
 		}
 		if pr.Head != member.Head {
+			continue
+		}
+		if b.Modes[s.Repo] == ModeStage && pr.Queued && pr.QueueHead == member.Head {
 			continue
 		}
 		index = slices.IndexFunc(seen.evaluation.Admissions, func(a mergewindow.Admission) bool { return a.Number == member.Number && a.Head == member.Head })
