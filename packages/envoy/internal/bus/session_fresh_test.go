@@ -56,13 +56,25 @@ func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumer
 	return owner, consumers, conn
 }
 
-// streamConsumers names every consumer of the stream.
+// streamConsumers names every consumer of the stream, or fails if the listing cannot complete.
 func streamConsumers(t *testing.T, owner *Client) []string {
 	t.Helper()
 	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+	js, err := jetstream.New(owner.Connection(), testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("list the consumers of %s: create the JetStream client: %v", Stream, err)
+	}
+	stream, err := js.Stream(ctx, Stream)
+	if err != nil {
+		t.Fatalf("list the consumers of %s: open the stream: %v", Stream, err)
+	}
+	lister := stream.ConsumerNames(ctx)
 	var names []string
-	for name := range owner.JS().ConsumerNames(Stream, natsgo.Context(ctx)) {
+	for name := range lister.Name() {
 		names = append(names, name)
+	}
+	if err := lister.Err(); err != nil {
+		t.Fatalf("list the consumers of %s: %v", Stream, err)
 	}
 	return names
 }

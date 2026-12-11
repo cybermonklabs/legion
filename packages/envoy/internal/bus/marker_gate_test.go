@@ -117,6 +117,9 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 				t.Fatal(err)
 			}
 			_, infoErr := js.Consumer(ctx, Stream, sessionConsumerPrefix+probe)
+			if infoErr != nil && (tc.created || !errors.Is(infoErr, jetstream.ErrConsumerNotFound)) {
+				t.Fatalf("read consumer %s%s after the reconnect: %v", sessionConsumerPrefix, probe, infoErr)
+			}
 			if held := infoErr == nil; held != tc.created {
 				t.Fatalf("after the reconnect the server holds %s%s: %t (%v); want %t", sessionConsumerPrefix, probe, held, infoErr, tc.created)
 			}
