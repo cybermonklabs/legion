@@ -426,8 +426,8 @@ func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // run (record.Store.RetroStepRun: the task and attempt the retro of the run was started as), as
 // that run's start kept it (record.Run.Kept), carrying every identity field the run's start and end
 // carry, the agent its start named among them, so the write makes the record where neither has
-// landed yet, and the rating and its reason. It carries no moment and no result, which are the
-// end's. Dispatch sets each field once, so the end and the rating merge in either order. A retro
+// landed yet, and the rating and its reason. It carries no moment, result or commit: the start
+// and end supply them. Dispatch sets each field once, so the end and the rating merge in either order. A retro
 // whose run no stored start holds, one a run opened with its retro and no step start written, is
 // rated at the retro's place of the task's walk (retroStep, through the stepAt every writer of a
 // step's record takes) with the latest run there, if any (record.Store.LatestRun). A record key
@@ -448,6 +448,7 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 	write := latest.Kept
 	if found {
 		write.StartedAt, write.EndedAt, write.Result = nil, nil, nil
+		write.StartCommit = nil
 		write.StepExperiment = drawn
 	} else {
 		step, recorded := retroStep(s.walk, issue)

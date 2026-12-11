@@ -135,6 +135,11 @@ func TestMigrationPlanRolesKeepsReviewHeadsAndDropsThemOnTheWayBack(t *testing.T
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// The earlier release kept a worker's entry on its phase row; PutPhase leaves it unchanged.
+	if _, err := st.Pool().Exec(ctx, `update phases set entry = 8
+		where issue = 'LEGION-208' and role = 'critic' and step_task = 'a' and step_place = 2`); err != nil {
+		t.Fatalf("seed the earlier release's second review entry: %v", err)
+	}
 	for _, current := range []*Store{st, reopenStore(t, st)} {
 		if got := phaseRowOf(t, current, row.Issue, row.Role); got.ReviewedHead != "second" || !maps.Equal(got.Reviews, want) {
 			t.Fatalf("stored history = %+v, want second and %v", got, want)

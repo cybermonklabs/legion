@@ -26,7 +26,7 @@ func ancestorAccepting(t *testing.T, pool *pgxpool.Pool, shown string) {
 	t.Helper()
 	ancestor := issueRecord(t, pool, basisAncestor)
 	ancestor.Phase, ancestor.Status, ancestor.DispatchStatus, ancestor.LastDispatchSeq = phase.Accepting, "needs_review", shown, 12
-	seedIssue(t, pool, *ancestor)
+	seedAt(t, pool, *ancestor, phase.Accepting)
 }
 
 // ancestorStatusWrites is each status write of LEGION-100 still queued.

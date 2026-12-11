@@ -514,7 +514,7 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 				// pull_requests.issue references issues(key).
 				row := r.fixtureIssue(base.Issue, "", "", 0, record.DoneStatus, phase.Done)
 				row.Tree = base.Issue
-				if err := r.records.PutIssue(ctx, tx, row); err != nil {
+				if _, err := seedIssueAt(ctx, tx, r.records, row, phase.Done); err != nil {
 					return err
 				}
 			}

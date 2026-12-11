@@ -293,7 +293,9 @@ let body: string | undefined;
 let kept: string | undefined;
 /** The `-f`/`-F` fields the call sends, a file or stdin read in. */
 const fields: Record<string, string> = {};
-let route = routes.find((candidate) => new RegExp(candidate.match, "s").test(`${as} ${args.join(" ")}`));
+let route = routes.find((candidate) =>
+  new RegExp(candidate.match, "s").test(`${as} ${args.join(" ")}`)
+);
 let reply: { thread: string; body: string } | undefined;
 let resolved: string | undefined;
 let enqueue = false;
@@ -420,7 +422,10 @@ async function signedOut(): Promise<never> {
   }
   if (fields !== undefined) {
     if (!fields) {
-      await Bun.write(Bun.stderr, "Specify one or more comma-separated fields for `--json`:\n  hosts\n");
+      await Bun.write(
+        Bun.stderr,
+        "Specify one or more comma-separated fields for `--json`:\n  hosts\n"
+      );
       exit(1);
     }
     for (const field of fields.split(",")) {
@@ -433,7 +438,10 @@ async function signedOut(): Promise<never> {
       }
     }
   }
-  await Bun.write(Bun.stderr, "You are not logged into any GitHub hosts. To log in, run: gh auth login\n");
+  await Bun.write(
+    Bun.stderr,
+    "You are not logged into any GitHub hosts. To log in, run: gh auth login\n"
+  );
   if (fields === undefined) exit(1);
   await printOutput(await filtered('{"hosts":{}}'));
   exit(0);

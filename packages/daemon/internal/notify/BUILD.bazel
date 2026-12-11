@@ -42,9 +42,12 @@ go_test(
     ],
 )
 
-# The plugin's tools test reads the actual owner-notice publish capture.
+# The plugin and daemon tests read the captured answers of the publish route.
 filegroup(
     name = "reads_pi_legion",
-    srcs = ["testdata/publish/200-holder.json"],
-    visibility = ["//packages/pi-legion:__pkg__"],
+    srcs = glob(["testdata/publish/*.json"]),
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",  # keep
+        "//packages/pi-legion:__pkg__",
+    ],
 )

@@ -260,7 +260,7 @@ func (r *personHandoverRig) awaitChildrenByHand(key, child string) {
 		issue.ChildrenWait = &record.ChildrenWait{Start: phase.Accepting, Task: "The accepting work of " + key + ", held.",
 			Reason: key + " waits on its open child " + child + ".", Since: now, Children: []string{child}}
 		issue.ChildrenWaitedAt = &now
-		return records.PutIssue(ctx, tx, *issue)
+		return writesAsSeeded(ctx, tx, records, *issue)
 	}); err != nil {
 		t.Fatalf("record %s in awaiting_children: %v", key, err)
 	}

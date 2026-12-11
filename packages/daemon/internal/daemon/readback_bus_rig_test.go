@@ -206,7 +206,7 @@ func (r *busRig) seedRoot(issue record.Issue, gates ...record.DesignGate) {
 	r.t.Helper()
 	r.board.show(issue.Key, issue.Status)
 	r.seed("the root "+issue.Key, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, issue); err != nil {
+		if _, err := seedIssueAt(ctx, tx, r.records, issue, issue.Phase); err != nil {
 			return err
 		}
 		for _, gate := range gates {

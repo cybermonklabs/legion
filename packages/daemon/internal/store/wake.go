@@ -503,11 +503,14 @@ func duePodBackstops(ctx context.Context, tx pgx.Tx, project string, now time.Ti
 
 // ReleasedOwnersWithNoBackstop finds released own architects with open stored
 // owner work and no backstop. The first wake tick repairs that missing arm.
+// The scalar run lookup keeps claims keyed by project or issue; an EXISTS join can instead drive
+// from runs and probe claims by token.
 func (s *Store) ReleasedOwnersWithNoBackstop(ctx context.Context, project string) ([]string, error) {
 	return ReadOnly(ctx, s.pool, "read the released owners with no backstop of "+project, func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, `select c.issue from claims c join issues i on i.key = c.issue
 			where c.project = $1 and not c.retired and c.role = $2 and c.state = $3 and c.suspended_by = $4
-			and exists (select 1 from step_starts run where run.issue = i.key and run.claim = c.token and run.run = 'open')
+			and (select true from step_starts run
+				where run.issue = i.key and run.claim = c.token and run.run = 'open' limit 1)
 			and not exists (select 1 from pod_wake_backstops b where b.project = $1 and b.issue = c.issue and b.role = $2 and not b.fired)
 			order by c.issue`, project, string(claim.RoleArchitect), string(supervise.StateSuspended), string(supervise.SuspendedByReleased))
 		if err != nil {
