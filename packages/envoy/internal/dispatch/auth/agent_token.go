@@ -17,6 +17,18 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 )
 
+const (
+	// PreviousTokenLogWindow is how long a caller that authenticated with a value after the first
+	// is not logged again (MatchesSharedAgentToken): the window of the CallerLog that limits it.
+	PreviousTokenLogWindow = callerLogWindow
+	// PreviousTokenCallerBytes bounds the address, the User-Agent and the path the previous-token
+	// log keeps and writes, since the caller writes all three.
+	PreviousTokenCallerBytes = callerFieldBytes
+	// PreviousTokenCallers bounds how many callers the previous-token log remembers. A caller past
+	// it is logged on each request until a sweep makes room, rather than remembered.
+	PreviousTokenCallers = callerLogBound
+)
+
 // BearerToken reads a request's bearer the one way Dispatch reads it: the Authorization header
 // trimmed, then the token after "Bearer ". present is false when the header is absent or blank,
 // so the caller authenticates the request another way. A header that is present but is not a

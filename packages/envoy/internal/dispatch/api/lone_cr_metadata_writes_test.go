@@ -141,7 +141,7 @@ func TestMetadataWritesStoreLineFeeds(t *testing.T) {
 	search := func(t *testing.T, route string) {
 		words := "pelican " + sent
 		id := searchIDOf(t, route, serveSearch(handler, searchAs(route+"?q="+url.QueryEscape(words), "alice", "")))
-		rig.served.detached.wait()
+		rig.served.detached.Wait()
 		requireLineFeeds(t, "the search record's words", stored(t, "the search record's words",
 			`select words from search_records where id = $1::uuid`, id), words)
 	}

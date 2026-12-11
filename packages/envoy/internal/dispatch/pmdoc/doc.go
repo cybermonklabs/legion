@@ -35,8 +35,10 @@
 // so two of one type may cover one character: each is stored under its own
 // Y.Text attribute key (markAttributeKey) and found by its type and id.
 //
-// pmdoc has no Postgres, HTTP, or ygo-server dependency; it imports only
-// crdt, goldmark, and the standard library. The Dispatch server composes it.
+// pmdoc imports no Postgres or HTTP package, and of ygo it imports only its crdt package, not
+// its server.
+//
+// The Dispatch server uses pmdoc.
 //
 // # Line endings in Markdown
 //

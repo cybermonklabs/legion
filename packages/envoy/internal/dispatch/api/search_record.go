@@ -524,7 +524,7 @@ const searchRecordInsert = `
 // is counted (searchRecordFailuresMetric) and logged, and changes nothing the search answered.
 //
 // The store is never the search's own work: it is a goroutine of the server's background work
-// (backgroundWork.goDetached), which shutdown waits for, so the caller does not wait for it and a
+// (detached.Go), which shutdown waits for, so the caller does not wait for it and a
 // route's answer is not held for an insert. It runs on ctx detached from its cancellation and its
 // access-log line (detachedFrom), so a search whose client went away still stores its record, and
 // from its cut (asof.WithoutCut), so a search at a past time stores its record now: the store
@@ -547,7 +547,7 @@ func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
 	}
 	storing := store.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
 	pipeline := s.searchPipeline
-	s.detached.goDetached(func() {
+	s.detached.Go(func() {
 		ctx, cancel := context.WithTimeout(storing, searchRecordStoreTimeout)
 		defer cancel()
 		if err := s.insertSearchRecord(ctx, trace, pipeline); err != nil {

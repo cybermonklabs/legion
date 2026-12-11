@@ -469,8 +469,8 @@ type ciResultsRig struct {
 	waits  *clocktest.Fake
 }
 
-// newCIResultsRig is a rig whose reader waits between the tries of its GitHub page reads
-// (waitBeforeRetry) on waits, a fake at the run's updated_at that nothing moves unless a row does.
+// newCIResultsRig is a rig whose reader waits between the tries of its GitHub page reads on waits,
+// a fake at the run's updated_at that nothing moves unless a row does.
 // On clock.Real, which NewCIResults gives a reader, a read GitHub answers 502 or 504, or that times
 // out, would hold its row 1 s and then 2 s of the real clock (githubPageRetryWait) before it asks
 // again; on the fake, the row that makes such a read moves the fake past each wait once the read
@@ -1064,7 +1064,7 @@ func TestWithTheModelsJobsRuleOffTheGoComparisonIsRefused(t *testing.T) {
 // TestATransientErrorWritesNoRowAndLeavesTheRunToTheNextRead: GitHub's 502 to the read of the run,
 // and a storage that does not answer the download of the report, are errors that write no row; the
 // next read, once GitHub answers, records the run. The read GitHub answers 502 asks it again after
-// githubPageRetryWait and then after twice that (waitBeforeRetry), each wait on the rig's fake
+// githubPageRetryWait and then after twice that (githubPageBackoff), each wait on the rig's fake
 // clock, which the row moves past once the read has armed it (movePastPageRetries), and gives up
 // at its third 502 (githubPageAttempts); the storage's dropped connection is no timeout
 // (retryGitHubPage), so that download is asked once and arms no wait.
