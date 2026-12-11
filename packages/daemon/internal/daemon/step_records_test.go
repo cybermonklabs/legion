@@ -459,8 +459,8 @@ func (r *stepRecordsRig) phaseOf(role claim.Role) record.PhaseRow {
 // docs/rollbacks/20261207052831_step_runs.md and the older-release order it links. The step-run
 // way back copies run entries onto the historical phases rows and restores step_starts.agent,
 // which the claim-session-agent migration must read when the daemon rolls forward again.
-// Both upgrade walks use this prefix with the daemon stopped, before the session-agent and
-// phase-key ways back. The status-write conversion keeps its version row, as its procedure requires.
+// Run with the daemon stopped, before the session-agent and phase-key ways back.
+// The status-write conversion keeps its version row, as its procedure requires.
 func (r *stepRecordsRig) rollBackBeforeClaimSessionAgent() {
 	r.t.Helper()
 	r.rollBackStepRuns()

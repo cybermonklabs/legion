@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    The completion contract describes a deployment-role step's required pass-or-fail
+    verdict and commit, STEP_VERDICT_REQUIRED, and returnTo on failure. It also states
+    that the daemon uses the selected run's nonempty role, otherwise the grant's role.
+time: 2026-12-11T03:25:07Z
+custom:
+    Issue: pr6120

@@ -3613,8 +3613,6 @@ func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Toke
 	return session, plan.AgentID(agent), nil
 }
 
-// ClaimLaunchedSince is whether claims holds token at a generation above generation.
-// The read locks the claim's row for the rest of tx (workflow's refusalStands).
 func (s *Postgres) ClaimLaunchedSince(ctx context.Context, tx pgx.Tx, token claim.Token, generation uint64) (bool, error) {
 	if generation == 0 {
 		return false, nil

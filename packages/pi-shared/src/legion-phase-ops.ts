@@ -457,11 +457,17 @@ export function legionToolDescription(host: {
     "the daemon accepts a completion only from the claim that works the current step of its task, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
-    "architect), `verdict` pass|fail from the tester alone on a phase completion (the daemon refuses a verdict from " +
-    "any other role there) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
+    "architect), `verdict` pass|fail is required for the tester's phase completion (TESTER_VERDICT_REQUIRED) " +
+    "and for a step of a role the deployment defines (STEP_VERDICT_REQUIRED). " +
+    "Other built-in phase completions must give no verdict (VERDICT_ROLE_FORBIDDEN). " +
+    "In the issue's current generation, the daemon chooses the completing claim's latest open run, or its latest run if none is open. " +
+    "The daemon uses that run's immutable role, or the grant's role if no such run exists or its role is empty. " +
+    "A deployment-role step reports the commit it read and writes no handoff record. " +
+    "`verdict` is pass|pending|fail on a production check report (pending: production does not carry the merge " +
     "yet, or carries it with a requirement only the deploy can show still unobserved. On the check's last look, pending closes the check as not run). " +
-    "A tester's fail may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
-    "to; without it, the task goes back to the first implementation step before the step that failed. Only a completion with the verdict " +
+    "A failed completion by the tester or a role the deployment defines may name `return_to`, " +
+    "the place of a step of the task its issue runs, 1 for its first: the step the task goes back to; " +
+    "without it, the task goes back to the first implementation step before the step that failed. Only a completion with the verdict " +
     "fail names it (RETURN_TO_NEEDS_FAIL), a place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
     "(RETURN_REFUSED). " +
     "A testing or review step in a task with no implementer attests its implementation inputs. A failed report names every failed input " +

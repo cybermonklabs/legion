@@ -3245,9 +3245,10 @@ export function legionPlanRatingLoneField(
  * (`TESTER_VERDICT_REQUIRED` and `STEP_VERDICT_REQUIRED` respectively), `pass`, `pending` or `fail`
  * for a check report (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion.
  * Builtin roles other than tester cannot report a verdict on a phase completion
- * (`VERDICT_ROLE_FORBIDDEN`). For phase completions, the role is the immutable role of the
- * completing claim's stored run, not its grant's current role. The field stays a string on the
- * wire, as the Go field is.
+ * (`VERDICT_ROLE_FORBIDDEN`). The daemon selects the completing claim's latest open run, or its
+ * latest run if none is open, within the issue's current generation. Its immutable role decides
+ * these rules when nonempty; otherwise the grant's role applies, including when no run exists.
+ * The field stays a string on the wire, as the Go field is.
  * `wakeAt` is the check report's alone (contract 54): when the
  * checking agent asks to be woken for its next look, which a pending report on a look that is not
  * the check's last must name (`CHECK_WAKE_REQUIRED`) and which no other verdict and no phase

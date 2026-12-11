@@ -48,14 +48,7 @@ func TestAgentsLive(t *testing.T) {
 	}
 }
 
-// agentsChecksSelected is the names, TestAgentsLive's checks in the order a run runs them, that
-// AGENTS_CHECKS selects: all of them where it is unset or empty, else each one a pick of its
-// comma-separated list, trimmed, names exactly, in names' order whatever the list's. A pick that
-// names no check fails the test before the rig starts, on a line `FAIL check selection: ...` that
-// names the pick and every check, printed as check prints its FAIL lines. The package's TestMain
-// guard (fixtureenv.Guard) takes out only LEGION_*, GIT_*, JJ_*, GH_*, GITHUB_*, SSH and
-// session-store names, so the process holds the operator's value here, before fixtureenv.Live, as
-// it does after.
+// agentsChecksSelected runs before the live rig so invalid selectors cannot start its processes.
 func agentsChecksSelected(t *testing.T, names []string) []string {
 	t.Helper()
 	filter := os.Getenv("AGENTS_CHECKS")

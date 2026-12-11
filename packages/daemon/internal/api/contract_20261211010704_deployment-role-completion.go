@@ -7,10 +7,11 @@ package api
 // 409 HANDOFF_RECORD_MISMATCH. A fail may name returnTo, the earlier step its task returns to,
 // under the existing return rule.
 //
-// The role is the immutable role of the stored run the completion reports, not its grant's current
-// role or the deployment's current settings. So a keyed claim's builtin grant may report a
-// deployment role's run, but its deployment-role grant cannot report a verdict for a builtin
-// reviewer or implementer run. Builtin roles other than tester remain refused
+// The daemon chooses the completing claim's latest open run, or its latest run if none is open,
+// within the issue's current generation. Its immutable role decides these rules when nonempty;
+// otherwise the grant's role applies, including when no run exists. So a keyed claim's builtin
+// grant may report a deployment role's run, but its deployment-role grant cannot report a verdict
+// for a builtin reviewer or implementer run. Builtin roles other than tester remain refused
 // 400 VERDICT_ROLE_FORBIDDEN; its message reads "only a tester or a role of the deployment
 // reports a verdict". The tester's pass-or-fail requirement is unchanged.
 //

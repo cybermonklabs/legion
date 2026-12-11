@@ -308,8 +308,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	// A keyed or owner claim reports the immutable role of the run it works.
 	role := position.stepRole(grant.Role)
-	// A deployment role reports pass or fail and the commit it read, with no handoff record.
-	// Judge the immutable run role above, not the grant's current role or today's settings.
 	deploymentRole := claim.IsDeploymentRole(role)
 	if (role == claim.RoleImplementer || role == claim.RoleMerger || deploymentRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
 		return
