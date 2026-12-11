@@ -61,6 +61,7 @@ filegroup(
         "//packages/envoy/infra/scripts:all_files",
         "//packages/envoy/infra/seed:all_files",
         "//packages/envoy/infra/streams:all_files",
+        "//packages/envoy/infra/topology:all_files",
         "//packages/envoy/infra/writerhold:all_files",
         "//packages/envoy/infra/writerhold/heldcmd:all_files",
         "//packages/envoy/infra/writerhold/holdnative:all_files",

@@ -131,7 +131,8 @@ func HoldStreams() []string {
 // deployment's age, the known-session store and the CI state), and then the Legion agent registry
 // with one entry of history (internal/legionagents), the spent proofs (cmd/listener/brokerauth.go),
 // Dispatch's webhook redelivery state (internal/dispatch/redeliver, at
-// bus.WebhookRedeliveryRetention) and the Legion daemons' task bucket (legiontasks.Config). Every
+// bus.WebhookRedeliveryRetention) and the Legion daemons' task bucket (legiontasks.Bucket), with
+// one entry of history, since a key held only its claim's current task, and no age limit. Every
 // one is on file at the deployment's copies. A bucket it does not know is nil.
 func BucketConfig(bucket string, s Settings) *nats.KeyValueConfig {
 	if copied, ok := bus.CopiedBucketConfig(bucket, s.replicas()); ok {
@@ -140,13 +141,9 @@ func BucketConfig(bucket string, s Settings) *nats.KeyValueConfig {
 		}
 		return &copied
 	}
-	if bucket == legiontasks.Bucket {
-		tasks := legiontasks.Config(s.replicas())
-		return &tasks
-	}
 	cfg := &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: s.replicas()}
 	switch bucket {
-	case bus.LegionAgentBucket:
+	case bus.LegionAgentBucket, legiontasks.Bucket:
 		cfg.History = 1
 	case bus.DPoPProofBucket:
 		cfg.TTL = ciphertoken.SpentProofRetention

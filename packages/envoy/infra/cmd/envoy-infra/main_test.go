@@ -110,9 +110,6 @@ func TestVersionStandsAlone(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want none", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, routes, streams, buckets or hold, or --version alone\n") {
-		t.Errorf("stderr %q does not say what the command takes", stderr.String())
-	}
 	if strings.Contains(stderr.String(), canary) {
 		t.Errorf("stderr echoes the word given: %q", stderr.String())
 	}

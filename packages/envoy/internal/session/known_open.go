@@ -12,8 +12,9 @@ import (
 )
 
 // OpenKnownSessions opens the envoy_known_sessions bucket if it exists, and starts the watcher
-// that keeps its records in memory and the sweep that gives back the memory of the records that
-// aged out. It creates no bucket: the operator's `envoy-infra buckets` creates it, with a 30-day
+// that keeps its records in memory and the sweep (sweepUntilStopped) that gives back the memory of
+// records that aged out and touches the records WithKnownSessionTouches names. It creates no
+// bucket: the operator's `envoy-infra buckets` creates it, with a 30-day
 // TTL (KnownSessionRetention) on file storage (bus.CopiedBucketConfig), and so does a test fixture
 // on a server of its own (internal/bus/bustest). A bucket the server says it does not hold leaves
 // the store answering no record and writing none until an attempt opens it (BucketMissing).
@@ -73,11 +74,15 @@ func knownGrantWait(conn *nats.Conn, err error) time.Duration {
 
 // openBucket makes one attempt to open the bucket on conn within ctx (openKnownBucket) and records
 // whether it found the bucket missing (bucketMissing), which a write then reads: the start's
-// attempt and the background repair's alike.
+// attempt and the background repair's alike. A test's WithKnownSessionBucketWrap wraps the
+// legacy handle it opens.
 func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.KeyValue, error) {
 	kv, err := openKnownBucket(ctx, conn, s.replicas, s.openWait, s.serveWait)
 	if !errors.Is(err, bus.ErrCopiedBucketGrantBackoff) {
 		s.bucketMissing.Store(errors.Is(err, bus.ErrBucketMissing))
+	}
+	if err == nil && s.bucketWrap != nil {
+		kv = bus.NewKeyValue(s.bucketWrap(kv.Legacy()), kv.WatchHandle(), kv.Streams())
 	}
 	return kv, err
 }

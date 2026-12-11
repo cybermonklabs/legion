@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -28,6 +29,8 @@ type fakeSource struct {
 	claims   []supervise.Claim
 	observed State
 	err      error
+	// claimErr is Claim's failure alone, when set: State, Record and ObservedState still answer.
+	claimErr error
 }
 
 func (f fakeSource) State(_ context.Context, _ pgx.Tx) (State, []supervise.Claim, error) {
@@ -47,6 +50,20 @@ func (f fakeSource) ObservedState(_ context.Context, _ pgx.Tx) (State, []supervi
 		return State{}, nil, f.err
 	}
 	return f.observed, f.claims, nil
+}
+
+// Claim is the claim of token among the claims the source answers beside its state, and false
+// where none holds token, or claimErr alone where that is set.
+func (f fakeSource) Claim(_ context.Context, _ pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
+	if f.claimErr != nil {
+		return supervise.Claim{}, false, f.claimErr
+	}
+	for _, c := range f.claims {
+		if c.Token == token {
+			return c, true, nil
+		}
+	}
+	return supervise.Claim{}, false, nil
 }
 
 func serve(t *testing.T, src StateSource, method, target string) *httptest.ResponseRecorder {

@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -145,7 +144,6 @@ func TestTheHoldBarrierKeyIsNoInterestMarkerFloor(t *testing.T) {
 
 	collector := &interestMarkerCollector{
 		registry: registry,
-		scanIdle: kvwatch.ScanIdleTimeout,
 		purgeAge: time.Hour,
 		log:      slog.New(slog.DiscardHandler),
 	}

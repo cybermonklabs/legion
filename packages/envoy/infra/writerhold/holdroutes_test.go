@@ -579,7 +579,7 @@ func TestHoldTheReadFlag(t *testing.T) {
 	unknown("a bad sig")
 }
 
-// holdKeyRecord is the last record of key hold in the Legion task bucket (legiontasks.Stream), as
+// holdKeyRecord is the last record of key hold in the Legion task bucket (legiontasks.Bucket), as
 // STREAM.MSG.GET answers it: its sequence and its stored headers and data.
 type holdKeyRecord struct {
 	Sequence uint64 `json:"seq"`
@@ -594,7 +594,7 @@ func readHoldKey(t *testing.T, nc *nats.Conn, subject string) holdKeyRecord {
 	var answer struct {
 		Message holdKeyRecord `json:"message"`
 	}
-	err := streams.Request(t.Context(), nc, fmt.Sprintf(natsserver.JSApiMsgGetT, legiontasks.Stream), map[string]string{"last_by_subj": subject}, &answer)
+	err := streams.Request(t.Context(), nc, fmt.Sprintf(natsserver.JSApiMsgGetT, "KV_"+legiontasks.Bucket), map[string]string{"last_by_subj": subject}, &answer)
 	var apiErr *jetstream.APIError
 	if errors.As(err, &apiErr) && apiErr.ErrorCode == jetstream.JSErrCodeMessageNotFound {
 		return holdKeyRecord{}
@@ -718,7 +718,7 @@ func TestHoldNothingTrustedIsInNATS(t *testing.T) {
 			})
 			last = written
 			t.Logf("control, %s, %s: the server wrote key hold of %s at sequence %d: headers %q, data %.60q",
-				phase, a.name, legiontasks.Stream, written.Sequence, written.Header, written.Data)
+				phase, a.name, "KV_"+legiontasks.Bucket, written.Sequence, written.Header, written.Data)
 		}
 		require.Equal(t, before, readTrusted(), "%s: the attacks changed the hold's row or records", phase)
 		t.Logf("%s: after the four attacks the hold row (gen %d, %s %s), its records and the cutover rows are unchanged, in Postgres and through the operator's client",

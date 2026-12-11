@@ -8,8 +8,9 @@ go_library(
     deps = [
         "//packages/envoy/internal/streamset",
         "//packages/envoy/internal/testnats",
-        "@com_github_nats_io_nats_go//:nats_go",
+        "//packages/envoy/internal/testport",
         "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
 )

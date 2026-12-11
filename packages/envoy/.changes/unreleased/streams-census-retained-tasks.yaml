@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `envoy-infra streams census` keeps the existing `KV_legion_tasks` stream and its stored data
+  if a later build removes its active declaration. This exempts only undeclared-stream deletion:
+  unsafe settings are still checked, switchable server writes are removed, and consumers are
+  reconciled. While the active declaration remains, its history, file storage, replica count
+  and lack of an age limit are preserved without restoring the removed task-value API.
+time: 2026-12-11T11:19:42Z

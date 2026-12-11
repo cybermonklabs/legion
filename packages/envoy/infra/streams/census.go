@@ -21,6 +21,12 @@ import (
 // the writer hold's create-bucket step, and not of the declared set the build configures.
 const recordsStream = "KV_" + bus.SessionConsumersBucket
 
+// retainedTaskStream is a physical stream retained after its active declaration retires. This
+// prevents only undeclared-stream deletion: the census still checks settings the server cannot
+// turn off, removes server writes it can turn off and reconciles consumers. Retention neither
+// creates the stream nor adds it to streams update's declared set.
+const retainedTaskStream = "KV_legion_tasks"
+
 // CutoverDone is a family's cutover row's state once the writer hold's convert has moved it.
 const CutoverDone = "done"
 
@@ -147,16 +153,18 @@ type CensusInput struct {
 var ErrNotConverted = errors.New("the census runs only after convert")
 
 // Census lists every stream of the account on conn and every consumer of each stream it keeps, and
-// removes what the declared set does not name: a stream outside it, removed with STREAM.DELETE; a
-// consumer whose name matches no shape, or whose configuration differs from its shape's, removed
-// with CONSUMER.DELETE. A declared stream that the server writes with no client
+// removes what the declared set does not name, except retainedTaskStream: a stream outside it,
+// removed with STREAM.DELETE; a consumer whose name matches no shape, or whose configuration
+// differs from its shape's, removed with CONSUMER.DELETE. Retention exempts only stream deletion:
+// the same setting checks, repairs and consumer reconciliation still apply. A declared or retained
+// stream that the server writes with no client
 // (streamset.ServerWrites: a source, a mirror, a republish or a subject transform) it fails naming
 // the setting, and one that the hold's preflight does not read (outside streamset.HoldStreams:
 // ENVOY_MEASURE and the Legion task bucket) it updates back to the build's configuration with
 // STREAM.UPDATE, never deleted. One the preflight reads it updates nowhere: the preflight refuses
 // such a stream before any held command runs (the writer hold's ReadProtectedStreams), naming how
-// to remove the setting before the hold, so under a hold the census never meets one. A declared
-// stream that is sealed, or allows a per-message TTL or message schedules, settings nats-server
+// to remove the setting before the hold, so under a hold the census never meets one. A declared or
+// retained stream that is sealed, or allows a per-message TTL or message schedules, settings nats-server
 // cannot turn off, fails the census naming the setting, and it stops: the hold's window restores
 // that stream from its backup. Every listing it relies on runs inside in.MetaBarrier, and the
 // census decides and changes nothing until that barrier and its listings were answered by one meta
@@ -171,6 +179,13 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 // converted, and reads the recorded session consumers and fresh names only after its barrier on
 // their bucket.
 func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error) {
+	return census(ctx, conn, in, streamset.Declared(in.Settings))
+}
+
+// census uses the active declarations supplied by Census. Keeping them as an argument also lets
+// the real-server regression exercise a later build whose active set no longer names a retained
+// stream, without changing the declarations of concurrent calls.
+func census(ctx context.Context, conn *nats.Conn, in CensusInput, declared []streamset.Stream) (Report, error) {
 	if err := requirePhase(ctx, "streams census", in.Phase, natsgrant.OperatorPhaseHeld); err != nil {
 		return Report{}, err
 	}
@@ -201,7 +216,6 @@ func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error
 			fresh[name] = true
 		}
 	}
-	declared := streamset.Declared(in.Settings)
 	held := streamset.HoldStreams()
 
 	var streams []streamset.Info
@@ -290,15 +304,17 @@ func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error
 	return report, nil
 }
 
-// keptStream is the declared stream of declared named name, which the census keeps: one the build
-// declares, or the records bucket, which is not the build's to configure (the writer hold's
-// create-bucket step makes it), so it is kept as a protected stream with no configuration of the
-// build's; false for any other.
+// keptStream is the declared stream named name, or a protected stream with no configuration of
+// the build's: the records bucket, which the writer hold's create-bucket step makes, or the
+// retained task stream. An active declaration always takes precedence.
 func keptStream(declared []streamset.Stream, name string) (streamset.Stream, bool) {
-	if name == recordsStream {
+	if stream, ok := streamset.Find(declared, name); ok {
+		return stream, true
+	}
+	if name == recordsStream || name == retainedTaskStream {
 		return streamset.Stream{Name: name, Protected: true}, true
 	}
-	return streamset.Find(declared, name)
+	return streamset.Stream{}, false
 }
 
 // requireConverted refuses a census, naming convert, until every family in.Families names has a

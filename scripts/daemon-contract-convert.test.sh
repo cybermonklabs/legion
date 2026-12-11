@@ -265,6 +265,9 @@ refused() {
 # git's identity is the test's own, so the test needs no configuration of the machine it runs on.
 export GIT_AUTHOR_NAME=convert-test GIT_AUTHOR_EMAIL=convert-test@localhost
 export GIT_COMMITTER_NAME=convert-test GIT_COMMITTER_EMAIL=convert-test@localhost
+# The contract check runs here with its base, DAEMON_API_CONTRACT_BASE, which it refuses beside the
+# no-base fact (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+unset CI_COMPARISON_KIND
 
 api=packages/daemon/internal/api
 fixtures=packages/contracts/fixtures/daemon-api

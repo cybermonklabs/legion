@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -143,10 +144,10 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	measureConfig.RePublish = &natsgo.RePublish{Source: ">", Destination: "plant.measure.>"}
 	_, err = c.js.AddStream(&measureConfig)
 	require.NoError(t, err)
-	tasks := legiontasks.Config(1)
-	_, err = c.js.CreateKeyValue(&tasks)
+	tasks := streamset.BucketConfig(legiontasks.Bucket, streamset.Settings{})
+	_, err = c.js.CreateKeyValue(tasks)
 	require.NoError(t, err)
-	info, err = c.js.StreamInfo(legiontasks.Stream)
+	info, err = c.js.StreamInfo("KV_" + legiontasks.Bucket)
 	require.NoError(t, err)
 	tasksRepublishing := info.Config
 	tasksRepublishing.RePublish = &natsgo.RePublish{Source: "$KV." + legiontasks.Bucket + ".k", Destination: "plant.tasks"}
@@ -166,16 +167,16 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	requireFailureNaming(t, report, interests, "republish")
 	requireFailureNaming(t, report, streamset.MeasureStream, "republish")
 	require.Contains(t, report.Lines(), "CHANGED "+streamset.MeasureStream+": updated back to the build's configuration, without republish")
-	requireFailureNaming(t, report, legiontasks.Stream, "republish")
-	require.Contains(t, report.Lines(), "CHANGED "+legiontasks.Stream+": updated back to the build's configuration, without republish")
+	requireFailureNaming(t, report, "KV_"+legiontasks.Bucket, "republish")
+	require.Contains(t, report.Lines(), "CHANGED KV_"+legiontasks.Bucket+": updated back to the build's configuration, without republish")
 	for _, change := range report.Changes {
 		require.NotEqual(t, interests, change.Stream, "the census changed the protected stream %s: %v", interests, report.Lines())
-		if change.Stream == legiontasks.Stream {
+		if change.Stream == "KV_"+legiontasks.Bucket {
 			require.Equal(t, "updated back to the build's configuration, without republish", change.What, "the census changed the Legion task bucket otherwise: %v", report.Lines())
 		}
 	}
 	for _, failure := range report.Failures {
-		if failure.Stream == legiontasks.Stream {
+		if failure.Stream == "KV_"+legiontasks.Bucket {
 			require.Equal(t, "republish", failure.What, "the census named the Legion task bucket otherwise: %v", report.Lines())
 		}
 	}
@@ -184,9 +185,9 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 
 	_, err = c.js.StreamInfo("PLANT")
 	require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "the census left PLANT")
-	info, err = c.js.StreamInfo(legiontasks.Stream)
+	info, err = c.js.StreamInfo("KV_" + legiontasks.Bucket)
 	require.NoError(t, err, "the census removed the Legion task bucket")
-	require.Nil(t, info.Config.RePublish, "the census left %s's republish", legiontasks.Stream)
+	require.Nil(t, info.Config.RePublish, "the census left KV_%s's republish", legiontasks.Bucket)
 	left := c.consumers(t, bus.Stream)
 	require.NotContains(t, left, "plant")
 	require.NotContains(t, left, bus.ListenerDurable("x"))
@@ -214,6 +215,143 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	require.Empty(t, report.Changes, "the second census changed something: %v", report.Lines())
 	require.Len(t, report.Failures, 1, "the second census: %v", report.Lines())
 	requireFailureNaming(t, report, interests, "republish")
+}
+
+// Removing the task bucket from the active declarations must not turn its existing physical
+// stream into an undeclared-stream deletion. The actual census keeps its whole configuration,
+// creation time, state and exact stored sentinel. PLANT is still removed, so retention is not
+// a blanket exemption.
+func TestStreamsCensusRetainsTaskStreamOutsideActiveDeclarations(t *testing.T) {
+	t.Parallel()
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	const taskStream = "KV_legion_tasks"
+	active := slices.DeleteFunc(streamset.Declared(streamset.Settings{}), func(stream streamset.Stream) bool {
+		return stream.Name == taskStream
+	})
+	_, found := streamset.Find(active, taskStream)
+	require.False(t, found, "the regression must run without an active task declaration")
+
+	info, err := c.js.StreamInfo(taskStream)
+	require.NoError(t, err)
+	config := info.Config
+	config.Description = "retained task data"
+	_, err = c.js.UpdateStream(&config)
+	require.NoError(t, err)
+	payload := []byte("task sentinel: keep these exact bytes\n")
+	ack, err := c.js.Publish("$KV.legion_tasks.sentinel", payload)
+	require.NoError(t, err)
+	before, err := c.js.StreamInfo(taskStream)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), before.State.Msgs)
+	stored, err := c.js.GetMsg(taskStream, ack.Sequence)
+	require.NoError(t, err)
+	require.Equal(t, ack.Sequence, stored.Sequence)
+	require.Equal(t, payload, stored.Data)
+	_, err = c.js.AddStream(&natsgo.StreamConfig{Name: "PLANT", Subjects: []string{"plant.>"}, Storage: natsgo.MemoryStorage})
+	require.NoError(t, err)
+	writes := testnats.WatchStreamWrites(t, c.url, "DELETE", "PURGE")
+	conn := c.connect(t, operatorInbox, nil)
+
+	report, err := streams.CensusWithDeclared(t.Context(), conn, c.input(), active)
+	require.NoError(t, err)
+	require.Empty(t, report.Unknown)
+	require.Equal(t, []streams.Finding{{Stream: "PLANT", What: "undeclared"}}, report.Failures)
+	require.Equal(t, []streams.Finding{{Stream: "PLANT", What: "removed"}}, report.Changes)
+	require.Equal(t, []string{"$JS.API.STREAM.DELETE.PLANT"}, writes.Take(t))
+	_, err = c.js.StreamInfo("PLANT")
+	require.ErrorIs(t, err, natsgo.ErrStreamNotFound)
+
+	after, err := c.js.StreamInfo(taskStream)
+	require.NoError(t, err)
+	require.Equal(t, before.Config, after.Config, "the census changed the retained configuration")
+	require.Equal(t, before.Created, after.Created, "the census recreated the retained stream")
+	require.Equal(t, before.State, after.State, "the census changed the retained stream's state")
+	left, err := c.js.GetMsg(taskStream, ack.Sequence)
+	require.NoError(t, err)
+	require.Equal(t, stored, left, "the census changed the sentinel's sequence, subject, headers, time or payload")
+	require.Equal(t, ack.Sequence, left.Sequence)
+	require.Equal(t, payload, left.Data)
+}
+
+// Retention exempts only undeclared-stream deletion. Without an active task row, a republish is
+// still removed and an undeclared consumer is still reconciled, without losing the stored task.
+func TestStreamsCensusRetainedTaskStreamStillReconciles(t *testing.T) {
+	t.Parallel()
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	const taskStream = "KV_legion_tasks"
+	active := slices.DeleteFunc(streamset.Declared(streamset.Settings{}), func(stream streamset.Stream) bool {
+		return stream.Name == taskStream
+	})
+	info, err := c.js.StreamInfo(taskStream)
+	require.NoError(t, err)
+	config := info.Config
+	config.RePublish = &natsgo.RePublish{Source: "$KV.legion_tasks.sentinel", Destination: "plant.tasks"}
+	_, err = c.js.UpdateStream(&config)
+	require.NoError(t, err)
+	payload := []byte("retained through republish repair")
+	ack, err := c.js.Publish("$KV.legion_tasks.sentinel", payload)
+	require.NoError(t, err)
+	_, err = c.js.AddConsumer(taskStream, &natsgo.ConsumerConfig{
+		Durable: "plant", FilterSubject: "$KV.legion_tasks.>", AckPolicy: natsgo.AckExplicitPolicy,
+	})
+	require.NoError(t, err)
+	writes := testnats.WatchStreamWrites(t, c.url, "DELETE", "PURGE")
+	conn := c.connect(t, operatorInbox, nil)
+
+	report, err := streams.CensusWithDeclared(t.Context(), conn, c.input(), active)
+	require.NoError(t, err)
+	require.Empty(t, report.Unknown)
+	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
+	requireFailureNaming(t, report, taskStream, "republish")
+	require.Contains(t, report.Changes, streams.Finding{Stream: taskStream, What: "updated back to the build's configuration, without republish"})
+	requireConsumerFailure(t, report, taskStream, "plant", "matches no declared consumer")
+	require.Contains(t, report.Changes, streams.Finding{Stream: taskStream, Consumer: "plant", What: "removed"})
+	require.Equal(t, []string{"$JS.API.STREAM.UPDATE." + taskStream}, writes.Take(t))
+	after, err := c.js.StreamInfo(taskStream)
+	require.NoError(t, err)
+	require.Nil(t, after.Config.RePublish)
+	require.Equal(t, info.Created, after.Created, "the repair recreated the retained stream")
+	require.Equal(t, uint64(1), after.State.Msgs)
+	left, err := c.js.GetMsg(taskStream, ack.Sequence)
+	require.NoError(t, err)
+	require.Equal(t, ack.Sequence, left.Sequence)
+	require.Equal(t, payload, left.Data)
+	require.NotContains(t, c.consumers(t, taskStream), "plant")
+
+	report, err = streams.CensusWithDeclared(t.Context(), conn, c.input(), active)
+	require.NoError(t, err)
+	require.Zero(t, report.ExitCode(), "%v", report.Lines())
+	require.Empty(t, report.Changes)
+	require.Empty(t, writes.Take(t), "the second census sent a stream write")
+}
+
+// A retired task stream is still subject to the stop for a setting the server cannot turn off.
+func TestStreamsCensusRetainedTaskStreamStillRefusesSealed(t *testing.T) {
+	t.Parallel()
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	const taskStream = "KV_legion_tasks"
+	active := slices.DeleteFunc(streamset.Declared(streamset.Settings{}), func(stream streamset.Stream) bool {
+		return stream.Name == taskStream
+	})
+	info, err := c.js.StreamInfo(taskStream)
+	require.NoError(t, err)
+	config := info.Config
+	config.Sealed = true
+	_, err = c.js.UpdateStream(&config)
+	require.NoError(t, err)
+	writes := testnats.WatchStreamWrites(t, c.url, "DELETE", "PURGE")
+
+	report, err := streams.CensusWithDeclared(t.Context(), c.connect(t, operatorInbox, nil), c.input(), active)
+	require.NoError(t, err)
+	require.Empty(t, report.Unknown)
+	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
+	requireFailureNaming(t, report, taskStream, "sealed")
+	require.Empty(t, report.Changes)
+	require.Empty(t, writes.Take(t))
+	after, err := c.js.StreamInfo(taskStream)
+	require.NoError(t, err)
+	require.True(t, after.Config.Sealed)
+	require.Equal(t, info.Created, after.Created)
 }
 
 // The census takes its listings inside the meta barrier, and decides and changes nothing until the

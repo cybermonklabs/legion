@@ -63,3 +63,20 @@ func TestADriftedServerWriteIsReportedQuoted(t *testing.T) {
 	require.Equal(t, `"> -> out\n\x1b[2J"`, got)
 	require.NotContains(t, got, "\n")
 }
+
+// The active task declaration remains a file-backed bucket with one revision, no age limit and
+// the deployment's replicas, even though the task-value API no longer owns a configuration.
+func TestDeclaredTaskBucketKeepsItsConfiguration(t *testing.T) {
+	t.Parallel()
+	for _, replicas := range []int{0, 1, 3} {
+		stream, ok := streamset.Find(streamset.Declared(streamset.Settings{Replicas: replicas}), "KV_legion_tasks")
+		require.True(t, ok)
+		require.True(t, stream.Protected)
+		require.False(t, stream.Copied)
+		require.False(t, stream.Transient)
+		require.Equal(t, &nats.KeyValueConfig{
+			Bucket: "legion_tasks", History: 1, Storage: nats.FileStorage, Replicas: max(replicas, 1),
+		}, stream.Bucket)
+		require.Equal(t, streamset.BucketStreamConfig(stream.Bucket), stream.Config)
+	}
+}
