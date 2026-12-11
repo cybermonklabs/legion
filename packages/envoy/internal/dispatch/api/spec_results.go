@@ -150,6 +150,9 @@ func (s *server) recordResultsTokenResult(w http.ResponseWriter, r *http.Request
 		s.writeHandlerError(w, r, jobRefusal(err))
 		return
 	}
+
+	// What the job observed is stored with line feeds alone and cut to its bound
+	// (specresults.CutObserved), as Dispatch's read of a CI-results run stores it.
 	s.insertSpecCheckResult(w, r, specresults.Row{
 		Project: project, Check: input.Check, ProcedureDigest: check.Digest, Job: job, Leg: leg,
 		Run: run, Verdict: input.Verdict, Observed: specresults.CutObserved(input.Observed),
