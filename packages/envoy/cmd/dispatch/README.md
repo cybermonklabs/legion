@@ -3144,7 +3144,8 @@ A process that finds it held tries again
   A held-back head is not recorded as asked, so a later pass asks for it once its installation's reading allows; a pass reads on past the held-back heads, 100 at a time, until it has made its 10 asks or no head is left, so the held-back heads of one installation keep no other installation's heads from their asks.
   With no reading of the installation, a reading whose reset has passed, or an installation lookup that fails, which is logged at WARN with the repository, the head is not held back; without the App nothing is held back.
   An installation lookup that runs out of time ends the pass's lookups: it is logged once at WARN with the repository, and for the rest of the pass a head of a repository the pass has not looked up is not held back.
-  It asks through Dispatch's one sender of the read request (`delivery.CIHeadReads`, The CI revisions reader below).
+
+- A pass of the CI head backfill asks through Dispatch's one sender of the read request (`delivery.CIHeadReads`, The CI revisions reader below).
   Before each send, it commits the pass's moment as the head's `asked_at`, remembering the previous nullable timestamp.
   The first revision can therefore log `ci_head_backfilled` even when it arrives before the send returns.
   A failed record logs at ERROR and ends the pass's asks without sending that head's request.
@@ -3153,8 +3154,8 @@ A process that finds it held tries again
   Each record and restore has its own detached context bounded at 1 s (`ciHeadAskRecordTimeout`), and no database transaction or row lock spans the send.
   A failed restore logs at ERROR and leaves the stored `asked_at` to determine when the head is due again.
   Unless the caller cancelled, a failed ask logs at WARN and is asked again at the next pass once its previous record is restored.
-  An ask that runs out of its 5 s ends the pass's asks, so a CI store that does not answer holds the prune's goroutine for one ask, and a GitHub that answers no lookup holds it for one lookup.
-  The same pass runs the copy's retention: it keeps the rows of every head the results read can read, at any age, and deletes those of each other head from `ci_heads`, `ci_head_checks` and `ci_head_statuses` together 7 days after its newest revision.
+  An ask that runs out of its 5 s ends the pass's asks, so a CI store that does not answer holds the prune's goroutine for one ask, and a GitHub that answers no installation lookup holds it for one lookup.
+  Each pass also runs the copy's retention: it keeps the rows of every head the results read can read, at any age, and deletes those of each other head from `ci_heads`, `ci_head_checks` and `ci_head_statuses` together 7 days after its newest revision.
   Each pass logs one INFO line `ci_head_backfill_pass` with the heads enrolled, the heads held, the heads held back for budget (`held_back`), the heads asked, the heads that wait for a revision more than an hour and the heads it deleted.
 
 - The GitHub rate reading (`runRateReading`, `cmd/dispatch/ratereading.go`) reads each installation of the App at start, then every 10 minutes (`githubrate.Interval`), and in the last minute before each counter reset of any installation (`githubrate.LastMinute`): the next pass is due at the earliest of the interval and, for each counter reset the reading knows and has not yet tried in its last minute, 45 s before it (`githubrate.BeforeReset`), or at once when that reset is already inside its last minute (`githubrate.Next`).
