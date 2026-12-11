@@ -209,6 +209,7 @@ It then prints `this run is no evidence: the driver is not at a merged commit of
 - exit 3: the driver is not at a merged commit of `main`, so the run is no evidence, whatever its steps did
 
 A run that an INT, a TERM or a HUP ends (a Ctrl-C at its terminal, a `kill`, a closed terminal) exits 130, 143 or 129, and its last line says FAIL.
+A driver started in the background of a shell without job control, such as a script's `&`, inherits INT and QUIT ignored, and bash can neither trap nor restore a signal it starts with ignored: such a run never sees an INT, so stop it with a TERM, or start it with INT restored to its default action.
 Each step runs under `timeout`, which leads a process group of its own that a Ctrl-C at the run's terminal never reaches, so the run starts each step in the background and waits for it, and the trap of those three signals runs at once.
 The trap sends one TERM to the running step's `timeout` alone, which passes it to its child, the step's shell, and then to its process group: the step's shell gets two TERMs, and every other process of the step, Playwright's runner among them, gets one.
 That is why the runner must never be `timeout`'s direct child: the step's shell runs it from a function of the driver, so the shell stands between them.
