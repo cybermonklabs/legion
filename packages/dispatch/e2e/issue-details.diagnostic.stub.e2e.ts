@@ -366,8 +366,9 @@ test("Details reports a renderer that stopped answering before its state is read
   expect(Date.now() - started).toBeLessThan(45_000);
 });
 
-// A held control, as `components/held-press.ts` holds one while its write is out: actionable at
-// its trial click, then disabled while the page answers, so the real click never finishes.
+// A held control, as `packages/design/src/components/held-press.ts` holds one while its write is
+// out: actionable at its trial click, then disabled while the page answers, so the real click never
+// finishes.
 for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as const) {
   // SLOW(>=2s): The real click runs to its bound before the helper names why it did not finish.
   test(`${helper} names a click that never finishes after its trial, before the action timeout @pr`, async ({

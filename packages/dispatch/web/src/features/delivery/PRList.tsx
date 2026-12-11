@@ -561,7 +561,7 @@ export function PRList({
     state,
     viewKey,
   });
-  /** Home and End keep their row and its focus watch until the draw; see the module doc of `components/focus-place.ts`. */
+  /** Home and End keep their row and its focus watch until the draw; see the module doc of `packages/design/src/components/focus-place.ts`. */
   const jumpTo = useRef<{ id: string; cancel: () => void } | null>(null);
   useLayoutEffect(() => () => jumpTo.current?.cancel(), []);
   const rowElement = (id: string) =>

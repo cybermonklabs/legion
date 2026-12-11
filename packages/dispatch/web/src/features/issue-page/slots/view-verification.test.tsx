@@ -214,7 +214,8 @@ test("a row the reader moved to by key before the reads settled keeps the tab st
 });
 
 // A wheel before the reads settle ends the stage's take as well as the addressed landing,
-// without moving the tab stop; see the module doc of `components/focus-place.ts`.
+// without moving the tab stop; see the module doc of
+// `packages/design/src/components/focus-place.ts`.
 test("an address whose rows are drawn only once the reads settle gives the stop to the issue's row where the reader acted first", async () => {
   const answered = Promise.withResolvers<void>();
   answerVerificationReads([STATEMENT], answered.promise);

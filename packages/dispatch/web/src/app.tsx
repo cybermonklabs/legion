@@ -860,7 +860,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           armHandOff(focused, region);
         }
         // A bar action this narrows into More keeps the focus there, as the reader's own act
-        // (`armBarFor`); the module doc of `components/focus-place.ts` states the rule.
+        // (`armBarFor`); the module doc of `packages/design/src/components/focus-place.ts` states
+        // the rule.
         armBarFor(focused);
         setSidebarHidden(!sidebarHidden);
       },
@@ -951,8 +952,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // Whether the page is asking the other tabs what a sign-out would discard there.
   const [askingTabs, setAskingTabs] = useState(false);
   // Track each page identity with its router entry, so another tab's stored preference cannot
-  // trigger a landing at an unchanged location. The module doc of `components/focus-place.ts`
-  // gives the focus rule.
+  // trigger a landing at an unchanged location. The module doc of
+  // `packages/design/src/components/focus-place.ts` gives the focus rule.
   const pageIdentity =
     (unknownRoute ? undefined : parseIssuePath(location.pathname)?.key) ??
     parseProjectPath(location.pathname)?.project ??

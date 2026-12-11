@@ -2066,7 +2066,7 @@ function InboxBody({
    *  (`followFocus`, `forgetPaneReturn`, `move`). The column's own hand-off (below `paneScroller`)
    *  is the one writer of `ownLeave`, its decision at the commit that takes the element away, and
    *  makes the note anew without it once the column shows another question with the element still
-   *  in the page (`components/focus-place.ts`'s doc has the rule). */
+   *  in the page (`packages/design/src/components/focus-place.ts`'s doc has the rule). */
   const paneFocus = useRef<{
     element: Element;
     pane: Element;
@@ -2359,8 +2359,8 @@ function InboxBody({
   // focus to the column's stop for that Send, or for a press or a key of the reader's armed in the
   // column once it shows another question (`pressMadeIn`), and with no column stop drawn to the
   // list's own stop as `focusEmptyList` says. A note still in the page once the column shows
-  // another question is made anew for that question (`components/focus-place.ts`'s doc has the
-  // rule).
+  // another question is made anew for that question
+  // (`packages/design/src/components/focus-place.ts`'s doc has the rule).
   useLayoutEffect(() => {
     const noted = paneFocus.current;
     if (noted === null) return;
@@ -2390,8 +2390,8 @@ function InboxBody({
   // scroll to the column's stop, from which the column's own hand-off above decides again as the
   // column goes, or below 1280 px to where the row stood among the rows (`landWhereRowStood`).
   // Where the commit draws no column or view stop, it moves a loss of the reader's to the list's
-  // own stop where the list holds no row (`focusEmptyList`; `components/focus-place.ts`'s doc has
-  // the rule).
+  // own stop where the list holds no row (`focusEmptyList`;
+  // `packages/design/src/components/focus-place.ts`'s doc has the rule).
   /** The row the hand-off below found gone at a commit that drew no column yet, its own Send
    *  letting it leave: the decision that hand-off keeps for the commit that draws the column's
    *  focus stop. Null at every other commit. */
@@ -2455,8 +2455,8 @@ function InboxBody({
   // than taking the bar away. A coming or going the reader did not cause - a refetch, or another
   // session's change, that takes the marked rows out of the list, with nothing of theirs armed -
   // leaves the focus where the loss left it, on the body, and nothing scrolls, as
-  // `components/focus-place.ts` answers every such loss. The note is dropped once the page is no
-  // longer the phone's, or the reading view shows another row.
+  // `packages/design/src/components/focus-place.ts` answers every such loss. The note is dropped
+  // once the page is no longer the phone's, or the reading view shows another row.
   useLayoutEffect(() => {
     const held = phoneBarFocus.current;
     if (held === null) return;

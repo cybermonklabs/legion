@@ -9504,7 +9504,8 @@ for (const address of ["collaborators", "activity"] as const) {
   });
 }
 
-// WebKit: the followed link can leave without focusout; see components/focus-place.ts's module doc.
+// WebKit: the followed link can leave without focusout; see
+// packages/design/src/components/focus-place.ts's module doc.
 // SLOW(>=2s): cache an issue, then follow real in-app links away and back to its collaborators.
 test("a cached Collaborators address followed back through real in-app links keeps its own focus and position @webkit", async ({
   browser,

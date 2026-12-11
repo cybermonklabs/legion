@@ -217,7 +217,7 @@ export function useComposerShown({ documentOpen, viewOn }: BoxPlace): boolean {
  *
  * A send asks the outline or the panel's history to land on what was written, or gives the
  * focus back under a view, through the send's watch (`useLeavingWatch`); the module doc of
- * `components/focus-place.ts` states the rule.
+ * `packages/design/src/components/focus-place.ts` states the rule.
  *
  * Hidden rather than unmounted while it is not drawn (`useComposerShown`), and the line that
  * writes on the issue stays mounted, hidden, while the line edits a comment, so what the reader
@@ -259,7 +259,7 @@ export function IssueComposer({
   // Details - while it is still in the document; the view's tab-stop row once it is not.
   const cameFrom = useRef<HTMLElement | null>(null);
   // Each give-back waits until the line's closing commit, then reads the send's watch where
-  // given; the module doc of `components/focus-place.ts` states the rule.
+  // given; the module doc of `packages/design/src/components/focus-place.ts` states the rule.
   const [givenBack, setGivenBack] = useState<{ mayFocus?: () => boolean }>();
   // How far up from the screen's foot the box reaches while it is drawn, on the document element,
   // so a row that takes the focus is brought clear of it as it is of the band at the top
@@ -361,7 +361,7 @@ interface LinePlace {
    *  (`useComposerShown`). */
   readonly atRest: boolean;
   /** Gives the focus back after the closing commit, checking a send's watch where given;
-   *  the module doc of `components/focus-place.ts` states the rule. */
+   *  the module doc of `packages/design/src/components/focus-place.ts` states the rule. */
   readonly giveBack: (mayFocus?: () => boolean) => void;
   readonly sendFocus: () => () => boolean;
   /** The stage draws the outline - no view is on, with or without a document open - whose tree
@@ -372,7 +372,8 @@ interface LinePlace {
 }
 
 /** Clears the target and asks its outline, history or view give-back to land it, carrying a
- *  send's watch where given; the module doc of `components/focus-place.ts` states the rule. */
+ *  send's watch where given; the module doc of `packages/design/src/components/focus-place.ts`
+ *  states the rule. */
 function finish(writer: OutlineWriter, place: LinePlace, landing: Landing): void {
   if (place.outlineDrawn) {
     writer.land(landing);
@@ -532,7 +533,7 @@ function WriteLine({
         return undefined;
       }}
       // The send's landing reads this line's watch; the module doc of
-      // `components/focus-place.ts` states the rule.
+      // `packages/design/src/components/focus-place.ts` states the rule.
       onSent={() =>
         finish(writer, place, { mayFocus: place.sendFocus(), to: aim?.landsOn ?? "newest", under })
       }

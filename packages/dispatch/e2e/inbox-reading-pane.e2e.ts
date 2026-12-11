@@ -290,8 +290,9 @@ test("a question the server withdraws leaves the list at once and the next row i
 // The same withdrawal with the reader's focus in the selected question's answer box, nothing typed
 // there, and no press or key of theirs live when it lands. The column drawn next shows another
 // question, so the loss is no act of the reader's: the focus stays on the page's body and nothing
-// scrolls, as `components/focus-place.ts` answers every such loss, and the Inbox's keys answer from
-// there. The row the selection moves to is the list's last, so the key is `k`.
+// scrolls, as `packages/design/src/components/focus-place.ts` answers every such loss, and the
+// Inbox's keys answer from there. The row the selection moves to is the list's last, so the key is
+// `k`.
 // SLOW(>=2s): seed the Inbox, receive a withdrawal through its live feed, then step from the body.
 test("a question the server withdraws under the focus in its answer box with no press of the reader's leaves the focus on the body, scrolls nothing, and k then selects the row above", async ({
   browser,
@@ -334,8 +335,9 @@ test("a question the server withdraws under the focus in its answer box with no 
 
 // The same withdrawal below 1280 px, where the reading view stands in the list's place: the view
 // gives way to the list, which says the item left, and the focus stays on the page's body with
-// nothing scrolled (`components/focus-place.ts`'s doc has the rule). `@webkit` for the focus
-// fixup that takes the answer box away with no `focusout`, which the `webkit` project lists.
+// nothing scrolled (`packages/design/src/components/focus-place.ts`'s doc has the rule). `@webkit`
+// for the focus fixup that takes the answer box away with no `focusout`, which the `webkit` project
+// lists.
 // SLOW(>=2s): seed the Inbox, open a question in the reading view, then receive its withdrawal.
 test("below 1280 px a question the server withdraws under the focus in its reading view, with no press of the reader's, leaves the focus on the body and scrolls nothing @webkit", async ({
   browser,

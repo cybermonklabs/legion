@@ -416,8 +416,9 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       openDetails(true, "automatic");
     }
     // An expired desktop address still reveals People without focus; a phone keeps its modal
-    // closed. See the module doc of `components/focus-place.ts`. A reader-close choice also keeps
-    // the drawer closed, without cancelling the live following's row reveal and placement.
+    // closed. See the module doc of `packages/design/src/components/focus-place.ts`. A reader-close
+    // choice also keeps the drawer closed, without cancelling the live following's row reveal and
+    // placement.
     if (opensCollaborators) {
       const waiting = new AbortController();
       addressWait.current = waiting;

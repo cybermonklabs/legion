@@ -8845,7 +8845,7 @@ test("a write that lands under a folded branch unfolds it and gives the reader's
 });
 
 // Keeps the send's watch through the read drawing its row; the module doc of
-// `components/focus-place.ts` states the rule.
+// `packages/design/src/components/focus-place.ts` states the rule.
 test("a write's landing leaves the focus where the reader moved before its new row was drawn", async () => {
   setViewport(1440);
   const comment = (id: string) =>
@@ -9797,7 +9797,7 @@ test("the outline mounted again past 30 s reads none of the reads it waits on ag
 // as the outline mounts. A key the reader pressed while the issue was still loading, with the
 // focus on the page itself, is an act of that following: the outline drawn after it opens on no
 // row, where one drawn before any act opens on its first. See the module doc of
-// `components/focus-place.ts`.
+// `packages/design/src/components/focus-place.ts`.
 test("an outline drawn after the reader acted since following its address opens on no row", async () => {
   setViewport(1440);
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };

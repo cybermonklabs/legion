@@ -39,7 +39,7 @@ export function MarginColumn(props: MarginProps): ReactNode {
   const { key } = useLocation();
   const addressActs = useRef<AbortController | undefined>(undefined);
   // Starts the margin's address watch before its lazy code loads; see the module doc of
-  // `components/focus-place.ts`.
+  // `packages/design/src/components/focus-place.ts`.
   useLayoutEffect(() => {
     const acts = abortOnReaderAct();
     addressActs.current = acts;

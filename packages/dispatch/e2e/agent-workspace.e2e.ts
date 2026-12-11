@@ -1090,7 +1090,7 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
 
 // @webkit: the focused-control removal clause of "The Playwright configuration": the reader's
 // Shift+S narrows the pane area, which disables the focused Open to the side; see the module doc
-// of `components/focus-place.ts`.
+// of `packages/design/src/components/focus-place.ts`.
 // SLOW(>=2s): read back in a streamed transcript, then disable a row action by resize and Shift+S.
 test("Jump to latest and disabled row actions return focus to the pane @webkit", async ({
   page,

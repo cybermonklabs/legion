@@ -2706,7 +2706,7 @@ async function pressOverList(queryClient: QueryClient): Promise<() => Promise<vo
  *  record stays armed from the press until the first read after its write is adopted or the write
  *  is refused, so every loss is theirs but one at a live read once the write has answered with the
  *  server dropping nothing (`land`), at the refusal, and at another session's withdrawal of Y
- *  (`components/focus-place.ts`'s doc has the rule). */
+ *  (`packages/design/src/components/focus-place.ts`'s doc has the rule). */
 function readerLoss(order: readonly (OwnSendStep | OwnSendRowStep)[], at: number): boolean {
   const step = order[at];
   if (step === "refuse" || step === "Y withdrawn") return false;
@@ -2724,8 +2724,8 @@ function readerLoss(order: readonly (OwnSendStep | OwnSendRowStep)[], at: number
  *  has the focus on the list's own stop, or, beside Y, the step that last took the row the column
  *  or view showed away from the focus in it (`paneLostAt`); where the rules allow either outcome
  *  (`"either"`), X stays listed with the focus on its row, or X leaves at that step with no column
- *  or view stop left, a loss none of the reader's (`components/focus-place.ts`'s doc has the
- *  rule). */
+ *  or view stop left, a loss none of the reader's
+ *  (`packages/design/src/components/focus-place.ts`'s doc has the rule). */
 async function ownSendThrough(
   layout: "column" | "view",
   size: OwnSendSize,
@@ -2972,8 +2972,8 @@ test.each(viewOwnSendOrders)(
 // An own Answer, or an own Reply on an ask's thread, from X's column, X the only row or beside Y:
 // the reader back on X's row, a live read takes that row while the write is out and the column's
 // stop takes the focus, then the write is refused and X's column goes, a loss none of the
-// reader's, so the focus stays on the body and nothing scrolls (`components/focus-place.ts`'s doc
-// has the rule).
+// reader's, so the focus stays on the body and nothing scrolls
+// (`packages/design/src/components/focus-place.ts`'s doc has the rule).
 test.each(
   (["Answer", "Reply"] as const).flatMap((send) =>
     OWN_SEND_SIZES.map((size) => [send, size] as const)
@@ -2999,8 +2999,8 @@ test.each(
 // An own Answer beside Y, its row taken from the reader's focus by a live read while the write is
 // out, then its answer, whose read-back is held, `j` from the column's stop, which steps the column
 // on to Y, and another session's withdrawal of Y, which takes the column away: a loss none of the
-// reader's, so the focus stays on the body and nothing scrolls (`components/focus-place.ts`'s doc
-// has the rule).
+// reader's, so the focus stays on the body and nothing scrolls
+// (`packages/design/src/components/focus-place.ts`'s doc has the rule).
 test("an own Answer from the reading column, its row taken from the reader's focus, then j to the other row, which another session withdraws, leaves the focus on the body", async () => {
   await ownSendThrough(
     "column",
@@ -9549,7 +9549,8 @@ test("in the reading column, a j taken before the Inbox's read drops a withdrawn
 // shell draws it, and no press or key of the reader's live when it lands. The column goes in the
 // commit that drops the row, and the column drawn next shows another question: that loss is no
 // act of the reader's, so the focus stays on the page's body and nothing scrolls, as
-// `components/focus-place.ts` answers every such loss, and the Inbox's `j` answers from there.
+// `packages/design/src/components/focus-place.ts` answers every such loss, and the Inbox's `j`
+// answers from there.
 test("in the reading column, a question taken off the list under the focus in its answer box with no press of the reader's leaves the focus on the body, scrolls nothing, and j then selects the next row", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();

@@ -184,8 +184,9 @@ export function SpecFilterBody({
 }: {
   /** The original following's shared watch, started above the issue read by
    *  `FollowingReaderActsProvider` and passed through the stage. Its keyed watcher lays out
-   *  before the page and views; see the module doc of `components/focus-place.ts`.
-   *  Absent when this body is mounted without the page host. */
+   *  before the page and views; see the module doc of
+   *  `packages/design/src/components/focus-place.ts`. Absent when this body is mounted without the
+   *  page host. */
   addressActs?: RefObject<AbortController | undefined>;
   /** The ids of the rows the filter draws only as context, drawn faint (R2, R32). */
   context: ReadonlySet<string>;
@@ -658,8 +659,8 @@ export function SpecFilterBody({
   });
 
   // The tab stop stays on the last focused row, else on the addressed statement when the reads
-  // settle before the reader acts, else on the first statement; see `components/focus-place.ts`'s
-  // module doc for the landing rule.
+  // settle before the reader acts, else on the first statement; see
+  // `packages/design/src/components/focus-place.ts`'s module doc for the landing rule.
   // Capturing the act once per following and row (`addressStop`) keeps a later render from moving
   // the stop after an act that drew nothing.
   const { acted, following } = useAddressActed(addressActs);

@@ -2,8 +2,8 @@
  * What the List keeps in the browser about an action a reload interrupted: the record, the kinds
  * of action it holds, how long it stays the reader's, and the key the List keeps a project's
  * table under. The reader's column layout is kept under the same key (`IssuesTable.tsx`), and
- * both are read and written through `components/table-storage.ts` (`readStore`, `writeStore`),
- * so one key holds one object.
+ * both are read and written through `packages/design/src/components/table-storage.ts` (`readStore`,
+ * `writeStore`), so one key holds one object.
  *
  * Why a module of its own, apart from the table model (`issues-table-model.ts`). The table's
  * write kind (`issues-table-recovery.ts`) loads with the app's shell, so that a reload finds a

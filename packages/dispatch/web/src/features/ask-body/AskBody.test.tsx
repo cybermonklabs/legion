@@ -224,7 +224,7 @@ test("Ask back is the split button's menu item, and a question-shaped answer off
 // an ask closed and reopened elsewhere draws it again. Ask back instead takes the focus for the
 // reader's own submit, once: drawn again after the close took away the reader's control or Ask
 // back instead itself, the focus on the body, it takes none, whether or not the reader acted
-// meanwhile. The module doc of `components/focus-place.ts` states the rule.
+// meanwhile. The module doc of `packages/design/src/components/focus-place.ts` states the rule.
 test.each(["after the reader acted elsewhere", "with no act of the reader's since"] as const)(
   "Ask back instead drawn again for the kept choice, %s, takes no focus",
   async (since) => {

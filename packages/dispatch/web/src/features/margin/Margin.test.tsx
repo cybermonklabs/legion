@@ -2772,7 +2772,7 @@ async function holdRefusedCompose(queryClient: QueryClient): Promise<() => void>
 // viewport opens the review panel on it while the address's reader-act watch is live. Threads that
 // come in after the reader acted elsewhere bring it back where it is, with its draft and its
 // refusal, and open no panel: the reader's focus stays where they put it. The module doc of
-// `components/focus-place.ts` states the rule.
+// `packages/design/src/components/focus-place.ts` states the rule.
 test("a held compose whose threads come in after the reader acted elsewhere opens no review panel and moves no focus", async () => {
   const user = userEvent.setup();
   const queryClient = marginClient([]);
@@ -2828,7 +2828,7 @@ test("a held compose whose threads come in after the reader acted elsewhere open
 // At the column's width a held compose's composer is on screen as it mounts. One that mounts
 // after the reader acted - its issue read answering late - comes back with its draft and its
 // refusal and takes no focus: no opening granted it a landing (`composeFocus`). The
-// module doc of `components/focus-place.ts` states the rule.
+// module doc of `packages/design/src/components/focus-place.ts` states the rule.
 test("a held compose whose composer appears at the column's width after the reader acted takes no focus", async () => {
   const user = userEvent.setup();
   const queryClient = marginClient([]);
@@ -3019,7 +3019,7 @@ test.each(["compact panel", "column rail", "compact Comments tab", "column Comme
 
 // show() can precede the issue read, which keeps the composer unmounted. No reader event follows
 // the request below. Uncaused source losses and moves cancel the grant; its own compact dialog
-// opening does not. See the module doc of components/focus-place.ts.
+// opening does not. See the module doc of packages/design/src/components/focus-place.ts.
 test.each(["removed", "disabled", "hidden", "focus moved", "own compact dialog"] as const)(
   "a delayed compose handles %s before its first focus placement",
   async (loss) => {

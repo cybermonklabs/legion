@@ -120,7 +120,7 @@ export interface MarginSheetModel {
      *  the new issue page's Details, a closed drawer opens for it (`Margin.tsx`). */
     landedCard: string | undefined;
     /** The item marked by the address, distinguished from a reader's pick by `Margin.tsx`;
-     *  see the module doc of `components/focus-place.ts`. */
+     *  see the module doc of `packages/design/src/components/focus-place.ts`. */
     routeMarkedItemId: string | undefined;
     selectedItemId: string | undefined;
     showResolved: boolean;

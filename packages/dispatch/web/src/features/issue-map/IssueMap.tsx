@@ -61,7 +61,7 @@ import {
  */
 
 /** Tailwind's `lg`, in `rem` as the stylesheet declares it, so the map and the classes switch at
- *  one width whatever the reader's default font size (`features/shell/useDialog.ts`). */
+ *  one width whatever the reader's default font size (`packages/design/src/shell/useDialog.ts`). */
 const ARROWS_QUERY = "(min-width: 64rem)";
 
 type CardState = "bright" | "dim" | "done";

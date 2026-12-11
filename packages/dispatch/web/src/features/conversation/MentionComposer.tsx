@@ -792,8 +792,8 @@ interface MentionComposerProps {
   /** The host drew `replyTo` again as it mounted, from the send the tab holds for it, with no set
    *  of its own since - the reader's Reply, their end of it (`useHeldReplyTo`): the composer shows
    *  that reply with its draft and its refusal and takes no focus for it, since the Reply that
-   *  asked for the focus has ended; the module doc of `components/focus-place.ts` states the
-   *  rule. */
+   *  asked for the focus has ended; the module doc of
+   *  `packages/design/src/components/focus-place.ts` states the rule. */
   readonly replyKept?: boolean;
   readonly replyTo?: ReplyTarget | null;
   /** The post `replyTo` quotes, as the host's read of it stands now (`ReplyParent`), whose
@@ -824,7 +824,7 @@ interface MentionComposerProps {
   /** The one focus landing that put this composer on screen (`useFocusGrant`'s `take`): a compose
    *  request, a live arrival, or the reader's explicit opening. Asked as `autoFocus` comes true,
    *  and again each time the host hands a new function, until it answers true. Later openings
-   *  keep autofocus-once; see the module doc of `components/focus-place.ts`. */
+   *  keep autofocus-once; see the module doc of `packages/design/src/components/focus-place.ts`. */
   readonly takeAutoFocus?: () => boolean;
   /** Shows the Comment / Suggest / Ask switch and hands each pick to the host, which answers
    *  through `kind` - a selected document mark is the only surface where the kind can change, and

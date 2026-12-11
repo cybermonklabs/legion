@@ -371,7 +371,7 @@ export function useMarginSheet(
   }, [openReview, ownerId]);
   const selectedBlockFocus = useRef<string | undefined>(undefined);
   // Distinguishes a card the reader picked from this navigation's address mark; see the module
-  // doc of `components/focus-place.ts`.
+  // doc of `packages/design/src/components/focus-place.ts`.
   const pickedRoute = useRef<string | undefined>(undefined);
   // Selects `id` and shows its card: a resolved thread's among the resolved threads, which the
   // margin otherwise folds away. Returns the item's thread, where it is one.
@@ -508,11 +508,12 @@ export function useMarginSheet(
   // sheet, the rail and Details opened for it - and the thread opened, whose reply takes the
   // focus, only then. Threads that come in after the reader acted elsewhere leave both where they
   // are, the compose mounted with its draft and its refusal, the reply held for its thread, and
-  // open nothing; the module doc of `components/focus-place.ts` states the rule. A send the reader
-  // stopped waits aside for the newer compose that took its place (`marginComposeKeptKey`); with
-  // no compose open for the document - the tree that set it aside has ended, as a sign-in after a
-  // lapse ends it - it goes back under its compose's own name unchanged, at the words and under
-  // the key it went out with (`HeldSends.setAside`), so the margin shows it there as before.
+  // open nothing; the module doc of `packages/design/src/components/focus-place.ts` states the
+  // rule. A send the reader stopped waits aside for the newer compose that took its place
+  // (`marginComposeKeptKey`); with no compose open for the document - the tree that set it aside
+  // has ended, as a sign-in after a lapse ends it - it goes back under its compose's own name
+  // unchanged, at the words and under the key it went out with (`HeldSends.setAside`), so the
+  // margin shows it there as before.
   const arrivedAt = useRef<string | undefined>(undefined);
   // The document the arrival has run for, which the margin's card list says by no longer being
   // `aria-busy` (`arriving`): from then on the margin shows what the arrival left, the compose
@@ -592,7 +593,7 @@ export function useMarginSheet(
   // An issue's comment or ask deep link lands on its Conversation turn; the margin selects the
   // card without covering that turn with the sheet. The open sheet is a dialog that takes the
   // focus, so it opens only while the address's watch is live (`addressActs`); see the module
-  // doc of `components/focus-place.ts`.
+  // doc of `packages/design/src/components/focus-place.ts`.
   const documentItemId = documentRoute?.item?.id;
   useEffect(() => {
     if (documentItemId !== undefined && addressActs.current?.signal.aborted !== true) {
@@ -699,7 +700,7 @@ export function useMarginSheet(
     // (`routeItemBesideDocument`). A card that comes in after the reader's first act since the
     // address (`addressActs`) is selected and shown, and its quote brought into view, but its
     // thread stays shut and a phone's review panel closed, since either would take the focus;
-    // the module doc of `components/focus-place.ts` states the rule.
+    // the module doc of `packages/design/src/components/focus-place.ts` states the rule.
     if (appliedRouteItem.current !== routeItemKey) {
       appliedRouteItem.current = routeItemKey;
       if (!routeItemBesideDocument) selectItem(routeItemId);
@@ -735,7 +736,7 @@ export function useMarginSheet(
     showMarginItem,
   ]);
   // Reports the address's card to Details once the margin holds it; see the module doc of
-  // `components/focus-place.ts`.
+  // `packages/design/src/components/focus-place.ts`.
   const landedCard =
     routeItemBesideDocument &&
     routeItemKey !== undefined &&

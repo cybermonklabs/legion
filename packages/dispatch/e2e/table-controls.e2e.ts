@@ -7668,11 +7668,11 @@ test("with the agent list refilling from the start, the project List still says 
 // last near the top of the list and the box scrolled to its end, so neither is drawn, Take out of
 // epic lands the focus on a checkbox while the box stands at 306 to 706 (its style height 400 px),
 // and one frame later the box stands at 306 to 736 (430 px): its bottom edge moves 30 px after the
-// landing. `fitHeight` (components/table-layout.ts:424-434, through `boxHeightNow` at :393-420,
-// called from IssuesTable.tsx:371) writes the height while main's foot still holds 100 px of room
-// for the bar, so the floor it writes is not the height the box keeps, and the foot's pass then has
-// `measure` write 430. At 53f87411 nothing writes the box's style and it stands at 306 to 736
-// throughout (infra-3135-l-b5-v65cm, infra-3135-l-b1b-9zdsr).
+// landing. `fitHeight` (packages/design/src/components/table-layout.ts:424-434, through
+// `boxHeightNow` at :393-420, called from IssuesTable.tsx:371) writes the height while main's foot
+// still holds 100 px of room for the bar, so the floor it writes is not the height the box keeps,
+// and the foot's pass then has `measure` write 430. At 53f87411 nothing writes the box's style and
+// it stands at 306 to 736 throughout (infra-3135-l-b5-v65cm, infra-3135-l-b1b-9zdsr).
 // Round 31 (the tester's), from the finding of INFRA-6245's implementer
 // (dispatch://INFRA-6245/comment/1825cbc1-b36c-43a9-93a5-47da1a940997): the row must also fail when
 // nothing lands. Rows below the marked ones stand in sight, so the design's place rule ("else the

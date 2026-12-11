@@ -332,13 +332,13 @@ test("a status change whose answer is lost survives a reload, lands once, and th
 
 // A late write that lands by itself is no press of the reader's: with nothing armed, the going of
 // its Stop trying while that control holds the keyboard focus is answered as the page answered it
-// before it had any hand-off (`components/focus-place.ts`), so the focus stays on the page's body
-// and nothing scrolls. Dispatch answers the status change `503` until the row admits it, so it
-// goes late and the shell offers Stop trying, which the reader reaches as a keyboard reader does,
-// from a control of the page and with no pointer press: the indicator notes that focus, and where
-// it came from. An indicator that handed the focus on as Stop trying went would move it, as the
-// write landed, to the control it had come from, the header's Status (`headerStatus`). The body is
-// read again two frames later, so a late move fails the row too.
+// before it had any hand-off (`packages/design/src/components/focus-place.ts`), so the focus stays
+// on the page's body and nothing scrolls. Dispatch answers the status change `503` until the row
+// admits it, so it goes late and the shell offers Stop trying, which the reader reaches as a
+// keyboard reader does, from a control of the page and with no pointer press: the indicator notes
+// that focus, and where it came from. An indicator that handed the focus on as Stop trying went
+// would move it, as the write landed, to the control it had come from, the header's Status
+// (`headerStatus`). The body is read again two frames later, so a late move fails the row too.
 // SLOW(>=2s): the store waits a second between attempts (`Retry-After: 1`) on the page's clock,
 // which runs at the wall clock's pace around the jump past the deadline, so the first attempt
 // after `admit` reaches Dispatch about a second later.

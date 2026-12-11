@@ -187,7 +187,7 @@ export interface AskAnswerForm {
    *  answer offers away in the render last drawn, so Ask back instead leaves under the reader's
    *  own press. Held in a ref written at each render of the form's host, as `closedByReader` is,
    *  for that button's hand-off (`AskBody`'s `focusAskBackInstead`); the module doc of
-   *  `components/focus-place.ts` states the rule. */
+   *  `packages/design/src/components/focus-place.ts` states the rule. */
   readonly askedBack: { readonly current: boolean };
   /** Whether the reader's own act closes the form in the render last drawn: this card recorded
    *  their answer (`completed` is the ask it answered, or, for an answer that landed with no
@@ -195,7 +195,7 @@ export interface AskAnswerForm {
    *  written at each render of the form's host, which outlives a body the card draws anew for
    *  the record, so the form's going reads the render that takes it away. The form's own hand-off
    *  keeps such a close's landing (`useAnswerFormFocus`); the module doc of
-   *  `components/focus-place.ts` states the rule. */
+   *  `packages/design/src/components/focus-place.ts` states the rule. */
   readonly closedByReader: { readonly current: boolean };
   /** The settled ask whose record stands in place of the form, or null while the form is drawn. */
   readonly completed: AskWithTrees | null;
@@ -247,7 +247,7 @@ export interface AskAnswerForm {
    *  true once for the reader's own submit that offered the choice, and false once that landing
    *  is spent or the reader acted again (`useFocusGrant`), so the choice the form keeps, drawn
    *  again later - the ask closed and reopened elsewhere - takes none. The module doc of
-   *  `components/focus-place.ts` states the rule. */
+   *  `packages/design/src/components/focus-place.ts` states the rule. */
   readonly takeChoiceFocus: () => boolean;
   /** Whether the press that the kept refusal answers gives its focus to this form, whose root is
    *  the one given: true once, and only for this form or a form drawn in its place. */

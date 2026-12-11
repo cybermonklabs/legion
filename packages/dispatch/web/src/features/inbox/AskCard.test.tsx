@@ -2076,8 +2076,8 @@ test("an answer to an ask block outside an Inbox hands the focus to the form's n
 // Ask back instead, pressed by the reader outside an Inbox, sends their question back, and the
 // choice leaves with the button once it lands: that going is the reader's own act, so the focus
 // the button held lands on the form's nearest focusable ancestor, here the shell's main content,
-// as an answer of theirs does (`askedBack`; the module doc of `components/focus-place.ts` states
-// the rule).
+// as an answer of theirs does (`askedBack`; the module doc of
+// `packages/design/src/components/focus-place.ts` states the rule).
 test("Ask back instead outside an Inbox, pressed by the reader, hands the focus to the form's nearest focusable ancestor once their question back lands", async () => {
   const user = userEvent.setup();
   const open = answeredAsk({ answer: null, state: "open" });
@@ -2109,7 +2109,7 @@ test("Ask back instead outside an Inbox, pressed by the reader, hands the focus 
 // refreshes every read as it lands, so the read can draw the record before the write is done.
 // The answer is spent once its record is drawn. Reopened elsewhere, the ask draws the form again,
 // and somebody else's answer that closes it is no act of the reader's: the focus stays on the
-// body. The module doc of `components/focus-place.ts` states the rule.
+// body. The module doc of `packages/design/src/components/focus-place.ts` states the rule.
 test("an answer outside an Inbox that lands with no answer to give lands the focus as the ask is read again, and a later close of the form drawn again leaves it on the body", async () => {
   const user = userEvent.setup();
   const open = answeredAsk({ answer: null, state: "open" });

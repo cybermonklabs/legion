@@ -89,7 +89,8 @@ interface CommentsTabProps {
  *  action waits on its send, it says so. A compose request, its live arrival, or an explicit reader
  *  opening grants its first autofocus (`composeFocus`). It waits until the composer is on screen:
  *  a compose can mount before the compact sheet, rail or Comments tab opens. Later openings keep
- *  the composer's autofocus-once state. See the module doc of `components/focus-place.ts`. */
+ *  the composer's autofocus-once state. See the module doc of
+ *  `packages/design/src/components/focus-place.ts`. */
 export function MarginComposerSlot({
   composer,
   hidden,

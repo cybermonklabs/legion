@@ -340,7 +340,8 @@ export function AskBody({
   // Where the focus goes as the form changes under it: off a vanishing form or a control that
   // disables itself under the reader's focus, and back to the pressed control after a refusal of
   // the form (`useAnswerFormFocus`). A close of the reader's own keeps its landing
-  // (`closedByReader`); the module doc of `components/focus-place.ts` states the rule.
+  // (`closedByReader`); the module doc of `packages/design/src/components/focus-place.ts` states
+  // the rule.
   const [formRef, trackForm] = useAnswerFormFocus({
     closedByReader,
     formRefusal,
@@ -367,7 +368,7 @@ export function AskBody({
   // refusing after the clarification lands; a focus the button still holds then goes where the
   // form's own hand-off puts it (`handOffFocus`), with the landing of the reader's own act where
   // their question back took the button away (`askedBack`); the module doc of
-  // `components/focus-place.ts` states the rule.
+  // `packages/design/src/components/focus-place.ts` states the rule.
   const focusedChoice = useRef<HTMLButtonElement | null>(null);
   const focusAskBackInstead = useCallback(
     (button: HTMLButtonElement | null) => {

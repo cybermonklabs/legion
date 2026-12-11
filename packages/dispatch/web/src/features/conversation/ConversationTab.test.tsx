@@ -1742,7 +1742,7 @@ test("at a desktop width, another comment's Reply redirects onto the one whose r
 // issue page choice draws today's page anew - shows it again, with its draft and its refusal
 // (`useHeldReplyTo`). The Reply that put the focus in the field ended long before, so the reply
 // drawn again takes none and the focus stays on the body; the reader's next Reply takes it. The
-// module doc of `components/focus-place.ts` states the rule.
+// module doc of `packages/design/src/components/focus-place.ts` states the rule.
 test("a refused reply the Conversation draws again as it mounts takes no focus, and the reader's next Reply does", async () => {
   const user = userEvent.setup();
   const restoreViewport = stubViewport(DESKTOP_WIDTH);

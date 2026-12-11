@@ -2393,11 +2393,12 @@ const RESTING_FILL_FRAMES = 20;
 
 /** The fill **Filter**'s trigger in `bar` rests on, read with the pointer off it. A trigger drawn
  *  quiet, as one that lost its tint is, takes the hover fill under the pointer
- *  (`web/src/components/bar-look.tsx`), so the pointer leaves it before the fill is read: it moves
- *  to the window's corner, as `expectBarDesign`'s `toRest` moves it. Every button fades its fill
- *  over 150 ms (`web/src/styles.css`), so the fill is taken once the trigger's own transitions have
- *  ended and two frames running read the same fill with no transition on it. A fill that does not
- *  hold within `RESTING_FILL_FRAMES` frames fails, naming `where` and the fills it read. */
+ *  (`packages/design/src/components/bar-look.tsx`), so the pointer leaves it before the fill is
+ *  read: it moves to the window's corner, as `expectBarDesign`'s `toRest` moves it. Every button
+ *  fades its fill over 150 ms (`web/src/styles.css`), so the fill is taken once the trigger's own
+ *  transitions have ended and two frames running read the same fill with no transition on it. A
+ *  fill that does not hold within `RESTING_FILL_FRAMES` frames fails, naming `where` and the fills
+ *  it read. */
 async function restingTriggerFill(page: Page, bar: Locator, where: string): Promise<string> {
   const viewport = page.viewportSize();
   if (viewport === null) {

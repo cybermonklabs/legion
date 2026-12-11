@@ -1150,7 +1150,7 @@ test("a box mounted again over a refused reply retried keeps the reader's own li
 // tab's page choice drawing the page anew - shows it aimed at its row with its draft and its
 // refusal, and takes no focus for it (`OutlineWriter.replyKept`): the Reply that put the caret in
 // the box has ended. The reader's next Reply puts the caret back. The module doc of
-// `components/focus-place.ts` states the rule.
+// `packages/design/src/components/focus-place.ts` states the rule.
 test("a box mounted again over a refused reply takes no focus, and the reader's next Reply does", async () => {
   const user = userEvent.setup();
   stub(
@@ -1589,7 +1589,7 @@ test("under a view a sent write leaves no landing and gives the focus back where
 });
 
 // Holds the view's send across a focus move; the module doc of
-// `components/focus-place.ts` states the rule.
+// `packages/design/src/components/focus-place.ts` states the rule.
 test("under a view a send leaves the focus where the reader moved during the send", async () => {
   const user = userEvent.setup();
   const sent = Promise.withResolvers<CommentWithTrees>();

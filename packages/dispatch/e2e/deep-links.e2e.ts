@@ -1292,7 +1292,7 @@ test("a past version's comment link marks its quote where the answer carried no 
 
 // @webkit: Exercises "Delayed margin disclosures" in README.md's Playwright configuration.
 // Holds the document's comments through the reader's Close and Tab, then reads the sheet and
-// focus; see the module doc of `components/focus-place.ts`.
+// focus; see the module doc of `packages/design/src/components/focus-place.ts`.
 // SLOW(>=2s): seeds a project document and comment, holds its read through a Close and Tab, then waits for the marked card.
 test("a document item that reaches the phone's review sheet after the reader's first act leaves the sheet closed and preserves the focus @webkit", async ({
   browser,

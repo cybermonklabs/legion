@@ -359,7 +359,7 @@ function askRow(id: string): string {
 }
 
 // The key ends the address landing before the view is replaced;
-// see the module doc of `components/focus-place.ts`.
+// see the module doc of `packages/design/src/components/focus-place.ts`.
 test("`j` on a row of the Decisions view ends the landing before the outline's missing-comment line replaces it", async () => {
   spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
   const commentsOut = Promise.withResolvers<Comment[]>();
@@ -388,7 +388,7 @@ test("`j` on a row of the Decisions view ends the landing before the outline's m
 });
 
 // Retry does not start the followed address's landing again when the outline replaces the view;
-// see the module doc of `components/focus-place.ts`.
+// see the module doc of `packages/design/src/components/focus-place.ts`.
 test("Enter on the Decisions view's Retry does not restart the address landing on the outline's missing-comment line", async () => {
   const decisionsOut = Promise.withResolvers<IssueDecisions>();
   spyOn(api, "getIssueDecisions")

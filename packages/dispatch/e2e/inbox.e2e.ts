@@ -2015,7 +2015,7 @@ test("on a phone a question is asked back, another snoozed and a third declined 
 });
 
 // @webkit: The Playwright configuration's focused-control-removal clause covers Un-snooze going
-// below; the doc of `components/focus-place.ts` states the hand-off rule.
+// below; the doc of `packages/design/src/components/focus-place.ts` states the hand-off rule.
 // SLOW(>=2s): seed an agent and a snoozed ask, receive its unsnooze, then show another tab's sidebar.
 test("a chip clicked with nothing taken off hands no focus on when a narrowing from another tab takes the chip away after a live update left the focus on the body @webkit", async ({
   browser,
