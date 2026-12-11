@@ -15,6 +15,8 @@ body: |-
     stays committed while the prepared listing waits for stream delivery. The read pages from the
     record's sequence to the log's current end in 200-event pages, then selects no status change
     above the listing's sequence.
+    A held boot or retry listing whose complete read of a closed child's events after its record
+    shows no status change, only comments, messages or edits, keeps the close and the parent's work.
     Comments, messages and claims can also leave an in-workflow record behind, so each such issue
     can require that paged walk at boot or retry. A person's proven status move still applies after
     the wait, including a move away from and back to the last observed Dispatch status; a later

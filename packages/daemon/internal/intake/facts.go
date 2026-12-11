@@ -1140,14 +1140,24 @@ type ReadingSource struct {
 	// never see. A held listing builds its source from its own read after LinksAfter, so its
 	// change stands above that sequence.
 	Change *StatusChange
+	// NoStatusChange certifies that Change is nil because the events read cover the whole
+	// interval (LinksAfter, Reading.Seq] and none of them changed the status: each was a comment,
+	// a message or an edit. Only the daemon's reader sets it (its readingSource), after the log
+	// reached Reading.Seq, every event of the interval decoded, none named unreadable links and
+	// its last issue event, where it holds one, showed the reading's status. The workflow then
+	// keeps a committed close as it keeps one over a consumed change (workflow's consumedReading).
+	// A nil Change without it, as a failed, partial or absent read leaves, proves nothing. Like
+	// the rest of the source it lives in memory and is never stored or sent.
+	NoStatusChange bool
 }
 
 // ControllerTick is the daemon's periodic wake for the project's controller, applied as a
 // synthetic fact every `controller_wake_interval_seconds` and never decoded from an event. Three
 // handlers act on it, in the order the daemon wires them (the workflow runtime's openWorkflow):
 // blockers.Mirror writes what the tick's own Dispatch read saw. The workflow records each closed
-// member's reading whose source proves a consumed change, its own non-todo phase echo, or the exact
-// next-change todo witness (workflow.Engine.keepClosedReadings), then runs its status repair
+// member's reading whose source proves a consumed change, a certified interval with no status
+// change after the record (ReadingSource.NoStatusChange), its own non-todo phase echo, or the
+// exact next-change todo witness (workflow.Engine.keepClosedReadings), then runs its status repair
 // (workflow.Engine.correctStatuses). Admission decides whether to wake the controller
 // (admit.Admission.wakeController and its callers).
 type ControllerTick struct {

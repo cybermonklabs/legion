@@ -325,11 +325,12 @@ func (p *closeProjection) sourceLinks(ctx context.Context, tx pgx.Tx, prepared p
 		return err
 	}
 	// A consumption-scope probe starts from the committed close; selection starts from its
-	// projected close. Both use the same source actor and todo witness order as consumption.
+	// projected close. Both use the same proof (provenSource), consumption (consumedReading), source
+	// actor and todo witness order as consumption, so a certified interval with no status change
+	// collects the coverage of its reading's links as a consumed change does.
 	reading, change := source.Reading, source.Change
 	if issue.Phase != phase.Done || !record.ClosedMemberReading(*issue, reading.Status, reading.Seq) ||
-		reading.Key != issue.Key || source.LinksAfter > issue.LastDispatchSeq || change == nil ||
-		!change.Changed || change.Seq <= 0 || change.Seq > reading.Seq {
+		reading.Key != issue.Key || source.LinksAfter > issue.LastDispatchSeq || !provenSource(*source) {
 		return nil
 	}
 	if reading.ResolvedRepo != "" && !p.engine.sameRepository(issue.Repo, reading.ResolvedRepo) {
@@ -342,7 +343,11 @@ func (p *closeProjection) sourceLinks(ctx context.Context, tx pgx.Tx, prepared p
 	if ownMirror(mirrors, issue.Key).Seq > reading.Seq {
 		return nil
 	}
-	if !consumedSource(*issue, *change) {
+	if !consumedReading(*issue, *source) {
+		// A certified interval proves only a consumed reading.
+		if change == nil {
+			return nil
+		}
 		if reading.Status == "todo" {
 			id, err := p.engine.markedTodoWitness(ctx, tx, *issue, *change)
 			if err != nil || id == nil {

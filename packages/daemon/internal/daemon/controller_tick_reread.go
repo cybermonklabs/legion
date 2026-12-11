@@ -312,8 +312,9 @@ func (w *workflowRuntime) readBlocker(ctx context.Context, key string, readings 
 // change at or below its sequence (intake.NewestStatusChange). It reads the issue's Dispatch log
 // outside any intake transaction (intake.ReadingSource), once per selected issue and never for
 // other readings. The workflow judges each source again in the tick's transaction
-// (keepClosedReadings). It keeps committed done only for a consumed change, its own non-todo phase
-// echo, or the exact witness of the issue's own next-change todo.
+// (keepClosedReadings). It keeps committed done only for a consumed change, a certified interval
+// with no status change after the record (intake.ReadingSource.NoStatusChange), its own non-todo
+// phase echo, or the exact witness of the issue's own next-change todo.
 //
 // The read is of the issue's whole log, from sequence 0 through its current end, paged by the
 // client (dispatch.Client.EventsAfter), unlike the boot listing's read after the record's applied
@@ -407,7 +408,9 @@ func (w *workflowRuntime) readCloseSource(ctx context.Context, recorded record.I
 // keeps its own links. Decoding grants no actor or movement authority. It returns an error, and
 // the reading then carries no source, where the log ends before reading.Seq, where an event in
 // that range cannot be decoded or names links that cannot be read, and where the log's status at
-// reading.Seq is not the reading's status.
+// reading.Seq is not the reading's status. Only once every check has passed does a nil change
+// certify that the complete interval (after, reading.Seq] holds no status change
+// (intake.ReadingSource.NoStatusChange); a failed read certifies nothing.
 func (w *workflowRuntime) readingSource(reading intake.DispatchIssue, after int64, events []json.RawMessage) (*intake.ReadingSource, error) {
 	change, err := intake.NewestStatusChange(events, reading.Seq)
 	if err != nil {
@@ -450,5 +453,5 @@ func (w *workflowRuntime) readingSource(reading intake.DispatchIssue, after int6
 	if status != "" && status != reading.Status {
 		return nil, fmt.Errorf("the bounded event log of %s shows %s, not the reading's %s", reading.Key, status, reading.Status)
 	}
-	return &intake.ReadingSource{Reading: reading, LinksAfter: after, Change: change}, nil
+	return &intake.ReadingSource{Reading: reading, LinksAfter: after, Change: change, NoStatusChange: change == nil}, nil
 }

@@ -238,6 +238,7 @@ The engine takes that proof as a move only while `0 < StatusMoveSeq <= Seq` (wor
 The deciding transaction also reads the current record, and `statusMoved` refuses the proof once that record has applied the event at `StatusMoveSeq` (`Outdates(EventSeq, StatusMoveSeq)`).
 So a retry prepared from an older record replays no move that the consumer applied while the retry read the log, however new the listing.
 A comment, message, ordinary edit, same-status write or future move supplies no authority; another session's round trip keeps its existing behavior.
+A held listing of a closed member whose read after the record finds no status change at all, only comments, messages or edits, keeps the close: the read certifies that interval, and the workflow records the reading with done kept before admission's pass (`keepClosedReading`), so a comment or an edit alone does not stop the running parent.
 Decoded ordinary events, route-confirmed own writes and requester/person attribution are unchanged.
 
 The `equal-sequence-todo` run seeds C closed as a tree of its own under R.
@@ -325,7 +326,7 @@ The script prints `parent waits e2e: PASS` only after all twenty-four fresh-brok
 
 ## Negative controls
 
-Twenty negative controls cover these rules.
+Twenty-one negative controls cover these rules.
 Each changes the daemon alone and keeps every test unchanged.
 Each must exit nonzero at the assertion named below, after the setup milestones named with it; a nonzero exit at compilation, in setup, in a wait or at an earlier assertion is not the catch, and neither is a pass.
 CI runs the script unchanged and runs none of these controls.
@@ -369,7 +370,7 @@ Ten run the whole script, and the run named is the first to fail:
 - Admission has no event fence for re-admission: `&& !stored.Outdates(record.EventSeq, summary.Seq)` is removed from `applyListed`'s re-admission condition (`internal/admit/admit.go`).
   The `equal-sequence-todo` run fails at its child-state assertion starting `equal-sequence todo listing re-admitted the committed close of own-tree child`, which precedes `parentKeeps`, so its failure proves no parent task or slot loss.
 
-Ten run one test alone, on a fresh broker:
+Eleven run one test alone, on a fresh broker:
 
 - The read gate: `listedWrite` (`internal/daemon/listed_writes.go`) loses `inWorkflow := record.InWorkflow(recorded)`, `if !inWorkflow && listed.Status == recorded.Status {` becomes `if listed.Status == recorded.Status {`, and `if !inWorkflow && (recorded.Phase != phase.Done || recorded.Status != record.DoneStatus) {` becomes `if recorded.Phase != phase.Done || recorded.Status != record.DoneStatus {`, so a status-equal listing gets no source.
   Run `TestAHeldBootListingReleasedAfterACloseSourceOutageEndsTheWaitLive`.
@@ -397,6 +398,10 @@ Ten run one test alone, on a fresh broker:
   Run `TestARetryListingEditDoesNotReplayAPersonsAppliedMove` (`internal/daemon/boot_listing_write_test.go`, below), not a run of `parent-waits.sh`, with the native PostgreSQL and NATS server its unchanged run uses (`LEGION_TEST_PG_DSN`, `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`).
   It must fail at its final assertion, starting `the retry's title edit at 5 replayed the already-applied person round trip at 4 over a newer close`.
 
+- The certified interval with no status change: in `provenSource` (`internal/workflow/stale_todo.go`), `return source.NoStatusChange` becomes `return false`, so a source whose complete read after the record holds no status change proves nothing again.
+  Run `TestAHeldBootListingOfAnEditOnlyReadingOfAClosedChildKeepsTheParentsWork` (`internal/daemon/held_listing_no_status_change_test.go`, below), not a run of `parent-waits.sh`, with the native PostgreSQL and NATS server its unchanged run uses (`LEGION_TEST_PG_DSN`, `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`).
+  It must pass its premises, the Dispatch consumer behind the stream's end and the parent's confirmed work, then fail at its parent assertion, starting `the held boot listing's edit-only reading of its closed child interrupted the parent's work`.
+
 - The four todo controls under "Mirror-only readings of a closed member" below.
 
 For an isolated live control, in a subshell at the repository root set `set -euo pipefail` and `root=$PWD`, source `scripts/e2e/lib/live-daemon-proof.sh`, then call `live_daemon_proof LABEL SLUG TEST EVIDENCE`.
@@ -421,6 +426,14 @@ The same file's `TestABootListingOfAClosedChildReadsAcrossAnEventPageBoundary` h
 In its first case, 200 title edits fill the first page, and the daemon's change to `testing` at 202 must keep the committed `done`.
 In its second case, 200 title edits come before the person's changes to `in_progress` at 203 and back to `testing` at 204, and the child must take `testing`.
 
+`TestAHeldBootListingOfAnEditOnlyReadingOfAClosedChildKeepsTheParentsWork`, in `internal/daemon/held_listing_no_status_change_test.go`, holds the certified interval with no status change.
+No run of `parent-waits.sh` holds it.
+In that test, the boot's listing is held behind a Dispatch envelope the consumer has not taken.
+The closed child's record observed `testing` at 2, and the listing shows `testing` at 3 after a person's title edit.
+The listing's read of the child's event log after its record finds no status change, so the workflow records the reading with the close kept before admission's pass.
+The parent must keep its phase, phase entry, slot and confirmed task, with no retirement of that task queued.
+The child must keep its close with Dispatch's `testing` at 3.
+
 ## Mirror-only readings of a closed member
 
 The controller's event-log recovery runs for a recorded member with committed status `done` whose real mirror-only reading shows a status in the workflow, or one it does not know, at observation sequence V strictly above the record's LastDispatchSeq (`record.ClosedMemberReading`).
@@ -433,6 +446,10 @@ A real checks close prepares the same source for its own member before the closi
 In the deciding transaction, `keepClosedReading` re-reads the current record and L, its LastDispatchSeq.
 The consumed-source branch runs first: a decoded actual change with `0 < S <= L` is already consumed, as `record.Issue.Outdates(EventSeq, S)` and workflow's `statusMoved` define it.
 While the record remains a done/done member, the reading keeps that decision without an identity the native sweep may have retired.
+A complete read whose interval after the record holds no status change at all is consumed too (`consumedReading`).
+Only the daemon's reader certifies such an interval (`intake.ReadingSource.NoStatusChange`), and only after the log reaches V, every event of the interval decodes, no event names unreadable links and the interval's last issue event shows the reading's status.
+The workflow keeps done for a certified interval while the record is a done/done member and the read's L is at or below the current one, and it collects the coverage of the reading's links as it does for a consumed change.
+A nil change without that certification, which a failed, partial or absent read leaves, proves nothing and holds the parent.
 For `S > L`, a status other than todo keeps the close only for the daemon's own phase echo (`echoUnderClose`), and any other source of it is a reopen.
 For a todo, the positive witness instead requires the newest change's exact WriteID, a kept identity of this same issue, `ReadSeq < S`, and `MatchedSeq == 0` or `MatchedSeq == S`, with current phase done, status done and NextChange zero.
 Anything missing, failed or inconclusive leaves the mirror row ahead and holds the parent, including a fresh person's todo and a route's unmarked todo.
@@ -483,7 +500,7 @@ The four todo controls run on separate fresh brokers, with no test changes:
   Run the same rerun-before-apply test.
   It must fail at the same parent-work assertion; the test requires the actual earlier unmatched identity before it sends the rerun.
 
-- Remove only the `if consumedSource(*issue, *change) { … }` arm in `keepClosedReading`.
+- Remove only the `if consumedReading(*issue, source) { … }` arm in `keepClosedReading`.
   Run `TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive`.
   It must pass the initial exact-source and native-delivery assertions, retire the identity through the native sweep, append the non-status comment and commit the new actual reading (`native identity sweep complete, then a non-status comment advanced V`), then fail at the parent-work assertion beginning `a comment after the native identity sweep interrupted its parent's work`.
 

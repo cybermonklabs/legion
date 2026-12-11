@@ -18,9 +18,10 @@ import (
 // after the selector's read-only transaction has ended. reading, when non-nil, is an original
 // ListedIssue or ObservedIssue, never a row reconstructed from the mirror. Otherwise the reader
 // fetches IssueRow. One EventsAfter(recorded.Key, 0) walk must establish the newest positive
-// status change at or below V and every link change in (recorded.LastDispatchSeq, V], even for a
-// detail with known links. An unreadable link or incomplete history returns an error. LinksAfter
-// names that recorded sequence. The callback grants no movement or person-confirmation authority.
+// status change at or below V, or explicitly certify a complete interval with no status change,
+// and every link change in (recorded.LastDispatchSeq, V], even for a detail with known links.
+// An unreadable link or incomplete history returns an error. LinksAfter names that recorded
+// sequence. The callback grants no movement or person-confirmation authority.
 // The daemon supplies this reader using its ordinary source and link recovery helpers.
 type CloseSourceReader func(ctx context.Context, recorded record.Issue, reading *intake.DispatchIssue) (*intake.ReadingSource, error)
 
@@ -349,9 +350,8 @@ func (e *Engine) closeSourceScope(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 func (e *Engine) validCloseSource(ctx context.Context, tx pgx.Tx, issue record.Issue, source intake.ReadingSource) (bool, error) {
-	reading, change := source.Reading, source.Change
-	if reading.Key != issue.Key || source.LinksAfter > issue.LastDispatchSeq || !issue.Behind(reading.Seq) ||
-		change == nil || !change.Changed || change.Seq <= 0 || change.Seq > reading.Seq ||
+	reading := source.Reading
+	if reading.Key != issue.Key || source.LinksAfter > issue.LastDispatchSeq || !issue.Behind(reading.Seq) || !provenSource(source) ||
 		reading.ResolvedRepo != "" && !e.sameRepository(issue.Repo, reading.ResolvedRepo) {
 		return false, nil
 	}

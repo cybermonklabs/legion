@@ -80,10 +80,13 @@ func (e *Engine) KeepListedClosedReadings(ctx context.Context, tx pgx.Tx, source
 // a held listing's (KeepListedClosedReadings), so its lines name no route.
 // The reading stands at V and its newest status change at S. The record must still be a closed
 // member behind V (record.ClosedMemberReading), with no gap in prepared link coverage.
-// A mirror past V makes the reading stale. An absent, unchanged, zero or future change is
-// inconclusive. Neither case records anything.
+// A mirror past V makes the reading stale, and a source that proves nothing (provenSource) is
+// inconclusive: neither records anything. A nil Change alone proves nothing; only the reader's
+// certification of a complete interval with no status change does.
 //
-// A consumed source (S at or below the record's sequence) keeps committed done (consumedSource).
+// A consumed source keeps committed done (consumedReading): S at or below the record's sequence
+// (consumedSource), or a certified interval (LinksAfter, V] with no status change, whose newest
+// status change is then at or below that sequence too.
 // Above that sequence, todo needs the exact next-change witness (markedTodoWitness).
 // A non-todo status keeps done only for the daemon's own phase echo (echoUnderClose).
 // Every other newer non-todo status is a reopen that holds the parent.
@@ -115,15 +118,15 @@ func (e *Engine) keepClosedReading(ctx context.Context, tx pgx.Tx, key string, s
 		e.warnOnCommit(ctx, staleReadingLine, "issue", key, "seq", reading.Seq, "mirror_seq", mirror.Seq)
 		return nil
 	}
-	if change == nil || !change.Changed || change.Seq <= 0 || change.Seq > reading.Seq {
-		line := unprovenReadingLine
-		if reading.Status == "todo" {
-			line = unprovenTodoLine
-		}
-		e.warnOnCommit(ctx, line, "issue", key, "seq", reading.Seq, "recorded", issue.LastDispatchSeq, "reason", "no status change at or below the reading")
+	unproven := unprovenReadingLine
+	if reading.Status == "todo" {
+		unproven = unprovenTodoLine
+	}
+	if !provenSource(source) {
+		e.warnOnCommit(ctx, unproven, "issue", key, "seq", reading.Seq, "recorded", issue.LastDispatchSeq, "reason", "no status change at or below the reading")
 		return nil
 	}
-	if consumedSource(*issue, *change) {
+	if consumedReading(*issue, source) {
 		if kept, err := e.recordClosedSource(ctx, tx, *issue, source); err != nil || !kept {
 			return err
 		}
@@ -131,7 +134,16 @@ func (e *Engine) keepClosedReading(ctx context.Context, tx pgx.Tx, key string, s
 		if reading.Status == "todo" {
 			line = consumedTodoKeptLine
 		}
-		e.logOnCommit(ctx, line, "issue", key, "seq", reading.Seq, "source_seq", change.Seq, "recorded", issue.LastDispatchSeq)
+		attrs := []any{"issue", key, "seq", reading.Seq}
+		if change != nil {
+			attrs = append(attrs, "source_seq", change.Seq)
+		}
+		e.logOnCommit(ctx, line, append(attrs, "recorded", issue.LastDispatchSeq)...)
+		return nil
+	}
+	if change == nil {
+		e.warnOnCommit(ctx, unproven, "issue", key, "seq", reading.Seq, "recorded", issue.LastDispatchSeq,
+			"reason", "a certified interval with no status change keeps only a record at phase done")
 		return nil
 	}
 	if reading.Status != "todo" {
@@ -179,6 +191,32 @@ func (e *Engine) keepClosedReading(ctx context.Context, tx pgx.Tx, key string, s
 // named is spent all the same.
 func consumedSource(issue record.Issue, change intake.StatusChange) bool {
 	return issue.Outdates(record.EventSeq, change.Seq) && issue.Phase == phase.Done && issue.Status == record.DoneStatus
+}
+
+// provenSource says whether source proves the newest status change at or below its reading at V:
+// an actual status change S with 0 < S <= V, or, with no change, the reader's certification that
+// the complete interval (LinksAfter, V] holds no status change (intake.ReadingSource.NoStatusChange).
+// A nil Change without that certification proves nothing. keepClosedReading, validCloseSource and
+// closeProjection.sourceLinks each refuse a source this refuses.
+func provenSource(source intake.ReadingSource) bool {
+	if change := source.Change; change != nil {
+		return change.Changed && change.Seq > 0 && change.Seq <= source.Reading.Seq
+	}
+	return source.NoStatusChange
+}
+
+// consumedReading says whether source, a proven source of a reading of issue (provenSource), shows
+// no status action the record has not taken, read in the transaction that decides: its change is
+// consumed (consumedSource), or it certifies no status change in (LinksAfter, V] with LinksAfter at
+// or below the record's applied sequence, while issue stands at phase done with the status done.
+// Every event after the record's sequence up to the reading is then a comment, a message or an
+// edit, so the record keeps the decision it already made. No endpoint, actor or empty read stands
+// in for the certification.
+func consumedReading(issue record.Issue, source intake.ReadingSource) bool {
+	if source.Change != nil {
+		return consumedSource(issue, *source.Change)
+	}
+	return source.NoStatusChange && source.LinksAfter <= issue.LastDispatchSeq && issue.Phase == phase.Done && issue.Status == record.DoneStatus
 }
 
 // markedTodoWitness is the identity that proves change, a status change of issue's event log past
