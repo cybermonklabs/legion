@@ -794,39 +794,65 @@ func judgeKeyRefusal(name, reason string) string {
 	return "the model judge refused this request: " + name + ": " + record.Sanitize(reason, record.MaxReasonRunes-len(name)-len(end)-40) + end
 }
 
+// admitScopedKey is the first refusal of the stages of scopedKeyAdmission, run in their order:
+// whether who's decision of k, a scoped key, may be written or stand under f's set for requester.
 func (m *Machine) admitScopedKey(k KeyDecisionState, who decider, f keyedFacts, requester policy.Requester) error {
-	actor, read := f.actors[k.Name]
-	if !read || actor.actor != who.actor() {
-		return errKeyRetry
-	}
-	if actor.err != nil {
-		return actor.err
-	}
-	if f.restricted {
-		return &policyDenial{name: k.Name, reason: policy.ReasonRestrictedMember}
-	}
-	g := requestedOfKey(k)
-	if err := currentPolicyAdmits([]requestedSecret{g}, f.set, requester, who, k.Approver, k.LifetimeSeconds); err != nil {
-		return err
-	}
-	served, ok := f.set.Secrets[k.Name]
-	if !ok {
-		return noLongerServed(k.Name)
-	}
-	if !m.sourceRule().counts(k.Authority.Source, served.Source) {
-		return sourceMoved(k.Name)
-	}
-	if who.isJudge() {
-		if err := judgeStillDecides(f.set, k.Name, k.LifetimeSeconds); err != nil {
+	for _, stage := range m.scopedKeyAdmission(k, who, f, requester) {
+		if err := stage(); err != nil {
 			return err
 		}
 	}
-	if !who.isJudge() {
-		if err := record.CheckDecider(record.KindAgentSecret, k.Approver, "", who.login, m.Groups); err != nil {
-			return err
-		}
+	return nil
+}
+
+// scopedKeyAdmission is the checks of who's decision of k, a scoped key, under f's set for
+// requester, each a stage of its own. The first is what keyedFacts read of Dispatch for k's
+// decider before the transaction: errKeyRetry where f holds another actor's facts, a retry that
+// ends nothing, and otherwise that read's failure or refusal. The others need nothing of that read,
+// so each runs whether or not it failed: the requester restricted, the policy's current admission
+// of k by who (currentPolicyAdmits), k still served from the source its decision froze, the
+// judge's tier and max-grant for a judge's decision (judgeStillDecides) or the person's standing
+// with k's approver (record.CheckDecider), and the target k's profile admits (checkTarget). A
+// decision takes the first refusal (admitScopedKey); the final grant chooses among them all
+// (finalKeyRefusal), so a failed read never hides a refusal of the same key that ends it.
+func (m *Machine) scopedKeyAdmission(k KeyDecisionState, who decider, f keyedFacts, requester policy.Requester) []func() error {
+	return []func() error{
+		func() error {
+			actor, read := f.actors[k.Name]
+			if !read || actor.actor != who.actor() {
+				return errKeyRetry
+			}
+			return actor.err
+		},
+		func() error {
+			if f.restricted {
+				return &policyDenial{name: k.Name, reason: policy.ReasonRestrictedMember}
+			}
+			return nil
+		},
+		func() error {
+			return currentPolicyAdmits([]requestedSecret{requestedOfKey(k)}, f.set, requester, who, k.Approver, k.LifetimeSeconds)
+		},
+		func() error {
+			served, ok := f.set.Secrets[k.Name]
+			if !ok {
+				return noLongerServed(k.Name)
+			}
+			if !m.sourceRule().counts(k.Authority.Source, served.Source) {
+				return sourceMoved(k.Name)
+			}
+			return nil
+		},
+		func() error {
+			if who.isJudge() {
+				return judgeStillDecides(f.set, k.Name, k.LifetimeSeconds)
+			}
+			return record.CheckDecider(record.KindAgentSecret, k.Approver, "", who.login, m.Groups)
+		},
+		func() error {
+			return checkTarget(f.set, []string{k.Name}, k.Authority.Target)
+		},
 	}
-	return checkTarget(f.set, []string{k.Name}, k.Authority.Target)
 }
 
 func requestedOfKey(k KeyDecisionState) requestedSecret {
@@ -1008,10 +1034,11 @@ func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestSt
 // the request asks, under f's set for requester, and whether it ends k's decision
 // (perKeyRefusalEnds); none where k still holds its current authority. It is the one
 // chooseKeyRefusal picks among k's checks, each under f's set: an automatic key's re-check as a
-// release makes it (stillAllowed), a scoped key's admission by the decider who decided it
-// (admitScopedKey), and then for either the reach its decision froze (frozenReachAllowed) and the
-// key's max-grant over that lifetime. So a refusal a later read can lift, such as its approver's
-// stale group read, never hides the same key's refusal that ends its decision.
+// release makes it (stillAllowed), each stage of a scoped key's admission by the decider who
+// decided it (scopedKeyAdmission), and then for either the reach its decision froze
+// (frozenReachAllowed) and the key's max-grant over that lifetime. So a refusal a later read can
+// lift, such as its approver's stale group read or a failed read of Dispatch for its decider, never
+// hides the same key's refusal that ends its decision.
 func (m *Machine) finalKeyRefusal(k KeyDecisionState, lifetime int, f keyedFacts, requester policy.Requester) keyRefusal {
 	actor := ""
 	if k.Decision != policy.Automatic {
@@ -1020,22 +1047,28 @@ func (m *Machine) finalKeyRefusal(k KeyDecisionState, lifetime int, f keyedFacts
 	refusal := func(err error) keyRefusal {
 		return perKeyRefusalEnds(f.set, k.Name, k.Actor, err)
 	}
+	admission := make([]func() keyRefusal, 0, 8)
+	if k.Decision == policy.Automatic {
+		admission = append(admission, func() keyRefusal {
+			return refusal(stillAllowed(f.set, m.sourceRule(), k.Name, k.Authority.Source, k.Decision, "", &lifetime, requester))
+		})
+	} else {
+		for _, stage := range m.scopedKeyAdmission(k, recordedDecider(k.Actor), f, requester) {
+			admission = append(admission, func() keyRefusal { return refusal(stage()) })
+		}
+	}
 	return chooseKeyRefusal(
-		func() keyRefusal {
-			if k.Decision == policy.Automatic {
-				return refusal(stillAllowed(f.set, m.sourceRule(), k.Name, k.Authority.Source, k.Decision, "", &lifetime, requester))
-			}
-			return refusal(m.admitScopedKey(k, recordedDecider(k.Actor), f, requester))
-		},
-		func() keyRefusal {
-			return refusal(frozenReachAllowed(f.set, requestedOfKey(k), actor))
-		},
-		func() keyRefusal {
-			if limit, over := overMaxGrant(f.set, k.Name, &lifetime); over {
-				return refusal(fmt.Errorf("%w: %s now allows grants of at most %s, shorter than this request asks", ErrGrantRequiresLifetime, k.Name, limit))
-			}
-			return keyRefusal{}
-		},
+		append(admission,
+			func() keyRefusal {
+				return refusal(frozenReachAllowed(f.set, requestedOfKey(k), actor))
+			},
+			func() keyRefusal {
+				if limit, over := overMaxGrant(f.set, k.Name, &lifetime); over {
+					return refusal(fmt.Errorf("%w: %s now allows grants of at most %s, shorter than this request asks", ErrGrantRequiresLifetime, k.Name, limit))
+				}
+				return keyRefusal{}
+			},
+		)...,
 	)
 }
 

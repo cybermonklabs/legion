@@ -455,3 +455,78 @@ func TestAWholeRequestGrantWhoseGroupNoLongerListsItsDeciderIsRefusedFirstAndEnd
 		})
 	}
 }
+
+// TestAFailedReadForAKeysDeciderHidesNoRefusalThatEndsItAtTheFinalGrant: before its transaction,
+// the final grant reads Dispatch for each key's decider (keyedFacts). A read that failed is a cause
+// a later read can lift, which pauses the request, but it hides none of the same key's other
+// checks under the policy in force (scopedKeyAdmission). The judge grants DEEL_API_KEY on a request
+// whose reason names a TEAM issue, and SECOND_JUDGED_KEY goes to its person. Then DEEL_API_KEY's
+// judge tier is taken off, and Dispatch stops answering the questions that name no person: the
+// final grant asks one, the judge's check of TEAM (judgeMayDecide), for DEEL_API_KEY. The person's
+// approval of SECOND_JUDGED_KEY is the final grant, and it denies the request for DEEL_API_KEY's
+// tier. Putting the tier back once Dispatch answers again grants nothing. Control: the same failed
+// read with the tier left on pauses the request on that read, and once Dispatch answers, the next
+// final grant grants it.
+func TestAFailedReadForAKeysDeciderHidesNoRefusalThatEndsItAtTheFinalGrant(t *testing.T) {
+	t.Parallel()
+	const tierless = "the decision on DEEL_API_KEY no longer stands: DEEL_API_KEY is not judge tier now"
+	for _, c := range []struct {
+		name string
+		// tierOff is whether DEEL_API_KEY's judge tier is taken off before the final grant.
+		tierOff bool
+	}{
+		{name: "the-judge-tier-taken-off", tierOff: true},
+		{name: "control-no-authority-change"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			m, enr, key := newScopedFixture(t)
+			answerFrom(t, m, judgeRows(publicTeam))
+			r, err := m.Create(t.Context(), enr, signJudgeable(t, m, key, teamProject+"-7: rotate the deploy key", 600, "DEEL_API_KEY", secondJudgeKey), "")
+			if err != nil || r.State != "pending" || r.RecordID == nil {
+				t.Fatalf("Create = %+v, %v; want a pending request", r, err)
+			}
+			keyResult(t, m, keyClaim(t, m, r, "DEEL_API_KEY"), "grant")
+			if _, err := m.HandOverJudgeKeys(t.Context(), *r.RecordID, []string{secondJudgeKey}, "no verdict", false); err != nil {
+				t.Fatal(err)
+			}
+			if c.tierOff {
+				retag(t, m, policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, "deel-v1"))
+			}
+			session, err := m.signInToThePage(t.Context(), otherPerson)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scopes := personScopes(t, m, r, secondJudgeKey)
+			answers := m.Projects
+			m.Projects = failForPerson{inner: answers, person: ""}
+			d, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, scopes, true, session)
+			m.Projects = answers
+			if c.tierOff {
+				if err != nil || d.State != "denied" || d.FinalizeError != nil || d.GrantID != "" || d.Key.Result != "granted" || d.Detail != tierless {
+					t.Fatalf("the last key's approval while the judge's read fails and DEEL_API_KEY's judge tier is off = %+v, %v; want the key granted and the request denied with %q", d, err, tierless)
+				}
+				retag(t, m, judgedDeel())
+				if again, err := m.FinalizeKeyRequest(t.Context(), *r.RecordID); !errors.Is(err, ErrTerminal) || again.GrantID != "" {
+					t.Fatalf("the final grant once the tier is back and Dispatch answers = %+v, %v; want ErrTerminal and no grant", again, err)
+				}
+				if s := keyState(t, m, r); s.State != "denied" || s.DecidedBy != PolicyDeniedActor || s.Detail != tierless {
+					t.Fatalf("the request once the tier is back = %s by %q (%q); want denied by %s with %q", s.State, s.DecidedBy, s.Detail, PolicyDeniedActor, tierless)
+				}
+				if g, events, audits := terminalCounts(t, m, r); g != 0 || events != 1 || audits != 1 {
+					t.Fatalf("terminal rows = %d grants, %d events, %d audits; want one denial and no grant", g, events, audits)
+				}
+				return
+			}
+			if err != nil || d.State != "pending" || d.GrantID != "" || d.Key.Result != "granted" || !errors.Is(d.FinalizeError, ErrProjectAccessUnavailable) {
+				t.Fatalf("the last key's approval while the judge's read fails = %+v, %v; want the key granted and the request pending on %v", d, err, ErrProjectAccessUnavailable)
+			}
+			if g, events, audits := terminalCounts(t, m, r); g != 0 || events != 0 || audits != 0 {
+				t.Fatalf("terminal rows = %d grants, %d events, %d audits; want none while the request waits", g, events, audits)
+			}
+			if again, err := m.FinalizeKeyRequest(t.Context(), *r.RecordID); err != nil || again.State != "granted" || again.GrantID == "" {
+				t.Fatalf("the final grant once Dispatch answers = %+v, %v; want the request granted", again, err)
+			}
+		})
+	}
+}
