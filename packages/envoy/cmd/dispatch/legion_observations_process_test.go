@@ -109,6 +109,8 @@ func TestLegionObservationsProcess(t *testing.T) {
 	primary := observationHistoryWindow{from, to}
 	separate := observationHistoryWindow{from.Add(-2 * time.Hour), from.Add(-time.Hour)}
 	overlap := observationHistoryWindow{from.Add(-time.Microsecond), from.Add(10 * time.Second)}
+	east := time.FixedZone("east", 23*60*60+59*60)
+	west := time.FixedZone("west", -(23*60*60 + 59*60))
 	issue, field, empty, exactIssue, exactField := "HISA-filter", "phase", "", " HISA-raw ", " slot "
 	cases := []observationHistoryCase{
 		{name: "primary", project: "HISA", windows: []observationHistoryWindow{primary}},
@@ -123,6 +125,7 @@ func TestLegionObservationsProcess(t *testing.T) {
 		{name: "overlapping-union", project: "HISA", windows: []observationHistoryWindow{primary, overlap}},
 		{name: "filtered-union", project: "HISA", windows: []observationHistoryWindow{primary, separate}, issue: &issue, field: &field},
 		{name: "project-union", project: "HISA", windows: []observationHistoryWindow{primary, separate}, issue: &empty},
+		{name: "offset-union", project: "HISA", windows: []observationHistoryWindow{{from.In(east), to.In(west)}, {separate.from.In(west), separate.to.In(east)}}},
 		{name: "empty-window", project: "HISA", windows: []observationHistoryWindow{{from, from}}},
 		{name: "empty-comparison", project: "HISA", windows: []observationHistoryWindow{primary, {from, from}}},
 		{name: "no-history", project: "HISE", windows: []observationHistoryWindow{primary}},
@@ -151,6 +154,15 @@ func TestLegionObservationsProcess(t *testing.T) {
 		want := (observationHistoryCase{project: "HISA", windows: []observationHistoryWindow{{from.Add(time.Nanosecond), to}}}).expected(population)
 		if err := compareObservationHistoryPage(body, want, len(want), 1000, 0); err != nil {
 			t.Fatalf("subnanosecond lower bound: %v", err)
+		}
+		equivalent := primary.query()
+		equivalent.Set("from", "2026-10-01T10:00:00.0000000001000Z")
+		equivalent.Set("to", "2026-10-01T10:00:00.0000000001Z")
+		equivalent.Set("compare_from", "2026-10-01T10:00:00.0000000001Z")
+		equivalent.Set("compare_to", "2026-10-01T10:00:00.0000000001000Z")
+		body = proof.request(t, process, version+"-fractional-equivalence", "/api/"+version+"/projects/HISA/legion/observations?"+equivalent.Encode(), asUser(dispatchTestLogin), http.StatusOK, "")
+		if err := compareObservationHistoryPage(body, nil, 0, 1000, 0); err != nil {
+			t.Fatalf("equal arbitrary-fraction bounds: %v", err)
 		}
 	}
 	t.Run("v2-conditional-read", func(t *testing.T) {
@@ -546,6 +558,26 @@ func (proof *observationHistoryProof) refusals(t *testing.T, process *dispatchPr
 			query := window.query()
 			query.Set("compare_from", window.from.Format(time.RFC3339Nano))
 			query.Set("compare_to", window.to.Format(time.RFC3339Nano))
+			query.Set(key, value)
+			queries = append(queries, query)
+		}
+	}
+	// These companions surround every malformed bound even after Go normalizes its offset.
+	// A permissive parser must not pass a syntax refusal merely by finding a reversed window.
+	syntaxWindow := observationHistoryWindow{window.from.Add(-48 * time.Hour), window.to.Add(48 * time.Hour)}
+	for _, key := range []string{"from", "to", "compare_from", "compare_to"} {
+		for _, value := range []string{
+			"2026-10-01T10:00:00,0000001Z",
+			"2026-10-01T10:00:00+24:00",
+			"2026-10-01T10:00:00+00:60",
+			"2026-10-01T10:00:00-24:00",
+			"2026-10-01T10:00:00-00:60",
+			"2026-10-01T9:00:00Z",
+			"2026-10-01T10:00:00.Z",
+		} {
+			query := syntaxWindow.query()
+			query.Set("compare_from", syntaxWindow.from.Format(time.RFC3339Nano))
+			query.Set("compare_to", syntaxWindow.to.Format(time.RFC3339Nano))
 			query.Set(key, value)
 			queries = append(queries, query)
 		}

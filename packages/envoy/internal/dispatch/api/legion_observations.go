@@ -7,8 +7,10 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -215,15 +217,24 @@ type legionObservationBound struct {
 	fraction string
 }
 
+// time.Parse also reads comma fractions, one-digit hours and out-of-range zone offsets.
+// Check the RFC3339 shape first, without limiting the number of fractional digits.
+var legionObservationBoundRFC3339 = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$`)
+
+var errLegionObservationBoundShape = errors.New("the bound does not have the RFC3339 shape")
+
 // parseLegionObservationBound reads an RFC3339 time, with or without fractional seconds of any
 // length. Its fraction has no trailing zeros, so 0.5 and 0.500000000 are one moment.
 func parseLegionObservationBound(raw string) (legionObservationBound, error) {
+	if !legionObservationBoundRFC3339.MatchString(raw) {
+		return legionObservationBound{}, errLegionObservationBoundShape
+	}
 	parsed, err := time.Parse(time.RFC3339, raw)
 	if err != nil {
 		return legionObservationBound{}, err
 	}
 	var fraction string
-	if at := strings.IndexAny(raw, ".,"); at >= 0 {
+	if at := strings.IndexByte(raw, '.'); at >= 0 {
 		end := at + 1
 		for end < len(raw) && raw[end] >= '0' && raw[end] <= '9' {
 			end++
