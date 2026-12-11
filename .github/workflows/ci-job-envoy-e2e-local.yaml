@@ -91,7 +91,9 @@ jobs:
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
       - name: Local end-to-end acceptance
-        run: bash scripts/e2e-local.sh
+        run: |
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard bash scripts/e2e-local.sh
         working-directory: packages/envoy
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()

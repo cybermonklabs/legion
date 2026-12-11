@@ -232,7 +232,9 @@ jobs:
       # single quote, a question mark), and keep each sample's native events. Its record goes
       # under go-test-events/quoted-path-control/, which the next step uploads.
       - name: Prove quoted GCP test callers
-        run: scripts/quoted-path-control.sh
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard scripts/quoted-path-control.sh
         working-directory: packages/envoy/infra
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran

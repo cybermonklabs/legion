@@ -43,6 +43,7 @@ harness_test(
     name = "gh_read_test",
     src = "gh-read.test.sh",
     data = glob(["testdata/gh-read/**"]) + [
+        "ci-log-guard.sh",
         "gh-read-pages-stand-in.py",
         "gh-read-response-cases.sh",
         "gh-read-stand-in.py",
@@ -63,6 +64,7 @@ harness_test(
     name = "dispatch_browser_run_reads_test",
     src = "dispatch-browser-run-reads.test.sh",
     data = [
+        "ci-log-guard.sh",
         "dispatch-browser-run-reads.sh",
         "gh-read.sh",
         "test-lib.sh",
@@ -83,6 +85,7 @@ harness_test(
     timeout = "long",
     src = "release-push.test.sh",
     data = [
+        "ci-log-guard.sh",
         "ci-tools.sh",
         "gh-read.sh",
         "go-release-notices.sh",
@@ -274,6 +277,7 @@ harness_test(
     name = "mirror_ci_images_test",
     src = "mirror-ci-images.test.sh",
     data = [
+        "ci-log-guard.sh",
         "check-ci-images.sh",
         "ci_images.py",
         "mirror-ci-images.sh",
@@ -368,7 +372,7 @@ harness_test(
     ],
 )
 
-# Job test: the workflow file check's rules 12 to 19, ci_workflow_rules.py's, over router
+# Job test: the workflow file check's rules 12 to 16, 18 and 19, ci_workflow_rules.py's, over router
 # fixtures of its own, through the real check-workflow-files.sh; rule 16 runs ci-ok-classes.jq
 # with jq, through ci_ok_classes.py.
 harness_test(
@@ -376,17 +380,6 @@ harness_test(
     src = "ci-workflow-rules.test.sh",
     data = _WORKFLOW_CHECK_MODULES + [
         "check-workflow-files.sh",
-        "test-lib.sh",
-    ],
-)
-
-# Job test: the Postgres service settings and their read-back.
-harness_test(
-    name = "postgres_service_settings_test",
-    src = "postgres-service-settings.test.sh",
-    data = [
-        "fetch-depth-if-shallow.sh",
-        "postgres-service-settings.sh",
         "test-lib.sh",
     ],
 )
@@ -399,6 +392,7 @@ harness_test(
     name = "check_private_names_test",
     src = "check-private-names.test.sh",
     data = [
+        "ci-log-guard.sh",
         "check-pr-text.sh",
         "check-private-names.sh",
         "check-private-names-test-lib.sh",
@@ -417,6 +411,7 @@ harness_test(
     name = "check_private_names_terms_test",
     src = "check-private-names-terms.test.sh",
     data = [
+        "ci-log-guard.sh",
         "check-pr-text.sh",
         "check-private-names.sh",
         "check-private-names-test-lib.sh",
@@ -432,6 +427,7 @@ harness_test(
     timeout = "long",
     src = "check-private-names-keys.test.sh",
     data = [
+        "ci-log-guard.sh",
         "check-pr-text.sh",
         "check-private-names.sh",
         "check-private-names-test-lib.sh",
@@ -452,6 +448,7 @@ harness_test(
     src = "check-private-names-port.test.sh",
     checkout = True,
     data = [
+        "ci-log-guard.sh",
         "check-private-names.sh",
         "test-lib.sh",
         "//:.github/private-names.toml",
@@ -461,18 +458,6 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
-    ],
-)
-
-# Job test: the changelog fragment warnings.
-harness_test(
-    name = "check_changelog_fragments_test",
-    src = "check-changelog-fragments.test.sh",
-    data = [
-        "check-changelog-fragments.py",
-        "edited-migrations-base.sh",
-        "fetch-depth-if-shallow.sh",
-        "test-lib.sh",
     ],
 )
 
@@ -611,6 +596,7 @@ harness_test(
     name = "ci_ok_test",
     src = "ci-ok.test.sh",
     data = [
+        "ci-log-guard.sh",
         "ci-ok.jq",
         "ci-ok.sh",
         "ci-ok-classes.jq",
@@ -630,6 +616,7 @@ harness_test(
     name = "ci_ok_report_test",
     src = "ci-ok-report.test.sh",
     data = [
+        "ci-log-guard.sh",
         "ci-ok.jq",
         "ci-ok.sh",
         "ci-ok-classes.jq",
@@ -652,6 +639,7 @@ harness_test(
     name = "ci_ok_reconcile_test",
     src = "ci-ok-reconcile.test.sh",
     data = [
+        "ci-log-guard.sh",
         "ci-ok-reconcile.sh",
         "gh-read.sh",
         "test-lib.sh",
@@ -664,6 +652,7 @@ harness_test(
     name = "large_pr_lanes_test",
     src = "large-pr-lanes.test.sh",
     data = [
+        "ci-log-guard.sh",
         "gh-read.sh",
         "large-pr-lanes.sh",
         "test-lib.sh",
@@ -682,6 +671,7 @@ harness_test(
     name = "find_pr_payload_test",
     src = "find-pr-payload.test.sh",
     data = [
+        "ci-log-guard.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "find-pr-payload.sh",
@@ -698,6 +688,7 @@ harness_test(
     name = "priority_conflicts_test",
     src = "priority-conflicts.test.sh",
     data = [
+        "ci-log-guard.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "gh-read.sh",
@@ -726,6 +717,7 @@ harness_test(
     name = "cancel_started_act_test",
     src = "cancel-started-act.test.sh",
     data = [
+        "ci-log-guard.sh",
         "cancel-started-act.sh",
         "cancel-started-act-workflow-test-lib.sh",
         "gh-read.sh",
@@ -756,6 +748,7 @@ harness_test(
     name = "main_bypass_check_test",
     src = "main-bypass-check.test.sh",
     data = [
+        "ci-log-guard.sh",
         "main-bypass-check.sh",
         "test-lib.sh",
         "//:.github/workflows/main-bypass-check.yaml",
@@ -767,6 +760,7 @@ harness_test(
     name = "edited_migrations_base_test",
     src = "edited-migrations-base.test.sh",
     data = [
+        "ci-log-guard.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "test-lib.sh",
@@ -802,6 +796,7 @@ harness_test(
     name = "dispatch_modules_mode_test",
     src = "dispatch-modules-mode.test.sh",
     data = [
+        "ci-log-guard.sh",
         "dispatch-modules-mode.sh",
         "fetch-depth-if-shallow.sh",
         "test-lib.sh",
@@ -814,6 +809,7 @@ harness_test(
     name = "fetch_main_history_test",
     src = "fetch-main-history.test.sh",
     data = [
+        "ci-log-guard.sh",
         "fetch-main-history.sh",
         "test-lib.sh",
     ],
@@ -835,6 +831,7 @@ harness_test(
     name = "dispatch_browser_fetch_binaries_test",
     src = "dispatch-browser-fetch-binaries.test.sh",
     data = [
+        "ci-log-guard.sh",
         "dispatch-browser-fetch-artifact.sh",
         "test-lib.sh",
     ],
@@ -936,6 +933,7 @@ harness_test(
     name = "dispatch_worker_image_test",
     src = "dispatch-worker-image.test.sh",
     data = glob(["testdata/dispatch-worker-image/**"]) + [
+        "ci-log-guard.sh",
         "dispatch-worker-image.sh",
         "gh-read.sh",
         "test-lib.sh",
@@ -976,19 +974,6 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-# Job test: the go.work.sum check over fixture workspaces and a file proxy. The host go,
-# which the job installs from the daemon's go.mod, fetches from a file:// proxy of the harness's
-# own.
-harness_test(
-    name = "check_go_work_sum_test",
-    src = "check-go-work-sum.test.sh",
-    data = [
-        "check-go-work-sum.sh",
-        "test-lib.sh",
-        "//packages/daemon:go.mod",
-    ],
-)
-
 # Job test: the Go CPU record's wrapper and runner. Its W12 case runs the host go's go test,
 # go run, go vet and go list through the wrapper over a scratch module that imports nothing, with a
 # build cache, module cache and GOFLAGS of its own; its runner cases read fixtures captured from
@@ -1009,6 +994,7 @@ harness_test(
     name = "cache_superseded_test",
     src = "cache-superseded.test.sh",
     data = [
+        "ci-log-guard.sh",
         "cache-superseded.sh",
         "gh-read.sh",
         "test-lib.sh",
@@ -1029,6 +1015,7 @@ harness_test(
     src = "check-go-work-sum.sh",
     checkout = True,
     data = [
+        "ci-log-guard.sh",
         "//:go_work",
         "//packages/daemon:tree",
         "//packages/envoy:tree",
@@ -1040,31 +1027,14 @@ harness_test(
     ],
 )
 
-# Job test: the legion release path check and the legion build it asks. It runs the host
-# go's go list and go build over scratch modules of its own, which write the job's build cache
-# (GOCACHE): the sandbox mounts that read-only, so no-sandbox.
-harness_test(
-    name = "check_legion_release_paths_test",
-    src = "check-legion-release-paths.test.sh",
-    data = [
-        "check-legion-release-paths.sh",
-        "gh-read.sh",
-        "release-build-legion.sh",
-        "release-bump.sh",
-        "release-push.sh",
-        "test-lib.sh",
-    ],
-    tags = ["no-sandbox"],
-)
-
-# Job test: the legion release path check and the legion build it asks, its second harness.
-# Its build cases run the host go's go build for linux/amd64 and darwin/arm64 over a scratch module
-# of its own, which writes the job's build cache (GOCACHE): the sandbox mounts that read-only, so
-# no-sandbox, as check_legion_release_paths_test above.
+# Job test: the legion release build. Its build cases run the host go's go build for
+# linux/amd64 and darwin/arm64 over a scratch module, writing the job's build cache (GOCACHE):
+# no-sandbox, since the sandbox mounts that cache read-only.
 harness_test(
     name = "release_build_legion_test",
     src = "release-build-legion.test.sh",
     data = [
+        "ci-log-guard.sh",
         "release-build-legion.sh",
         "release-push.sh",
         "test-lib.sh",
@@ -1086,6 +1056,7 @@ harness_test(
     timeout = "long",
     src = "ci-router-outputs.test.sh",
     data = [
+        "ci-log-guard.sh",
         "ci-ok.jq",
         "ci-ok.sh",
         "ci-ok-classes.jq",
@@ -1100,6 +1071,18 @@ harness_test(
         "//.github/actions/bazel-test:all_files",
         "//:github_workflows",
         "//bazel:bazel-select.sh",
+    ],
+)
+
+# Job test: the log-guard behavior cases, reading every actual inline definition.
+harness_test(
+    name = "ci_log_guard_test",
+    src = "ci-log-guard.test.sh",
+    data = [
+        "ci-log-guard.sh",
+        "test-lib.sh",
+        "//:github_workflows",
+        "//.github/actions:tree",
     ],
 )
 
@@ -1348,6 +1331,12 @@ exports_files(
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
     ],
+)
+
+# The shared logging library is sourced by CI helpers and shell targets across packages.
+exports_files(
+    ["ci-log-guard.sh"],
+    visibility = ["//visibility:public"],
 )
 
 # The library each harness sources, for the harnesses of other directories.

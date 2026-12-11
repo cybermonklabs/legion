@@ -38,6 +38,7 @@ filegroup(
     srcs = [
         "//.github/actions/architecture-check:all_files",
         "//.github/scripts:build-envoy-command.sh",
+        "//.github/scripts:ci-log-guard.sh",
         "//packages/envoy:go.mod",
         "//packages/envoy:go.sum",
     ],
@@ -49,6 +50,7 @@ filegroup(
         "//:.github/ci-images.yaml",
         "//:.github/ci-tools.yaml",
         "//.github/actions/bazel-test:all_files",
+        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci_ok_classes.py",
         "//.github/scripts:ci_router_outputs.py",
@@ -61,6 +63,7 @@ filegroup(
     name = "action_ci_ok_report",
     srcs = [
         "//.github/actions/ci-ok-report:all_files",
+        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:ci-ok.jq",
         "//.github/scripts:ci-ok.sh",
         "//.github/scripts:ci-ok-classes.jq",
@@ -249,6 +252,7 @@ filegroup(
         "//:bazel_pins",
         "//.github/actions/remote-cache-drain:all_files",
         "//.github/actions/setup-bazel:all_files",
+        "//.github/scripts:ci-log-guard.sh",
     ],
 )
 
@@ -266,6 +270,7 @@ filegroup(
     srcs = [
         "//.github/actions/spec-check:all_files",
         "//.github/scripts:build-envoy-command.sh",
+        "//.github/scripts:ci-log-guard.sh",
         "//packages/envoy:go.mod",
         "//packages/envoy:go.sum",
     ],
@@ -422,6 +427,7 @@ filegroup(
         "//:.github/private-names.toml",
         "//:.github/workflows/private-names.yaml",
         "//.github/scripts:check-private-names.sh",
+        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:release-push.sh",
     ],
 )
@@ -1233,6 +1239,7 @@ job_steps_test(
         "//.github/scripts:bun_test_record.py",
         "//.github/scripts:bun_test_run.py",
         "//.github/scripts:check-go-work-sum.sh",
+        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:gh-read.sh",
         "//.github/scripts:gh-read.test.sh",
         "//.github/scripts:harness-pool.sh",
@@ -1448,6 +1455,7 @@ job_steps_test(
     data = [
         # The module notes, which check and prove read and prove copies whole.
         "//:dispatch_architecture",
+        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:dispatch-modules-mode.sh",
         # dispatch-modules-mode.sh fetches the first parent of the run's commit through it.
         "//.github/scripts:fetch-depth-if-shallow.sh",
@@ -1512,6 +1520,7 @@ job_steps_test(
     data = [
         ":dispatch_two_builds_same_go_srcs",
         "//:bun_install_inputs",
+        "//.github/scripts:ci-log-guard.sh",
         "//:go_work",
         "//packages/contracts:head_build_inputs",
         "//packages/dispatch:build_inputs",

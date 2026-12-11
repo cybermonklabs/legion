@@ -39,6 +39,22 @@ source "$script_dir/test-lib.sh"
 
 has_line() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
 
+# outside_blocks <text>: the lines of <text> outside ci-log-guard.sh's blocks, each an open marker
+# `::stop-commands::<32 hex>` through its close `::<token>::`, contents included, and the blank
+# line the open marker's leading newline makes; a block left open prints a line naming it.
+# merge-group-entries.sh's log, which the script replays on stderr, holds the blocks of the
+# fetches it runs.
+outside_blocks() {
+  awk '
+    token { if ($0 == "::" token "::") token = ""; next }
+    /^::stop-commands::[0-9a-f]+$/ && length($0) == 49 { token = substr($0, 18); held = 0; next }
+    held { print ""; held = 0 }
+    $0 == "" { held = 1; next }
+    { print }
+    END { if (held) print ""; if (token) print "an unclosed block " token }
+  ' <<<"$1"
+}
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/bin" "$work/temp"
@@ -543,7 +559,7 @@ check "it names #32's group, #11, the file, #20's commit and #20's remedy" \
   "$(has_line "$err" "::error::the merge group of #32 conflicts with priority pull request #11 (priority work 11 at 100%25) in s.txt, through the commit of #20. A priority pull request merges first: wait for #11 to merge, then merge main into #20's branch, resolve the conflict and queue #20 again.")"
 check "it names no other conflict" "$(is "$(grep -c '^::error::' <<<"$err")" 1)"
 check "it reads the range from main's tip, not from #20's squash" \
-  "$(contains "$out" "^edited-migrations base: $main, the merge base of HEAD $g32 with main $main: ")"
+  "$(contains "$err" "^edited-migrations base: $main, the merge base of HEAD $g32 with main $main: ")"
 
 echo "case: a merge group whose one pull request is labelled priority passes"
 answer "${standard[@]}" "$(pull 20 "$x_conflict" '"APPROVED"' true)"
@@ -571,7 +587,8 @@ check "it passes" "$(is "$status" 0)"
 check "it says that only #11's commit adds the conflict with #70, which is not counted" \
   "$(contains "$out" "^#70: a conflict with the merge group of #71 that only the commits of priority pull requests add (#11), and priority pull requests are not held to each other: not counted ([0-9]* s)\.\$")"
 check "it passes #11 over as a pull request of the group" "$(has_line "$out" "#11 is a pull request of the merge group of #71 itself.")"
-check "it writes no error" "$(is "$err" "")"
+check "it writes no error" \
+  "$(is "$(outside_blocks "$err" | awk '!done && /^edited-migrations base: / { done = 1; next } { print }')" "")"
 
 # #37 edits s5 again on #11's squash, so its own commit adds a conflict with #70 too: the group
 # fails, and the remedy names #37 and not #11.

@@ -127,8 +127,7 @@
 # repository, through the checkout's fetch-depth-if-shallow.sh: shallow into a shallow checkout,
 # as actions/checkout leaves one, and whole into a full one (that script's header says why). The
 # fetch moves no ref, writes no FETCH_HEAD and leaves the checkout's HEAD and files as they were,
-# and this repository is public, so the job's checkout needs no credential for it. Its test is
-# .github/scripts/postgres-service-settings.test.sh, which ci.yaml's test job runs.
+# and this repository is public, so the job's checkout needs no credential for it.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -142,7 +141,7 @@ usage() {
   echo "::error::postgres-service-settings.sh takes --command, or two arguments, the service's" \
     "container id and its service id: .github/scripts/postgres-service-settings.sh <container id>" \
     "<service id>, with the repository and commit of the workflow file that defines the job in" \
-    "WORKFLOW_REPOSITORY and WORKFLOW_SHA, or neither. It was given: $*"
+    "WORKFLOW_REPOSITORY and WORKFLOW_SHA, or neither. It was given: $*" >&2
   exit 1
 }
 
@@ -153,18 +152,18 @@ usage() {
 revision_variable() {
   if [ -z "${!1+set}" ]; then
     echo "::error::$label: $1 is unset while $3 is set: the read-back step's env: must set $1 to" \
-      "\${{ $2 }} beside $3"
+      "\${{ $2 }} beside $3" >&2
     exit 1
   fi
   if [ -z "${!1}" ]; then
-    echo "::error::$label: $1 is empty: the \${{ $2 }} the read-back step's env: sets it to evaluated empty"
+    echo "::error::$label: $1 is empty: the \${{ $2 }} the read-back step's env: sets it to evaluated empty" >&2
     exit 1
   fi
 }
 
 # refuse <variable> <value> <shape>: a variable of the workflow revision that is not of its shape.
 refuse() {
-  echo "::error::$label: $1 is '$2', not $3"
+  echo "::error::$label: $1 is '$2', not $3" >&2
   exit 1
 }
 
@@ -201,7 +200,7 @@ label=$2
 [ -n "$label" ] || usage "$@"
 if [ -z "$id" ]; then
   echo "::error::$label: the container id is empty, which is what the runner gives a step for" \
-    "a service id the job does not declare"
+    "a service id the job does not declare" >&2
   exit 1
 fi
 
@@ -235,7 +234,7 @@ else
   at=$repository@$sha
   if ! head=$(git -C "$here" rev-parse HEAD); then
     echo "::error::$label: git could not read the checked-out commit at $here, which the" \
-      "workflow revision $at is compared with"
+      "workflow revision $at is compared with" >&2
     exit 1
   fi
   if [ "$sha" = "$head" ]; then
@@ -246,23 +245,25 @@ else
     # commit is fetched by its sha first, shallow only into a shallow checkout.
     if ! git -C "$here" cat-file -e "$sha^{commit}" 2>/dev/null; then
       url=${GITHUB_SERVER_URL:-https://github.com}/$repository
-      if ! (cd "$here" && ./fetch-depth-if-shallow.sh --depth=1 --quiet --no-tags --no-write-fetch-head "$url" "$sha"); then
+      # shellcheck source=.github/scripts/ci-log-guard.sh
+      . "$here/ci-log-guard.sh"
+      if ! (cd "$here" && ci_log_guard ./fetch-depth-if-shallow.sh --depth=1 --quiet --no-tags --no-write-fetch-head "$url" "$sha"); then
         echo "::error::$label: git could not fetch the workflow revision $at from $url into the" \
-          "checkout at $here"
+          "checkout at $here" >&2
         exit 1
       fi
     fi
     copy=$(mktemp)
     trap 'rm -f "$copy"' EXIT
     if ! git -C "$here" show "$sha:$self" >"$copy"; then
-      echo "::error::$label: git could not read $self at the workflow revision $at"
+      echo "::error::$label: git could not read $self at the workflow revision $at" >&2
       exit 1
     fi
     status=0
     line=$(bash "$copy" --command </dev/null) || status=$?
     if [ "$status" -ne 0 ]; then
       echo "::error::$label: $self --command at the workflow revision $at exited $status, so it" \
-        "gives no settings list"
+        "gives no settings list" >&2
       exit 1
     fi
     if ! list_from "$line"; then
@@ -271,7 +272,7 @@ else
       shown=${line//$'\r'/\\r}
       shown=${shown//$'\n'/\\n}
       echo "::error::$label: $self --command at the workflow revision $at printed '$shown', not" \
-        "postgres and one or more -c <name>=<value>"
+        "postgres and one or more -c <name>=<value>" >&2
       exit 1
     fi
     relation="beside the checked-out commit $head"
@@ -287,17 +288,17 @@ for want in "${settings[@]}"; do
 done
 shows+=(-c "show shared_memory_size")
 if ! values=$(docker exec "$id" psql -U postgres -XAt -v ON_ERROR_STOP=1 "${shows[@]}"); then
-  echo "::error::$label: docker exec into $id could not read the server's settings"
+  echo "::error::$label: docker exec into $id could not read the server's settings" >&2
   exit 1
 fi
 mapfile -t read_values <<<"$values"
 if [ "${#read_values[@]}" -ne $((${#settings[@]} + 1)) ]; then
   echo "::error::$label: the server in $id answered ${#read_values[@]} lines for" \
-    "$((${#settings[@]} + 1)) settings: $values"
+    "$((${#settings[@]} + 1)) settings: $values" >&2
   exit 1
 fi
 if ! shm=$(docker inspect --format '{{.HostConfig.ShmSize}}' "$id"); then
-  echo "::error::$label: docker inspect could not read the shared memory size of $id"
+  echo "::error::$label: docker inspect could not read the shared memory size of $id" >&2
   exit 1
 fi
 
@@ -309,13 +310,13 @@ for index in "${!settings[@]}"; do
   value=${read_values[$index]}
   read_back+=" $setting=$value"
   if [ "$value" != "${want#*=}" ]; then
-    echo "::error::the Postgres service $label reports $setting=$value, not ${want#*=}"
+    echo "::error::the Postgres service $label reports $setting=$value, not ${want#*=}" >&2
     failed=1
   fi
 done
 read_back+=" shm_size=$shm"
 if [ "$shm" != "$shm_size" ]; then
-  echo "::error::the Postgres service $label has a /dev/shm of $shm bytes, not $shm_size (--shm-size=1g)"
+  echo "::error::the Postgres service $label has a /dev/shm of $shm bytes, not $shm_size (--shm-size=1g)" >&2
   failed=1
 fi
 echo "$label: $id:$read_back (shared_memory_size=${read_values[${#settings[@]}]})"

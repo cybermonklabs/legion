@@ -3,6 +3,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -22,9 +23,14 @@ import {
   scriptFunctions,
 } from "./script-functions";
 
-// Credential isolation and redaction in claude-backend-tmux.sh, using the script's own functions
-// under its shell settings and lib/rig.sh. The proof-human and GitHub clients record how they
-// were called without reaching an outside service.
+// Credential and trust boundaries of claude-backend-tmux.sh: mise's untrusted-config refusal,
+// removal of a Legion role's environment, separation of the driver's proof-human gh from every
+// service, and the Postgres password's private env file rather than Docker arguments. The GitHub
+// route's rows check the roles' credentials, repository scope and separation from the key route.
+// Each row runs the script's own functions, taken by name, under its `set -Eeuo pipefail` with
+// lib/rig.sh sourced first. A route's row sources lib/github-apps.sh, or lib/workflow.sh, which
+// sources it, as the script does. PATH holds the host's real programs and this file's stand-ins
+// for gh, mise, agent-secrets, bun, Docker and the daemon; each records how it was called.
 const script = join(import.meta.dir, "..", "claude-backend-tmux.sh");
 const rig = join(import.meta.dir, "rig.sh");
 const workflow = join(import.meta.dir, "workflow.sh");
@@ -63,7 +69,6 @@ const tools = [
   "bash",
   "sh",
   "perl",
-  "python3",
   "jq",
   "sed",
   "grep",
@@ -76,7 +81,6 @@ const tools = [
   "readlink",
   "realpath",
   "mktemp",
-  "uname",
   "env",
   "timeout",
   "awk",
@@ -87,7 +91,6 @@ const tools = [
   "mv",
   "rm",
   "dirname",
-  "bun",
 ];
 const found = new Map(tools.map((name) => [name, hostTool(name)] as const));
 const host = hostGate({ programs: tools });
@@ -100,10 +103,16 @@ function tool(name: string): string {
 const dir = temporaryDirectory("claude-backend-choices-test");
 // Separate PATH directories keep the driver's proof-human client apart from its services.
 const hostBin = join(dir, "host");
+const standIns = join(dir, "stand-ins");
+const realBin = join(dir, "real-bin");
 const wrapperBin = join(dir, "wrapper-bin");
 const agentSecretsBin = join(dir, "agent-secrets-bin");
 const nativeGhBin = join(dir, "native-gh-bin");
+const quoteGhBin = join(dir, "quote'gh-bin");
 const airlockBin = join(dir, "airlock-bin");
+const proofBunBin = join(dir, "proof-bun-bin");
+// The daemon a route's row starts in place of the run's legion records its arguments and environment.
+const standInDaemon = join(dir, "stand-in-daemon");
 // The proxy address the airlock's agent-secrets gives the command it runs. Nothing listens there.
 const airlockProxy = "http://airlock.internal.example:3128";
 /** The placeholder the airlock's agent-secrets puts in the variable of PROFILE. */
@@ -121,14 +130,35 @@ function standIn(path: string, body: string) {
 // this file builds none of it either.
 beforeAll(() => {
   if (host.missing) return;
-  for (const made of [hostBin, wrapperBin, agentSecretsBin, nativeGhBin, airlockBin]) {
+  for (const made of [
+    hostBin,
+    standIns,
+    wrapperBin,
+    realBin,
+    agentSecretsBin,
+    nativeGhBin,
+    quoteGhBin,
+    airlockBin,
+    proofBunBin,
+  ]) {
     mkdirSync(made);
   }
   for (const [name, path] of found) {
     if (path !== null) symlinkSync(path, join(hostBin, name));
   }
+  copyFileSync(tool("sleep"), join(realBin, "gh"));
+  copyFileSync(tool("sleep"), join(quoteGhBin, "gh"));
   // The pod's wrapper hands each call to `legion gh`; this one records it.
   standIn(join(wrapperBin, "gh"), `printf '%s\\n' "$*" >>"$RECORDS/gh-wrapper"`);
+  // mise which refuses the untrusted configuration in STAND_IN_MISE_FAILS.
+  standIn(
+    join(standIns, "mise"),
+    `printf '%s\\n' "$*" >>"$RECORDS/mise"
+case $1 in
+which) echo "$STAND_IN_MISE_FAILS" >&2; exit 1 ;;
+esac
+exit 2`
+  );
   // agent-secrets records its arguments, one a line, puts a placeholder in the variable its first
   // argument names, as the real client does for a proxy profile, and runs the command after `--`.
   standIn(
@@ -166,6 +196,19 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
 shift
 export "$name=agent-secrets-placeholder-$name" HTTPS_PROXY=${airlockProxy} GIT_SSL_CAINFO="$bundle"
 exec "$@"`
+  );
+  // The bun lib/github-apps.sh's check_github_apps runs lib/app-logins.ts with: it records its
+  // arguments and the placeholder and proxy it was given, and answers with STAND_IN_LOGINS.
+  standIn(
+    join(proofBunBin, "bun"),
+    `printf '%s\\n' "$*" >>"$RECORDS/bun"
+jq -cn '{GITHUB_WRITE: env.GITHUB_WRITE, HTTPS_PROXY: env.HTTPS_PROXY}' >>"$RECORDS/bun-env"
+printf '%s\\n' "$STAND_IN_LOGINS"`
+  );
+  standIn(
+    standInDaemon,
+    `printf '%s\\n' "$@" >"$RECORDS/legion-argv"
+jq -cn '{GITHUB_WRITE: env.GITHUB_WRITE, HTTPS_PROXY: env.HTTPS_PROXY, GIT_SSL_CAINFO: env.GIT_SSL_CAINFO}' >"$RECORDS/legion-env"`
   );
 });
 
@@ -279,6 +322,64 @@ start_kept() { given_path "$@"; }
 start_daemon
 start_listener
 start_dispatch`;
+
+host.test("Postgres keeps its password in a private env file and out of Docker arguments", () => {
+  const dockerBin = join(dir, "docker-bin");
+  mkdirSync(dockerBin);
+  // Record every argument separately. Only port needs an answer; nothing listens on that port.
+  standIn(
+    join(dockerBin, "docker"),
+    `printf '%s\\0' "$@" | jq -cRs 'split("\\u0000")[:-1]' >>"$RECORDS/docker"
+case $1 in
+run|exec) exit 0 ;;
+port) printf '127.0.0.1:15432\\n' ;;
+*) exit 2 ;;
+esac`
+  );
+  const password = crypto.randomUUID();
+  const r = run(
+    `${fn("start_postgres")}
+${assignment("pg_container")}
+printf '%s' "$TEST_POSTGRES_PASSWORD" >"$work/postgres-password"
+start_postgres`,
+    [dockerBin, hostBin],
+    { TEST_POSTGRES_PASSWORD: password }
+  );
+  if (r.code !== 0) throw new Error(`start_postgres exited ${r.code}:\n${r.out}${r.err}`);
+  const calls = records(r, "docker").map((line) => JSON.parse(line) as string[]);
+  if (!calls.some((argv) => argv[0] === "run")) {
+    throw new Error("start_postgres made no docker run; its password arguments were not exercised");
+  }
+  const envFile = join(r.run, "work", "postgres.env");
+  expect(readFileSync(envFile, "utf8").split("\n")).toContain(`POSTGRES_PASSWORD=${password}`);
+  expect(statSync(envFile).mode & 0o777).toBe(0o600);
+  expect(calls.flat().some((arg) => arg.includes(password))).toBe(false);
+});
+
+host.describe("the real gh the daemon's PATH starts with (lib/rig.sh's real_bin_path)", () => {
+  const link = `realbin=$(real_bin_path "$work/realbin" gh)
+fact realbin "$realbin"
+fact gh "$(readlink "$realbin/gh")"`;
+
+  // A mise that does pin gh and cannot answer for it, under a config it does not trust or cannot
+  // read: the run stops, naming mise's own words, and takes no gh of its own choosing, though a gh
+  // that is the program itself is on PATH.
+  test(
+    "with a mise that fails for another reason, as under an untrusted config: refused, naming mise's message, with no link made",
+    () => {
+      const said = "mise ERROR Config files in /x/mise.toml are not trusted.";
+      const r = run(link, [wrapperBin, realBin, standIns, hostBin], { STAND_IN_MISE_FAILS: said });
+      expect(r.code).toBe(1);
+      const refusal = r.err.split("\n").find((line) => line.startsWith("fail: ")) ?? "";
+      expect(refusal).toContain("real_bin_path: mise which gh failed");
+      expect(refusal).toContain(said);
+      expect(records(r, "mise")).toEqual(["which gh"]);
+      expect(readdirSync(join(r.run, "work", "realbin"))).toEqual([]);
+      expect(r.facts.has("gh")).toBe(false);
+    },
+    slow
+  );
+});
 
 host.describe("a Legion role's own environment (drop_role_environment)", () => {
   // A role's own variables, as a Legion issue pod hands them to every process it starts: its Oh My
@@ -478,10 +579,48 @@ fact rig_path "$rig_path"`;
     },
     slow
   );
+
+  test(
+    "with LEGION_E2E_PROOF_HUMAN_SECRET set: refused with no agent-secrets on PATH, with no real gh on PATH, and with a real gh whose path holds a single quote",
+    () => {
+      const cases: [string[], string][] = [
+        [
+          [wrapperBin, nativeGhBin, hostBin],
+          "agent-secrets, the secrets broker's client the driver's gh runs under, is not on PATH",
+        ],
+        [
+          [wrapperBin, agentSecretsBin, hostBin],
+          `the driver's gh has no real gh to run: no gh on PATH is the program itself: ${join(wrapperBin, "gh")} is a script`,
+        ],
+        [
+          [wrapperBin, quoteGhBin, nativeGhBin, agentSecretsBin, hostBin],
+          `the real gh ${realpathSync(join(quoteGhBin, "gh"))} has a single quote in its path`,
+        ],
+      ];
+      for (const [path, why] of cases) {
+        const r = run(route, path, { LEGION_E2E_PROOF_HUMAN_SECRET: profileName });
+        expect(r.code).toBe(1);
+        expect(r.err.split("\n").find((line) => line.startsWith("fail: "))).toContain(why);
+        expect(existsSync(join(r.run, "work", "proof-human"))).toBe(false);
+        expect(records(r, "agent-secrets")).toEqual([]);
+      }
+    },
+    slow
+  );
 });
 
 host.describe("the run's GitHub credential restrictions (read_role_apps, write_role_apps)", () => {
+  const keyRoute = { LEGION_E2E_REVIEW_APP_KEY_COMMAND: "printf %s 'a stand-in review App key'" };
+  const oneApp = JSON.stringify({
+    implement: "stand-in-implement[bot]",
+    review: "stand-in-implement[bot]",
+  });
+  const twoApps = JSON.stringify({
+    implement: "stand-in-implement[bot]",
+    review: "stand-in-review[bot]",
+  });
   const proxyPath = [airlockBin, hostBin];
+  const proofPath = [proofBunBin, airlockBin, hostBin];
   // Use the script's GitHub App defaults and route helpers.
   const route = `read_role_apps
 write_role_apps
@@ -489,11 +628,149 @@ fact github_route "$github_route"
 fact implement_default "$default_implement_app_id"
 fact review_default "$default_review_app_id"`;
   const withApps = `. "$root/scripts/e2e/lib/github-apps.sh"\n${route}`;
+  const withWorkflow = `. "$root/scripts/e2e/lib/workflow.sh"\n${route}`;
   // Other inputs needed to write the credential-bearing configuration.
   const configInputs = `project=CC1 port_daemon=1 state=$work/state pin=0 port_listener=2 nats_host=${natsHost} port_nats=3 port_dispatch=4
 pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
   const writeConfig = `${configInputs}\nwrite_legion_config`;
+  // Run the daemon command in the foreground, in place of start_kept's held-port process.
+  const startDaemon = `${configInputs}
+realbin=$work/realbin omp_home=$work/omp-home profile=stand-in claude_bin=$work/claude daemon_pid=
+route_proof_human_gh
+cp -- "$STAND_IN_DAEMON" "$work/legion"
+keep_port() { :; }
+await_start() { :; }
+start_kept() {
+  shift 4
+  printf '%s\\0' "$@" | jq -cRs 'split("\\u0000")[:-1]' >"$RECORDS/daemon-start"
+  "$@"
+}
+start_daemon`;
+  const daemon = { STAND_IN_DAEMON: standInDaemon };
   const smoke = "sjawhar/legion-smoke";
+
+  test(
+    "on the proxy route, the daemon's start runs legion start inside one agent-secrets run of GITHUB_WRITE narrowed to the smoke repository",
+    () => {
+      const r = run(`${withApps}\n${startDaemon}`, proxyPath, daemon);
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      const work = join(r.run, "work");
+      const start = JSON.parse(records(r, "daemon-start")[0] ?? "[]") as string[];
+      expect(start[0]).toBe("env");
+      const at = start.indexOf("agent-secrets");
+      expect(at).toBeGreaterThan(0);
+      expect(start.slice(at + 1, at + 6)).toEqual([
+        "GITHUB_WRITE",
+        "--target",
+        smoke,
+        "--ttl",
+        "6h",
+      ]);
+      expect(start[at + 6]).toBe("--reason");
+      expect(start[at + 8]).toBe("--");
+      expect(start.slice(-4)).toEqual([
+        join(work, "legion"),
+        "start",
+        "--config",
+        join(work, "legion.yaml"),
+      ]);
+      const runs = airlockRuns(join(r.run, "records", "airlock"));
+      expect(runs).toHaveLength(1);
+      expect(runs[0]?.argv.slice(0, 3)).toEqual(["GITHUB_WRITE", "--target", smoke]);
+      expect(records(r, "legion-argv")).toEqual(["start", "--config", join(work, "legion.yaml")]);
+      expect(JSON.parse(records(r, "legion-env")[0] ?? "{}")).toEqual({
+        GITHUB_WRITE: placeholder("GITHUB_WRITE"),
+        HTTPS_PROXY: airlockProxy,
+        GIT_SSL_CAINFO: runs[0]?.env.GIT_SSL_CAINFO,
+      });
+    },
+    slow
+  );
+
+  test(
+    "on the proxy route, read_app_logins proves the App with lib/app-logins.ts inside an agent-secrets run of GITHUB_WRITE narrowed to the smoke repository",
+    () => {
+      const r = run(`${withWorkflow}\nread_app_logins`, proofPath, { STAND_IN_LOGINS: oneApp });
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      const proof = [
+        join(realpathSync(import.meta.dir), "app-logins.ts"),
+        "--roles",
+        "implement,review",
+        join(r.run, "work", "github-apps.yaml"),
+      ];
+      const runs = airlockRuns(join(r.run, "records", "airlock"));
+      expect(runs).toHaveLength(1);
+      expect(runs[0]?.argv.slice(0, 5)).toEqual(["GITHUB_WRITE", "--target", smoke, "--ttl", "1h"]);
+      expect(runs[0]?.argv[5]).toBe("--reason");
+      expect(runs[0]?.argv.slice(7)).toEqual(["--", "bun", ...proof]);
+      expect(records(r, "bun")).toEqual([proof.join(" ")]);
+      expect(JSON.parse(records(r, "bun-env")[0] ?? "{}")).toEqual({
+        GITHUB_WRITE: placeholder("GITHUB_WRITE"),
+        HTTPS_PROXY: airlockProxy,
+      });
+      expect(r.out).toContain(
+        "note: the implement App acts on GitHub as stand-in-implement[bot] and the review App as stand-in-implement[bot]"
+      );
+    },
+    slow
+  );
+
+  test(
+    "with a review App key command, the key route: two Apps, the implement App's token_command and the review App's private_key_command, no one_app_for_both_roles, and no agent-secrets run around the daemon or the App proof",
+    () => {
+      const r = run(
+        `${withWorkflow}
+read_app_logins
+fact implement_token_command "$(app_token_command "$implement_app_secret")"
+${startDaemon}`,
+        proofPath,
+        { ...keyRoute, ...daemon, STAND_IN_LOGINS: twoApps }
+      );
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      const work = join(r.run, "work");
+      expect(r.facts.get("github_route")).toBe("key");
+      const apps = legionYaml(r).github_apps ?? {};
+      expect(Object.keys(apps).sort()).toEqual(["implement", "review"]);
+      expect(roleApp(r, "implement")).toEqual({
+        app_id: r.facts.get("implement_default"),
+        token_command: r.facts.get("implement_token_command"),
+      });
+      expect(roleApp(r, "review")).toEqual({
+        app_id: r.facts.get("review_default"),
+        private_key_command: `cat -- '${join(work, "app-key", "review", "key.pem")}'`,
+      });
+      expect(airlockRuns(join(r.run, "records", "airlock"))).toEqual([]);
+      expect(records(r, "bun")).toEqual([
+        [
+          join(realpathSync(import.meta.dir), "app-logins.ts"),
+          "--roles",
+          "implement,review",
+          join(work, "github-apps.yaml"),
+        ].join(" "),
+      ]);
+      expect(JSON.parse(records(r, "bun-env")[0] ?? "{}")).toEqual({
+        GITHUB_WRITE: null,
+        HTTPS_PROXY: null,
+      });
+      const start = JSON.parse(records(r, "daemon-start")[0] ?? "[]") as string[];
+      expect(start).not.toContain("agent-secrets");
+      expect(start.slice(-4)).toEqual([
+        join(work, "legion"),
+        "start",
+        "--config",
+        join(work, "legion.yaml"),
+      ]);
+      expect(JSON.parse(records(r, "legion-env")[0] ?? "{}")).toEqual({
+        GITHUB_WRITE: null,
+        HTTPS_PROXY: null,
+        GIT_SSL_CAINFO: null,
+      });
+    },
+    slow
+  );
 
   test(
     "on the proxy route, each role's token_command, run as the daemon runs it, prints a release for the smoke repository's owner whose token is the placeholder of an agent-secrets run narrowed to that repository, of GITHUB_WRITE or, read-only, GITHUB_READ, and no installation for another account",

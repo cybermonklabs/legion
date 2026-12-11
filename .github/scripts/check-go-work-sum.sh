@@ -48,6 +48,8 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. .github/scripts/ci-log-guard.sh
 
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
@@ -62,7 +64,7 @@ copy_inputs() {
   jq -j '.Use[]? | .DiskPath + "\u0000"' "$scratch/work.json" > "$scratch/uses" || return
   while IFS= read -r -d '' dir; do
     if [[ "$dir" = /* || "/$dir/" = */../* ]]; then
-      printf '::error file=go.work::use path must stay inside the root workspace: %s\n' "$dir" >&2
+      printf '::error file=go.work::use path must stay inside the root workspace: %s\n' "$dir" >&3
       return 1
     fi
     uses+=("${dir#./}")
@@ -95,9 +97,9 @@ copy_inputs() {
     GOTOOLCHAIN=local "$goroot/bin/go" work edit -json go.work > "$scratch/work.json" &&
     copy_inputs &&
     (cd "$copy" && GOWORK="$copy/go.work" GOSUMDB=off GOTOOLCHAIN=local "$goroot/bin/go" mod download all >&2)
-} 2> "$scratch/check.err" || {
+} 3>&2 2> "$scratch/check.err" || {
   echo '::error::Could not download the root workspace in a copy, so this check says nothing about the committed checksums:' >&2
-  cat -- "$scratch/check.err" >&2
+  ci_log_guard cat -- "$scratch/check.err"
   exit 1
 }
 
@@ -156,7 +158,7 @@ compare_workspace_sum || status=1
 
 if ! (cd "$copy" && GOWORK="$copy/go.work" GOCACHE="$scratch/gocache" GOSUMDB=off GOTOOLCHAIN=local "$goroot/bin/go" work sync) > "$scratch/sync.err" 2>&1; then
   echo '::error::Could not run go work sync in the copy of the root workspace, so this check says nothing about the go.mod files:' >&2
-  cat -- "$scratch/sync.err" >&2
+  ci_log_guard cat -- "$scratch/sync.err"
   exit 1
 fi
 compare_module_files || status=1

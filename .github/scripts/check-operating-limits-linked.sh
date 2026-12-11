@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 
 # Run from the repository root. Each declaration must be in the Dispatch binary.
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. .github/scripts/ci-log-guard.sh
+
 if ! files=$(git -c core.quotePath=false ls-files -- 'packages/envoy/**/operating_limits.go'); then
   echo 'operating limits: cannot read the tracked declarations' >&2
   exit 2
@@ -9,7 +12,7 @@ if [[ -z $files ]]; then
   echo 'operating limits: no tracked operating_limits.go files' >&2
   exit 2
 fi
-if ! dependencies=$(go -C packages/envoy list -deps ./cmd/dispatch); then
+if ! dependencies=$(ci_log_guard_stderr go -C packages/envoy list -deps ./cmd/dispatch); then
   echo 'operating limits: cannot read the Dispatch dependencies' >&2
   exit 2
 fi

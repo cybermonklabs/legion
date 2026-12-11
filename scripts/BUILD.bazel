@@ -17,6 +17,7 @@ harness_test(
         "daemon-contract.sh",
         ":stage1_go_srcs",
         "//:bun_install_inputs",
+        "//.github/scripts:ci-log-guard.sh",
         "//:go_work",
         "//packages/contracts:daemon_api_fixtures",
         "//packages/daemon/internal/api:all_files",

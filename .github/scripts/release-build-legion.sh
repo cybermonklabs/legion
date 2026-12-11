@@ -49,6 +49,8 @@
 # and .github/scripts/go-release-notices.sh runs link in that job's notices step and in
 # ci-caches.yaml's notices job.
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
 
 usage='usage: release-build-legion.sh [list <os>/<arch> <go list flag>... | env <os>/<arch> <go env argument>... | modules <os>/<arch> | link <os>/<arch>]'
 
@@ -65,7 +67,7 @@ release_ldflags() {
 }
 
 go_build() {
-  for_target "$1" go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" ./cmd/legion
+  for_target "$1" ci_log_guard go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" ./cmd/legion
 }
 
 build() {
@@ -82,7 +84,7 @@ build() {
     mkdir -p "out/$dir"
     go_build "$target" "$flags" "$GITHUB_WORKSPACE/out/$dir/legion"
     (cd packages/daemon && for_target "$target" \
-      ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" ./cmd/legion)
+      ci_log_guard ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" ./cmd/legion)
     tar czf "assets/$dir.tar.gz" -C out "$dir"
   done
 }

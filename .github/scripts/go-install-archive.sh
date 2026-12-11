@@ -24,6 +24,8 @@
 # archive 105 s, a small part of the 1,800 s the Job's activeDeadlineSeconds allows beyond the
 # model's own budget (the Manifest function of tools/models/internal/buildjob/job.go).
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
 
 echo "GOTOOLCHAIN=local" >>"${GITHUB_ENV:?GITHUB_ENV must name the env file of the runner}"
 gomod=${1:?usage: go-install-archive.sh <go.mod>}
@@ -42,7 +44,7 @@ file=go$version.linux-$arch.tar.gz
 temp=${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the runner}
 dest=$temp/go$version
 # fetch <url> <file> <seconds a try may take> <seconds after which no retry starts>
-fetch() { curl -fsSL --retry 3 --connect-timeout 10 --max-time "$3" --retry-max-time "$4" -o "$2" "$1"; }
+fetch() { ci_log_guard curl -fsSL --retry 3 --connect-timeout 10 --max-time "$3" --retry-max-time "$4" -o "$2" "$1"; }
 
 fetch "https://go.dev/dl/?mode=json&include=all" "$temp/go-releases.json" 15 30
 want=$(jq -r --arg f "$file" 'first(.[].files[] | select(.filename == $f) | .sha256) // ""' "$temp/go-releases.json")

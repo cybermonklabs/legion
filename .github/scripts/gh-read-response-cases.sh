@@ -119,7 +119,7 @@ drive_on_clock JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api --paginate repos/o/r/pul
 check "permanent after the genuine wait, one probe only" \
   "$(is "$status|$(calls /repos/o/r/pulls/1)|$(calls /rate_limit)|$out" '77|2|1|')"
 check "the permanent request follows the reset" "$(at_least "$(nth_at /repos/o/r/pulls/1 2)" "$(spent_until)")"
-check "gh's final diagnostic remains last" "$(is "$(tail -n 1 <<<"$err")" 'gh: Not Found (HTTP 404)')"
+check "gh's final diagnostic remains last" "$(is "$(last_line)" 'in|gh: Not Found (HTTP 404)')"
 
 for phrase in body header; do
   echo "case: gh_read classifies the response, not an outgoing rate-limit phrase ($phrase)"
@@ -274,7 +274,7 @@ for code in 404 403; do
   drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api -i --allow-escape-sequences repos/o/r/actions/jobs/7/logs'
   check "one initial request and one refused hop, with no restart, probe, stdout or pause" \
     "$(is "$status|$(calls /repos/o/r/actions/jobs/7/logs)|$(calls /repos/o/r/raw)|$(calls /rate_limit)|$out|$(slept)" '77|1|1|0||')"
-  check "gh's own diagnostic is last" "$(contains "$(tail -n 1 <<<"$err")" "(HTTP $code)$")"
+  check "gh's own diagnostic is last" "$(contains "$(last_line)" "^in|.*(HTTP $code)$")"
 done
 for kind in 502 secondary spoof json omitted; do
   echo "case: an unvalidated redirect body cannot supply response metadata ($kind)"

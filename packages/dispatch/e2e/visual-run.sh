@@ -64,6 +64,8 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 package=$(CDPATH='' cd -- "$here/.." && pwd)
 root=$(CDPATH='' cd -- "$package/../.." && pwd)
 cd "$package"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 
 # WHY ONE STACK IS ENOUGH, AND WHY NO SECOND ONE CAN ARISE. The seed below runs on the host,
 # outside any Playwright worker, so `TEST_PARALLEL_INDEX` is unset and `e2e/visual-seed.ts`
@@ -179,9 +181,18 @@ fi
 # would otherwise be the container's 64 MB /dev/shm. `--user` keeps every file the run writes -
 # a new baseline, a diff, a trace - owned by the person who ran it, and `HOME=/tmp` gives that
 # uid, which the image has no home for, a writable one.
+# `trap : PIPE` catches SIGPIPE, so a write to a log whose reader has gone fails and this shell
+# still reaches its EXIT cleanup, which stops the stack, and exits with the container's status.
+# `env --default-signal=PIPE` gives docker the default SIGPIPE back, also when this shell started
+# with SIGPIPE ignored, which a trap cannot undo. A token that cannot be made ends the run before
+# docker starts. A block that cannot be opened sends standard error to /dev/null before docker
+# writes to it, and a close that fails leaves the container's status as the script's.
+trap : PIPE
+log_token=$(ci_log_token) || exit 1
+ci_log_block_open "$log_token" || exec 2>/dev/null
 status=0
 # shellcheck disable=SC2086
-docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
+env --default-signal=PIPE docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
   --cpus 2 --memory 4g \
   -v "$root:$root" \
   -v "$seed_json:$seed_in_container:ro" \
@@ -191,7 +202,8 @@ docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
   -e "DISPATCH_E2E_VISUAL_SEED=$seed_in_container" \
   ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f \
   node --require ./e2e/tools/module-timing-preload.cjs node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts \
-  --project=visual --project=visual-phone "$@" || status=$?
+  --project=visual --project=visual-phone "$@" >&2 || status=$?
+ci_log_block_close "$log_token" || :
 
 # A failed run says where a failed row's shots go, as what holds if a row ran and failed: the
 # script cannot tell that a row ran.
@@ -217,15 +229,9 @@ docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
 # After any other letter, a rest that begins with a dash is read again as a word of its own,
 # `-<rest>`, as Playwright's parser does: `-x-output DIR` is `-x --output DIR`, and `-x-` ends
 # the options as `--` does.
-# e2e/__tests__/visual-run.test.ts reads both lists against that help and fails when they differ.
-# The status stays the container's however the lines go: a write to a closed stderr fails and is
-# ignored, and a write to a pipe whose reader has gone would raise SIGPIPE and end this shell
-# before the EXIT trap stopped the stack, so the signal is ignored from here on - after `docker`
-# has returned, so neither the container nor the stack inherits that.
 playwright_value_options=" --add-reporter --browser -c --config -g --grep -G --grep-invert --global-timeout -j --workers --last-failed-file --max-failures --output --project --repeat-each --reporter --retries --run-agents --shard --test-list --test-list-invert --timeout --trace --tsconfig --ui-host --ui-port --update-source-method "
 playwright_optional_options=" --debug --only-changed --shuffle -u --update-snapshots "
 if [ "$status" -ne 0 ]; then
-  trap '' PIPE
   output=""
   next=""
   while [ "$#" -gt 0 ]; do

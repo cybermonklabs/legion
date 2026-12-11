@@ -281,6 +281,7 @@ runs:
         AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
       run: |
         set -euo pipefail
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-guard.sh"
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
         machine=$(uname -m)
@@ -295,7 +296,7 @@ runs:
         # Not under $RUNNER_TEMP/bazel-remote, the directory bazel-remote keeps its entries in.
         binary="$RUNNER_TEMP/bazel-remote-bin/bazel-remote"
         mkdir -p "${binary%/*}"
-        ci_tools_fetch "$bazel_remote_row" "$binary"
+        ci_log_guard ci_tools_fetch "$bazel_remote_row" "$binary"
         chmod +x "$binary"
         bash "$GITHUB_ACTION_PATH/remote-cache.sh" start "$binary" "$(ci_tools_field "$bazel_remote_row" version)"
         echo "use=true" >> "$GITHUB_OUTPUT"

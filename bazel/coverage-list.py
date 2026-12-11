@@ -1136,8 +1136,12 @@ def native_step_tests(checkout, step, *, list_live=True):
                 expanded = re.sub(r"\$\{\{\s*matrix\.leg\s*\}\}", str(leg), line)
                 expanded = re.sub(r"\$\{\{\s*strategy\.job-total\s*\}\}", str(len(legs)), expanded)
                 command = shlex.split(expanded)
-                pipe = command.index("|") if "|" in command else len(command)
-                lister = command[:pipe]
+                end = next((at for at, word in enumerate(command)
+                            if word in ("|", "||", "&&") or word.startswith(">")), len(command))
+                lister = command[:end]
+                # The step's log guard (ci-log-guard.sh) wraps the lister; run the lister itself.
+                while lister[:1] in (["ci_log_guard"], ["ci_log_guard_stderr"]):
+                    lister = lister[1:]
                 if "${{" in " ".join(lister):
                     raise Failed(f"unresolved native go_legs.py inventory: {line}")
                 if not list_live:

@@ -24,19 +24,21 @@ set -euo pipefail
 container=${1:?the service container id}
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-server=$(cd -- "$repo_root/packages/envoy" && go run ./internal/dispatch/store/cmd/connections)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$repo_root/.github/scripts/ci-log-guard.sh"
+server=$(cd -- "$repo_root/packages/envoy" && ci_log_guard_stderr go run ./internal/dispatch/store/cmd/connections)
 reserved=$(docker exec "$container" psql -U postgres -Atc "select current_setting('superuser_reserved_connections')")
 want=$((server + reserved))
 allowed=$(docker exec "$container" psql -U postgres -Atc "show max_connections")
 case $allowed in
   '' | *[!0-9]*)
-    echo "::error::pg-connection-ceiling: the service answered '${allowed}' for max_connections, which is no number"
+    echo "::error::pg-connection-ceiling: the service answered '${allowed}' for max_connections, which is no number" >&2
     exit 1
     ;;
 esac
 
 echo "pg-connection-ceiling: ${server} connections the suite needs (testlimits.FullSizeServerConnections) + ${reserved} reserved for superusers = ${want}; the service allows ${allowed}"
 [ "$allowed" -ge "$want" ] || {
-  echo "::error::pg-connection-ceiling: the service allows ${allowed} connections, and this lane needs ${want}. Raise max_connections in .github/scripts/postgres-service-settings.sh to at least ${want}, and every Postgres service's command: line with it (check-workflow-files.sh names each one)."
+  echo "::error::pg-connection-ceiling: the service allows ${allowed} connections, and this lane needs ${want}. Raise max_connections in .github/scripts/postgres-service-settings.sh to at least ${want}, and every Postgres service's command: line with it (check-workflow-files.sh names each one)." >&2
   exit 1
 }

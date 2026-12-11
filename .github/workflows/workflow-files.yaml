@@ -37,7 +37,10 @@ jobs:
       # .github/actionlint.yaml; its shellcheck reads each inline run: body at warning severity.
       - name: Check every workflow file with actionlint
         if: ${{ !cancelled() }}
-        run: >-
-          docker run --rm -e SHELLCHECK_OPTS=--severity=warning -v "$PWD:/repo" -w /repo
-          ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
-          -verbose -format '{{range $err := .}}::error file={{$err.Filepath}},line={{$err.Line}},col={{$err.Column}}::{{$err.Filepath}}:{{$err.Line}}:{{$err.Column}}: {{$err.Message}} [{{$err.Kind}}]\n{{end}}'
+        run: |
+          IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          . .github/scripts/ci-log-guard.sh
+          ci_log_guard docker pull "$IMAGE"
+          docker run --pull=never --rm -e SHELLCHECK_OPTS=--severity=warning -v "$PWD:/repo" -w /repo \
+            "$IMAGE" \
+            -verbose -format '{{range $err := .}}::error file={{$err.Filepath}},line={{$err.Line}},col={{$err.Column}}::{{$err.Filepath}}:{{$err.Line}}:{{$err.Column}}: {{$err.Message}} [{{$err.Kind}}]\n{{end}}' >&2

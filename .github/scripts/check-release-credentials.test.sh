@@ -624,6 +624,24 @@ check "exits 1" "$(is "$status" 1)"
 check "names the job, the step and the command at the step's line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Install the publish dependencies$'): job 'pi_envoy_publish' holds a credential, but step 'Install the publish dependencies' runs 'bun'")"
 
+# shell_commands.py reads a here-document body's lines as commands like any other line, and an
+# array assignment's `(…)` as a subshell's command words, so the check refuses bun in either.
+echo "case: a credentialed job runs bun install from a here-document body"
+root=$(fixture heredoc-bun-install)
+add_publish_step "$root" $'      - name: Install through a here-document file\n        run: |\n          cat > "$RUNNER_TEMP/s.sh" <<\'EOF\'\n          bun install\n          EOF\n          bash "$RUNNER_TEMP/s.sh"\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the here-document file bash runs at the step's line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Install through a here-document file$'): job 'pi_envoy_publish' holds a credential, but step 'Install through a here-document file' runs 'bun'")"
+
+echo "case: a credentialed job runs bun install from an array's values"
+root=$(fixture array-bun-install)
+add_publish_step "$root" $'      - name: Install through an array slice\n        run: |\n          a=(bun install)\n          "${a[@]:0}"\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the array run through a slice at the step's line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Install through an array slice$'): job 'pi_envoy_publish' holds a credential, but step 'Install through an array slice' runs 'bun'")"
+
 echo "case: go behind && in a credentialed job"
 root=$(fixture go-after-and)
 add_publish_step "$root" $'      - name: Build the daemon\n        run: cd packages/daemon && go build ./cmd/legion\n'
@@ -788,6 +806,26 @@ check "names the second step at its line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Read the other tag$'): job 'pi_envoy_publish' step 'Read the other tag' runs .github/scripts/release-push.sh, but no actions/checkout")"
 check "reports both" "$(contains "$out" '^2 release credential problem(s)$')"
 
+# Rule 6 refuses both forms too: the reader reads a here-document body's lines and an array
+# assignment's `(…)` as command words, like any other line's.
+echo "case: a step runs release-push.sh from a here-document body before its job's checkout"
+root=$(fixture heredoc-release-push-before-checkout)
+mutate "$root/$RELEASE" "      - uses: actions/checkout@$SHA"$'\n' $'      - name: Read the tag through a here-document file\n        run: |\n          cat > "$RUNNER_TEMP/s.sh" <<\'EOF\'\n          ./release-push.sh tagged pi-envoy-v\n          EOF\n          bash "$RUNNER_TEMP/s.sh"\n'"      - uses: actions/checkout@$SHA"$'\n' 2
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the here-document file bash runs at its line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Read the tag through a here-document file$'): job 'pi_envoy_publish' step 'Read the tag through a here-document file' runs .github/scripts/release-push.sh, but no actions/checkout before it puts the script in the workspace, so the step would exit 127 and the job would carry on\$")"
+check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
+
+echo "case: a step runs release-push.sh from an array's values before its job's checkout"
+root=$(fixture array-release-push-before-checkout)
+mutate "$root/$RELEASE" "      - uses: actions/checkout@$SHA"$'\n' $'      - name: Read the tag through an array slice\n        run: |\n          a=(./release-push.sh tagged pi-envoy-v)\n          "${a[@]:0}"\n'"      - uses: actions/checkout@$SHA"$'\n' 2
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the array run through a slice at its line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Read the tag through an array slice$'): job 'pi_envoy_publish' step 'Read the tag through an array slice' runs .github/scripts/release-push.sh, but no actions/checkout before it puts the script in the workspace, so the step would exit 127 and the job would carry on\$")"
+check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
+
 echo "case: the deploy key as a checkout's ssh-key"
 root=$(fixture ssh-key)
 mutate "$root/$RELEASE" $'          persist-credentials: false\n' $'          persist-credentials: false\n          ssh-key: ${{ secrets.DEPLOY_KEY }}\n' 2
@@ -809,6 +847,17 @@ add_publish_step "$root" $'      - name: Create GitHub release\n        env:\n  
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the step" "$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Create GitHub release' env.DEPLOY_KEY;")"
+
+echo "case: a deferred trap push-tag does not allow the deploy key"
+root=$(fixture trap-only-push-tag)
+mutate "$root/$RELEASE" $'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"\n' \
+  $'          trap \'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"\' USR1\n' 1
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "refuses the key at the trap-only step's env site" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^          DEPLOY_KEY:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Push tag' env.DEPLOY_KEY;")"
+check "reports only the trap-only key, not the other job's immediate push" \
+  "$(contains "$out" '^1 release credential problem(s)$')"
 
 echo "case: the deploy key under another env key of a push-tag step"
 root=$(fixture other-env-key)
@@ -1692,6 +1741,15 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the directory publish and why" \
   "$(contains "$out" "job 'pi_envoy_publish' holds a credential, but step 'Publish the directory' runs 'npm publish' without a tarball right after it (the tarball must be the word after \`publish\`; a directory publish runs the package's prepack); dependency code runs only in a job that holds none")"
+check "does not name the publish of the handed tarball" "$(is "$(contains "$out" "step 'Publish to npm'")" false)"
+
+echo "case: a stderr guard does not exempt npm publish dependency code"
+root=$(fixture stderr-guard-npm-publish-directory)
+add_publish_step "$root" $'      - name: Publish the directory behind a guard\n        run: ci_log_guard_stderr npm publish --access public\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the wrapped directory publish and why" \
+  "$(contains "$out" "job 'pi_envoy_publish' holds a credential, but step 'Publish the directory behind a guard' runs 'npm publish' without a tarball right after it (the tarball must be the word after \`publish\`; a directory publish runs the package's prepack); dependency code runs only in a job that holds none")"
 check "does not name the publish of the handed tarball" "$(is "$(contains "$out" "step 'Publish to npm'")" false)"
 
 echo "case: a tripwire step with continue-on-error"

@@ -2180,6 +2180,19 @@ BUILD_PLUMBING = {
     "./.github/actions/ci-ok-report",
 }
 
+# The ci_log_guard_stderr a step defines when it cannot source the library, as run_lines reads it.
+INLINE_GUARD = (
+    'ci_log_guard_stderr() {',
+    'local t s=0',
+    r"""t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')""",
+    '[ "${#t}" -eq 32 ] || return 1',
+    r"""printf '\n::stop-commands::%s\n' "$t" >&2""",
+    '"$@" || s=$?',
+    r"""printf '\n::%s::\n' "$t" >&2""",
+    'return "$s"',
+    '}',
+)
+
 # The `run:` steps such a job may hold too: plumbing of that same image build, which a step's
 # own text cannot say and this list does. Keyed like NOT_A_BUILD_STEPS, by (workflow, job,
 # step `id:`) — a step's name is neither required nor unique — and pinning the full text of
@@ -2254,14 +2267,15 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
     (
         ".github/workflows/worker-image.yaml", "build", "contract_order",
         (
+            *INLINE_GUARD,
             "if grep -Eq '^const DaemonAPIVersion = [0-9]+$' packages/daemon/internal/api/version.go; then",
             'echo "stamp=" >> "$GITHUB_OUTPUT"',
             'exit 0',
             'fi',
-            'git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main',
+            'ci_log_guard_stderr git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main >&2',
             'stamp=$(bash scripts/daemon-contract-order.sh --stamp "$BUILT_SHA")',
             'if [ -z "$stamp" ]; then',
-            'echo "::error::scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one"',
+            'echo "::error::scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one" >&2',
             'exit 1',
             'fi',
             'echo "stamp=$stamp" >> "$GITHUB_OUTPUT"',

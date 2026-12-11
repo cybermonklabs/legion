@@ -68,6 +68,8 @@ export LC_ALL=C
 # A relative --report is the caller's path; every go command runs from packages/envoy.
 caller="$PWD"
 cd "$(dirname "$0")/.."
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. ../../.github/scripts/ci-log-guard.sh
 
 # The broker's packages, its command and the writer hold's client (internal/holdrecord, whose
 # journal tests run on the broker's own routes over its Postgres), less DEFAULT_EXCEPT: every
@@ -168,7 +170,7 @@ unknown() {
   echo "database-skips.sh: $1, so no skip was counted" >&2
   if [ -n "$go_test_exit" ]; then
     echo "go_test_exit=$go_test_exit"
-    [ "$go_test_exit" -eq 0 ] || failures
+    [ "$go_test_exit" -eq 0 ] || ci_log_guard failures
   fi
   exit 1
 }
@@ -280,7 +282,7 @@ if [ ${#packages[@]} -eq 0 ] || [ -n "$count_table" ]; then
   go list "${race[@]}" "${DEFAULT_PACKAGES[@]}" >"$work/default" 2>"$work/list" || {
     echo "database_skips=UNKNOWN"
     echo "database-skips.sh: go list ${DEFAULT_PACKAGES[*]} failed, so no test ran and no skip was counted:" >&2
-    cat "$work/list" >&2
+    ci_log_guard cat "$work/list"
     exit 1
   }
   # grep -Ev '' would take every line out, since an empty pattern matches all of them, so an
@@ -304,7 +306,7 @@ elif [ -n "$count_table" ]; then
   go list "${race[@]}" "${packages[@]}" >"$work/given" 2>"$work/list" || {
     echo "database_skips=UNKNOWN"
     echo "database-skips.sh: go list ${packages[*]} failed, so no test ran and no skip was counted:" >&2
-    cat "$work/list" >&2
+    ci_log_guard cat "$work/list"
     exit 1
   }
   mapfile -t given <"$work/given"
@@ -330,7 +332,7 @@ else
   go list "${race[@]}" -f '{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' "${runs[@]}" >"$work/listed" 2>"$work/list" || {
     echo "database_skips=UNKNOWN"
     echo "database-skips.sh: go list ${packages[*]} failed, so no test ran and no skip was counted:" >&2
-    cat "$work/list" >&2
+    ci_log_guard cat "$work/list"
     exit 1
   }
 fi
@@ -410,6 +412,6 @@ if [ -n "$go_test_exit" ]; then
   [ "$go_test_exit" -eq 0 ] || status=1
 fi
 if [ -s "$work/failed" ] || { [ -n "$go_test_exit" ] && [ "$go_test_exit" -ne 0 ]; }; then
-  failures
+  ci_log_guard failures
 fi
 exit "$status"

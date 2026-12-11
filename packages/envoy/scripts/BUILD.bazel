@@ -20,7 +20,7 @@ filegroup(
             "BUILD.bazel",
             "*.test.sh",
         ],
-    ),
+    ) + ["//.github/scripts:ci-log-guard.sh"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the required-input and result test
@@ -341,6 +341,7 @@ step_test(
         "lib/nats-host.sh",
         ":e2e_refill_go_srcs",
         "//:go_work",
+        "//.github/scripts:ci-log-guard.sh",
     ],
     tags = [
         "no-sandbox",
@@ -381,6 +382,7 @@ filegroup(
     srcs = [
         "lib/nats-host.sh",
         "lib/pg-url.sh",
+        "//.github/scripts:ci-log-guard.sh",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
@@ -395,6 +397,7 @@ filegroup(
     srcs = [
         "lib/exec-env.sh",
         "lib/nats-host.sh",
+        "//.github/scripts:ci-log-guard.sh",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )

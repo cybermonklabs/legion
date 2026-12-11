@@ -47,7 +47,9 @@ compile)
 esac
 
 cd "$(dirname "$0")/.."
-listed=$(go list ./...)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. ../../../.github/scripts/ci-log-guard.sh
+listed=$(ci_log_guard_stderr go list ./...)
 mapfile -t packages < <(grep -Ev "$EXCLUDE" <<<"$listed" || true)
 if [ "${#packages[@]}" -eq 0 ]; then
 	echo "race-unit.sh: go list ./... kept no package once EXCLUDE ($EXCLUDE) was taken out" >&2
@@ -55,7 +57,8 @@ if [ "${#packages[@]}" -eq 0 ]; then
 fi
 go_test=(go test "${flags[@]}" -race "${packages[@]}")
 if [ "$1" = compile ]; then
-	exec "${go_test[@]}"
+	ci_log_guard "${go_test[@]}"
+	exit $?
 fi
 
 if [ -n "${RUNNER_TEMP:-}" ]; then
@@ -65,4 +68,4 @@ else
 	events=$(mktemp --suffix=.jsonl -t race-unit-XXXXXX)
 	trap 'rm -f "$events"' EXIT
 fi
-gotestsum --jsonfile "$events" --format standard-quiet --raw-command -- "${go_test[@]}"
+ci_log_guard gotestsum --jsonfile "$events" --format standard-quiet --raw-command -- "${go_test[@]}"

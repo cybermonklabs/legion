@@ -53,11 +53,13 @@
 # dashboard again, after a first attempt that did not complete" of each job that serves the
 # dashboard; its tests (dispatch-browser-fetch-binaries.test.sh) run in ci.yaml's test job.
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
 
 if [ "$#" -ne 2 ]; then
   echo "::error::dispatch-browser-fetch-artifact.sh takes the directory to unzip into and the" \
     "artifact's exact name, and was given $# argument(s):" \
-    ".github/scripts/dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name>"
+    ".github/scripts/dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name>" >&2
   exit 1
 fi
 out=$1
@@ -66,7 +68,7 @@ name=$2
 # runner sets.
 if ! (LC_ALL=C && [[ $name =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]); then
   echo "::error::dispatch-browser-fetch-artifact.sh reads an artifact whose name is ASCII letters," \
-    "digits, '_' and '-' and does not start with '-', and was given $(printf '%q' "$name")"
+    "digits, '_' and '-' and does not start with '-', and was given $(printf '%q' "$name")" >&2
   exit 1
 fi
 api=${GITHUB_API_URL:?GITHUB_API_URL must name the REST API}
@@ -83,7 +85,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$out"
 if [ -n "$(find "$out" -mindepth 1 -print -quit)" ]; then
   echo "::error::$out already holds files, and this read unzips only into an empty directory," \
-    "so that no file another attempt left there mixes with the artifact's own"
+    "so that no file another attempt left there mixes with the artifact's own" >&2
   exit 1
 fi
 
@@ -102,32 +104,32 @@ retransmitted() {
 # held three by its attempt 3. This read takes that same artifact, and its address, size and
 # digest all come from that one selection. One read of the run's artifact list, with curl's own
 # retries for a refused connection or a 5xx.
-curl -sS --fail --connect-timeout 10 --max-time 30 --retry 3 --retry-all-errors \
+ci_log_guard curl -sS --fail --connect-timeout 10 --max-time 30 --retry 3 --retry-all-errors \
   -H @"$work/auth" -H 'Accept: application/vnd.github+json' \
   -o "$work/artifacts.json" \
   "$api/repos/$repository/actions/runs/$run/artifacts?name=$name&per_page=100"
 jq --arg name "$name" '[.artifacts[] | select(.name == $name)] | sort_by(.id) | last // empty' \
   "$work/artifacts.json" > "$work/artifact.json"
 if [ ! -s "$work/artifact.json" ]; then
-  echo "::error::run $run holds no artifact named $name, so there is nothing to read again"
+  echo "::error::run $run holds no artifact named $name, so there is nothing to read again" >&2
   exit 1
 fi
 held=$(jq --arg name "$name" '[.artifacts[] | select(.name == $name)] | length' "$work/artifacts.json")
 id=$(jq -r '.id' "$work/artifact.json")
 if [ "$(jq -r '.expired' "$work/artifact.json")" != false ]; then
-  echo "::error::the newest artifact named $name in run $run, id $id, has expired, so there is" \
-    "nothing to read again"
+  echo "::error::the newest artifact named $name in run $run, id $(ci_log_first_line <<<"$id"), has expired, so there is" \
+    "nothing to read again" >&2
   exit 1
 fi
 url=$(jq -r '.archive_download_url' "$work/artifact.json")
 size=$(jq -r '.size_in_bytes' "$work/artifact.json")
 digest=$(jq -r '.digest // ""' "$work/artifact.json")
 if ! (LC_ALL=C && [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]); then
-  echo "::error::the newest artifact named $name in run $run, id $id, carries no sha256 digest," \
-    "so nothing could show that the bytes read are the bytes uploaded; it is not read"
+  echo "::error::the newest artifact named $name in run $run, id $(ci_log_first_line <<<"$id"), carries no sha256 digest," \
+    "so nothing could show that the bytes read are the bytes uploaded; it is not read" >&2
   exit 1
 fi
-echo "artifact $name, id $id, the highest of the $held the run holds under that name: $size bytes," \
+ci_log_guard echo "artifact $name, id $id, the highest of the $held the run holds under that name: $size bytes," \
   "digest $digest"
 
 zip="$work/$name.zip"
@@ -151,7 +153,7 @@ for attempt in $(seq 1 "$attempts"); do
   else
     lost=$((after - before))
   fi
-  echo "attempt $attempt: curl exit $status, HTTP ${code:-none}, ${got:-0} bytes in ${took:-0} s" \
+  ci_log_guard echo "attempt $attempt: curl exit $status, HTTP ${code:-none}, ${got:-0} bytes in ${took:-0} s" \
     "(${speed:-0} bytes/s), $have of $size bytes on disk, $lost TCP segments retransmitted" \
     "$(head -c 300 "$work/error" | tr '\n' ' ')"
   # curl's 33 is a server that answered a resumed read with the whole object rather than the
@@ -163,7 +165,7 @@ for attempt in $(seq 1 "$attempts"); do
   fi
   [ "$have" -eq "$size" ] || continue
   if [ "sha256:$(sha256sum "$zip" | cut -d' ' -f1)" != "$digest" ]; then
-    echo "attempt $attempt read all $size bytes, and their sha256 is not the artifact's $digest;" \
+    ci_log_guard echo "attempt $attempt read all $size bytes, and their sha256 is not the artifact's $digest;" \
       "the next attempt starts again from byte 0"
     rm -f "$zip"
     continue
@@ -173,9 +175,9 @@ for attempt in $(seq 1 "$attempts"); do
 done
 if [ "$done" != true ]; then
   echo "::error::the $name artifact was not read whole in $attempts attempts" \
-    "($(stat -c %s "$zip" 2>/dev/null || echo 0) of $size bytes, each attempt's line above says" \
-    "how it ended): a failed read of the run's artifact, not a failed browser row"
+    "($(stat -c %s "$zip" 2>/dev/null || echo 0) of $(ci_log_first_line <<<"$size") bytes, each attempt's line above says" \
+    "how it ended): a failed read of the run's artifact, not a failed browser row" >&2
   exit 1
 fi
-unzip -q -o "$zip" -d "$out"
+ci_log_guard unzip -q -o "$zip" -d "$out"
 echo "unzipped $name into $out: $(find "$out" -type f | wc -l) files"

@@ -134,6 +134,7 @@ runs:
         DOWNLOAD: ${{ steps.download.outcome }}
       run: |
         set -euo pipefail
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-guard.sh"
         # No OIDC request variable in this step's Bazel commands, its queries among them: Bazel
         # writes its client's whole environment into the build events the job uploads.
         unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
@@ -197,7 +198,7 @@ runs:
             legs=$(jq -r .legs <<<"$unit")
             file="$out/whole.txt"
             { echo whole; jq -r '.patterns[]' <<<"$unit"; } > "$file"
-            echo "::warning::bazel-test: $whole, so $JOB/$UNIT runs whole: leg $LEG takes its share of the unit's $legs leg(s)"
+            echo "::warning::bazel-test: $whole, so $JOB/$UNIT runs whole: leg $LEG takes its share of the unit's $legs leg(s)" >&2
           fi
           "$select" leg "$file" "$legs" "$LEG" "$COMMAND" > "$out/targets.txt"
           if [ "$LIST_ONLY" = true ]; then
@@ -235,7 +236,7 @@ runs:
         fi
         # The steps below read each test.log the BEP file names from the runner's disk. With the
         # remote cache, Bazel's default names it by a bytestream:// URI, not a file:// path.
-        bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
+        ci_log_guard bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
           --build_event_json_file="$out/bep.json" --nobuild_event_json_file_path_conversion \
           --target_pattern_file="$out/targets.txt"
 
@@ -286,6 +287,7 @@ runs:
         LEG: ${{ inputs.leg }}
       run: |
         set -euo pipefail
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-guard.sh"
         [ -f "$OUT/bep.json" ] || exit 0
         grep -qF 'go_test rule' "$OUT/bep.json" || exit 0
         events="$RUNNER_TEMP/go-test-events"
@@ -333,7 +335,7 @@ runs:
               exit 1
             fi
             file="bazel-$UNIT-$LEG-${package//\//-}-$name-$run-$shard-$attempt.jsonl"
-            go tool test2json -t -p "$path${package#"$module"}" < "$log" |
+            ci_log_guard_stderr go tool test2json -t -p "$path${package#"$module"}" < "$log" |
               jq -c --argjson elapsed "$elapsed" '
                 del(.Time) |
                 if (.Test | not) and (.Action == "pass" or .Action == "fail" or .Action == "skip")
