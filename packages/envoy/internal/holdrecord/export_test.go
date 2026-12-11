@@ -25,6 +25,7 @@ func DecideBeforeStreamsLower(d Done, req Request) error {
 func rulesBeforeStoreRecovery() rules {
 	r := currentRules
 	r.StoreRecovery = false
+	r.RestoreFence, r.RestoreRestart, r.RestoreDischarge, r.RestoreAbort = false, false, false, false
 	return r
 }
 
@@ -58,4 +59,9 @@ func UseTheTableBeforeSelectionTTL(c *Client) {
 // DecideBeforeSelectionTTL is Decide by the workflow table before SelectionTTL.
 func DecideBeforeSelectionTTL(d Done, req Request) error {
 	return tableFor(rulesBeforeSelectionTTL()).Decide(d, modelRequest{Request: req})
+}
+
+// RestoreTargetOwnedInModel applies the store model to the real broker's verified journal.
+func RestoreTargetOwnedInModel(d Done, name, id string, messages, consumers uint64, readable bool, control string) bool {
+	return modelRestoreOwned(d, name, modelRestoreTarget{ID: id, Messages: messages, Consumers: consumers, Readable: readable}, control)
 }

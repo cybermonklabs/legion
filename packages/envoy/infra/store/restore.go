@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,6 +43,10 @@ type restoreOptions struct {
 	// placementBound is how long a restore JetStream refuses to place (code 10005) is sent again
 	// (writerhold.RetryPlacement): writerhold.PodRestartLimit when zero.
 	placementBound time.Duration
+	plannedID      string
+	restart        bool
+	ownedIDs       []string
+	preflightIDs   []string
 }
 
 // Restored is what the restore of one store of a complete run made, the line it prints once the
@@ -84,14 +89,21 @@ type Restored struct {
 func restoreUnpacked(ctx context.Context, nc *nats.Conn, archive unpacked, opts restoreOptions, stdout io.Writer) (Restored, *restoreverify.Verifier, error) {
 	ref := opts.archive
 	store := archive.meta.Store
-	cleared, err := clearTarget(ctx, nc, store, opts.replaceEmpty)
+	config := archive.request.Config
+	previous := config.Metadata[bus.StreamIDMetadataKey]
+	id := opts.plannedID
+	if id == "" {
+		// Direct archive/API callers have no journal. Held runs supply the admitted ID.
+		id = newStreamID(previous)
+	}
+	if id == previous {
+		return Restored{}, nil, fmt.Errorf("refusing to restore %s: the planned stream id equals the archive id", store)
+	}
+	cleared, err := clearTarget(ctx, nc, store, opts)
 	if err != nil {
 		return Restored{}, nil, err
 	}
-	config := archive.request.Config
-	previous := config.Metadata[bus.StreamIDMetadataKey]
 	config.Metadata = bus.OwnMetadata(config.Metadata, 1)
-	id := newStreamID(previous)
 	config.Metadata[bus.StreamIDMetadataKey] = id
 	var state *api.StreamState
 	var verifier *restoreverify.Verifier
@@ -164,45 +176,65 @@ func download(ctx context.Context, storage *Storage, ref ObjectRef, path string)
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-// checkTarget reads store before its restore on js, waiting restoreRequest at most, and changes
-// nothing: absent, the store may be restored; one that exists is refused, unless replaceEmpty
-// finds it holding no message and no consumer. It reports whether the store exists.
-func checkTarget(ctx context.Context, js nats.JetStreamContext, store string, replaceEmpty bool) (bool, error) {
+// checkRestoreTarget applies the ordinary empty-store rule or the restart's journal ownership rule.
+func checkRestoreTarget(ctx context.Context, js nats.JetStreamContext, store string, opts restoreOptions) (bool, error) {
+	info, err := readRestoreTarget(ctx, js, store, opts)
+	return info != nil, err
+}
+
+// readRestoreTarget returns one readable state. Preflight ownership never permits live data.
+func readRestoreTarget(ctx context.Context, js nats.JetStreamContext, store string, opts restoreOptions) (*nats.StreamInfo, error) {
 	bounded, cancel := context.WithTimeout(ctx, restoreRequest)
 	defer cancel()
 	info, err := js.StreamInfo(store, nats.Context(bounded))
-	switch {
-	case errors.Is(err, nats.ErrStreamNotFound):
-		return false, nil
-	case err != nil:
-		return false, fmt.Errorf("read %s before its restore: %w", store, err)
-	case !replaceEmpty:
-		return true, fmt.Errorf("refusing to restore %s: it exists, holding %d messages and %d consumers, and a restore never writes over a store; --replace-empty replaces one that holds no message and no consumer", store, info.State.Msgs, info.State.Consumers)
-	case info.State.Msgs > 0 || info.State.Consumers > 0:
-		return true, fmt.Errorf("refusing to restore %s: it holds %d messages and %d consumers, and --replace-empty replaces only a store that holds no message and no consumer", store, info.State.Msgs, info.State.Consumers)
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		return nil, nil
 	}
-	return true, nil
+	if err != nil {
+		return nil, fmt.Errorf("read %s before its restore: %w", store, err)
+	}
+	id := info.Config.Metadata[bus.StreamIDMetadataKey]
+	if opts.restart && id != "" && slices.Contains(opts.ownedIDs, id) {
+		return info, nil
+	}
+	if opts.restart || opts.preflightIDs != nil {
+		if id == "" || !slices.Contains(opts.preflightIDs, id) {
+			return info, fmt.Errorf("refusing to restart %s: live envoy_stream_id %q is not recorded in this hold's restore intents", store, id)
+		}
+	} else if !opts.replaceEmpty {
+		return info, fmt.Errorf("refusing to restore %s: it exists, holding %d messages and %d consumers, and a restore never writes over a store; --replace-empty replaces one that holds no message and no consumer", store, info.State.Msgs, info.State.Consumers)
+	}
+	if info.State.Msgs != 0 || info.State.Consumers != 0 {
+		rule := "--replace-empty replaces only a store that holds no message and no consumer"
+		if opts.restart || opts.preflightIDs != nil {
+			rule = "a preflight-owned target must still hold no message and no consumer"
+		}
+		return info, fmt.Errorf("refusing to restore %s: it holds %d messages and %d consumers, and %s", store, info.State.Msgs, info.State.Consumers, rule)
+	}
+	return info, nil
 }
 
-// clearTarget leaves store absent for its restore or refuses (checkTarget): absent already, it does
-// nothing; an empty store replaceEmpty allows it deletes. It returns what it changed, "" for
-// nothing; a delete that fails is a *writerhold.Left, since its answer may be lost after the server
-// deleted the store. Each request waits restoreRequest at most.
-func clearTarget(ctx context.Context, nc *nats.Conn, store string, replaceEmpty bool) (string, error) {
+// clearTarget rechecks ownership or emptiness immediately before deletion. A failed delete
+// records possible deletion because the server may have deleted the target before losing its reply.
+func clearTarget(ctx context.Context, nc *nats.Conn, store string, opts restoreOptions) (string, error) {
 	js, err := nc.JetStream()
 	if err != nil {
 		return "", err
 	}
-	exists, err := checkTarget(ctx, js, store, replaceEmpty)
+	exists, err := checkRestoreTarget(ctx, js, store, opts)
 	if err != nil || !exists {
 		return "", err
+	}
+	target := "the empty " + store
+	if opts.restart {
+		target = "the intent-owned " + store
 	}
 	deleting, cancel := context.WithTimeout(ctx, restoreRequest)
 	defer cancel()
 	if err := js.DeleteStream(store, nats.Context(deleting)); err != nil {
-		return "", &writerhold.Left{What: "the empty " + store + " perhaps deleted", Err: fmt.Errorf("delete the empty %s before its restore: %w", store, err)}
+		return "", &writerhold.Left{What: target + " perhaps deleted", Err: fmt.Errorf("delete %s before its restore: %w", target, err)}
 	}
-	return "deleted the empty " + store, nil
+	return "deleted " + target, nil
 }
 
 // restoreRun is one restore of config's stream from dir through jsm.go, the restore request

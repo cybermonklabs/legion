@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+  Added the `store-recovery` unresolved-restore fence and the `envoy-infra store restore-restart`
+  held command. Before any hub mutation, every `store restore` and `store restore-restart` intent
+  durably records fresh `planned_stream_id.<store>` values distinct from each archive's previous ID,
+  and restores use those exact planned IDs. While any restore-family stop, cut/superseded intent, or
+  pending intent remains unresolved in `Done.Ops`, `holdrecord.Decide` fences `hold release`,
+  `store new-epoch`, verification-only attempts, and ordinary `store restore` with `ErrOutOfOrder`
+  (preserving broker `journalEnded=false`), while admitting `store restore-restart`, crash reruns
+  of pending restore-family commands through `Serialize`, and `hold abort` after a stop (ending the
+  hold without writing `Complete: true` while retaining stop accounts and all recorded identities).
+  A fresh `store restore` intent also records each present empty target's readable live ID as
+  `preflight_empty_stream_id.<store>`, only after reading zero messages and zero consumers.
+  `store restore-restart --as operator --hold <id>` stages and hash-verifies the complete backup
+  once per invocation before deletion. It owns only planned restoration IDs and exact preflight
+  IDs already recorded in this journal. It checks each preflight-owned target's identity and
+  continued emptiness immediately before deletion. Unknown, changed, or unreadable identities,
+  unreadable state, and gained messages or consumers refuse recovery. Older journals acquire
+  no empty-target authority from later reads. Restart restores all stores from empty and
+  discharges the fence only after immediate and postcheck record verification pass.
+  Release the prerequisite writer-hold support first. Deploy the broker and operator together
+  before using a `store-recovery` journal.
+time: 2026-12-11T08:05:03Z
+custom:
+    Issue: store-restore-restart

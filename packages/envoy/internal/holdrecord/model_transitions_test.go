@@ -244,19 +244,31 @@ func admit(r modelRules, sc modelScenario, s modelState, k int, o modelOp) model
 		first = setSteps // its rerun in held: the row move is done, so it runs steps 2 to 6 again
 	}
 	lock := o.cmd != cmdRelease || r.Serialize
+	u := ""
+	if sc.W == WorkflowStoreRecovery && s.RestoreState != 0 &&
+		(o.cmd == cmdRelease || o.cmd == cmdStoreNewEpoch || (o.cmd == cmdStoreRestore && !s.Intent.has(cmdStoreRestore))) {
+		u = unresolvedRestoreBypass
+	}
 	switch {
 	case !lock: // v53's hold release writes no entry: its check is its admission
 		ns.Slots[k].Step = first
-		return modelEdge{to: ns, label: o.label() + ": checked", op: true}
+		return modelEdge{to: ns, label: o.label() + ": checked", op: true, unsafe: u}
 	case r.AtomicAdmit:
 		ns = writeIntent(ns, o.cmd)
 		ns.Slots[k].Step = first
-		return modelEdge{to: ns, label: o.label() + ": admitted, intent written", op: true}
+		return modelEdge{to: ns, label: o.label() + ": admitted, intent written", op: true, unsafe: u}
 	}
-	return modelEdge{to: ns, label: o.label() + ": admitted", op: true}
+	return modelEdge{to: ns, label: o.label() + ": admitted", op: true, unsafe: u}
+}
+
+func isModelRestore(c modelCmd) bool {
+	return c == cmdStoreRestore || c == cmdStoreRestoreRestart
 }
 
 func writeIntent(s modelState, c modelCmd) modelState {
+	if isModelRestore(c) && s.Intent.has(c) && s.RestoreState == 0 {
+		s.RestoreState = 'X'
+	}
 	s.Intent = s.Intent.with(c)
 	s.StopLatest, s.StopBefore = s.StopLatest.without(c), s.StopBefore.without(c)
 	if c != cmdRelease {
@@ -290,7 +302,12 @@ func finish(t modelTable, sc modelScenario, s modelState, k int) modelState {
 	}
 	s.Intent = s.Intent.without(c)
 	s.StopLatest, s.StopBefore = s.StopLatest.without(c), s.StopBefore.without(c)
-	if t.final(sc.W, c.String()) {
+	if c == cmdStoreRestore {
+		s.RestoreState = 0
+	} else if c == cmdStoreRestoreRestart && t.discharge {
+		s.RestoreState = 0
+	}
+	if t.final(sc.W, c.String()) && !(sc.W == WorkflowStoreRecovery && c == cmdAbort && s.RestoreState != 0) {
 		s.Complete, s.HoldGen = true, s.RowGen
 	}
 	return idle(s, k)
@@ -313,6 +330,9 @@ func refuseLeft(r modelRules, t modelTable, sc modelScenario, s modelState, k in
 	ns := idle(s, k)
 	if t.stoppable(sc.W, c.String()) && s.Intent.has(c) {
 		ns.Intent = ns.Intent.without(c)
+		if isModelRestore(c) && left != 'U' {
+			ns.RestoreState = 'S'
+		}
 		if stopsRecorded(r) {
 			ns.StopLatest, ns.StopBefore = ns.StopLatest.with(c), ns.StopBefore.without(c)
 		}
@@ -375,7 +395,7 @@ func leftBy(c modelCmd) byte {
 // a run cut after its change among them; nothing changed otherwise. Under OwnRunOnly, the control,
 // it records own alone.
 func leftOf(sc modelScenario, s modelState, c modelCmd, own byte) byte {
-	if own == 'C' || (!sc.OwnRunOnly && s.Wrote.has(c)) {
+	if own == 'C' || (!sc.OwnRunOnly && (s.Wrote.has(c) || (sc.W == WorkflowStoreRecovery && s.RestoreState != 0))) {
 		return 'C'
 	}
 	return 'U'
@@ -555,9 +575,13 @@ func steps(r modelRules, t modelTable, sc modelScenario, s modelState, k int) []
 	case !sc.Hub && c != cmdAbort:
 		// Under Fail any command may fail for good, one per run: a doomed command's every later run
 		// fails before any further change, and only while no command is doomed can one become so.
+		// In store-recovery, store restore-restart may also fail for good after store restore does,
+		// modeling permanent restore/restart/verification failure whose WayOut is hold abort.
 		doomable := sc.Fail && s.Doomed == noCmd
+		restartDoomable := sc.Fail && sc.W == WorkflowStoreRecovery && c == cmdStoreRestoreRestart && s.Doomed == cmdStoreRestore && !s.RestartDoomed
+		cDoomed := sc.Fail && (s.Doomed == c || (c == cmdStoreRestoreRestart && s.RestartDoomed))
 		if sl.Step == 1 {
-			if sc.Fail && s.Doomed == c {
+			if cDoomed {
 				return []modelEdge{refuseLeft(r, t, sc, s, k, "fails again, nothing more changed", false, leftOf(sc, s, c, 'U'))}
 			}
 			switch {
@@ -581,9 +605,13 @@ func steps(r modelRules, t modelTable, sc modelScenario, s modelState, k int) []
 			if why, ok := transient[name]; ok {
 				out = append(out, refuseLeft(r, t, sc, s, k, why, true, leftOf(sc, s, c, leftBy(c))))
 			}
-			if doomable {
+			if doomable || restartDoomable {
 				ds := s
-				ds.Doomed = c
+				if restartDoomable {
+					ds.RestartDoomed = true
+				} else {
+					ds.Doomed = c
+				}
 				out = append(out, refuseLeft(r, t, sc, ds, k, "fails for good before any change", false, leftOf(sc, ds, c, 'U')))
 			}
 			return out
@@ -596,10 +624,21 @@ func steps(r modelRules, t modelTable, sc modelScenario, s modelState, k int) []
 			label += ", complete"
 		}
 		out := []modelEdge{{to: finish(t, sc, ns, k), label: label, op: true}}
-		if doomable { // it fails for good after its change: a recreate that deleted the bucket
+		if sc.Fail && isModelRestore(c) && s.RestoreState == 0 {
+			out = append(out, refuseLeft(r, t, sc, s, k, "verification fails after restore", false, leftBy(c)))
+		}
+		if doomable || restartDoomable { // it fails for good after its change: a recreate that deleted the bucket, or a verification failure
 			ds := s
-			ds.Doomed = c
-			out = append(out, refuseLeft(r, t, sc, ds, k, "fails for good after its change", false, leftBy(c)))
+			if restartDoomable {
+				ds.RestartDoomed = true
+			} else {
+				ds.Doomed = c
+			}
+			why := "fails for good after its change"
+			if isModelRestore(c) {
+				why = "verification fails for good after its change"
+			}
+			out = append(out, refuseLeft(r, t, sc, ds, k, why, false, leftBy(c)))
 		}
 		return out
 	case c == cmdProve:

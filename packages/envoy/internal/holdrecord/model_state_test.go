@@ -40,6 +40,9 @@ const (
 	cmdRestoreKey
 	cmdRestorePrepare
 	cmdSnapRestore // v59's first hub-restore command, written by hold set's process
+	cmdStoreNewEpoch
+	cmdStoreRestore
+	cmdStoreRestoreRestart
 	cmdCensus
 	cmdStreamsUpdate
 	numCmds
@@ -70,6 +73,9 @@ var cmdNames = [numCmds]string{
 	cmdRestoreKey:            "restore --key",
 	cmdRestorePrepare:        "restore --prepare",
 	cmdSnapRestore:           "snapshot restore",
+	cmdStoreNewEpoch:         commandStoreNewEpoch,
+	cmdStoreRestore:          commandStoreRestore,
+	cmdStoreRestoreRestart:   commandStoreRestoreRestart,
 	cmdCensus:                "streams census",
 	cmdStreamsUpdate:         "streams update",
 }
@@ -161,10 +167,13 @@ type modelJournal struct {
 	ProvenSet  int8    // the targets the latest done prove names
 	Intent     modelCmds
 	Complete   bool
-	StopLatest modelCmds    // in the rule sets since the bundle (stopsRecorded), the commands whose latest entry is a stop written after the latest done prove (or with none done), which hold abort's admission reads
-	StopBefore modelCmds    // likewise, the commands whose latest entry is a stop written before the latest done prove
-	Left       byte         // likewise, the stops of other commands than hold set and release: 0 none, 'U' each left nothing changed, 'C' one changed or recorded nothing
-	Step1      [2]modelDisk // the step-1 map
+	StopLatest modelCmds // in the rule sets since the bundle (stopsRecorded), the commands whose latest entry is a stop written after the latest done prove (or with none done), which hold abort's admission reads
+	StopBefore modelCmds // likewise, the commands whose latest entry is a stop written before the latest done prove
+	// RestoreState tracks unresolved store-recovery state for toDone without affecting other
+	// workflows: 0 clean, 'X' cut restore-family intent, 'S' changed/unknown restore-family stop.
+	RestoreState byte
+	Left         byte         // likewise, the stops of other commands than hold set and release: 0 none, 'U' each left nothing changed, 'C' one changed or recorded nothing
+	Step1        [2]modelDisk // the step-1 map
 }
 
 // modelState is one state of a workflow: the record it stands for (modelJournal), and the row, the
@@ -172,23 +181,24 @@ type modelJournal struct {
 // collector never scans a walk's states.
 type modelState struct {
 	modelJournal
-	Row        byte         // 'P' prepare, 'H' held, 'R' released
-	HoldGen    int8         // the row's gen at completion
-	RowGen     int8         // the row restores so far
-	Unresolved bool         // rollback: a logical name with no start, which only restore --key resolves
-	NoStart    bool         // cutover: a cohort member with no safe start, which only replay --key resolves
-	Doomed     modelCmd     // a command that failed for good after its intent: every later run of it fails
-	Wrote      modelCmds    // under Fail, the commands a run of which changed something outside the journal: the hub, not buckets backup's archive
-	DoomedOn   [2]modelDisk // the disks a doomed prove failed on: a prove on others may pass
-	Lost       int8         // under Fail, the targets whose done prove's disk is gone, one bit each
-	Losts      int8         // how many disks were lost so far, at most one per run
-	GoneStop   bool         // abort's latest stop names a gone disk of the done prove's
-	Cur        [2]modelDisk
-	Restores   int8
-	Crashes    int8
-	NextID     int8
-	PrepLost   byte // PrepareRowLoss: the row was lost in prepare and restored released: 'N' before the journal was written, which may leave the hold's cohort and no journal, 'O' after it, which leaves the hold's cohort and journal, 'E' once hold abort on the released row ended them
-	Slots      [2]modelSlot
+	Row           byte         // 'P' prepare, 'H' held, 'R' released
+	HoldGen       int8         // the row's gen at completion
+	RowGen        int8         // the row restores so far
+	Unresolved    bool         // rollback: a logical name with no start, which only restore --key resolves
+	NoStart       bool         // cutover: a cohort member with no safe start, which only replay --key resolves
+	Doomed        modelCmd     // a command that failed for good after its intent: every later run of it fails
+	RestartDoomed bool         // under Fail in store-recovery: store restore-restart also fails for good
+	Wrote         modelCmds    // under Fail, the commands a run of which changed something outside the journal: the hub, not buckets backup's archive
+	DoomedOn      [2]modelDisk // the disks a doomed prove failed on: a prove on others may pass
+	Lost          int8         // under Fail, the targets whose done prove's disk is gone, one bit each
+	Losts         int8         // how many disks were lost so far, at most one per run
+	GoneStop      bool         // abort's latest stop names a gone disk of the done prove's
+	Cur           [2]modelDisk
+	Restores      int8
+	Crashes       int8
+	NextID        int8
+	PrepLost      byte // PrepareRowLoss: the row was lost in prepare and restored released: 'N' before the journal was written, which may leave the hold's cohort and no journal, 'O' after it, which leaves the hold's cohort and journal, 'E' once hold abort on the released row ended them
+	Slots         [2]modelSlot
 }
 
 func slotLess(a, b modelSlot) bool {
@@ -316,6 +326,13 @@ func scenarios(r modelRules, fail, ownRunOnly bool) []modelScenario {
 		{Name: "streams-update", W: WorkflowStreamsUpdate, Slots: slots, Init: []modelState{prep}, Ops: ops(cmdStreamsUpdate)},
 		{Name: "streams-census", W: WorkflowStreamsCensus, Slots: slots, Init: []modelState{prep}, Ops: ops(cmdCensus)},
 	}
+	if r.StoreRecovery {
+		srOps := ops(cmdStoreRestore, cmdStoreNewEpoch)
+		if r.RestoreRestart {
+			srOps = ops(cmdStoreRestore, cmdStoreRestoreRestart, cmdStoreNewEpoch)
+		}
+		out = append(out, modelScenario{Name: "store-recovery", W: WorkflowStoreRecovery, Slots: slots, Init: []modelState{prep}, Ops: srOps})
+	}
 	if r.SelectionTTL { // the selection-ttl workflow, which the rule sets before it have no row of
 		out = append(out, modelScenario{Name: "selection-ttl", W: WorkflowSelectionTTL, Slots: slots, Init: []modelState{prep},
 			Ops: ops(cmdSelectionTTLRewrite)})
@@ -344,14 +361,17 @@ func toDone(sc modelScenario, j modelJournal) Done {
 	// prove just before that prove's done entry (StopBefore), and every other after the done
 	// entries and before the intents (StopLatest), so the record keeps the order hold abort's
 	// admission in hub-restore reads. What hold release's rule reads of the stops of other commands
-	// than hold set and hold release is whether every one left nothing changed (Left), and every
-	// such stop carries that answer. Both are set only in the rule sets since the bundle
-	// (stopsRecorded), so the bundle's profiles keep the bundle's record.
+	// than hold set and hold release is whether every one left nothing changed (Left). RestoreState
+	// separately records restore-family changes: with no restore-family done to discharge one, a
+	// clean restore-family stop must be unchanged even if an unrelated command changed Left.
+	// Both stop sets are set only in the rule sets since the bundle (stopsRecorded), so the bundle's
+	// profiles keep the bundle's record.
+	restoreDone := j.Ever.has(cmdStoreRestore) || j.Ever.has(cmdStoreRestoreRestart)
 	stopsOf := func(set modelCmds) []Operation {
 		var out []Operation
 		for c := range set.all() {
 			o := Operation{Command: c.String(), State: StateStop}
-			if j.Left == 'U' {
+			if j.Left == 'U' || (sc.W == WorkflowStoreRecovery && isModelRestore(c) && j.RestoreState == 0 && !restoreDone) {
 				o.Outputs = map[string]string{stopLeftKey: LeftUnchanged}
 			}
 			out = append(out, o)
@@ -359,6 +379,19 @@ func toDone(sc modelScenario, j modelJournal) Done {
 		return out
 	}
 	stops, before := stopsOf(j.StopLatest), stopsOf(j.StopBefore)
+	if sc.W == WorkflowStoreRecovery && j.RestoreState == 0 && restoreDone {
+		// A verified restore discharges older restore-family stops. Reconstruct them before
+		// its done entry, not after it: reordering them would invent a new unresolved failure.
+		var later []Operation
+		for _, op := range stops {
+			if restoreFamily(op.Command) {
+				d.Ops = append(d.Ops, op)
+			} else {
+				later = append(later, op)
+			}
+		}
+		stops = later
+	}
 	done := func(c modelCmd, out map[string]string) {
 		d.Ops = append(d.Ops, Operation{Command: c.String(), State: StateDone, Outputs: out})
 	}
@@ -383,10 +416,37 @@ func toDone(sc modelScenario, j modelJournal) Done {
 			}
 		}
 	}
+	if sc.W == WorkflowStoreRecovery && j.RestoreState == 'S' && j.Last == cmdStoreRestoreRestart {
+		d.Ops = append(d.Ops, Operation{Command: commandStoreRestore, State: StateStop, Outputs: map[string]string{stopLeftKey: "unresolved restore"}})
+	}
 	if j.Last != noCmd && !(j.Proved && j.Last == cmdProve) {
 		done(j.Last, nil)
 	}
+	if sc.W == WorkflowStoreRecovery && j.RestoreState == 'X' {
+		cutCmd := commandStoreRestore
+		if j.Intent.has(cmdStoreRestoreRestart) && !j.Intent.has(cmdStoreRestore) {
+			cutCmd = commandStoreRestoreRestart
+		} else if !j.Intent.has(cmdStoreRestore) && j.StopLatest.has(cmdStoreRestoreRestart) {
+			cutCmd = commandStoreRestoreRestart
+		}
+		d.Ops = append(d.Ops, Operation{Command: cutCmd, State: StateIntent})
+		if !j.Intent.has(cmdStoreRestore) && !j.Intent.has(cmdStoreRestoreRestart) {
+			d.Ops = append(d.Ops, Operation{Command: cutCmd, State: StateIntent})
+		}
+	}
 	d.Ops = append(d.Ops, stops...)
+	if sc.W == WorkflowStoreRecovery && j.RestoreState == 'S' && j.Last != cmdStoreRestoreRestart {
+		hasUnresolvedStop := false
+		for _, o := range stops {
+			if restoreFamily(o.Command) && stopLeft(o) != LeftUnchanged {
+				hasUnresolvedStop = true
+				break
+			}
+		}
+		if !hasUnresolvedStop {
+			d.Ops = append(d.Ops, Operation{Command: commandStoreRestore, State: StateStop, Outputs: map[string]string{stopLeftKey: "unresolved restore"}})
+		}
+	}
 	for c := range j.Intent.all() {
 		d.Ops = append(d.Ops, Operation{Command: c.String(), State: StateIntent})
 	}
@@ -474,4 +534,41 @@ func otherPendingAdmitted(r modelRules, t modelTable, sc modelScenario, s modelS
 		}
 	}
 	return false
+}
+
+// modelRestoreTarget is the store-specific state that the journal table deliberately does not
+// interpret. Planned ownership permits restored data. Preflight ownership requires emptiness.
+type modelRestoreTarget struct {
+	ID                  string
+	Messages, Consumers uint64
+	Readable            bool
+}
+
+// modelRestoreOwned models the restart's preflight and immediate pre-delete reading against
+// immutable intent inputs. The control removes exactly one guard, never changes journal data.
+func modelRestoreOwned(d Done, name string, live modelRestoreTarget, control string) bool {
+	if !live.Readable && control != "state" {
+		return false
+	}
+	planned, empty := false, false
+	for _, op := range d.Ops {
+		if op.State != StateIntent || !restoreFamily(op.Command) {
+			continue
+		}
+		if id := op.Inputs["planned_stream_id."+name]; id != "" && id == live.ID {
+			planned = true
+		}
+		if id := op.Inputs["preflight_empty_stream_id."+name]; id != "" &&
+			(id == live.ID || control == "identity") {
+			empty = true
+		}
+	}
+	if planned {
+		return true
+	}
+	if control == "adopt" {
+		empty = true
+	}
+	return empty && (control == "identity" || live.ID != "") &&
+		(control == "empty" || (live.Messages == 0 && live.Consumers == 0))
 }

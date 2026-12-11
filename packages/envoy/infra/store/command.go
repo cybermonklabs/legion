@@ -27,6 +27,7 @@ const usageText = `usage: envoy-infra store backup --servers <urls> (--token-fil
        envoy-infra store restore --servers <urls> --seed-file <path> --as rehearsal --bucket <bucket> --manifest-prefix <path> --lost-at <RFC3339> [--replace-empty]
        envoy-infra store new-epoch --servers <urls> (--token-file <path> | --seed-file <path>) --as topology
        envoy-infra store restore --as operator [--hold <id>] --reason <why> --bucket <bucket> --manifest-prefix <path> --lost-at <RFC3339> [--replace-empty] <the hold's flags>
+       envoy-infra store restore-restart --as operator --hold <id> --reason <why> --bucket <bucket> --manifest-prefix <path> --lost-at <RFC3339> <the hold's flags>
        envoy-infra store new-epoch --as operator [--hold <id>] --reason <why> <the hold's flags>
   backup snapshots every store the topology table marks for backup, as the backup service
     (natsgrant.Backup, inbox prefix _INBOX_envoy._backup), and uploads each store's archive to
@@ -46,7 +47,16 @@ const usageText = `usage: envoy-infra store backup --servers <urls> (--token-fil
     one envoy_store_restore JSON line per store and one envoy_store_restore_run line only when
     the whole run completes. A placement refusal (code 10005) is retried within 10 minutes.
     A partial failure stops, records restored/planned ids and unstarted stores, and stays held.
-    There is no automatic continuation: restart the procedure from empty stores.
+    After a changed or unknown failure, use restore-restart in the same hold, or hold abort after a stop.
+  restore-restart runs only --as operator with --hold. It checks the complete backup again before any deletion.
+    It accepts only identities recorded in this hold's restore intents.
+    Planned restoration ids retain ownership of restored data.
+    Preflight-empty ids require the same identity, zero messages, and zero consumers immediately before deletion.
+    It refuses all unrecorded, changed, or unreadable targets. It restores all stores from empty.
+    Before mutation, each intent records fresh planned ids and every present empty target's readable preflight id.
+    A later restart read validates recorded authority. It never acquires a new target.
+    Both record verifications must pass before release. Abort releases without certifying recovery.
+    Every attempt counts in the same journal's recovery time. No verification-only retry clears a failure.
   new-epoch stamps a new stream id on ENVOY_NOTIFICATIONS, keeping every other setting, after a
     recovery from a lost quorum, printing one JSON line {"event":"envoy_store_new_epoch",...}.
   --as is the identity restore and new-epoch run as:
@@ -103,10 +113,10 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, deps 
 	case "-h", "-help", "--help":
 		fmt.Fprint(stderr, usageText)
 		return 0
-	case "backup", "restore", "new-epoch":
+	case "backup", "restore", "restore-restart", "new-epoch":
 	default:
 		// A seed pasted as a word must never be repeated in a usage error.
-		fmt.Fprintln(stderr, "envoy-infra store: the subcommand is backup, restore or new-epoch")
+		fmt.Fprintln(stderr, "envoy-infra store: the subcommand is backup, restore, restore-restart or new-epoch")
 		fmt.Fprint(stderr, usageText)
 		return 2
 	}
@@ -125,13 +135,12 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, deps 
 		flags.StringVar(tokenFile, "token-file", "", "the service's token file")
 		flags.Var(&dests, "dest", "a destination bucket, repeatable")
 		flags.StringVar(&prefix, "prefix", defaultPrefix, "the object names' first part")
-	case "restore", "new-epoch":
-		// Register the hold's flags, then refuse those not taken by a direct synthetic run.
+	case "restore", "restore-restart", "new-epoch":
 		h.hub.Register(flags)
 		flags.StringVar(&h.holdID, "hold", "", "the hold to run in (--as operator)")
 		flags.StringVar(&h.reason, "reason", "", "why, as the hold records it (--as operator)")
 		flags.StringVar(&as, "as", "", "rehearsal (restore), topology (new-epoch), or operator")
-		if word == "restore" {
+		if word == "restore" || word == "restore-restart" {
 			flags.StringVar(&bucket, "bucket", "", "the complete run's bucket")
 			flags.StringVar(&manifestPrefix, "manifest-prefix", "", "the exact manifest listing prefix")
 			flags.StringVar(&lostAt, "lost-at", "", "the fault time, RFC3339 with optional nanoseconds")
@@ -147,9 +156,15 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, deps 
 		return usage(stderr, program, problem)
 	}
 	var restoreOpts RestoreRunOptions
-	if word == "restore" {
+	if word == "restore" || word == "restore-restart" {
 		fault, _ := time.Parse(time.RFC3339Nano, lostAt) // checkFlags parsed it already.
 		restoreOpts = RestoreRunOptions{Bucket: bucket, ManifestPrefix: manifestPrefix, LostAt: fault, ReplaceEmpty: replaceEmpty}
+		if word == "restore-restart" && h.holdID == "" {
+			return usage(stderr, program, "--hold is required for restore-restart. Use the unresolved restore's hold")
+		}
+		if word == "restore-restart" && slices.Contains(given, "replace-empty") {
+			return usage(stderr, program, "restore-restart does not take --replace-empty. It deletes only intent-owned targets")
+		}
 	}
 	if as == asOperator {
 		if problem := h.problems(given); problem != "" {
@@ -158,8 +173,8 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, deps 
 		if h.hub.RefusedNATSURL(stderr, program) {
 			return 1
 		}
-		if word == "restore" {
-			return writerhold.ExitCode(stderr, program, runHeldRestore(ctx, h, restoreOpts, deps, stdout))
+		if word == "restore" || word == "restore-restart" {
+			return writerhold.ExitCode(stderr, program, runHeldRestore(ctx, h, restoreOpts, word == "restore-restart", deps, stdout))
 		}
 		return writerhold.ExitCode(stderr, program, runHeldNewEpoch(ctx, h, deps, stdout))
 	}
@@ -227,7 +242,10 @@ func checkFlags(word string, dests []string, prefix, as, bucket, manifestPrefix,
 		if strings.HasPrefix(prefix, "/") || strings.HasSuffix(prefix, "/") {
 			return "--prefix must neither begin nor end with a slash"
 		}
-	case "restore", "new-epoch":
+	case "restore", "restore-restart", "new-epoch":
+		if word == "restore-restart" && as != asOperator {
+			return "--as must be operator for restore-restart"
+		}
 		direct := asRehearsal
 		if word == "new-epoch" {
 			direct = asTopology

@@ -111,6 +111,18 @@ type rules struct {
 	// ErrNotAdmitted. So the rewrite runs only once the broker that serves the hold routes carries
 	// this table.
 	SelectionTTL bool
+	// RestoreFence fences an unresolved store restore in store-recovery until a verified restart
+	// discharges it or hold abort ends the hold.
+	RestoreFence bool
+	// RestoreRestart admits store restore-restart (final, repeatable, stoppable, in afterComplete)
+	// in store-recovery.
+	RestoreRestart bool
+	// RestoreDischarge lets a verified store restore-restart done entry discharge an unresolved
+	// store restore.
+	RestoreDischarge bool
+	// RestoreAbort keeps hold abort admitted after a stop while a store restore is unresolved,
+	// preserving WayOut without certifying recovery.
+	RestoreAbort bool
 }
 
 // currentRules are the hold's rules as its design stands: the frozen model's v62 (every fix, with
@@ -120,7 +132,8 @@ type rules struct {
 var currentRules = rules{ProveEpochs: true, AfterCompleteStrict: true, SelRecFinalRepeatable: true, RestoreKeyInTable: true,
 	Serialize: true, StopEntries: true, SetCommand: true, ConvertStoppable: true, WayOut: true, EveryCommandStoppable: true,
 	EndIsFinal: true, BackupCommand: true, HubAbortAfterStop: true, AbortAfterOwnStop: true, ReleasedPrepareAbort: true,
-	ReleasedNoJournalAbort: true, StreamsLower: true, StoreRecovery: true, SelectionTTL: true}
+	ReleasedNoJournalAbort: true, StreamsLower: true, StoreRecovery: true, SelectionTTL: true,
+	RestoreFence: true, RestoreRestart: true, RestoreDischarge: true, RestoreAbort: true}
 
 var current = tableFor(currentRules)
 
@@ -132,11 +145,11 @@ const commandBackup = "buckets backup"
 // `streams update` of a streams-update hold.
 const commandStreamsLower = "streams lower"
 
-// The store-recovery workflow's commands (StoreRecovery): `envoy-infra store restore` and
-// `envoy-infra store new-epoch`.
+// The store-recovery workflow's commands.
 const (
-	commandStoreRestore  = "store restore"
-	commandStoreNewEpoch = "store new-epoch"
+	commandStoreRestore        = "store restore"
+	commandStoreRestoreRestart = "store restore-restart"
+	commandStoreNewEpoch       = "store new-epoch"
 )
 
 type entry struct {
@@ -230,6 +243,10 @@ func tableFor(r rules) table {
 	if r.StoreRecovery {
 		rows[WorkflowStoreRecovery] = []entry{{name: commandStoreRestore, final: true, repeatable: true, stoppable: stop},
 			{name: commandStoreNewEpoch, final: true, stoppable: stop}}
+		if r.RestoreRestart {
+			rows[WorkflowStoreRecovery] = append(rows[WorkflowStoreRecovery],
+				entry{name: commandStoreRestoreRestart, final: true, repeatable: true, stoppable: stop})
+		}
 	}
 	if r.SelectionTTL {
 		rows[WorkflowSelectionTTL] = []entry{{name: CommandSelectionTTLRewrite, final: true, stoppable: stop}}
@@ -341,6 +358,13 @@ func (t table) Decide(d Done, req modelRequest) error {
 			}
 		}
 	}
+	unresolved := t.Rules.RestoreFence && t.unresolvedRestore(d.Ops)
+	if unresolved &&
+		!(c == commandStoreRestoreRestart && t.Rules.RestoreRestart) &&
+		!(c == CommandAbort && t.Rules.RestoreAbort) &&
+		!(restoreFamily(c) && slices.Contains(pending(d), c)) {
+		return wrap(ErrOutOfOrder, "a store restore is unresolved. Run store restore-restart in this hold, or hold abort after a stop")
+	}
 	if c == CommandRelease {
 		if d.Complete || t.unchanged(d.Ops) {
 			return nil
@@ -362,7 +386,7 @@ func (t table) Decide(d Done, req modelRequest) error {
 	if !ok {
 		return wrap(ErrNotAdmitted, string(w))
 	}
-	if d.Complete && t.Rules.AfterCompleteStrict && !t.afterComplete(d, req) {
+	if d.Complete && t.Rules.AfterCompleteStrict && !t.afterComplete(d, req) && !(unresolved && c == CommandAbort && t.Rules.RestoreAbort) {
 		return wrap(ErrAlreadyDone, "the record is complete")
 	}
 	if !e.excludesLifted(d, c) {
@@ -452,6 +476,51 @@ func (t table) unchanged(ops []Operation) bool {
 	return true
 }
 
+// restoreFamily identifies commands that restore a complete backup run.
+func restoreFamily(command string) bool {
+	return command == commandStoreRestore || command == commandStoreRestoreRestart
+}
+
+// UnresolvedRestore derives the recovery fence from operations alone. A successful restore-family
+// done discharges earlier failures. An unchanged stop ends only its own uncut intent.
+func UnresolvedRestore(ops []Operation) bool {
+	return unresolvedRestore(ops, true)
+}
+
+func (t table) unresolvedRestore(ops []Operation) bool {
+	return unresolvedRestore(ops, t.Rules.RestoreDischarge)
+}
+
+func unresolvedRestore(ops []Operation, discharge bool) bool {
+	unresolved := false
+	pending := map[string]bool{}
+	for _, op := range ops {
+		if !restoreFamily(op.Command) {
+			continue
+		}
+		switch op.State {
+		case StateIntent:
+			if pending[op.Command] {
+				unresolved = true
+			}
+			pending[op.Command] = true
+		case StateStop:
+			if stopLeft(op) != LeftUnchanged {
+				unresolved = true
+			}
+			delete(pending, op.Command)
+		case StateDone:
+			if discharge || op.Command != commandStoreRestoreRestart {
+				unresolved = false
+				clear(pending)
+			} else {
+				delete(pending, op.Command)
+			}
+		}
+	}
+	return unresolved || len(pending) > 0
+}
+
 func (t table) decideProve(d Done, req modelRequest) error {
 	_, proved := Proven(d)
 	switch {
@@ -472,16 +541,14 @@ func (t table) decideProve(d Done, req modelRequest) error {
 	return nil
 }
 
-// afterComplete reports whether a command is admitted after completion: only where the workflow's
-// final command can follow it again. In store-recovery both commands are final, so the next
-// store's restore, or the new epoch, follows a complete record (StoreRecovery).
+// afterComplete reports whether a workflow can admit another completing command.
 func (t table) afterComplete(d Done, req modelRequest) bool {
 	switch {
 	case d.Workflow == WorkflowSelectionRecovery && (req.Command == "replay" || req.Command == "replay --final"):
 		return true
 	case d.Workflow == WorkflowHubRestore && req.Command == CommandProve && !req.Plain && req.DisksMoved && t.Rules.ProveEpochs:
 		return true
-	case d.Workflow == WorkflowStoreRecovery && (req.Command == commandStoreRestore || req.Command == commandStoreNewEpoch) && t.Rules.StoreRecovery:
+	case d.Workflow == WorkflowStoreRecovery && (req.Command == commandStoreRestore || (req.Command == commandStoreRestoreRestart && t.Rules.RestoreRestart) || req.Command == commandStoreNewEpoch) && t.Rules.StoreRecovery:
 		return true
 	}
 	return false

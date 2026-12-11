@@ -963,6 +963,14 @@ no_auth_user: "admin"
 		{"restore's retired archive selector", []string{"restore", "--object", "archive"}, "a flag this command does not take"},
 		{"restore requires a prefix", []string{"restore", "--as", "rehearsal", "--bucket", outRegionBucket}, "--manifest-prefix is required"},
 		{"restore requires a fault time", []string{"restore", "--as", "rehearsal", "--bucket", outRegionBucket, "--manifest-prefix", "envoy-store/manifests/"}, "--lost-at is required"},
+		{"restore-restart requires operator", []string{"restore-restart", "--as", "rehearsal"}, "--as must be operator for restore-restart"},
+		{"restore-restart refuses topology", []string{"restore-restart", "--as", "topology"}, "--as must be operator for restore-restart"},
+		{"restore-restart requires --hold", []string{"restore-restart", "--as", "operator", "--reason", "restart",
+			"--bucket", outRegionBucket, "--manifest-prefix", "envoy-store/manifests/", "--lost-at", time.Now().Format(time.RFC3339Nano)}, "--hold is required for restore-restart"},
+		{"restore-restart refuses --replace-empty", []string{"restore-restart", "--as", "operator", "--hold", "h-1", "--reason", "restart",
+			"--bucket", outRegionBucket, "--manifest-prefix", "envoy-store/manifests/", "--lost-at", time.Now().Format(time.RFC3339Nano), "--replace-empty"}, "restore-restart does not take --replace-empty"},
+		{"restore-restart refuses --servers and --seed-file", []string{"restore-restart", "--as", "operator", "--hold", "h-1", "--reason", "restart",
+			"--servers", uri, "--seed-file", token, "--bucket", outRegionBucket, "--manifest-prefix", "envoy-store/manifests/", "--lost-at", time.Now().Format(time.RFC3339Nano)}, "--servers is not taken with --as operator"},
 	} {
 		var stdout, stderr bytes.Buffer
 		code := Command(testwait.Context(t), c.args, &stdout, &stderr, Deps{})

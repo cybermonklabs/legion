@@ -241,6 +241,11 @@ func printStopRecords(stdout io.Writer, d holdrecord.Done) {
 		}
 		fmt.Fprintf(stdout, "left by a stopped command: %s: %s\n", item.Command, left)
 	}
+	for _, key := range sortedKeys(intent.Inputs) {
+		if strings.HasPrefix(key, "restore_intent.") {
+			fmt.Fprintf(stdout, "recorded by a restore intent: %s = %s\n", key, intent.Inputs[key])
+		}
+	}
 }
 
 // abortDisks is hub-restore's abort check: every target on its expected disk (holdrecord.Expected:

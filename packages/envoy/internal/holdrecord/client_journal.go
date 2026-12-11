@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -110,12 +111,17 @@ func (c *Client) decide(d Done, req Request) error {
 // not compare it with the row's `gen`.
 func (c *Client) AppendDone(ctx context.Context, holdID, command string, outputs map[string]string) error {
 	return c.appendEntry(ctx, holdID, command, func(d *Done, row Row) error {
+		// Abort ends the hold without certifying unresolved restored data.
+		unresolved := UnresolvedRestore(d.Ops)
+		if unresolved && !restoreFamily(command) && command != CommandAbort {
+			return wrap(ErrOutOfOrder, "a store restore is unresolved. Complete a verified store restore-restart, or hold abort")
+		}
 		d.Ops = append(d.Ops, Operation{Command: command, State: StateDone, Outputs: outputs, Row: rowRef(row)})
 		if command == CommandRelease {
 			return nil
 		}
 		d.Complete = false
-		if Final(d.Workflow, command) {
+		if Final(d.Workflow, command) && !(unresolved && command == CommandAbort) {
 			d.Complete, d.HoldGen = true, row.Gen
 		}
 		return nil
@@ -156,7 +162,14 @@ func (c *Client) appendStop(ctx context.Context, holdID, command string, outputs
 			return fmt.Errorf("holdrecord: %s's stop cannot record %q: an earlier run of %s in this hold ended with no entry, so what it left is unknown; the stop names what the runs left (LeftUnchanged's rule)",
 				command, LeftUnchanged, command)
 		}
+		ops := append(slices.Clone(d.Ops), Operation{Command: command, State: StateStop, Outputs: outputs, Row: rowRef(row)})
+		if outputs[stopLeftKey] == LeftUnchanged && UnresolvedRestore(ops) {
+			return wrap(ErrOutOfOrder, "an unresolved store restore cannot record unchanged")
+		}
 		d.Ops = append(d.Ops, Operation{Command: command, State: StateStop, Outputs: outputs, Row: rowRef(row)})
+		if UnresolvedRestore(d.Ops) {
+			d.Complete = false
+		}
 		return nil
 	})
 }
@@ -167,7 +180,7 @@ func (c *Client) appendStop(ctx context.Context, holdID, command string, outputs
 func withStopRecords(inputs map[string]string, d Done) map[string]string {
 	out := make(map[string]string, len(inputs))
 	for k, v := range inputs {
-		if !strings.HasPrefix(k, leftInputPrefix) {
+		if !strings.HasPrefix(k, leftInputPrefix) && !strings.HasPrefix(k, "restore_intent.") {
 			out[k] = v
 		}
 	}
@@ -182,6 +195,16 @@ func withStopRecords(inputs map[string]string, d Done) map[string]string {
 				left = leftNothing
 			}
 			out[leftInputPrefix+strconv.Itoa(item.Stop)] = item.Command + leftInputSeparator + left
+		}
+	}
+	for i, o := range d.Ops {
+		if o.State != StateIntent || !restoreFamily(o.Command) {
+			continue
+		}
+		for key, id := range o.Inputs {
+			if strings.HasPrefix(key, "planned_stream_id.") || strings.HasPrefix(key, "preflight_empty_stream_id.") {
+				out["restore_intent."+strconv.Itoa(i)+"."+key] = id
+			}
 		}
 	}
 	return out

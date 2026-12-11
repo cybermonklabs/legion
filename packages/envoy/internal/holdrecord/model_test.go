@@ -119,6 +119,7 @@ var (
 		r.Name, r.WayOut, r.EveryCommandStoppable, r.EndIsFinal, r.BackupCommand, r.HubAbortAfterStop = "v62", false, false, false, false, false
 		r.AbortAfterOwnStop, r.DiskGoneRestore, r.RestoreBack, r.ReleasedPrepareAbort, r.PrepareRowLoss = false, false, false, false, false
 		r.ReleasedNoJournalAbort, r.StreamsLower, r.StoreRecovery, r.SelectionTTL = false, false, false, false
+		r.RestoreFence, r.RestoreRestart, r.RestoreDischarge, r.RestoreAbort = false, false, false, false
 		return r
 	}()
 )
@@ -127,32 +128,39 @@ var oneHubProcess = map[string]bool{"v49": true, "v49+Step1Recorded": true, "v52
 
 // The counterexample classes. A control names the classes its run must find.
 const (
-	classTwoWrites   = "ITEM-1 (admission and intent as two writes: a command admitted before the completion writes its intent after it, and the hold is stranded)"
-	classTwoRun      = "ITEM-1 (two commands past their intent at once)"
-	classOutside     = "ITEM-1 (the row is released while another command runs)"
-	classPending     = "NEW-P (complete while another command's intent is pending)"
-	classStop        = "STOP (a refusal without a stop entry leaves an intent that no command can end)"
-	classAbortDone   = "the gate on v49 (abort's done entry before its row move)"
-	classAbortCrash  = "the gate on v49 (a crash between abort's done entry and its row move)"
-	classR27A        = "R27-A ("
-	classR27ASel     = "R27-A (selection-recovery's second cycle: replay --final cannot run again)"
-	classR27CReread  = "R27-C (step 1's disk ids are re-read, not recorded)"
-	classR27CNoProve = "R27-C (no correct prove can pass against a re-read step 1)"
-	classR27E        = "R27-E (a restore lands after a prove's check or its done entry)"
-	classR27F        = "R27-F (a logical name with no start needs restore --key, which the table does not name)"
-	classR28ASet     = "R28-A (hold set is no command: a crash between its writes, or a command run during its restart, strands the hold)"
-	classR28AConv    = "R28-A (convert stops for a name with no safe start, and ErrBusy refuses the replay that gives it one)"
-	classR28APrep    = "R28-A (restore --prepare stops for a name with no start, and restore --key requires its done entry)"
-	classR28B        = "R28-B (a restore on a target the latest prove did not name, after completion: no prove is admitted)"
-	classR28C        = "R28-C (a row restored after completion: release's hold_gen check refuses for good)"
-	classR28H        = "R28-H (a disk judged against a target the step-1 map lacks)"
-	classWayOut      = "WAY-OUT (a command that fails for good after its intent strands the hold: no command the table admits ends it)"
-	classEveryRun    = "EVERY-RUN (a rerun's stop records its own run alone: hold release moves the row as unchanged over an earlier run's change)"
-	classOrphan      = "ORPHAN (a row lost in prepare and restored released leaves its hold's cohort, and its journal when written, and no command ends them)"
+	classTwoWrites                 = "ITEM-1 (admission and intent as two writes: a command admitted before the completion writes its intent after it, and the hold is stranded)"
+	classTwoRun                    = "ITEM-1 (two commands past their intent at once)"
+	classOutside                   = "ITEM-1 (the row is released while another command runs)"
+	classPending                   = "NEW-P (complete while another command's intent is pending)"
+	classStop                      = "STOP (a refusal without a stop entry leaves an intent that no command can end)"
+	classAbortDone                 = "the gate on v49 (abort's done entry before its row move)"
+	classAbortCrash                = "the gate on v49 (a crash between abort's done entry and its row move)"
+	classR27A                      = "R27-A ("
+	classR27ASel                   = "R27-A (selection-recovery's second cycle: replay --final cannot run again)"
+	classR27CReread                = "R27-C (step 1's disk ids are re-read, not recorded)"
+	classR27CNoProve               = "R27-C (no correct prove can pass against a re-read step 1)"
+	classR27E                      = "R27-E (a restore lands after a prove's check or its done entry)"
+	classR27F                      = "R27-F (a logical name with no start needs restore --key, which the table does not name)"
+	classR28ASet                   = "R28-A (hold set is no command: a crash between its writes, or a command run during its restart, strands the hold)"
+	classR28AConv                  = "R28-A (convert stops for a name with no safe start, and ErrBusy refuses the replay that gives it one)"
+	classR28APrep                  = "R28-A (restore --prepare stops for a name with no start, and restore --key requires its done entry)"
+	classR28B                      = "R28-B (a restore on a target the latest prove did not name, after completion: no prove is admitted)"
+	classR28C                      = "R28-C (a row restored after completion: release's hold_gen check refuses for good)"
+	classR28H                      = "R28-H (a disk judged against a target the step-1 map lacks)"
+	classWayOut                    = "WAY-OUT (a command that fails for good after its intent strands the hold: no command the table admits ends it)"
+	classEveryRun                  = "EVERY-RUN (a rerun's stop records its own run alone: hold release moves the row as unchanged over an earlier run's change)"
+	classRestoreFence              = "RESTORE-FENCE (a fenced command is admitted while a store restore is unresolved)"
+	classRestoreDischarge          = "RESTORE-DISCHARGE (a verified store restore-restart completed without discharging the unresolved-restore fence)"
+	classRestoreVerificationWayOut = "RESTORE-VERIFY-WAY-OUT (a verification stop without a permanently doomed command strands store recovery without abort)"
+	classOrphan                    = "ORPHAN (a row lost in prepare and restored released leaves its hold's cohort, and its journal when written, and no command ends them)"
 )
 
 // releasedOverAChange is the invariant hold release keeps: it never moves the row on a record that
 // is not complete while a run's change outside the journal stands.
+const (
+	unresolvedRestoreBypass = "a fenced command was admitted while a store restore is unresolved"
+	unresolvedComplete      = "the record is complete while a store restore is unresolved"
+)
 const releasedOverAChange = "the row is released as unchanged over a change outside the journal"
 
 // modelProfile is a rule set and the classes its run must find: none for the current rules, and
@@ -236,6 +244,12 @@ func modelProfiles() []modelProfile {
 	noReleasedAbort.Name, noReleasedAbort.ReleasedPrepareAbort = currentModel.Name+"-ReleasedPrepareAbort", false
 	noJournalAbort := currentModel
 	noJournalAbort.Name, noJournalAbort.ReleasedNoJournalAbort = currentModel.Name+"-ReleasedNoJournalAbort", false
+	noRestoreFence := currentModel
+	noRestoreFence.Name, noRestoreFence.RestoreFence = currentModel.Name+"-RestoreFence", false
+	noRestoreDischarge := currentModel
+	noRestoreDischarge.Name, noRestoreDischarge.RestoreDischarge = currentModel.Name+"-RestoreDischarge", false
+	noRestoreAbort := currentModel
+	noRestoreAbort.Name, noRestoreAbort.RestoreAbort = currentModel.Name+"-RestoreAbort", false
 	return append(out, modelProfile{modelRules: currentModel, Fail: true},
 		modelProfile{modelRules: noWayOut, Want: []string{classWayOut}, Fail: true},
 		modelProfile{modelRules: bucketsAlone, Want: []string{classWayOut}, Fail: true},
@@ -244,7 +258,10 @@ func modelProfiles() []modelProfile {
 		modelProfile{modelRules: noBack, Want: []string{classWayOut}, Fail: true},
 		modelProfile{modelRules: noReleasedAbort, Want: []string{classOrphan}, Fail: true},
 		modelProfile{modelRules: noJournalAbort, Want: []string{classOrphan}, Fail: true},
-		modelProfile{modelRules: ownRun, Want: []string{classEveryRun}, Fail: true, OwnRunOnly: true})
+		modelProfile{modelRules: ownRun, Want: []string{classEveryRun}, Fail: true, OwnRunOnly: true},
+		modelProfile{modelRules: noRestoreFence, Want: []string{classRestoreFence, classRestoreDischarge}, Fail: true},
+		modelProfile{modelRules: noRestoreDischarge, Want: []string{classRestoreDischarge, classRestoreFence}, Fail: true},
+		modelProfile{modelRules: noRestoreAbort, Want: []string{classWayOut}, Fail: true})
 }
 
 // modelTable is what the model's transitions ask of a rule set's table. For the current rules it
@@ -255,6 +272,7 @@ type modelTable struct {
 	final     func(w Workflow, command string) bool
 	stoppable func(w Workflow, command string) bool
 	decided   *modelDecided // one walk's answers of decide (explore makes it)
+	discharge bool
 }
 
 // modelDecided is one walk's answers of decide: whether it admitted each request on the record
@@ -329,10 +347,11 @@ func tableOf(r modelRules) modelTable {
 			},
 			final:     Final,
 			stoppable: Stoppable,
+			discharge: r.RestoreDischarge,
 		}
 	}
 	t := tableFor(r.rules)
-	return modelTable{decide: t.Decide, final: t.Final, stoppable: t.Stoppable}
+	return modelTable{decide: t.Decide, final: t.Final, stoppable: t.Stoppable, discharge: r.RestoreDischarge}
 }
 
 // ---------------------------------------------------------------- exploration
@@ -475,7 +494,9 @@ func explore(r modelRules, t modelTable, sc modelScenario, bound int) (int, []mo
 	var viol []modelViolation
 	var differ []string
 	add := func(kind string, s modelState, tr []string) {
-		viol = append(viol, modelViolation{sc.Name, kind, classify(r, sc, kind, s, tr), tr})
+		viol = append(viol, modelViolation{Workflow: sc.Name, Kind: kind, Class: classify(r, sc, kind, s, tr), Trace: tr,
+			PermanentRestoreRestart: sc.W == WorkflowStoreRecovery && kind == "liveness" &&
+				s.Doomed == cmdStoreRestore && s.RestartDoomed && s.Wrote.has(cmdStoreRestore) && s.Wrote.has(cmdStoreRestoreRestart)})
 	}
 	seenUnsafe := map[modelUnsafe]bool{}
 	t.decided = &modelDecided{byJournal: map[modelJournal]*modelAnswers{}}
@@ -500,6 +521,9 @@ func explore(r modelRules, t modelTable, sc modelScenario, bound int) (int, []mo
 		}
 		if s.Complete && (!t.final(sc.W, s.Last.String()) || pendingAtCompletion(s) != 0) {
 			add("no false completion", s, trace(i))
+		}
+		if sc.W == WorkflowStoreRecovery && s.Complete && s.RestoreState != 0 {
+			add(unresolvedComplete, s, trace(i))
 		}
 		if running(s) >= 2 {
 			add("two commands past their intent at once", s, trace(i))
@@ -568,12 +592,13 @@ func explore(r modelRules, t modelTable, sc modelScenario, bound int) (int, []mo
 // workflow, and by class, the workflows each class was found in, the shortest trace of each class,
 // and where the package's readings differed from the model's.
 type modelRun struct {
-	states, total int
-	byWorkflow    map[string]int
-	byClass       map[string]int
-	classIn       map[string]map[string]int
-	shortest      map[string]modelViolation
-	differ        []string
+	states, total         int
+	byWorkflow            map[string]int
+	byClass               map[string]int
+	classIn               map[string]map[string]int
+	shortest              map[string]modelViolation
+	differ                []string
+	permanentStoreFailure []string
 }
 
 func runModel(r modelRules, bound int, fail, ownRunOnly bool) modelRun {
@@ -587,6 +612,9 @@ func runModel(r modelRules, bound int, fail, ownRunOnly bool) modelRun {
 		out.byWorkflow[sc.Name] = n
 		out.differ = append(out.differ, differ...)
 		for _, x := range v {
+			if x.PermanentRestoreRestart && (out.permanentStoreFailure == nil || len(x.Trace) < len(out.permanentStoreFailure)) {
+				out.permanentStoreFailure = x.Trace
+			}
 			out.byClass[x.Class]++
 			if out.classIn[x.Class] == nil {
 				out.classIn[x.Class] = map[string]int{}
@@ -653,37 +681,40 @@ var (
 		"buckets-recreate": 651, "buckets-restore": 651, "streams-update": 651, "streams-census": 657, "hub-restore": 127548}
 )
 
-// pinnedBound2 is this model's run at bound 2 of the rules added since the bundle, with a command
-// that fails for good modeled and a row lost in prepare: the current rules and their eight
-// controls, the rules without WayOut, without EveryCommandStoppable, without HubAbortAfterStop,
-// without DiskGoneRestore, without RestoreBack, without ReleasedPrepareAbort, without
-// ReleasedNoJournalAbort, and with each stop recording its own run alone.
+// pinnedBound2 is this model's observed run at bound 2 of the rules added since the bundle, with a
+// command that fails for good modeled and a row lost in prepare: the current rules and their
+// controls without WayOut, EveryCommandStoppable, HubAbortAfterStop, DiskGoneRestore, RestoreBack,
+// ReleasedPrepareAbort, ReleasedNoJournalAbort, RestoreFence, RestoreDischarge or RestoreAbort,
+// and with each stop recording its own run alone.
 //
 // Cost, read in CI: run 46450133949 of ci.yaml, job 141967554959 (envoy-go leg 1, on GitHub's
 // ubuntu-24.04-arm runner, 4 CPUs and 16 GB, beside the leg's other packages), running the whole of
 // TestTheHoldJournalModel at its default (every profile at bound 2, and v62 at bound 3) with four
 // large walks at once (failWalks) and its 4 GiB soft memory limit: peak RSS of the test binary
 // 1,345,952 kB, and the package 27.2 s.
-// Each large walk is 0.67 to 1.46 million states, the counts below.
+// The counts below include store restore/restart verification failures and permanent failure of
+// both commands. Every state, counterexample and named-class count is an unconditional equality.
 var pinnedBound2 = map[string]modelCount{
-	"v63":                        {1451348, 0, nil},
-	"v63-WayOut":                 {1431383, 14631, map[string]int{classWayOut: 14631}},
-	"v63-EveryCommandStoppable":  {1405854, 7058, map[string]int{classWayOut: 7058}},
-	"v63-HubAbortAfterStop":      {667500, 151408, map[string]int{classWayOut: 151408}},
-	"v63-DiskGoneRestore":        {1257874, 67238, map[string]int{classWayOut: 67238}},
-	"v63-RestoreBack":            {855184, 41760, map[string]int{classWayOut: 41760}},
-	"v63-ReleasedPrepareAbort":   {1449968, 1152, map[string]int{classOrphan: 1152}},
-	"v63-ReleasedNoJournalAbort": {1450988, 540, map[string]int{classOrphan: 540}},
-	"v63-OwnRunOnly":             {1461183, 156, map[string]int{classEveryRun: 156}},
+	"v63":                        {1506590, 0, nil},
+	"v63-WayOut":                 {1472447, 19701, map[string]int{classWayOut: 19701}},
+	"v63-EveryCommandStoppable":  {1461096, 7058, map[string]int{classWayOut: 7058}},
+	"v63-HubAbortAfterStop":      {722742, 151408, map[string]int{classWayOut: 151408}},
+	"v63-DiskGoneRestore":        {1313116, 67238, map[string]int{classWayOut: 67238}},
+	"v63-RestoreBack":            {910426, 41760, map[string]int{classWayOut: 41760}},
+	"v63-ReleasedPrepareAbort":   {1505095, 1248, map[string]int{classOrphan: 1248}},
+	"v63-ReleasedNoJournalAbort": {1506200, 585, map[string]int{classOrphan: 585}},
+	"v63-OwnRunOnly":             {1545218, 762, map[string]int{classEveryRun: 168, classWayOut: 594}},
+	"v63-RestoreFence":           {1542686, 13879, map[string]int{classRestoreFence: 8858, classRestoreDischarge: 5021}},
+	"v63-RestoreDischarge":       {1493520, 1020, map[string]int{classRestoreDischarge: 860, classRestoreFence: 160}},
+	"v63-RestoreAbort":           {1498806, 5602, map[string]int{classWayOut: 5602}},
 }
 
-// The current rules' runs by workflow, pinned from this model at bound 2. Bound 3 is not pinned:
-// see TestTheHoldJournalModel's bound-3 comment.
+// The current rules' observed runs by workflow at bound 2, including store-recovery.
 var pinnedCurrentBound2 = map[string]int{"cutover": 55800, "rollback": 7197, "selection-recovery": 9701, "buckets-create": 1208,
 	"buckets-recreate": 3016, "buckets-restore": 4403, "streams-update": 1208, "streams-census": 1588, "hub-restore": 1366019,
-	"selection-ttl": 1208}
+	"selection-ttl": 1208, "store-recovery": 55242}
 
-// failWalks holds the large walks, those with a command that fails for good (0.67 to 1.46 million
+// failWalks holds the large walks, those with a command that fails for good (0.72 to 1.55 million
 // states each at bound 2, pinnedBound2), to four at once, so the test's peak memory stays inside a
 // CI runner whatever its CPU count. Four at once peaked at 1,345,952 kB RSS in CI (pinnedBound2's
 // cost). TestTheHoldJournalModel logs the line `peak RSS of the test binary: <n> kB` once its walks
@@ -773,9 +804,10 @@ func TestTheHoldJournalModel(t *testing.T) {
 	if currentModel.Name != "v63" || currentModel.rules != currentRules || v62.WayOut || v62.EveryCommandStoppable || v62.EndIsFinal ||
 		v62.BackupCommand || v62.HubAbortAfterStop || v62.AbortAfterOwnStop || v62.DiskGoneRestore || v62.RestoreBack ||
 		v62.ReleasedPrepareAbort || v62.PrepareRowLoss || v62.ReleasedNoJournalAbort || v62.StreamsLower || v62.StoreRecovery ||
-		v62.SelectionTTL {
+		v62.SelectionTTL || v62.RestoreFence || v62.RestoreRestart || v62.RestoreDischarge || v62.RestoreAbort {
 		t.Fatalf("the current rules are %q, the model's runs another table than the package's, or v62 carries a rule added since; the counts below are v62's and v63's", currentModel.Name)
 	}
+	t.Run("restore preflight ownership", modelPreflightOwnershipRows)
 	for _, p := range modelProfiles() {
 		p := p
 		t.Run(p.Name, func(t *testing.T) {
@@ -794,10 +826,22 @@ func TestTheHoldJournalModel(t *testing.T) {
 					p.Name, got.states, got.total, got.byWorkflow, got.byClass)
 			}
 			if got.states != want.states || got.total != want.counterexamples {
-				t.Errorf("rules %s at bound 2: %d states and %d counterexamples, and the pinned count %d and %d",
-					p.Name, got.states, got.total, want.states, want.counterexamples)
+				t.Errorf("rules %s at bound 2: %d states and %d counterexamples, and the pinned count %d and %d (by workflow %v, by class %v)",
+					p.Name, got.states, got.total, want.states, want.counterexamples, got.byWorkflow, got.byClass)
+			}
+			for class, count := range want.classes {
+				if got.found(class) != count {
+					t.Errorf("rules %s found %d counterexamples of %s, and the pinned count %d",
+						p.Name, got.found(class), class, count)
+				}
 			}
 			for c, n := range got.byClass {
+				if p.Fail {
+					if _, named := want.classes[c]; !named {
+						t.Errorf("rules %s found an unpinned class %s (%d), shortest %s", p.Name, c, n,
+							strings.Join(got.shortest[c].Trace, " -> "))
+					}
+				}
 				if strings.HasPrefix(c, "UNCLASSIFIED") {
 					t.Errorf("rules %s found %d counterexamples of no named class, the shortest %s", p.Name, n,
 						strings.Join(got.shortest[c].Trace, " -> "))
@@ -862,10 +906,27 @@ func TestTheHoldJournalModel(t *testing.T) {
 				// record keeps each stop, as the code writes it, so hold release reads the stopped
 				// command as a change in every workflow, the buckets ones included.
 				for _, w := range []string{"cutover", "rollback", "selection-recovery", "buckets-create", "buckets-recreate",
-					"buckets-restore", "streams-update", "streams-census"} {
+					"buckets-restore", "streams-update", "streams-census", "store-recovery"} {
 					if got.classIn[classWayOut][w] == 0 {
 						t.Errorf("control %s found no %s in %s", p.Name, classWayOut, w)
 					}
+				}
+			}
+			if p.Name == currentModel.Name+"-RestoreFence" && got.classIn[classRestoreFence]["store-recovery"] == 0 {
+				t.Errorf("control %s found no %s in store-recovery", p.Name, classRestoreFence)
+			}
+			if p.Name == currentModel.Name+"-RestoreDischarge" && got.classIn[classRestoreDischarge]["store-recovery"] == 0 {
+				t.Errorf("control %s found no %s in store-recovery", p.Name, classRestoreDischarge)
+			}
+			if p.Name == currentModel.Name+"-RestoreAbort" && got.classIn[classWayOut]["store-recovery"] == 0 {
+				t.Errorf("control %s found no %s in store-recovery", p.Name, classWayOut)
+			}
+			if p.Name == currentModel.Name+"-WayOut" || p.Name == currentModel.Name+"-RestoreAbort" {
+				if len(got.permanentStoreFailure) == 0 {
+					t.Errorf("control %s found no counterfactual with restore and restart verification both permanently failed", p.Name)
+				} else {
+					t.Logf("control %s permanently failed restore and restart verification: %s", p.Name,
+						strings.Join(got.permanentStoreFailure, " -> "))
 				}
 			}
 		})
@@ -914,4 +975,155 @@ func TestTheHoldJournalModel(t *testing.T) {
 			}
 		})
 	}
+}
+
+// This bounded store model complements the workflow walk. It checks each ownership policy case
+// and its failing control against original intent inputs. Held-command tests exercise the
+// restart preflight and immediate pre-delete runtime boundaries separately.
+func modelPreflightOwnershipRows(t *testing.T) {
+	intent := Operation{Command: commandStoreRestore, State: StateIntent, Inputs: map[string]string{
+		"planned_stream_id.A": "planned-A", "planned_stream_id.B": "planned-B",
+		"preflight_empty_stream_id.B": "original-empty-B",
+	}}
+	d := Done{Workflow: WorkflowStoreRecovery, Ops: []Operation{
+		{Command: CommandSet, State: StateDone}, intent,
+		{Command: commandStoreRestore, State: StateStop, Outputs: map[string]string{stopLeftKey: "A restored; B not started"}},
+	}}
+	rows := []struct {
+		name, control string
+		live          modelRestoreTarget
+		want          bool
+	}{
+		{"earlier failure leaves later empty", "omit", modelRestoreTarget{ID: "original-empty-B", Readable: true}, true},
+		{"unrecorded empty identity", "adopt", modelRestoreTarget{ID: "unrecorded-B", Readable: true}, false},
+		{"changed empty identity", "identity", modelRestoreTarget{ID: "replacement-B", Readable: true}, false},
+		{"unreadable identity", "identity", modelRestoreTarget{Readable: true}, false},
+		{"gained message", "empty", modelRestoreTarget{ID: "original-empty-B", Messages: 1, Readable: true}, false},
+		{"gained consumer", "empty", modelRestoreTarget{ID: "original-empty-B", Consumers: 1, Readable: true}, false},
+		{"unreadable state", "state", modelRestoreTarget{ID: "original-empty-B"}, false},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			if got := modelRestoreOwned(d, "B", row.live, ""); got != row.want {
+				t.Fatalf("ownership=%v, want %v", got, row.want)
+			}
+			controlJournal := d
+			control := row.control
+			if control == "omit" {
+				controlJournal.Ops = append([]Operation{}, d.Ops...)
+				controlJournal.Ops[1].Inputs = map[string]string{"planned_stream_id.A": "planned-A", "planned_stream_id.B": "planned-B"}
+				control = ""
+			}
+			if got := modelRestoreOwned(controlJournal, "B", row.live, control); got == row.want {
+				t.Fatalf("removing %s did not fail the ownership obligation", row.control)
+			}
+			if err := Decide(d, Request{Command: commandStoreRestoreRestart}); err != nil {
+				t.Fatalf("the workflow table stranded store-level recovery: %v", err)
+			}
+		})
+	}
+	t.Run("planned restored identity keeps its existing authority over nonempty data", func(t *testing.T) {
+		if !modelRestoreOwned(d, "A", modelRestoreTarget{ID: "planned-A", Messages: 2, Consumers: 1, Readable: true}, "") {
+			t.Fatal("preflight emptiness displaced planned restore ownership")
+		}
+	})
+	t.Run("crash after preflight before delete preserves original identities", func(t *testing.T) {
+		cut := Done{Workflow: d.Workflow, Ops: append([]Operation{}, d.Ops[:2]...)}
+		target := modelRestoreTarget{ID: "original-empty-B", Readable: true}
+		before := target
+		if err := Decide(cut, Request{Command: commandStoreRestore}); err != nil {
+			t.Fatal(err)
+		}
+		rerun := Operation{Command: commandStoreRestore, State: StateIntent, Inputs: map[string]string{
+			"planned_stream_id.A": "rerun-A", "planned_stream_id.B": "rerun-B",
+			"preflight_empty_stream_id.B": target.ID,
+		}}
+		cut.Ops = append(cut.Ops, rerun)
+		if target != before || cut.Ops[1].Inputs["preflight_empty_stream_id.B"] != "original-empty-B" ||
+			cut.Ops[1].Inputs["planned_stream_id.B"] != "planned-B" || !modelRestoreOwned(cut, "B", target, "") {
+			t.Fatal("crash rerun changed a target, replaced the old input, or lost its authority")
+		}
+		// Omitting the original preflight record must fail the crash-rerun obligation too.
+		without := Done{Ops: []Operation{{Command: commandStoreRestore, State: StateIntent,
+			Inputs: map[string]string{"planned_stream_id.B": "planned-B"}}}}
+		if modelRestoreOwned(without, "B", target, "") {
+			t.Fatal("an older journal acquired an empty target from its crash-rerun read")
+		}
+	})
+	t.Run("unchanged restore stops do not inherit abort changes", func(t *testing.T) {
+		restore := modelCmds(0).with(cmdStoreRestore)
+		restart := modelCmds(0).with(cmdStoreRestoreRestart)
+		for _, row := range []struct {
+			name    string
+			stops   modelCmds
+			pending bool
+		}{
+			{"restore then abort stop", restore, false},
+			{"restart then abort stop", restart, false},
+			{"restore then abort rerun", restore, true},
+			{"restart then abort rerun", restart, true},
+			{"both restore stops then abort stop", restore | restart, false},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				j := modelJournal{Rec: true, Ever: modelCmds(0).with(cmdSet), Since: modelCmds(0).with(cmdSet),
+					Last: cmdSet, StopLatest: row.stops, Left: 'C'}
+				if row.pending {
+					j.Intent = modelCmds(0).with(cmdAbort)
+				} else {
+					j.StopLatest = j.StopLatest.with(cmdAbort)
+				}
+				sc := modelScenario{W: WorkflowStoreRecovery}
+				restored := toDone(sc, j)
+				var seen modelCmds
+				for _, op := range restored.Ops {
+					if op.State != StateStop {
+						continue
+					}
+					if restoreFamily(op.Command) {
+						seen = seen.with(cmdByName[op.Command])
+						if stopLeft(op) != LeftUnchanged {
+							t.Fatalf("an unchanged restore inherited abort's change: %+v", op)
+						}
+					} else if op.Command == CommandAbort && stopLeft(op) == LeftUnchanged {
+						t.Fatal("reconstructing restore stops erased abort's changed stop")
+					}
+				}
+				if seen != row.stops {
+					t.Fatalf("restore stop identities %s, want %s", seen, row.stops)
+				}
+				if why := disagreement(sc, j, [2]modelDisk{}); why != "" {
+					t.Fatal(why)
+				}
+				// Reapply the aggregate to the restore stops: this must invent a failure.
+				contaminated := append([]Operation{}, restored.Ops...)
+				for i := range contaminated {
+					if contaminated[i].State == StateStop && restoreFamily(contaminated[i].Command) {
+						contaminated[i].Outputs = nil
+					}
+				}
+				if !UnresolvedRestore(contaminated) {
+					t.Fatal("assigning abort's change to restore did not fail the reconstruction obligation")
+				}
+			})
+		}
+	})
+	t.Run("verified restart reconstructs prior stops before its done entry", func(t *testing.T) {
+		j := modelJournal{Rec: true, Ever: modelCmds(0).with(cmdSet).with(cmdStoreRestoreRestart),
+			Last: cmdStoreRestoreRestart, Complete: true, StopLatest: modelCmds(0).with(cmdStoreRestore), Left: 'C'}
+		sc := modelScenario{W: WorkflowStoreRecovery}
+		restored := toDone(sc, j)
+		if UnresolvedRestore(restored.Ops) {
+			t.Fatalf("the model moved an old verification stop after the verified restart: %+v", restored)
+		}
+		if err := Decide(restored, Request{Command: CommandRelease}); err != nil {
+			t.Fatalf("an old verification stop stranded a successfully recovered hold: %v", err)
+		}
+		// Reintroducing that ordering defect is the control. It recreates the false liveness
+		// failure from a transient verification stop without any permanently doomed command.
+		reordered := Done{Workflow: sc.W, Complete: true, Ops: append(append([]Operation{}, restored.Ops...),
+			Operation{Command: commandStoreRestore, State: StateStop, Outputs: map[string]string{stopLeftKey: "old verification failure"}})}
+		if !UnresolvedRestore(reordered.Ops) || Decide(reordered, Request{Command: CommandRelease}) == nil {
+			t.Fatal("moving the old stop after restart done did not fail the discharge obligation")
+		}
+	})
 }

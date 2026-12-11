@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/internal/restoreverify"
 	"github.com/sjawhar/envoy/infra/writerhold"
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // recoveryPoint is the stores' recovery point: a restore refuses the run it chose when that run's
@@ -236,13 +237,18 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 type stagedRun struct {
 	chosenRun
 	stores []stagedStore
+	// owned is non-nil only for an intent-owned restart. Each store accepts only these live IDs.
+	owned map[string][]string
+	// preflight IDs belong to targets read empty before the original intent, not restored data.
+	preflight map[string][]string
 }
 
 // stagedStore is one store of a staged run: its manifest entry and its archive, extracted and
 // checked.
 type stagedStore struct {
-	entry   ManifestArchive
-	archive unpacked
+	entry     ManifestArchive
+	archive   unpacked
+	plannedID string
 }
 
 // ref is the archive's exact name.
@@ -288,7 +294,8 @@ func stageRun(ctx context.Context, storage *Storage, run chosenRun, scratch stri
 		if err != nil {
 			return stagedRun{}, run.refusal("its archive of %s, gs://%s/%s#%s: %w", store, entry.Bucket, entry.Object, entry.Generation, err)
 		}
-		staged.stores = append(staged.stores, stagedStore{entry: entry, archive: archive})
+		staged.stores = append(staged.stores, stagedStore{entry: entry, archive: archive,
+			plannedID: newStreamID(archive.request.Config.Metadata[bus.StreamIDMetadataKey])})
 	}
 	return staged, nil
 }
@@ -336,6 +343,50 @@ func stageArchive(ctx context.Context, storage *Storage, runID string, entry Man
 	return archive, nil
 }
 
+// preflightInputs reads every target before the intent, naming every refusal before returning.
+// Restart readings validate journaled authority only and never record preflight identities from
+// a later read. Fresh restore runs record each present empty target's readable identity.
+func (r *stagedRun) preflightInputs(ctx context.Context, nc *nats.Conn, replaceEmpty bool, inputs map[string]string) error {
+	js, err := nc.JetStream()
+	if err != nil {
+		return err
+	}
+	empty := map[string][]string{}
+	recorded := map[string]string{}
+	var refused []error
+	for _, store := range r.stores {
+		name := store.entry.Store
+		empty[name] = []string{}
+		opts := restoreOptions{replaceEmpty: replaceEmpty, restart: r.owned != nil,
+			ownedIDs: r.owned[name], preflightIDs: r.preflight[name]}
+		info, err := readRestoreTarget(ctx, js, name, opts)
+		if err != nil {
+			refused = append(refused, err)
+			continue
+		}
+		if r.owned != nil || info == nil || info.State.Msgs != 0 || info.State.Consumers != 0 {
+			continue
+		}
+		id := info.Config.Metadata[bus.StreamIDMetadataKey]
+		if id == "" {
+			refused = append(refused, fmt.Errorf("refusing to restore %s: the empty target has no readable envoy_stream_id", name))
+			continue
+		}
+		recorded["preflight_empty_stream_id."+name] = id
+		empty[name] = []string{id}
+	}
+	if len(refused) > 0 {
+		return errors.Join(refused...)
+	}
+	if r.owned == nil {
+		for k, v := range recorded {
+			inputs[k] = v
+		}
+		r.preflight = empty
+	}
+	return nil
+}
+
 // restoreStores restores every store of run on nc in the table's order. It first reads every store
 // it restores (checkTarget): one that exists is refused, unless replaceEmpty finds it holding no
 // message and no consumer, and any refusal refuses the whole run, naming each, before the first
@@ -353,24 +404,68 @@ func restoreStores(ctx context.Context, nc *nats.Conn, run stagedRun, replaceEmp
 	}
 	var refused []error
 	for _, store := range run.stores {
-		if _, err := checkTarget(ctx, js, store.entry.Store, replaceEmpty); err != nil {
+		if _, err := checkRestoreTarget(ctx, js, store.entry.Store, restoreOptions{replaceEmpty: replaceEmpty, restart: run.owned != nil, ownedIDs: run.owned[store.entry.Store], preflightIDs: run.preflight[store.entry.Store]}); err != nil {
 			refused = append(refused, err)
 		}
 	}
 	if len(refused) > 0 {
 		return nil, nil, errors.Join(refused...)
 	}
+	var cleared []string
+	if run.owned != nil {
+		// Delete every owned target first, rechecking live ownership immediately before each
+		// delete, so all restores then run from empty stores.
+		for i, store := range run.stores {
+			what, err := clearTarget(ctx, nc, store.entry.Store, restoreOptions{restart: true, ownedIDs: run.owned[store.entry.Store], preflightIDs: run.preflight[store.entry.Store]})
+			if err != nil {
+				return nil, nil, run.stoppedDelete(err, cleared, i)
+			}
+			if what != "" {
+				cleared = append(cleared, what)
+			}
+		}
+	}
 	restored := make([]Restored, 0, len(run.stores))
 	verifiers := make([]*restoreverify.Verifier, 0, len(run.stores))
+	restoreReplaceEmpty := replaceEmpty && run.owned == nil
 	for i, store := range run.stores {
-		one, verifier, err := restoreUnpacked(ctx, nc, store.archive, restoreOptions{archive: store.entry.ref(), replaceEmpty: replaceEmpty, placementBound: placementBound}, stdout)
+		one, verifier, err := restoreUnpacked(ctx, nc, store.archive, restoreOptions{
+			archive: store.entry.ref(), replaceEmpty: restoreReplaceEmpty, placementBound: placementBound,
+			plannedID: store.plannedID, preflightIDs: run.preflight[store.entry.Store],
+		}, stdout)
 		if err != nil {
-			return nil, nil, run.stopped(err, restored, i)
+			return nil, nil, run.stopped(err, cleared, restored, i)
 		}
 		restored = append(restored, one)
 		verifiers = append(verifiers, verifier)
 	}
 	return restored, verifiers, nil
+}
+
+// stoppedDelete accounts for a failure while deleting intent-owned targets before restoring.
+func (r stagedRun) stoppedDelete(err error, cleared []string, at int) error {
+	store := r.stores[at].entry.Store
+	var left []string
+	left = append(left, cleared...)
+	var partial *writerhold.Left
+	if errors.As(err, &partial) {
+		left = append(left, partial.What)
+	}
+	if len(left) == 0 {
+		return err
+	}
+	if partial == nil {
+		left = append(left, store+" left as it was by its failed delete")
+	}
+	var unstarted []string
+	for _, later := range r.stores[at+1:] {
+		unstarted = append(unstarted, later.entry.Store)
+	}
+	if len(unstarted) > 0 {
+		left = append(left, "not started: "+strings.Join(unstarted, ", "))
+	}
+	return &writerhold.Left{What: strings.Join(left, "; "), Err: fmt.Errorf("the restore-restart of run %s stopped while deleting %s: %w",
+		r.run.RunID, store, err)}
 }
 
 // stopped is err, the failed restore of r's store at, with what r's restore left before it stopped,
@@ -379,9 +474,10 @@ func restoreStores(ctx context.Context, nc *nats.Conn, run stagedRun, replaceEmp
 // planned, or one it restored and could not verify, among it), or that it left that store as it
 // was, and each later store, not started. With no store restored and nothing left by the failed
 // one, the hub is as it was and err is returned alone.
-func (r stagedRun) stopped(err error, restored []Restored, at int) error {
+func (r stagedRun) stopped(err error, cleared []string, restored []Restored, at int) error {
 	store := r.stores[at].entry.Store
 	var left []string
+	left = append(left, cleared...)
 	if len(restored) > 0 {
 		left = append(left, restoredLeft(restored))
 	}
@@ -427,6 +523,7 @@ func (r stagedRun) inputs(replaceEmpty bool) map[string]string {
 		inputs["object."+store.entry.Store] = store.entry.Object
 		inputs["generation."+store.entry.Store] = store.entry.Generation
 		inputs["captured_at."+store.entry.Store] = store.entry.CapturedAt
+		inputs["planned_stream_id."+store.entry.Store] = store.plannedID
 	}
 	return inputs
 }

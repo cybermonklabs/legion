@@ -43,6 +43,10 @@ type HeldCommand struct {
 	ExtraStreams []string
 	// Inputs are its intent's inputs.
 	Inputs map[string]string
+	// PrepareInputs optionally reads the held connection before Admit persists the intent.
+	// It must not mutate the hub. Its result replaces Inputs for this invocation.
+	// A failure writes no new intent and closes any pending crash run through the usual stop.
+	PrepareInputs func(ctx context.Context, nc *nats.Conn, holdID string) (map[string]string, error)
 	// Change makes the change on nc, the operator's connection under the held grant, in the hold
 	// holdID, and says what it did to each protected stream it changed (a stream it does not name
 	// is kept, unwritten) and its done entry's outputs.
@@ -67,10 +71,10 @@ func (c HeldCommand) preflightAbsent() []string {
 // c's workflow (startHold) and sets it (Set), its preflight recording c's targets as expected
 // absence; with one whose `hold set` has no done entry, it runs Set on it, the set of a hold `hold
 // prepare` made or `hold set`'s rerun, which reads the row first and refuses one that is not
-// prepared or held under that id. Then, on
-// the operator's connection under the held grant: its admission (holdrecord.Admit:
-// the row held under the hold id, c's command admitted in the workflow, its intent written), the
-// protected streams read with c's ExtraStreams after them (heldStreamNames), c's change, the
+// prepared or held under that id. Then, on the operator's connection under the held grant,
+// PrepareInputs optionally reads the inputs without mutation. Admission (holdrecord.Admit) checks
+// the held row and workflow and persists those inputs in the intent. The runner then reads the
+// protected streams with ExtraStreams after them (heldStreamNames), makes c's change, runs the
 // postcheck (Postcheck) of the same streams against what the change says it did, and its done
 // entry. An extra stream heldStreamNames refuses stops c before it prepares or sets anything. A
 // step after the intent that fails writes a stop entry naming why when the command is Stoppable,
@@ -118,6 +122,9 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 	// admission too, so every exit after an intent writes its stop and none leaves one pending that
 	// refuses `hold abort` busy.
 	prior := priorLeft(d, c.Command)
+	if holdrecord.UnresolvedRestore(d.Ops) && prior == "" {
+		prior = "an earlier store restore is unresolved. Its journal records the planned and preflight ids and remaining data"
+	}
 	pending := latestIs(d, c.Command, holdrecord.StateIntent)
 	var reads []string
 	stop := func(cause error, left string) error {
@@ -147,6 +154,12 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 		return id, stop(unknownf(StepPostcheck, err, "connect to the hub as the operator under the held grant"), holdrecord.LeftUnchanged)
 	}
 	defer nc.Close()
+	if c.PrepareInputs != nil {
+		c.Inputs, err = c.PrepareInputs(ctx, nc, id)
+		if err != nil {
+			return id, stop(err, holdrecord.LeftUnchanged)
+		}
+	}
 	if _, err := records.Admit(ctx, id, holdrecord.Request{Command: c.Command}, c.Inputs); err != nil {
 		return id, stop(err, holdrecord.LeftUnchanged)
 	}

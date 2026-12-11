@@ -6329,6 +6329,23 @@ done prove and then the reconcile over every store, trusting nothing the killed 
 The residual: on this path clients reach the restored and proven hub before its census, until a
 `streams-census` hold runs clean.
 
+In `store-recovery`, the journal derives an unresolved restore state from its operations alone.
+Any restore-family stop that did not leave stores unchanged, any cut or superseded restore-family intent, or any pending restore-family intent after the latest restore-family `done` makes the restore unresolved.
+While a restore is unresolved, the hold refuses `hold release`, `store new-epoch`, verification-only attempts, and ordinary `store restore`.
+It admits only `store restore-restart` (plus a crash rerun of a pending restore-family command) and `hold abort` after a stop.
+A verified `store restore-restart` completes recovery, discharges the fence, and lets `hold release` end the hold.
+Before restore changes a target, its intent records each present empty target's readable `envoy_stream_id` as `preflight_empty_stream_id.<store>`.
+The target must have zero messages and zero consumers.
+These identities are separate from archive IDs and `planned_stream_id.<store>`.
+Restart owns the journal's planned restoration IDs and these exact preflight IDs.
+Immediately before deleting a preflight-owned target, restart checks its identity and continued emptiness again.
+An unrecorded, changed, or unreadable identity, unreadable state, or a gained message or consumer refuses recovery.
+Older journals grant no preflight ownership, and later readings never acquire it.
+`hold abort` retains each stop's remaining-state record, planned IDs, and preflight IDs in its intent.
+Abort ends the hold with `complete` false and does not certify recovery.
+Release the prerequisite writer-hold support before this coupled broker/operator change.
+Deploy the broker and operator together before using a `store-recovery` journal.
+
 **The hold row and records a broker replica has seen.** Each broker replica keeps a floor of the
 hold row (`holdRowFloor`, a `signedrecord.Floor`, in `internal/cipher/api`): the highest verified
 gen it has served or written, with the digest of that row's signed lines and the latest time the

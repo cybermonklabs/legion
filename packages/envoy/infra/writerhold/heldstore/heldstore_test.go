@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -64,12 +65,13 @@ type fakeStorage struct {
 	server  *httptest.Server
 	mu      sync.Mutex
 	objects map[string][]byte
+	reads   map[string]int
 	next    uint64
 }
 
 func newFakeStorage(t *testing.T) *fakeStorage {
 	t.Helper()
-	f := &fakeStorage{objects: map[string][]byte{}, next: 1796886923481029012}
+	f := &fakeStorage{objects: map[string][]byte{}, reads: map[string]int{}, next: 1796886923481029012}
 	f.server = httptest.NewServer(f)
 	t.Cleanup(f.server.Close)
 	return f
@@ -129,7 +131,9 @@ func (f *fakeStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "not a media read this fake takes", http.StatusBadRequest)
 			return
 		}
-		data, ok := f.objects[bucket+"\x00"+object+"\x00"+query.Get("generation")]
+		key := bucket + "\x00" + object + "\x00" + query.Get("generation")
+		f.reads[key]++
+		data, ok := f.objects[key]
 		if !ok {
 			http.Error(w, "no such object generation", http.StatusNotFound)
 			return
@@ -289,12 +293,57 @@ func startHeldStore(t *testing.T) *heldStore {
 	s.SeedProtectedStreams(t)
 
 	dir := t.TempDir()
-	return &heldStore{t: t, ctx: ctx, s: s, fake: newFakeStorage(t),
+	h := &heldStore{t: t, ctx: ctx, s: s, fake: newFakeStorage(t),
 		hub: writerhold.HubFlags{NATS: s.Cluster.URLs(), TokenFile: writeFile(t, dir, "operator-token", holdrecordtest.OperatorToken),
 			ProbeTokenFile: writeFile(t, dir, "probe-token", s.ProbeToken())},
 		host: writerhold.KubeHub{Client: s.Kube.Client, Namespace: holdtest.Namespace, StatefulSet: holdtest.StatefulSet,
 			ConfigMap: holdtest.ConfigMap, Forward: s.Kube, Disks: stackDisks{holdtest.NewDisks(len(s.Cluster.Servers))}},
 	}
+	h.seedRecoveryIdentities()
+	return h
+}
+
+// The general hold fixture creates buckets without runtime IDs. Plant readable identities for
+// this recovery fixture through the existing held grant, before any recovery journal exists.
+func (h *heldStore) seedRecoveryIdentities() {
+	h.t.Helper()
+	id := h.s.Prepare(h.t, holdrecord.WorkflowStreamsUpdate)
+	h.s.HoldWithoutTheSteps(h.t, id)
+	nc, err := h.s.ConnectOperator(h.ctx)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer nc.Close()
+	js, err := nc.JetStream(testnats.MaxWait(h.t))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, name := range store.BackedUpStores() {
+		info, err := js.StreamInfo(name)
+		if err == nats.ErrStreamNotFound {
+			continue
+		}
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		if info.Config.Metadata[bus.StreamIDMetadataKey] != "" {
+			continue
+		}
+		if info.Config.Metadata == nil {
+			info.Config.Metadata = map[string]string{}
+		}
+		info.Config.Metadata[bus.StreamIDMetadataKey] = nuid.Next()
+		if _, err := js.UpdateStream(&info.Config); err != nil {
+			h.t.Fatalf("plant readable recovery identity for %s: %v", name, err)
+		}
+	}
+	if _, err := h.s.Records.Admit(h.ctx, id, holdrecord.Request{Command: "streams update"}, nil); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := h.s.Records.AppendDone(h.ctx, id, "streams update", nil); err != nil {
+		h.t.Fatal(err)
+	}
+	h.s.Release(h.t, id)
 }
 
 // deps are the store command's Deps whose hold's operator is op, given the stack's Kubernetes
@@ -330,6 +379,60 @@ func (h *heldStore) restoreWith(d store.Deps, stdout io.Writer, run archivedRun,
 	code := store.Command(h.ctx, args, io.MultiWriter(&out, stdout), &stderr, d)
 	h.t.Logf("envoy-infra store %s: exit %d\n%s%s", strings.Join(args, " "), code, out.String(), stderr.String())
 	return code, out.String(), stderr.String()
+}
+
+// restoreRestart runs one complete-run restore-restart in an existing store-recovery hold.
+func (h *heldStore) restoreRestart(d store.Deps, run archivedRun, holdID string, extra ...string) (int, string, string) {
+	args := append([]string{"restore-restart", "--as", "operator", "--hold", holdID, "--bucket", run.receipt.Bucket,
+		"--manifest-prefix", "envoy-store/manifests/", "--lost-at", run.lostAt.Format(time.RFC3339Nano),
+		"--reason", "restart unresolved restore", "--broker-url", "https://broker.holdtest", "--token-file", h.hub.TokenFile,
+		"--verify-keys", "AAAA", "--signing-key-secret", "projects/holdtest/secrets/" + writerhold.SigningKeySecret,
+		"--nats", h.s.Cluster.URL()}, extra...)
+	var out, stderr bytes.Buffer
+	code := store.Command(h.ctx, args, &out, &stderr, d)
+	h.t.Logf("envoy-infra store %s: exit %d\n%s%s", strings.Join(args, " "), code, out.String(), stderr.String())
+	return code, out.String(), stderr.String()
+}
+
+// newEpoch runs store new-epoch --as operator in an existing store-recovery hold.
+func (h *heldStore) newEpoch(d store.Deps, holdID string) (int, string, string) {
+	args := []string{"new-epoch", "--as", "operator", "--hold", holdID,
+		"--reason", "new epoch", "--broker-url", "https://broker.holdtest", "--token-file", h.hub.TokenFile,
+		"--verify-keys", "AAAA", "--signing-key-secret", "projects/holdtest/secrets/" + writerhold.SigningKeySecret,
+		"--nats", h.s.Cluster.URL()}
+	var out, stderr bytes.Buffer
+	code := store.Command(h.ctx, args, &out, &stderr, d)
+	h.t.Logf("envoy-infra store %s: exit %d\n%s%s", strings.Join(args, " "), code, out.String(), stderr.String())
+	return code, out.String(), stderr.String()
+}
+
+// requireRestoreInputs checks every base input plus a non-empty planned_stream_id.<store> for
+// every backed-up store.
+func requireRestoreInputs(t *testing.T, got, base map[string]string) {
+	t.Helper()
+	for k, v := range base {
+		if got[k] != v {
+			t.Fatalf("intent input %q = %q, want %q (all=%v)", k, got[k], v, got)
+		}
+	}
+	stores := store.BackedUpStores()
+	for _, name := range stores {
+		if got["planned_stream_id."+name] == "" {
+			t.Fatalf("intent omitted planned_stream_id.%s: %v", name, got)
+		}
+	}
+	preflight := 0
+	for key, id := range got {
+		if strings.HasPrefix(key, "preflight_empty_stream_id.") {
+			if id == "" {
+				t.Fatalf("intent records an unreadable empty-target identity: %v", got)
+			}
+			preflight++
+		}
+	}
+	if len(got) != len(base)+len(stores)+preflight {
+		t.Fatalf("intent has %d keys, want %d: %v", len(got), len(base)+len(stores)+preflight, got)
+	}
 }
 
 // row is the hold row as the stack's broker answers it.
@@ -377,9 +480,10 @@ func (h *heldStore) streamInfo(name string, opts ...nats.JSOpt) *nats.StreamInfo
 // service answers that connection with. A connection made with a spied connection's options, as a
 // restore's own is (store's restoreRun), takes the same spy.
 type requestSpy struct {
-	mu    sync.Mutex
-	phase natsgrant.OperatorPhase
-	sent  []spiedRequest
+	mu     sync.Mutex
+	phase  natsgrant.OperatorPhase
+	sent   []spiedRequest
+	before func(spiedRequest) error
 }
 
 // spiedRequest is one publish a spied connection sent: its subject, and the row's phase its
@@ -426,6 +530,7 @@ type spiedConn struct {
 }
 
 func (c *spiedConn) Write(p []byte) (int, error) {
+	var requests []spiedRequest
 	c.spy.mu.Lock()
 	c.pending = append(c.pending, p...)
 	for {
@@ -447,11 +552,20 @@ func (c *spiedConn) Write(p []byte) (int, error) {
 		if len(fields) >= 3 && (fields[0] == "PUB" || fields[0] == "HPUB") {
 			if size, err := strconv.Atoi(fields[len(fields)-1]); err == nil {
 				c.spy.sent = append(c.spy.sent, spiedRequest{phase: c.phase, subject: fields[1]})
+				if c.spy.before != nil {
+					requests = append(requests, spiedRequest{phase: c.phase, subject: fields[1]})
+				}
 				c.skip = size + 2
 			}
 		}
 	}
 	c.spy.mu.Unlock()
+	for _, request := range requests {
+		if err := c.spy.before(request); err != nil {
+			_ = c.Conn.Close()
+			return 0, err
+		}
+	}
 	return c.Conn.Write(p)
 }
 
@@ -495,9 +609,10 @@ func TestAHeldStoreRestoreRunsAsTheOperatorAndWritesItsJournal(t *testing.T) {
 		t.Fatalf("want one complete restore operation after hold set: %+v", d)
 	}
 	intent, done := d.Ops[2], d.Ops[3]
-	if intent.Command != store.CommandRestore || intent.State != holdrecord.StateIntent || !maps.Equal(intent.Inputs, run.inputs(t)) {
-		t.Fatalf("the restore intent is %+v, want inputs %v", intent, run.inputs(t))
+	if intent.Command != store.CommandRestore || intent.State != holdrecord.StateIntent {
+		t.Fatalf("the restore intent is %+v, want store restore intent", intent)
 	}
+	requireRestoreInputs(t, intent.Inputs, run.inputs(t))
 	if done.Command != store.CommandRestore || done.State != holdrecord.StateDone || done.Outputs["run_id"] != run.manifest.RunID {
 		t.Fatalf("want the whole-run done entry: %+v", done)
 	}
@@ -510,9 +625,11 @@ func TestAHeldStoreRestoreRunsAsTheOperatorAndWritesItsJournal(t *testing.T) {
 			want = 2
 		}
 		newID := done.Outputs["stream_id."+name]
-		if info.State.Msgs != want || newID == "" || info.Config.Metadata[bus.StreamIDMetadataKey] != newID ||
+		plannedID := intent.Inputs["planned_stream_id."+name]
+		if info.State.Msgs != want || newID == "" || newID != plannedID || newID == done.Outputs["previous_stream_id."+name] ||
+			info.Config.Metadata[bus.StreamIDMetadataKey] != newID ||
 			done.Outputs["messages."+name] != strconv.FormatUint(want, 10) || done.Outputs["last_seq."+name] != strconv.FormatUint(want, 10) {
-			t.Fatalf("%s's state/id do not match its complete done entry: %+v / %+v", name, info, done)
+			t.Fatalf("%s's state/id do not match its planned/done entry: planned=%q info=%+v done=%+v", name, plannedID, info, done)
 		}
 	}
 	notificationID := done.Outputs["stream_id."+topology.Stream]
@@ -520,10 +637,9 @@ func TestAHeldStoreRestoreRunsAsTheOperatorAndWritesItsJournal(t *testing.T) {
 	if code != 1 || !strings.Contains(stderr, "refusing to restore "+interest+": it holds 3 messages") {
 		t.Fatalf("restore over live stores = %d, want refusal: %s", code, stderr)
 	}
-	d = h.journal(id)
-	stop := d.Ops[len(d.Ops)-1]
-	if d.Complete || stop.State != holdrecord.StateStop || stop.Outputs["left"] != holdrecord.LeftUnchanged {
-		t.Fatalf("want an unchanged whole-run refusal: %+v", d)
+	afterRefusal := h.journal(id)
+	if !afterRefusal.Complete || len(afterRefusal.Ops) != len(d.Ops) {
+		t.Fatalf("a pre-intent refusal changed the completed journal: before=%+v after=%+v", d, afterRefusal)
 	}
 	if h.streamInfo(interest).State.Msgs != 3 || h.streamInfo(topology.Stream).Config.Metadata[bus.StreamIDMetadataKey] != notificationID {
 		t.Fatal("the refused whole-run preflight changed an earlier target")
@@ -544,8 +660,7 @@ func TestAHeldStoreRestoreRunsAsTheOperatorAndWritesItsJournal(t *testing.T) {
 			t.Fatal("the refused connect changed a stream or wrote a journal entry")
 		}
 	})
-	h.emptyBackedUpStores()
-	if code, _, stderr := h.restore(operator, run, "--hold", id); code != 0 {
+	if code, _, stderr := h.restoreRestart(operator, run, id); code != 0 {
 		t.Fatalf("restore restarted from empty stores = %d: %s", code, stderr)
 	}
 	d = h.journal(id)
@@ -635,10 +750,10 @@ func TestAHeldStoreRestoreRestoresTheCIEventsStreamAsTheOperator(t *testing.T) {
 		t.Fatalf("hold %s's journal is %s, complete %v, with %d entries, want a complete store-recovery record of hold set and store restore: %+v", id, d.Workflow, d.Complete, len(d.Ops), d.Ops)
 	}
 	intent, done := d.Ops[2], d.Ops[3]
-	wantInputs := run.inputs(t)
-	if intent.Command != store.CommandRestore || intent.State != holdrecord.StateIntent || !maps.Equal(intent.Inputs, wantInputs) {
-		t.Fatalf("the restore's intent is %+v, want store restore's intent with inputs %v", intent, wantInputs)
+	if intent.Command != store.CommandRestore || intent.State != holdrecord.StateIntent {
+		t.Fatalf("the restore's intent is %+v, want store restore's intent", intent)
 	}
+	requireRestoreInputs(t, intent.Inputs, run.inputs(t))
 	if done.Command != store.CommandRestore || done.State != holdrecord.StateDone || done.Outputs["run_id"] != run.manifest.RunID ||
 		done.Outputs["messages."+ci] != "3" || done.Outputs["last_seq."+ci] != "3" {
 		t.Fatalf("the restore's last entry is %+v, want its whole-run done entry naming %s's 3 messages to seq 3", done, ci)
@@ -649,6 +764,11 @@ func TestAHeldStoreRestoreRestoresTheCIEventsStreamAsTheOperator(t *testing.T) {
 	for _, name := range store.BackedUpStores() {
 		if done.Outputs["stream_id."+name] == "" {
 			t.Fatalf("the whole-run done entry omits %s", name)
+		}
+	}
+	for _, name := range store.BackedUpStores() {
+		if done.Outputs["stream_id."+name] != intent.Inputs["planned_stream_id."+name] {
+			t.Fatalf("done stream_id.%s = %q, want intent planned_stream_id %q", name, done.Outputs["stream_id."+name], intent.Inputs["planned_stream_id."+name])
 		}
 	}
 	wantSubjects := map[string]uint64{}
@@ -854,4 +974,634 @@ func TestAHeldStoreRestoreRecordsPartialProgressAndRefusesRelease(t *testing.T) 
 		t.Fatalf("partial stop omitted an unstarted store: %+v", stop)
 	}
 	h.requireReleaseRefused(id)
+}
+
+// TestAHeldStoreRestoreRestartOwnershipAndCorruptRestage proves on the real authenticated stack:
+//   - planned_stream_id.<store> values are durably recorded in intent before hub mutation and used;
+//   - a failed restore/verification fences release, new-epoch and ordinary restore;
+//   - a corrupt restage deletes nothing and keeps the failure unresolved;
+//   - an unowned present target (including an empty unowned target) refuses before any delete and
+//     never records LeftUnchanged;
+//   - an intent-owned store restore-restart deletes owned non-empty targets, restores all stores
+//     under fresh planned IDs, verifies records immediately and in postcheck, discharges the fence
+//     in the same journal, and lets hold release succeed.
+func TestAHeldStoreRestoreRestartOwnershipAndCorruptRestage(t *testing.T) {
+	h := startHeldStore(t)
+	interest := "KV_" + bus.InterestBucket
+	run := archives(t, h.fake, map[string]int{interest: 3, topology.Stream: 2})
+	names := store.BackedUpStores()
+	if len(names) < 3 {
+		t.Fatal("restart ownership test requires at least three backed-up stores")
+	}
+	operator := h.deps(writerhold.NewOperator(h.hub, h.host))
+
+	// 1. Trigger a real partial-restore stop after restoring names[0] and names[1].
+	code, stdout, stderr := h.restoreWith(operator, failingReceipt{store: names[1]}, run, "--probe-token-file", h.hub.ProbeTokenFile)
+	if code != 1 || strings.Contains(stdout, `"event":"`+store.RestoreRunEvent+`"`) {
+		t.Fatalf("want partial restore stop: %d %s%s", code, stdout, stderr)
+	}
+	id := h.row().HoldID
+	d := h.journal(id)
+	firstIntent := d.Ops[2]
+	for _, name := range names[:2] {
+		liveID := h.streamInfo(name).Config.Metadata[bus.StreamIDMetadataKey]
+		if liveID == "" || liveID != firstIntent.Inputs["planned_stream_id."+name] {
+			t.Fatalf("%s live id %q != first intent planned_stream_id %q", name, liveID, firstIntent.Inputs["planned_stream_id."+name])
+		}
+	}
+
+	// 2. While unresolved, release, new-epoch and ordinary restore are all fenced.
+	h.requireReleaseRefused(id)
+	if code, _, stderr := h.newEpoch(operator, id); code == 0 || !strings.Contains(stderr, "unresolved") {
+		t.Fatalf("new-epoch while unresolved = %d, want fenced refusal: %s", code, stderr)
+	}
+	if code, _, stderr := h.restore(operator, run, "--hold", id); code == 0 || !strings.Contains(stderr, "unresolved") {
+		t.Fatalf("ordinary restore while unresolved = %d, want fenced refusal: %s", code, stderr)
+	}
+
+	// 3. Corrupt an archive in storage: store restore-restart refuses before deleting any store and
+	// keeps the failure unresolved.
+	entry := run.manifest.Archives[0]
+	archiveKey := entry.Bucket + "\x00" + entry.Object + "\x00" + entry.Generation
+	h.fake.mu.Lock()
+	origBytes := slices.Clone(h.fake.objects[archiveKey])
+	h.fake.objects[archiveKey] = []byte("corrupt-archive-bytes")
+	h.fake.mu.Unlock()
+	code, _, stderr = h.restoreRestart(operator, run, id)
+	if code != 1 || !strings.Contains(stderr, "archive_sha256") {
+		t.Fatalf("corrupt restage = %d, want sha256 refusal: %s", code, stderr)
+	}
+	for _, name := range names[:2] {
+		if got := h.streamInfo(name).Config.Metadata[bus.StreamIDMetadataKey]; got != firstIntent.Inputs["planned_stream_id."+name] {
+			t.Fatalf("corrupt restage altered or deleted %s: got %q", name, got)
+		}
+	}
+	h.requireReleaseRefused(id)
+	h.fake.mu.Lock()
+	h.fake.objects[archiveKey] = origBytes
+	h.fake.mu.Unlock()
+
+	// 4. Plant an unowned empty stream on names[2] (a preexisting empty target whose live ID is not
+	// in any restore-family intent): restart must refuse BEFORE deleting owned names[0]/names[1]
+	// and must not write LeftUnchanged.
+	plantUnowned := func() {
+		nc, err := h.s.ConnectOperator(h.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer nc.Close()
+		js, err := nc.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var unownedRow topology.Store
+		for _, r := range topology.Declared() {
+			if r.Name() == names[2] {
+				unownedRow = r
+				break
+			}
+		}
+		cfg := unownedRow.Config()
+		cfg.Replicas, cfg.MaxBytes = 1, -1
+		if cfg.Metadata == nil {
+			cfg.Metadata = map[string]string{}
+		}
+		cfg.Metadata[bus.StreamIDMetadataKey] = "foreign-unowned-empty-id"
+		_ = js.DeleteStream(names[2])
+		if _, err := js.AddStream(&cfg); err != nil {
+			t.Fatalf("plant unowned empty %s: %v", names[2], err)
+		}
+	}
+	plantUnowned()
+	code, _, stderr = h.restoreRestart(operator, run, id)
+	if code != 1 || !strings.Contains(stderr, "refusing to restart "+names[2]) {
+		t.Fatalf("unowned empty target = %d, want refusal naming %s: %s", code, names[2], stderr)
+	}
+	for _, name := range names[:2] {
+		if got := h.streamInfo(name).Config.Metadata[bus.StreamIDMetadataKey]; got != firstIntent.Inputs["planned_stream_id."+name] {
+			t.Fatalf("unowned target refusal deleted %s: got %q", name, got)
+		}
+	}
+	d = h.journal(id)
+	if !holdrecord.UnresolvedRestore(d.Ops) || len(d.Ops) != 4 || d.Complete {
+		t.Fatalf("pre-intent refusal must preserve the original unresolved stop: %+v", d)
+	}
+	h.requireReleaseRefused(id)
+
+	// The unknown target grants no recovery authority. Abort ends this negative row without
+	// deleting it or certifying recovery. The separate preflight-owned row proves success.
+	h.abort(operator, id)
+}
+
+// abort drives the real hold command, retaining its journal and releasing without recovery.
+func (h *heldStore) abort(deps store.Deps, id string) {
+	h.t.Helper()
+	args := []string{"abort", "--hold", id, "--reason", "recovery cannot complete",
+		"--broker-url", "https://broker.holdtest", "--token-file", h.hub.TokenFile,
+		"--verify-keys", "AAAA", "--signing-key-secret", "projects/holdtest/secrets/" + writerhold.SigningKeySecret,
+		"--nats", h.s.Cluster.URL()}
+	var out, stderr bytes.Buffer
+	if code := writerhold.Command(h.ctx, args, &out, &stderr, deps.Hold); code != 0 {
+		h.t.Fatalf("hold abort = %d: %s%s", code, out.String(), stderr.String())
+	}
+	d := h.journal(id)
+	if d.Complete || h.row().Phase != natsgrant.OperatorPhaseReleased {
+		h.t.Fatalf("abort certified recovery or did not release: %+v", d)
+	}
+	intent, ok := d.Latest(holdrecord.CommandAbort, holdrecord.StateIntent)
+	if !ok {
+		h.t.Fatal("abort has no intent")
+	}
+	for i, op := range d.Ops {
+		if op.State != holdrecord.StateIntent || (op.Command != store.CommandRestore && op.Command != store.CommandRestoreRestart) {
+			continue
+		}
+		for key, value := range op.Inputs {
+			if strings.HasPrefix(key, "planned_stream_id.") || strings.HasPrefix(key, "preflight_empty_stream_id.") {
+				if intent.Inputs["restore_intent."+strconv.Itoa(i)+"."+key] != value {
+					h.t.Fatalf("abort lost restore identity %s from intent %d: %+v", key, i, intent)
+				}
+			}
+		}
+	}
+}
+
+type targetSnapshot struct {
+	ID                    string
+	Created               time.Time
+	Messages, First, Last uint64
+	Consumers             int
+}
+
+func (h *heldStore) targets() map[string]targetSnapshot {
+	h.t.Helper()
+	nc, err := h.s.ConnectOperator(h.ctx)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer nc.Close()
+	js, err := nc.JetStream(testnats.MaxWait(h.t))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	out := map[string]targetSnapshot{}
+	for _, name := range store.BackedUpStores() {
+		info, err := js.StreamInfo(name)
+		if err == nats.ErrStreamNotFound {
+			continue
+		}
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		out[name] = targetSnapshot{ID: info.Config.Metadata[bus.StreamIDMetadataKey], Created: info.Created,
+			Messages: info.State.Msgs, First: info.State.FirstSeq, Last: info.State.LastSeq, Consumers: info.State.Consumers}
+	}
+	return out
+}
+
+func (h *heldStore) requireTargets(want map[string]targetSnapshot) {
+	h.t.Helper()
+	if got := h.targets(); !maps.Equal(got, want) {
+		h.t.Fatalf("a refusal or crash changed targets: got %+v, want %+v", got, want)
+	}
+}
+
+// The first store fails after its real restore. Every later pre-existing empty target remains
+// intact, and its original preflight identity permits the same-journal restart, not a raw delete.
+func TestAHeldStoreRestoreRestartsUntouchedPreflightEmptyTargets(t *testing.T) {
+	h := startHeldStore(t)
+	names := store.BackedUpStores()
+	run := archives(t, h.fake, map[string]int{names[0]: 2})
+	operator := h.deps(writerhold.NewOperator(h.hub, h.host))
+	code, stdout, stderr := h.restoreWith(operator, failingReceipt{store: names[0]}, run, "--probe-token-file", h.hub.ProbeTokenFile)
+	if code != 1 || !strings.Contains(stderr, "closed pipe") {
+		t.Fatalf("earlier-store failure = %d: %s%s", code, stdout, stderr)
+	}
+	id := h.row().HoldID
+	before := h.journal(id)
+	intent := before.Ops[2]
+	untouched := 0
+	for name, state := range h.targets() {
+		if name == names[0] {
+			continue
+		}
+		if state.Messages != 0 || state.Consumers != 0 || intent.Inputs["preflight_empty_stream_id."+name] != state.ID || state.ID == "" {
+			t.Fatalf("later target %s was not retained under its preflight identity: %+v, %+v", name, state, intent)
+		}
+		untouched++
+	}
+	if untouched == 0 {
+		t.Fatal("the fixture has no untouched pre-existing empty target")
+	}
+	h.fake.mu.Lock()
+	reads := maps.Clone(h.fake.reads)
+	h.fake.mu.Unlock()
+	code, stdout, stderr = h.restoreRestart(operator, run, id)
+	if code != 0 || !strings.Contains(stdout, `"event":"`+store.RestoreRunEvent+`"`) {
+		t.Fatalf("preflight-owned restart = %d: %s%s", code, stdout, stderr)
+	}
+	after := h.journal(id)
+	if !after.Complete || holdrecord.UnresolvedRestore(after.Ops) || !reflect.DeepEqual(after.Ops[:len(before.Ops)], before.Ops) {
+		t.Fatalf("restart lost original intents/accounts or did not discharge: %+v", after)
+	}
+	for _, entry := range run.manifest.Archives {
+		key := entry.Bucket + "\x00" + entry.Object + "\x00" + entry.Generation
+		h.fake.mu.Lock()
+		count := h.fake.reads[key] - reads[key]
+		h.fake.mu.Unlock()
+		if count != 1 {
+			t.Fatalf("restart read immutable archive %s %d times, want one complete staging", entry.Store, count)
+		}
+	}
+	restartIntent, _ := after.Latest(store.CommandRestoreRestart, holdrecord.StateIntent)
+	done, _ := after.Latest(store.CommandRestoreRestart, holdrecord.StateDone)
+	for _, name := range names {
+		live := h.streamInfo(name)
+		planned := restartIntent.Inputs["planned_stream_id."+name]
+		if planned == "" || live.Config.Metadata[bus.StreamIDMetadataKey] != planned || done.Outputs["stream_id."+name] != planned ||
+			planned == intent.Inputs["planned_stream_id."+name] {
+			t.Fatalf("restart lost exact fresh planned identity for %s: %+v", name, after)
+		}
+	}
+	if h.streamInfo(names[0]).State.Msgs != 2 {
+		t.Fatal("restart lost the archive's messages")
+	}
+	h.s.Release(t, id)
+}
+
+// cutNextRestoreIntent commits one signed intent and loses only its reply, before Change.
+func (h *heldStore) cutNextRestoreIntent() <-chan map[string]targetSnapshot {
+	h.t.Helper()
+	snapshots := make(chan map[string]targetSnapshot, 1)
+	var cut atomic.Bool
+	h.s.Broker.Intercept(func(w http.ResponseWriter, req *http.Request) bool {
+		if req.Method != http.MethodPut || req.URL.Path != "/v1/nats-hold/records" {
+			return false
+		}
+		raw, err := io.ReadAll(req.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return true
+		}
+		req.Body = io.NopCloser(bytes.NewReader(raw))
+		var body struct {
+			Kind  string          `json:"kind"`
+			Value holdrecord.Done `json:"value"`
+		}
+		if json.Unmarshal(raw, &body) != nil || body.Kind != holdrecord.JournalKind || len(body.Value.Ops) == 0 {
+			return false
+		}
+		last := body.Value.Ops[len(body.Value.Ops)-1]
+		if last.Command != store.CommandRestore || last.State != holdrecord.StateIntent || cut.Swap(true) {
+			return false
+		}
+		before := h.targets()
+		for name, state := range before {
+			if state.Messages != 0 || state.Consumers != 0 || state.ID == "" || last.Inputs["preflight_empty_stream_id."+name] != state.ID {
+				http.Error(w, "intent omitted a readable empty target", http.StatusBadRequest)
+				return true
+			}
+		}
+		answer := httptest.NewRecorder()
+		h.s.Broker.Routes().ServeHTTP(answer, req)
+		if answer.Code < 200 || answer.Code >= 300 {
+			http.Error(w, answer.Body.String(), answer.Code)
+			return true
+		}
+		snapshots <- before
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+		return true
+	})
+	return snapshots
+}
+
+// Losing the intent reply changes no target. The real crash rerun retains the first intent.
+func TestAHeldStoreRestoreRerunsAfterDurablePreflightBeforeDelete(t *testing.T) {
+	h := startHeldStore(t)
+	run := archives(t, h.fake, nil)
+	operator := h.deps(writerhold.NewOperator(h.hub, h.host))
+	cut := h.cutNextRestoreIntent()
+	code, stdout, stderr := h.restore(operator, run, "--probe-token-file", h.hub.ProbeTokenFile)
+	if code == 0 {
+		t.Fatalf("durable-preflight crash was not reached: %d %s%s", code, stdout, stderr)
+	}
+	h.s.Broker.Intercept(nil)
+	beforeTargets := testwait.Receive(t, "the committed preflight intent before any deletion", cut)
+	id := h.row().HoldID
+	before := h.journal(id)
+	if len(before.Ops) != 3 || before.Ops[2].State != holdrecord.StateIntent {
+		t.Fatalf("crash did not retain its original pending intent: %+v", before)
+	}
+	h.requireTargets(beforeTargets)
+	h.s.Broker.Restart()
+	code, stdout, stderr = h.restore(operator, run, "--hold", id)
+	if code != 0 {
+		t.Fatalf("journaled crash rerun = %d: %s%s", code, stdout, stderr)
+	}
+	after := h.journal(id)
+	if !after.Complete || !reflect.DeepEqual(after.Ops[:len(before.Ops)], before.Ops) {
+		t.Fatalf("crash rerun replaced original intent/accounting: %+v", after)
+	}
+	h.s.Release(t, id)
+}
+
+// Each fault follows a durable preflight intent. Neither its crash rerun nor restart may adopt
+// another identity or delete an empty-owned target that gained a message or consumer.
+func TestAHeldStoreRestoreRestartRefusesChangedPreflightTargets(t *testing.T) {
+	for _, fault := range []string{"identity", "unreadable identity", "message", "consumer"} {
+		t.Run(fault, func(t *testing.T) {
+			h := startHeldStore(t)
+			run := archives(t, h.fake, nil)
+			operator := h.deps(writerhold.NewOperator(h.hub, h.host))
+			cut := h.cutNextRestoreIntent()
+			if code, _, stderr := h.restore(operator, run, "--probe-token-file", h.hub.ProbeTokenFile); code == 0 {
+				t.Fatalf("preflight crash = %d: %s", code, stderr)
+			}
+			h.s.Broker.Intercept(nil)
+			testwait.Receive(t, "the durable preflight intent", cut)
+			id := h.row().HoldID
+			d := h.journal(id)
+			target := "KV_" + bus.InterestBucket
+			if fault == "consumer" {
+				target = topology.Stream
+			}
+			oldID := d.Ops[2].Inputs["preflight_empty_stream_id."+target]
+			if oldID == "" {
+				t.Fatal("the empty target was not journaled")
+			}
+			nc, err := h.s.ConnectOperator(h.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer nc.Close()
+			js, err := nc.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			info := h.streamInfo(target)
+			switch fault {
+			case "identity", "unreadable identity":
+				if fault == "identity" {
+					info.Config.Metadata[bus.StreamIDMetadataKey] = "replacement-empty-id"
+				} else {
+					delete(info.Config.Metadata, bus.StreamIDMetadataKey)
+				}
+				_, err = js.UpdateStream(&info.Config)
+			case "message":
+				_, err = js.Publish("$KV."+bus.InterestBucket+".hold.barrier", []byte("new data"))
+			case "consumer":
+				_, err = js.AddConsumer(target, &nats.ConsumerConfig{Durable: "preflight-fault", AckPolicy: nats.AckExplicitPolicy})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := h.targets()
+			// A failing pre-intent read must close the old pending run, without certifying
+			// unchanged or writing a replacement intent that adopts its new live reading.
+			code, stdout, stderr := h.restore(operator, run, "--hold", id)
+			if code == 0 || !strings.Contains(stderr, target) {
+				t.Fatalf("crash rerun accepted %s: %d %s%s", fault, code, stdout, stderr)
+			}
+			h.requireTargets(want)
+			stopped := h.journal(id)
+			if len(stopped.Ops) != 4 || stopped.Ops[3].State != holdrecord.StateStop ||
+				stopped.Ops[3].Outputs["left"] == holdrecord.LeftUnchanged || !reflect.DeepEqual(stopped.Ops[:3], d.Ops) {
+				t.Fatalf("failed preflight stranded or rewrote its old intent: %+v", stopped)
+			}
+			code, stdout, stderr = h.restoreRestart(operator, run, id)
+			if code == 0 || !strings.Contains(stderr, target) {
+				t.Fatalf("restart accepted changed %s: %d %s%s", fault, code, stdout, stderr)
+			}
+			h.requireTargets(want)
+			after := h.journal(id)
+			if !reflect.DeepEqual(stopped.Ops, after.Ops) || !holdrecord.UnresolvedRestore(after.Ops) {
+				t.Fatalf("preflight refusal changed the journal or certified unchanged: %+v", after)
+			}
+			h.abort(operator, id)
+		})
+	}
+}
+
+// An older intent with planned IDs alone owns none of the pre-existing empty targets.
+// This is also the omitted-preflight-record control for the successful same-journal restart.
+func TestAHeldStoreRestoreRestartDoesNotAdoptAnUnrecordedEmptyTarget(t *testing.T) {
+	h := startHeldStore(t)
+	run := archives(t, h.fake, nil)
+	id := h.s.Prepare(t, holdrecord.WorkflowStoreRecovery)
+	h.s.HoldWithoutTheSteps(t, id)
+	inputs := map[string]string{}
+	for _, name := range store.BackedUpStores() {
+		inputs["planned_stream_id."+name] = "unconfirmed-plan-" + name
+	}
+	if _, err := h.s.Records.Admit(h.ctx, id, holdrecord.Request{Command: store.CommandRestore}, inputs); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.s.Records.AppendStopLeft(h.ctx, id, store.CommandRestore, "older attempt failed", "a prior restore may have changed a target"); err != nil {
+		t.Fatal(err)
+	}
+	before := h.journal(id)
+	want := h.targets()
+	for name, target := range want {
+		if target.ID == "" || target.Messages != 0 || target.Consumers != 0 {
+			t.Fatalf("omitted-record control needs readable empty targets: %s %+v", name, target)
+		}
+	}
+	operator := h.deps(writerhold.NewOperator(h.hub, h.host))
+	code, stdout, stderr := h.restoreRestart(operator, run, id)
+	if code == 0 || !strings.Contains(stderr, "not recorded in this hold's restore intents") {
+		t.Fatalf("restart adopted an unrecorded empty target: %d %s%s", code, stdout, stderr)
+	}
+	h.requireTargets(want)
+	if after := h.journal(id); !reflect.DeepEqual(after.Ops, before.Ops) || !holdrecord.UnresolvedRestore(after.Ops) {
+		t.Fatalf("unrecorded target refusal changed the original journal: %+v", after)
+	}
+	h.abort(operator, id)
+}
+
+func (h *heldStore) spiedOperator(spy *requestSpy) *writerhold.Operator {
+	h.t.Helper()
+	op := writerhold.NewOperator(h.hub, h.host)
+	op.Connect = func(ctx context.Context) (*nats.Conn, error) {
+		row, err := h.s.Records.Row(ctx)
+		if err != nil {
+			return nil, err
+		}
+		spy.at(row.Phase)
+		return nats.Connect(strings.Join(h.hub.NATS, ","), append(h.s.OperatorCredential(),
+			nats.Timeout(10*time.Second), nats.MaxReconnects(0), nats.SetCustomDialer(spy))...)
+	}
+	return op
+}
+
+// An unreadable held preflight closes the original pending run on its valid stop path. It
+// acquires no replacement intent and does not certify unchanged after the earlier crash.
+func TestAHeldStoreRestorePreflightReadFailureClosesPendingRun(t *testing.T) {
+	h := startHeldStore(t)
+	run := archives(t, h.fake, nil)
+	operator := h.deps(writerhold.NewOperator(h.hub, h.host))
+	cut := h.cutNextRestoreIntent()
+	if code, _, stderr := h.restore(operator, run, "--probe-token-file", h.hub.ProbeTokenFile); code == 0 {
+		t.Fatalf("preflight crash did not fail: %s", stderr)
+	}
+	h.s.Broker.Intercept(nil)
+	want := testwait.Receive(t, "the durable original preflight intent", cut)
+	id := h.row().HoldID
+	before := h.journal(id)
+	var fault atomic.Bool
+	spy := &requestSpy{before: func(request spiedRequest) error {
+		if request.subject == "$JS.API.STREAM.INFO."+topology.Stream && !fault.Swap(true) {
+			return io.ErrUnexpectedEOF
+		}
+		return nil
+	}}
+	code, stdout, stderr := h.restore(h.deps(h.spiedOperator(spy)), run, "--hold", id)
+	if code == 0 || !fault.Load() {
+		t.Fatalf("unreadable preflight was not exercised: %d %s%s", code, stdout, stderr)
+	}
+	h.requireTargets(want)
+	after := h.journal(id)
+	if len(after.Ops) != len(before.Ops)+1 || !reflect.DeepEqual(after.Ops[:len(before.Ops)], before.Ops) ||
+		after.Ops[len(before.Ops)].State != holdrecord.StateStop ||
+		after.Ops[len(before.Ops)].Outputs["left"] == holdrecord.LeftUnchanged || !holdrecord.UnresolvedRestore(after.Ops) {
+		t.Fatalf("unreadable preflight stranded, adopted, or certified unchanged: %+v", after)
+	}
+	h.abort(operator, id)
+}
+
+// The fourth held INFO is clearTarget's immediate read: the intent preflight, RunHeld's
+// baseline, and the all-target restart preflight already passed. Each fault must stop deletion.
+func TestAHeldStoreRestoreRestartRechecksPreflightTargetsBeforeDelete(t *testing.T) {
+	for _, fault := range []string{"identity", "message", "consumer", "unreadable state"} {
+		t.Run(fault, func(t *testing.T) {
+			h := startHeldStore(t)
+			run := archives(t, h.fake, nil)
+			operator := h.deps(writerhold.NewOperator(h.hub, h.host))
+			cut := h.cutNextRestoreIntent()
+			if code, _, stderr := h.restore(operator, run, "--probe-token-file", h.hub.ProbeTokenFile); code == 0 {
+				t.Fatalf("preflight crash did not fail: %s", stderr)
+			}
+			h.s.Broker.Intercept(nil)
+			testwait.Receive(t, "the durable preflight intent", cut)
+			id := h.row().HoldID
+			// The failed connection takes the existing runner's pending-crash stop path.
+			disconnected := writerhold.NewOperator(h.hub, h.host)
+			disconnected.Connect = func(context.Context) (*nats.Conn, error) { return nil, io.ErrClosedPipe }
+			if code, _, stderr := h.restore(h.deps(disconnected), run, "--hold", id); code == 0 {
+				t.Fatalf("pending crash stop did not fail: %s", stderr)
+			}
+			beforeJournal := h.journal(id)
+			before := h.targets()
+			target := topology.Stream
+			if fault == "message" {
+				target = "KV_" + bus.InterestBucket
+			}
+			if beforeJournal.Ops[2].Inputs["preflight_empty_stream_id."+target] != before[target].ID {
+				t.Fatal("the immediate-read fault target has no original preflight authority")
+			}
+			nc, err := h.s.ConnectOperator(h.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer nc.Close()
+			js, err := nc.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var infos atomic.Int32
+			var planted atomic.Bool
+			plantErrors := make(chan error, 1)
+			spy := &requestSpy{before: func(request spiedRequest) error {
+				if request.subject != "$JS.API.STREAM.INFO."+target || infos.Add(1) != 4 {
+					return nil
+				}
+				planted.Store(true)
+				if fault == "unreadable state" {
+					plantErrors <- nil
+					return io.ErrUnexpectedEOF
+				}
+				var err error
+				switch fault {
+				case "identity":
+					var info *nats.StreamInfo
+					info, err = js.StreamInfo(target)
+					if err == nil {
+						info.Config.Metadata[bus.StreamIDMetadataKey] = "changed-before-delete"
+						_, err = js.UpdateStream(&info.Config)
+					}
+				case "message":
+					_, err = js.Publish("$KV."+bus.InterestBucket+".hold.barrier", []byte("gained before deletion"))
+				case "consumer":
+					_, err = js.AddConsumer(target, &nats.ConsumerConfig{Durable: "gained-before-delete", AckPolicy: nats.AckExplicitPolicy})
+				}
+				plantErrors <- err
+				return err
+			}}
+			code, stdout, stderr := h.restoreRestart(h.deps(h.spiedOperator(spy)), run, id)
+			if code == 0 || !planted.Load() {
+				t.Fatalf("immediate %s validation was not exercised: %d %s%s", fault, code, stdout, stderr)
+			}
+			if err := testwait.Receive(t, "the immediate-read fault plant", plantErrors); err != nil {
+				t.Fatal(err)
+			}
+			after := h.targets()
+			kept, ok := after[target]
+			if !ok || kept.Created != before[target].Created {
+				t.Fatalf("restart deleted or recreated the changed preflight target %s: %+v", target, after)
+			}
+			switch fault {
+			case "identity":
+				if kept.ID != "changed-before-delete" {
+					t.Fatalf("restart replaced the changed identity: %+v", kept)
+				}
+			case "message":
+				if kept.Messages != before[target].Messages+1 || kept.Last != before[target].Last+1 {
+					t.Fatalf("restart lost the gained message: %+v", kept)
+				}
+			case "consumer":
+				if kept.Consumers != before[target].Consumers+1 {
+					t.Fatalf("restart lost the gained consumer: %+v", kept)
+				}
+			case "unreadable state":
+				h.requireTargets(before)
+			}
+			d := h.journal(id)
+			last := d.Ops[len(d.Ops)-1]
+			if !reflect.DeepEqual(d.Ops[:len(beforeJournal.Ops)], beforeJournal.Ops) || d.Complete ||
+				last.State != holdrecord.StateStop || last.Outputs["left"] == holdrecord.LeftUnchanged ||
+				!holdrecord.UnresolvedRestore(d.Ops) {
+				t.Fatalf("failed immediate read lost earlier accounting or certified unchanged: %+v", d)
+			}
+			h.abort(operator, id)
+		})
+	}
+}
+
+// With no earlier restore attempt, a failed input read must not create or strand an intent.
+func TestAHeldStoreRestorePreflightReadFailureLeavesUnusedHoldReleasable(t *testing.T) {
+	h := startHeldStore(t)
+	run := archives(t, h.fake, nil)
+	id := h.s.Prepare(t, holdrecord.WorkflowStoreRecovery)
+	h.s.HoldWithoutTheSteps(t, id)
+	before := h.journal(id)
+	want := h.targets()
+	var fault atomic.Bool
+	spy := &requestSpy{before: func(request spiedRequest) error {
+		if request.subject == "$JS.API.STREAM.INFO."+topology.Stream && !fault.Swap(true) {
+			return io.ErrUnexpectedEOF
+		}
+		return nil
+	}}
+	code, stdout, stderr := h.restore(h.deps(h.spiedOperator(spy)), run, "--hold", id)
+	if code == 0 || !fault.Load() {
+		t.Fatalf("unused hold's failed preflight was not exercised: %d %s%s", code, stdout, stderr)
+	}
+	h.requireTargets(want)
+	after := h.journal(id)
+	if !reflect.DeepEqual(after.Ops, before.Ops) {
+		t.Fatalf("failed input read created an intent or stop: %+v", after)
+	}
+	h.s.Release(t, id)
 }

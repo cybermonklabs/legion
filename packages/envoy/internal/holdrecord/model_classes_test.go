@@ -26,8 +26,9 @@ func pendingAtCompletion(s modelState) modelCmds {
 // modelViolation is one counterexample: the state's workflow, the invariant it breaks, its class,
 // and the shortest trace to it.
 type modelViolation struct {
-	Workflow, Kind, Class string
-	Trace                 []string
+	Workflow, Kind, Class   string
+	Trace                   []string
+	PermanentRestoreRestart bool
 }
 
 // journalWrite reports whether a trace step writes the journal or the row.
@@ -176,11 +177,16 @@ func classify(r modelRules, sc modelScenario, kind string, s modelState, trace [
 	if kind == "liveness" && (s.PrepLost == 'O' || s.PrepLost == 'N') {
 		return classOrphan
 	}
-	// A command failed for good after its intent, and no command the table admits ends the hold:
-	// the class WayOut and EveryCommandStoppable fix. Only the profiles that model the failure
-	// (Fail) reach it.
+	// A permanently failed command needs WayOut. Transient verification stops are classified
+	// separately below, after preserving the reopened-after-completion class.
 	if kind == "liveness" && sc.Fail && s.Doomed != noCmd {
 		return classWayOut
+	}
+	if kind == unresolvedRestoreBypass {
+		return classRestoreFence
+	}
+	if kind == unresolvedComplete {
+		return classRestoreDischarge
 	}
 	if kind == releasedOverAChange {
 		return classEveryRun
@@ -254,6 +260,11 @@ func classify(r modelRules, sc modelScenario, kind string, s modelState, trace [
 		case sc.Name == "rollback" && s.Unresolved && !keyDone:
 			return classR27F
 		}
+		if sc.Fail && sc.W == WorkflowStoreRecovery && s.RestoreState != 0 &&
+			(!r.WayOut || !r.RestoreAbort) &&
+			(hasPrefix(trace, "store restore: verification fails") || hasPrefix(trace, "store restore-restart: verification fails")) {
+			return classRestoreVerificationWayOut
+		}
 		return "UNCLASSIFIED (liveness)"
 	}
 	for i, tl := range trace {
@@ -286,11 +297,18 @@ func classify(r modelRules, sc modelScenario, kind string, s modelState, trace [
 
 // ---------------------------------------------------------------- the package's readings
 
-// disagreement checks, at a hub-restore state of the current rules, that the package's own
-// readings of the record the state stands for are the model's: Step1, Proven, Epoch, Expected and
-// Moved. It returns "" when they agree, else what differs. Within one walk's fixed scenario it
-// reads the state's journal j and disks cur, so that walk checks each pair it reaches once.
+// disagreement checks that UnresolvedRestore reads a store-recovery journal as the independently
+// tracked RestoreState and intents do. At a hub-restore state of the current rules it checks Step1,
+// Proven, Epoch, Expected and Moved against the model's journal and disks. It returns "" when they
+// agree, else what differs. A walk checks each journal and disks pair it reaches once.
 func disagreement(sc modelScenario, j modelJournal, cur [2]modelDisk) string {
+	if sc.W == WorkflowStoreRecovery {
+		want := j.RestoreState != 0 || j.Intent.has(cmdStoreRestore) || j.Intent.has(cmdStoreRestoreRestart)
+		if got := UnresolvedRestore(toDone(sc, j).Ops); got != want {
+			return fmt.Sprintf("UnresolvedRestore answers %v, and the model %v for %+v", got, want, j)
+		}
+		return ""
+	}
 	if !sc.Hub || !j.Rec {
 		return ""
 	}

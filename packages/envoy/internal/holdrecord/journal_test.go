@@ -982,4 +982,6 @@ func TestTheHoldJournal(t *testing.T) {
 	rotationRows(t)
 	normalEndRows(t)
 	everyEndingRows(t)
+	storeRecoveryFenceRows(t)
+	storeRecoveryPreflightRows(t)
 }

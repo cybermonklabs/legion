@@ -19,8 +19,9 @@ import (
 
 // The actual held command restores three-copy archives onto a three-member authenticated target
 // and completes a real postcheck. Losing a record or adding a write after the immediate content
-// proof must instead stop that same production callback and retain the signed change/id account.
-// This does not test, or authorize, a later abort/new-epoch/restart or a verification-only retry.
+// proof must instead stop that same production callback, retain the signed change/id account,
+// fence release/new-epoch/ordinary restore, and allow an intent-owned store restore-restart in
+// the same journal to recover and discharge the fence.
 func TestAHeldStorePostcheckVerifiesRealThreeCopyArchives(t *testing.T) {
 	for _, fault := range []string{"exact records", "lost records", "extra write"} {
 		t.Run(fault, func(t *testing.T) {
@@ -125,6 +126,26 @@ func TestAHeldStorePostcheckVerifiesRealThreeCopyArchives(t *testing.T) {
 				}
 			}
 			h.requireReleaseRefused(id)
+			operator := h.deps(writerhold.NewOperator(h.hub, h.host))
+			if code, _, stderr := h.newEpoch(operator, id); code == 0 || !strings.Contains(stderr, "unresolved") {
+				t.Fatalf("new-epoch after postcheck failure = %d, want fenced refusal: %s", code, stderr)
+			}
+			if code, _, stderr := h.restore(operator, run, "--hold", id); code == 0 || !strings.Contains(stderr, "unresolved") {
+				t.Fatalf("ordinary restore after postcheck failure = %d, want fenced refusal: %s", code, stderr)
+			}
+			code, stdout, stderr = h.restoreRestart(operator, run, id)
+			if code != 0 || !strings.Contains(stdout, `"event":"`+store.RestoreRunEvent+`"`) {
+				t.Fatalf("owned restore-restart after %s postcheck failure = %d:\n%s%s", fault, code, stdout, stderr)
+			}
+			d = h.journal(id)
+			if !d.Complete || holdrecord.UnresolvedRestore(d.Ops) {
+				t.Fatalf("restart after %s did not discharge journal: %+v", fault, d)
+			}
+			info := h.streamInfo(name)
+			if info.Config.Replicas != 3 || info.State.LastSeq != 3 || info.State.Msgs != 3 {
+				t.Fatalf("restarted three-copy %s missing verified records: %+v", name, info)
+			}
+			h.s.Release(t, id)
 		})
 	}
 }

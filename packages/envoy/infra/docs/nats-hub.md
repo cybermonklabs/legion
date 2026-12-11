@@ -2257,7 +2257,7 @@ The callback postcheck does not restart that limit, and the limit is not a timeo
 Every other error fails immediately and remains sticky in that verifier instance.
 Immediate verification failure preserves the restored stream and records it as restored but unverified; it neither deletes it nor takes the cut-restore rerun path.
 No success line is printed for that store, and no later archive starts.
-This verification adds no destructive restart command and does not change workflow admission, abort or release policy.
+An unresolved restore failure is cleared only by a verified `envoy-infra store restore-restart` in the same hold, or ended without certifying recovery by `envoy-infra hold abort` after a stop.
 
 A 30-minute schedule alone does not prove the one-hour recovery point.
 The deployment must measure the maximum complete-run duration `D` at ten times the load and choose an interval no greater than `(60m-D)/2`, allowing one failed run.
@@ -2265,15 +2265,35 @@ Alert when the newest complete run's earliest cutoff is older than `60m-D`.
 Record the measured duration, selected interval and alert threshold in the rehearsal; the deployment owns those settings.
 
 **The connection to the hub.**
-In production `envoy-infra store restore` and `envoy-infra store new-epoch` run `--as operator`, as held commands of the writer hold's `store-recovery` workflow: they take the hold's flags, `--hold <hold id>` and `--reason`, reach the hub as `envoy-infra hold` does, and connect as the hold's operator (inbox prefix `_INBOX_envoy._operator`, named `envoy-infra hold legion@<commit> selection-ttl` as `envoy-infra hold` names its own connection, so the auth service admits the held grant with `BROKER_NATS_REQUIRE_SELECTION_TTL` on).
-One restore writes one intent naming the selected manifest, exact archive references, `lost_at`, every `captured_at` and the recovery-point age, then restores every backed-up store in that one held operation.
-Its done entry names every restored store and both stream ids; per-store output is not whole-run completion.
-A failure stops before any later store starts and journals every restored id, any planned id a lost restore answer may have created, and every unstarted store.
-The hold stays set and release is refused after partial progress.
-Keep serving stopped after a verification failure; do not use `new-epoch`, abort or a new verification baseline to dismiss it.
-The verifier provides no empty-store restart command and never continues from the next archive.
+In production `envoy-infra store restore`, `envoy-infra store restore-restart`, and `envoy-infra store new-epoch` run `--as operator`, as held commands of the writer hold's `store-recovery` workflow.
+They take the hold's flags, `--hold <hold id>`, and `--reason`, reach the hub as `envoy-infra hold` does, and connect as the hold's operator (inbox prefix `_INBOX_envoy._operator`, named `envoy-infra hold legion@<commit> selection-ttl` so the auth service admits the held grant with `BROKER_NATS_REQUIRE_SELECTION_TTL` on).
+Before any hub mutation, every `store restore` and `store restore-restart` intent records the selected manifest, exact archive references, `lost_at`, every `captured_at`, the recovery-point age, and a fresh `planned_stream_id.<store>` distinct from each archive's previous ID.
+A fresh `store restore` preflight also records every present empty target's readable live ID as `preflight_empty_stream_id.<store>` in that same intent.
+It records an identity only when the target has zero messages and zero consumers.
+Preflight IDs are separate from planned restoration IDs and archive IDs.
+The restore uses those exact planned IDs, and its `done` entry names every restored store and both stream IDs.
+Per-store output is not whole-run completion.
+A failure stops before any later store starts and journals every restored ID, any planned ID a lost restore answer may have created, and every unstarted store.
+The hold stays set, and the journal fences `hold release`, `store new-epoch`, verification-only attempts, and ordinary `store restore` until a verified `store restore-restart` discharges the failure.
+To restart in the same hold, run `envoy-infra store restore-restart --as operator --hold <hold id> --reason "<why>" <the hold's flags> --bucket <bucket> --manifest-prefix <prefix>/manifests/ --lost-at <fault time, RFC3339>`.
+Before deleting any target, `store restore-restart` stages and hash-verifies the complete backup run once for that invocation.
+It reuses those verified local archives and the intent's planned IDs.
+Restart accepts only planned restoration IDs and exact preflight IDs already recorded in this journal's restore-family intents.
+Immediately before deleting a preflight-owned target, restart reads its identity, message count, and consumer count again.
+The identity must match, and both counts must remain zero.
+An unrecorded, changed, or unreadable identity, unreadable state, or a gained message or consumer refuses deletion.
+An older journal without preflight IDs owns none of those empty targets.
+A later restart read validates existing authority and never acquires it.
+Planned restoration IDs retain their existing authority over data restored by this journal.
+Restart restores all stores from empty under fresh planned IDs and runs immediate and postcheck record verification.
+Every restart attempt remains in the same journal and counts in the recovery time.
+After a stop, `envoy-infra hold abort` can release the row without certifying recovery.
+Its intent retains every stop account, planned stream ID, and preflight identity, and `complete` stays false.
+Keep serving stopped if recovery is aborted or unresolved.
+Never use `store new-epoch`, a verification-only retry, a raw stream deletion, or a manual journal edit to clear a failed restore.
 `envoy-infra hold status --hold <hold id>` prints the journal.
-The broker that serves the hold routes must carry the `store-recovery` workflow (`internal/holdrecord`'s table) before a held restore runs: an older broker refuses the workflow's commands.
+Release the prerequisite writer-hold support before this coupled broker/operator change.
+Deploy the broker and operator binary together with the `store-recovery` workflow table (`internal/holdrecord`) before using any `store-recovery` hold.
 The archive's read uses the operator's own Google sign-in (Application Default Credentials).
 For a direct synthetic rehearsal only, `restore --as rehearsal --servers <urls> --seed-file <synthetic held-operator seed>` uses the HELD-operator grant, operator inbox and canonical operator client name.
 It does not combine topology and backup grants.
@@ -2465,9 +2485,11 @@ When every server's store is lost, the stores marked for backup come back from t
    All targets are preflighted before the first is cleared or restored.
    Without `--replace-empty` all must be absent; with it each existing target must hold zero messages and consumers.
    A restore JetStream cannot place yet, as for a while after the hold's restart, is sent again for up to 10 minutes, printing `restore <store>: JetStream could not place it yet (attempt <n>)` before each try.
-   A restore that stops part way records every restored or possibly created id and every unstarted store, stays held and refuses release.
-   Keep serving stopped after failure; do not continue from the next archive or try verification alone.
-   Preserve the restored-but-unverified data and journal; verification supplies no destructive restart command.
+   A restore that stops part way records every restored or planned ID and every unstarted store, stays held, and fences `hold release`, `store new-epoch`, and ordinary `store restore`.
+   Keep serving stopped after failure, and do not continue from the next archive or run verification alone.
+   To recover in the same hold, run `envoy-infra store restore-restart --as operator --hold <hold id> --reason "<why>" <the hold's flags> --bucket <backup bucket> --manifest-prefix <prefix>/manifests/ --lost-at <fault time, RFC3339>`.
+   If recovery cannot succeed after a stop, end the hold with `envoy-infra hold abort --hold <hold id> --reason "<why>" <the hold's flags>` while keeping every serving process stopped.
+   Abort releases the row without marking recovery complete.
 7. Take the holder-generation advance with the recovery id, and record `show` before and after.
 8. End the hold: `envoy-infra hold release --hold <hold id> --reason "the store is restored"`.
 
