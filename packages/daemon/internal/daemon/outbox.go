@@ -5807,10 +5807,19 @@ func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrep
 	defer releaseStore()
 	store.Lock()
 	defer store.Unlock()
-	// The configured git origin (r.gitOrigin), with its CA bundle trusted for its base alone, as
-	// the daemon's provisions reach it; GitHub where the deployment sets none.
-	origin := workspace.OriginWithToken(r.gitOrigin.URL(served), readToken, r.stateDir).Trusting(r.gitOrigin)
+	origin := workspace.OriginWithToken(reviewFetchURL(r.gitOrigin, repo, served), readToken, r.stateDir).Trusting(r.gitOrigin)
 	return workspace.PrepareReviewObjects(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, map[string]string{"git": git}), located.Dir, base, head, origin)
+}
+
+// reviewFetchURL is where a tmux review fetches the commits its issue's shared clone lacks: GitHub
+// at served, the name a configured rename moved repo to; under a configured git origin, repo under
+// its base, the repository the shared clone is provisioned from and a pod's role-init fetches from
+// (workspace.PreparePodReviewObjects), so the fetch fills the clone from its own repository.
+func reviewFetchURL(origin workspace.GitOrigin, repo, served ghrepo.Repository) string {
+	if origin.IsZero() {
+		return workspace.GitHubURL(served)
+	}
+	return origin.URL(repo)
 }
 
 // unprovisioned is why key's workspace, working, needs a provision before a launch works in it, or
