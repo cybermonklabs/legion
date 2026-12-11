@@ -420,19 +420,16 @@ func pauseOwesLaunchWhere(project, issue string) string {
 // owes the pod's roles. A later pause that opened a hold of its own belongs to that hold instead.
 // A standing hold can first become unused at the end of the latest pause (holdEnded).
 //
-// floorWaits names issues whose reviewer awaits the live pod's round at the contract floor.
-// Only ClaimsOnlySince uses it. UnusedSince still counts every queued held row.
-//
 // issues, when it names any, keeps the read to the holds of those issues, so it probes the claims
 // of those issues alone: a decision of one issue's pod (internal/daemon's clockWithHoldsNow, the
 // controller's pod update request) reads that issue's holds and no other's. Named none, it reads
 // every hold of the project, as the minute sweep does.
-func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, now time.Time, floorWaits, issues []string) ([]PausePodHold, error) {
+func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, now time.Time, issues []string) ([]PausePodHold, error) {
 	var holds []PausePodHold
-	args := []any{project, since, now, floorWaits}
+	args := []any{project, since, now}
 	ofIssues := ""
 	if len(issues) > 0 {
-		ofIssues = " and h.issue = any($5::text[])"
+		ofIssues = " and h.issue = any($4::text[])"
 		args = append(args, issues)
 	}
 	// The unique open-hold index orders issues within a project. Keyset probes keep
@@ -469,7 +466,6 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				case when h.ended_at is null and p.ended_at is not null and k.kept is not null
 					and `, pausePodNeededOnlyByClaims("lower(h.project)", "h.issue", "h.issue = any($4::text[])"), `
 					then `, holdEnded, ` end,
-				k.kept,
 				d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
 				d.role = '`, string(claim.RoleController), `' and d.told_pod is not null
 					and (d.told_pod = '' or d.pod_uid = '' or d.told_pod = d.pod_uid),
