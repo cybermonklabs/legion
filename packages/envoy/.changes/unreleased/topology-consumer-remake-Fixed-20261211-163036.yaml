@@ -7,6 +7,7 @@ body: |-
   store to the code under test first wait for every running member to apply the removal.
   Forced-order proofs cover 200 durable remakes on one three-member cluster, an unanswered
   consumer-info request and a delete retry answered not found while the old consumer is still readable.
+  Listener fixtures hold route and registry timers together and give agent-store requests their own read wait.
 time: 2026-12-11T16:30:36Z
 custom:
   Issue: topology-consumer-remake
