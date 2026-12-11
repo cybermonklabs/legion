@@ -25,12 +25,14 @@ import (
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
-// Version 7 writes a text `<` that opens no tag and no autolink, and a backtick that no other
+// Version 8 writes a text `<` that opens no tag and no autolink, and a backtick that no other
 // backtick closes, with no backslash before it; a typed block's attribute with its `<`, `>` and `&`
 // as themselves wherever neither reader would read another character there; a bold or italic span
 // that runs across text whose link mark changes with the emphasis outside the link, where written
 // inside it a space beside its delimiter run is a character reference; and a hard break that ends
-// a textblock as nothing. A rendering stamped 6 holds none of these.
+// a textblock as nothing. A rendering stamped 7 holds none of these.
+//
+// Version 7 writes a hard break before inline HTML in a setext heading as in a paragraph.
 //
 // Version 6 writes a paragraph line with its colon escaped where the browser editor's reading
 // would refuse it as a directive after whitespace it trims, such as a no-break space.
@@ -44,7 +46,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 7
+const RendererVersion = 8
 
 type renderer struct {
 	b                bytes.Buffer
@@ -69,9 +71,9 @@ type renderer struct {
 	// 0 before any such line.
 	htmlLine int
 	// breakLineHTML is each html node of the tree being written that stands on the line a hard
-	// break node opens, in a paragraph outside a table cell, in the tree as the caller gave it
-	// (htmlOnBreakLines): indentHTMLLine judges the line of those alone, and writeInlineHTML
-	// their later lines.
+	// break node opens, in a paragraph outside a table cell or in a heading of level 1 or 2, in the
+	// tree as the caller gave it (htmlOnBreakLines): indentHTMLLine judges the line of those alone,
+	// and writeInlineHTML their later lines.
 	breakLineHTML map[*Node]bool
 	// openers is each text `<` and backtick the inline run being written wrote as it is
 	// (textOpener), and escapedOpeners those of them its writing again escapes (writeInlineRun).

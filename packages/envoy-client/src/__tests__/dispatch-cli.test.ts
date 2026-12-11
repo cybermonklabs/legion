@@ -1163,8 +1163,8 @@ describe("the dispatch CLI", () => {
           result = answer;
         });
         await turnsUntil(
-          () => result !== undefined,
           `${command} to finish after the stored answer`,
+          () => result !== undefined,
           {
             each: () => {
               if (firstWriteAt !== undefined && !collected) jest.advanceTimersByTime(1_000);

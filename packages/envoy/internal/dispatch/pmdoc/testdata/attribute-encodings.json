@@ -5931,17 +5931,17 @@
     {
       "source": "browser-attributes.json",
       "name": "table-colwidth",
-      "input_sha256": "3aab26bd74e73fd4a844f4bb44db0a8ecff0cddc8a575830fc7f30b041fc76ba",
+      "input_sha256": "3fec78f44858a93987898ffd4faeff648549ad5ece44669623e861cf97e4ff35",
       "fields": {
-        "after_append_paragraph": "sha256:1cf0a9deb51975666d6103beab63dfbd08f3ffc04b3cdb104c2e15c307994fc8",
-        "after_append_table": "sha256:7cc8b4872d106ec28dae834a6cdf525c808f774de0f5bab120e05008d0a4bfba",
-        "after_copy_marked_run": "sha256:1cf0a9deb51975666d6103beab63dfbd08f3ffc04b3cdb104c2e15c307994fc8",
+        "after_append_paragraph": "sha256:7a02b1a76a2772642a27488bfda4ae367136c6f352a579cbbe59dcbb2ec1d4db",
+        "after_append_table": "sha256:1d9cb80b8ea59e90e34dca1e902342b3c784fcbdbea90428efa20b547cd29317",
+        "after_copy_marked_run": "sha256:7a02b1a76a2772642a27488bfda4ae367136c6f352a579cbbe59dcbb2ec1d4db",
         "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
-        "full_json": "sha256:a359199181338b91aebc264ee962f7edcdbaf1e5ca21712a5fb8d59c0c853d2c",
-        "markdown": "| Header |\n| :--- |\n| Cell |\n",
+        "full_json": "sha256:e47b0adb5eb7af28b24ae28054cfc6ac3d780171092d84d79131101ae20ce09a",
+        "markdown": "| Header |\n| --- |\n| Cell |\n",
         "no_write": "true",
-        "token": "sha256:75470d42aba6f67327ff5b32ba2ca631895d553d6dd75769399a8e6c830a3cb2",
-        "token_block_spans": "sha256:c3ac949fa48d288bc5dcf3a4d7cb780850f8506894bce41b3b8abbf11443dc35"
+        "token": "sha256:b6076862f5613e0846f167536f53da45e352d5bca604481cd38a4c4aaabc0a49",
+        "token_block_spans": "sha256:7157e70fafb6ee33a7f303feeac36b1fb411d2e697f81d76535a77eb8999f0fc"
       }
     },
     {

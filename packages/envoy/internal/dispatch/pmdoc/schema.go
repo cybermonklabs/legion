@@ -24,8 +24,8 @@ import (
 // 20261123080000_graph_supertags_plan_task_steps does: the server installs the store's types and
 // not this file's, so without one TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt fails and a
 // build made for the new version installs the old one. A new type migration runs once: written
-// after the store's backfill, it writes under the migration census's bounded-write rule, as that
-// one does, and cannot run twice unchanged, so only the type migrations before the backfill
+// after the store's backfill, its seed tuples fall under no unique key, as that one's do, and
+// it cannot run twice unchanged, so only the type migrations before the backfill
 // (typeMigrations in cmd/dispatch/supertag_nodes_test.go) run a second time, and a new one joins no
 // list there; TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it over a
 // store the backfill filled.
