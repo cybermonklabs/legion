@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    The outbox decoder reads unknown noncritical fields and reports rows it cannot read. Payload rewrites keep unknown fields.
+time: 2026-12-11T17:09:31Z
+custom:
+    Issue: pr8992

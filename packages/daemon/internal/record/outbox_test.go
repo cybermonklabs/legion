@@ -1065,6 +1065,21 @@ func TestAMessageArtifactIsRefusedUnlessDispatchWouldFileItUnderItsName(t *testi
 }
 
 func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
+	critical := map[string]string{
+		"unknown field": "surprise",
+		"a stored status row still carrying an old mark": "personHandover",
+		"a check wake with an unknown field":             "build",
+		"a check bound with a field":                     "look",
+		"a retro bound with an unknown field":            "agent",
+		"a hook prompt with an unknown field":            "cap",
+		"an update ask with an unknown field":            "reasons",
+		"a branch read with an unknown field":            "phase",
+		"a conflict confirm with an unknown field":       "base",
+		"a merge-forward message with an unknown field":  "task",
+		"a claim release naming an issue":                "issue",
+		"a pending-basis seed with an unknown field":     "approver",
+		"a re-parent seed with an unknown field":         "told",
+	}
 	for _, tc := range []struct {
 		name   string
 		row    OutboxRow
@@ -1126,6 +1141,26 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 		{name: "a stored look's retirement that names no check", row: OutboxRow{ID: 68, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"retire_look","tree":"LEGION-208","role":"tester","generation":3,"checkLook":2,"reported":true}`)}, reason: retireLookRefusal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.reason == "unknown field" {
+				name, ok := critical[tc.name]
+				if !ok {
+					t.Fatalf("no critical name for %q", tc.name)
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(tc.row.Payload, &fields); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				fields["crit"], err = json.Marshal([]string{name})
+				if err != nil {
+					t.Fatal(err)
+				}
+				tc.row.Payload, err = json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tc.reason = "unknown critical name"
+			}
 			_, err := DecodeOutboxPayload(tc.row)
 			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("row %d", tc.row.ID)) || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("DecodeOutboxPayload error = %v, want row %d and %q", err, tc.row.ID, tc.reason)
@@ -1286,11 +1321,7 @@ func TestAHookPromptStatesTheFactsAndLeavesTheHooksWordsAlone(t *testing.T) {
 	}
 }
 
-// The release field is gone: an issue's close deletes its Sandbox in every case, so a suspension
-// carries nothing to say which. A row the previous release queued with the field is stripped of
-// it at the upgrade (migration 0051), since the payload decodes strictly and the key would stall
-// its issue's lane; one written without it has always read as this row does, and nothing encodes
-// the key again.
+// A suspension ignores an unlisted old field but does not write it.
 func TestAnIssueSuspensionCarriesNoReleaseField(t *testing.T) {
 	row := OutboxRow{ID: 40, Kind: OutboxKindIssueSuspend, Payload: json.RawMessage(`{"tree":"LEGION-208","generation":3,"treeGeneration":7}`)}
 	got, unreadable := DecodeOutboxPayload(row)
@@ -1309,8 +1340,9 @@ func TestAnIssueSuspensionCarriesNoReleaseField(t *testing.T) {
 		t.Fatalf("a suspension encodes %s, want no release field", encoded)
 	}
 	stale := OutboxRow{ID: 41, Kind: OutboxKindIssueSuspend, Payload: json.RawMessage(`{"tree":"LEGION-208","generation":3,"treeGeneration":7,"release":true}`)}
-	if _, err := DecodeOutboxPayload(stale); err == nil || !strings.Contains(err.Error(), `unknown field "release"`) {
-		t.Fatalf("decoding a row the previous release wrote = %v, want the strict refusal migration 0051 clears", err)
+	got, unreadable = DecodeOutboxPayload(stale)
+	if unreadable != nil || got != want {
+		t.Fatalf("decoding the row with an unlisted release field = %#v, %v; want %#v", got, unreadable, want)
 	}
 }
 

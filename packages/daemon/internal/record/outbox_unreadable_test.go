@@ -62,11 +62,11 @@ func TestAnUnknownCritNameLeavesTheRowUnread(t *testing.T) {
 		payload string
 		want    UnreadableWhy
 	}{
-		{"unknown", OutboxKindNotice, `{"kind":"tick","crit":["probeKey"]}`, UnreadableCrit},
-		{"scalar", OutboxKindNotice, `{"kind":"tick","crit":"probeKey"}`, UnreadableCrit},
-		{"null", OutboxKindNotice, `{"kind":"tick","crit":null}`, UnreadableCrit},
-		{"number", OutboxKindNotice, `{"kind":"tick","crit":[1]}`, UnreadableCrit},
-		{"wrong-kind", OutboxKindNotice, `{"kind":"tick","crit":["session"]}`, UnreadableCrit},
+		{"unknown", OutboxKindNotice, `{"kind":"phase-finished","role":"tester","phase":"testing","summary":"Tests passed","verdict":"pass","version":4,"probeKey":1,"crit":["probeKey"]}`, UnreadableCrit},
+		{"scalar", OutboxKindNotice, `{"kind":"phase-finished","role":"tester","phase":"testing","summary":"Tests passed","verdict":"pass","version":4,"crit":"probeKey"}`, UnreadableCrit},
+		{"null", OutboxKindNotice, `{"kind":"phase-finished","role":"tester","phase":"testing","summary":"Tests passed","verdict":"pass","version":4,"crit":null}`, UnreadableCrit},
+		{"number", OutboxKindNotice, `{"kind":"phase-finished","role":"tester","phase":"testing","summary":"Tests passed","verdict":"pass","version":4,"crit":[1]}`, UnreadableCrit},
+		{"wrong-kind", OutboxKindNotice, `{"kind":"phase-finished","role":"tester","phase":"testing","summary":"Tests passed","verdict":"pass","version":4,"crit":["session"]}`, UnreadableCrit},
 		{"known", OutboxKindClaimRelease, `{"session":"ses-1","crit":["session"]}`, ""},
 		{"empty", OutboxKindNotice, `{"kind":"phase-finished","role":"tester","phase":"testing","summary":"Tests passed","verdict":"pass","version":4,"crit":[]}`, ""},
 	}

@@ -3693,16 +3693,18 @@ func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (Outbox
 func DecodeOutboxPayload(row OutboxRow) (OutboxPayload, *Unreadable) {
 	payload, crit, unreadable := decodeOutboxJSON(row)
 	if unreadable != nil {
+		unreadable.Detail = fmt.Sprintf("row %d: %s", row.ID, unreadable.Detail)
 		return nil, unreadable
 	}
 	if payload.OutboxKind() != row.Kind {
 		return nil, &Unreadable{Why: UnreadableShape, Detail: fmt.Sprintf("row %d: kind %q does not match payload kind %q", row.ID, row.Kind, payload.OutboxKind())}
 	}
 	if unreadable := unreadableCrit(row.Kind, crit); unreadable != nil {
+		unreadable.Detail = fmt.Sprintf("row %d: %s", row.ID, unreadable.Detail)
 		return nil, unreadable
 	}
 	if err := validateOutboxPayload(row.Issue, payload); err != nil {
-		return nil, &Unreadable{Why: UnreadableValue, Detail: err.Error()}
+		return nil, &Unreadable{Why: UnreadableValue, Detail: fmt.Sprintf("row %d: %s", row.ID, err)}
 	}
 	return payload, nil
 }

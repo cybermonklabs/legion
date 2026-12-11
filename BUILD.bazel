@@ -810,6 +810,7 @@ filegroup(
         "//packages/daemon/internal/testlog:all_files",
         "//packages/daemon/internal/testnats:all_files",
         "//packages/daemon/internal/testnkeys:all_files",
+        "//packages/daemon/internal/testoutbox:all_files",
         "//packages/daemon/internal/testpg:all_files",
         "//packages/daemon/internal/testpg/pgplan:all_files",
         "//packages/daemon/internal/testpg/testdb:all_files",

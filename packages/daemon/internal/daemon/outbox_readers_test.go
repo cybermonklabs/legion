@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -11,32 +12,148 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/testcheckout"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+type unreadableWaitingStore struct {
+	record.Store
+	rows []record.OutboxRow
+}
+
+func (s unreadableWaitingStore) WaitingNotices(context.Context, pgx.Tx, string, time.Time) ([]record.OutboxRow, error) {
+	return s.rows, nil
+}
 
 func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 	t.Parallel()
+	t.Run("pacedCatchUps", func(t *testing.T) {
+		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		due := now.Add(time.Hour)
+		row, err := record.NewOutboxRow("LEGION-208", record.Notice{
+			Kind: "catch-up", Role: claim.RoleArchitect, PacedAt: due, PacedFrom: now,
+			CatchUp: &record.CatchUp{Generation: 1, Launch: 1},
+		}, due)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.ID = 1
+		wakes, err := pacedCatchUps(t.Context(), nil, unreadableWaitingStore{rows: []record.OutboxRow{row}}, "legion", "LEGION", now, nil)
+		if err != nil || len(wakes) != 1 {
+			t.Fatalf("readable waiting notice = %v, %v; want one wake", wakes, err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(row.Payload, &fields); err != nil {
+			t.Fatal(err)
+		}
+		fields["crit"] = json.RawMessage(`["probeKey"]`)
+		fields["probeKey"] = json.RawMessage(`1`)
+		row.Payload, err = json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wakes, err = pacedCatchUps(t.Context(), nil, unreadableWaitingStore{rows: []record.OutboxRow{row}}, "legion", "LEGION", now, nil)
+		if err != nil || len(wakes) != 0 {
+			t.Fatalf("unreadable waiting notice = %v, %v; want no wake and no error", wakes, err)
+		}
+	})
+	t.Run("releaseWaiting", func(t *testing.T) {
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		noticeTree(t, pool, records, false)
+		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		architectClaimOn(t, sup, "LEGION-1", supervise.StateRegistered, "ses_arch")
+		now := time.Now()
+		later := now.Add(time.Hour)
+		readable := mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect}, later)
+		unreadable := readable
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(unreadable.Payload, &fields); err != nil {
+			t.Fatal(err)
+		}
+		fields["crit"] = json.RawMessage(`["probeKey"]`)
+		fields["probeKey"] = json.RawMessage(`1`)
+		var err error
+		unreadable.Payload, err = json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		enqueueOutbox(t, pool, records, readable)
+		enqueueOutbox(t, pool, records, unreadable)
+		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: func() time.Time { return now }}
+		if err := runner.releaseWaiting(t.Context(), architectTopicToken(t, "LEGION-1")); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := pool.Query(t.Context(), `select payload ? 'crit', next_at <= $1 from outbox where issue = 'LEGION-1' order by id`, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		count := 0
+		for rows.Next() {
+			var critical, due bool
+			if err := rows.Scan(&critical, &due); err != nil {
+				t.Fatal(err)
+			}
+			if due == critical {
+				t.Errorf("critical=%v due=%v; want only the readable notice due", critical, due)
+			}
+			count++
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if count != 2 {
+			t.Fatalf("read %d notices, want two", count)
+		}
+	})
 	t.Run("earlierNoticeFor", func(t *testing.T) {
-		tree := treeSnapshot{earlier: []record.OutboxRow{{
-			ID: 1, Issue: "LEGION-208", Kind: record.OutboxKindNotice,
-			Payload: []byte(`{"kind":"phase-finished","crit":["probeKey"],"probeKey":1}`),
-		}}}
-		id, due, held := earlierNoticeFor(tree, claim.Token("legion-LEGION-208-architect"), func(claim.Token) bool { return false })
+		issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208"}
+		architect, err := claim.NewToken("legion", issue.Key, claim.RoleArchitect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree := treeSnapshot{
+			noticeRoute: noticeRoute{project: "legion", root: issue, issues: map[string]record.Issue{issue.Key: issue}},
+			earlier: []record.OutboxRow{{
+				ID: 1, Issue: issue.Key, Kind: record.OutboxKindNotice,
+				Payload: []byte(`{"kind":"phase-finished","role":"tester","phase":"testing","summary":"passed","verdict":"pass","version":4}`),
+			}},
+		}
+		runs := func(claim.Token) bool { return true }
+		if id, _, _ := earlierNoticeFor(tree, architect, runs); id != 1 {
+			t.Fatalf("readable earlier notice = %d, want it to hold the later notice", id)
+		}
+		tree.earlier[0].Payload = []byte(`{"kind":"phase-finished","role":"tester","phase":"testing","summary":"passed","verdict":"pass","version":4,"crit":["probeKey"],"probeKey":1}`)
+		id, due, held := earlierNoticeFor(tree, architect, runs)
 		if id != 0 || !due.IsZero() || held {
 			t.Fatalf("unreadable earlier notice held a later notice: id=%d due=%v held=%v", id, due, held)
 		}
 	})
 	t.Run("finishesItsOwnRow", func(t *testing.T) {
-		row := record.OutboxRow{Kind: record.OutboxKindIssueBundle, Issue: "LEGION-208", Payload: []byte(`{"tree":"LEGION-208","crit":["probeKey"],"probeKey":1}`)}
+		row := record.OutboxRow{Kind: record.OutboxKindIssueBundle, Issue: "LEGION-208", Payload: []byte(`{"tree":"LEGION-208","generation":3,"treeGeneration":7,"role":"tester","closeRoles":["tester"]}`)}
+		if !finishesItsOwnRow(row) {
+			t.Fatal("readable close check should finish itself")
+		}
+		row.Payload = []byte(`{"tree":"LEGION-208","generation":3,"treeGeneration":7,"role":"tester","closeRoles":["tester"],"crit":["probeKey"],"probeKey":1}`)
 		if finishesItsOwnRow(row) {
 			t.Fatal("unreadable row counted as one that finishes itself")
 		}
 	})
 	t.Run("ownerStepOfRow", func(t *testing.T) {
+		readable := record.OutboxRow{Kind: record.OutboxKindNotice, Payload: []byte(`{"ownerStep":{"task":"default","kind":"step","place":1,"starts":2}}`)}
+		if got := ownerStepOfRow(readable); got == nil || got.Starts != 2 {
+			t.Fatalf("readable owner step = %#v", got)
+		}
 		row := record.OutboxRow{Kind: record.OutboxKindNotice, Payload: []byte(`{"ownerStep":5}`)}
 		if ownerStepOfRow(row) != nil {
 			t.Fatal("malformed owner step was read")
@@ -52,10 +169,82 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 			t.Fatal("finishRefused accepted an unreadable claimed row")
 		}
 	})
+	t.Run("stateEvents", func(t *testing.T) {
+		r := newStateRig(t)
+		issue := stateIssue()
+		r.commit(t, r.records, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			if err := records.PutIssue(ctx, tx, issue); err != nil {
+				return err
+			}
+			return records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: 0, AdmittedAt: time.Now()})
+		})
+		r.drain(t)
+		writeBatch := func(index int, next phase.Phase) []int64 {
+			return r.commit(t, r.records, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+				if err := records.ReleaseSlot(ctx, tx, issue.Key); err != nil {
+					return err
+				}
+				if err := records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: index, AdmittedAt: time.Now()}); err != nil {
+					return err
+				}
+				issue.Phase = next
+				return records.PutIssue(ctx, tx, issue)
+			})
+		}
+		before := len(r.publisher.publishes())
+		if ids := writeBatch(1, phase.Planning); len(ids) != 3 {
+			t.Fatalf("readable batch = %v, want three rows", ids)
+		}
+		r.drain(t)
+		if sent := statesPublished(t, r.publisher, before); len(sent) != 1 || len(sent[0].events) != 3 {
+			t.Fatalf("readable batch published %#v, want one message with three events", sent)
+		}
+		before = len(r.publisher.publishes())
+		ids := writeBatch(0, phase.Testing)
+		if len(ids) != 3 {
+			t.Fatalf("batch = %v, want three rows", ids)
+		}
+		if _, err := r.pool.Exec(t.Context(), `update outbox set payload = payload || '{"crit":["probeKey"],"probeKey":1}'::jsonb where id = $1`, ids[1]); err != nil {
+			t.Fatal(err)
+		}
+		rows := r.stateRows(t)
+		var head record.OutboxRow
+		if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var claimed bool
+			var err error
+			head, claimed, err = r.records.ClaimRow(ctx, tx, ids[0], time.Now(), time.Minute)
+			if err != nil {
+				return err
+			}
+			if !claimed {
+				t.Fatal("readable first row was not claimed")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.runner.run(t.Context(), head); err != nil {
+			t.Fatal(err)
+		}
+		sent := statesPublished(t, r.publisher, before)
+		if len(sent) != 1 || len(sent[0].events) != 1 || sent[0].message.Seq != rows[0].seq || !sent[0].message.More {
+			t.Fatalf("unreadable batch published %#v, want its first event only", sent)
+		}
+		remaining := r.stateRows(t)
+		if len(remaining) != 2 || remaining[0].id != ids[1] || remaining[1].id != ids[2] {
+			t.Fatalf("remaining state rows = %#v, want unreadable row and its successor", remaining)
+		}
+	})
 	// An added reader needs an explicit choice rather than inheriting another reader's behavior.
 	choices := map[string]string{
 		"daemon/daemon.go:pacedCatchUps":               "skip",
 		"daemon/notice_exceptions.go:releaseWaiting":   "skip",
+		"daemon/notice_exceptions.go:rehold":           "not-a-stored-row",
+		"dispatch/client.go:MessageBodiesSince":        "not-a-stored-row",
+		"intake/decode.go:decodeDispatchEvent":         "not-a-stored-row",
+		"intake/decode.go:decodeAskPayload":            "not-a-stored-row",
+		"intake/event_log.go:walkIssueEvents":          "not-a-stored-row",
+		"intake/status_change.go:StatusChangeOf":       "not-a-stored-row",
 		"daemon/notice_exceptions.go:exceptionNotice":  "not-a-stored-row",
 		"daemon/notice_routing.go:earlierNoticeFor":    "skip",
 		"daemon/outbox.go:finishRefused":               "never",
@@ -77,80 +266,91 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 	if !ok {
 		t.Fatal("cannot locate daemon sources")
 	}
-	root := filepath.Dir(filepath.Dir(testcheckout.Runfile(file)))
-	found := map[string]bool{}
-	for _, dir := range []string{"daemon", "record", "store"} {
-		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if entry.IsDir() {
-				if path != filepath.Join(root, dir) {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-				return nil
-			}
-			fset := token.NewFileSet()
-			file, err := parser.ParseFile(fset, path, nil, 0)
-			if err != nil {
-				return err
-			}
-			for _, declaration := range file.Decls {
-				fn, ok := declaration.(*ast.FuncDecl)
-				if !ok || fn.Body == nil {
-					continue
-				}
-				key := dir + "/" + filepath.Base(path) + ":" + fn.Name.Name
-				ast.Inspect(fn.Body, func(node ast.Node) bool {
-					call, ok := node.(*ast.CallExpr)
-					if !ok {
-						return true
-					}
-					name := ""
-					switch fun := call.Fun.(type) {
-					case *ast.Ident:
-						name = fun.Name
-					case *ast.SelectorExpr:
-						if pkg, ok := fun.X.(*ast.Ident); ok && (pkg.Name == "record" || pkg.Name == "json") {
-							name = pkg.Name + "." + fun.Sel.Name
-						}
-					}
-					match := name == "DecodeOutboxPayload" || name == "record.DecodeOutboxPayload"
-					if name == "json.Unmarshal" || name == "json.NewDecoder" {
-						for _, arg := range call.Args {
-							ast.Inspect(arg, func(n ast.Node) bool {
-								selector, ok := n.(*ast.SelectorExpr)
-								if !ok || selector.Sel.Name != "Payload" {
-									return true
-								}
-								if base, ok := selector.X.(*ast.Ident); ok && (base.Name == "row" || base.Name == "exception") {
-									match = true
-								}
-								return true
-							})
-						}
-					}
-					if match {
-						found[key] = true
-						if _, ok := choices[key]; !ok {
-							t.Errorf("unclassified reader %s at %s", key, fset.Position(call.Pos()))
-						}
-					}
-					return true
-				})
+	root := filepath.Dir(filepath.Dir(filepath.Dir(testcheckout.Runfile(file))))
+	found := map[string]int{}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if entry.Name() == "testdata" || strings.HasPrefix(entry.Name(), ".") {
+				return filepath.SkipDir
 			}
 			return nil
-		})
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil {
-			t.Fatal(err)
+			return err
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		relative = strings.TrimPrefix(filepath.ToSlash(relative), "internal/")
+		for _, declaration := range file.Decls {
+			fn, ok := declaration.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			key := relative + ":" + fn.Name.Name
+			ast.Inspect(fn.Body, func(node ast.Node) bool {
+				call, ok := node.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				name := ""
+				switch fun := call.Fun.(type) {
+				case *ast.Ident:
+					name = fun.Name
+				case *ast.SelectorExpr:
+					if fun.Sel.Name == "DecodeOutboxPayload" {
+						name = "DecodeOutboxPayload"
+					} else if pkg, ok := fun.X.(*ast.Ident); ok && pkg.Name == "json" {
+						name = pkg.Name + "." + fun.Sel.Name
+					}
+				}
+				match := name == "DecodeOutboxPayload"
+				if name == "json.Unmarshal" || name == "json.NewDecoder" {
+					for _, arg := range call.Args {
+						ast.Inspect(arg, func(n ast.Node) bool {
+							if selector, ok := n.(*ast.SelectorExpr); ok && selector.Sel.Name == "Payload" {
+								match = true
+							}
+							return true
+						})
+					}
+				}
+				if match {
+					found[key]++
+					if _, ok := choices[key]; !ok {
+						t.Errorf("unclassified reader %s at %s", key, fset.Position(call.Pos()))
+					}
+				}
+				return true
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := 0
+	for key, choice := range choices {
+		want := 1
+		if key == "intake/decode.go:decodeDispatchEvent" {
+			want = 7
+		}
+		if found[key] != want {
+			t.Errorf("reader table %s has %d sites, want %d", key, found[key], want)
+		}
+		if choice != "not-a-stored-row" && choice != "decoder" {
+			stored += found[key]
+			t.Logf("outbox reader %s: %s", key, choice)
 		}
 	}
-	for key := range choices {
-		if !found[key] {
-			t.Errorf("reader table has no site: %s", key)
-		}
-	}
+	t.Logf("stored outbox reader sites: %d", stored)
 }
