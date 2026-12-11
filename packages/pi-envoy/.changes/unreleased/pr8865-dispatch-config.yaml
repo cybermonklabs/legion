@@ -4,4 +4,4 @@ body: |-
   A write AskGate cannot classify is refused rather than sent unreviewed.
 time: 2026-12-11T07:02:38Z
 custom:
-  Issue: dispatch-config
+  Issue: pr8865

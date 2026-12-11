@@ -4,4 +4,4 @@ body: |-
   Project settings use `--project`; writes carry the acting session and preserve Dispatch's refusals.
 time: 2026-12-11T07:02:38Z
 custom:
-  Issue: dispatch-config
+  Issue: pr8865

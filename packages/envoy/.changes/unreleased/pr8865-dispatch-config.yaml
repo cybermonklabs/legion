@@ -4,4 +4,4 @@ body: |-
   Daemon removal accepts an acting session from a bearer caller.
 time: 2026-12-11T07:02:38Z
 custom:
-  Issue: dispatch-config
+  Issue: pr8865
