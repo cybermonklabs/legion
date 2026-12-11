@@ -5,8 +5,11 @@ harness names one, and builds Dispatch's web client, its contracts and the dispa
 from that tree. Where the harness names a control commit, it also builds that commit's web
 client, to serve as a negative control. Then it starts a PostgreSQL of its own, installs
 Playwright's Chromium, and runs each row the harness names, one spec file at a time with
---workers=1 and --retries=0, each on a database of its own. A row passes when Playwright's exit
-status matches the row's `expect`.
+--workers=1 and --retries=0, each on a database of its own. A row of `expect: pass` holds when
+Playwright exits 0 with at least one test passed and none failed. A row of `expect: fail`, a
+negative control, names a grep and holds only on the failure of the tests it names: Playwright
+exits 1 with at least one test failed and none that did not run, so a spec or grep that matches
+no test, or a setup or server start that fails, holds no row; its result names the failed tests.
 
 The Job holds no checkout, so the harness writes this file into the Job's command. Everything it
 reads comes from the environment the harness sets:
@@ -22,8 +25,15 @@ reads comes from the environment the harness sets:
 
 It writes <prefix>/<job>/results.json after every step and once more at its end, with
 `complete: true`, and <prefix>/<job>/logs.tar.gz with every step's log. Its last line on stdout is
-`JOB-RESULT pass` or `JOB-RESULT fail`. It exits 0 once it reached a verdict, pass or fail, so the
-Job does not start another attempt to reach the same verdict, and 1 when it reached none.
+`JOB-RESULT pass` or `JOB-RESULT fail`. It exits 0 once it reached a verdict, pass or fail, and
+published its logs, so the Job does not start another attempt to reach the same verdict, and 1
+when it reached none or its logs could not be published; results.json then carries `failure` and
+no `verdict`.
+
+It reads and writes Cloud Storage at STORAGE_EMULATOR_HOST where that is set, the variable
+Google's own clients read for a Storage emulator, and at https://storage.googleapis.com
+otherwise. Its run is under `if __name__ == '__main__'`, so a test can load this file as a module
+and call row_verdict.
 """
 
 import hashlib, json, os, re, resource, shlex, shutil, subprocess, sys, tarfile, threading, time, urllib.error, urllib.parse, urllib.request
@@ -31,19 +41,6 @@ from pathlib import Path
 
 work = Path('/work')
 logs = work / 'logs'
-logs.mkdir(parents=True, exist_ok=True)
-repo = os.environ['DBR_REPO']
-commit = os.environ['DBR_COMMIT']
-merge_with = os.environ.get('DBR_MERGE_WITH', '')
-control_commit = os.environ.get('DBR_CONTROL_COMMIT', '')
-rows = json.loads(os.environ['DBR_ROWS'])
-bucket = os.environ['DBR_BUCKET']
-output = os.environ['DBR_OBJECT_PREFIX'].rstrip('/') + '/' + os.environ['DBR_JOB']
-state = {
-    'complete': False, 'repo': repo, 'commit': commit, 'merge_with': merge_with, 'control_commit': control_commit,
-    'pod': os.environ.get('HOSTNAME', ''), 'commands': [], 'rows': {},
-}
-started = time.time()
 
 
 def token():
@@ -54,8 +51,15 @@ def token():
         return json.load(response)['access_token']
 
 
+def storage():
+    """Cloud Storage's base URL: STORAGE_EMULATOR_HOST where it is set, with http:// where it names
+    no scheme, as Google's own clients read it, else https://storage.googleapis.com."""
+    base = os.environ.get('STORAGE_EMULATOR_HOST') or 'https://storage.googleapis.com'
+    return (base if '://' in base else 'http://' + base).rstrip('/')
+
+
 def upload(name, data, content_type):
-    url = ('https://storage.googleapis.com/upload/storage/v1/b/' + bucket + '/o?'
+    url = (storage() + '/upload/storage/v1/b/' + bucket + '/o?'
            + urllib.parse.urlencode({'uploadType': 'media', 'name': name}))
     for attempt in range(6):
         request = urllib.request.Request(url, data=data, method='POST', headers={
@@ -167,10 +171,6 @@ def sampler():
         time.sleep(2)
 
 
-start_busy = cpu_busy_jiffies()
-threading.Thread(target=sampler, daemon=True).start()
-
-
 def resources():
     hz = os.sysconf('SC_CLK_TCK')
     wall = time.time() - started
@@ -266,69 +266,125 @@ def postgres_bin():
     return found[-1].parent
 
 
-rc = 1
-try:
-    common_env()
-    persist()
-    head = work / 'head'
-    fetch_source(head)
-    dispatch = head / 'packages/dispatch'
-    dists = {'head': build_client(head, 'head')}
-    run('harness-server', ['go', 'build', '-o', './dispatch-e2e', './cmd/dispatch'], head / 'packages/envoy')
-    server = head / 'packages/envoy/dispatch-e2e'
-    if control_commit:
-        control = work / 'control'
-        run('fetch-control', ['git', 'fetch', '--quiet', '--filter=blob:none', '--depth=1', 'origin', control_commit], head)
-        run('worktree-control', ['git', 'worktree', 'add', '--quiet', '--detach', str(control), control_commit], head)
-        built = build_client(control, 'control')
-        dists['control'] = dispatch / 'web/dist-control'
-        shutil.copytree(built, dists['control'])
-    state['entries'] = {name: entry_bundle(dist) for name, dist in dists.items()}
-    print('ENTRIES ' + json.dumps(state['entries']), flush=True)
-    persist()
-    pgbin = postgres_bin()
-    run('initdb', [str(pgbin / 'initdb'), '-D', str(work / 'pg'), '--auth=trust', '-U', 'legion_test'], work)
-    run('pg-start', [str(pgbin / 'pg_ctl'), '-D', str(work / 'pg'), '-l', str(logs / 'postgres.log'), '-w', '-o',
-                     '-p 5433 -k ' + str(work / 'tmp') + ' -c listen_addresses=127.0.0.1', 'start'], work)
-    os.environ['PLAYWRIGHT_BROWSERS_PATH'] = str(work / 'ms-playwright')
-    run('playwright-install', ['bunx', 'playwright', 'install', 'chromium'], dispatch)
-    pg = dict(os.environ, PGHOST='127.0.0.1', PGPORT='5433', PGUSER='legion_test', PGDATABASE='postgres')
-    for row in rows:
-        label = row['label']
-        db = 'rows_' + re.sub(r'[^a-z0-9]', '_', label.lower())
-        subprocess.run([str(pgbin / 'createdb'), db], env=pg, check=True)
-        env = dict(os.environ, DATABASE_URL='postgres://legion_test@127.0.0.1:5433/' + db, DISPATCH_E2E_SERVER_BIN=str(server),
-                   DISPATCH_E2E_SERVER_WEB_DIST=str(dists[row['client']]), NODE_OPTIONS='--max-old-space-size=1536')
-        command = ['bunx', 'playwright', 'test', '--config', 'e2e/playwright.config.ts', '--project=' + row['project'], '--workers=1',
-                   '--retries=0', 'e2e/' + row['spec'], '--reporter=line', '--output=' + str(work / 'out' / label)]
-        if row.get('grep'):
-            command += ['--grep', row['grep']]
-        code = run('row-' + label, command, dispatch, env, ok=range(0, 256))
-        text = (logs / ('row-' + label + '.log')).read_text(errors='replace')
-        held = (code == 0) == (row['expect'] == 'pass')
-        state['rows'][label] = {**row, 'exit': code, 'held': held,
-                                'totals': re.findall(r'^\s+(\d+) (passed|failed|flaky|skipped|did not run)', text, re.M)}
-        print('ROW ' + label + ' exit=' + str(code) + ' expect=' + row['expect'] + ' held=' + str(held).lower()
-              + ' ' + json.dumps(state['rows'][label]['totals']), flush=True)
-        persist()
-        subprocess.run([str(pgbin / 'dropdb'), '--if-exists', db], env=pg)
-        subprocess.run([str(pgbin / 'dropdb'), '--if-exists', db + '_broker'], env=pg)
-    state['verdict'] = 'pass' if all(entry['held'] for entry in state['rows'].values()) else 'fail'
-    rc = 0
-except Exception as error:
-    state['failure'] = str(error)
-    print('FAILED: ' + str(error), flush=True)
-finally:
-    state['resources'] = resources()
-    print('RESOURCES ' + json.dumps(state['resources']), flush=True)
+# The summary Playwright's line reporter prints last: a `  <count> <kind>` line for each kind of
+# outcome, and under `  <count> failed` each failed test's title, indented four spaces and padded
+# with a rule of U+2500 to 100 columns.
+summary_line = re.compile(r'^\s+(\d+) (passed|failed|flaky|skipped|did not run)', re.M)
+failed_line = re.compile(r'^\s+\d+ failed\s*$')
+colour = re.compile(r'\x1b\[[0-9;]*m')
+
+
+def row_verdict(row, code, log_text):
+    """Whether ROW held, from Playwright's exit status CODE and its line reporter's output
+    LOG_TEXT: {'held', 'totals', 'failed_tests'}, where totals are the summary's (count, kind)
+    pairs and failed_tests the titles of the tests it lists as failed.
+
+    An expect-pass row holds on exit 0 with at least one test passed and none failed. An
+    expect-fail row holds only on the failure its grep names: exit 1 with at least one test failed
+    and none that did not run. So neither holds where no test ran: Playwright exits 1 on
+    `No tests found` with no summary, and a failed setup or server start fails no test or leaves
+    tests unrun."""
+    text = colour.sub('', log_text)
+    totals = summary_line.findall(text)
+    counts = {}
+    for count, kind in totals:
+        counts[kind] = counts.get(kind, 0) + int(count)
+    failed_tests = []
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if failed_line.match(line):
+            for title in lines[index + 1:]:
+                if not title.startswith('    '):
+                    break
+                failed_tests.append(re.sub(r'\s*\u2500*$', '', title.strip()))
+    if row['expect'] == 'pass':
+        held = code == 0 and counts.get('passed', 0) > 0 and counts.get('failed', 0) == 0
+    else:
+        held = (bool(row.get('grep')) and code == 1 and counts.get('failed', 0) > 0
+                and counts.get('did not run', 0) == 0)
+    return {'held': held, 'totals': totals, 'failed_tests': failed_tests}
+
+
+if __name__ == '__main__':
+    logs.mkdir(parents=True, exist_ok=True)
+    repo = os.environ['DBR_REPO']
+    commit = os.environ['DBR_COMMIT']
+    merge_with = os.environ.get('DBR_MERGE_WITH', '')
+    control_commit = os.environ.get('DBR_CONTROL_COMMIT', '')
+    rows = json.loads(os.environ['DBR_ROWS'])
+    bucket = os.environ['DBR_BUCKET']
+    output = os.environ['DBR_OBJECT_PREFIX'].rstrip('/') + '/' + os.environ['DBR_JOB']
+    state = {
+        'complete': False, 'repo': repo, 'commit': commit, 'merge_with': merge_with, 'control_commit': control_commit,
+        'pod': os.environ.get('HOSTNAME', ''), 'commands': [], 'rows': {},
+    }
+    started = time.time()
+    start_busy = cpu_busy_jiffies()
+    threading.Thread(target=sampler, daemon=True).start()
+
+    rc = 1
     try:
-        state['artifact'] = publish('logs.tar.gz', [(logs, 'logs')])
+        common_env()
+        persist()
+        head = work / 'head'
+        fetch_source(head)
+        dispatch = head / 'packages/dispatch'
+        dists = {'head': build_client(head, 'head')}
+        run('harness-server', ['go', 'build', '-o', './dispatch-e2e', './cmd/dispatch'], head / 'packages/envoy')
+        server = head / 'packages/envoy/dispatch-e2e'
+        if control_commit:
+            control = work / 'control'
+            run('fetch-control', ['git', 'fetch', '--quiet', '--filter=blob:none', '--depth=1', 'origin', control_commit], head)
+            run('worktree-control', ['git', 'worktree', 'add', '--quiet', '--detach', str(control), control_commit], head)
+            built = build_client(control, 'control')
+            dists['control'] = dispatch / 'web/dist-control'
+            shutil.copytree(built, dists['control'])
+        state['entries'] = {name: entry_bundle(dist) for name, dist in dists.items()}
+        print('ENTRIES ' + json.dumps(state['entries']), flush=True)
+        persist()
+        pgbin = postgres_bin()
+        run('initdb', [str(pgbin / 'initdb'), '-D', str(work / 'pg'), '--auth=trust', '-U', 'legion_test'], work)
+        run('pg-start', [str(pgbin / 'pg_ctl'), '-D', str(work / 'pg'), '-l', str(logs / 'postgres.log'), '-w', '-o',
+                         '-p 5433 -k ' + str(work / 'tmp') + ' -c listen_addresses=127.0.0.1', 'start'], work)
+        os.environ['PLAYWRIGHT_BROWSERS_PATH'] = str(work / 'ms-playwright')
+        run('playwright-install', ['bunx', 'playwright', 'install', 'chromium'], dispatch)
+        pg = dict(os.environ, PGHOST='127.0.0.1', PGPORT='5433', PGUSER='legion_test', PGDATABASE='postgres')
+        for row in rows:
+            label = row['label']
+            db = 'rows_' + re.sub(r'[^a-z0-9]', '_', label.lower())
+            subprocess.run([str(pgbin / 'createdb'), db], env=pg, check=True)
+            env = dict(os.environ, DATABASE_URL='postgres://legion_test@127.0.0.1:5433/' + db, DISPATCH_E2E_SERVER_BIN=str(server),
+                       DISPATCH_E2E_SERVER_WEB_DIST=str(dists[row['client']]), NODE_OPTIONS='--max-old-space-size=1536')
+            command = ['bunx', 'playwright', 'test', '--config', 'e2e/playwright.config.ts', '--project=' + row['project'], '--workers=1',
+                       '--retries=0', 'e2e/' + row['spec'], '--reporter=line', '--output=' + str(work / 'out' / label)]
+            if row.get('grep'):
+                command += ['--grep', row['grep']]
+            code = run('row-' + label, command, dispatch, env, ok=range(0, 256))
+            verdict = row_verdict(row, code, (logs / ('row-' + label + '.log')).read_text(errors='replace'))
+            state['rows'][label] = {**row, 'exit': code, **verdict}
+            print('ROW ' + label + ' exit=' + str(code) + ' expect=' + row['expect'] + ' held=' + str(verdict['held']).lower()
+                  + ' ' + json.dumps(verdict['totals']) + ' failed: ' + json.dumps(verdict['failed_tests']), flush=True)
+            persist()
+            subprocess.run([str(pgbin / 'dropdb'), '--if-exists', db], env=pg)
+            subprocess.run([str(pgbin / 'dropdb'), '--if-exists', db + '_broker'], env=pg)
+        state['verdict'] = 'pass' if all(entry['held'] for entry in state['rows'].values()) else 'fail'
+        rc = 0
     except Exception as error:
-        rc = 1
-        state['failure'] = 'publishing the logs failed: ' + str(error)
-    state['exit'] = rc
-    state['complete'] = True
-    persist()
-    if rc == 0:
-        print('JOB-RESULT ' + state['verdict'], flush=True)
-sys.exit(rc)
+        state['failure'] = str(error)
+        print('FAILED: ' + str(error), flush=True)
+    finally:
+        state['resources'] = resources()
+        print('RESOURCES ' + json.dumps(state['resources']), flush=True)
+        try:
+            state['artifact'] = publish('logs.tar.gz', [(logs, 'logs')])
+        except Exception as error:
+            # A verdict whose logs are not published is no proof: the run reached none.
+            rc = 1
+            state['failure'] = 'publishing the logs failed: ' + str(error)
+            state.pop('verdict', None)
+        state['exit'] = rc
+        state['complete'] = True
+        persist()
+        if rc == 0:
+            print('JOB-RESULT ' + state['verdict'], flush=True)
+    sys.exit(rc)

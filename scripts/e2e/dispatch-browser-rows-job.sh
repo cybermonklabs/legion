@@ -6,9 +6,12 @@
 # Dispatch's web client, its contracts and the dispatch-e2e server from that tree, and builds the
 # web client of --control-commit where one is named. It starts a PostgreSQL of its own, installs
 # Playwright's Chromium, and runs each row of the row list, one spec file at a time with
-# --workers=1 and --retries=0, each on a database of its own. A row holds when Playwright's exit
-# status matches the row's `expect`: `pass` for a row of the tested tree, `fail` for a negative
-# control served the control commit's client.
+# --workers=1 and --retries=0, each on a database of its own. A row of `expect: pass`, a row of the
+# tested tree, holds when Playwright exits 0 with at least one test passed and none failed. A row
+# of `expect: fail`, a negative control served the control commit's client, must name a grep, and
+# holds only when Playwright exits 1 with at least one test failed and none that did not run: a
+# spec or grep that matches no test, or a setup or server start that fails, holds no row. Each
+# row's result names its failed tests.
 #
 # It is two files: this harness, which renders the Job, creates it and reads its verdict, and
 # `lib/dispatch-browser-rows-job.py`, the program the Job runs inside the image, whose header says
@@ -19,7 +22,9 @@
 # placed on a worker cluster is gone with its log once the Job ends: <bucket>/<prefix>/<job>/
 # results.json after every step, and <bucket>/<prefix>/<job>/logs.tar.gz, every step's log, at its
 # end. The Job's pod writes with the token its own metadata server gives it, and this harness reads
-# with the token of the pod that runs it, so both identities must reach the bucket.
+# with the token of the pod that runs it, so both identities must reach the bucket. Both read
+# Cloud Storage at STORAGE_EMULATOR_HOST where it is set, the variable Google's own clients read
+# for a Storage emulator, and the metadata server at GCE_METADATA_HOST where that is set.
 #
 # Inputs. Every value private to a deployment is an input and never a literal here: this
 # repository is public, and its deployment's namespace, credentials, compute class, bucket and the
@@ -38,9 +43,9 @@
 #                                   packages/dispatch/e2e/, "project" a Playwright project of
 #                                   e2e/playwright.config.ts (default chromium), "grep" a --grep
 #                                   pattern or null, "client" head or control (default head) and
-#                                   "expect" pass or fail (default pass). The default list is the
-#                                   reviewed rows of c-tab-each-box and c-list-continue, printed by
-#                                   --print-rows.
+#                                   "expect" pass or fail (default pass); a row that expects fail
+#                                   names a grep. The default list is the reviewed rows of
+#                                   c-tab-each-box and c-list-continue, printed by --print-rows.
 #   --image <ref>@sha256:<64 hex>   required: the worker image the Job runs, by digest, never by
 #                                   tag. It must hold git, bun, go, python3 and PostgreSQL under
 #                                   /usr/lib/postgresql/<version>/bin.
@@ -71,28 +76,44 @@
 #                                   admission where this credential may create a Job, else
 #                                   kubectl's own schema), create nothing, and exit.
 #
+# DISPATCH_BROWSER_ROWS_POLL_SECONDS, in the environment, sets how often the wait reads the Job and
+# its results (default 30).
+#
 # Fixed here: gVisor; both deadlines; ttlSecondsAfterFinished; backoffLimit 2 with
 # podReplacementPolicy Failed and a pod failure policy that counts a disruption as an attempt and
 # fails the Job on any other non-zero exit; no service account token; the container's security
 # context (fsGroup 1000, no privilege escalation, every capability dropped, the RuntimeDefault
-# seccomp profile); and requests equal to limits.
+# seccomp profile); requests equal to limits; and the label dispatch-browser-rows-run on the Job's
+# own metadata, a value drawn for each run, by which the clean-up finds a Job whose name it never
+# read.
 #
 # Exit statuses:
 #
-#   0  every row held: results.json says `verdict: pass`.
-#   1  the Job ran and a row did not hold: results.json says `verdict: fail`, and each row's
-#      `held`, `exit` and `totals` say which.
-#   2  the harness could not run: a usage error, a missing input, no Kubernetes credential or a
-#      namespace that refuses the Job, results that could not be read, or a Job that reached no
-#      verdict (results.json names its `failure`). Nothing is proved either way.
+#   0  every row held: results.json is complete, says `verdict: pass`, `exit: 0` and no
+#      `failure`, names this run's commit, --merge-with and rows, and logs.tar.gz matches its
+#      `artifact.sha256`.
+#   1  the Job ran and a row did not hold: the same checks held, results.json says
+#      `verdict: fail`, and each row's `held`, `exit`, `totals` and `failed_tests` say which.
+#   2  the harness could not run or the Job proved nothing: a usage error, a missing input, no
+#      Kubernetes credential or a namespace that refuses the Job, results that could not be read,
+#      a Job that failed without complete results, results.json that names a `failure` or a
+#      non-zero `exit`, a logs archive that could not be read or does not match results.json's
+#      digest, or results.json whose commit, merge_with or rows are not this run's inputs.
+#      Nothing is proved either way.
 #   3  the Job reached no verdict inside its deadline. Nothing is proved either way.
 #
 # Read the verdict from results.json and never from the Job's phase: the program exits 0 on a
 # failed verdict as well, so the Job does not start another attempt to reach the same one.
 #
 # This script is synchronous and runs for as long as the Job does, an hour and more for the default
-# rows; its clean-up is a trap, so a role that runs it from its own bash tool runs it detached, the
-# way docs/kubernetes.md, "Running a workload in the cluster from a role", sets out:
+# rows. Its clean-up is an EXIT trap set before the create: on every exit that read no complete
+# results.json (an INT, TERM or HUP, a Job that failed without them, the deadline, a refused
+# create) it deletes the Job, by its name, or by this run's label where the create's answer never
+# came, so no Job runs on to its deadline unread; a Job whose complete results were read is left
+# to ttlSecondsAfterFinished. Once the trap runs, its shell ignores further INT, TERM and HUP and
+# runs each kubectl in a session of its own, and it prints `dispatch-browser-rows-job: exit
+# <status>` last. Since its clean-up is a trap, a role that runs it from its own bash tool runs it
+# detached, the way docs/kubernetes.md, "Running a workload in the cluster from a role", sets out:
 #
 #   log=$(mktemp "${TMPDIR:-/tmp}/dispatch-browser-rows.XXXXXX")
 #   flock "$log" setsid -f bash scripts/e2e/dispatch-browser-rows-job.sh \
@@ -104,9 +125,10 @@ set -euo pipefail
 
 job_ttl=86400            # after it finishes; docs/kubernetes.md allows 86400
 pod_wait=1800            # for the Job to start: a queue can hold it, and a compute class makes a machine first
-poll=30                  # how often the wait reads the Job and its results
+poll=${DISPATCH_BROWSER_ROWS_POLL_SECONDS:-30} # how often the wait reads the Job and its results
 
 namespace_file=/var/run/secrets/kubernetes.io/serviceaccount/namespace
+run_label_key=dispatch-browser-rows-run
 
 commit=""
 merge_with=""
@@ -162,7 +184,8 @@ usage: scripts/e2e/dispatch-browser-rows-job.sh --commit <40 hex> --image <ref>@
   --control-commit  a commit whose web client the rows with "client": "control" are served.
   --repo            the public GitHub repository of the commits (default cybermonklabs/legion).
   --rows            a JSON array of rows {label, spec, project, grep, client, expect}; the default
-                    is the reviewed rows of c-tab-each-box and c-list-continue (--print-rows).
+                    is the reviewed rows of c-tab-each-box and c-list-continue (--print-rows). A
+                    row that expects fail names a grep.
   --image           the worker image the Job runs, by digest.
   --bucket          the Cloud Storage bucket the Job writes its results to.
   --object-prefix   the object prefix under that bucket.
@@ -182,10 +205,12 @@ usage: scripts/e2e/dispatch-browser-rows-job.sh --commit <40 hex> --image <ref>@
 
 The values of --image, --bucket, --object-prefix, --kubeconfig, --namespace, --node-selector and
 of the labels and annotations are the deployment's own; this public repository carries none of
-them.
+them. DISPATCH_BROWSER_ROWS_POLL_SECONDS, in the environment, sets how often the wait reads the
+Job and its results (default 30).
 
 exit statuses: 0 every row held; 1 the Job ran and a row did not hold; 2 the harness could not run
-and nothing is proved; 3 the Job reached no verdict inside its deadline.
+or the Job's results, logs or inputs did not check out, and nothing is proved; 3 the Job reached no
+verdict inside its deadline. Every exit that read no complete results deletes the Job.
 USAGE
 }
 
@@ -254,6 +279,7 @@ quantity='^[0-9]+(\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|k|M|G|T|P)?$'
 [[ $disk =~ $quantity ]] || refuse "--disk $disk is no quantity"
 [[ $deadline =~ ^[1-9][0-9]*$ ]] || refuse "--deadline $deadline is no whole number of seconds"
 [ "$deadline" -le 43200 ] || refuse "--deadline $deadline is over 43200, the longest docs/kubernetes.md allows a workload"
+[[ $poll =~ ^[1-9][0-9]*$ ]] || refuse "DISPATCH_BROWSER_ROWS_POLL_SECONDS=$poll is no whole number of seconds"
 case "$prefix" in
   *-) ;;
   *) refuse "the prefix $prefix does not end in a hyphen; the API server appends five characters to it" ;;
@@ -297,6 +323,10 @@ fi
 mkdir -p -- "$out"
 manifest=$out/job.json
 
+# This run's own label value, on the Job's metadata alone: what the clean-up finds the Job by when
+# it never read the name the create answered.
+run_label=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+
 # The manifest, as JSON. Python renders it from the inputs, so no value is pasted into a document
 # whose quoting a value could change, and it refuses a row list, a label, an annotation or a
 # node selector that is not what Kubernetes and the program accept.
@@ -306,7 +336,7 @@ DBR_IN_ROWS=$rows DBR_IN_LABELS=$labels_text DBR_IN_ANNOTATIONS=$annotations_tex
   DBR_IN_NODE_SELECTOR=$node_selector DBR_IN_REPO=$repo DBR_IN_COMMIT=$commit DBR_IN_MERGE_WITH=$merge_with \
   DBR_IN_CONTROL_COMMIT=$control_commit DBR_IN_BUCKET=$bucket DBR_IN_OBJECT_PREFIX=$object_prefix \
   DBR_IN_IMAGE=$image DBR_IN_CPU=$cpu DBR_IN_MEMORY=$memory DBR_IN_DISK=$disk DBR_IN_DEADLINE=$deadline \
-  DBR_IN_JOB_TTL=$job_ttl DBR_IN_PREFIX=$prefix DBR_IN_NAMESPACE=$namespace \
+  DBR_IN_JOB_TTL=$job_ttl DBR_IN_PREFIX=$prefix DBR_IN_NAMESPACE=$namespace DBR_IN_RUN_LABEL=$run_label_key=$run_label \
   python3 - "$program" "$manifest" << 'PYTHON' || refuse "the inputs above did not render a manifest"
 import json, os, re, sys
 
@@ -333,6 +363,9 @@ def pairs(text, kind, values):
     return found
 
 labels = pairs(get('LABELS'), 'label', label_value)
+run_key, run_value = get('RUN_LABEL').split('=', 1)
+if run_key in labels:
+    fail('the label %s is this harness\'s own: the clean-up finds the Job by it' % run_key)
 annotations = pairs(get('ANNOTATIONS'), 'annotation', None)
 selector = pairs(get('NODE_SELECTOR').replace(',', '\n'), 'node selector', label_value)
 try:
@@ -364,6 +397,8 @@ for row in rows:
         fail('the row %s is served the control client, and no --control-commit names one' % row['label'])
     if row['expect'] not in ('pass', 'fail'):
         fail('the row %s expects %r, not pass or fail' % (row['label'], row['expect']))
+    if row['expect'] == 'fail' and row['grep'] is None:
+        fail('the row %s expects fail and names no grep: a negative control holds only on the failure of the tests its grep names' % row['label'])
 
 env = {
     'DBR_REPO': get('REPO'), 'DBR_COMMIT': get('COMMIT'), 'DBR_MERGE_WITH': get('MERGE_WITH'),
@@ -397,7 +432,8 @@ if selector:
 job = {
     'apiVersion': 'batch/v1',
     'kind': 'Job',
-    'metadata': {'generateName': get('PREFIX'), 'namespace': get('NAMESPACE'), 'labels': labels, 'annotations': annotations},
+    'metadata': {'generateName': get('PREFIX'), 'namespace': get('NAMESPACE'), 'labels': {**labels, run_key: run_value},
+                 'annotations': annotations},
     'spec': {
         'backoffLimit': 2,
         'podReplacementPolicy': 'Failed',
@@ -440,8 +476,9 @@ request = urllib.request.Request(metadata + '/computeMetadata/v1/instance/servic
                                  headers={'Metadata-Flavor': 'Google'})
 with urllib.request.urlopen(request, timeout=20) as response:
     token = json.load(response)['access_token']
-url = ('https://storage.googleapis.com/storage/v1/b/' + bucket + '/o/' + urllib.parse.quote(name, safe='')
-       + '?alt=media')
+storage = os.environ.get('STORAGE_EMULATOR_HOST') or 'https://storage.googleapis.com'
+storage = (storage if '://' in storage else 'http://' + storage).rstrip('/')
+url = storage + '/storage/v1/b/' + bucket + '/o/' + urllib.parse.quote(name, safe='') + '?alt=media'
 try:
     with urllib.request.urlopen(urllib.request.Request(url, headers={'Authorization': 'Bearer ' + token}), timeout=300) as response:
         data = response.read()
@@ -452,70 +489,94 @@ with open(target, 'wb') as out:
 PYTHON
 }
 
+workload=""     # the create's answer sets it; the trap reads it
+results_read=0  # set once a complete results.json is read: the Job is then left to its TTL
+
+# shellcheck disable=SC2317,SC2329 # the EXIT trap below is what runs it
+cleanup() {
+  status=$?
+  trap - EXIT INT TERM HUP
+  trap '' INT TERM HUP                        # this shell ignores any further stop
+  set +e
+  # Each kubectl runs under `setsid -w`, in a session of its own, out of this group: kubectl dies
+  # of a SIGTERM it inherited ignored, and its waits catch SIGINT and SIGHUP too.
+  if [ "$results_read" = 1 ]; then
+    :                                         # the Job ended and was read; its TTL removes it
+  elif [ -n "$workload" ]; then
+    echo "== cleanup: no complete results were read; deleting Job $namespace/$workload"
+    setsid -w kubectl -n "$namespace" delete job "$workload" --cascade=foreground --ignore-not-found ||
+      { echo "cleanup: the Job's delete failed"; [ "$status" -ne 0 ] || status=2; }
+    setsid -w kubectl -n "$namespace" get job "$workload" --ignore-not-found
+  else
+    echo "== cleanup: no Job name was read; deleting by label $run_label_key=$run_label"
+    setsid -w kubectl -n "$namespace" delete job -l "$run_label_key=$run_label" --cascade=foreground --ignore-not-found ||
+      { echo "cleanup: the Job's delete failed"; [ "$status" -ne 0 ] || status=2; }
+    # An empty listing is no proof that none is left: a create the API server stored after this
+    # listing leaves a Job this never saw. List it again once this script has ended, and delete it
+    # with `kubectl -n <namespace> delete job -l dispatch-browser-rows-run=<the printed value>
+    # --cascade=foreground`.
+    setsid -w kubectl -n "$namespace" get jobs -l "$run_label_key=$run_label"
+  fi
+  echo "dispatch-browser-rows-job: exit $status"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+echo "== creating the Job ($run_label_key=$run_label)"
 created=$(kubectl -n "$namespace" create -o jsonpath='{.metadata.name}' -f "$manifest") || refuse "kubectl did not create the Job"
 workload=$created
 echo "== created Job $namespace/$workload"
 echo "   results: gs://$bucket/${object_prefix%/}/$workload/results.json and logs.tar.gz"
 
-finished=0
-cleanup() {
-  if [ "$finished" = 0 ]; then
-    echo "== interrupted: deleting Job $namespace/$workload"
-    kubectl -n "$namespace" delete job "$workload" --ignore-not-found --wait=false || true
-  fi
-}
-trap cleanup EXIT
-trap 'exit 130' INT TERM
-
 results=$out/results.json
-wait_until=$((SECONDS + deadline + pod_wait))
-status=""
-while :; do
+
+# complete_results: read results.json into $results. Exit 0 when it says `complete`.
+complete_results() {
+  local code
   if gcs_get "${object_prefix%/}/$workload/results.json" "$results.part"; then
     mv -f "$results.part" "$results"
-    if python3 -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("complete") else 1)' "$results"; then
-      break
-    fi
+    python3 -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("complete") else 1)' "$results"
   else
     code=$?
     rm -f "$results.part"
-    [ "$code" = 4 ] || echo "   the results could not be read this time (exit $code); reading them again"
+    [ "$code" = 4 ] || echo "   the results could not be read this time (exit $code)"
+    return 1
   fi
+}
+
+wait_until=$((SECONDS + deadline + pod_wait))
+status=""
+while :; do
+  if complete_results; then break; fi
   status=$(kubectl -n "$namespace" get job "$workload" -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type} {end}' 2> /dev/null || true)
   case " $status " in
     *" Failed "*)
       # The Job failed with no complete results: read them once more, since the last write and
       # the condition can cross.
       sleep "$poll"
-      if gcs_get "${object_prefix%/}/$workload/results.json" "$results"; then break; fi
-      finished=1
+      if complete_results; then break; fi
       echo "the Job failed and left no complete results: $status"
       exit 2
       ;;
   esac
   if [ "$SECONDS" -ge "$wait_until" ]; then
-    finished=1
     echo "the Job reached no verdict inside $((deadline + pod_wait)) s"
     exit 3
   fi
   sleep "$poll"
 done
-finished=1
+results_read=1
 
-if gcs_get "${object_prefix%/}/$workload/logs.tar.gz" "$out/logs.tar.gz"; then
-  python3 - "$results" "$out/logs.tar.gz" << 'PYTHON' || echo "the logs archive does not match results.json's digest"
-import hashlib, json, sys
-
-expected = json.load(open(sys.argv[1])).get('artifact', {}).get('sha256')
-actual = hashlib.sha256(open(sys.argv[2], 'rb').read()).hexdigest()
-sys.exit(0 if expected == actual else 1)
-PYTHON
-else
-  echo "the logs archive could not be read"
+logs_archive=$out/logs.tar.gz
+if ! gcs_get "${object_prefix%/}/$workload/logs.tar.gz" "$logs_archive"; then
+  logs_archive=""
 fi
 
 echo "======== the verdict ($results)"
-python3 - "$results" << 'PYTHON'
+python3 - "$results" << 'PYTHON' || exit 2
 import json, sys
 
 results = json.load(open(sys.argv[1]))
@@ -523,10 +584,44 @@ print('tested:  %s (tree %s), %s merged with %s' % (results.get('tested_commit')
 print('clients: %s' % json.dumps(results.get('entries')))
 for label, row in results.get('rows', {}).items():
     print('%-28s exit=%-3s expect=%-4s held=%-5s %s' % (label, row['exit'], row['expect'], str(row['held']).lower(), ' '.join(count + ' ' + kind for count, kind in row['totals'])))
+    for title in row.get('failed_tests', []):
+        print('    failed: ' + title)
 if results.get('failure'):
     print('failure: ' + results['failure'])
 print('verdict: %s' % results.get('verdict', 'none'))
 PYTHON
+
+# A verdict counts only when the Job ran to its end and published its logs, and ran this run's
+# inputs: results.json names no failure and exit 0, logs.tar.gz is the archive whose digest it
+# names, and its commit, merge_with and rows are this harness's own, the rows as the manifest
+# carries them with their defaults filled in. Anything else proved nothing.
+python3 - "$results" "$manifest" "$commit" "$merge_with" "$logs_archive" << 'PYTHON' || exit 2
+import hashlib, json, sys
+
+results_file, manifest, commit, merge_with, logs_archive = sys.argv[1:6]
+results = json.load(open(results_file))
+container = json.load(open(manifest))['spec']['template']['spec']['containers'][0]
+rows = json.loads(next(item['value'] for item in container['env'] if item['name'] == 'DBR_ROWS'))
+problems = []
+if results.get('failure') or results.get('exit') != 0:
+    problems.append('the Job reached no verdict: exit %s, failure: %s' % (results.get('exit'), results.get('failure') or 'none'))
+if not logs_archive:
+    problems.append('the logs archive could not be read')
+elif hashlib.sha256(open(logs_archive, 'rb').read()).hexdigest() != (results.get('artifact') or {}).get('sha256'):
+    problems.append("the logs archive does not match results.json's artifact.sha256")
+if results.get('commit') != commit or (results.get('merge_with') or '') != merge_with:
+    problems.append("results.json is of %s merged with %s, not of this run's %s merged with %s"
+                    % (results.get('commit'), results.get('merge_with') or 'nothing', commit, merge_with or 'nothing'))
+found = results.get('rows') or {}
+if list(found) != [row['label'] for row in rows] or any(
+        not isinstance(found[row['label']], dict) or any(found[row['label']].get(key) != value for key, value in row.items())
+        for row in rows):
+    problems.append("results.json's rows are not this run's rows")
+for problem in problems:
+    print('not proved: ' + problem)
+sys.exit(1 if problems else 0)
+PYTHON
+
 case "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("verdict", ""))' "$results")" in
   pass) exit 0 ;;
   fail) exit 1 ;;
