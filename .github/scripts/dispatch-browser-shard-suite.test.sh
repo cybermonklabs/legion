@@ -165,6 +165,7 @@ STANDIN
 set -euo pipefail
 [ "$1" = x ] && [ "$2" = playwright ] && [ "$3" = test ] || exit 2
 printf '%s\n' "$*" > "$CONTROL/browser.args"
+printf '%s\n' "${GITHUB_RUN_ID:-unset} ${GITHUB_SHA:-unset}" > "$CONTROL/browser.identity"
 printf '%s\n' "$DISPATCH_E2E_FILE_STORE_BUCKET" > "$CONTROL/bucket"
 echo "$$" > "$CONTROL/browser.pid"
 mkdir -p "$PLAYWRIGHT_BLOB_OUTPUT_DIR" "$RUNNER_TEMP/test-results" \
@@ -284,9 +285,11 @@ stopped() {
 for lane in full pull-request references; do
   echo "case: $lane owns its store and restores all output from its own runtime"
   dir=$(fixture "$lane")
+  printf 'GITHUB_RUN_ID=run-%s\nGITHUB_SHA=sha-%s\nOTHER=ignored\n' "$lane" "$lane" > "$dir/temp/run-identity.env"
   start_suite "$dir" success "$lane"
   finish_suite "$dir"
   check 'succeeds' "$(is "$status" 0)"
+  check 'gives the browser run the identity the job recorded' "$(is "$(cat "$dir/control/browser.identity")" "run-$lane sha-$lane")"
   check 'stops its store' "$(stopped "$dir/control/store.pid")"
   check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
   check 'keeps the store log' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"

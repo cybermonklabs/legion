@@ -107,7 +107,7 @@ jobs:
           path: packages/dispatch/web/dist
           if-no-files-found: error
       - name: Prepare the historical dashboard
-        if: inputs.lane == 'full'
+        if: &full inputs.lane == 'full'
         id: legacy-dashboard
         working-directory: packages/dispatch
         env:
@@ -119,7 +119,7 @@ jobs:
           const { dist } = await ensureLegacyPre6421WebDist(AbortSignal.timeout(300_000));
           appendFileSync(process.env.GITHUB_OUTPUT, `root=${dirname(dist.dir)}\n`);'
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: inputs.lane == 'full'
+        if: *full
         with:
           name: ${{ inputs.job }}-legacy-dashboard
           path: ${{ steps.legacy-dashboard.outputs.root }}
@@ -248,20 +248,22 @@ jobs:
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 4
       - name: Download the historical dashboard
-        if: inputs.lane == 'full'
+        if: *full
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         timeout-minutes: 2
         with:
           name: ${{ inputs.job }}-legacy-dashboard
           path: packages/dispatch/out/dispatch-e2e-legacy-dashboard
       - name: Declare the historical dashboard path
-        if: inputs.lane == 'full'
+        if: *full
         run: echo "DISPATCH_E2E_LEGACY_WEB_DIST=$GITHUB_WORKSPACE/packages/dispatch/out/dispatch-e2e-legacy-dashboard/web" >> "$GITHUB_ENV"
       - name: Declare the browser runtime inputs
         id: browser-inputs
         env:
           CONNECTIONS: &connections ${{ needs.binaries.outputs.connections }}
         run: python3 .github/scripts/dispatch-browser-runtime-inputs.py "${{ inputs.lane }}"
+      - name: Record the run identity
+        run: env | grep -E '^(GITHUB_(RUN_ID|RUN_ATTEMPT|JOB|SHA)|RUNNER_NAME)=' > "$RUNNER_TEMP/run-identity.env"
       - name: &browser_step Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         if: inputs.ci-ok-changes != '' && inputs.lane != 'pull-request'
         # why: .github/ci-notes/dispatch-browser.md#shard-browser-budget

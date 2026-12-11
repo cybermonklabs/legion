@@ -689,6 +689,7 @@ The `ask-card` job's `bun run e2e:ask-card:run` command has no early preload and
 The Bazel browser targets with an early timing preload inherit five CI identity fields through `env_inherit` in `packages/dispatch/BUILD.bazel`.
 The fields are `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `RUNNER_NAME` and `GITHUB_SHA`.
 They come from the real Bazel client environment.
+The shard targets (`e2e_<lane>_shard_<n>`) inherit none of them, since per-run values would make every run's test action key unique: their job writes the five fields to `$RUNNER_TEMP/run-identity.env`, and `.github/scripts/dispatch-browser-shard-suite.sh` exports them to the browser run.
 The `.bazelrc` CI configuration passes `CI` and `GITHUB_ACTIONS`, but not the five identity fields.
 
 The sequence ledger, worker-fork inventory, process completions, span pairs, module-load pairs and final counts make missing or killed imports unknown rather than empty successful observations.

@@ -64,6 +64,8 @@ The publisher never overwrites or repairs an existing member; on a checkout that
 Before the browser tests run, the shard job hashes the actual supplied executables, executable modes, dashboard, contracts, generated API/OpenAPI files and, for `full`, the historical dashboard.
 It uses the shared `runtime_inputs.py` byte readers and canonical encoding, and passes these browser-specific values to the shared `service-images` and `service-settings` inputs.
 The direct-by-name route calls that same shared runtime writer.
+The shard targets inherit no per-run CI identity: the job writes it to `$RUNNER_TEMP/run-identity.env` and the wrapper exports it to the browser run, so their test action keys do not change from run to run.
+The wrapper starts the file-store readiness check in a session of its own, so stopping that tree at the 180 s deadline never signals the wrapper's own process group.
 
 Scheduled-main CI admits the existing full and pull-request callers separately.
 Their three existing shard units register all eighteen labels with the shared paired-BEP daily comparator; the uncached side disables result reuse, remote reads and uploads.

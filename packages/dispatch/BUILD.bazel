@@ -266,7 +266,9 @@ filegroup(
 )
 
 # Forward the five CI identity fields to the browser targets with an early timing preload.
-# The reader refuses CI evidence if any field is missing.
+# The reader refuses CI evidence if any field is missing. The shard targets inherit none of
+# them: their per-run values would make every run's test action key unique. Their job writes
+# the fields to $RUNNER_TEMP/run-identity.env and their wrapper reads it.
 _CI_IDENTITY = [
     "GITHUB_RUN_ID",
     "GITHUB_RUN_ATTEMPT",
@@ -315,7 +317,6 @@ _SHARD_TOOLS = tool_attributes([
         ],
         directory = "packages/dispatch",
         env = _SHARD_TOOLS.env,
-        env_inherit = _CI_IDENTITY,
         tags = [
             "cpu:4",
             "external",
