@@ -87,6 +87,62 @@ describe("free-element props", () => {
     expect(result.counts.free).toBe(4);
     expect(result.items.map(({ line }) => line)).toEqual([1, 2, 3, 4]);
   });
+
+  test("a method, a component and an alias of a free type are free, through imports and re-exports", () => {
+    const result = census({
+      "app/ask-text.tsx": [
+        'import type { ReactNode } from "react";',
+        "export type AskTextRenderer = (text: string) => ReactNode;",
+      ].join("\n"),
+      "app/renderers.ts": [
+        'export type { AskTextRenderer as Renderer } from "./ask-text";',
+        'export * from "./slots";',
+      ].join("\n"),
+      "app/slots.ts": "export interface Slot { (open: boolean): JSX.Element }",
+      "packages/design/src/components/labels.ts": [
+        'import type { ReactNode } from "react";',
+        "export type Label = string | ReactNode;",
+      ].join("\n"),
+      "app/Card.tsx": [
+        'import type { ReactNode as Node } from "react";',
+        'import type { AskTextRenderer } from "./ask-text";',
+        'import type { Renderer, Slot } from "./renderers";',
+        'import type { Label } from "@legion/design/components/labels";',
+        "type Fill = (content: Node) => Node;",
+        "interface CardProps {",
+        "  renderText: AskTextRenderer;",
+        "  renderAgain?: Renderer;",
+        "  slot: Slot;",
+        "  label: Label;",
+        "  fill: Fill | undefined;",
+        "  views: Readonly<Record<string, (() => Node) | undefined>>;",
+        "  draw(): Node;",
+        "  icon: ComponentType<{ open: boolean }>;",
+        "  loop: Loop;",
+        "  again: Again;",
+        "  rootRef: (element: HTMLDivElement | null) => void | (() => void);",
+        "  words: Words;",
+        "}",
+        "type Words = string;",
+        "type Loop = Again | Node;",
+        "type Again = Loop;",
+      ].join("\n"),
+    });
+    expect(result.items.map(({ file, line, what }) => `${file}:${line} ${what}`)).toEqual(
+      [
+        "renderText",
+        "renderAgain",
+        "slot",
+        "label",
+        "fill",
+        "views",
+        "draw",
+        "icon",
+        "loop",
+        "again",
+      ].map((prop, index) => `app/Card.tsx:${7 + index} free-element prop ${prop}`)
+    );
+  });
 });
 
 test("a plain button in an editor module is a control", () => {

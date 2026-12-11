@@ -143,8 +143,19 @@ export const UI_ASSISTANT_STRUCTURAL_CONTAINERS = [
   "BranchPickerPrimitive.Count",
 ] as const;
 
-/** Prop types (outside `children`) that draw an untyped free element. */
-export const UI_FREE_ELEMENT_TYPES = ["ReactNode", "ReactElement", "JSX.Element"] as const;
+/** Prop types (outside `children`) that draw an untyped free element: an element, a node, or a
+ *  component, which is a function that returns one. */
+export const UI_FREE_ELEMENT_TYPES = [
+  "ReactNode",
+  "ReactElement",
+  "ReactPortal",
+  "JSX.Element",
+  "ComponentType",
+  "FC",
+  "FunctionComponent",
+  "ElementType",
+  "JSXElementConstructor",
+] as const;
 
 /** Style properties checked for literal spacing, typography, radius, colour, and layer values. */
 export const UI_STYLE_PROPERTIES: {

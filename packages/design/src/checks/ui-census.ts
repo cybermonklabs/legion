@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import * as ts from "typescript";
 import { alphaSlash, variantsOf } from "./class-strings";
 import {
@@ -346,18 +346,220 @@ function inspectHeader(
   return { header, tooltip };
 }
 
-function freeType(type: ts.TypeNode): boolean {
-  if (ts.isParenthesizedTypeNode(type)) return freeType(type.type);
-  if (ts.isArrayTypeNode(type)) return freeType(type.elementType);
-  if (ts.isTypeOperatorNode(type)) return freeType(type.type);
-  if (ts.isUnionTypeNode(type)) return type.types.some(freeType);
-  if (ts.isFunctionTypeNode(type)) return freeType(type.type);
-  return (
-    ts.isTypeReferenceNode(type) && freeTypes.has(type.typeName.getText().replace(/^React\./, ""))
-  );
+type TypeDeclaration = ts.TypeAliasDeclaration | ts.InterfaceDeclaration;
+
+/** What a source file says about type names: the types it declares, the names it imports and
+ *  the names it exports under another name or from another module. */
+interface TypeScope {
+  readonly file: string;
+  readonly declarations: ReadonlyMap<string, TypeDeclaration>;
+  /** Each imported local name: the module it names and the export it takes. */
+  readonly imports: ReadonlyMap<string, { readonly specifier: string; readonly name: string }>;
+  /** Each namespace import's local name, and React's default import, by the module it names. */
+  readonly namespaces: ReadonlyMap<string, string>;
+  /** Each name an export clause exports: the local name or the other module's export it is. */
+  readonly exports: ReadonlyMap<string, { readonly specifier?: string; readonly name: string }>;
+  /** Each module an `export *` passes on. */
+  readonly starExports: readonly string[];
 }
 
-function componentProps(node: ts.PropertySignature, propTypes: ReadonlySet<string>): boolean {
+function typeScope(source: ts.SourceFile): TypeScope {
+  const declarations = new Map<string, TypeDeclaration>();
+  const imports = new Map<string, { specifier: string; name: string }>();
+  const namespaces = new Map<string, string>();
+  const exports = new Map<string, { specifier?: string; name: string }>();
+  const starExports: string[] = [];
+  for (const statement of source.statements) {
+    if (ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement)) {
+      if (!declarations.has(statement.name.text)) declarations.set(statement.name.text, statement);
+    } else if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
+      const specifier = statement.moduleSpecifier.text;
+      const clause = statement.importClause;
+      if (clause?.name && specifier === "react") namespaces.set(clause.name.text, specifier);
+      const bindings = clause?.namedBindings;
+      if (bindings && ts.isNamespaceImport(bindings)) namespaces.set(bindings.name.text, specifier);
+      if (bindings && ts.isNamedImports(bindings))
+        for (const element of bindings.elements)
+          imports.set(element.name.text, {
+            specifier,
+            name: (element.propertyName ?? element.name).text,
+          });
+    } else if (ts.isExportDeclaration(statement)) {
+      const specifier =
+        statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)
+          ? statement.moduleSpecifier.text
+          : undefined;
+      const clause = statement.exportClause;
+      if (!clause && specifier !== undefined) starExports.push(specifier);
+      if (clause && ts.isNamedExports(clause))
+        for (const element of clause.elements)
+          exports.set(element.name.text, {
+            specifier,
+            name: (element.propertyName ?? element.name).text,
+          });
+    }
+  }
+  return { file: source.fileName, declarations, imports, namespaces, exports, starExports };
+}
+
+/** A type name as its parts: `React.JSX.Element` is `React`, `JSX`, `Element`. */
+function nameParts(node: ts.Node): string[] | undefined {
+  if (ts.isIdentifier(node)) return [node.text];
+  if (ts.isQualifiedName(node)) {
+    const left = nameParts(node.left);
+    return left && [...left, node.right.text];
+  }
+  if (ts.isPropertyAccessExpression(node)) {
+    const left = nameParts(node.expression);
+    return left && [...left, node.name.text];
+  }
+  return undefined;
+}
+
+const MODULE_SUFFIXES = [".ts", ".tsx", ".d.ts", "/index.ts", "/index.tsx"];
+
+/**
+ * Whether a prop's type is a free element: a React element or node, a component, or a function
+ * that returns one, alone or in a union, intersection, array or type argument. A name is followed
+ * to its type alias or interface in the same file, in a relative import or in `@legion/design`,
+ * through re-exports, so an alias of `ReactNode` or of a renderer is the type it names. An
+ * interface is free when one of its call signatures returns a free element; an object type's
+ * members are props of their own, never its own type.
+ */
+function freeTypeResolver(designSource: string) {
+  const scopes = new Map<string, TypeScope>();
+  const answers = new Map<string, boolean>();
+  const moduleFile = (from: string, specifier: string): string | undefined => {
+    const base = specifier.startsWith(".")
+      ? resolve(dirname(from), specifier)
+      : specifier === "@legion/design"
+        ? join(designSource, "index")
+        : specifier.startsWith("@legion/design/")
+          ? join(designSource, specifier.slice("@legion/design/".length))
+          : undefined;
+    if (base === undefined) return undefined;
+    const candidates = /\.tsx?$/.test(base) ? [base] : MODULE_SUFFIXES.map((suffix) => base + suffix);
+    return candidates.find((path) => statSync(path, { throwIfNoEntry: false })?.isFile());
+  };
+  const scopeAt = (file: string): TypeScope => {
+    let scope = scopes.get(file);
+    if (scope === undefined) {
+      const text = readFileSync(file, "utf8");
+      scope = typeScope(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true));
+      scopes.set(file, scope);
+    }
+    return scope;
+  };
+  type Found = { readonly scope: TypeScope; readonly declaration: TypeDeclaration };
+  const exported = (file: string, name: string, visiting: Set<string>): Found | undefined => {
+    const key = `${file}#export:${name}`;
+    if (visiting.has(key)) return undefined;
+    visiting.add(key);
+    const scope = scopeAt(file);
+    const named = scope.exports.get(name);
+    if (named?.specifier !== undefined) {
+      const target = moduleFile(file, named.specifier);
+      return target === undefined ? undefined : exported(target, named.name, visiting);
+    }
+    const own = local(scope, named?.name ?? name, visiting);
+    if (own || named) return own;
+    for (const specifier of scope.starExports) {
+      const target = moduleFile(file, specifier);
+      const found = target === undefined ? undefined : exported(target, name, visiting);
+      if (found) return found;
+    }
+    return undefined;
+  };
+  const local = (scope: TypeScope, name: string, visiting: Set<string>): Found | undefined => {
+    const declaration = scope.declarations.get(name);
+    if (declaration) return { scope, declaration };
+    const imported = scope.imports.get(name);
+    const target = imported && moduleFile(scope.file, imported.specifier);
+    return imported && target ? exported(target, imported.name, visiting) : undefined;
+  };
+  /** How many lookups a cycle has cut short: an answer a cut changed may be a false `false`. */
+  let cuts = 0;
+  const freeDeclaration = ({ scope, declaration }: Found, visiting: Set<string>): boolean => {
+    const key = `${scope.file}#${declaration.name.text}`;
+    const known = answers.get(key);
+    if (known !== undefined) return known;
+    if (visiting.has(key)) {
+      cuts++;
+      return false;
+    }
+    visiting.add(key);
+    const cutsBefore = cuts;
+    const answer = ts.isTypeAliasDeclaration(declaration)
+      ? freeIn(declaration.type, scope, visiting)
+      : signaturesFree(declaration.members, scope, visiting) ||
+        (declaration.heritageClauses ?? []).some((clause) =>
+          clause.types.some(
+            (heritage) =>
+              (heritage.typeArguments ?? []).some((argument) => freeIn(argument, scope, visiting)) ||
+              freeNamed(nameParts(heritage.expression), scope, visiting)
+          )
+        );
+    visiting.delete(key);
+    if (answer || cuts === cutsBefore) answers.set(key, answer);
+    return answer;
+  };
+  const signaturesFree = (
+    members: ts.NodeArray<ts.TypeElement>,
+    scope: TypeScope,
+    visiting: Set<string>
+  ): boolean =>
+    members.some(
+      (member) =>
+        (ts.isCallSignatureDeclaration(member) || ts.isConstructSignatureDeclaration(member)) &&
+        member.type !== undefined &&
+        freeIn(member.type, scope, visiting)
+    );
+  const freeNamed = (
+    parts: readonly string[] | undefined,
+    scope: TypeScope,
+    visiting: Set<string>
+  ): boolean => {
+    if (parts === undefined || parts.length === 0) return false;
+    const [head, ...rest] = parts;
+    const namespace = scope.namespaces.get(head);
+    if (head === "React" || namespace === "react") return freeTypes.has(rest.join("."));
+    if (namespace !== undefined) {
+      const target = rest.length === 1 ? moduleFile(scope.file, namespace) : undefined;
+      const found = target === undefined ? undefined : exported(target, rest[0], new Set());
+      return found !== undefined && freeDeclaration(found, visiting);
+    }
+    const imported = scope.imports.get(head);
+    if (imported?.specifier === "react") return rest.length === 0 && freeTypes.has(imported.name);
+    if (freeTypes.has(parts.join("."))) return true;
+    if (rest.length > 0) return false;
+    const found = local(scope, head, new Set());
+    return found !== undefined && freeDeclaration(found, visiting);
+  };
+  const freeIn = (type: ts.TypeNode, scope: TypeScope, visiting: Set<string>): boolean => {
+    if (ts.isParenthesizedTypeNode(type) || ts.isTypeOperatorNode(type))
+      return freeIn(type.type, scope, visiting);
+    if (ts.isArrayTypeNode(type)) return freeIn(type.elementType, scope, visiting);
+    if (ts.isUnionTypeNode(type) || ts.isIntersectionTypeNode(type))
+      return type.types.some((member) => freeIn(member, scope, visiting));
+    if (ts.isFunctionTypeNode(type) || ts.isConstructorTypeNode(type))
+      return freeIn(type.type, scope, visiting);
+    if (ts.isTypeLiteralNode(type)) return signaturesFree(type.members, scope, visiting);
+    if (!ts.isTypeReferenceNode(type)) return false;
+    return (
+      (type.typeArguments ?? []).some((argument) => freeIn(argument, scope, visiting)) ||
+      freeNamed(nameParts(type.typeName), scope, visiting)
+    );
+  };
+  return (source: ts.SourceFile) => {
+    const scope = typeScope(source);
+    return (type: ts.TypeNode): boolean => freeIn(type, scope, new Set());
+  };
+}
+
+function componentProps(
+  node: ts.PropertySignature | ts.MethodSignature,
+  propTypes: ReadonlySet<string>
+): boolean {
   for (let parent: ts.Node | undefined = node.parent; parent; parent = parent.parent) {
     if (ts.isInterfaceDeclaration(parent) || ts.isTypeAliasDeclaration(parent)) {
       return /Props$/.test(parent.name.text) || propTypes.has(parent.name.text);
@@ -631,6 +833,7 @@ function inspectSource(
   source: ts.SourceFile,
   colors: ReadonlySet<string>,
   record: RecordItem,
+  freeType: (type: ts.TypeNode) => boolean,
   onComponent: (name: string, node: Component, header: boolean, tooltip: boolean) => void
 ): void {
   const design = designImports(source);
@@ -732,7 +935,7 @@ function inspectSource(
       }
     }
     if (
-      ts.isPropertySignature(node) &&
+      (ts.isPropertySignature(node) || ts.isMethodSignature(node)) &&
       node.type &&
       propertyName(node.name) !== "children" &&
       componentProps(node, propTypes) &&
@@ -895,6 +1098,7 @@ function allowedCssPart(part: string): boolean {
 export function runUiCensus(options: UiCensusOptions): UiCensusResult {
   const baseDir = resolve(options.baseDir ?? process.cwd());
   const designSource = normalized(resolve(options.designSourceDir ?? DESIGN_SOURCE));
+  const freeTypeIn = freeTypeResolver(designSource);
   const designCss = normalized(join(DESIGN_ROOT, "css"));
   const stylesheet = options.stylesheet ? resolve(baseDir, options.stylesheet) : undefined;
   let stylesheetSource: string | undefined;
@@ -977,7 +1181,7 @@ export function runUiCensus(options: UiCensusOptions): UiCensusResult {
         what,
       });
     };
-    inspectSource(source, colors, record, (component, node, header, tooltip) => {
+    inspectSource(source, colors, record, freeTypeIn(source), (component, node, header, tooltip) => {
       const key = `${file}:${component}`;
       const ref = { component, file };
       if (header) headers.set(key, ref);
