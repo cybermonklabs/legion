@@ -165,6 +165,137 @@ func underscoreRule(char byte, canOpen, canClose, beforeIsNeutral, afterIsNeutra
 	return canOpen && (beforeIsNeutral || !canClose), canClose && (afterIsNeutral || !canOpen)
 }
 
+// flankingNeutral reports whether char is whitespace or punctuation to the flanking rules, as the
+// parser classifies it: a delimiter run beside it inside needs another such character outside.
+func flankingNeutral(char rune) bool {
+	return util.IsPunctRune(char) || util.IsSpaceRune(char)
+}
+
+// outsideNeutral reports whether char, written as it is right outside a delimiter run, is
+// whitespace or punctuation to both readers: to goldmark (flankingNeutral) and to the browser
+// editor's engine (engineNeutral).
+func outsideNeutral(char rune) bool {
+	return flankingNeutral(char) && engineNeutral(char)
+}
+
+// engineNeutral reports whether char is whitespace or punctuation to the browser editor's engine
+// (literalEnd, literalPunctuation). The engine classifies UTF-16 code units, so a character
+// outside the Basic Multilingual Plane is a surrogate half to it, a letter whatever the
+// character's category, where goldmark takes a symbol such as U+1F600 for punctuation.
+func engineNeutral(char rune) bool {
+	return literalEnd(char) || literalPunctuation(char)
+}
+
+// classifiedApart reports whether goldmark (util.IsSpaceRune, util.IsPunctRune) and the browser
+// editor's engine (literalEnd, literalPunctuation) put char in different classes of the flanking
+// rules, whitespace, punctuation or neither: a symbol outside the Basic Multilingual Plane is
+// punctuation to goldmark and a letter to the engine, a byte-order mark a letter to goldmark and
+// whitespace to the engine, and U+0085 whitespace to goldmark and a letter to the engine.
+func classifiedApart(char rune) bool {
+	return util.IsSpaceRune(char) != literalEnd(char) || util.IsPunctRune(char) != literalPunctuation(char)
+}
+
+// apartAsIs reports whether the readers put char in different classes (classifiedApart) and the
+// writer writes it as it is, since both decode its reference as U+FFFD (numericReferenceCharacter):
+// U+0085, whitespace to goldmark and a letter to the browser editor's engine. A delimiter run
+// closes right before it, or opens right after it, for the engine only where the character on the
+// run's other side is no punctuation, and for goldmark wherever that character is no whitespace,
+// so the writer writes that character as it is there, never as a reference (writeInlineNodes'
+// flankFirst and flankLast, flanksJoinedRun): a reference would cost the engine the run, and
+// gains goldmark nothing.
+func apartAsIs(char rune) bool {
+	return classifiedApart(char) && numericReferenceCharacter(int(char)) != char
+}
+
+// asIsAround reports whether a character no reference both readers decode stands for
+// (numericReferenceCharacter), such as U+000B or U+0085, which the writer writes as it is, stands
+// at a far edge of the texts nodes[left] and nodes[right] that a run between them joins: the
+// first character of the left text or the last one before it, or the last character of the right
+// text or the first one after it.
+func asIsAround(nodes []*Node, left, right int) bool {
+	asIs := func(index int, edge func(string) rune) bool {
+		if index < 0 || index >= len(nodes) || nodes[index].Type != "text" || nodes[index].Text == "" {
+			return false
+		}
+		char := edge(nodes[index].Text)
+		return numericReferenceCharacter(int(char)) != char
+	}
+	return asIs(left-1, lastRune) || asIs(left, firstRune) || asIs(right, lastRune) || asIs(right+1, firstRune)
+}
+
+// engineFlanks is whether a run of delimiter between before and after can open and close for the
+// browser editor's engine: by the flanking rules with its classes (literalEnd, literalPunctuation),
+// and for a run of `*` also where a `*`, `_` or `~` follows it or precedes it (emphasisParser's
+// editorRules).
+func engineFlanks(delimiter byte, before, after rune) (canOpen, canClose bool) {
+	canOpen = !literalEnd(after) && (!literalPunctuation(after) || engineNeutral(before))
+	canClose = !literalEnd(before) && (!literalPunctuation(before) || engineNeutral(after))
+	if delimiter == '*' {
+		canOpen = canOpen || after == '*' || after == '_' || after == '~'
+		canClose = canClose || before == '*' || before == '_' || before == '~'
+	}
+	return canOpen, canClose
+}
+
+// flankingClass is a character's class to the flanking rules.
+type flankingClass uint8
+
+const (
+	flankingLetter flankingClass = iota
+	flankingPunctuation
+	flankingWhitespace
+)
+
+// goldmarkClassInside is the class goldmark (util.IsPunctRune, util.IsSpaceRune) takes char for,
+// written right inside a delimiter run, where whitespace the writer writes as a reference there
+// (escapedAsReference) is punctuation.
+func goldmarkClassInside(char rune) flankingClass {
+	switch {
+	case escapedAsReference(char) || util.IsPunctRune(char):
+		return flankingPunctuation
+	case util.IsSpaceRune(char):
+		return flankingWhitespace
+	}
+	return flankingLetter
+}
+
+// engineClassInside is goldmarkClassInside for the browser editor's engine (literalPunctuation,
+// literalEnd).
+func engineClassInside(char rune) flankingClass {
+	switch {
+	case escapedAsReference(char) || literalPunctuation(char):
+		return flankingPunctuation
+	case literalEnd(char):
+		return flankingWhitespace
+	}
+	return flankingLetter
+}
+
+// turnsBetween reports whether a fused delimiter run between characters of the classes one and
+// other can both close and open: between two letters or two punctuation characters.
+func turnsBetween(one, other flankingClass) bool {
+	return one == other && one != flankingWhitespace
+}
+
+// flanksAsReference reports whether char, written right beside a delimiter run, may be written as
+// its numeric reference, punctuation to both readers, for the run to open or close: where either
+// reader takes char for a letter as it is (outsideNeutral) and both decode its reference back to
+// it (numericReferenceCharacter). Both decode a reference to a control character other than a tab,
+// a line feed, a form feed and a carriage return, such as U+0085, or to a noncharacter as U+FFFD,
+// so such a character is written as it is, and the run beside it may stay literal delimiters.
+func flanksAsReference(char rune) bool {
+	return !outsideNeutral(char) && numericReferenceCharacter(int(char)) == char
+}
+
+// edgeNeutral reports whether char, the first or last character of a text written right inside a
+// delimiter run, is whitespace or punctuation to the flanking rules as the writer writes it there:
+// whitespace outside ASCII stands there as its numeric reference (markEdgeSpace), punctuation to
+// both readers, though goldmark reads a raw byte-order mark as a letter. Outside the run such a
+// character is written as it is, so a run beside it there takes flankingNeutral.
+func edgeNeutral(char rune) bool {
+	return flankingNeutral(char) || markEdgeSpace(char)
+}
+
 // CloseBlock pairs the runs a textblock leaves once its inline markdown is all read, where
 // goldmark's parser pairs its own list (parser/parser.go:1275-1278 at v1.8.6), and drops the list
 // so the next textblock starts its own. Goldmark calls every inline parser's CloseBlock as each

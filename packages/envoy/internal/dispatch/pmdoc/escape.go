@@ -111,13 +111,14 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 	case '*':
 		return (blockStart(value, textLineStart, offset) && markerTerminator(value, offset+1)) ||
 			emphasisDelimiter(value, offset, '*', context.scan) || besideDelimiter(value, offset, '*', context) ||
-			context.delimiters == delimitersAll
+			besideClassifiedApart(value, offset) || context.delimiters == delimitersAll
 	case '_':
-		return emphasisDelimiter(value, offset, '_', context.scan) || context.delimiters == delimitersAll
+		return emphasisDelimiter(value, offset, '_', context.scan) || besideClassifiedApart(value, offset) ||
+			context.delimiters == delimitersAll
 	case '`':
 		return true
 	case '~':
-		return context.delimiters >= delimitersTildes
+		return context.delimiters >= delimitersTildes || besideClassifiedApart(value, offset)
 	case '!':
 		return offset+1 == len(value) && context.beforeLabel
 	case '[':
@@ -164,8 +165,14 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 		return orderedListMarkerPunctuation(value, offset, textLineStart) || char == '.' && context.wwwDots && wwwDot(value, offset)
 	default:
 		// Whitespace outside ASCII keeps a delimiter beside it from opening or closing as a space
-		// does, so at a mark's edge it is written as the reference too.
-		return markEdgeSpace(char) && context.atMarkEdge(value, offset, char)
+		// does, so at a mark's edge it is written as the reference too. A byte-order mark that
+		// opens a line of a paragraph or setext heading opens the document where that line is its
+		// first, and the browser editor's engine drops a byte-order mark that opens its input
+		// (micromark's preprocessing), where goldmark keeps it; a block is written alike wherever
+		// it stands, since Splice keeps a block's bytes when another block moves it, so every such
+		// mark is written as its reference, which both read as the character.
+		return markEdgeSpace(char) && context.atMarkEdge(value, offset, char) ||
+			char == 0xFEFF && offset == textLineStart && !context.afterMarker && !context.heading && !context.tableCell
 	}
 }
 
@@ -607,6 +614,24 @@ func numericEntity(char rune) string {
 func besideDelimiter(value string, offset int, delimiter byte, context escapeContext) bool {
 	start, end := context.scan.delimiterBounds(offset, delimiter)
 	return start == 0 && context.opener == delimiter || end == len(value) && context.closer == delimiter
+}
+
+// besideClassifiedApart reports whether the delimiter character at offset in value, a `*`, `_` or
+// `~`, stands right beside a character of value that the two readers put in different classes of
+// the flanking rules (classifiedApart). Where the readers judge the run that delimiter is in
+// otherwise, it can open or close for the browser editor's engine where it is text to goldmark,
+// whose classes the readers a run is read back under keep (readsBackUnder), so no read-back
+// shows the engine pairing it: `a~😀b~` is a strikethrough to the engine and text to goldmark.
+// Escaped, the delimiter is text to both, and a delimiter beside it in the same run then stands
+// beside its escape, punctuation to both. Both readers put every ASCII character in one class, so
+// only a neighbour outside ASCII is decoded and classified.
+func besideClassifiedApart(value string, offset int) bool {
+	if offset > 0 && value[offset-1] >= utf8.RuneSelf {
+		if before, _ := utf8.DecodeLastRuneInString(value[:offset]); classifiedApart(before) {
+			return true
+		}
+	}
+	return offset+1 < len(value) && value[offset+1] >= utf8.RuneSelf && classifiedApart(firstRune(value[offset+1:]))
 }
 
 func emphasisDelimiter(value string, offset int, delimiter byte, scan *forwardScan) bool {

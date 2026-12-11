@@ -21435,5 +21435,15 @@
       { "text": "y", "marks": [] }
     ],
     "reading": { "text": "xZed﻿dMidy", "marks": [["strike_through", 1, 5], ["emphasis", 5, 9]] }
+  },
+  {
+    "name": "S* x, S_ y, S* over a space, then E* over U+1F600",
+    "runs": [
+      { "text": "x", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": " ", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "😀", "marks": [{ "type": "emphasis", "marker": "*" }] }
+    ],
+    "reading": { "text": "xy 😀", "marks": [["strong", 0, 2], ["emphasis", 3, 4]] }
   }
 ]

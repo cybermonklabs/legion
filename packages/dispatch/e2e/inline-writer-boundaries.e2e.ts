@@ -327,9 +327,11 @@ const TOUCHING_EDGES: readonly WriterTree[] = JSON.parse(
 );
 
 /** How many trees `TOUCHING_EDGES` holds: 640 touching and nested marks, 330 marks whose only
- *  text is a delimiter character, and 27 of marks that differ only in their stored marker. A row
- *  over fewer trees would hold fewer and still pass. */
-const TOUCHING_EDGE_TREES = 997;
+ *  text is a delimiter character, 28 of marks that differ only in their stored marker, and 799
+ *  of chains of three or four touching marks, a backslash at a junction or before a run, a mark
+ *  nested at a junction, U+FEFF at a junction, and a symbol outside the BMP alone between two
+ *  runs. A row over fewer trees would hold fewer and still pass. */
+const TOUCHING_EDGE_TREES = 1797;
 
 /** The tag each mark stands as in HTML. */
 const MARK_TAGS = { emphasis: "em", strike_through: "del", strong: "strong" } as const;
@@ -1114,7 +1116,7 @@ test("touching underscore marks keep both marks", async ({ browser }) => {
 // reading each tree declares, in which a U+0020 at a mark's edge stands outside the mark. The
 // report holds each writer's Markdown, Go's rendering of it and both readings, and for each writer
 // and reader how many trees read back otherwise, and which.
-// SLOW(>=2s): a priority written and drawn, 997 paragraphs built as its document, two Go
+// SLOW(>=2s): a priority written and drawn, 1,797 paragraphs built as its document, two Go
 // renderings and five bun runs.
 test("touching and nested marks keep their marks at any junction", async ({ browser }) => {
   expect(TOUCHING_EDGES, "the touching and nested trees").toHaveLength(TOUCHING_EDGE_TREES);

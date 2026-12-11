@@ -105,18 +105,26 @@
 //     the engine's parse of its markdown: `replaced` holds a control character
 //     or a noncharacter inside or right beside a strong, emphasis or
 //     strikethrough run, and no Markdown spelling of such a run reads as its
-//     tree in both readers; `touching` holds marks held with `_`, which no
-//     parse gives, since a parse holds every mark with `*`; `astral` holds
-//     paragraphs as a paste leaves them, a space under strong among them; and
+//     tree in both readers - and two trees a parse does give, a symbol outside
+//     the Basic Multilingual Plane alone between two strong runs, which the set
+//     holds because the check that no writer writes a reference both readers
+//     decode as U+FFFD reads this set and no corpus entry; `touching` holds
+//     marks held with `_`, which no parse gives, since a parse holds every mark
+//     with `*`; `astral` holds paragraphs as a paste leaves them, a space under
+//     strong among them; and
 //     `unicode` holds a strong over a tab and `Mid` with an emphasis over `Mid`
 //     alone, the tree each writer starts from, built as the editor's document
 //     because a person's edit leaves it so (a paste turns a tab into a space).
-//   - packages/proof-editor/tests/fixtures/inline-touching-edges.json keeps 997
+//   - packages/proof-editor/tests/fixtures/inline-touching-edges.json keeps 1,797
 //     paragraphs - touching and nested strong, emphasis and strikethrough
-//     marks, marks whose only text is a delimiter character, and marks that
-//     differ only in the marker they hold - each as the tree the editor holds,
-//     with the reading both readers must give back from the browser writers'
-//     Markdown, which this package's TestRenderTouchingEdges, the row
+//     marks, marks whose only text is a delimiter character, marks that
+//     differ only in the marker they hold, chains of three and four touching
+//     marks, a literal backslash at a junction or right before a run, a symbol
+//     outside the Basic Multilingual Plane alone between two runs, a mark
+//     nested at a junction and a byte-order mark at a junction - each as the
+//     tree the editor holds, with the reading both readers must give back from
+//     the browser writers' Markdown, which this package's
+//     TestRenderTouchingEdges, the row
 //     `touching and nested marks keep their marks at any junction` of
 //     packages/proof-editor/tests/inline-unicode-boundaries.test.ts and the
 //     browser row of that name in

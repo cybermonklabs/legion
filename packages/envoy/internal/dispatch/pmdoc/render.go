@@ -30,7 +30,14 @@ import (
 // strikethrough run, such as a no-break space, as its numeric reference, and the letter outside
 // the run as one where the run would otherwise not open or close, and so a character outside the
 // Basic Multilingual Plane there, such as U+1F600, which goldmark takes for punctuation and the
-// browser editor's engine for a letter (flanksOutside).
+// browser editor's engine for a letter (flanksOutside). It writes a character right beside a fused
+// run of `*` that closes one mark and opens another as its reference where either reader would not
+// turn the run from the one to the other (flanksJoinedRun), a literal backslash right before such
+// a reference as `\\`, and a strong or emphasis mark as one mark whatever marker it holds, so that
+// two that differ only in their marker close and open no run between them (spelledMark). It
+// escapes a `*`, `_` or `~` in text right beside a character the two readers class apart, such as
+// U+1F600, a byte-order mark or U+0085 (besideClassifiedApart), and writes a byte-order mark that
+// opens a line of a paragraph or setext heading as its reference.
 //
 // Version 8 writes a carriage return as `&#13;` in a text node outside code, in a link or image
 // title and in an image alt, where earlier versions wrote the character, which a reader that

@@ -1037,11 +1037,12 @@ type treeRun struct {
 	Marks []treeMark `json:"marks"`
 }
 
-// treeMark is a mark of a treeRun: its schema type, and the marker a strong or emphasis mark is
-// held with, `*` or `_`.
+// treeMark is a mark of a treeRun: its schema type, the marker a strong or emphasis mark is held
+// with, `*` or `_`, and the address a link mark points to.
 type treeMark struct {
 	Type   string `json:"type"`
 	Marker string `json:"marker"`
+	Href   string `json:"href"`
 }
 
 // treeRow is a row of the shared trees: its name, the block its paragraph stands in
@@ -1066,8 +1067,11 @@ func runsParagraph(t *testing.T, name string, runs []treeRun, block string) *Nod
 		content[index] = &jsonNode{Type: "text", Text: run.Text}
 		for _, mark := range run.Marks {
 			encoded := jsonMark{Type: mark.Type}
-			if mark.Marker != "" {
+			switch {
+			case mark.Marker != "":
 				encoded.Attrs = map[string]any{"marker": mark.Marker}
+			case mark.Href != "":
+				encoded.Attrs = map[string]any{"href": mark.Href, "title": nil}
 			}
 			content[index].Marks = append(content[index].Marks, encoded)
 		}
@@ -1102,8 +1106,11 @@ func runsParagraph(t *testing.T, name string, runs []treeRun, block string) *Nod
 // strikethrough, touching in either order or one nested in the other, with an edge character
 // (none, `!`, U+00A0, a tab, U+1F600 or U+3000) at a mark's edge; a mark whose only text is `*`,
 // `_`, `~`, `**`, a backslash or a backtick, touching another mark, alone between letters, or a
-// list item's only text; or strong and emphasis marks that differ only in the marker they hold,
-// one of them over a tab or a space as well as words, which the writer writes alike. Its rendering
+// list item's only text; strong and emphasis marks that differ only in the marker they hold, one
+// of them over a tab or a space as well as words, which the writer writes alike; chains of three
+// and four touching marks; a literal backslash before a letter at a junction or right before a
+// run; a symbol outside the BMP alone between two marks; a mark nested in another at a junction,
+// its only character beside the joined run; or a byte-order mark at a junction. Its rendering
 // must read back, with Parse and in the engine, as the tree's own reading: its text, and each
 // mark's type over its exact range (paragraphReadingOf), so a marker the tree holds may read back
 // as `*`. Go keeps a space at a mark's edge inside the mark, where Milkdown's writer moves it out,
@@ -1135,11 +1142,19 @@ func TestRenderTouchingEdges(t *testing.T) {
 // writer reads a run back under, and for the engine only once the symbol is a reference,
 // punctuation to both, so the writer writes the symbol there as one in every spelling, its first
 // writing among them (flanksJoinedRun). Between the symbol and a letter it does so for the engine,
-// and for goldmark only once both are references, which the spelling that flanks a fused run
-// writes (flankingFused). Each row is plain `x`, then a strong or an emphasis over `Zed` and a
-// character, then the other mark over a character and `Mid`, then plain `y`, with the symbol on
-// one side of the junction and `!` or the letter `q` on the other. Its rendering must read back,
-// with Parse and in the engine, as the tree's own reading (paragraphReadingOf).
+// and for goldmark only once both are references, which the writer writes in every spelling too.
+// Each row is plain `x`, then a strong or an emphasis over `Zed` and a character, then the other
+// mark over a character and `Mid`, then plain `y`, with the symbol on one side of the junction and
+// `!` or the letter `q` on the other; or plain `x `, a link over a strong over `Zed` and U+1F600
+// and over an emphasis over a byte-order mark and `Mid`, then plain ` y`, where the byte-order
+// mark right inside the run is written as a reference, punctuation to both readers; or plain `x`,
+// an emphasis over `Zed` and U+1F600, over a strong `b` nested at its edge and over `Mid`, then
+// plain `y`, where the run before `b` closes the emphasis and opens it again. Its seed, the
+// paragraph of the corpus entry joined-run-beside-a-symbol-outside-the-bmp in the row's place,
+// every character of the plain and marked text written as a numeric character reference and each
+// delimiter as it is, must first read in Go and in the engine as the row's tree. Then each of this
+// repository's three writers must write the tree as Markdown both read back as it
+// (everyWriterReadsBack).
 func TestAJoinedRunBesideASymbolOutsideTheBMPKeepsBothMarks(t *testing.T) {
 	t.Parallel()
 	strong, emphasis := treeMark{Type: "strong", Marker: "*"}, treeMark{Type: "emphasis", Marker: "*"}
@@ -1159,19 +1174,42 @@ func TestAJoinedRunBesideASymbolOutsideTheBMPKeepsBothMarks(t *testing.T) {
 	}
 	var names []string
 	var trees []*Node
+	add := func(name string, runs []treeRun) {
+		names, trees = append(names, name), append(trees, runsParagraph(t, name, runs, ""))
+	}
 	for _, order := range orders {
 		for _, junction := range junctions {
-			name := order.name + ", " + junction.name
-			runs := []treeRun{
+			add(order.name+", "+junction.name, []treeRun{
 				{Text: "x"},
 				{Text: "Zed" + junction.ends, Marks: []treeMark{order.first}},
 				{Text: junction.leads + "Mid", Marks: []treeMark{order.second}},
 				{Text: "y"},
-			}
-			names, trees = append(names, name), append(trees, runsParagraph(t, name, runs, ""))
+			})
 		}
 	}
-	rendersBackAsItsReading(t, names, make([]string, len(trees)), trees)
+	link := treeMark{Type: "link", Href: "https://e.x"}
+	add("a link over strong then emphasis, U+1F600 then U+FEFF", []treeRun{
+		{Text: "x "},
+		{Text: "Zed\U0001F600", Marks: []treeMark{link, strong}},
+		{Text: "\uFEFFMid", Marks: []treeMark{link, emphasis}},
+		{Text: " y"},
+	})
+	add("emphasis ending U+1F600 over a strong b nested at its edge", []treeRun{
+		{Text: "x"},
+		{Text: "Zed\U0001F600", Marks: []treeMark{emphasis}},
+		{Text: "b", Marks: []treeMark{emphasis, strong}},
+		{Text: "Mid", Marks: []treeMark{emphasis}},
+		{Text: "y"},
+	})
+	corpus, err := os.ReadFile("testdata/corpus/joined-run-beside-a-symbol-outside-the-bmp.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeds := strings.Split(strings.TrimSuffix(string(corpus), "\n"), "\n\n")
+	if len(seeds) != len(trees) {
+		t.Fatalf("the corpus entry joined-run-beside-a-symbol-outside-the-bmp holds %d paragraphs, want one for each of the %d rows", len(seeds), len(trees))
+	}
+	everyWriterReadsBack(t, names, seeds, trees)
 }
 
 // rendersBackAsItsReading renders each tree, whose paragraph stands in the blocks its block names
@@ -1337,11 +1375,13 @@ func TestAByteOrderMarkOutsideADelimiterRunReadsBackInBothParsers(t *testing.T) 
 // (inlineWriterTreesPath), built as its tree: plain `Alpha`, then a strong, emphasis or
 // strikethrough mark over U+000B or U+0085 and `text`, or over the mark's word (`Bold`, `em`,
 // `del`) and that character, then plain `Omega`; U+000B, U+0085 or U+1FFFE right before a strong
-// run over `!Zed` or `!x`, or right after one over `Zed!` or `x!`; or the noncharacter U+10FFFF
+// run over `!Zed` or `!x`, or right after one over `Zed!` or `x!`; the noncharacter U+10FFFF
 // right before a strong run over U+00A0 and `text`, where a letter would be written as a
-// reference beside the no-break space's. Its rendering must hold no numeric reference that both
-// readers decode as U+FFFD, and each reader must read it back as one paragraph whose text holds
-// the row's character once and no U+FFFD. The mark may be lost.
+// reference beside the no-break space's; or U+1D11E or U+1F600 alone between a strong over `a!`
+// and a strong over `!b`, which a writer that writes each half of its UTF-16 pair as a reference
+// spoils. Its rendering must hold no numeric reference that both readers decode as U+FFFD, and
+// each reader must read it back as one paragraph whose text holds the row's character once and no
+// U+FFFD. The mark may be lost.
 func TestRenderWritesNoReplacementReference(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(inlineWriterTreesPath)

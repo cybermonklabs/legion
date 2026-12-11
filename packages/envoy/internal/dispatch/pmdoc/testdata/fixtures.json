@@ -40178,6 +40178,654 @@
     }
   },
   {
+    "name": "joined-run-beside-a-symbol-outside-the-bmp",
+    "markdown": "&#x78;**&#x5A;&#x65;&#x64;&#x1F600;***&#x21;&#x4D;&#x69;&#x64;*&#x79;\n\n&#x78;**&#x5A;&#x65;&#x64;&#x21;***&#x1F600;&#x4D;&#x69;&#x64;*&#x79;\n\n&#x78;**&#x5A;&#x65;&#x64;&#x1D11E;***&#x21;&#x4D;&#x69;&#x64;*&#x79;\n\n&#x78;**&#x5A;&#x65;&#x64;&#x21;***&#x1D11E;&#x4D;&#x69;&#x64;*&#x79;\n\n&#x78;**&#x5A;&#x65;&#x64;&#x1D11E;***&#x71;&#x4D;&#x69;&#x64;*&#x79;\n\n&#x78;*&#x5A;&#x65;&#x64;&#x1F600;***&#x21;&#x4D;&#x69;&#x64;**&#x79;\n\n&#x78;*&#x5A;&#x65;&#x64;&#x21;***&#x1F600;&#x4D;&#x69;&#x64;**&#x79;\n\n&#x78;*&#x5A;&#x65;&#x64;&#x1D11E;***&#x21;&#x4D;&#x69;&#x64;**&#x79;\n\n&#x78;*&#x5A;&#x65;&#x64;&#x21;***&#x1D11E;&#x4D;&#x69;&#x64;**&#x79;\n\n&#x78;*&#x5A;&#x65;&#x64;&#x1D11E;***&#x71;&#x4D;&#x69;&#x64;**&#x79;\n\n&#x78;&#x20;[**&#x5A;&#x65;&#x64;&#x1F600;***&#xFEFF;&#x4D;&#x69;&#x64;*](https://e.x)&#x20;&#x79;\n\n&#x78;*&#x5A;&#x65;&#x64;&#x1F600;**&#x62;**&#x4D;&#x69;&#x64;*&#x79;\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed😀"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "!Mid"
+            },
+            {
+              "type": "text",
+              "text": "y"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed!"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "😀Mid"
+            },
+            {
+              "type": "text",
+              "text": "y"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed𝄞"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "!Mid"
+            },
+            {
+              "type": "text",
+              "text": "y"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed!"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "𝄞Mid"
+            },
+            {
+              "type": "text",
+              "text": "y"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed𝄞"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "qMid"
+            },
+            {
+              "type": "text",
+              "text": "y"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed😀"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "!Mid"
+            },
+            {
+              "type": "text",
+              "text": "y"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed!"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "😀Mid"
+            },
+            {
+              "type": "text",
+              "text": "y"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000008"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed𝄞"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "!Mid"
+            },
+            {
+              "type": "text",
+              "text": "y"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000009"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed!"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "𝄞Mid"
+            },
+            {
+              "type": "text",
+              "text": "y"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000010"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed𝄞"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "qMid"
+            },
+            {
+              "type": "text",
+              "text": "y"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000011"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://e.x",
+                    "title": null
+                  }
+                },
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed😀"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://e.x",
+                    "title": null
+                  }
+                },
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "﻿Mid"
+            },
+            {
+              "type": "text",
+              "text": " y"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000012"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed😀"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                },
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "b"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Mid"
+            },
+            {
+              "type": "text",
+              "text": "y"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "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",
+    "rendered_by_milkdown": "x**Zed&#x1F600;***!Mid*y\n\nx**Zed!***&#x1F600;Mid*y\n\nx**Zed&#x1D11E;***!Mid*y\n\nx**Zed!***&#x1D11E;Mid*y\n\nx**Zed&#x1D11E;***&#x71;Mid*y\n\nx*Zed&#x1F600;***!Mid**y\n\nx*Zed!***&#x1F600;Mid**y\n\nx*Zed&#x1D11E;***!Mid**y\n\nx*Zed!***&#x1D11E;Mid**y\n\nx*Zed&#x1D11E;***&#x71;Mid**y\n\nx [**Zed&#x1F600;***&#xFEFF;Mid*](https://e.x) y\n\nx*Zed😀**b**Mid*y\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [
+            "!Mid"
+          ],
+          "strong": [
+            "Zed😀"
+          ],
+          "struck": [],
+          "text": "xZed😀!Midy"
+        },
+        {
+          "emphasized": [
+            "😀Mid"
+          ],
+          "strong": [
+            "Zed!"
+          ],
+          "struck": [],
+          "text": "xZed!😀Midy"
+        },
+        {
+          "emphasized": [
+            "!Mid"
+          ],
+          "strong": [
+            "Zed𝄞"
+          ],
+          "struck": [],
+          "text": "xZed𝄞!Midy"
+        },
+        {
+          "emphasized": [
+            "𝄞Mid"
+          ],
+          "strong": [
+            "Zed!"
+          ],
+          "struck": [],
+          "text": "xZed!𝄞Midy"
+        },
+        {
+          "emphasized": [
+            "qMid"
+          ],
+          "strong": [
+            "Zed𝄞"
+          ],
+          "struck": [],
+          "text": "xZed𝄞qMidy"
+        },
+        {
+          "emphasized": [
+            "Zed😀"
+          ],
+          "strong": [
+            "!Mid"
+          ],
+          "struck": [],
+          "text": "xZed😀!Midy"
+        },
+        {
+          "emphasized": [
+            "Zed!"
+          ],
+          "strong": [
+            "😀Mid"
+          ],
+          "struck": [],
+          "text": "xZed!😀Midy"
+        },
+        {
+          "emphasized": [
+            "Zed𝄞"
+          ],
+          "strong": [
+            "!Mid"
+          ],
+          "struck": [],
+          "text": "xZed𝄞!Midy"
+        },
+        {
+          "emphasized": [
+            "Zed!"
+          ],
+          "strong": [
+            "𝄞Mid"
+          ],
+          "struck": [],
+          "text": "xZed!𝄞Midy"
+        },
+        {
+          "emphasized": [
+            "Zed𝄞"
+          ],
+          "strong": [
+            "qMid"
+          ],
+          "struck": [],
+          "text": "xZed𝄞qMidy"
+        },
+        {
+          "emphasized": [
+            "﻿Mid"
+          ],
+          "strong": [
+            "Zed😀"
+          ],
+          "struck": [],
+          "text": "x Zed😀 Mid y"
+        },
+        {
+          "emphasized": [
+            "Zed😀bMid"
+          ],
+          "strong": [
+            "b"
+          ],
+          "struck": [],
+          "text": "xZed😀bMidy"
+        }
+      ]
+    }
+  },
+  {
     "name": "lazy-lines-holding-only-an-html-tag",
     "markdown": "A line holding only an HTML tag, without the prefix of the quote, list item or footnote definition around the paragraph it continues, in each container the line can end.\n\nNext.\n\n> A quote\n<b>\n\nNext.\n\n> > A nested quote\n> <br />\n\nNext.\n\n- An item\n</b>\n\nNext.\n\n1. An item\n<b>\n\nNext.\n\nA reference[^h1].\n\n[^h1]: note\n<b>\n\nNext.\n\nA reference[^h2].\n\n>[^h2]: note\n>    <b>\n\nNext.\n\nA reference[^h3].\n\n:::callout{#h1 kind=\"note\" title=\"\"}\n[^h3]: note\n<b class=\"x\">\n:::\n\nNext.\n\n> A heading\n<b>\n> ===\n\nNext.\n\n </script>\n\nNext.\n\n  </a\t>\n\nA reference[^h4].\n\n[^h4]: a\n\n      <b\t>\n",
     "pm_json": {
