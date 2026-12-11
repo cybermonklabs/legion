@@ -733,15 +733,19 @@ gcs_get() {
   curl -sS -f -o - -H @/dev/fd/3 "https://storage.googleapis.com/storage/v1/b/$out_bucket/o/$name$query" \
     3< <(printf 'Authorization: Bearer %s\n' "$(token)") | head -c "$(($3 + 1))" > "$2"
   statuses=("${PIPESTATUS[@]}")
-  # A file past the cap decides first, whatever curl's or head's status: once head stops reading,
+  # A file that cannot be measured, as after a failed redirection, is a failed read: wc's count is
+  # used only when wc itself succeeded.
+  if ! bytes=$(wc -c 2> /dev/null < "$2"); then
+    return 1
+  fi
+  # A file past the cap decides next, whatever curl's or head's status: once head stops reading,
   # curl exits 0, 23 or 141, or another code after a partial transfer.
-  if bytes=$(wc -c 2> /dev/null < "$2") && [ "$bytes" -gt "$3" ]; then
+  if [ "$bytes" -gt "$3" ]; then
     echo "the $kind of gs://$out_bucket/$1 ran past the cap of $3 bytes; none of it is read"
     exit 2
   fi
-  # A file that cannot be measured, as after a failed redirection, or a stage that failed is a
-  # failed read.
-  if [ -z "$bytes" ] || [ "${statuses[0]}" -ne 0 ] || [ "${statuses[1]}" -ne 0 ]; then
+  # A stage that failed is a failed read.
+  if [ "${statuses[0]}" -ne 0 ] || [ "${statuses[1]}" -ne 0 ]; then
     return 1
   fi
   return 0
