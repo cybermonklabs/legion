@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/deliveryrank/load.go b/packages/envoy/internal/dispatch/deliveryrank/load.go
+--- a/packages/envoy/internal/dispatch/deliveryrank/load.go
++++ b/packages/envoy/internal/dispatch/deliveryrank/load.go
+@@ -296,8 +296,6 @@ func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable Readable, limit int) ([]string, *Unread, error) {
+ 			where l.kind = 'blocked_by'
+ 		), closure(key) as (
+ 			select issue_key from unfinished_links where target_key = any($3)
+-			union
+-			select l.issue_key from closure c join unfinished_links l on l.target_key = c.key
+ 		)
+ 		select array(select key from closure limit $4)
+ 	`, readable.args(candidates, limit+1)...).Scan(&closure); err != nil {

@@ -20,6 +20,7 @@ go_test(
     embed = [":windowjudge"],
     deps = [
         "//packages/daemon/internal/sim",
+        "//packages/daemon/internal/sim/raw",
         "//packages/daemon/internal/sim/window",
         "//packages/daemon/internal/sim/windowfeed",
         "//packages/envoy/mergewindowreplay",

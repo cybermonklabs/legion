@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -50,6 +51,7 @@ type admissionReferenceFixture struct {
 	names     map[string]string
 	step      int
 	action    string
+	family    string
 	freshFrom time.Time
 }
 
@@ -59,7 +61,10 @@ func newAdmissionReferenceFixture(t *testing.T, cap int) *admissionReferenceFixt
 		t.Fatal("LEGION_TEST_PG_DSN is required for the real admission reference")
 	}
 	broker := testnats.URL(t) // Take the broker before Dispatch reconciles its notification stream.
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: broker})
+	// A supplied binary runs directly; empty keeps the process's cached build and template.
+	board := startScratchDispatchOn(t, scratchDispatchOptions{
+		root: os.Getenv(testbuild.RootEnv), binary: os.Getenv(admissionDispatchBinaryEnv), natsURL: broker,
+	})
 	h := newProjectRigOn(t, board, broker, "AR"+randomSuffix(t)[:7], liveRepo, cap)
 	st, err := store.Open(t.Context(), h.cfg.PostgresDSN)
 	if err != nil {
@@ -71,7 +76,8 @@ func newAdmissionReferenceFixture(t *testing.T, cap int) *admissionReferenceFixt
 	}
 	epoch := time.Now().UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
 	r := &admissionReferenceFixture{personHandoverRig: h, epoch: epoch, at: epoch,
-		records: record.NewStore(), seen: map[string]int64{}, names: map[string]string{}}
+		records: record.NewStore(), seen: map[string]int64{}, names: map[string]string{},
+		family: "admission-highest-eligible-first"}
 	log := slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	engine := workflow.New(r.records, workflow.Config{Project: h.cfg.Project, Repositories: testRepositories,
 		Steps: h.cfg.Gates.Design, Clock: func() time.Time { return r.at }}, log)
@@ -279,7 +285,7 @@ func (r *admissionReferenceFixture) order(keys []string) string {
 func (r *admissionReferenceFixture) fail(kind, issue, expected, actual string, details map[string]string) {
 	r.t.Helper()
 	fields := map[string]string{"test": r.t.Name(), "state": fmt.Sprint(r.step), "action": r.action,
-		"kind": kind, "family": "admission-highest-eligible-first", "step": r.action, "issue": issue,
+		"kind": kind, "family": r.family, "step": r.action, "issue": issue,
 		"expected": expected, "actual": actual}
 	for name, value := range details {
 		fields[name] = value

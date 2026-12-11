@@ -768,6 +768,7 @@ filegroup(
         "//packages/daemon/internal/supervise:all_files",
         "//packages/daemon/internal/supervise/supervisetest:all_files",
         "//packages/daemon/internal/termsafe:all_files",
+        "//packages/daemon/internal/testadmission:all_files",
         "//packages/daemon/internal/testbin:all_files",
         "//packages/daemon/internal/testbinary:all_files",
         "//packages/daemon/internal/testbuild:all_files",

@@ -7,6 +7,7 @@ go_library(
         "explain.go",
         "load.go",
         "rank.go",
+        "resolve.go",
         "stack_lending.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/deliveryrank",
@@ -20,6 +21,7 @@ go_test(
         "explain_test.go",
         "load_test.go",
         "rank_test.go",
+        "resolve_test.go",
         "stack_lending_test.go",
     ],
     embed = [":deliveryrank"],
@@ -31,4 +33,16 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+    ],
+    visibility = ["//visibility:public"],
 )

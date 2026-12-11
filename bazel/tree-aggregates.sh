@@ -60,6 +60,7 @@ TREES=(
   packages/envoy/internal/cipher/secretstore
   packages/envoy/internal/dispatch
   packages/envoy/internal/dispatch/api
+  packages/envoy/internal/dispatch/deliveryrank
   packages/envoy/internal/dispatch/docs
   packages/envoy/internal/dispatch/mergewindow
   packages/envoy/internal/dispatch/store/storetest

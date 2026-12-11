@@ -220,6 +220,7 @@ go_test(
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/testadmission",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testpg",
