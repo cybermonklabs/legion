@@ -45,4 +45,4 @@ body: |-
   than waiting for its first scroll.
 time: 2026-12-09T09:32:54Z
 custom:
-    Issue: outline-row-paint
+    Issue: pr8625
