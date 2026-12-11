@@ -152,10 +152,9 @@ export interface LegionDaemonClient {
   readonly ready: (input: ReadyInput, options?: { readonly signal?: AbortSignal }) => Promise<void>;
   readonly readyForUpdate: (input: ReadyForUpdateInput) => Promise<void>;
   readonly exit: (input: ExitInput) => Promise<void>;
-  /** `claim.TurnOutcomeRequest`: how one of the claim's turns ended, under the sequence the
-   * reporting plugin counted itself (`packages/pi-legion/src/turn-outcome.ts`). The answer is the
-   * trailing run of refused turns the daemon derived (`LegionTurnOutcomeResponse` says what its
-   * `failed` holds). */
+  /** Reports how a turn ended under the producer's sequence. The daemon's answer is
+   * `{refusedRun, failed}`: its trailing run of refused turns and whether this report failed
+   * the claim. */
   readonly turnOutcome: (
     input: z.input<typeof LegionTurnOutcomeRequest>
   ) => Promise<z.output<typeof LegionTurnOutcomeResponse>>;

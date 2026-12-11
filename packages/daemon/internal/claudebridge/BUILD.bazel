@@ -36,6 +36,7 @@ go_test(
         "clockwaits_test.go",
         "model_calls_test.go",
         "outcome_test.go",
+        "retired_outcome_test.go",
         "turnoutcome_tail_test.go",
         "turnoutcome_test.go",
         "turnoutcome_tls_timeout_test.go",

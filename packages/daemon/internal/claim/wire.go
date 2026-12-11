@@ -308,6 +308,9 @@ type Refusal struct {
 
 func (r Refusal) Error() string { return r.Message }
 
+// RetiredClaimCode identifies a report refused because its claim has retired.
+const RetiredClaimCode = "CLAIM_RETIRED"
+
 var (
 	// InvalidBootToken: the token on the pane is unknown, already spent on another session, or
 	// from a launch this claim has moved past.
