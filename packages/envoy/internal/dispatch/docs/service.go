@@ -1336,7 +1336,7 @@ func socketWriteTimeout(end clock.Deadline, production time.Duration) time.Durat
 // operator can read room memory and append cost from a running process:
 //
 //   - ResidentRooms, the rooms ygo holds (the loads among reserveRoom's places), RoomRecords, the
-//     room records the service keeps, and Connections, the browsers registered on them and the
+//     room records the service keeps, and Connections, the sockets registered on them and the
 //     sockets that reserved a connection while they are admitted (reserveConnection's count);
 //   - PendingUpdates, the updates the rooms' persistence has yet to take, PendingUpdateBytes, the
 //     bytes of the updates the rooms' queues hold, and DurableAppends, the appends not landed;
