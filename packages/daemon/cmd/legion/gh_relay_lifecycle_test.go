@@ -244,7 +244,7 @@ func TestTheBudgetRefundStopsWaitingWhenItsRequestEnds(t *testing.T) {
 			if want := refundDiagnostic + "legion gh: " + err.Error() + "\n"; stderr.String() != want {
 				t.Errorf("refund failure consumed or changed the real refusal diagnostic: got %q, want %q", stderr.String(), want)
 			}
-			*now = now.Add(time.Second)
+			now.Advance(time.Second)
 			if _, err := budget.reserve(request); err != nil {
 				t.Fatal(err)
 			}

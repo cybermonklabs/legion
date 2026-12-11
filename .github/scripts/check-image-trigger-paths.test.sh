@@ -29,11 +29,15 @@ fixture() {
     echo "  FAIL: the fixture name '$1' is already taken by an earlier case" >&2
     return 1
   fi
-  mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/bazel" "$root/docker" \
+  mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/bazel/go" "$root/docker" \
     "$root/packages/app/src/deep" "$root/packages/app/dist" "$root/packages/other"
   ln -s "$check_script" "$root/.github/scripts/check-image-trigger-paths.sh"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/../../bazel/bazel_patterns.py" "$root/bazel/bazel_patterns.py"
+  # The two files the check reads its context trees from: CONTEXT_TREES of tree-aggregates.sh and
+  # CONTEXT_EXCLUDED of defs.bzl, linked as they stand.
+  ln -s "$script_dir/../../bazel/tree-aggregates.sh" "$root/bazel/tree-aggregates.sh"
+  ln -s "$script_dir/../../bazel/go/defs.bzl" "$root/bazel/go/defs.bzl"
   echo '{}' > "$root/package.json"
   echo 'export {};' > "$root/packages/app/src/index.ts"
   echo 'export {};' > "$root/packages/app/src/deep/nested.ts"

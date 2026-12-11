@@ -1,6 +1,7 @@
 package conflicts_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -21,10 +22,12 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -287,6 +290,208 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 	o.MoveAway(t)
 	if got := ask(false); !answersEqual(got, want) {
 		t.Fatalf("answers from the maintained clone alone: %+v, want %+v", got, want)
+	}
+}
+
+func TestAConflictWorkerHTTPErrorDoesNotExposeAClippedCredential(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_boundary_fixture_credential_must_not_be_returned"
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, strings.Repeat("x", 512-len(token)/2)+token)
+	}))
+	t.Cleanup(worker.Close)
+	client := conflicts.NewClient(worker.URL, worker.Client())
+	_, err := client.Conflicts(t.Context(), conflicts.Request{
+		Repo: "acme/widgets", FetchToken: token, Base: strings.Repeat("a", 40),
+		Questions: []conflicts.Question{{Head: strings.Repeat("1", 40), Protected: strings.Repeat("2", 40)}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatal("worker HTTP error did not preserve its failure status")
+	}
+	if strings.Contains(err.Error(), token[:len(token)/2]) {
+		t.Fatal("conflict client exposed a credential fragment clipped from the worker HTTP error")
+	}
+}
+
+func TestAConflictWorkerHTTPErrorDoesNotExposeRepeatedCredentialsAtTheReadBoundary(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_repeated_fixture_credential_must_not_be_returned"
+	const diagnostic = "worker refused fetch"
+	for _, tc := range []struct {
+		echoes       int
+		clippedBytes int
+	}{
+		{echoes: 2, clippedBytes: len(token) / 2},
+		{echoes: 4, clippedBytes: len(token) - 1},
+		{echoes: 8, clippedBytes: 3},
+	} {
+		t.Run(fmt.Sprintf("%d echoes and %d boundary bytes", tc.echoes, tc.clippedBytes), func(t *testing.T) {
+			t.Parallel()
+			prefix := diagnostic + ": " + strings.Repeat(token+" ", tc.echoes)
+			// The last echo crosses the raw read bound, not just the 512-byte display bound.
+			lastStart := 512 + len(token) - tc.clippedBytes
+			body := prefix + strings.Repeat("x", lastStart-len(prefix)) + token
+			worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req conflicts.Request
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Errorf("decode worker request: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/conflicts" || req.FetchToken != token {
+					t.Error("worker did not receive the conflict request's credential")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.WriteHeader(http.StatusBadGateway)
+				fmt.Fprint(w, body)
+			}))
+			t.Cleanup(worker.Close)
+			client := conflicts.NewClient(worker.URL, worker.Client())
+			_, err := client.Conflicts(t.Context(), conflicts.Request{
+				Repo: "acme/widgets", FetchToken: token, Base: strings.Repeat("a", 40),
+				Questions: []conflicts.Question{{Head: strings.Repeat("1", 40), Protected: strings.Repeat("2", 40)}},
+			})
+			if err == nil {
+				t.Fatal("worker HTTP error did not fail the conflict read")
+			}
+			_, tail, hasDiagnostic := strings.Cut(err.Error(), diagnostic)
+			if !strings.Contains(err.Error(), "502") || !hasDiagnostic {
+				t.Fatalf("worker error lost its failure status or safe diagnostic: %v", err)
+			}
+			if strings.Contains(err.Error(), token[:tc.clippedBytes]) {
+				t.Fatal("conflict client exposed a credential fragment after repeated echoes shortened the worker error")
+			}
+			if len(diagnostic)+len(tail) > 512 {
+				t.Fatalf("worker diagnostic has %d bytes, want at most 512", len(diagnostic)+len(tail))
+			}
+		})
+	}
+}
+
+func TestAConflictWorkerHTTPErrorKeepsValidUTF8AtTheReadBoundary(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_utf8_boundary_fixture_credential_not_in_body"
+	const diagnostic = "worker refused fetch: "
+	body := diagnostic + strings.Repeat("x", 511-len(diagnostic)) + "€" + "tail"
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(worker.Close)
+	client := conflicts.NewClient(worker.URL, worker.Client())
+	_, err := client.Conflicts(t.Context(), conflicts.Request{
+		Repo: "acme/widgets", FetchToken: token, Base: strings.Repeat("a", 40),
+		Questions: []conflicts.Question{{Head: strings.Repeat("1", 40), Protected: strings.Repeat("2", 40)}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "502") || !strings.Contains(err.Error(), diagnostic) {
+		t.Fatalf("worker error = %v, want status 502 and safe leading diagnostic", err)
+	}
+	if !utf8.ValidString(err.Error()) {
+		t.Fatalf("worker error contains invalid UTF-8: %q", err.Error())
+	}
+}
+
+func TestAConflictWorkerClientScrubsConcurrentRequestsWithTheirOwnCredentials(t *testing.T) {
+	t.Parallel()
+	const conflictToken = "ghs_concurrent_conflict_fixture_credential"
+	const forwardToken = "ghs_concurrent_forward_fixture_credential"
+	const diagnostic = "fetch refused using"
+	arrived := make(chan struct{})
+	var calls atomic.Int32
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req conflicts.Request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode worker request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if calls.Add(1) == 2 {
+			close(arrived)
+		}
+		select {
+		case <-arrived:
+		case <-r.Context().Done():
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprintf(w, "%s %s", diagnostic, req.FetchToken)
+	}))
+	t.Cleanup(worker.Close)
+	client := conflicts.NewClient(worker.URL, worker.Client())
+	results := make(chan error, 2)
+	go func() {
+		_, err := client.Conflicts(t.Context(), conflicts.Request{
+			Repo: "acme/widgets", FetchToken: conflictToken, Base: strings.Repeat("a", 40),
+			Questions: []conflicts.Question{{Head: strings.Repeat("1", 40), Protected: strings.Repeat("2", 40)}},
+		})
+		results <- err
+	}()
+	go func() {
+		_, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{
+			Repo: "acme/widgets", FetchToken: forwardToken, Base: strings.Repeat("a", 40),
+			Pairs: []conflicts.ForwardMergePair{{From: strings.Repeat("1", 40), To: strings.Repeat("2", 40)}},
+		})
+		results <- err
+	}()
+	for range 2 {
+		err := testwait.Receive(t, "both concurrent worker calls to return", results)
+		if err == nil || !strings.Contains(err.Error(), "502") || !strings.Contains(err.Error(), diagnostic) {
+			t.Errorf("concurrent worker error = %v, want status 502 and safe diagnostic", err)
+		}
+		if err != nil && (strings.Contains(err.Error(), conflictToken) || strings.Contains(err.Error(), forwardToken)) {
+			t.Error("a shared client exposed a concurrent request's credential")
+		}
+	}
+}
+
+func TestAConflictWorkerAnswerReadErrorDoesNotExposeACredential(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_answer_read_boundary_fixture_credential_must_not_leak"
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		req, err := http.ReadRequest(bufio.NewReader(conn))
+		if err == nil {
+			_, _ = io.Copy(io.Discard, req.Body)
+			_ = req.Body.Close()
+		}
+		_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n%s\r\n\r\n", token)
+	}()
+
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	client := conflicts.NewClient("http://"+listener.Addr().String(), &http.Client{Transport: transport})
+	_, err = client.Conflicts(t.Context(), conflicts.Request{
+		Repo:       "acme/widgets",
+		FetchToken: token,
+		Base:       strings.Repeat("a", 40),
+		Questions:  []conflicts.Question{{Head: strings.Repeat("1", 40), Protected: strings.Repeat("2", 40)}},
+	})
+	testwait.Receive(t, "the peer to finish its malformed chunked trailer", served)
+	if err == nil || !strings.Contains(err.Error(), "read the conflict worker's answer") {
+		t.Fatalf("worker answer-read error = %v, want answer-read error", err)
+	}
+	if strings.Contains(err.Error(), token) {
+		t.Fatal("conflict client answer-read error exposed the request fetch credential")
+	}
+	if !strings.Contains(err.Error(), "[redacted]") {
+		t.Fatalf("worker answer-read error = %q, want [redacted] marker", err.Error())
+	}
+	if unwrapped := errors.Unwrap(err); unwrapped != nil {
+		t.Fatalf("worker answer-read error unexpectedly unwrapped to %T", unwrapped)
 	}
 }
 

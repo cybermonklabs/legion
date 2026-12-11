@@ -13,6 +13,13 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# The script whose CONTEXT_TREES .github/scripts/check-image-trigger-paths.sh reads, which that
+# check's test links into its fixtures.
+exports_files(
+    ["tree-aggregates.sh"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

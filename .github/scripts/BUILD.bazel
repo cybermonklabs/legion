@@ -157,7 +157,9 @@ harness_test(
     ],
 )
 
-# Job test: BuildKit instruction syntax and GitHub's case-insensitive comparisons.
+# Job test: BuildKit instruction syntax and GitHub's case-insensitive comparisons. Its fixtures
+# link the two files the check reads its context trees from, bazel/tree-aggregates.sh and
+# bazel/go/defs.bzl.
 harness_test(
     name = "check_image_trigger_paths_test",
     src = "check-image-trigger-paths.test.sh",
@@ -166,6 +168,8 @@ harness_test(
         "test-lib.sh",
         "workflow_paths.py",
         "//bazel:bazel_patterns.py",
+        "//bazel:tree-aggregates.sh",
+        "//bazel/go:defs.bzl",
     ],
 )
 
@@ -764,8 +768,10 @@ harness_test(
 # Job ci-images: "Check the package holds every row of .github/ci-images.yaml", whose bazel-test
 # step runs this target, `.github/scripts/check-ci-images.sh package`. It asks the
 # package (ghcr.io) for each row with crane, which the job's install-crane puts on PATH, and holds
-# the built row to the recipe ci_images.recipe_sha256 hashes: every file of .github/docker and the
-# browser image's workflow. The job's other two steps copy into the package, outside Bazel.
+# each built row to the recipe ci_images.recipe_sha256 hashes: every file of that row's Dockerfile
+# directory (.github/docker for the browser image, .github/pgvector-textsearch for the
+# pgvector-textsearch image) and .github/workflows/ci-image-build.yaml, the build workflow. The
+# job's other two steps copy into the package, outside Bazel.
 harness_test(
     name = "check_ci_images_package",
     src = "check-ci-images.sh",
