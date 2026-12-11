@@ -46,7 +46,9 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.notices.holds(string(architect), "ses_architect")
+	r.architectClaim(changes)
 	r.boot()
+	r.registerArchitect(changes)
 	r.waitSeeded(record.OutboxKindGateSeed, gated...)
 	for _, key := range gated {
 		r.board.holdDocument("spec-" + key)

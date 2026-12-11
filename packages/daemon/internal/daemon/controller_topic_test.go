@@ -103,6 +103,19 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	}
 	pool := store.NewPool(raw)
 	t.Cleanup(pool.Close)
+	// The health check can answer before the boot's admission pass. Wait for that fact and every
+	// rank read it asked for before writing an operator-owned tree that admission would remove.
+	testwait.Eventually(t, "the boot's admission fact to apply", func() bool {
+		var applied int
+		if err := pool.QueryRow(context.Background(), `select count(*) from processed_events where source = 'daemon' and event_id like $1`,
+			"boot:"+cfg.Project+":%").Scan(&applied); err != nil {
+			t.Fatalf("count the boots applied: %v", err)
+		}
+		return applied >= 1
+	})
+	settled(t, d, "answer every delivery rank read the boot asked for", func(s api.State) bool {
+		return s.Admission.Rank != nil && s.Admission.Rank.Unread == nil
+	})
 	// Each issue's tree is admitted: its record, the slot its work holds and its open lifecycle are
 	// written in one transaction, as promotion writes them. The lifecycle is what says the tree
 	// runs now that a slot counts one issue at work, so a pass that saw the slot without it would

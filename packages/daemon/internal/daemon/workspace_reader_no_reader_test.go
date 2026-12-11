@@ -298,8 +298,8 @@ func noticeRunner(t *testing.T, rig *podUpdateRig, publisher *holderPublisher) *
 		trees: rig.st, notices: publisher, dispatch: &roleHoldersDispatch{}, log: quietLogger(), now: time.Now}
 }
 
-// runNotices runs each outbox row of ids through runner's executor, under a lease of its own, as
-// the lane runs a row.
+// runNotices runs each outbox row of ids through runner's executor and finish, under a lease of
+// its own, as the lane runs a row.
 func runNotices(t *testing.T, runner *outbox, pool *store.Pool, ids ...int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -312,6 +312,9 @@ func runNotices(t *testing.T, runner *outbox, pool *store.Pool, ids ...int64) {
 		row.Kind, row.LeaseToken = record.OutboxKind(kind), leaseOutboxRow(t, pool, id)
 		if err := runner.execute(ctx, row); err != nil {
 			t.Fatalf("run outbox row %d: %v", id, err)
+		}
+		if err := runner.finish(ctx, row); err != nil {
+			t.Fatalf("finish outbox row %d: %v", id, err)
 		}
 	}
 }
@@ -375,11 +378,27 @@ func TestNoReaderNonbreakingRoundNotifiesBothOnce(t *testing.T) {
 	if roundActed(rig) || roundActed(next) {
 		t.Fatal("a round replaced a pod no path can read with no person's confirmation")
 	}
-	if queued := noReaderRows(t, rig.pool, podUpdateIssue); queued != 2 {
-		t.Fatalf("workspace-no-reader rows = %d after the later rounds, want the first pair alone", queued)
+	if queued := noReaderRows(t, rig.pool, podUpdateIssue); queued != 0 {
+		t.Fatalf("workspace-no-reader rows = %d after the later rounds, want none queued again after the first pair finished", queued)
 	}
-	if records, err := next.st.WorkspaceReleaseRecords(next.ctx, "legion", podUpdateIssue); err != nil || len(records.Observations) != 1 {
+	records, err := next.st.WorkspaceReleaseRecords(next.ctx, "legion", podUpdateIssue)
+	if err != nil || len(records.Observations) != 1 {
 		t.Fatalf("the records of %s = %+v, %v; want the one read of pod %s", podUpdateIssue, records, err, podUpdatePod)
+	}
+	for _, recipient := range []struct {
+		name        string
+		got         store.NoReaderDelivery
+		id          int64
+		deliveredAt time.Time
+	}{
+		{"architect", records.Observations[0].Architect, observed.Architect.OutboxID, delivered.Observations[0].Architect.DeliveredAt},
+		{"controller", records.Observations[0].Controller, observed.Controller.OutboxID, delivered.Observations[0].Controller.DeliveredAt},
+	} {
+		if got := recipient.got; got.OutboxID != recipient.id || got.Queued || got.Outcome != store.NoReaderDelivered ||
+			got.DeliveredAt.IsZero() || !got.DeliveredAt.Equal(recipient.deliveredAt) {
+			t.Errorf("the %s's record after the later rounds = %+v, want original row %d delivered at %s with no row queued",
+				recipient.name, got, recipient.id, recipient.deliveredAt)
+		}
 	}
 }
 
