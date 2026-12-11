@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPasskeyRelyingPartiesBindEachServedOrigin(t *testing.T) {
@@ -25,7 +26,7 @@ func TestPasskeyRelyingPartiesBindEachServedOrigin(t *testing.T) {
 		if options.Response.RelyingPartyID != wantID || len(options.Response.AllowedCredentials) != 0 || ceremony.Origin != origin || ceremony.Enrollment {
 			t.Fatalf("begin at %s: options %+v, ceremony %+v; want discoverable sign-in for %s", origin, options, ceremony, wantID)
 		}
-		party := p.relyingParties[origin]
+		party := p.relyingParties[origin].party
 		if !slices.Equal(party.Config.RPOrigins, []string{origin}) {
 			t.Fatalf("RP origins %v, want only %s", party.Config.RPOrigins, origin)
 		}
@@ -50,6 +51,75 @@ func TestPasskeysWithoutConfiguredOriginsUseTheResolvedRequestOrigin(t *testing.
 		}
 		if len(p.relyingParties) != 0 {
 			t.Fatalf("request-resolved origins populated a host cache: %v", p.relyingParties)
+		}
+	}
+}
+
+func TestUnusablePasskeyOriginsRefuseBeforeAnyStoreAccess(t *testing.T) {
+	t.Parallel()
+	const ipv4 = "http://127.0.0.1:1234"
+	const ipv6 = "http://[::1]:1234"
+	const dns = "https://dispatch.example"
+	for _, row := range []struct {
+		name    string
+		origins []string
+		allowed string
+	}{
+		{name: "request_resolved", allowed: dns},
+		{name: "ipv4_only", origins: []string{ipv4}},
+		{name: "ipv6_only", origins: []string{ipv6}},
+		{name: "ip_only", origins: []string{ipv4, ipv6}},
+		{name: "mixed", origins: []string{ipv4, dns, ipv6}, allowed: dns},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			// Nil dependencies make any store access fail; an unusable RP must be refused first.
+			p, err := NewPasskeys(row.origins, nil, nil, nil)
+			if err != nil {
+				t.Fatalf("routing-valid origins must not prevent startup: %v", err)
+			}
+			for _, origin := range []string{ipv4, ipv6} {
+				options, ceremony, err := p.BeginSignIn(origin)
+				if !errors.Is(err, ErrPasskeyRefused) || options != nil || ceremony.Session.Challenge != "" {
+					t.Errorf("sign-in begin at %s = %+v, %+v, %v; want typed refusal and no challenge", origin, options, ceremony, err)
+				}
+				enrollment, ceremony, err := p.BeginEnrollment(t.Context(), origin, "")
+				if !errors.Is(err, ErrPasskeyRefused) || enrollment.CredentialCreation != nil || ceremony.Session.Challenge != "" {
+					t.Errorf("enrollment begin at %s = %+v, %+v, %v; want typed refusal and no challenge", origin, enrollment, ceremony, err)
+				}
+				ceremony.Origin = origin
+				ceremony.Session.Expires = time.Now().Add(time.Hour)
+				ceremony.Session.Challenge = "unusable-origin"
+				if _, _, err := p.FinishSignIn(t.Context(), origin, ceremony, strings.NewReader("{}")); !errors.Is(err, ErrPasskeyRefused) {
+					t.Errorf("sign-in finish at %s = %v, want typed refusal before consuming a challenge", origin, err)
+				}
+				ceremony.Enrollment = true
+				ceremony.LinkHash = make([]byte, sha256.Size)
+				ceremony.UserHandle = make([]byte, 16)
+				if _, _, err := p.FinishEnrollment(t.Context(), origin, ceremony, strings.NewReader("{}")); !errors.Is(err, ErrPasskeyRefused) {
+					t.Errorf("enrollment finish at %s = %v, want typed refusal before any store access", origin, err)
+				}
+			}
+			if row.allowed != "" {
+				options, ceremony, err := p.BeginSignIn(row.allowed)
+				if err != nil || options == nil || options.Response.RelyingPartyID != "dispatch.example" || ceremony.Session.Challenge == "" {
+					t.Errorf("the DNS origin's own ceremony = %+v, %+v, %v", options, ceremony, err)
+				}
+			}
+			if len(row.origins) != 0 {
+				if _, _, err := p.BeginSignIn("https://unlisted.example"); !errors.Is(err, ErrPasskeyRefused) {
+					t.Errorf("configured unusable origins admitted an unlisted DNS origin: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestPasskeysStillRejectMalformedConfiguredOrigins(t *testing.T) {
+	t.Parallel()
+	for _, origin := range []string{"not-an-origin", "http://[invalid"} {
+		if _, err := NewPasskeys([]string{"https://dispatch.example", origin}, nil, nil, nil); err == nil || errors.Is(err, ErrPasskeyRefused) {
+			t.Errorf("malformed configured origin %q = %v, want a startup error, not a ceremony refusal", origin, err)
 		}
 	}
 }

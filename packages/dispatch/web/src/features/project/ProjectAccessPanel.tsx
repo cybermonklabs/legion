@@ -76,6 +76,7 @@ const headingClass = `text-[15px] font-semibold ${textPrimaryOnCanvas}`;
 const listClass = `rounded-lg border ${card} ${borderDefault}`;
 const rowClass = `flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 last:border-0 ${borderDefault}`;
 const wrap = "min-w-0 [overflow-wrap:anywhere]";
+const passkeyCount = (count: number) => `${count} ${count === 1 ? "passkey" : "passkeys"}`;
 
 /** An address field and its action, in that order. The form reports only validated email input. */
 function EmailAccessForm({
@@ -334,7 +335,7 @@ export function ProjectAccessPanel({ project }: { project: string }): ReactNode 
                 <div className={`${wrap} text-sm ${textPrimaryOnSurface}`}>
                   <p>{email}</p>
                   <p className={`text-xs ${textSecondaryOnSurface}`}>
-                    {passkeys?.[email] ?? 0} passkeys
+                    {passkeyCount(passkeys?.[email] ?? 0)}
                   </p>
                   {notSignedIn.has(email) ? (
                     <p className={`text-xs ${textSecondaryOnSurface}`}>Not signed in yet</p>

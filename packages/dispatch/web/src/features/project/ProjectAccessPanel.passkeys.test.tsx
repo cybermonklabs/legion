@@ -9,6 +9,7 @@ import { ProjectAccessPanel } from "./ProjectAccessPanel";
 
 const owner = "owner@example.com";
 const positive = "positive@other.example";
+const single = "single@other.example";
 const zero = "zero@other.example";
 
 test.each([owner, "reader@example.com"])(
@@ -18,10 +19,10 @@ test.each([owner, "reader@example.com"])(
       project: "CORE",
       owner,
       visibility: "public",
-      people: [positive, zero],
+      people: [positive, single, zero],
       groups: [],
       not_signed_in: [zero],
-      passkeys: { [positive]: 3, [zero]: 0 },
+      passkeys: { [positive]: 3, [single]: 1, [zero]: 0 },
       slack_channels: [],
       slack_channels_changed_at: null,
     };
@@ -49,13 +50,14 @@ test.each([owner, "reader@example.com"])(
       const people = within(
         await screen.findByRole("region", { name: "People on the access list" })
       );
-      for (const [email, count] of [
-        [positive, 3],
-        [zero, 0],
+      for (const [email, words] of [
+        [positive, "3 passkeys"],
+        [single, "1 passkey"],
+        [zero, "0 passkeys"],
       ] as const) {
         const row = people.getByText(email).closest("li");
         if (row === null) throw new Error("Person has no access row");
-        expect(within(row).getByText(`${count} passkeys`)).toBeInTheDocument();
+        expect(within(row).getByText(words, { exact: true })).toBeInTheDocument();
       }
       expect(
         screen.queryByRole("button", { name: /Invite|Reset|Passkey link|Delete passkeys/ })

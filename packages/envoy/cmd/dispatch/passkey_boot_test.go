@@ -194,6 +194,57 @@ func TestPasskeyRoutesAnswerWithNoSetting(t *testing.T) {
 	}
 }
 
+func TestPasskeyIPOriginsKeepOrdinarySignInAndRefuseCeremonies(t *testing.T) {
+	// Not parallel: the real-process passkey check runs one server at a time.
+	for _, origin := range []string{"http://127.0.0.1", "http://[::1]"} {
+		t.Run(origin, func(t *testing.T) {
+			database := storetest.Open(t)
+			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+				Env: map[string]string{
+					"DISPATCH_IDENTITY": "cookie", "DISPATCH_DEV_SIGNIN": "1",
+					"DISPATCH_INSECURE_COOKIE": "1", "DISPATCH_SERVER_URL": origin,
+					"DISPATCH_ADMINS": passkeyAdmin,
+				},
+				Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
+			})
+			process.waitHealthy(t)
+			started := passkeyRequest(t, process, origin, http.MethodGet, "/auth/_dev/signin?login="+url.QueryEscape(passkeyAdmin), "", nil, "", "")
+			requirePasskeyStatus(t, started, http.StatusFound, "")
+			session := passkeyCookie(t, started, "dsession")
+			if person := readPasskeyWhoami(t, process, origin, session); person.Login != passkeyAdmin {
+				t.Fatalf("ordinary sign-in at an IP origin read %+v, want %s", person, passkeyAdmin)
+			}
+			members := passkeyRequest(t, process, origin, http.MethodGet, "/api/v2/members", "", session, "", "")
+			requirePasskeyStatus(t, members, http.StatusOK, "")
+			var listed struct {
+				Items []struct {
+					Email string `json:"email"`
+				} `json:"items"`
+				Total int `json:"total"`
+			}
+			if err := json.Unmarshal(members.body, &listed); err != nil || listed.Total != 1 || len(listed.Items) != 1 || listed.Items[0].Email != passkeyAdmin {
+				t.Fatalf("ordinary member API after sign-in = %s, decode %v; want only %s", members.body, err, passkeyAdmin)
+			}
+			before := bootPasskeyCounts(t, database)
+			for _, kind := range []string{"register", "login"} {
+				answer := passkeyRequest(t, process, origin, http.MethodPost, "/auth/passkey/"+kind+"/begin", "{}", nil, "", "")
+				requirePasskeyStatus(t, answer, http.StatusBadRequest, "PASSKEY_REFUSED")
+				if cookies := answer.header.Values("Set-Cookie"); len(cookies) != 0 {
+					t.Errorf("an unusable RP set a challenge cookie: %v", cookies)
+				}
+			}
+			for table, after := range bootPasskeyCounts(t, database) {
+				if after != before[table] {
+					t.Errorf("refused ceremonies changed %s from %d to %d", table, before[table], after)
+				}
+			}
+			if person := readPasskeyWhoami(t, process, origin, session); person.Login != passkeyAdmin {
+				t.Errorf("refused ceremonies ended the ordinary session: %+v", person)
+			}
+		})
+	}
+}
+
 func bootPasskeyCounts(t *testing.T, database *store.Store) map[string]int64 {
 	t.Helper()
 	counts := map[string]int64{}

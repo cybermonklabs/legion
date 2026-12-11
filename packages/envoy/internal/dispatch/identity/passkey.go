@@ -61,7 +61,7 @@ func (c PasskeyCeremony) used() store.UsedCeremony {
 // Passkeys runs discoverable, user-verified ceremonies and confirms their invitations. Each
 // served origin has its own relying party; no credential is accepted at another served address.
 type Passkeys struct {
-	relyingParties map[string]*webauthn.WebAuthn
+	relyingParties map[string]passkeyRelyingParty
 	store          *store.PgPasskeys
 	signIns        PasskeySignIns
 	rule           SignInRule
@@ -69,21 +69,28 @@ type Passkeys struct {
 	invited func(context.Context, access.Querier, string) (bool, error)
 }
 
+// A routing-valid origin may not be a WebAuthn RP, such as an IP literal. Keep its validation
+// refusal so ordinary requests still work and an IP-only configuration never becomes unconfigured.
+type passkeyRelyingParty struct {
+	party   *webauthn.WebAuthn
+	refusal error
+}
+
 // NewPasskeys builds the ceremonies for the canonical and served origins, over the system store
 // and the invited-member settlement. The sign-in rule identifies Workspace addresses only.
 // With no configured origin, each call builds an RP for the router's request-resolved origin.
 // It caches no request host, and the signed ceremony still binds its finish to that exact origin.
 func NewPasskeys(origins []string, passkeys *store.PgPasskeys, signIns PasskeySignIns, rule SignInRule) (*Passkeys, error) {
-	parties := make(map[string]*webauthn.WebAuthn, len(origins))
+	parties := make(map[string]passkeyRelyingParty, len(origins))
 	for _, origin := range origins {
 		if origin == "" {
 			continue
 		}
 		party, err := newRelyingParty(origin)
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrPasskeyRefused) {
 			return nil, err
 		}
-		parties[origin] = party
+		parties[origin] = passkeyRelyingParty{party: party, refusal: err}
 	}
 	return &Passkeys{relyingParties: parties, store: passkeys, signIns: signIns, rule: rule, invited: access.Invited}, nil
 }
@@ -109,7 +116,7 @@ func newRelyingParty(origin string) (*webauthn.WebAuthn, error) {
 		},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("passkeys: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrPasskeyRefused, err)
 	}
 	return party, nil
 }
@@ -122,7 +129,7 @@ func (p *Passkeys) relyingParty(origin string) (*webauthn.WebAuthn, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: the origin serves no ceremony", ErrPasskeyRefused)
 	}
-	return party, nil
+	return party.party, party.refusal
 }
 
 // Store is the system store the ceremonies and admin routes share.
@@ -294,11 +301,11 @@ func (p *Passkeys) FinishSignIn(ctx context.Context, origin string, ceremony Pas
 	if ceremony.Enrollment || ceremony.Expired(time.Now()) {
 		return "", 0, ErrPasskeyCeremonyExpired
 	}
-	if err := p.store.UseCeremony(ctx, ceremony.used()); err != nil {
-		return "", 0, err
-	}
 	party, err := p.relyingParty(origin)
 	if err != nil {
+		return "", 0, err
+	}
+	if err := p.store.UseCeremony(ctx, ceremony.used()); err != nil {
 		return "", 0, err
 	}
 	if ceremony.Origin != origin {
