@@ -153,7 +153,8 @@ const controls: readonly (readonly [name: string, inline: DocumentJSON, written:
 ];
 
 /** Go's writing of each row, by the row's name: the input of each `named-markdown` question is
- *  the JSON of the row's name and that writing. */
+ *  the JSON of the row's name and that writing. A name the fixture holds twice fails the file, so
+ *  no row is checked against only the last of its writings. */
 const goWritings = new Map<string, string>();
 for (const { kind, input } of JSON.parse(
   readFileSync(
@@ -163,6 +164,11 @@ for (const { kind, input } of JSON.parse(
 ) as readonly { readonly kind: string; readonly input: string }[]) {
   if (kind !== "named-markdown") continue;
   const { name, markdown } = JSON.parse(input) as { name: string; markdown: string };
+  if (goWritings.has(name)) {
+    throw new Error(
+      `testdata/engine-answers.json holds two named-markdown questions for ${name}: ${JSON.stringify(goWritings.get(name))} and ${JSON.stringify(markdown)}`
+    );
+  }
   goWritings.set(name, markdown);
 }
 

@@ -293,7 +293,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 81. `src/lib.ts` and `src/lib-headless.ts` import `autolinkHandlers` from `./autolink-address`, legion's own, and spread it in their markdown writer's `handlers` right after `hardBreakHandlers` (74), as its `link` handler, with a comment naming the module: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
     A link that mdast-util-to-markdown's own handler writes as an autolink is written `<`, its address and `>`, with no backslash escape, since neither reader reads one inside `<…>`.
     In a table cell, one whose address holds `|` is written in upstream's bracketed form, where the pipe is escaped, as the Go renderer writes it.
-    Every other link is written by upstream's handler.
+    Upstream's handler writes every link and decides which are autolinks; each writer's own `text` handler writes the text of every other link.
 
 ## The two micromark copies
 
