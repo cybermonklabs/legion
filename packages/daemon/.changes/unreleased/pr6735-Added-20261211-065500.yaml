@@ -1,0 +1,56 @@
+kind: Added
+body: |-
+    The simulator now holds source-proven frozen reader profiles and simulator-owned named
+    admission policies for the four immutable commits `0101acdf` (`legion-v26.39.2`),
+    `9d1aabcf` (`legion-v26.108.2`), `4803fa09` (`legion-v26.112.0`) and `fca92741`
+    (`legion-v26.134.1`), leaving generic `main` and `record.MainRule` unchanged.
+
+    Before the first window part, full commits in the independent release record select reader
+    semantics. Inside parts, reader semantics still use the commit, the existing older-release
+    mapping or the main fallback; only slot policy is selected by `part.Rule`. The four new
+    release labels infer no build. Phase/start and slot rules remain frozen and simulator-owned.
+    Task transitions retain their own start proof while physical moves and initial carry use
+    aggregate `issuePhase`, so a completed task does not close an open issue or fence its members.
+    Next-change openings are numbered from the native line; only an independently matched
+    marked-write UUID and sequence suppress a status echo, including delayed echoes.
+    Retro reports and bound endings close only the corresponding run and agent, preserving
+    configurable production-check role and claim-retirement fences.
+
+    The reader distinguishes lifecycle authority/cleanup from physical visits and from native
+    queued-root/person-wait proofs. Missing lifecycle facts stay incomplete. The four policies
+    retain criteria-gate joining, started-parent and acceptance holds, and tree-slot release on
+    readmission. `legion-v26.108.2` adds step slots and verifying-child exclusion;
+    `legion-v26.112.0` adds approval-bound slots and per-run retro-line shaping.
+    Frozen v26 conflict handling is event-triggered at qualified merge-state reads and actual
+    native phase entries rather than arming the legacy round-end rework loop. Confirmation
+    requires a second `CONFLICTING` read on the same head and base branch name after one minute
+    or an already-confirmed head, and each act checks native `ConflictNeedsMerge`,
+    `MergeForwardStands` (phase position at `0101acdf`, task placement rank at `9d1aabcf`..`fca92741`),
+    open-PR, open-ask and `TreeLingers` fences over independently matched `conflict.state` and
+    `conflictEntry` inputs. Only `legion-v26.134.1` delays the required-not-green branch while the
+    head's checks run; merging, technical-review, unread-rule and strict-base branches keep their
+    native precedence. Acceptance waits for merge by A/B's immediate-retro successor predicate or
+    C/D's last-step predicate, which removes only one trailing merge and one trailing retro from
+    the task line.
+    Stale-head and explicitly out-of-order reads, including clean answers, change neither
+    tracked PR state nor conflict work. Qualified native read stamps govern their own per-head
+    lifetime, including zero after a head move or reopen; cached stamps never override them.
+    Unqualified reads reuse cached freshness only at the same head with no retained head move.
+    Where a same-head reopen would change a cached-time rejection, missing reopen history
+    refuses rather than guessing whether the native stamp was cleared.
+    Implementing entries clear only the exact task's current PR ask, never another task's.
+    Conflict scope follows membership generation changes at recorded application coordinates,
+    expires earlier-generation state and refuses unknown generation where action needs it.
+    `legion-v26.134.1` also reads retained Dispatch rank decisions over the complete post-release
+    line, including blocked returned work, and skips ineligible promotions only after coverage.
+    Equal-time returns use native entry IDs before keys: zero-ID wait releases, answered roots
+    and established gate-opening first phases precede positive-ID owed starts. Missing owed-row
+    IDs or unestablished first-phase provenance in a tie refuse with
+    `unknown-returned-tie-order`, including on the no-route fallback. Unread or expired states
+    do not read that tie order.
+    Unread or expired decisions hold promotion, not releases; only explicit no-route permits the
+    frozen fallback. Missing rank, conflict-state or entry inputs refuse rather than inventing
+    history. Ordinary collector filters are unchanged and do not acquire these absent native facts.
+time: 2026-12-11T06:55:00Z
+custom:
+    Issue: pr6735

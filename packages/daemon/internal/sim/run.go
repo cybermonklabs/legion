@@ -216,8 +216,10 @@ type event struct {
 	gen    uint64
 	// enter is the entry that joins a queue, nil for a fact that joins none, and read the
 	// recorded read of a pull request's merge state the fact is of, nil for a fact of none.
-	enter *queueEntry
-	read  *window.MergeStateRead
+	enter      *queueEntry
+	read       *window.MergeStateRead
+	phaseEntry *window.PhaseMove
+	entryStage *stage
 	// back and backAt identify a send-back after a piece's end, where a phase visit
 	// with no worker segment made the move (run.endSendBack).
 	back   *stage
@@ -257,6 +259,9 @@ const passFiling PassKind = "filing"
 // passSendBack reaches a recorded send-back after the worker segment before it ended.
 const passSendBack PassKind = "send-back"
 
+// passPhaseEntry is an actual native move, not the worker segment's end.
+const passPhaseEntry PassKind = "phase-entry"
+
 // kindOrder is the place of each kind of pass in the order the loop takes two facts of one
 // instant in (PassKinds): leaves and delayed send-backs take PassSegment's place,
 // filings take PassArrival's, then turns, measurements and pod-idle ends follow.
@@ -267,6 +272,7 @@ var kindOrder = func() map[PassKind]int {
 	}
 	order[passLeave] = order[PassSegment]
 	order[passSendBack] = order[PassSegment]
+	order[passPhaseEntry] = order[PassDue]
 	order[passFiling] = order[PassArrival]
 	order[passTurn] = len(PassKinds)
 	order[passMeasure] = len(PassKinds) + 1
@@ -512,13 +518,13 @@ type run struct {
 	// holdsStarted says an open child holds a parent whose phases have started, which it does
 	// only by stopping the phase under way (AdmissionRule.WaitStopsPhase): the daemon's own move
 	// into awaiting_children (record.StartedParents). Under a rule that stops no phase for it,
-	// an open child holds only the first worker phase of a parent standing at admitted, as each
-	// recorded release's did (record.ChildrenFirstCandidates at their tags).
+	// an open child holds only the first worker phase of a parent standing at admitted,
+	// as the v19..v22 policies did (record.ChildrenFirstCandidates at their tags).
 	holdsStarted bool
 	// criteriaJoins says a criteria row a tree root's architect registered joins the steps the
 	// tree's design gate waits on (slotRule.criteriaJoinsGate, gateAt), as the daemon's own rule
-	// reads them (record.TreeSteps) and no recorded release did. A rule of a caller's own joins
-	// none.
+	// and the four frozen v26 policies read them (record.TreeSteps). A caller's opaque
+	// rule joins none.
 	criteriaJoins bool
 	draws         draws
 	// conflicts is the run's conflict oracle: the answer to each conflict question it meets,
@@ -750,12 +756,14 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	r.readQueues()
 	r.readReady()
 	r.readReads()
+	r.readFrozenEntries()
 	r.readOpenings()
 	r.readFilings()
 	// The facts of each issue's work are read into its stages first, so that work a rule
 	// orders again carries them with it (moveRetro).
 	r.shapeWork()
 	r.scheduleFacts()
+	r.scheduleRankReads()
 	r.readReaders()
 	r.enter()
 	r.cross()
@@ -1263,6 +1271,7 @@ func (r *run) apply(ev event) bool {
 		if iss == nil || !r.placed(ev) {
 			return false
 		}
+		r.forgetFrozenHeads(iss, cmp.Or(workAt(iss, r.now), r.now))
 		if !iss.bound {
 			iss.mergedEarly = false
 			return false
@@ -1276,6 +1285,12 @@ func (r *run) apply(ev event) bool {
 		}
 		iss.ready = true
 		r.touch(iss)
+	case passPhaseEntry:
+		iss := r.issues[ev.issue]
+		if iss == nil || iss.current() != ev.entryStage || !r.placed(ev) {
+			return false
+		}
+		return r.frozenPhaseEntry(iss, ev.phaseEntry)
 	case PassMergeState:
 		iss := r.issues[ev.issue]
 		if iss == nil || !r.placed(ev) {
@@ -1371,7 +1386,7 @@ func (r *run) pass(kind PassKind) {
 		return
 	}
 	decision := r.admission.Pass(p)
-	r.quiet = r.shaped && r.rule.signals == signals.Off && len(decision.Release) == 0 && len(decision.Start) == 0
+	r.quiet = r.shaped && !r.rule.dispatchRank && r.rule.signals == signals.Off && len(decision.Release) == 0 && len(decision.Start) == 0
 	r.quietCap, r.quietBound = p.Cap, p.P0Bound
 	for _, key := range decision.Release {
 		iss := r.issues[key]
@@ -1422,6 +1437,10 @@ func (r *run) readPassLine(p *Pass) bool {
 	p.Holding = nil
 	if len(r.holding) > 0 {
 		p.Holding = r.holding
+	}
+	if r.shaped && r.rule.dispatchRank {
+		r.applyFrozenRank(p)
+		return true
 	}
 	if !r.orderRead {
 		var line []IssueState
@@ -2112,9 +2131,9 @@ func (r *run) nativeAncestorFacts(iss *issueRun, take func(time.Time)) {
 // (run.holdsStarted), as the daemon's own move into awaiting_children does; it holds one that
 // stands past admitted in a phase whose start an open child holds (openChildHolds: planning
 // through accepting, so neither retro nor merging) and whose tree has not stopped,
-// whatever its tree's gate reads (record.StartedParents, admit's childrenWaits). Under each
-// recorded release no open child holds a parent whose phases have started: it keeps the slot its
-// phase keeps and starts its later work as it falls due.
+// whatever its tree's gate reads (record.StartedParents, admit's childrenWaits). Under the
+// v19..v22 policies an open child holds no started parent: it keeps the slot its phase
+// keeps and starts later work as it falls due. The four frozen v26 policies stop it.
 func (r *run) startedHold(iss *issueRun, tree string) (time.Time, bool) {
 	if !r.holdsStarted || iss.current() == nil || iss.standsAtAdmitted() ||
 		!openChildHolds(iss.standsAt()) || r.treeStopped(tree) {
@@ -2508,6 +2527,10 @@ func (r *run) startIssue(key string, slot bool) bool {
 // bound modeled wait ends at its absolute sampled answer, or immediately if that moment passed.
 func (r *run) startPiece(iss *issueRun) {
 	current := iss.current().pieces[iss.piece]
+	r.requireFrozenEntry(iss, current)
+	if r.incomplete != nil {
+		return
+	}
 	iss.running, iss.out = true, false
 	if !current.answer.IsZero() {
 		iss.left = max(current.answer.Sub(r.now), 0)
@@ -2565,7 +2588,7 @@ func (r *run) endPiece(iss *issueRun) {
 	if r.decideEndReads(iss) {
 		return
 	}
-	if iss.deferred {
+	if iss.deferred && !r.rule.conflictByBaseRules {
 		iss.deferred = false
 		// The loop a decision adds at the end of a round ends the piece under way itself,
 		// since its own work follows that piece: ending it again here would take the loop's
@@ -2861,6 +2884,9 @@ func (r *run) placeMarks(iss *issueRun, from, until, at time.Time, gen uint64, l
 				iss.gapReads = append(iss.gapReads, gapRead{stage: stage, read: each.read})
 			}
 			r.schedule(event{at: when, kind: PassMergeState, issue: iss.key, read: each.read, source: iss.key, gen: gen})
+		case each.phaseEntry != nil:
+			r.schedule(event{at: when, kind: passPhaseEntry, issue: iss.key, source: iss.key,
+				gen: gen, phaseEntry: each.phaseEntry, entryStage: stage})
 		case each.ready:
 			r.schedule(event{at: when, kind: PassReady, issue: iss.key, source: iss.key, gen: gen})
 		case each.pull != nil && r.binds():
@@ -3344,6 +3370,7 @@ func (r *run) leaveIfOver(iss *issueRun) {
 	}
 	iss.out, iss.exited = true, r.now
 	r.unbind(iss)
+	iss.frozenConflicts = nil
 	iss.stage++
 	if _, flew := iss.flight.finish(r.now); flew {
 		r.changeFlight(-1)

@@ -455,10 +455,14 @@ func issueWork(iss *issueTrace) ([]window.PhaseMove, []window.WorkSegment) {
 	if initial := iss.initialPhase; initial != nil {
 		// Keep the actual source observation for ownership proof, without deriving
 		// an execution cause or replaying it through a visit's out transition.
+		from := foldPhase(initial.From)
+		if initial.Task != "" {
+			from = "" // A task's from says nothing of the earlier aggregate.
+		}
 		moves = append(moves, window.PhaseMove{
 			At:           initial.Time,
-			From:         string(foldPhase(initial.From)),
-			To:           string(foldPhase(initial.To)),
+			From:         string(from),
+			To:           string(foldPhase(initial.PhysicalPhase())),
 			RecordedFrom: string(initial.From),
 			RecordedTo:   string(initial.To),
 			Trigger:      string(initial.Trigger),
@@ -506,6 +510,8 @@ func buildWindowIssue(iss *issueTrace, priorities resolvedPriorities) *window.Is
 			QueueDrops:      iss.queueDrops,
 			FreshRetries:    iss.freshRetries,
 			Handovers:       iss.handovers,
+			RetroLines:      iss.retroLines,
+			TaskMoves:       iss.taskMoves,
 			Workflow:        iss.workflow,
 			QueuedDecisions: iss.queuedDecisions,
 		},

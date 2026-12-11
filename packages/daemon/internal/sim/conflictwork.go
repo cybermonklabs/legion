@@ -97,10 +97,15 @@ func (r *run) shapeWork() {
 			if !known {
 				continue
 			}
-			switch {
-			case recorded.retroAfterClose != r.rule.retroAfterClose:
+			if recorded.retroAfterClose != r.rule.retroAfterClose {
 				moveRetro(stage, r.rule.retroAfterClose)
-			case recorded.retroBesideMerge != r.rule.retroBesideMerge:
+				continue
+			}
+			if recorded.retroByRun || r.rule.retroByRun {
+				r.shapePerRunRetro(iss, stage, recorded)
+				continue
+			}
+			if recorded.retroBesideMerge != r.rule.retroBesideMerge {
 				moveRetro(stage, r.rule.retroBesideMerge)
 			}
 		}
@@ -265,9 +270,10 @@ func (r *run) endHeldPieces() {
 // Under a rule that lets a conflict in testing or reviewing wait for the round, a loop of a round
 // under way waits for its end (endPiece); every other loop is added at once, which ends the work
 // under way where the rule moves the issue back.
-func (r *run) addConflictLoop(iss *issueRun, ending bool) bool {
+func (r *run) addConflictLoop(iss *issueRun, ending, roundComplete bool) bool {
 	stage := iss.current()
-	if stage == nil || iss.deferred {
+	// Frozen policies act on qualified reads/entries, never the legacy round-end latch.
+	if stage == nil || iss.deferred && !roundComplete {
 		return false
 	}
 	place := iss.piece
@@ -289,7 +295,7 @@ func (r *run) addConflictLoop(iss *issueRun, ending bool) bool {
 		return false
 	case r.conflictStays(in):
 		return false
-	case iss.running && r.defersRound(stood.phase):
+	case iss.running && !r.rule.conflictByBaseRules && !roundComplete && r.defersRound(stood.phase):
 		iss.deferred = true
 		return false
 	}
@@ -369,6 +375,8 @@ func (r *run) placeConflictLoop(iss *issueRun, at time.Time) bool {
 		}
 	}
 	stage.pieces = slices.Insert(stage.pieces, place+1, added...)
+	// Placement succeeded; the earlier round-end latch must not add another loop.
+	iss.deferred = false
 
 	switch {
 	case cause == "":

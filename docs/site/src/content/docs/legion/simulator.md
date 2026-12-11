@@ -726,7 +726,11 @@ Under a read build, a move to `in_progress` and a `todo` on a root that neither 
 A daemon can start a root's linger without writing a Dispatch status, so after an active status only a carried physical phase of the root's run standing at the `todo` shows that; without one, the `todo` stays incomplete.
 A `workflow: linger closed the tree` line whose `workflow: tree lingers` line falls before the reach still bounds the root's run that stands at the reach: the linger stands from that run's exit the record applied, else from the reach, and from the reach too where an undecided transition of the root follows that exit; only the unknown history after that ends.
 Any native line of the root inside the reach before the close refutes that linger, apart from the slot releases, pod releases, gone pods, suspends and process ends its close-down writes and the production check a merged root's leave opens, which the close waits for: the check's own lines, other than one saying its issue runs again, and its role's launches, pod starts, turns and claim or start failures.
-The build in force selects that check role: `tester` from v19.49.1 on, and for rule `main`, with or without parameters, at a commit the table does not read; `implementer` under the a4afc224 family and five early builds; e614c109 has no check.
+The build in force selects that check role: `tester` from v19.49.1 through v22.16.2 and for rule `main`, with or without parameters, at a commit the table does not read; `implementer` under the a4afc224 family and five early builds; e614c109 has no check.
+At `0101acdf` (`legion-v26.39.2`), `9d1aabcf` (`legion-v26.108.2`), `4803fa09` (`legion-v26.112.0`) and `fca92741` (`legion-v26.134.1`), configuration permits `production_check=off` and an open check keeps its stored role, so retiring or excusing a claim line requires an observed check opening or look naming that role with no intervening check close, new run or differing generation.
+All four commits also open a retro after close on a `done` exit, so an explicit `workflow: the retro after the close opened` line does not contradict a pre-reach `done` exit, while an unqualified worker turn remains unread.
+Retained retro reports and bound endings name their own run and agent.
+An end of another run or agent closes no current retro, and a terminal line without its identity leaves the corresponding check turn's retirement incomplete.
 An unread build or candidate builds that disagree prove no check-role exception.
 A carried physical phase of its run refutes the linger too; the close then stays unplaced.
 A `workflow: production check closed` line retires the left issue's open turns in that role, asked of each open turn's own role; where the builds in force cannot be read, or disagree on whether the check runs as a turn's role, that turn is instead marked `endUnknown`, with a `turn-end` unreadable input naming it, and only the turn's own end line, `supervise: a turn ended`, clears that mark, since a suspend, a process end, a leave or a later turn on its claim shows only that it had ended by then; a turn every build reads as no check's stays open.
@@ -744,8 +748,13 @@ Its tree serves a later orphan's former tree under the fences above.
 A carried line of the issue between a Dispatch exit and the next status change, with no carried leave, contradicts that exit as other retained activity does.
 A carried gate line is a gate event, so a registration supplies `ran` and nothing of the lifecycle or of a first-run anchor.
 A carried phase move that proves its run had started, or a pass's `first_phase` grant, shows physical work at its instant: the run's unknown start ends there, and a `first workflow-run start anchor` span begins there; no visit, segment or slot is replayed.
-A move proves the start under the build in force at it where it leaves a phase that build's run stands in only after its start, or where it is that build's start, its move out of `admitted`: into `planning` under every read build, and into any first step under `main`.
+A move proves the start under the build in force at it where it leaves a phase that build's run stands in only after its start, or where it is that build's start, its move out of `admitted`: into `planning` under the v19..v22 and untagged builds, into any working phase under `0101acdf`, into any working phase or `step` under `9d1aabcf`, `4803fa09` and `fca92741`, and into any first step under `main`.
 A move out of `held`, `awaiting_person` or `awaiting_children`, a move out of `admitted` into any other phase, and a move under no build the release record names and the reader reads prove nothing.
+At `9d1aabcf`, `4803fa09` and `fca92741`, a multi-task `workflow: phase changed` line carrying `task` and `issuePhase` retains the task transition in `timeline.taskMoves` and reads the physical standing from `issuePhase`, including in `carried/phases.jsonl`.
+A task reaching `done` does not fence its root or members while that aggregate stays open.
+The task's native admitted-to-working start proof survives an aggregate change or an unchanged aggregate; it starts no work before the retained observation.
+Physical carry seeds initial state only, invents no earlier aggregate `from` and gives a task-only move no ready mark.
+A missing `issuePhase`, an unsupported emitter, an unread build or missing standing phase leaves the relevant input incomplete.
 The same rule decides whether a native move inside the reach, or a phase that a visit stands in from the reach on, is work at its instant: it is where that move or an earlier one of the same run proves the start, so a move into or back out of `awaiting_children` is work only once the run's start shows, and a start from an earlier generation of the entry, before a native adoption, proves nothing of the later one.
 Where no build can be read there, the move keeps its work segment, and its start is a `workflow-start` unreadable input with reason `unread-build`, naming the instant and why: the run's start before it stays unknown, and a run refuses where it needs that start.
 Another grant is no worker-start observation, and a phase move also records native membership and promotion proof.
@@ -815,7 +824,26 @@ Without the record, historical releases remain unknown; the first window part is
 
 Every instant before the window's first part, before the reach or inside it, reads its build from the record, and every instant from the first part on reads the part in force: its commit where the reader reads it, else its release's tag, else HEAD where its rule is `main`, with or without parameters.
 Before the first part, each question the reader asks, whether a line, or a turn open at the check's close, is the production check's (asked of that line's or turn's own role, so builds that run the check as different roles still agree where none of them runs it as that role), whether a tree is live when a child is recorded under it, whether readmit records the tree an orphan left, whether a move shows that a run had started, and each slot question, goes to every build the record names in force there, with the same inputs.
-From the first part on, the slot rule is the part's own rule; before it, each build's frozen rule reads its admission code: 9542c6fb and e9be5bb3 under `legion-v19.57.3`, 52b3cf5c and 958173da under `legion-v20.42.5`, and bafd3618 and 2d3d7333 under `legion-v22.14.1`.
+From the first part on, the slot rule is the part's own rule; before it, each build's frozen rule reads its admission code: 9542c6fb and e9be5bb3 under `legion-v19.57.3`, 52b3cf5c and 958173da under `legion-v20.42.5`, bafd3618 and 2d3d7333 under `legion-v22.14.1`, `0101acdf` under `legion-v26.39.2`, `9d1aabcf` under `legion-v26.108.2`, and `4803fa09` and `fca92741` under their approval-bound slot rules (`legion-v26.112.0` and `legion-v26.134.1`).
+For these four v26 profiles, only the full 40-hex commit selects the build; their release labels select no profile.
+The older `releaseCommits` fallback for the six v19..v22 labels remains unchanged.
+At `4803fa09` and `fca92741`, keeping a slot in `accepting`, `retro` or `merging` depends on a live persisted approval binding and held-before-retro state that raw logs do not carry, so slot inference there stays explicitly unread as a missing runtime fact.
+At all four v26 commits, snapshot catch-up remains unread because `applySummary` can defer or reject stale listings.
+At `9d1aabcf`, `4803fa09` and `fca92741`, a committed `workflow: the next change of an issue starts` line opens the named issue generation at `admitted` in its tree, keeping the tree's design gate anchor.
+At `fca92741`, a retained native matcher line can independently identify that write's Dispatch event by `write_id` and the matched write sequence.
+Only that proved match is consumed without another status move, even after phase, leave or new-run progress.
+An actor/status resemblance proves no match; absent identity follows the ordinary status path and its existing uncertainty fences.
+The earlier two builds have no marked-write matcher.
+At `9d1aabcf`, `4803fa09` and `fca92741`, `outbox supervise row serves an earlier generation; finished without acting` computes `current` with `GenerationOf(op, role)` (tree run for a root architect start) and `admission: the controller was told a root's architect has stalled` logs `TreeRun()`, so those fields do not number the issue's own run where they name the tree run; `outbox issue branch serves an earlier generation; finished without acting` still names `issue.Generation`.
+For all four v26 profiles, historical tree liveness distinguishes a lingering root, a native person wait, a positively observed queued root, and the lifecycle's workflow authority with no cleanup reservation.
+An admitted or working visit, a slot row or a gate registration alone supplies no lifecycle state.
+The reader can use a retained person-wait or still-applicable queued-root observation; otherwise missing lifecycle authority, cleanup, gate or hand-over facts leave the child-record/re-entry judgement incomplete.
+This does not change legacy profiles or make a done leave prove that the lifecycle closed: an open retro can keep it alive.
+
+The collector's ordinary `log.jsonl` filter does not keep `NativeRunObservation` messages such as next-change openings, retro openings/endings, check openings/looks or marked-write matcher lines.
+The bounded history carry also selects no such workflow message; it selects admission, adoption, phase, gate and leave evidence only.
+A supplied raw directory can contain those observations, and an admission-prefixed observation can survive an eligible pre-reach history source, but support for reading them does not establish that an ordinary collection retained them.
+No source filter or collection route supplies the missing lifecycle, rank or per-read conflict facts.
 Untagged 9689e2c5 keeps its own rule: the slot stays in every phase but `done`, the merger's ready mark and a link or children wait give nothing back, and a root gives its slot back while it waits on a person.
 The untagged a4afc224, e54a89b1, 99675809, d44d3a69, d9aee5bf, 39b51494, b0cc910f, d86f8de8, 8109a38d, 571f729b and cc5dd886 have 9689e2c5's slot code, so they keep the same rule.
 The untagged e614c109, 59214edf, 7d025708 and 3bab1a8a keep the slot in every phase they have but `done`, and give it back only at `done` or at a leave.
@@ -823,7 +851,7 @@ The untagged 356d642d and 8298fc71 have no frozen slot rule.
 Every untagged build's waiting line holds only tree roots, so under one a member of another issue's tree holds no slot in any phase, and the reader infers none for it where it reads that build's rule (356d642d and 8298fc71 leave the slot unknown); every tagged release, and HEAD, holds a child in its line as a root does.
 Whether the issue is a member at an instant is read from the tree its entry stands in then.
 A build answers no question about a phase its code does not have.
-No read build has `awaiting_children` or `step`; 52b3cf5c, 958173da, bafd3618 and 2d3d7333 have no `awaiting_merge`; e614c109 has no `accepting`; and e614c109, 59214edf, 7d025708, 3bab1a8a, 356d642d and 8298fc71 have no `awaiting_person`.
+The pre-v26 read builds have no `awaiting_children`, `step` or `verifying`; `0101acdf` has `awaiting_children` and no `step` or `verifying`; `9d1aabcf`, `4803fa09` and `fca92741` have `awaiting_children`, `step` and `verifying`; 52b3cf5c, 958173da, bafd3618, 2d3d7333 and the four v26 commits have no `awaiting_merge`; e614c109 has no `accepting`; and e614c109, 59214edf, 7d025708, 3bab1a8a, 356d642d and 8298fc71 have no `awaiting_person`.
 So before the first part, a move into or out of such a phase under such a build leaves the slot reading or the start unread, naming the phase and the build: the record's build there is in doubt.
 A slot the reader infers where no slot line names one ends where the rule in force first gives it back, read in time order, before the window's start as after it: at a move into a phase the rule keeps no slot in, at a merger's ready mark the rule gives it back at, or at a link, children or person wait the rule gives it back for.
 Every frozen slot rule gives the slot back at a move into `done`, and from the first part on every rule also gives it back at a move into `awaiting_children`.
@@ -904,6 +932,14 @@ A rule's name carries its parameters, as `main+cap=150+p0bound=20`.
 
 - `legion-v22.14.1` is release 22.14.1: those slot choices, and a conflicting head whose implementer merges the base forward at once in every phase.
 
+- `legion-v26.39.2` is commit `0101acdf`: priority-banded and P0-outside-cap admission, children-first phase stops, merge-forward conflicts with round deferral, post-close retro, serial retro before merge, and slots through review without `step` or `verifying`.
+
+- `legion-v26.108.2` is commit `9d1aabcf`: adds `step` slot retention and excludes `verifying` children from holding their parents, still without approval-bound past-review slots or parallel retro.
+
+- `legion-v26.112.0` is commit `4803fa09`: adds approval-bound past-review slots (`accepting`, `retro`, `merging`) and per-run `retroBesideMerge` state (`timeline.retroLines`), refusing cross-rule retro reshaping where a run's persisted line is absent.
+
+- `legion-v26.134.1` is commit `fca92741`: retains those rules, adds running-check conflict deferral, and orders the line from retained Dispatch delivery-rank state (`rankReads`), holding promotion on unread or expired decisions, falling back to the frozen pre-rank order only on the explicit no-route unread reason, and refusing when no rank state covers a non-empty line.
+
 Each takes the same parameters:
 
 - `cap=<n>` is the most slots below P0 the rule gives at once, in place of the window's own cap.
@@ -917,27 +953,64 @@ Each takes the same parameters:
 - `limit.idle`, `limit.queue`, `limit.provider`, `limit.kills` and `limit.approvals` are those limits, one for each signal.
   A limit with `signals=off` is refused, so a run that sets one says `signals=ceiling` too.
 
+The four v26 policies act on conflicts only at qualified merge-state reads and actual native phase entries, never by arming the legacy round-end rework loop.
+A single `CONFLICTING` read records a first-read confirmation attempt; a second read on the same head and base branch name at least one minute later confirms it, and an already-confirmed head is decided again on later reads.
+Stale-head reads and explicitly timed reads older than the qualified native `stateReadAt` change neither tracked PR state nor conflict work, including when the answer is `MERGEABLE`.
+A qualified read or entry's own `stateReadAt` governs its read-state lifetime, including zero after a head move or reopen; an older cached snapshot cannot override it.
+Cached freshness applies only to the same head with no intervening retained head move, including a move away and back.
+The window retains head history but no pull-request reopen timeline, so an unqualified read that would be dropped only by a cached same-head stamp refuses with `missing-conflict-input`: a reopen at that head could have cleared the stamp.
+A read with no native `readAt` bypasses the time guard, uses the engine clock for confirmation and leaves the current lifetime's read stamp unchanged.
+When `ConflictNeedsMerge` returns no reason, task steps continue at that head with no scheduled round-end loop.
+Merging requests a merge first; a completed technical review at the conflicting head has its own earlier branch; testing, an unfinished reviewing round and retro ask for nothing; and a task whose merge follows acceptance waits for merging.
+Unread native base rules and a strict base request a merge before the required-check branch.
+Only `legion-v26.134.1` defers that last branch while the head's rollup says `running`; an observed native unread rollup is not running.
+Before asking, the four policies enforce the native `MergeForwardStands`, PR-open, open-ask and `TreeLingers` fences: `legion-v26.39.2` reads phase positions on the task line, while `legion-v26.108.2`, `legion-v26.112.0` and `legion-v26.134.1` read the task's actual placement rank.
+Actual phase entries (`timeline.moves[].conflictEntry`) clear only their own task's PR ask in implementing, withdraw unowed implementer asks in testing and reviewing, keep owed asks without repeating them, and reconsider a confirmed conflict on an open ask or an entry into merging.
+An empty task names the unnamed task, not all tasks; without retained PR identity, an implementing entry clears an ask only when that task's tracked PR is unambiguous.
+In `legion-v26.39.2` and `legion-v26.108.2`, accepting waits for merging only when the first accepting phase on the retained task line is immediately followed by retro.
+In `legion-v26.112.0` and `legion-v26.134.1`, accepting waits when it is the last step after removing at most one trailing merging phase and then one trailing retro phase.
+Neither predicate removes retro or merging phases elsewhere on the line, and a missing task line remains incomplete.
+
+Where a read or entry judgement needs historical facts, `timeline.mergeStateReads[].conflict` and `timeline.moves[].conflictEntry` supply independently retained native inputs, bound by `evidence`, time, head/base or move identity, and explicit `state` (`issue`, `generation`, `task`, `currentHead`, `base`, `pullState`, `conflictHead`, `first`, `ask`, `stateReadAt`, `taskLine`, `place`, `lingers`).
+Within a matched read input, omitted `rules` means the native read had no readable rules; omitted `headChecks`, `green` or `results` means the corresponding fact was not retained; an explicit empty `headChecks` is the native unread summary.
+Within a present `state`, omitted `first` or `ask` means proven native absence on the PR record, not silence from the log.
+Conflict scope uses the entry's effective generation at the recorded read, native phase-entry or current work coordinate, including membership changes within one entry.
+A known generation change expires earlier tracked conflict and ask state; an unknown or erroneous membership generation supplies no fallback to the entry's initial number.
+Absent or mismatched read or entry inputs refuse with `missing-conflict-input` only where the branch needs them; Actions workflow history is not a complete status-check rollup, and an elapsed worker segment or `MergeForwardRound` does not prove a native ask or entry.
+Ordinary collector filters and native merge-state log lines do not carry this full input set, so `build` leaves `conflict` and `conflictEntry` absent rather than manufacturing them.
+
+At `legion-v26.134.1`, rank coverage uses the complete post-release line, including returned work still blocked by an unfinished link.
+That key remains in `returned` and its band's returned part, but not in `waiting` or the final promotion set.
+Unread rank holds promotion without holding releases or ending an unreached candidate's wait.
+The `rankReads` intervals are half-open; a zero or omitted `to` means open-ended, and overlapping states are refused.
+Returned entries are ordered by return time, native entry ID, then key.
+Wait-release entries, answered roots and an own root's first phase at its retained gate-opening instant have ID zero and precede equal-time positive-ID owed starts.
+The simulator does not retain owed-start row IDs and does not assume zero when first-phase provenance is unestablished.
+If two positive-ID returns share an instant, or an unestablished ID category ties with another return, reading their order refuses with `unknown-returned-tie-order`, naming the keys and instant.
+The explicit no-route fallback uses this same returned order and refusal before ordering the starting part by board rank and stably grouping by priority.
+Unread or expired rank states hold promotion without reading or refusing an irrelevant tie order.
+
 Under `main` a link wait gives the slot back and the work goes on, except in accepting, retro and merging, where no wait on another issue gives a slot back.
 Only a wait on open children stops the phase, and what is left of that phase starts again where it stopped when the issue comes back.
 
-Under `main` an issue keeps its slot in accepting, retro and merging only while the approving review of its head binds it.
+Under `main`, `legion-v26.112.0` and `legion-v26.134.1`, an issue keeps its slot in accepting, retro and merging only while the approving review of its head binds it.
 The run writes that binding at the end of a review the record shows ending in the approval, and gives the issue a slot then, outside the cap, where it holds none.
 The merge of the issue's pull request, a leave, a pull request of another number for the issue and a new generation end the binding; a push and a dismissed review end nothing.
 A merging that ends while its pull request still waits in the queue, as one does where the retro runs beside the merge, keeps the binding until that pull request merges.
 A pull request that merges before its issue reaches merging keeps the binding too, until the issue starts its merging, where the daemon takes that merge.
 A window records no plan change and no stop of a task, so the run ends no binding for either (assumption 33).
 Under `main` the pass of a task's last step starts the merge with the retro beside it, so the run moves a recorded retro off the path to the merge.
-The two later recorded releases keep no slot past the review; `legion-v19.57.3` keeps slots through accepting and retro and releases in merging at the merger's ready mark.
-Every recorded release runs its retro on the path to the merge.
+Releases `legion-v20.42.5`, `legion-v22.14.1`, `legion-v26.39.2` and `legion-v26.108.2` keep no slot past the review; `legion-v19.57.3` keeps slots through accepting and retro and releases in merging at the merger's ready mark; `legion-v26.112.0` and `legion-v26.134.1` keep past-review slots only on a live approval binding.
+Releases `legion-v19.57.3` through `legion-v26.108.2` run retro on the path to the merge, while `legion-v26.112.0` and `legion-v26.134.1` follow each run's persisted retro line rather than a release-wide constant.
 
 Under every rule, an open child holds an admitted parent's first worker phase while its tree's design gate stands open.
 The parent's tree is the tree named by its recorded entry.
 This can differ from the root of its Dispatch parent chain.
-Under each recorded release, an open child holds nothing of a parent whose phases have started.
+Under `legion-v19.57.3`, `legion-v20.42.5` and `legion-v22.14.1`, an open child holds nothing of a parent whose phases have started.
 The parent keeps the slot its phase keeps and starts later work when it is due.
-Under `main`, an open child also stops a started parent in planning through accepting, whatever its tree's gate shows.
+Under `main` and all four v26 policies, an open child also stops a started parent in planning through accepting, whatever its tree's gate shows.
 It stops no retro and no merging.
-Under `main`, a child that stands open when a parent's last step passes holds the parent before its merge and its retro, with no slot, until the last such child closes; its release starts both and gives the slot of its approval back outside the cap.
+Under those policies, a child that stands open when a parent's last step passes holds the parent before its merge and its retro, with no slot, until the last such child closes; its release starts the held work and restores an approval-bound slot outside the cap where the policy binds it.
 
 Under built-in rules, an issue's own recorded hold still holds its starts.
 An ancestor's own hold holds no descendant start, first or later.
@@ -945,7 +1018,7 @@ A descendant still at `admitted`, including after its architect has run but befo
 That wait holds the start alone: a slot holder that waits on it reads `idle`, or `working` while a turn of it runs, as the daemon reads such a holder, and the idle signal counts it; only the issue's own hold reads `stopped`.
 Accepted means standing in retro or merging, including a hold from either phase.
 The reader folds the recorded `awaiting_merge` phase into merging.
-Under `main`, a parent held before retro for its children is not accepted, so that hold cannot stop the children it waits for.
+Under `main` and all four v26 policies, a parent held before retro for its children is not accepted, so that hold cannot stop the children it waits for.
 The walk stops at the recorded tree root and reads that root even where the parent chain has a gap or a cycle.
 A root's external Dispatch parent holds nothing through this predicate.
 The run uses simulated ancestor state where it runs that generation's work and recorded phase state otherwise.
@@ -956,9 +1029,9 @@ Opaque caller rules keep their existing recorded ancestor-hold behavior.
 A tree's architect must register a row for every step the deployment gates.
 Where the deployment gates no step, the spec row is still required.
 The gate opens only when every required row stands open.
-Under `main`, a registered criteria row also joins a gate configured for spec alone.
+Under `main` and all four v26 policies, a registered criteria row also joins a gate configured for spec alone.
 That row holds the gate from its registration on.
-No recorded release read a criteria row that way.
+The v19..v22 policies use the configured steps alone.
 The gate holds only a start of a first worker phase.
 It does not hold the root's own admitted or `awaiting_person` housekeeping, but still holds a member's first worker start.
 An open, unanswered or closed-unanswered ask alone holds no worker phase, member or unslotted root.

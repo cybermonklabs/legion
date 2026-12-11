@@ -61,6 +61,7 @@ type Window struct {
 	Boots            []Boot                 `json:"boots,omitempty"`
 	DownSpans        []Span                 `json:"downSpans,omitempty"`
 	Pauses           []PauseSpan            `json:"pauses,omitempty"`
+	RankReads        []RankRead             `json:"rankReads,omitempty"`
 	DefaultAssignee  string                 `json:"defaultAssignee,omitempty"`
 	DefaultAssignees []AssigneeAt           `json:"defaultAssignees,omitempty"`
 	Issues           map[string]*Issue      `json:"issues"`
@@ -317,6 +318,8 @@ type IssueTimeline struct {
 	QueueDrops      []QueueDrop         `json:"queueDrops,omitempty"`
 	FreshRetries    []FreshRetry        `json:"freshRetries,omitempty"`
 	Handovers       []RootHandover      `json:"handovers,omitempty"`
+	RetroLines      []RunRetroLine      `json:"retroLines,omitempty"`
+	TaskMoves       []TaskPhaseMove     `json:"taskMoves,omitempty"`
 	// Workflow retains positive pre-start evidence and intervals whose start/lifecycle
 	// history is unavailable. Neither state supplies executable work.
 	Workflow        []WorkflowSpan   `json:"workflow,omitempty"`
@@ -335,10 +338,10 @@ type Entry struct {
 	// GenerationState unanchored/error is no number, not a real generation.
 	Generation uint64 `json:"generation"`
 	Reopen     bool   `json:"reopen,omitempty"`
-	// Source and EventSeq identify a reconstructed entry: "dispatch" with the Dispatch
-	// event's sequence, or "promotion" for a stranded member its root's native promotion
-	// re-entered. NativeLines counts issue-subject generation lines confirming it; no
-	// tree-only member line counts.
+	// Source and EventSeq identify a reconstructed entry: "dispatch" with the event's
+	// sequence, "promotion" for a stranded member its root's native promotion re-entered,
+	// or "native-next-change" for the committed native next-change opening. NativeLines
+	// counts issue-subject generation lines confirming it; no tree-only line counts.
 	Source          string `json:"source,omitempty"`
 	EventSeq        int64  `json:"eventSeq,omitempty"`
 	NativeLines     uint64 `json:"nativeLines,omitempty"`
@@ -530,14 +533,16 @@ const UnplacedSlotInput = "unplaced-slot"
 
 // PhaseMove is one recorded phase move of an issue, with its send-back cause where it moves back.
 type PhaseMove struct {
-	At           time.Time `json:"at"`
-	From         string    `json:"from"`
-	To           string    `json:"to"`
-	RecordedFrom string    `json:"recordedFrom,omitempty"`
-	RecordedTo   string    `json:"recordedTo,omitempty"`
-	Trigger      string    `json:"trigger"`
-	Cause        string    `json:"cause,omitempty"`
-	Drop         string    `json:"drop,omitempty"`
+	At            time.Time      `json:"at"`
+	From          string         `json:"from"`
+	To            string         `json:"to"`
+	Task          string         `json:"task,omitempty"`
+	RecordedFrom  string         `json:"recordedFrom,omitempty"`
+	RecordedTo    string         `json:"recordedTo,omitempty"`
+	Trigger       string         `json:"trigger"`
+	Cause         string         `json:"cause,omitempty"`
+	Drop          string         `json:"drop,omitempty"`
+	ConflictEntry *ConflictEntry `json:"conflictEntry,omitempty"`
 }
 
 // WorkSegment is one phase visit's work segment, with its role and outcome.
@@ -656,17 +661,23 @@ type MergeForwardRound struct {
 // for a window whose log holds none, one the reader built at the end of a stretch of work in
 // which the head could conflict with its base, which Built marks (R2).
 type MergeStateRead struct {
-	At           time.Time `json:"at"`
-	ReadAt       time.Time `json:"readAt,omitzero"`
-	Repo         string    `json:"repo"`
-	PullRequest  int       `json:"pullRequest"`
-	HeadSHA      string    `json:"headSha"`
-	RecordedHead string    `json:"recordedHead,omitempty"`
-	Base         string    `json:"base,omitempty"`
-	BaseSHA      string    `json:"baseSha,omitempty"`
-	Mergeable    string    `json:"mergeable,omitempty"`
-	MergeState   string    `json:"mergeState,omitempty"`
-	Built        bool      `json:"built,omitempty"`
+	At          time.Time `json:"at"`
+	ReadAt      time.Time `json:"readAt,omitzero"`
+	Repo        string    `json:"repo"`
+	PullRequest int       `json:"pullRequest"`
+	// Task identifies the native task of a supplied conflict state; empty is the
+	// native unnamed task, not permission to borrow another task's state.
+	Task         string `json:"task,omitempty"`
+	HeadSHA      string `json:"headSha"`
+	RecordedHead string `json:"recordedHead,omitempty"`
+	Base         string `json:"base,omitempty"`
+	BaseSHA      string `json:"baseSha,omitempty"`
+	Mergeable    string `json:"mergeable,omitempty"`
+	MergeState   string `json:"mergeState,omitempty"`
+	Built        bool   `json:"built,omitempty"`
+	// Conflict retains independently matched native decision inputs for this read.
+	// Nil is absent history, not a native unread rollup or unread base rules.
+	Conflict *ConflictRead `json:"conflict,omitempty"`
 }
 
 // The answers GitHub gives a read of a pull request's merge state (MergeStateRead.Mergeable)

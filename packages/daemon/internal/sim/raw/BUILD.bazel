@@ -4,6 +4,7 @@ go_library(
     name = "raw",
     srcs = [
         "build.go",
+        "candidate_profiles.go",
         "carried.go",
         "causes.go",
         "children.go",
@@ -42,6 +43,7 @@ go_test(
     srcs = [
         "build_test.go",
         "buildinputs_test.go",
+        "candidate_profiles_test.go",
         "captured_test.go",
         "entrytree_test.go",
         "git_test.go",

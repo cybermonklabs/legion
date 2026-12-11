@@ -355,3 +355,64 @@ func stretchRecord(t *testing.T) raw.BuildOptions {
 		Daemon: "running", Builds: []raw.ReleaseBuild{{Commit: "958173da0ea4cd03290a1964edf9eb92e6685200"}},
 		Evidence: []string{"synthetic deployment record"}}}}
 }
+
+func TestCandidateReleaseCollectionCarriesAggregatePhaseAndKeepsMember(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, aggregate, fence string
+		generation             bool
+		want                   int
+	}{
+		{"task done is not a tree exit", "implementing", "", false, 2},
+		{"missing aggregate stays fenced out of open carries", "", "", false, 1},
+		{"aggregate done fences the tree", "done", "", false, 0},
+		{"native leave still fences the tree", "implementing", `{"time":"2001-03-05T08:50:00Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-1","status":"backlog"}`, false, 0},
+		{"root generation still fences members", "implementing", "", true, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := &collection{reach: at(t, "2001-03-05T09:00:00Z"),
+				issues: map[string]*issueFacts{"ACME-1": {}, "ACME-2": {}}}
+			digest := strings.Repeat("a", 64)
+			lines := []string{
+				`{"time":"2001-03-05T08:30:00Z","msg":"workflow: phase changed","issue":"ACME-2","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`,
+				fmt.Sprintf(`{"time":"2001-03-05T08:40:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","task":"t1","from":"testing","to":"done","issuePhase":%q,"trigger":"tester_passed","status":"in_progress"}`, row.aggregate),
+			}
+			if row.fence != "" {
+				lines = append(lines, row.fence)
+			}
+			if row.generation {
+				c.issues["ACME-1"].todos = []generationTodo{{at: at(t, "2001-03-05T08:50:00Z")}}
+			}
+			for _, line := range lines {
+				parsed, err := raw.ParseLogLine([]byte(line))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := c.carryPhase([]byte(line), parsed, &digest); err != nil {
+					t.Fatal(err)
+				}
+			}
+			carried, _, _ := c.carriedPhaseLines()
+			if len(carried) != row.want {
+				t.Fatalf("physical carries=%d, want %d: %s", len(carried), row.want, carried)
+			}
+			if row.name == "missing aggregate stays fenced out of open carries" {
+				_, phase, err := raw.ParseCarriedPhaseLine(carried[0])
+				if err != nil || phase.Issue != "ACME-2" {
+					t.Fatalf("missing aggregate carried an incomplete root or dropped the member: %+v, %v", phase, err)
+				}
+				return
+			}
+			for _, line := range carried {
+				_, phase, err := raw.ParseCarriedPhaseLine(line)
+				if err != nil || phase.PhysicalPhase() != raw.PhaseImplementing {
+					t.Fatalf("collector did not preserve an open physical observation: %+v, %v", phase, err)
+				}
+				if phase.Issue == "ACME-1" && (phase.Task != "t1" || phase.To != raw.PhaseDone) {
+					t.Fatalf("collector erased the task transition: %+v", phase)
+				}
+			}
+		})
+	}
+}

@@ -32,6 +32,7 @@ go_binary(
 go_test(
     name = "legion-sim_test",
     srcs = [
+        "candidate_profiles_test.go",
         "collect_test.go",
         "collectlegacy_test.go",
         "collectnative_test.go",

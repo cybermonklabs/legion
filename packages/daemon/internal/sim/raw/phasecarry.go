@@ -22,7 +22,7 @@ func ParseCarriedPhaseLine(content []byte) (SourcedLine, PhaseChanged, error) {
 		return held, PhaseChanged{}, err
 	}
 	phase, ok := line.(PhaseChanged)
-	if !ok || phase.To == PhaseDone {
+	if !ok || phase.PhysicalPhase() == PhaseDone {
 		return held, PhaseChanged{}, fmt.Errorf("carried input is not an open physical phase")
 	}
 	return held, phase, nil
@@ -89,10 +89,24 @@ func (b *traceBuilder) seedCarriedPhases(phases []PhaseChanged) {
 		if entry := iss.entry(); entry.At.After(phase.Time) && entry.At.Before(b.t.start) {
 			continue
 		}
+		if phase.Task != "" {
+			if reason := b.taskEmitterUnread(phase); reason != "" {
+				b.unreadReentry(iss, phase.Time, reason)
+				continue
+			}
+		}
 		iss.initialPhase = &phases[index]
-		iss.observePhase(phase)
-		from, to := foldPhase(phase.From), foldPhase(phase.To)
-		if from == to {
+		physical := phase
+		physical.To = phase.PhysicalPhase()
+		iss.observePhase(physical)
+		if phase.Task != "" {
+			iss.taskMoves = append(iss.taskMoves, taskMoveOf(phase))
+			if proves, _ := b.history.provesStartAt(phase.Time, phase.From, phase.To); proves {
+				iss.taskWork = append(iss.taskWork, phase.Time)
+			}
+		}
+		from, to := foldPhase(phase.From), foldPhase(physical.To)
+		if phase.Task == "" && from == to {
 			iss.ready = append(iss.ready, b.t.start)
 		}
 		if v := iss.openVisit(); v != nil {

@@ -46,6 +46,11 @@ type ruleSpec struct {
 	childrenWaitGivesBack bool
 	personWaitGivesBack   bool
 	rootsOnly             bool
+	// keptPhases is an immutable build's eligibility list, nil for the older
+	// rules above. bindsPastReview additionally needs persisted approval state.
+	keptPhases        []Phase
+	bindsPastReview   bool
+	rootWaitKeepsSlot bool
 }
 
 var (
@@ -80,13 +85,25 @@ var (
 // Each named release is as its own tag ran; every other name, `main` among them, is the daemon's
 // own rule (keptThroughReview).
 func ruleSpecFor(name string) ruleSpec {
-	if name, _, _ = strings.Cut(name, "+"); name == "legion-v19.57.3" {
+	name, _, _ = strings.Cut(name, "+")
+	switch name {
+	case "legion-v19.57.3":
 		return keptToReadyMark
+	case "legion-v26.39.2":
+		return candidateEarlySlots
+	case "legion-v26.108.2":
+		return candidateStepSlots
+	case "legion-v26.112.0", "legion-v26.134.1":
+		return candidateBoundSlots
+	default:
+		return keptThroughReview
 	}
-	return keptThroughReview
 }
 
 func (r ruleSpec) phaseKeepsSlot(p Phase) bool {
+	if r.keptPhases != nil {
+		return slices.Contains(r.keptPhases, p)
+	}
 	if p == PhaseAwaitingPerson && r.personWaitGivesBack {
 		return false
 	}
@@ -178,6 +195,11 @@ type issueTrace struct {
 	handovers []window.RootHandover
 	// initialPhase is the sourced pre-reach observation, not an executable visit transition.
 	initialPhase *PhaseChanged
+	retroLines   []window.RunRetroLine
+	taskMoves    []window.TaskPhaseMove
+	// taskWork proves startedness at a native task move, independently of whether the
+	// aggregate moved. It supplies no anchor before that observation.
+	taskWork []time.Time
 	// named is each tree a daemon line names the issue under, in line order. An entry's
 	// tree can be inferred from Dispatch; only these observations show the daemon's record.
 	named []window.TreeAt
@@ -267,6 +289,8 @@ type slotQuestion struct {
 	what   string
 	phase  Phase
 	answer func(ruleSpec) bool
+	// fact names a missing runtime input, not an unread source predicate.
+	fact   func(ruleSpec) string
 	unread bool
 }
 
@@ -297,6 +321,12 @@ func (r *slotReading) ask(at time.Time, q slotQuestion) bool {
 		if q.phase != "" && c.phases != nil && !slices.Contains(c.phases, q.phase) {
 			reason = "build " + c.name + " in force at " + at.Format(time.RFC3339Nano) + " has no " + string(q.phase) + " phase to answer " + q.what
 			break
+		}
+		if q.fact != nil {
+			if why := q.fact(c.rule); why != "" {
+				reason = c.name + ": " + why
+				break
+			}
 		}
 		if got := q.answer(c.rule); i == 0 {
 			answer = got
@@ -349,6 +379,7 @@ func (r *slotReading) keeps(at time.Time, p Phase) bool {
 	}
 	return r.ask(at, slotQuestion{what: what, phase: p,
 		answer: func(rule ruleSpec) bool { return rule.phaseKeepsSlot(p) && !(member && rule.rootsOnly) },
+		fact:   func(rule ruleSpec) string { return r.candidateSlotFact(at, p, rule) },
 		unread: anySlot.phaseKeepsSlot(p)})
 }
 
@@ -359,6 +390,7 @@ func (r *slotReading) keeps(at time.Time, p Phase) bool {
 func (r *slotReading) keepsStanding(at time.Time, p Phase) bool {
 	return r.ask(at, slotQuestion{what: "whether a slot stays in " + string(p), phase: p,
 		answer: func(rule ruleSpec) bool { return rule.phaseKeepsSlot(p) },
+		fact:   func(rule ruleSpec) string { return r.candidateSlotFact(at, p, rule) },
 		unread: anySlot.phaseKeepsSlot(p)})
 }
 
@@ -384,8 +416,14 @@ func (r *slotReading) givesBack(at time.Time, w window.Wait) bool {
 	case window.WaitHeld:
 		phase = PhaseHeld
 	}
+	excluded := false
 	return r.ask(at, slotQuestion{what: "whether the slot goes back for a " + w.Kind + " wait", phase: phase,
-		answer: func(rule ruleSpec) bool { return givesBackFor(w, rule) }})
+		answer: func(rule ruleSpec) bool { return !excluded && givesBackFor(w, rule) },
+		fact: func(rule ruleSpec) string {
+			var reason string
+			excluded, reason = r.candidateWaitFact(at, w, rule)
+			return reason
+		}})
 }
 
 // forgetSlotUnreads drops the unreadable input of issue for each reason in added, the inputs some
@@ -757,7 +795,7 @@ func (b *traceBuilder) unreadHandoverHistory() {
 func (iss *issueTrace) ownershipHandover(entry *window.Entry, until time.Time) window.RootHandover {
 	handover := window.OwnershipHandover(iss.key, iss.entries, entry, until)
 	if initial := iss.initialPhase; !handover.At.IsZero() && initial != nil &&
-		!initial.Time.Before(handover.At) && !initial.Time.After(until) && iss.ownTreePhase(initial.Tree, initial.To) {
+		!initial.Time.Before(handover.At) && !initial.Time.After(until) && iss.ownTreePhase(initial.Tree, initial.PhysicalPhase()) {
 		return window.RootHandover{}
 	}
 	for _, visit := range iss.visits {
@@ -1243,6 +1281,10 @@ func (b *traceBuilder) onEvent(read readEvent) {
 			}
 			iss.linkedPullRequests[r] = n
 		}
+		if !read.ignored && !read.snapshot && b.matchedNextChangeWrite(iss, ev) {
+			b.history.previous[iss.key] = ev
+			return
+		}
 		b.childFiled(iss, ev)
 		if !b.beforeReach(iss, ev, read) {
 			b.maybeEnter(iss, ev)
@@ -1397,8 +1439,25 @@ func (b *traceBuilder) enter(iss *issueTrace, ev DispatchEvent, at time.Time) {
 	if filed {
 		b.reenter(parent)
 	}
+	memberTree := ""
 	if filed && parent.openVisit() != nil && parent.entry() != nil {
-		tree = parent.entry().TreeAt(at)
+		memberTree = parent.entry().TreeAt(at)
+		if b.history != nil {
+			builds, _, reason := b.history.inForceAt(at, false)
+			if reason == "" && slices.ContainsFunc(builds, func(build buildInForce) bool { return build.rule.lifecycleLiveness }) {
+				live, why := b.storedTreeLiveAt(iss.key, memberTree, at)
+				if why != "" {
+					b.unreadReentry(iss, at, why+"; lifecycle authority/cleanup or queued-root/person-wait facts are missing")
+					return
+				}
+				if !live {
+					memberTree = ""
+				}
+			}
+		}
+	}
+	if memberTree != "" {
+		tree = memberTree
 	} else if hasLegionLabel(ev.Issue.Labels) {
 		tree = iss.key
 	}
@@ -1670,7 +1729,7 @@ func (b *traceBuilder) onLine(line LogLine) {
 	case ProcessEnded:
 		b.turnEnds(l.Claim, at, string(l.By), false)
 	case CheckClosed:
-		b.checkClosed(b.issue(l.Issue), at)
+		b.checkClosed(b.issue(l.Issue), at, l.MergeCommit)
 	case QueueLeftNothingRead:
 		iss := b.issue(l.Issue)
 		iss.queueDrops = append(iss.queueDrops, window.QueueDrop{At: at, Line: l.Msg, Why: l.Why})
@@ -1714,7 +1773,7 @@ func (b *traceBuilder) onLine(line LogLine) {
 		}
 	case ProcessStart, BootStage:
 	case NativeRunObservation:
-		b.numberRun(b.issue(l.Issue), l.Generation, at)
+		b.candidateObservation(b.issue(l.Issue), l)
 	}
 }
 
@@ -1748,6 +1807,12 @@ func (b *traceBuilder) moved(l PhaseChanged) {
 	b.reenter(iss)
 	delete(b.awaitingLeave, iss.key)
 	b.holdWentOn(iss, at, "")
+	taskFrom, taskTo := foldPhase(l.From), foldPhase(l.To)
+	var applies bool
+	l, applies = b.aggregateMove(iss, l)
+	if !applies {
+		return
+	}
 	from, to := foldPhase(l.From), foldPhase(l.To)
 	if !isKnownTrigger(l.Trigger) {
 		b.unplaced("move", l.Issue, "unknown trigger %q on move from %s to %s", l.Trigger, l.From, l.To)
@@ -1790,11 +1855,15 @@ func (b *traceBuilder) moved(l PhaseChanged) {
 			}
 		}
 	}
-	if movesBack(from, to) {
-		if cause, ok := causeOf(l.Trigger, from, to, m.drop); ok {
+	causeFrom, causeTo := from, to
+	if l.Task != "" {
+		causeFrom, causeTo = taskFrom, taskTo
+	}
+	if movesBack(causeFrom, causeTo) {
+		if cause, ok := causeOf(l.Trigger, causeFrom, causeTo, m.drop); ok {
 			m.cause = cause
 		} else {
-			b.unplaced("move", l.Issue, "move back from %s to %s by %s has no cause", from, to, l.Trigger)
+			b.unplaced("move", l.Issue, "move back from %s to %s by %s has no cause", causeFrom, causeTo, l.Trigger)
 		}
 	}
 	out := m
@@ -1962,7 +2031,7 @@ func (b *traceBuilder) left(iss *issueTrace, at time.Time, status string) {
 // close (checkCausedAt). Where that cannot be read, the turn may be the check's and so may end
 // here, or may run on: its end is unknown (window.Turn.EndUnknown) unless the turn's own end line
 // follows (turnEnds), and the trace reports it. A turn every build reads as no check's stays open.
-func (b *traceBuilder) checkClosed(iss *issueTrace, at time.Time) {
+func (b *traceBuilder) checkClosed(iss *issueTrace, at time.Time, merge string) {
 	if iss.openVisit() != nil {
 		return
 	}
@@ -1971,12 +2040,16 @@ func (b *traceBuilder) checkClosed(iss *issueTrace, at time.Time) {
 			continue
 		}
 		claim := iss.turnClaims[open.index]
-		retires, unread := b.history.checkCausedAt(at, claim.Role)
+		turn := &iss.turns[open.index]
+		retires, unread := b.history.checkCausedAtClose(iss.key, turn.Start, at, claim.Role, merge)
+		if retires && unread == "" {
+			unread = b.history.checkClaimHeld(iss.key, at, claim.Role, merge)
+			retires = unread == ""
+		}
 		switch {
 		case unread == "" && retires:
 			b.turnEnds(claim, at, "retired", false)
 		case unread != "":
-			turn := &iss.turns[open.index]
 			turn.EndUnknown = true
 			if _, marked := b.unknownEnds[open]; !marked {
 				b.unknownEnds[open] = window.UnreadableInput{Kind: window.TurnEndInput, Subject: iss.key,
@@ -2908,42 +2981,63 @@ func (b *traceBuilder) workerStart(iss *issueTrace, v *visit) (time.Time, string
 			return s.Start, ""
 		}
 	}
+	since := runFrom(iss, v.enter)
+	var taskStart time.Time
+	if anyStart.provesStart(v.phase, "") {
+		for _, at := range iss.taskWork {
+			if at.Before(since) || !v.exit.IsZero() && !at.Before(v.exit) {
+				continue
+			}
+			if proves, _ := b.history.provesStartAt(at, v.phase, ""); !proves {
+				continue
+			}
+			start := maxTime(v.enter, at)
+			if taskStart.IsZero() || start.Before(taskStart) {
+				taskStart = start
+			}
+		}
+	}
 	// A native move into the visit is work at its own instant, not at an earlier architect turn,
 	// and a phase the visit stands in from the reach on, or leaves with no move into it, is work
 	// from its entry: each only where its run is shown to have started by then, by this visit or
 	// an earlier one of the same run (provesStarted, runFrom). So a move into awaiting_children, or
 	// back out of it, is work only after the run's start shows, and a move out of admitted only
 	// where it is that start.
-	if v.in == nil && !v.before && v.out == nil {
-		return iss.unknownSlotIn(v)
-	}
-	since, unread := runFrom(iss, v.enter), ""
-	var rests []string
-	for i := range iss.visits {
-		u := &iss.visits[i]
-		if !u.enter.Before(since) {
-			proved, reason := b.provesStarted(u)
-			if proved {
-				v.startRests = nil
-				return v.enter, ""
+	if v.in != nil || v.before || v.out != nil {
+		unread := ""
+		var rests []string
+		for i := range iss.visits {
+			u := &iss.visits[i]
+			if !u.enter.Before(since) {
+				proved, reason := b.provesStarted(u)
+				if proved {
+					v.startRests = nil
+					return v.enter, ""
+				}
+				if unread == "" {
+					unread = reason
+				}
+				if reason != "" {
+					rests = append(rests, reason)
+				}
 			}
-			if unread == "" {
-				unread = reason
-			}
-			if reason != "" {
-				rests = append(rests, reason)
+			if u == v {
+				break
 			}
 		}
-		if u == v {
-			break
+		if unread != "" {
+			v.startRests = rests
+			return v.enter, unread
 		}
 	}
-	if unread != "" {
-		v.startRests = rests
-		return v.enter, unread
-	}
+	// A later task observation bounds startedness but cannot erase an earlier
+	// unread start or the work an unknown slot may already have supplied.
+	unknownStart, reason := iss.unknownSlotIn(v)
 	v.startRests = nil
-	return iss.unknownSlotIn(v)
+	if !taskStart.IsZero() && (unknownStart.IsZero() || taskStart.Before(unknownStart)) {
+		return taskStart, ""
+	}
+	return unknownStart, reason
 }
 
 // runFrom is where the run open at at began inside its entry: the entry's own moment, or the last

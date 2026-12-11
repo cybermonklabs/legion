@@ -1041,7 +1041,7 @@ func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead, ending bool
 		r.drawnConflict(iss, &decision, bases, pull)
 	}
 	r.conflicts.add(decision)
-	return r.conflictWork(iss, decision.Conflict, ending, back)
+	return r.conflictWork(iss, read, decision, ending, back)
 }
 
 // cleanBuiltRead identifies a synthesized ambiguous endpoint disproved by its original native git
@@ -1091,12 +1091,15 @@ func (r *run) drawnConflict(iss *issueRun, decision *ConflictDecision, bases *ba
 // shaped by the rule's conflict path. An answer the work already agrees with moves nothing.
 // ending says the read is at the piece's end; back binds a no-worker visit's read
 // to its send-back. It answers whether the work moved.
-func (r *run) conflictWork(iss *issueRun, conflict, ending bool, back *sendBackRead) bool {
-	if conflict {
+func (r *run) conflictWork(iss *issueRun, read *window.MergeStateRead, decision ConflictDecision, ending bool, back *sendBackRead) bool {
+	if r.shaped && r.rule.conflictByBaseRules {
+		return r.frozenConflictReadWork(iss, read, decision, ending, back)
+	}
+	if decision.Conflict {
 		if back != nil {
 			return false // The read agrees with the send-back it belongs to.
 		}
-		return r.addConflictLoop(iss, ending)
+		return r.addConflictLoop(iss, ending, false)
 	}
 	return r.dropConflictLoop(iss, back)
 }

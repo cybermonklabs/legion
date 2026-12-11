@@ -126,11 +126,30 @@ type historicalRule struct {
 	slotLiveness   bool
 	snapshotUnread bool
 	noFormerTree   bool
-	checkRole      Role
-	started        []Phase
-	opens          []Phase
-	slot           *ruleSpec
-	phases         []Phase
+	// treeRunNumbers separates a tree architect's run from its issue's own run
+	// (record.Issue.GenerationOf and TreeRun at 9d1aabcf/4803fa09/fca92741).
+	// taskPhases: the phase line can name a task and the issue's own aggregate phase
+	// (workflow.Engine.arrive's textNamesTask branch, record.issuePhaseOfTasks).
+	// nextChanges: the engine opens a next change of an issue (workflow.StartNextChange).
+	// checkRoleConfigurable: config permits production_check=off and open checks
+	// keep their stored role, so a claim line needs an observed check opening.
+	// severalChecks: one issue can hold several open production checks at once, so a
+	// close retires the checking claim only where no other check of that role is open
+	// (fca92741 workflow/check.go openCheck:67-117, checkClosed:924-949).
+	// postCloseRetro: done leaves may open a retro after close (workflow/retro.go).
+	treeRunNumbers        bool
+	taskPhases            bool
+	nextChanges           bool
+	markedNextChange      bool
+	lifecycleLiveness     bool
+	checkRoleConfigurable bool
+	severalChecks         bool
+	postCloseRetro        bool
+	checkRole             Role
+	started               []Phase
+	opens                 []Phase
+	slot                  *ruleSpec
+	phases                []Phase
 }
 
 // startRule is what a build's own moves say of its run's start: its run stands in each phase of
@@ -151,7 +170,7 @@ func (r startRule) provesStart(from, to Phase) bool {
 	return slices.Contains(r.started, from)
 }
 
-// startRule is rule's: every read build's one move out of admitted goes to planning.
+// startRule is rule's; older profiles default to admitted-to-planning, newer ones name their own first steps.
 func (rule historicalRule) startRule() startRule {
 	if rule.opens == nil {
 		return startRule{started: rule.started, opens: historicalOpens}
@@ -173,13 +192,13 @@ func (r startRule) or(o startRule) startRule {
 	return startRule{started: either(r.started, o.started), opens: either(r.opens, o.opens)}
 }
 
-// Every read build writes its `workflow: phase changed` line in transition alone, out of the
-// issue's phase, which a row of its Table or backwardRows must leave (v20.42.5
-// workflow/engine.go:1537-1538,1581,1606, row :1707-1714). Its one row out of admitted goes to
-// planning (v19.49.1 workflow/table.go:62, e614c109 :59, a4afc224 :62, 8298fc71 :59, v20.42.5
-// :66, v22.16.2 :60), its gate_opened start, so its run stands in the phase each other row leaves
-// only after that start. No read build has awaiting_children (none of its source names it), and
-// none leaves held or awaiting_person by a row. The builds differ in the rows they leave:
+// The v19..v22 and early untagged builds write their phase line in transition alone,
+// out of the issue's phase, which a Table or backwardRows row must leave (v20.42.5
+// workflow/engine.go:1537-1538,1581,1606, row :1707-1714). Their one admitted row starts
+// planning (v19.49.1 workflow/table.go:62, e614c109 :59, a4afc224 :62, 8298fc71 :59,
+// v20.42.5 :66, v22.16.2 :60); none names awaiting_children or step. The frozen v26
+// start and task/aggregate rules are recorded separately in candidate_profiles.go.
+// These older builds differ in the rows they leave:
 //   - v20.25.1, v20.42.5, v22.14.1 and v22.16.2 leave phase.Order alone (v20.42.5
 //     workflow/table.go:66-86, backwardRows :95-108);
 //   - v19.49.1, v19.57.3 and the untagged builds through 8298fc71 but e614c109 leave awaiting_merge
@@ -197,8 +216,8 @@ var (
 // The phase list of each read build's code (the const block of phase/phase.go at the commit). A
 // build answers no question about a phase its code does not have, neither its frozen slot rule
 // (slotReading.ask) nor its start rule (provesStartAt), so a reading of one stays unread: a recorded
-// move into or out of such a phase puts the record's build in doubt. No read build has
-// awaiting_children or step, which only HEAD names.
+// move into or out of such a phase puts the record's build in doubt. The older lists below
+// have no awaiting_children or step; the frozen v26 lists are in candidate_profiles.go.
 //   - phasesWithMergeWait: admitted, awaiting_person, planning through merging, awaiting_merge, done
 //     and held, at e9be5bb3 (:11-30), 9542c6fb (:16-35), 9689e2c5, a4afc224, e54a89b1, 99675809 and
 //     d44d3a69 (:11-28), and d9aee5bf, 39b51494, b0cc910f, d86f8de8, 8109a38d, 571f729b and
@@ -239,7 +258,7 @@ var headStarted = append(slices.Clone(phaseOrder), PhaseStep, "verifying")
 // (headStarted), a production check that starts tester (checkCausedAt), TreeLive reading the
 // lifecycle (record/project.go:2067-2079) and readmit recording the tree the issue left
 // (admit/admit.go:2096).
-var mainRule = historicalRule{checkRole: "tester", started: headStarted, opens: headStarted}
+var mainRule = historicalRule{taskPhases: true, nextChanges: true, checkRole: "tester", started: headStarted, opens: headStarted}
 
 // anyStart is what some read build, or HEAD, says of a run's start: a move it does not prove
 // proves nothing whichever build is in force, so an unread build leaves it undecided only where
@@ -421,6 +440,45 @@ var historicalReleases = map[string]historicalRule{
 	"3bab1a8a7381af585e5a0a54f2fbe0a9851d564e": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, checkRole: "implementer", started: startedWithMergeWait, slot: &keptToDone, phases: phasesWithoutPerson},
 	"356d642dfea1e65c556633e8d7ce95d927739820": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, checkRole: "implementer", started: startedWithMergeWait, phases: phasesWithoutPerson},
 	"8298fc7103233dade49e90a1a2ecc1ac920be64f": {slotLiveness: true, snapshotUnread: true, noFormerTree: true, checkRole: "implementer", started: startedWithMergeWait, phases: phasesWithoutPerson},
+	// 0101acdf: phase/phase.go:16-48; workflow/engine.go arrive:3161-3215,
+	// dispatchIssue:423-579, ReenterChild:940-975; workflow/linger.go:95-269;
+	// workflow/retro.go:124-173; admit/admit.go applySummary:1333-1351 (stale/held
+	// deferral is unmodelled, so snapshotUnread stays true), applyObservation:1536-1582,
+	// orphan:1658-1674, readmit:1767-2004; record/project.go TreeLive:1954-1966;
+	// workflow/adopt.go Adopt:265-283, moveIntoTree:310-341; config/stage3.go:364-379.
+	"0101acdfdd582af9e4ff787b145b7335effe893a": {snapshotUnread: true, lifecycleLiveness: true, checkRole: "tester", checkRoleConfigurable: true, postCloseRetro: true,
+		started: candidateWorkingPhases, opens: candidateWorkingPhases, slot: &candidateEarlySlots, phases: candidatePhases},
+	// 9d1aabcf: phase/phase.go:16-59; workflow/engine.go arrive:3823-3927 (its task/issuePhase
+	// branch at :3920-3925) and next_change.go StartNextChange:64-141;
+	// dispatchIssue:487-671, ReenterChild:1114-1145; workflow/linger.go:107-322;
+	// workflow/retro.go:124-176; admit/admit.go applySummary:1507-1525,
+	// applyObservation:1710-1756, orphan:1832-1848, readmit:1941-2192;
+	// record/project.go TreeLive:2126-2138; record/record.go TreeRun/GenerationOf:455-481;
+	// workflow/line.go issuePhaseOfTasks:267-311; workflow/adopt.go:272-290,317-353;
+	// config/stage3.go:370-385.
+	"9d1aabcf25c5a5a043e67941ccbccdbbfd6d53fb": {snapshotUnread: true, lifecycleLiveness: true, treeRunNumbers: true, taskPhases: true, nextChanges: true,
+		checkRole: "tester", checkRoleConfigurable: true, postCloseRetro: true,
+		started: candidateStepStarts, opens: candidateStepOpens, slot: &candidateStepSlots, phases: candidateStepPhases},
+	// 4803fa09: phase/phase.go:16-59; workflow/engine.go arrive:3934-4060 (its task/issuePhase
+	// branch at :4053-4058) and next_change.go StartNextChange:70-150;
+	// dispatchIssue:487-671, ReenterChild:1114-1145; workflow/linger.go:107-325;
+	// workflow/retro.go:152-201,231-270; admit/admit.go applySummary:1527-1545,
+	// applyObservation:1730-1776, orphan:1852-1868, readmit:1961-2221;
+	// record/project.go TreeLive:2125-2137; record/record.go TreeRun/GenerationOf:460-486;
+	// workflow/adopt.go:272-290,317-353; config/stage3.go:370-385.
+	"4803fa099a4d9cf439f8814daa4d8f76bdf4ff65": {snapshotUnread: true, lifecycleLiveness: true, treeRunNumbers: true, taskPhases: true, nextChanges: true,
+		checkRole: "tester", checkRoleConfigurable: true, postCloseRetro: true,
+		started: candidateStepStarts, opens: candidateStepOpens, slot: &candidateBoundSlots, phases: candidateStepPhases},
+	// fca92741: phase/phase.go:16-59; workflow/engine.go arrive:4150-4276 (its task/issuePhase
+	// branch at :4269-4274) and next_change.go StartNextChange:70-146;
+	// dispatchIssue:502-687, ReenterChild:1159-1197; workflow/linger.go:115-347;
+	// workflow/retro.go:166-215,245-284; admit/admit.go applySummary:1624-1642,
+	// applyObservation:1829-1875, orphan:1951-1967, readmit:2060-2329;
+	// record/project.go TreeLive:2075-2087; record/record.go TreeRun/GenerationOf:484-490,556-561;
+	// workflow/adopt.go:272-290,317-353; config/stage3.go:370-385.
+	"fca92741bccbcdcfc2028e90bc0b89a4b1fe72bf": {snapshotUnread: true, lifecycleLiveness: true, markedNextChange: true, treeRunNumbers: true, taskPhases: true, nextChanges: true,
+		checkRole: "tester", checkRoleConfigurable: true, severalChecks: true, postCloseRetro: true,
+		started: candidateStepStarts, opens: candidateStepOpens, slot: &candidateBoundSlots, phases: candidateStepPhases},
 }
 
 type historicalEvent struct {
@@ -455,6 +513,26 @@ type nativeActivity struct {
 	at            time.Time
 	refutesLinger bool
 	checkCaused   bool
+	retroCaused   bool
+	turnLike      bool
+}
+
+// observedCheckRole is one retained line that bears on a production check's role for an issue:
+// an opening or look with its role, merge and the generation it was opened on; a close with its
+// merge; a line that starts a new run of the issue; and the opening or end of a retro, which
+// runs under the same claim as a check of the implementer (workflow/retro.go retroHoldsRole,
+// whose agent is phase.RoleFor(phase.Retro)).
+type observedCheckRole struct {
+	at         time.Time
+	role       Role
+	merge      string
+	generation uint64
+	closed     bool
+	newRun     bool
+	retroOpen  bool
+	retroEnd   bool
+	retroRun   uint64
+	retroAgent string
 }
 
 // reentryHistory holds look-ahead evidence without another copy of the events.
@@ -508,6 +586,8 @@ type reentryHistory struct {
 	stoppedAnswered map[time.Time]bool
 	stoppedUnread   map[time.Time]bool
 	stoppedReadings []stoppedReading
+	checkRoles      map[string][]observedCheckRole
+	ownWrites       map[string][]NativeRunObservation
 }
 
 // stoppedReading is a reading of a run's start, or of whether a line or open turn is the production
@@ -529,7 +609,8 @@ func newReentryHistory(m RawManifest, parts []window.Part, events map[string][]r
 		settled: make(map[historicalEvent]bool), unsettled: make(map[historicalEvent]string), unappliedLeave: make(map[leaveRef]bool),
 		agreed: make(map[agreedReading]bool), processes: readProcesses(lines), native: make(map[time.Time]bool),
 		started: make(map[time.Time]bool), partStarted: make([]time.Time, len(parts)),
-		stopped: make(map[time.Time]string), stoppedAnswered: make(map[time.Time]bool), stoppedUnread: make(map[time.Time]bool)}
+		stopped: make(map[time.Time]string), stoppedAnswered: make(map[time.Time]bool), stoppedUnread: make(map[time.Time]bool),
+		checkRoles: make(map[string][]observedCheckRole), ownWrites: make(map[string][]NativeRunObservation)}
 	for _, at := range releaseBoots {
 		if !at.IsZero() {
 			h.started[at.UTC()] = true
@@ -614,7 +695,84 @@ func newReentryHistory(m RawManifest, parts []window.Part, events map[string][]r
 		}
 	}
 	everyIssue := func(string) bool { return true }
+	recordCheckRole := func(line LogLine, of func(string) bool) {
+		key := nativeSubject(line)
+		if key == "" || !of(key) {
+			return
+		}
+		seen := observedCheckRole{at: line.Head().Time}
+		switch l := line.(type) {
+		case NativeRunObservation:
+			if l.Write != "" && l.Seq > 0 && l.WriteSeq > 0 {
+				h.ownWrites[key] = append(h.ownWrites[key], l)
+				return
+			}
+			switch l.Msg {
+			case "workflow: production check opened", "workflow: production check look started":
+				seen.role, seen.merge, seen.generation = l.Role, l.MergeCommit, l.CheckGeneration
+			case "workflow: the next change of an issue starts":
+				seen.newRun = true
+			// A retro after the close, or beside the merge, runs under the implementer's
+			// claim (workflow/retro.go retroAgentRole, phase.RoleFor(phase.Retro)), which
+			// the check's close then leaves alone (retroHoldsRole).
+			case "workflow: the retro after the close opened", "workflow: the retro beside the merge opened":
+				seen.retroOpen = true
+				seen.retroRun, seen.retroAgent = l.Run, l.Agent
+			case "workflow: the retro after the close reported", "workflow: the retro beside the merge reported",
+				"workflow: the retro after the close ended at its bound with no report",
+				"workflow: the retro beside the merge ended at its bound with no report",
+				"workflow: a todo ended the open retro after the close",
+				"workflow: the issue's new run ended the open retro of the run before it",
+				"workflow: the merger's return ended the open retro beside the merge":
+				seen.retroEnd = true
+				seen.retroRun, seen.retroAgent = l.Run, l.Agent
+			default:
+				return
+			}
+		case CheckClosed:
+			seen.closed, seen.merge = true, l.MergeCommit
+		case PhaseChanged:
+			if l.From != PhaseAdmitted {
+				return
+			}
+			seen.newRun = true
+		case RootJoined:
+			seen.newRun = true
+		default:
+			return
+		}
+		h.checkRoles[key] = append(h.checkRoles[key], seen)
+	}
+	for _, line := range lines {
+		recordCheckRole(line, everyIssue)
+	}
+	for _, line := range carried {
+		recordCheckRole(line, everyIssue)
+	}
+	for _, line := range carry.lines {
+		recordCheckRole(line, func(key string) bool { return h.scoped[key] })
+	}
+	for key, reads := range events {
+		var previous string
+		for _, read := range reads {
+			ev := read.event
+			if read.ignored || ev.Issue == nil {
+				continue
+			}
+			if ev.Issue.Status == "todo" && OutOfWorkflow(previous) && !daemonWrote(ev.Actor, key) {
+				h.checkRoles[key] = append(h.checkRoles[key], observedCheckRole{at: read.at(), newRun: true})
+			}
+			previous = ev.Issue.Status
+		}
+	}
+	for key := range h.checkRoles {
+		slices.SortStableFunc(h.checkRoles[key], func(a, b observedCheckRole) int { return a.at.Compare(b.at) })
+	}
 	observe := func(line LogLine, of func(string) bool) {
+		if observation, ok := line.(NativeRunObservation); ok && observation.Write != "" &&
+			observation.Seq > 0 && observation.WriteSeq > 0 {
+			return // Matching a status echo starts no work, even after a leave.
+		}
 		if leave, ok := line.(LeftWorkflow); ok {
 			if of(leave.Issue) {
 				h.leaves[leave.Issue] = append(h.leaves[leave.Issue], leave)
@@ -622,8 +780,11 @@ func newReentryHistory(m RawManifest, parts []window.Part, events map[string][]r
 			return
 		}
 		if key := nativeSubject(line); key != "" && of(key) {
-			check := h.checkCaused(line)
-			h.activity[key] = append(h.activity[key], nativeActivity{at: line.Head().Time, refutesLinger: !check && !lingerCaused(line), checkCaused: check})
+			check := h.checkCaused(key, line)
+			retro := h.retroAfterCloseCaused(line)
+			h.activity[key] = append(h.activity[key], nativeActivity{at: line.Head().Time,
+				refutesLinger: !check && !retro && !lingerCaused(line), checkCaused: check, retroCaused: retro,
+				turnLike: isTurnLikeLine(line)})
 		}
 		if pass, ok := line.(PassMovedSlots); ok {
 			for _, grant := range pass.Given {
@@ -1165,7 +1326,7 @@ func (b *traceBuilder) beforeReach(iss *issueTrace, ev DispatchEvent, read readE
 				entry := iss.entry()
 				excusable = entry != nil && entry.TreeAt(ev.At) == iss.key
 			}
-			if activity[i].checkCaused && excusable {
+			if activity[i].checkCaused && excusable || ev.Issue.Status == "done" && activity[i].retroCaused {
 				continue
 			}
 			b.unreadReentry(iss, ev.At, "contrary native activity after the Dispatch exit; the run stays open")
@@ -1177,6 +1338,11 @@ func (b *traceBuilder) beforeReach(iss *issueTrace, ev DispatchEvent, read readE
 					input.Detail += "; the line at " + activity[i].at.Format(time.RFC3339Nano) +
 						" may be the production check's, which cannot be read: " + reason
 				}
+			}
+			if ev.Issue.Status == "done" && activity[i].turnLike && b.history.mayOpenPostCloseRetro(activity[i].at) {
+				input := &b.t.unplaced[len(b.t.unplaced)-1]
+				input.Detail += "; the turn at " + activity[i].at.Format(time.RFC3339Nano) +
+					" may belong to a post-close retro under the build in force"
 			}
 			return true
 		}
@@ -1417,7 +1583,7 @@ func lingerCaused(line LogLine) bool {
 // workflow/check.go:60-123; a4afc224 linger.go:60-66, :317-330, check.go:60-115). A check
 // line saying its issue runs again is not linger activity. An unread or check-free build
 // supplies no role, so its claim lines and check lines cannot establish either bound.
-func (h *reentryHistory) checkCaused(line LogLine) bool {
+func (h *reentryHistory) checkCaused(issue string, line LogLine) bool {
 	var role Role
 	switch l := line.(type) {
 	case CheckClosed:
@@ -1440,8 +1606,148 @@ func (h *reentryHistory) checkCaused(line LogLine) bool {
 	default:
 		return false
 	}
-	caused, _ := h.checkCausedAt(line.Head().Time, role)
+	caused, _ := h.checkCausedAt(issue, line.Head().Time, role)
 	return caused
+}
+
+func isTurnLikeLine(line LogLine) bool {
+	switch line.(type) {
+	case TurnStarted, TurnEnded, Launched, PodStarted, ClaimFailed, StartFailure:
+		return true
+	}
+	return false
+}
+
+func (h *reentryHistory) retroAfterCloseCaused(line LogLine) bool {
+	obs, ok := line.(NativeRunObservation)
+	if !ok || obs.Msg != "workflow: the retro after the close opened" {
+		return false
+	}
+	builds, _, reason := h.inForceAt(obs.Time, h.nativeAt(obs.Time))
+	if reason != "" || len(builds) == 0 {
+		return false
+	}
+	for _, build := range builds {
+		if !build.rule.postCloseRetro {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *reentryHistory) mayOpenPostCloseRetro(at time.Time) bool {
+	builds, _, reason := h.inForceAt(at, h.nativeAt(at))
+	if reason != "" {
+		return false
+	}
+	for _, build := range builds {
+		if build.rule.postCloseRetro {
+			return true
+		}
+	}
+	return false
+}
+
+// observedCheckRoleState reports whether an active check opening or look proves role for issue
+// between from and at (matched), or whether a check of merge explicitly opened with another role
+// (provedDifferent). A close (other than the close itself when atClose is true), a new run, or
+// a differently numbered check opening fences earlier openings.
+func (h *reentryHistory) observedCheckRoleState(issue string, from, at time.Time, role Role, merge string, atClose bool) (matched, provedDifferent bool) {
+	seen := h.checkRoles[issue]
+	for i, opening := range seen {
+		if opening.role == "" || opening.merge == "" || opening.at.After(from) ||
+			merge != "" && opening.merge != merge {
+			continue
+		}
+		valid := true
+		for _, edge := range seen[i+1:] {
+			if edge.at.After(at) {
+				break
+			}
+			if edge.newRun || edge.closed && (edge.merge == "" || edge.merge == opening.merge) &&
+				(!atClose || !edge.at.Equal(at)) ||
+				edge.generation != 0 && opening.generation != 0 && edge.generation != opening.generation {
+				valid = false
+				break
+			}
+		}
+		if !valid {
+			continue
+		}
+		if opening.role == role {
+			matched = true
+		} else if merge != "" && opening.merge == merge {
+			provedDifferent = true
+		}
+	}
+	return matched, provedDifferent
+}
+
+// checkClaimHeld is why the close of the check of merge retires no turn of role, "" where it
+// does: at a build whose close spares a claim an open retro holds, a retained retro of the
+// issue that no retained end closed stands at the close, and the check's role is the retro's
+// agent (workflow/retro.go retroHoldsRole, whose claim is the implementer's); or, at a build
+// where an issue can hold several checks at once, another retained opening of the same role,
+// of another merge, that no retained close ended (fca92741 workflow/check.go:924-949,
+// roleStillChecks). Both read the retained lines alone: a build that keeps one check per issue
+// and a role no retro runs under retire as they did.
+func (h *reentryHistory) checkClaimHeld(issue string, at time.Time, role Role, merge string) string {
+	builds, _, reason := h.inForceAt(at, h.nativeAt(at))
+	if reason != "" {
+		return ""
+	}
+	retro, others := false, false
+	for _, build := range builds {
+		if build.rule.postCloseRetro && role == phaseRole(PhaseRetro) {
+			retro = true
+		}
+		if build.rule.severalChecks {
+			others = true
+		}
+	}
+	if !retro && !others {
+		return ""
+	}
+	type retroIdentity struct {
+		run   uint64
+		agent string
+	}
+	retros, otherOpen := map[retroIdentity]bool{}, map[string]bool{}
+	for _, seen := range h.checkRoles[issue] {
+		if seen.at.After(at) {
+			break
+		}
+		switch {
+		case seen.newRun:
+			clear(retros)
+			clear(otherOpen)
+		case seen.retroOpen:
+			agent, err := claimRefOf(seen.retroAgent)
+			if err == nil && (agent.Issue != issue || agent.Role != role) {
+				continue
+			}
+			retros[retroIdentity{seen.retroRun, seen.retroAgent}] = true
+		case seen.retroEnd:
+			// An ending without both fields identifies no opening. An older
+			// run's end cannot close another run's retro under the same claim.
+			if seen.retroRun != 0 && seen.retroAgent != "" {
+				delete(retros, retroIdentity{seen.retroRun, seen.retroAgent})
+			}
+		case seen.role == role && seen.merge != "" && seen.merge != merge:
+			otherOpen[seen.merge] = true
+		case seen.closed && seen.merge != "":
+			delete(otherOpen, seen.merge)
+		}
+	}
+	switch {
+	case retro && len(retros) > 0:
+		return "a retained retro of " + issue + " stands open at the close, and a check of the " +
+			string(role) + " runs under the retro's own claim"
+	case others && len(otherOpen) > 0:
+		return "another retained production check of the " + string(role) + " of " + issue +
+			" is open at the close, so the close retires no claim"
+	}
+	return ""
 }
 
 // checkCausedAt says whether a line of role at at is the production check's, and why that cannot be
@@ -1457,23 +1763,64 @@ func (h *reentryHistory) checkCaused(line LogLine) bool {
 // v20.42.5:256-268, v22:252-264). HEAD does the same (mainRule): lookStart starts check.Role
 // (workflow/check.go:371) from openCheck's checkRole (:50, :75), the project's production_check
 // (daemon/workflow.go:1620), which config permits only as tester or off (config/stage3.go:370-385).
+// Candidate builds 0101acdf..fca92741 also allow production_check=off and keep an open check's
+// stored role (config/stage3.go:364-379, :370-385), so an observed check opening/look proves either
+// tester or a persisted non-default role while an unproved configured-default role stays unread.
 // Earlier builds hard-code implementer: a4afc224/e54a89b1/9689e2c5/99675809/d44d3a69/
 // d9aee5bf/39b51494/b0cc910f/d86f8de8 workflow/check.go:107; 8109a38d/571f729b/cc5dd886
 // :109; 59214edf/7d025708/3bab1a8a :102; 356d642d/8298fc71 :107. e614c109 has no check.go.
-func (h *reentryHistory) checkCausedAt(at time.Time, role Role) (bool, string) {
+func (h *reentryHistory) checkCausedAt(issue string, at time.Time, role Role) (bool, string) {
+	return h.checkCausedBetween(issue, at, at, role, "", false)
+}
+
+func (h *reentryHistory) checkCausedAtClose(issue string, from, at time.Time, role Role, merge string) (bool, string) {
+	return h.checkCausedBetween(issue, from, at, role, merge, true)
+}
+
+func (h *reentryHistory) checkCausedBetween(issue string, from, at time.Time, role Role, merge string, atClose bool) (bool, string) {
 	builds, _, reason := h.inForceAt(at, h.nativeAt(at))
 	what := "whether a line of the " + string(role) + " is the production check's"
 	if role == "" {
 		what = "whether a production check wrote its line"
 	}
-	answer := func(build buildInForce) bool {
-		return build.rule.checkRole != "" && (role == "" || role == build.rule.checkRole)
+	answer := func(build buildInForce) (bool, string) {
+		if build.rule.checkRole == "" {
+			return false, ""
+		}
+		if role == "" {
+			return true, ""
+		}
+		if build.rule.checkRoleConfigurable {
+			if issue != "" {
+				matched, provedDifferent := h.observedCheckRoleState(issue, from, at, role, merge, atClose)
+				if matched {
+					return true, ""
+				}
+				if provedDifferent {
+					return false, ""
+				}
+			}
+			if role != build.rule.checkRole {
+				return false, ""
+			}
+			return false, "build " + build.name + " allows production_check=off and persists open check roles; no current check opening proves " + string(role)
+		}
+		return role == build.rule.checkRole, ""
 	}
+	var first bool
 	if reason == "" {
-		for _, build := range builds[1:] {
-			if answer(build) != answer(builds[0]) {
-				reason = "candidate builds in force at " + at.Format(time.RFC3339Nano) + " disagree on " + what + ": " + inForceNames(builds)
-				break
+		first, reason = answer(builds[0])
+		if reason == "" {
+			for _, build := range builds[1:] {
+				got, why := answer(build)
+				if why != "" {
+					reason = why
+					break
+				}
+				if got != first {
+					reason = "candidate builds in force at " + at.Format(time.RFC3339Nano) + " disagree on " + what + ": " + inForceNames(builds)
+					break
+				}
 			}
 		}
 	}
@@ -1483,7 +1830,7 @@ func (h *reentryHistory) checkCausedAt(at time.Time, role Role) (bool, string) {
 	}
 	h.answerStopped(at)
 	h.agree("", at, what, distinctBuilds(builds))
-	return answer(builds[0]), ""
+	return first, ""
 }
 
 // buildInForce is one build in force at an instant: its name, its commit or `main` for HEAD, and its
@@ -1681,6 +2028,9 @@ func (h *reentryHistory) agree(issue string, at time.Time, what string, candidat
 }
 
 func (b *traceBuilder) historicalTreeLive(key string, at time.Time, rule historicalRule) (bool, bool) {
+	if rule.lifecycleLiveness {
+		return b.frozenTreeLive(key, at)
+	}
 	if b.history.closed[key] {
 		return false, true
 	}
@@ -2513,6 +2863,9 @@ func (b *traceBuilder) storedTreeSince(iss *issueTrace, tree string, from, until
 // storedTreeLive reads liveness at the recording instant, not the trace's current closed map.
 // These are the same TreeLive distinctions as historicalTreeLive, at the sources in the table.
 func (b *traceBuilder) storedTreeLive(tree string, at time.Time, rule historicalRule) (bool, bool) {
+	if rule.lifecycleLiveness {
+		return b.frozenTreeLive(tree, at)
+	}
 	root := b.t.issues[tree]
 	if root == nil || root.entryAt(at) == nil {
 		return false, false

@@ -33,8 +33,9 @@ func (c *collection) carryPhase(line []byte, parsed raw.LogLine, digest *string)
 	physical, treeExit := false, false
 	switch l := parsed.(type) {
 	case raw.PhaseChanged:
-		issue, tree, physical = l.Issue, l.Tree, l.To != raw.PhaseDone
-		treeExit = l.To == raw.PhaseDone && l.Issue == l.Tree
+		issue, tree = l.Issue, l.Tree
+		physical = l.PhysicalPhase() != "" && l.PhysicalPhase() != raw.PhaseDone
+		treeExit = l.PhysicalPhase() == raw.PhaseDone && l.Issue == l.Tree
 	case raw.LeftWorkflow:
 		issue, treeExit = l.Issue, l.Issue == l.Tree
 	case raw.HoldReleased:

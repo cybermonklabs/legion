@@ -123,11 +123,12 @@ func (p piece) spans() bool { return p.recStart.Before(p.recEnd) }
 // Its moment moves with the work, so a rule that moves the issue's start moves its children's
 // filing and its conflicts with it (R2).
 type mark struct {
-	rec   time.Time
-	child string
-	entry *queueEntry
-	read  *window.MergeStateRead
-	ready bool
+	rec        time.Time
+	child      string
+	entry      *queueEntry
+	read       *window.MergeStateRead
+	phaseEntry *window.PhaseMove
+	ready      bool
 	// pull is the pull request whose opening the fact is (run.readOpenings): under a rule that
 	// binds a slot past the review it ends a binding written before it, and under every rule it
 	// tells the pull requests a stretch of the work opened on the moments the work runs at
@@ -244,6 +245,8 @@ type issueRun struct {
 	// (slotRule.conflictDefersForRound).
 	heldEnd  bool
 	deferred bool
+	// frozenConflicts holds current-PR identity, never a round-end rework timer.
+	frozenConflicts map[raw.PullKey]frozenConflictState
 	// gen is the generation of the running piece: a fact the piece placed is stale once a wait
 	// stops the piece and the generation moves.
 	gen uint64
@@ -1053,15 +1056,15 @@ type gateState struct {
 // shows no registration of holds the gate closed: the daemon reads a step with no row as closed
 // (TreeGate.openBy), and no fact of the record opens it. Where criteriaJoins says so and the
 // deployment gates spec and not criteria (record.JoinsByRegistration), a criteria row the root's
-// architect registered joins those steps from its registration on, as the daemon's own rule reads
-// the steps a tree is gated on (record.TreeSteps); no recorded release joined it
-// (record.RequiredSteps at their tags). The steps are read in the generation at at and from the
-// registrations by then, so a registration after at gates nothing at at.
+// architect registered joins those steps from its registration on, as main and the four
+// frozen v26 policies read them (record.TreeSteps). The v19..v22 policies use the configured
+// steps alone. The steps are read in the generation at at and from registrations by then,
+// so a registration after at gates nothing at at.
 //
 // The rows are those of the root's current generation, the one its last entry at or before at
 // began: a re-admission clears the rows of the generation before it (record.ran). A row stands
 // as its registration left it, then as each daemon line that opens or closes its document
-// leaves it. Where the record of the root holds no such line, as no recorded release wrote one,
+// leaves it. Where the root's record holds no native gate line,
 // a person's verdict on the row's document, at or past the version the row stands at, opens or
 // closes it, as the reader reads the gate of such a record (raw's gateReader). A closed gate's
 // since is the fact that closed it, or the start of its generation where it never stood open in

@@ -133,6 +133,8 @@ type DispatchIssueState struct {
 	Resolved      Priority
 	ShowsResolved bool
 	ResolvedFrom  string
+	// WriteID is the marked status write's UUID on its own event, not an actor guess.
+	WriteID string
 }
 
 // DispatchVerdict is a verdict on a version of an issue's document: its artifact, the document's
@@ -278,6 +280,7 @@ func (e *DispatchEvent) readIssue(raw json.RawMessage) error {
 		Resolved     json.RawMessage `json:"resolved_priority"`
 		PriorityFrom *string         `json:"priority_from"`
 		Claim        json.RawMessage `json:"claim"`
+		WriteID      string          `json:"write_id"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return err
@@ -288,6 +291,7 @@ func (e *DispatchEvent) readIssue(raw json.RawMessage) error {
 	state := &DispatchIssueState{Changed: payload.Changed, Status: *payload.Status, BlockedBy: payload.BlockedBy,
 		Parent: deref(payload.Parent), Rank: deref(payload.Rank), ResolvedFrom: deref(payload.PriorityFrom),
 		LabelsMissing: payload.Labels == nil || isNull(payload.Labels)}
+	state.WriteID = payload.WriteID
 	if payload.Labels != nil {
 		if err := json.Unmarshal(payload.Labels, &state.Labels); err != nil {
 			return err

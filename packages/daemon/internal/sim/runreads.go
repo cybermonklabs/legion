@@ -595,16 +595,21 @@ func (r *run) readHolders() {
 func (r *run) readLine() {
 	for _, iss := range r.lineDirty {
 		r.lineMarked.drop(iss.place)
-		in := false
+		in, waiting := false, ""
 		if r.active.has(iss.place) && (r.due(iss) || iss.worksWithoutSlot() || r.carriedRootQueued(iss)) && r.requireStageAnchor(iss) {
-			waiting, _ := r.heldOf(iss)
-			if waiting == "" && r.requireTreeState(r.treeOf(iss)) {
-				in = !r.treeStopped(r.treeOf(iss))
+			waiting, _ = r.heldOf(iss)
+			// Dispatch rank covers started work released for a link wait too.
+			// Promotion skips its wait only after validating the complete line.
+			returnedWait := r.shaped && r.rule.dispatchRank && waiting == WaitLink && iss.started && !r.carriedRootQueued(iss)
+			if (waiting == "" || returnedWait) && r.requireTreeState(r.treeOf(iss)) {
+				state := r.keptState(iss, waiting)
+				in = !r.treeStopped(r.treeOf(iss)) &&
+					(!returnedWait || r.rule.keepsSlotAt(state) && (!state.Slot || r.rule.givesBack(state)))
 			}
 		}
 		if in {
 			r.lineIn.add(iss.place)
-			r.keptState(iss, "")
+			r.keptState(iss, waiting)
 		} else {
 			r.lineIn.drop(iss.place)
 		}
@@ -623,7 +628,8 @@ func (r *run) readLine() {
 	}
 	r.line = r.line[:0]
 	for iss := range r.each(r.lineIn) {
-		r.line = append(r.line, r.keptState(iss, ""))
+		waiting, _ := r.heldOf(iss)
+		r.line = append(r.line, r.keptState(iss, waiting))
 		r.markLine(len(r.line)-1, iss)
 	}
 	if len(r.lineMarks) > len(r.line) {

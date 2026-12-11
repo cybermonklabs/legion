@@ -132,8 +132,8 @@ func (r *run) accountBindings() {
 // record.HeldForChildren); a child filed after that pass holds nothing of a merge already under
 // way. The window records no root resting on a parent's approval, the other issue that holds
 // it so, and the run reads the hold from the open children alone (assumption 33). Under a rule
-// whose open children hold no acceptance, as under each recorded release, nothing holds the
-// work past the last step.
+// whose open children hold no acceptance, as under the v19..v22 policies, nothing holds
+// the work past the last step. The four frozen v26 policies do hold it.
 func (r *run) retroHold(iss *issueRun) (time.Time, bool) {
 	if !r.shaped || !r.rule.openChildHoldsAcceptance || iss.running || iss.piece == 0 {
 		return time.Time{}, false

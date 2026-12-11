@@ -79,9 +79,22 @@ func (b *traceBuilder) unreadGateHistory() {
 			!entry.At.Before(b.t.start) && !standing.before {
 			continue
 		}
+		gateFrom := entry.At
+		// StartNextChange keeps the approved design; it does not register a new
+		// gate for the issue generation (workflow/next_change.go).
+		for i := len(root.entries) - 1; i >= 0; i-- {
+			e := &root.entries[i]
+			if e.At.After(gateFrom) {
+				continue
+			}
+			gateFrom = e.At
+			if e.Source != window.EntryNativeNextChange {
+				break
+			}
+		}
 		for _, step := range steps {
 			if slices.ContainsFunc(root.gates, func(g window.GateEvent) bool {
-				return g.Kind == "registered" && registeredStep(g) == step && !g.At.Before(entry.At) && !g.At.After(b.t.start)
+				return g.Kind == "registered" && registeredStep(g) == step && !g.At.Before(gateFrom) && !g.At.After(b.t.start)
 			}) {
 				continue
 			}

@@ -89,8 +89,19 @@ type PhaseChanged struct {
 	LineHead
 	Issue, Tree string
 	From, To    Phase
+	Task        string
+	IssuePhase  Phase
 	Trigger     Trigger
 	Status      string
+}
+
+// PhysicalPhase is the issue's aggregate standing, not a task's destination. A task line
+// with no issuePhase leaves that physical fact missing; it never falls back to the task.
+func (l PhaseChanged) PhysicalPhase() Phase {
+	if l.Task != "" {
+		return l.IssuePhase
+	}
+	return l.To
 }
 
 // SlotTaken is an `admission: slot taken` line: the admission pass gave an issue a slot, after
@@ -388,7 +399,7 @@ type GuardKill struct {
 // merge closed, the last line the record holds of that check.
 type CheckClosed struct {
 	LineHead
-	Issue string
+	Issue, MergeCommit string
 }
 
 // DaemonStarted is a `legion daemon started` line: a daemon process of Project finished its boot
@@ -528,14 +539,27 @@ type RootJoined struct {
 	Generation  uint64
 }
 
-// NativeRunObservation is a daemon line of a msg the reader keeps no kind of that names an issue:
-// the trace reads it as native activity of that issue, and reads Generation, the issue's run then,
-// only from the msgs of runGenerationAttrs, else zero. Only the trace's own reading of the raw log
-// makes these (parseTraceLogLine); ParseLogLine, which the collector filters by, never does.
+// NativeRunObservation retains issue-naming native activity that ParseLogLine does not
+// classify. Generation is read only from source-qualified emitters. Other qualifiers
+// keep issue/tree runs, roles, retro identities, check openings and matched status
+// writes distinct; missing or malformed optional facts remain zero, never guessed.
+// Only parseTraceLogLine makes these; the collector's ordinary filter keeps none.
 type NativeRunObservation struct {
 	LineHead
 	Issue, Tree string
 	Generation  uint64
+	// Op and Role qualify a newer outbox supervise row's current generation:
+	// a root architect start can name the tree run instead of the issue run.
+	// Run carries openRetroOn's issue run; NextGeneration carries StartNextChange's.
+	Op              string
+	Role            Role
+	Run             uint64
+	NextGeneration  uint64
+	MergeCommit     string
+	CheckGeneration uint64
+	Agent           string
+	Write           string
+	Seq, WriteSeq   int64
 }
 
 // runGenerationAttrs is each unkept msg whose attribute, read in the source that writes it, is
@@ -648,6 +672,42 @@ func parseLogLine(line []byte, observe bool) (LogLine, error) {
 		if tree, ok := raw["tree"]; ok && json.Unmarshal(tree, &observation.Tree) != nil {
 			observation.Tree = ""
 		}
+		// Missing or wrongly typed qualifiers are retained as missing facts, never
+		// a reason to drop this issue's native activity.
+		optional := func(key string, target any) {
+			if value, present := raw[key]; present {
+				_ = json.Unmarshal(value, target)
+			}
+		}
+		switch msg {
+		case "outbox supervise row serves an earlier generation; finished without acting":
+			optional("op", &observation.Op)
+			optional("role", &observation.Role)
+		case "workflow: production check opened", "workflow: production check look started":
+			optional("role", &observation.Role)
+			optional("mergeCommit", &observation.MergeCommit)
+			if msg == "workflow: production check opened" {
+				optional("generation", &observation.CheckGeneration)
+			}
+		case "workflow: the next change of an issue starts":
+			optional("generation", &observation.NextGeneration)
+		case "workflow: the event of a next change's own todo write moves nothing":
+			optional("write", &observation.Write)
+			optional("seq", &observation.Seq)
+			optional("write_seq", &observation.WriteSeq)
+		case "workflow: a listing of a next change's own todo write past its matched event moves nothing":
+			optional("write", &observation.Write)
+			optional("seq", &observation.Seq)
+			optional("matched_seq", &observation.WriteSeq)
+		default:
+			if strings.HasPrefix(msg, "workflow: the retro ") ||
+				msg == "workflow: a todo ended the open retro after the close" ||
+				msg == "workflow: the issue's new run ended the open retro of the run before it" ||
+				msg == "workflow: the merger's return ended the open retro beside the merge" {
+				optional("run", &observation.Run)
+				optional("agent", &observation.Agent)
+			}
+		}
 		if name, ok := runGenerationAttrs[msg]; ok && json.Unmarshal(raw[name], &observation.Generation) != nil {
 			observation.Generation = 0
 		}
@@ -675,7 +735,7 @@ type logKind struct {
 var logKinds = []logKind{
 	{msg: "workflow: phase changed", read: func(h LineHead, a *lineAttrs) LogLine {
 		return PhaseChanged{LineHead: h, Issue: a.str("issue"), Tree: a.str("tree"), From: Phase(a.str("from")), To: Phase(a.str("to")),
-			Trigger: Trigger(a.str("trigger")), Status: a.str("status")}
+			Task: a.optionalStr("task"), IssuePhase: Phase(a.optionalStr("issuePhase")), Trigger: Trigger(a.str("trigger")), Status: a.str("status")}
 	}},
 	{msg: "workflow: a parent waits on its open children", read: func(h LineHead, a *lineAttrs) LogLine {
 		return PhaseChanged{LineHead: h, Issue: a.str("issue"), Tree: a.str("tree"), From: Phase(a.str("from")), To: PhaseAwaitingChildren,
@@ -781,7 +841,7 @@ var logKinds = []logKind{
 		return GuardKill{LineHead: h, Issue: a.str("issue"), Claim: a.claim("role"), PID: a.count("pid"), Cause: a.optionalStr("cause")}
 	}},
 	{msg: "workflow: production check closed", read: func(h LineHead, a *lineAttrs) LogLine {
-		return CheckClosed{LineHead: h, Issue: a.str("issue")}
+		return CheckClosed{LineHead: h, Issue: a.str("issue"), MergeCommit: a.optionalStr("mergeCommit")}
 	}},
 	{msg: "legion daemon started", read: func(h LineHead, a *lineAttrs) LogLine {
 		return DaemonStarted{LineHead: h, Project: a.str("project"), AdmissionCap: a.count("admissionCap")}

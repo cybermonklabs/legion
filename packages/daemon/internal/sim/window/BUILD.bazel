@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "window",
     srcs = [
+        "candidate_profiles.go",
         "decode.go",
         "doc.go",
         "io.go",

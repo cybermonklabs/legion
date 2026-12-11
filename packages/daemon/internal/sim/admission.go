@@ -72,8 +72,8 @@ const (
 	// slot, in place of each start the child holds, of planning through accepting
 	// (record.OpenChildHolds), whatever the parent's design gate reads; the parent comes back as
 	// the step its return takes (admit's childrenWaits, record's StartedParents and ReturnStep).
-	// An open child of a parent at admitted holds its first worker phase alone under this rule
-	// as under every recorded release's (run.firstPhaseHold).
+	// At admitted, an open child holds the first worker phase, as under the frozen
+	// policies too (run.firstPhaseHold).
 	// No other wait stops a phase. A blocked_by link stops none under any rule: the issue whose
 	// slot that wait frees "goes on working and keeps its place in the line" (admit's
 	// releaseSlotsForWaits). An ask stops none either: the daemon moves the issue into
@@ -107,18 +107,18 @@ const (
 	// the tree's design gate waits on, where the deployment gates spec and not criteria
 	// (record.TreeSteps and JoinsByRegistration, which record.TreeGate.Required reads), so a
 	// person's approval of that document holds the tree's first worker phases as the spec's
-	// does. No recorded release read it: each gated a tree on the deployment's steps alone
-	// (record.RequiredSteps at its tag).
+	// does. The four frozen v26 policies also join registered criteria; the v19..v22
+	// policies gate on the deployment's steps alone.
 	alwaysCriteriaJoinsGate = true
 	// alwaysReadmissionReleasesTree: the re-admission of a tree's own root gives back every slot
 	// an issue of its tree holds and clears the mark of each release for a wait of it (admit's
 	// releaseTreeSlots, from readmit, since #5303). That finds something only where a pause of the
 	// project held the passes that would have given those slots back while the tree stood
-	// stopped. No recorded release did: release 22.14.1 paused a project and left such a tree
-	// holding its old slots (run.releaseReadmittedTree).
+	// stopped. The four frozen v26 policies do this too; release 22.14.1 instead
+	// leaves the stopped tree holding its old slots (run.releaseReadmittedTree).
 	alwaysReadmissionReleasesTree = true
-	// alwaysVerifyingChildClosed: record.ChildOpen at main excludes a child in verifying,
-	// because its work has merged and only its close waits. No recorded release did so.
+	// alwaysVerifyingChildClosed: record.ChildOpen excludes a child in verifying,
+	// as do the frozen v26.108.2 and later policies: its work merged and only its close waits.
 	alwaysVerifyingChildClosed = true
 )
 
@@ -135,10 +135,9 @@ func pastReviewSlotPhase(at phase.Phase) bool {
 // record.Issue.StartsNow).
 const priorityP0 = "P0"
 
-// The names of the priority rules the recorded releases and the daemon ran their line in: the
-// recorded releases banded no priority, and ordered the work that came back first and the
-// rest by the board's rank (`rank`); the daemon's line bands by the priority admission reads
-// before that order (`priority-first`).
+// The simulator's board-rank and priority-banded line orders. The v19..v22 frozen
+// policies use rank; the first three v26 policies use priority-first. The frozen
+// v26.134.1 policy reads retained Dispatch rank decisions instead.
 const (
 	lineByRank          = "rank"
 	lineByPriorityFirst = "priority-first"
@@ -180,8 +179,8 @@ type slotRule struct {
 	// the work under way: where it does, the parent moves out of its phase and what is left of
 	// its work starts again from where it stopped when it comes back. It is also what makes an
 	// open child hold a parent whose phases have started at all: under a rule where it stops
-	// none, as under each recorded release, an open child holds only the first worker phase of
-	// a parent standing at admitted (run.holdsStarted). A wait on a link stops the work of no
+	// none, as under the v19..v22 policies, an open child holds only the first worker
+	// phase of a parent standing at admitted (run.holdsStarted). A wait on a link stops the work of no
 	// rule (alwaysChildrenWaitStopsPhase). A genuine wait on a person runs as an explicit
 	// awaiting_person piece, not as a generic hold of a standing ask.
 	childrenWaitStopsPhase bool
@@ -195,7 +194,7 @@ type slotRule struct {
 	// of the two the window's own moves were recorded under.
 	openChildHoldsAcceptance bool
 	// verifyingChildClosed says a child whose work merged and whose close waits no longer
-	// holds its parent (record.ChildOpen at main, unlike the recorded releases).
+	// holds its parent (record.ChildOpen at main and the later frozen v26 policies).
 	verifyingChildClosed bool
 	// conflict is what a head that conflicts with its base does under the rule. The run reads
 	// the moves the record shows, so the field says which path those moves were recorded under.
@@ -217,6 +216,23 @@ type slotRule struct {
 	retroAfterClose        bool
 	retroBesideMerge       bool
 	conflictDefersForRound bool
+	// retroByRun reads the persisted line of each recorded run, rather than treating a
+	// release's default for new runs as a fact about carried and legacy runs.
+	retroByRun bool
+	// dispatchRank requires an independently retained native rank state at a pass.
+	// An absent state is not the explicit no-route fallback.
+	dispatchRank bool
+	// conflictDefersRunningChecks says a conflict read with checks still running
+	// defers a merge-forward request (fca92741 classify/decisions.go:1578-1602).
+	conflictDefersRunningChecks bool
+	// conflictByBaseRules reads the frozen ConflictNeedsMerge predicate, including
+	// its earlier merging, technical-review and merge-next branches.
+	conflictByBaseRules bool
+	// acceptanceMergeByLastStep selects C/D's trailing LineSteps predicate.
+	// A/B instead ask whether the first accepting is immediately followed by retro.
+	acceptanceMergeByLastStep bool
+	// conflictTaskPlacement reads B/C/D's task rank; A reads phase positions.
+	conflictTaskPlacement bool
 	// readmissionReleasesTree says whether the re-admission of a tree's own root while the
 	// project is paused gives back every slot of its tree at once, rather than leaving the tree
 	// to come back holding them (run.releaseReadmittedTree).
@@ -359,20 +375,29 @@ func (r slotRule) offerLine(p Pass, capped, urgent int, decision Decision) Decis
 	return decision
 }
 
-// recordedChoices is the choices of the rule's own record that the loop does not act on: an
-// open child holding the issue's acceptance, the path a head that conflicts with its base
-// takes, a close opening the retro after it, the retro running beside the merge, and a conflict
-// in testing or reviewing leaving the round to go on. The run plays the phase moves the record
-// shows, so each of these says which choice that record was written under, and a run's output
-// names them (R3).
+// recordedChoices reports the work-shaping choices of the selected policy: child
+// acceptance holds, conflict path and round/check deferral, retro after close and
+// beside merge (including per-run selection), and the rank source. The run applies
+// those choices to retained work and inputs; the output names them for the reader (R3).
 func (r slotRule) recordedChoices() []RecordedChoice {
-	return []RecordedChoice{
+	retroBeside := strconv.FormatBool(r.retroBesideMerge)
+	if r.retroByRun {
+		retroBeside = "per-run"
+	}
+	choices := []RecordedChoice{
 		{Choice: "openChildHoldsAcceptance", Value: strconv.FormatBool(r.openChildHoldsAcceptance)},
 		{Choice: "conflictPath", Value: string(r.conflict)},
 		{Choice: "retroAfterClose", Value: strconv.FormatBool(r.retroAfterClose)},
-		{Choice: "retroBesideMerge", Value: strconv.FormatBool(r.retroBesideMerge)},
+		{Choice: "retroBesideMerge", Value: retroBeside},
 		{Choice: "conflictDefersForRound", Value: strconv.FormatBool(r.conflictDefersForRound)},
 	}
+	if r.conflictDefersRunningChecks {
+		choices = append(choices, RecordedChoice{Choice: "conflictDefersRunningChecks", Value: "true"})
+	}
+	if r.dispatchRank {
+		choices = append(choices, RecordedChoice{Choice: "rankSource", Value: "dispatch-decision"})
+	}
+	return choices
 }
 
 // NextDeadline is the earliest moment at which a signal r sets a limit on would next cross it
@@ -496,8 +521,8 @@ func signalPassKind(kind PassKind) signals.PassKind {
 
 // everyWorkflowPhase is every phase an issue the daemon had started stood in until it was done
 // under release 19.57.3: the phases a rule that keeps a started issue's slot through the whole
-// of its work keeps one in. The phase `step`, which the daemon's own rule keeps a slot in today,
-// came after each of the recorded releases.
+// of its work keeps one in. The phase step came after the v19..v22 policies;
+// frozen v26.108.2 and later policies keep a slot in it.
 func everyWorkflowPhase() []phase.Phase {
 	return []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.Planning, phase.Implementing,
 		phase.Testing, phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging, phase.Held}
@@ -614,7 +639,7 @@ func windowThreeRule() slotRule {
 // first and the rest by rank, banded by the priority the daemon's line always bands by) is the
 // rule's own line order, `priority-first`: a run orders its line by the priority rule it
 // names, and a forecast of a window under the rule its daemon ran takes that order from the
-// rule itself (LineOrder). The recorded releases banded no priority, so their order is `rank`.
+// rule itself (LineOrder). The v19..v22 frozen policies instead use rank.
 func mainRuleFrom(main record.SlotRule) slotRule {
 	return slotRule{
 		name:                     main.Name,
@@ -789,6 +814,10 @@ func init() {
 			doc:  "release 22.14.1: those slot choices, and a conflicting head whose implementer merges the base forward at once in every phase",
 			read: windowThreeRule,
 		},
+		{doc: "release 26.39.2: priority and P0 admission, children-first work, slots through review without step", read: candidateThirtyNineRule},
+		{doc: "release 26.108.2: step slots, merged children no longer holding their parents, retro before merge", read: candidateHundredEightRule},
+		{doc: "release 26.112.0: approval-bound past-review slots and the recorded run's own retro line", read: candidateHundredTwelveRule},
+		{doc: "release 26.134.1: approval-bound slots, per-run retro line, running-check conflict deferral and retained Dispatch rank decisions", read: candidateHundredThirtyFourRule},
 		{
 			doc:  "the daemon's own rule, read from the value the daemon is built with (record.MainRule)",
 			read: func() slotRule { return mainRuleFrom(record.MainRule) },

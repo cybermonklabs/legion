@@ -108,7 +108,21 @@ func (b *traceBuilder) readHistoryLine(line LogLine) {
 		if !ok {
 			return
 		}
-		iss.observePhase(l)
+		if l.Task != "" {
+			// The carry keeps the task's own transition and the issue's aggregate phase
+			// apart, as the reach does (traceBuilder.aggregateMove). A carried line's own
+			// from/to still answer whether the task's move proves the run had started.
+			if reason := b.taskEmitterUnread(l); reason != "" {
+				b.unreadReentry(iss, at, reason)
+				return
+			}
+			iss.taskMoves = append(iss.taskMoves, taskMoveOf(l))
+			aggregate := l
+			aggregate.To = l.IssuePhase
+			iss.observePhase(aggregate)
+		} else {
+			iss.observePhase(l)
+		}
 		if proves, _ := b.history.provesStartAt(at, l.From, l.To); proves {
 			iss.carriedWork = append(iss.carriedWork, at)
 		}
@@ -120,7 +134,7 @@ func (b *traceBuilder) readHistoryLine(line LogLine) {
 		}
 	case NativeRunObservation:
 		if iss, ok := scoped(l.Issue); ok {
-			b.numberRun(iss, l.Generation, at)
+			b.candidateObservation(iss, l)
 		}
 	case WaitsForChildren:
 		iss, ok := scoped(l.Issue)
