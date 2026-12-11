@@ -112,11 +112,10 @@ func makeTestPasskeyLink(t *testing.T, database *Store, email string) [32]byte {
 func enrollTestPasskey(t *testing.T, database *Store, passkeys *PgPasskeys, email string, credential PasskeyCredential) int64 {
 	t.Helper()
 	hash := makeTestPasskeyLink(t, database, email)
-	ceremony := UsedCeremony{Challenge: randomDatabaseSuffix(t), Expires: databaseNow(t, database.Pool).Add(5 * time.Minute)}
 	var generation int64
 	passkeyTransaction(t, database, func(tx pgx.Tx) error {
 		var err error
-		generation, err = passkeys.EnrollTx(t.Context(), tx, ceremony, hash, email, credential)
+		generation, err = passkeys.EnrollTx(t.Context(), tx, hash, email, credential)
 		return err
 	})
 	return generation
@@ -178,19 +177,18 @@ func TestPasskeyEnrollmentRollsBackAndSpendsItsLinkOnce(t *testing.T) {
 	const email = "person@example.com"
 	hash := makeTestPasskeyLink(t, database, email)
 	credential := testPasskeyCredential("enrolled")
-	ceremony := UsedCeremony{Challenge: "enrollment", Expires: databaseNow(t, database.Pool).Add(5 * time.Minute)}
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.Background())
-	if _, err := passkeys.EnrollTx(t.Context(), tx, ceremony, hash, email, credential); err != nil {
+	if _, err := passkeys.EnrollTx(t.Context(), tx, hash, email, credential); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"passkeys", "passkey_accounts", "passkey_ceremonies", "user_sessions"} {
+	for _, table := range []string{"passkeys", "passkey_accounts", "user_sessions"} {
 		var rows int
 		if err := database.Pool.QueryRow(t.Context(), `select count(*) from `+table).Scan(&rows); err != nil || rows != 0 {
 			t.Fatalf("rolled-back %s: %d rows (%v), want none", table, rows, err)
@@ -201,23 +199,17 @@ func TestPasskeyEnrollmentRollsBackAndSpendsItsLinkOnce(t *testing.T) {
 		t.Fatalf("rolled-back link: %+v (%v), want usable", link, err)
 	}
 	passkeyTransaction(t, database, func(tx pgx.Tx) error {
-		_, err := passkeys.EnrollTx(t.Context(), tx, ceremony, hash, email, credential)
+		_, err := passkeys.EnrollTx(t.Context(), tx, hash, email, credential)
 		return err
 	})
-	assertRefused := func(c UsedCeremony, want error) {
-		t.Helper()
-		tx, err := database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(context.Background())
-		_, err = passkeys.EnrollTx(t.Context(), tx, c, hash, email, testPasskeyCredential("second"))
-		if !errors.Is(err, want) {
-			t.Fatalf("second enrollment: %v, want %v", err, want)
-		}
+	secondTx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
 	}
-	assertRefused(ceremony, ErrPasskeyCeremonyUsed)
-	assertRefused(UsedCeremony{Challenge: "another enrollment", Expires: ceremony.Expires}, ErrInvitationUsed)
+	defer secondTx.Rollback(context.Background())
+	if _, err := passkeys.EnrollTx(t.Context(), secondTx, hash, email, testPasskeyCredential("second")); !errors.Is(err, ErrInvitationUsed) {
+		t.Fatalf("second enrollment: %v, want %v", err, ErrInvitationUsed)
+	}
 	if account, err := passkeys.Account(t.Context(), email); err != nil || len(account.Credentials) != 1 ||
 		!reflect.DeepEqual(account.UserHandle, credential.UserHandle) || !account.Confirmed {
 		t.Fatalf("enrolled account: %+v (%v), want one key and its confirmed handle", account, err)
@@ -428,8 +420,7 @@ func TestEndingAPasskeySignInRevokesOnlyOnceAndKeepsTheHandle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.Background())
-	if _, err := passkeys.EnrollTx(t.Context(), tx, UsedCeremony{Challenge: "another handle",
-		Expires: databaseNow(t, database.Pool).Add(5 * time.Minute)}, hash, email, moved); !errors.Is(err, ErrEnrollmentSuperseded) {
+	if _, err := passkeys.EnrollTx(t.Context(), tx, hash, email, moved); !errors.Is(err, ErrEnrollmentSuperseded) {
 		t.Fatalf("different account handle: %v, want enrollment superseded", err)
 	}
 }
@@ -561,7 +552,6 @@ func TestPasskeyDeletionLocksAnAddressBeforeItsFirstEnrollment(t *testing.T) {
 	passkeys := NewPgPasskeys(database.Pool)
 	const email = "first@example.com"
 	hash := makeTestPasskeyLink(t, database, email)
-	ceremony := UsedCeremony{Challenge: "first enrollment", Expires: databaseNow(t, database.Pool).Add(5 * time.Minute)}
 	deleting, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -578,7 +568,7 @@ func TestPasskeyDeletionLocksAnAddressBeforeItsFirstEnrollment(t *testing.T) {
 	enrollingPID, deletingPID := int(enrolling.Conn().PgConn().PID()), int(deleting.Conn().PgConn().PID())
 	results := make(chan error, 1)
 	go func() {
-		_, err := passkeys.EnrollTx(t.Context(), enrolling, ceremony, hash, email, testPasskeyCredential("first"))
+		_, err := passkeys.EnrollTx(t.Context(), enrolling, hash, email, testPasskeyCredential("first"))
 		if err == nil {
 			err = enrolling.Commit(t.Context())
 		}

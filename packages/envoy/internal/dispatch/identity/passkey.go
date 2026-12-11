@@ -247,14 +247,18 @@ func (p *Passkeys) BeginEnrollment(ctx context.Context, origin, token string) (E
 	}, nil
 }
 
-// FinishEnrollment verifies the browser's answer, then settles the invited member, consumes the
-// ceremony and link, stores the credential and captures the session generation in one transaction.
+// FinishEnrollment consumes the ceremony before verification, then verifies the browser's answer,
+// settles the invited member, spends the link, stores the credential and captures the session
+// generation in one transaction.
 func (p *Passkeys) FinishEnrollment(ctx context.Context, origin string, ceremony PasskeyCeremony, body io.Reader) (string, int64, error) {
 	if !ceremony.Enrollment || ceremony.Expired(time.Now()) || len(ceremony.LinkHash) != sha256.Size || len(ceremony.UserHandle) != passkeyUserHandleBytes {
 		return "", 0, ErrPasskeyCeremonyExpired
 	}
 	party, err := p.relyingParty(origin)
 	if err != nil {
+		return "", 0, err
+	}
+	if err := p.store.UseCeremony(ctx, ceremony.used()); err != nil {
 		return "", 0, err
 	}
 	if ceremony.Origin != origin {
@@ -277,7 +281,7 @@ func (p *Passkeys) FinishEnrollment(ctx context.Context, origin string, ceremony
 	var generation int64
 	err = p.signIns.SignInPasskey(ctx, ceremony.Email, func(tx pgx.Tx) error {
 		var err error
-		generation, err = p.store.EnrollTx(ctx, tx, ceremony.used(), hash, ceremony.Email, storedCredential(*credential, user.handle))
+		generation, err = p.store.EnrollTx(ctx, tx, hash, ceremony.Email, storedCredential(*credential, user.handle))
 		return err
 	})
 	if err != nil {

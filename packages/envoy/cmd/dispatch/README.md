@@ -8741,7 +8741,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/auth/passkey/register/finish` (POST; ceremony cookie), body the browser's `PublicKeyCredential.toJSON()` from `create`
 
-  Verify the challenge, origin, relying party and user verification; enroll the passkey, spend the link and sign the member in.
+  Consume the challenge, verify the origin, relying party and user verification; enroll the passkey, spend the link and sign the member in.
   Answer `200 {login}` and the ordinary session cookie at the generation captured by the finish.
 
 - `/auth/passkey/login/begin` (POST; none), body `{}` or empty

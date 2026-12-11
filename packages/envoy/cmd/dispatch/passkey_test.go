@@ -442,8 +442,12 @@ func TestAPasskeyLinkStopsOnceTheEmailIsNoLongerInvited(t *testing.T) {
 				begin, ceremony := beginPasskey(t, h.process, passkeyOrigin, "register", enrollmentBody(t, link))
 				invitation.withdraw(t, h, email)
 				device := newVirtualAuthenticator(t, passkeyHost(passkeyOrigin), passkeyOrigin)
-				requirePasskeyRefusal(t, finishPasskey(t, h.process, passkeyOrigin, "register", device.register(t, begin.body), ceremony),
+				answer := device.register(t, begin.body)
+				requirePasskeyRefusal(t, finishPasskey(t, h.process, passkeyOrigin, "register", answer, ceremony),
 					http.StatusForbidden, "INVITATION_NOT_LISTED")
+				h.requireNothingEnrolled(t, email, link)
+				requirePasskeyRefusal(t, finishPasskey(t, h.process, passkeyOrigin, "register", answer, ceremony),
+					http.StatusBadRequest, "CEREMONY_EXPIRED")
 				h.requireNothingEnrolled(t, email, link)
 			})
 		})
@@ -803,6 +807,12 @@ func TestAPasskeyWithoutUserVerificationIsRefused(t *testing.T) {
 		requirePasskeyRefusal(t, finishPasskey(t, h.process, passkeyOrigin, "register", device.register(t, begin.body), ceremony),
 			http.StatusBadRequest, "PASSKEY_REFUSED")
 		h.requireNothingEnrolled(t, email, link)
+		device.verified = true
+		requirePasskeyRefusal(t, finishPasskey(t, h.process, passkeyOrigin, "register", device.register(t, begin.body), ceremony),
+			http.StatusBadRequest, "CEREMONY_EXPIRED")
+		h.requireNothingEnrolled(t, email, link)
+		_, session := h.enroll(t, email, link, passkeyOrigin)
+		h.requireMember(t, session, email, "limited")
 	})
 
 	t.Run("sign-in", func(t *testing.T) {

@@ -305,3 +305,90 @@ func TestWorkspacePasskeyAddressesComeOnlyFromTheDomainRule(t *testing.T) {
 		}
 	}
 }
+
+type passkeySignInsFunc func(context.Context, string, func(pgx.Tx) error) error
+
+func (f passkeySignInsFunc) SignInPasskey(ctx context.Context, email string, write func(pgx.Tx) error) error {
+	return f(ctx, email, write)
+}
+
+type unreadPasskeyBody struct {
+	reads int
+}
+
+func (b *unreadPasskeyBody) Read([]byte) (int, error) {
+	b.reads++
+	return 0, errors.New("the ceremony body was read after UseCeremony failed")
+}
+
+func TestFinishEnrollmentFailsClosedOnCeremonyConsumeError(t *testing.T) {
+	t.Parallel()
+	const origin = "https://dispatch.example"
+	for _, row := range []struct {
+		name  string
+		setup func(t *testing.T, database *store.Store) context.Context
+		want  error
+	}{
+		{
+			name: "cancelled_context",
+			setup: func(t *testing.T, _ *store.Store) context.Context {
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				return ctx
+			},
+			want: context.Canceled,
+		},
+		{
+			name: "closed_pool",
+			setup: func(t *testing.T, database *store.Store) context.Context {
+				database.Pool.Close()
+				return t.Context()
+			},
+		},
+		{
+			name: "write_error",
+			setup: func(t *testing.T, database *store.Store) context.Context {
+				if _, err := database.Pool.Exec(t.Context(), `drop table passkey_ceremonies`); err != nil {
+					t.Fatal(err)
+				}
+				return t.Context()
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			signInCalls := 0
+			p, err := NewPasskeys([]string{origin}, store.NewPgPasskeys(database.Pool), passkeySignInsFunc(func(context.Context, string, func(pgx.Tx) error) error {
+				signInCalls++
+				return errors.New("SignInPasskey must not be called after a UseCeremony error")
+			}), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ceremony PasskeyCeremony
+			ceremony.Origin = origin
+			ceremony.Enrollment = true
+			ceremony.Session.Challenge = "enrollment-consume-" + row.name
+			ceremony.Session.Expires = time.Now().Add(time.Hour)
+			ceremony.LinkHash = make([]byte, sha256.Size)
+			ceremony.UserHandle = make([]byte, passkeyUserHandleBytes)
+			ceremony.Email = "person@outside.example"
+			ctx := row.setup(t, database)
+			body := &unreadPasskeyBody{}
+			login, generation, err := p.FinishEnrollment(ctx, origin, ceremony, body)
+			if err == nil {
+				t.Fatal("FinishEnrollment returned nil error after a UseCeremony persistence error")
+			}
+			if row.want != nil && !errors.Is(err, row.want) {
+				t.Fatalf("FinishEnrollment error = %v, want %v", err, row.want)
+			}
+			if errors.Is(err, ErrPasskeyRefused) || errors.Is(err, ErrPasskeyCeremonyExpired) || errors.Is(err, store.ErrPasskeyCeremonyUsed) {
+				t.Fatalf("FinishEnrollment masked persistence error as refusal: %v", err)
+			}
+			if login != "" || generation != 0 || body.reads != 0 || signInCalls != 0 {
+				t.Fatalf("FinishEnrollment = (%q, %d), body reads %d, SignInPasskey calls %d; want empty login, generation 0, 0 reads and 0 settlement calls",
+					login, generation, body.reads, signInCalls)
+			}
+		})
+	}
+}

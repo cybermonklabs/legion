@@ -98,8 +98,8 @@ type UsedCeremony struct {
 
 // useCeremonyTx retains each challenge's hash until a minute after expiry. The margin keeps a
 // database clock ahead of a process from freeing a challenge while its cookie still verifies.
-// Enrollment calls this in its write transaction; sign-in calls UseCeremony before verification,
-// so even a refused sign-in answer consumes its challenge. Begins write nothing.
+// Both enrollment and sign-in call UseCeremony in its own transaction before verification, so
+// even a refused finish consumes its challenge. Begins write nothing.
 func useCeremonyTx(ctx context.Context, tx pgx.Tx, ceremony UsedCeremony) error {
 	if _, err := tx.Exec(ctx, `delete from passkey_ceremonies where expires_at <= now() - interval '1 minute'`); err != nil {
 		return fmt.Errorf("delete the lapsed passkey ceremonies: %w", err)
@@ -116,7 +116,8 @@ func useCeremonyTx(ctx context.Context, tx pgx.Tx, ceremony UsedCeremony) error 
 	return nil
 }
 
-// UseCeremony consumes a sign-in challenge in its own transaction, before verification.
+// UseCeremony consumes an enrollment or sign-in challenge in its own transaction, before
+// verification, so even a refused finish consumes its challenge. Begins write nothing.
 func (p *PgPasskeys) UseCeremony(ctx context.Context, ceremony UsedCeremony) error {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -217,17 +218,15 @@ func lockPasskeyAccountTx(ctx context.Context, tx pgx.Tx, email string) (Passkey
 	return readPasskeyAccount(ctx, tx, email, "for update")
 }
 
-// EnrollTx records a verified enrollment in the invited-member settlement's transaction. It
-// consumes the challenge, establishes or locks the stable handle, locks and spends the link,
-// stores the credential and confirms the account. A different first enrollment's handle is
-// refused. It returns the session generation captured while the account lock is still held;
-// the caller commits before checking SessionStands and signs only that captured generation.
-// Any error requires the caller to roll back the entire transaction.
-func (p *PgPasskeys) EnrollTx(ctx context.Context, tx pgx.Tx, ceremony UsedCeremony, tokenHash [32]byte, email string, credential PasskeyCredential) (int64, error) {
+// EnrollTx records a verified enrollment in the invited-member settlement's transaction, after
+// UseCeremony consumed its challenge before verification. It establishes or locks the stable
+// handle, locks and spends the link, stores the credential and confirms the account so
+// credential, account, link and session-generation changes stay atomic. A different first
+// enrollment's handle is refused. It returns the session generation captured while the account
+// lock is still held; the caller commits before checking SessionStands and signs only that
+// captured generation. Any error requires the caller to roll back the entire transaction.
+func (p *PgPasskeys) EnrollTx(ctx context.Context, tx pgx.Tx, tokenHash [32]byte, email string, credential PasskeyCredential) (int64, error) {
 	login := model.CanonicalLogin(email)
-	if err := useCeremonyTx(ctx, tx, ceremony); err != nil {
-		return 0, err
-	}
 	account, found, err := p.LockAccountTx(ctx, tx, login)
 	if err != nil {
 		return 0, err
