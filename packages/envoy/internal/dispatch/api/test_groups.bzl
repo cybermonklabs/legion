@@ -128,6 +128,7 @@ GROUPS = [
         "TestAMessageAndACommentBodyAreStoredWithLineFeeds",
         "TestAMessageDeliveryReplyNamesABlockOfAnOwedMessage",
         "TestAMessageReplyNamesTheBlockItAnswers",
+        "TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode",
         "TestANarrowedPipelinePopulationComputesWhatAFreshReadReturns",
         "TestANarrowedPopulationComputesWhatAFreshReadReturns",
         "TestANewApprovalRequestsQuestionReferenceResolvesAgainstItsIssuesSpec",
