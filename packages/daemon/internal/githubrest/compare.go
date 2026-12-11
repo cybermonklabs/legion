@@ -2,6 +2,8 @@ package githubrest
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/url"
 	"strings"
 )
@@ -23,6 +25,48 @@ func (c Client) Compare(ctx context.Context, base, head string) (Comparison, err
 	var comparison Comparison
 	err := c.Get(ctx, "/compare/"+RefPath(base)+"..."+RefPath(head)+"?per_page=1", &comparison)
 	return comparison, err
+}
+
+// ComparedCommit is one commit of GitHub's compare list, which is ordered oldest first.
+type ComparedCommit struct {
+	SHA string `json:"sha"`
+}
+
+// CommitComparison keeps the whole commit list beside GitHub's count, so a caller can refuse a
+// truncated list rather than mistaking it for the whole difference.
+type CommitComparison struct {
+	Commits []ComparedCommit
+	AheadBy int
+}
+
+// CompareCommits reads every page of the commits head holds that base lacks, plus ahead_by.
+// The first page supplies the count and its commits together; GetListPages follows any remaining
+// pages. A caller comparing one snapshot uses commit ids so the refs cannot move between pages.
+func (c Client) CompareCommits(ctx context.Context, base, head string) (CommitComparison, error) {
+	path := "/compare/" + RefPath(base) + "..." + RefPath(head) + "?per_page=100"
+	var first struct {
+		Commits json.RawMessage `json:"commits"`
+		AheadBy int             `json:"ahead_by"`
+	}
+	headers, err := c.GetHeaders(ctx, path, &first)
+	if err != nil {
+		return CommitComparison{}, err
+	}
+	if first.Commits == nil {
+		return CommitComparison{}, fmt.Errorf("GitHub answered GET %s with no %q list", path, "commits")
+	}
+	comparison := CommitComparison{AheadBy: first.AheadBy}
+	if err := json.Unmarshal(first.Commits, &comparison.Commits); err != nil {
+		return CommitComparison{}, fmt.Errorf("decode the %q list GitHub answered GET %s with: %w", "commits", path, err)
+	}
+	if next := nextPage(headers.Get("Link")); next != "" {
+		rest, err := GetListPages[ComparedCommit](ctx, c, next, "commits")
+		if err != nil {
+			return CommitComparison{}, err
+		}
+		comparison.Commits = append(comparison.Commits, rest...)
+	}
+	return comparison, nil
 }
 
 // RefPath is branch as a path under any route of GitHub's REST API that takes a branch name with

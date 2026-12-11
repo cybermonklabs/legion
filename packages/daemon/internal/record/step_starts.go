@@ -538,6 +538,18 @@ func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run,
 	return runs, nil
 }
 
+// AllRuns is every run of issue, across generations, attempts and marks, ordered by task, kind,
+// place, starts and generation. Authorship needs every implementation range, not only the latest
+// run of a place that Runs keeps.
+func (s *Postgres) AllRuns(ctx context.Context, tx pgx.Tx, issue string) ([]Run, error) {
+	runs, err := queryRuns(ctx, tx, `select `+string(runColumns)+` from step_starts
+		where issue = $1 order by task, kind, place, starts, generation`, issue)
+	if err != nil {
+		return nil, fmt.Errorf("read every run of %s: %w", issue, err)
+	}
+	return runs, nil
+}
+
 // LastRunOfRole is the run role works now or worked last on task of issue at generation: an open
 // run first, of open runs the one whose start came last, else the ended run whose start came
 // last. RoleLastRun instead takes the first open run in its input order. The generation is

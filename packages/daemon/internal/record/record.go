@@ -4497,6 +4497,9 @@ type Store interface {
 	// Runs is the latest run of each place of each of issues, whatever its mark, in one read
 	// (Postgres.Runs).
 	Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
+	// AllRuns is every run of issue, across generations, attempts and marks, ordered by task,
+	// kind, place, starts and generation (Postgres.AllRuns).
+	AllRuns(ctx context.Context, tx pgx.Tx, issue string) ([]Run, error)
 	// LastRunOfRole is the run role works now or worked last on task at generation: its open run
 	// first, else the run whose start came last; false where it ran none (Postgres.LastRunOfRole).
 	// An empty task discovers one only where unambiguous; runs of several tasks are refused.
