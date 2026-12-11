@@ -1,18 +1,22 @@
 package pmdoc
 
 // testdata/engine-answers.json holds the browser editor's answer to each question these tests ask:
-// markdown readings, decodes, one edit, the entity names, the markdown the live Proof editor
-// writes for a document's JSON (serialize) and the markdown its headless engine writes for one
-// (serialize-headless), each beside its input. gen.ts writes the fixture, and `bun run check`
+// markdown readings, readings of a markdown a test names (named-markdown, whose input is the JSON
+// text of {"name": …, "markdown": …}, so that a test of packages/proof-editor finds a Go writing
+// and its reading by that name), decodes, one edit, the entity names, the markdown the live Proof
+// editor writes for a document's JSON (serialize) and the markdown its headless engine writes for
+// one (serialize-headless), each beside its input. gen.ts writes the fixture, and `bun run check`
 // (envoy-go-build's "Check pmdoc fixtures are up to date" step) fails when an answer is stale. No
 // Go test runs Bun. gen/engine-answers.sh sets PMDOC_ENGINE_QUESTIONS to record the questions for
 // regeneration.
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -106,6 +110,41 @@ func engineReadings(t *testing.T, markdowns []string) []*Node {
 			t.Fatalf("engine %s answer for %.80q: %v", kind, markdowns[i], err)
 		}
 		readings[i] = diffTree(&reading)
+	}
+	return readings
+}
+
+// engineNamedReadings reads the browser editor's answer for each markdown as engineReadings does,
+// asking it as a `named-markdown` question under the name of the same index: the JSON text of
+// {"name": …, "markdown": …}, `<`, `>` and `&` written as themselves as JSON.stringify writes them,
+// so that a test of packages/proof-editor finds the markdown and its reading by that name.
+func engineNamedReadings(t *testing.T, names, markdowns []string) []*Node {
+	t.Helper()
+	const kind = "named-markdown"
+	if len(names) != len(markdowns) {
+		t.Fatalf("engine %s questions: %d names for %d markdowns", kind, len(names), len(markdowns))
+	}
+	inputs := make([]string, len(markdowns))
+	for index, markdown := range markdowns {
+		var input bytes.Buffer
+		encoder := json.NewEncoder(&input)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(struct {
+			Name     string `json:"name"`
+			Markdown string `json:"markdown"`
+		}{names[index], markdown}); err != nil {
+			t.Fatalf("engine %s question %q: %v", kind, names[index], err)
+		}
+		inputs[index] = strings.TrimSuffix(input.String(), "\n")
+	}
+	answers := answerEngineQuestions(t, kind, inputs...)
+	readings := make([]*Node, len(markdowns))
+	for index, answer := range answers {
+		var reading diffReading
+		if err := json.Unmarshal(answer, &reading); err != nil {
+			t.Fatalf("engine %s answer for %.80q: %v", kind, inputs[index], err)
+		}
+		readings[index] = diffTree(&reading)
 	}
 	return readings
 }

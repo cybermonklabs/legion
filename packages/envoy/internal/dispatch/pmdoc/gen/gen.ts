@@ -597,6 +597,33 @@ function writeWithHeadlessProof(input: string) {
     return { err: String(error) };
   }
 }
+// A `named-markdown` question is the JSON text of `{"name": …, "markdown": …}`: a markdown a Go
+// test wrote, under the name a test of packages/proof-editor finds it by in this file. Its answer
+// is the engine's reading of the markdown, as a `markdown` question's is. namedMarkdown is the
+// markdown such an input holds, or undefined for an input that is not one.
+function namedMarkdown(input: string): string | undefined {
+  let question: unknown;
+  try {
+    question = JSON.parse(input);
+  } catch {
+    return undefined;
+  }
+  if (typeof question !== "object" || question === null || Array.isArray(question)) {
+    return undefined;
+  }
+  const { name, markdown, ...rest } = question as Record<string, unknown>;
+  if (typeof name !== "string" || typeof markdown !== "string" || Object.keys(rest).length > 0) {
+    return undefined;
+  }
+  return markdown;
+}
+function readNamedMarkdown(input: string) {
+  const markdown = namedMarkdown(input);
+  if (markdown === undefined) {
+    throw new Error(`invalid named-markdown question: ${input}`);
+  }
+  return readMarkdown(markdown);
+}
 const answerers = {
   decode: { inputs: new Set<string>(), run: (input: string) => decodeUpdate(schema, input) },
   edit: {
@@ -605,6 +632,7 @@ const answerers = {
   },
   "entity-names": { inputs: new Set([""]), run: () => names },
   markdown: { inputs: new Set<string>(), run: readMarkdown },
+  "named-markdown": { inputs: new Set<string>(), run: readNamedMarkdown },
   serialize: { inputs: new Set<string>(), run: writeWithProofEditor },
   "serialize-headless": { inputs: new Set<string>(), run: writeWithHeadlessProof },
 };
@@ -612,7 +640,8 @@ for (const { kind, input } of questions) {
   if (
     !Object.hasOwn(answerers, kind) ||
     typeof input !== "string" ||
-    (kind === "entity-names" && input !== "")
+    (kind === "entity-names" && input !== "") ||
+    (kind === "named-markdown" && namedMarkdown(input) === undefined)
   ) {
     throw new Error(`invalid engine question: ${JSON.stringify({ kind, input })}`);
   }
