@@ -80967,6 +80967,55 @@
     }
   },
   {
+    "name": "strikethrough-on-punctuation-after-a-letter",
+    "markdown": "&#x61;~~.b~~c\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ],
+              "text": ".b"
+            },
+            {
+              "type": "text",
+              "text": "c"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQgBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEBYYYBAg5zdHJpa2VfdGhyb3VnaAJ7fYQBAwIuYoYBBQ5zdHJpa2VfdGhyb3VnaARudWxshAEGAWMoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMQA=",
+    "rendered_by_milkdown": "a~~.b~~c\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [
+            ".b"
+          ],
+          "text": "a.bc"
+        }
+      ]
+    }
+  },
+  {
     "name": "strikethrough-run-lengths",
     "markdown": "A run of tildes pairs only with a closer of its own length, one or two, and a run directly after\nan escaped tilde may open or close.\n\nPlain ~a~~ text.\n\nPlain ~~a~ text.\n\nPlain ~\\~~ end.\n\nPlain ~~a~~ text.\n\nPlain ~a~ text.\n\n~~a ~b~~ c~\n\n~a ~~b~~ c~\n\n~a~~b~\n\n~a~~ ~~b~\n\n~~a~~~\n\nb ~~~a~~~\n\n| h |\n| --- |\n| ~a~~ |\n\n# ~a~~\n\n[~a~~](u)\n\n![~a~~](u)\n\n[~\\~~](u)\n\n\\~~a~~\n\na\\~~~b~~\n\n~\\~~~\n\nx ~\\~~ y ~\\~~\n\n\\\\~~a~~\n\n\\\\\\~~a~\n\n\\\\\\~~a~~\n\n\\\\\\\\~~a~~\n\n\\~\\~~a~~\n\n\\~~~a~~ b\n\n| h |\n| --- |\n| ~\\~~ |\n",
     "pm_json": {

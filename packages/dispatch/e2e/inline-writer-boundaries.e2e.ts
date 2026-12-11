@@ -5,8 +5,9 @@
  *  `packages/proof-editor/tests/fixtures/inline-unicode-boundaries.json` (a strong, emphasis or
  *  strikethrough mark whose words start or end with U+00A0, U+3000 or U+FEFF, beside letters or at
  *  the paragraph's edges), the corpus files `punctuation-led-strong-after-a-letter.md`,
- *  `strong-beside-words.md` and `two-spaces-before-strong.md` of `pmdoc/testdata/corpus/`, and an
- *  authorship span after two spaces, which the editor makes as a person types.
+ *  `strong-beside-words.md`, `strikethrough-on-punctuation-after-a-letter.md` and
+ *  `two-spaces-before-strong.md` of `pmdoc/testdata/corpus/`, and an authorship span after two
+ *  spaces, which the editor makes as a person types.
  *
  *  A priority's description is the one page that stores the live editor's `getMarkdown()`
  *  (`web/src/features/priorities/PriorityDescription.tsx`, `save`); the live editor's clipboard
@@ -37,7 +38,7 @@ import {
   selectTextIn,
   typeAtEnd,
 } from "./editor";
-import { engineDocument } from "./read-back";
+import { engineDocument, engineWriting } from "./read-back";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { withAlice } from "./users";
 
@@ -157,6 +158,10 @@ const BESIDE_WORDS = [
 
 /** The one paragraph of `two-spaces-before-strong`: two U+0020, then strong over `Zed`. */
 const SPACES_BEFORE = [paragraph(`  Zed ${WORD}`, [["strong", 2, 5]])];
+
+/** The one paragraph of `strikethrough-on-punctuation-after-a-letter`: strikethrough over `.b`,
+ *  between the letters `a` and `c`. */
+const STRUCK_PUNCTUATION = [paragraph("a.bc", [["strike_through", 1, 3]])];
 
 /** What the person types into a new paragraph of an issue's document: two U+0020 and a word. */
 const SPACED_WORD = "  Zed";
@@ -513,6 +518,44 @@ test("successful inline controls retain text and marks", async ({ browser }) => 
         entry.rendered_by_milkdown.replace(new RegExp(`\\b${WORD}$`, "gm"), `${WORD}${TYPED}`)
       );
       await expectReloaded(page, editor, typed);
+    }
+  );
+});
+
+// A strikethrough that opens on punctuation right after a letter keeps its mark in both browser
+// writers, the headless engine's and the live editor's, as the engine and Go each read them, and
+// the report holds each writer's Markdown and both readings.
+// SLOW(>=2s): a priority written and drawn, a copy, two Go renderings and five bun runs.
+test("strikethrough opening on punctuation after a letter keeps its mark in both writers", async ({
+  browser,
+}) => {
+  const entry = corpusEntry("strikethrough-on-punctuation-after-a-letter", STRUCK_PUNCTUATION);
+  await withPriority(
+    browser,
+    "Strikethrough on punctuation written",
+    entry.markdown,
+    STRUCK_PUNCTUATION,
+    async (page, editor) => {
+      // The clipboard's text/plain is the live serializer's output for the whole document.
+      await editor.focus();
+      await page.keyboard.press("ControlOrMeta+a");
+      const { text: live } = await copyFrom(editor);
+      const records = [];
+      for (const [writer, written] of [
+        ["headless", engineWriting(entry.markdown)],
+        ["live", live],
+      ] as const) {
+        const rendered = (await markdownRoundTrip({ markdown: written })).markdown;
+        const engine = documentReadings(engineDocument(written));
+        const go = documentReadings(engineDocument(rendered));
+        records.push({ engine, go, rendered, writer, written });
+        expectReadings(engine, STRUCK_PUNCTUATION, `the engine's reading of the ${writer} writing`);
+        expectReadings(go, STRUCK_PUNCTUATION, `Go's reading of the ${writer} writing`);
+      }
+      await test.info().attach("each writer's Markdown and readings", {
+        body: JSON.stringify(records, null, 2),
+        contentType: "application/json",
+      });
     }
   );
 });
