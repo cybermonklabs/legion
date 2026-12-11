@@ -67,6 +67,26 @@ func setUpJetStream(t *testing.T, url string) (*nats.Conn, nats.JetStreamContext
 	return conn, js
 }
 
+// A start on a set-up connection (setUpJetStream) waits for the fact it needs until the test's own
+// waits give up, as a start on a client answered builds does (WithStartHangGuard): the row needs
+// that create or raise answered, so the start's hang guard may not end it first on a loaded
+// machine. EnsureKeyValue and SetKeyValueMaxAge take the hang guard of the client that owns the
+// connection (clientOwning, ownStartGuard), which is startHangGuard on the wall clock when no
+// client owns it. The guard is read once the helper has returned, so a guard that answered sampled
+// earlier is at least the time left then.
+func TestASetUpConnectionsStartWaitsUntilTheTestGivesUp(t *testing.T) {
+	t.Parallel()
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		t.Skip("under -timeout 0 the test's waits have no end, and a start keeps the bus's own hang guard")
+	}
+	conn, _ := setUpJetStream(t, testnats.URL(t))
+	left := time.Until(end)
+	if guard := clientOwning(conn).ownStartGuard(); guard < left {
+		t.Fatalf("a start on setUpJetStream's connection ends at its hang guard %s after it begins, while the test gives up %s from now", guard, left)
+	}
+}
+
 // readAt receives the next read the row's fixture reports on began, requires it to have begun at
 // at on the fake, and, when limit is not zero, requires its limit, limit past at, armed then: a
 // start arms a read's limit before it sends the read (limitedRead), so the limit is pending once the
