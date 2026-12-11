@@ -1685,11 +1685,29 @@ for caller in dispatch-browser dispatch-browser-pr; do
   check "its existing shard job runs" \
     "$(is "$(value "$(jobs_of "$ci" "$caller" --event schedule --ref refs/heads/main --verdicts false --verdict "$daily_units")" shard)" true)"
 done
+daily_outputs=$(outputs_json "$ci" "$(raw_outputs --event schedule --ref refs/heads/main --verdicts false --verdict "$daily_units")")
+daily_event=$(verdict_event schedule "$daily_outputs")
+for caller in dispatch-browser dispatch-browser-pr; do
+  image_verdict "$daily_event" "$daily_outputs" success "$caller"
+  check "scheduled main accepts $caller's success" "$(is "$verdict_status" 0)"
+  for result in skipped failure cancelled absent; do
+    image_verdict "$daily_event" "$daily_outputs" "$result" "$caller"
+    check "scheduled main requires $caller rather than $result" "$(is "$verdict_status" 1)"
+    check "the daily error names $caller" "$(contains "$verdict_out" "^::error::$caller ")"
+  done
+done
+for event in workflow_dispatch merge_group pull_request_review; do
+  check "$event does not gain the daily PR-caller admission" \
+    "$(is "$(value "$(outputs --event "$event" --ref refs/heads/main --ci-jobs)" dispatch-browser-pr)" false)"
+  nonrequired_outputs=$(outputs_json "$ci" "$(raw_outputs --event "$event" --ref refs/heads/main --verdicts false)")
+  image_verdict "$(verdict_event "$event" "$nonrequired_outputs")" "$nonrequired_outputs" skipped dispatch-browser-pr
+  check "$event still accepts the nonrequired PR-caller skip" "$(is "$verdict_status" 0)"
+done
 daily_steps=$(steps_of "$ci" dispatch-browser-pr --event schedule --ref refs/heads/main --verdict "$daily_units")
 check "the PR caller also runs the references target step" \
   "$(is "$(running "$daily_steps" | grep -c '^Browser-test the reference rows' || true)" 1)"
 broken=$(copy_with "$work/no-browser-daily-admission" ci.yaml \
-  "(needs.changes.outputs.pull_request == 'true' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main'))" \
+  "(needs.changes.outputs.pull_request == 'true' || github.event_name == 'schedule')" \
   "needs.changes.outputs.pull_request == 'true'")
 check "removing scheduled admission loses the PR caller" \
   "$(is "$(value "$(outputs_of "$broken" --event schedule --ref refs/heads/main --verdict "$daily_units" --ci-jobs)" dispatch-browser-pr)" false)"

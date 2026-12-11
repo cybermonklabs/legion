@@ -22,9 +22,9 @@ class Unreadable(Exception):
 
 
 def classes(document: dict, program: Path = PROGRAM) -> dict:
-    """{selected_by, pull_request_only, merge_group_only, always_run, unclassified} of a workflow
-    loaded with yaml.safe_load. A key YAML 1.1 reads as a boolean (`on:`) is written as JSON's
-    "true", which the program never reads."""
+    """A workflow's selected_by, pull_request_only, pull_request_on_schedule, merge_group_only,
+    always_run and unclassified, loaded with yaml.safe_load. A key YAML 1.1 reads as a boolean
+    (`on:`) is written as JSON's "true", which the program never reads."""
     try:
         done = subprocess.run(["jq", "-c", "-f", str(program)], input=json.dumps(document, default=str),
                               capture_output=True, text=True, check=False)

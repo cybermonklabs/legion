@@ -66,7 +66,24 @@ case "$1" in
     : > "$CONTROL/store.ready"
     [ "$MODE" != dead-store ] || exit 7
     child=
-    trap 'kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; exit 0' TERM INT HUP
+    stop_store() {
+      kill "$child" 2>/dev/null || true
+      wait "$child" 2>/dev/null || true
+      case "$MODE" in
+        store-delayed*)
+          : > "$CONTROL/store.stopping"
+          while [ ! -f "$CONTROL/store.release" ]; do sleep 0.01; done
+          echo 'target-owned store shutdown completed'
+          ;;
+        store-stubborn*)
+          trap '' TERM INT HUP
+          : > "$CONTROL/store.stopping"
+          exec sleep 300
+          ;;
+      esac
+      exit 0
+    }
+    trap stop_store TERM INT HUP
     while :; do sleep 1 & child=$!; wait "$child" || true; done
     ;;
   shell)
@@ -165,7 +182,7 @@ echo 'Running 4 tests using 4 workers'
 case "$MODE" in
   growth | failed-growth) echo 'volume grow &{unexpected}' >> "$RUNNER_TEMP/weed.log" ;;
   store-dies) kill -TERM "$(cat "$CONTROL/store.pid")"; while kill -0 "$(cat "$CONTROL/store.pid")" 2>/dev/null; do sleep 0.1; done ;;
-  signal-browser | launch-sampler)
+  signal-browser | launch-sampler | store-delayed-signal | store-stubborn-signal)
     sleep 300 & child=$!
     echo "$child" > "$CONTROL/browser-child.pid"
     trap 'kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; echo browser-interrupted; exit 130' INT
@@ -178,7 +195,33 @@ case "$MODE" in
     while [ ! -f "$CONTROL/sampler.pid" ]; do sleep 0.01; done
     ;;
 esac
-case "$MODE" in suite-failure | failed-growth | sampler-stubborn-failure) exit 42 ;; esac
+case "$MODE" in
+  suite-failure | failed-growth | sampler-stubborn-failure | store-delayed-failure | store-stubborn-failure) exit 42 ;;
+esac
+STANDIN
+  # As in gh-read.test.sh, advance a stand-in clock at sleep rather than wait out a
+  # real deadline. SECONDS is a shell variable, so this sleep must run in the wrapper.
+  # Only the wrapper's clock changes; the owned store remains a real process.
+  cat > "$dir/clock.sh" <<'STANDIN'
+if [ -f "$CONTROL/wrapper.pid" ] && [ "$BASHPID" = "$(cat "$CONTROL/wrapper.pid")" ]; then
+  unset SECONDS
+  SECONDS=0
+  sleep() {
+    if [ ! -f "$CONTROL/store.stopping" ]; then
+      command sleep "$@"
+      return
+    fi
+    if [ "$SECONDS" -eq 0 ]; then
+      SECONDS=11
+    elif [[ $MODE == store-delayed* ]]; then
+      : > "$CONTROL/store.release"
+      while [ -n "$(proc_start "$(cat "$CONTROL/store.pid")")" ]; do command sleep 0.01; done
+    else
+      SECONDS=$((SECONDS + 14))
+    fi
+    printf '%s\n' "$SECONDS" >> "$CONTROL/shutdown.clock"
+  }
+fi
 STANDIN
   chmod +x "$dir/bin/"* "$dir/repo/.github/scripts/"*.sh \
     "$dir/repo/packages/envoy/internal/tests3/one-collection.sh"
@@ -187,15 +230,16 @@ STANDIN
 
 start_suite() {
   local dir=$1 mode=$2 lane=$3
-  local legacy_env=()
+  local legacy_env=() clock_env=()
   [ "$lane" != full ] || legacy_env=(DISPATCH_E2E_LEGACY_WEB_DIST="$dir/legacy")
+  case "$mode" in store-delayed* | store-stubborn*) clock_env=(BASH_ENV="$dir/clock.sh") ;; esac
   (
     cd "$dir/repo/packages/dispatch"
     exec env -u DISPATCH_E2E_LEGACY_WEB_DIST --default-signal=INT,QUIT \
       PATH="$dir/bin:$PATH" CONTROL="$dir/control" MODE="$mode" LANE="$lane" \
       REAL_TIMEOUT="$real_timeout" REAL_SETSID="$real_setsid" \
       RUNNER_TEMP="$dir/temp" GITHUB_WORKSPACE="$dir/repo" TEST_UNDECLARED_OUTPUTS_DIR="$dir/outputs" \
-      "${legacy_env[@]}" "$real_timeout" --kill-after=5s 50s \
+      "${legacy_env[@]}" "${clock_env[@]}" "$real_timeout" --kill-after=5s 50s \
       bash -c 'echo "$$" > "$CONTROL/wrapper.pid"; exec bash "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-shard-suite.sh" 1 "$LANE" 100 6'
   ) > "$dir/log" 2>&1 &
   wrapper=$!
@@ -354,6 +398,46 @@ for mode in sampler-stubborn sampler-stubborn-failure; do
   check 'names the bounded cleanup' "$(contains "$out" 'sampler did not stop within 5 s')"
   check 'stops its owned store' "$(stopped "$dir/control/store.pid")"
   check 'keeps cleanup diagnostics' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
+done
+
+for mode in store-delayed store-delayed-failure store-delayed-signal store-stubborn store-stubborn-failure store-stubborn-signal; do
+  echo "case: $mode crosses the former 10 s store shutdown boundary"
+  dir=$(fixture "$mode")
+  start_suite "$dir" "$mode" full
+  case "$mode" in
+    *-signal)
+      await_file "$dir/control/browser.ready"
+      kill -TERM "$(cat "$dir/control/wrapper.pid")"
+      ;;
+  esac
+  finish_suite "$dir"
+  expected=0
+  case "$mode" in
+    store-stubborn) expected=1 ;;
+    *-failure) expected=42 ;;
+    *-signal) expected=143 ;;
+  esac
+  check 'keeps the suite or signal status unless cleanup alone fails' "$(is "$status" "$expected")"
+  check 'stops its owned store' "$(stopped "$dir/control/store.pid")"
+  check 'keeps the final no-growth check result' \
+    "$(contains "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" '^status=0$')"
+  check 'keeps store diagnostics' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
+  case "$mode" in
+    store-delayed*)
+      check 'allows another poll after 11 virtual seconds' \
+        "$(is "$(cat "$dir/control/shutdown.clock")" "$(printf '11\n11')")"
+      check 'archives the complete graceful shutdown log' \
+        "$(contains "$(cat "$dir/outputs/dispatch-e2e-record/weed.log")" 'target-owned store shutdown completed')"
+      check 'does not report a shutdown timeout' "$(is "$(contains "$out" 'file store did not stop')" false)"
+      check 'removes the cleaned runtime' "$([ ! -d "$(cat "$dir/control/runtime")" ] && echo true || echo false)"
+      ;;
+    store-stubborn*)
+      check 'forces shutdown at 25 virtual seconds' \
+        "$(is "$(cat "$dir/control/shutdown.clock")" "$(printf '11\n25')")"
+      check 'names the bounded shutdown failure' "$(contains "$out" 'file store did not stop within 25 s')"
+      check 'retains the failed-cleanup runtime' "$([ -d "$(cat "$dir/control/runtime")" ] && echo true || echo false)"
+      ;;
+  esac
 done
 
 summary 'dispatch-browser-shard-suite.sh lifecycle and readiness'

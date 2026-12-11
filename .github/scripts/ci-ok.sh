@@ -72,8 +72,12 @@
 #                      'true' (ci-ok.jq). ci-ok-classes.sh reads it off ci.yaml's jobs.
 #   PULL_REQUEST_ONLY  a JSON array of the SELECTED_BY jobs whose `if:` also holds
 #                      `needs.changes.outputs.pull_request == 'true'`: one is selected only when
-#                      EVENT is pull_request too.
+#                      EVENT is pull_request, except for PULL_REQUEST_ON_SCHEDULE below.
 #                      ci-ok-classes.sh reads it off ci.yaml's jobs.
+#   PULL_REQUEST_ON_SCHEDULE
+#                      a JSON array of the PULL_REQUEST_ONLY jobs whose grouped pull-request
+#                      gate also admits `github.event_name == 'schedule'`: EVENT=schedule selects
+#                      them too. ci-ok-classes.sh reads the alternative off ci.yaml's jobs.
 #   MERGE_GROUP_ONLY   a JSON array of the SELECTED_BY jobs whose `if:` also holds
 #                      `github.event_name == 'merge_group'`: one is selected only when EVENT is
 #                      merge_group too, which it is on a merge_group run alone (EVENT above).
@@ -123,8 +127,8 @@
 # merge-group calls, inside other jobs, never write one.
 #
 # Run from anywhere:
-#   NEEDS=... EVENT=... SELECTED_BY=... PULL_REQUEST_ONLY=... MERGE_GROUP_ONLY=... ALWAYS_RUN=... \
-#     GH_TOKEN=... HEAD_SHA=... .github/scripts/ci-ok.sh
+#   NEEDS=... EVENT=... SELECTED_BY=... PULL_REQUEST_ONLY=... PULL_REQUEST_ON_SCHEDULE=... \
+#     MERGE_GROUP_ONLY=... ALWAYS_RUN=... GH_TOKEN=... HEAD_SHA=... .github/scripts/ci-ok.sh
 # ci.yaml's ci-ok job runs it over every job's result, and ci-ok-report.sh over the results it
 # reads for the failing ci-ok it posts at once on a decided merge-group run; its tests are in
 # ci-ok.test.sh, which ci.yaml's test job runs.
@@ -134,8 +138,8 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/runner-shutdown.sh
 source "$script_dir/runner-shutdown.sh"
-for input in NEEDS EVENT SELECTED_BY PULL_REQUEST_ONLY MERGE_GROUP_ONLY ALWAYS_RUN GH_TOKEN HEAD_SHA \
-  GITHUB_REPOSITORY GITHUB_RUN_ID; do
+for input in NEEDS EVENT SELECTED_BY PULL_REQUEST_ONLY PULL_REQUEST_ON_SCHEDULE MERGE_GROUP_ONLY \
+  ALWAYS_RUN GH_TOKEN HEAD_SHA GITHUB_REPOSITORY GITHUB_RUN_ID; do
   if [ -z "${!input:-}" ]; then
     echo "::error::ci-ok.sh needs $input in its environment"
     exit 1
@@ -149,7 +153,7 @@ if ! jq -e 'type == "object" and all(.[]; type == "string")' <<<"$SELECTED_BY" >
   echo "::error::SELECTED_BY is not a JSON object of job to output name: $SELECTED_BY"
   exit 1
 fi
-for list in PULL_REQUEST_ONLY MERGE_GROUP_ONLY; do
+for list in PULL_REQUEST_ONLY PULL_REQUEST_ON_SCHEDULE MERGE_GROUP_ONLY; do
   if ! jq -e --argjson map "$SELECTED_BY" 'type == "array" and all(.[]; type == "string" and (. as $job | $map | has($job)))' \
     <<<"${!list}" >/dev/null 2>&1; then
     echo "::error::$list is not a JSON array of jobs SELECTED_BY names: ${!list}"
@@ -185,7 +189,7 @@ fi
 read -r -d '' program <<'JQ' || true
 include "ci-ok";
 (.changes.outputs // {}) as $out
-| def selection($job): selection($job; $map; $out; $pr; $mg; $event);
+| def selection($job): selection($job; $map; $out; $pr; $pr_schedule; $mg; $event);
   def killed($job): $shutdown | any(. == $job);
   def result($job; $result):
     if $result == "failure" and killed($job) then "cancelled" else $result end;
@@ -239,7 +243,8 @@ include "ci-ok";
 | @tsv
 JQ
 rows=$(jq -L "$script_dir" -r --arg event "$EVENT" --argjson map "$SELECTED_BY" --argjson pr "$PULL_REQUEST_ONLY" \
-  --argjson mg "$MERGE_GROUP_ONLY" --argjson always "$ALWAYS_RUN" --argjson shutdown "$shutdown" "$program" <<<"$NEEDS")
+  --argjson pr_schedule "$PULL_REQUEST_ON_SCHEDULE" --argjson mg "$MERGE_GROUP_ONLY" \
+  --argjson always "$ALWAYS_RUN" --argjson shutdown "$shutdown" "$program" <<<"$NEEDS")
 
 errors=()
 passed=()

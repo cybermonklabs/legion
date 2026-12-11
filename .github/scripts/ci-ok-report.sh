@@ -244,6 +244,7 @@ if ! classes=$("$script_dir/ci-ok-classes.sh" "$workflow"); then
 fi
 selected_by=$(jq -c .selected_by <<<"$classes")
 pull_request_only=$(jq -c .pull_request_only <<<"$classes")
+pull_request_on_schedule=$(jq -c .pull_request_on_schedule <<<"$classes")
 merge_group_only=$(jq -c .merge_group_only <<<"$classes")
 always_run=$(jq -c .always_run <<<"$classes")
 
@@ -282,7 +283,8 @@ summary=$(mktemp)
 trap 'rm -f "$summary"' EXIT
 status=0
 verdict=$(NEEDS=$needs EVENT=$EVENT SELECTED_BY=$selected_by ALWAYS_RUN=$always_run \
-  PULL_REQUEST_ONLY=$pull_request_only MERGE_GROUP_ONLY=$merge_group_only \
+  PULL_REQUEST_ONLY=$pull_request_only PULL_REQUEST_ON_SCHEDULE=$pull_request_on_schedule \
+  MERGE_GROUP_ONLY=$merge_group_only \
   _RUNNER_SHUTDOWN_REFUSED_ROUTE=$_RUNNER_SHUTDOWN_REFUSED_ROUTE \
   "$script_dir/ci-ok.sh" 2>&1) || status=$?
 echo "$verdict"
