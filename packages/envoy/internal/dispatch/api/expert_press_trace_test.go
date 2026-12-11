@@ -71,7 +71,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// takes the document's lock once, reads the head as the append gate reads it, and keeps both
 	// for the write's append (docs' headUnderDocumentLock, appendUpdatesTx); the write reads the
 	// document's open anchored asks and comments in one batch (openAnchoredMarks); and the
-	// change's load reads the document's stamp with its updates in one statement (readStoredLog).
+	// change's load reads the document's stamp with the count and bytes of its stored updates,
+	// then reads those updates to fold them (docs' loadStored, foldRead).
 	// An answer whose question still cites what it cited queues no reconciliation of the
 	// question's references, and settles what the ask owes the reference queues in the statement
 	// that ends its parts' index (docs' planAskPartsCounted).
@@ -83,7 +84,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-post-comment":        34,
 		expertPressSendName:          36,
 		expertPressBlockAnswer:       49,
-		expertPressBlockAnswerChange: 53,
+		expertPressBlockAnswerChange: 54,
 		expertPressAskReply:          37,
 	}
 	rig.wantRoundTrips = map[string]int{
@@ -94,7 +95,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-post-comment":        10,
 		expertPressSendName:          21,
 		expertPressBlockAnswer:       16,
-		expertPressBlockAnswerChange: 19,
+		expertPressBlockAnswerChange: 20,
 		expertPressAskReply:          11,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)

@@ -3,9 +3,9 @@ body: |-
   Answering an ask, answering an ask block in a document and posting a comment make fewer trips to
   the database, with the same answers. A comment's id is made in the server, and the reads each
   write makes after it takes its owner's lock go out together. An ask-block answer reads its
-  document's owner once, takes the document's lock and reads its head once, reads an unloaded
-  document's history in one statement and its anchors in one batch, and skips rewriting a
-  question's references when resolving the question again finds the same references.
+  document's owner once, takes the document's lock and reads its head once, reads its anchors in
+  one batch, and skips rewriting a question's references when resolving the question again finds
+  the same references.
   A write hands its display-tree stores to background work rather than waiting for those stores
   before returning its answer.
 time: 2026-12-10T17:06:19Z

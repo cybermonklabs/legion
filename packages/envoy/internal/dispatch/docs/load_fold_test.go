@@ -178,7 +178,7 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 		third <- err
 	}()
 	// The holder committed its read before its fold, so the two transactions left open are the
-	// waiters', each waiting for the slot before its read of the stored log.
+	// waiters', each past its read of the stored log and waiting for the slot.
 	waitFor(t, 30*time.Second, "both later loads to wait for the slot inside their read transactions", func() bool {
 		return idleInTransaction(t, database) == 2
 	})
