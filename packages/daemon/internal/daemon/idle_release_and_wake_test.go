@@ -514,6 +514,24 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		// its sender has no second attempt to make.
 		idleRigDeliveredOnce(t, rig, issue, "sent while the daemon was down")
 		idleRigDeliveredOnce(t, rig, issue, "sent to the session while the daemon was down")
+		registered := rig.agents.role(issue.key, string(issue.role))
+		if registered.Registered != 2 || registered.Session != session {
+			t.Fatalf("the control needs the one resumed session before planting a duplicate: %+v", registered)
+		}
+		payload, err := json.Marshal(map[string]string{"pod": issue.key, "role": string(issue.role), "claim": registered.Claim,
+			"secret": registered.Secret, "session": registered.Session, "sessionFile": registered.SessionFile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.Post(rig.agents.url+"/agent/registered", "application/json", strings.NewReader(string(payload)))
+		if err != nil {
+			t.Fatalf("plant duplicate process registration: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("plant duplicate process registration: HTTP %d", response.StatusCode)
+		}
 		seen := rig.agents.role(issue.key, string(issue.role))
 		if seen.Registered != 2 || seen.Session != session {
 			t.Fatalf("the replayed wakes registered role %s %d times in session %q, want two registrations in %q",
