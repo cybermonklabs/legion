@@ -35,6 +35,11 @@ An opted-in `go_test` runs its generated `_inner` and `_run` targets only throug
 The selectors exclude those generated targets, which carry `manual`.
 An empty `services` list keeps the existing rule and service route.
 
+For service-wrapped shell and Bun targets, `bazel/coverage-list.py` follows the wrapper's declared `test` executable reference to its native runner.
+It interprets the wrapper's effective arguments and the combined wrapper/executable data, while keeping native coverage under the public label, its unit and the recorded configuration.
+An executable lookup does not select another target or claim that the private helper executed.
+A missing executable reference or declaration fails the inventory rather than treating empty wrapper coverage as complete.
+
 `bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 16 and PgBouncer archives.
 `bazel/seaweedfs:weed` supplies checksum-pinned SeaweedFS.
 Cipher's `storetest` can read `BROKER_TEST_POSTGRES` as the runfiles path of `//bazel/postgres:bin_postgres`, with `//bazel/postgres:postgres` in `data`.
@@ -51,8 +56,9 @@ Merge those fields into the target and put `--run_under=//bazel/tools:with_tools
 The wrapper is not a global setting.
 The Go `go_test` and `go_test_part`, shell `harness_test` and `step_test`, and Bun `bun_test` and `bun_script_test` macros accept `tools = [...]` and merge those fields for the caller.
 A Go part never inherits its base target's tool activation; it names its own `tools`.
-Declaring `tools` supplies runfiles and environment metadata; the suite must still pass `--run_under=//bazel/tools:with_tools` to activate them.
-The tool names are `bun`, `bun_checkout`, `go`, `go_workspace` and `postgresql`:
+Declaring `tools` supplies runfiles and environment metadata; the suite must still pass `--run_under=//bazel/tools:with_tools` to activate them, or a checkout harness passes `--with-declared-tools` immediately after its script.
+That `bazel/sh/checkout.sh` option runs the declared `//bazel/tools:with-tools.sh` runfile around the unchanged native command; the database-skips, callout-check and Stage 1 targets use it so the job's outer Go CPU recorder remains in place.
+The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace` and `postgresql`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
 
@@ -90,6 +96,15 @@ The tool names are `bun`, `bun_checkout`, `go`, `go_workspace` and `postgresql`:
 
   `bazel test //bazel/tools:go_workspace_proxy_test` exercises real checksum failures, unchanged source inputs, deterministic proxy publication, native offline list/build/test commands and an absent-module network-fallback control with a tiny local proxy.
   It does not fetch the repository's full module closure.
+
+- `checkout_state` declares the existing runtime input writer as `LEGION_CHECKOUT_STATE_TOOL`.
+  Before invoking Bazel, run `export "$(python3 .github/actions/setup-bazel/runtime_inputs.py checkout --root "$PWD")"`.
+  The setup action's opt-in `export-checkout-state: 'true'` exports it through `GITHUB_ENV`.
+  Only targets whose `env_inherit` names `LEGION_CHECKOUT_STATE` consume that identity; it is not a global test environment setting or part of `LEGION_RUNNER_TOOLS`.
+  The identity uses the writer's canonical encoding for actual HEAD, symbolic ref, available history and shallow boundary, semantic index entries, status, tracked diff, nonignored untracked bytes and applicable jj provenance.
+  Index stat-cache refreshes and ignored-file bytes are excluded; they do not change the provenance checks' answers.
+  `with-tools.sh` recomputes these facts before the native command and refuses a missing or stale identity rather than substituting a new one after Bazel has keyed the test.
+  The database-skips and Stage 1 targets declare this tool and inherit the carrier.
 
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.
@@ -136,6 +151,28 @@ Service composition preserves caller tags, including `no-sandbox`, `requires-net
 The existing automatic `external` tagging still applies, and a Bun target with `install = False` keeps `bun-no-install`.
 These interfaces let targets opt into ownership; their availability does not mean every target has migrated off job services.
 
+`//scripts/sessions:bun_test`, `//packages/envoy/scripts:database_skips_test`, `//packages/envoy/scripts:callout_check_stack_test` and `//scripts:stage1_skeleton_test` own PostgreSQL through this interface.
+Sessions keeps its no-install Bun selection and non-C collation.
+Database-skips maps both native database variables to one server and keeps its real overlays and checkout/worktree controls.
+Callout-check retains its own authenticated NATS stack and receives eight declared Bazel-built executables through `dev-stack.sh --binaries`.
+Its launcher also passes `--nats-claim-dir "$TEST_TMPDIR/callout-claims"` through `callout-check.sh` to `dev-stack.sh`, which gives natsd `-claim-dir` with that path.
+The target owns this private registry; the stack retains its `-claim-for` claim across restarts and removes only records naming its own PID after its final NATS process stops, including a forced stop.
+It leaves the directory and any other process's claims intact for their owner to remove.
+With no `--nats-claim-dir`, native developer runs keep the shared `/tmp/legion-loopback-hosts-<uid>` registry and its restart exclusion; their claims remain for a later run to sweep after the owning script exits.
+The option does not relocate the stack's `WORK_DIR`, whose Unix sockets still use its existing short-path temporary directory.
+Stage 1 receives its password-authenticated TCP URL through `{"LEGION_E2E_PG_DSN": "postgres"}` and still builds and checks the actual checkout.
+
+PostgreSQL readiness reads `server_encoding`, the database's collation and ctype, `max_connections`, `shared_preload_libraries`, ICU collation availability, and the available `vector` and `pg_textsearch` extension versions.
+A mismatch fails readiness before the native test runs.
+The connection ceiling and preloads are compared with PostgreSQL's own parsing of the launch options, including the pg-stat service's overrides.
+
+PostgreSQL and NATS wrappers retain `services-start.jsonl` timing rows and append `launch`, `healthy` and final `stop` rows to `services-lifecycle.jsonl`.
+Each lifecycle row includes the owning label, executable path and SHA-256, PID and kernel start ticks, incarnation, endpoint, state root and readiness.
+Healthy PostgreSQL rows also hold the settings readback; wrapper stop rows hold child and wrapper exit codes.
+The shell wrappers reuse `scripts/e2e/lib/process-tree.sh` for identity checks and bounded shutdown, with ten seconds for the child and two seconds for the wrapper's final receipt.
+In a Bazel test context on Linux, the callout stack writes the same lifecycle evidence for each of its NATS incarnations and retains its existing authentication, log-reported endpoints and restart behavior.
+Receipts stay under `TEST_UNDECLARED_OUTPUTS_DIR`, or `TEST_TMPDIR` when undeclared outputs are unavailable.
+
 ### Aliases replace a service's default exports
 
 `service_aliases` maps each destination environment variable to a service named in `services`.
@@ -179,7 +216,7 @@ The shared wrapper puts caller, service and declared-tool environment variables 
 
 Service ownership and tool activation are separate.
 For example, `services = ["postgres"]` starts a server, while `tools = ["postgresql"]` declares the client programs a test may run.
-A suite using those tools must also pass:
+A suite using those tools activates the shared helper through `checkout.sh --with-declared-tools` or passes:
 
 ```sh
 bazel test --run_under=//bazel/tools:with_tools //path/to/package:test_target

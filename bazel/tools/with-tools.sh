@@ -40,6 +40,10 @@ for variable in ${LEGION_TOOL_DIRS:-}; do
     go_workspace_proxy=${file%/*}
   fi
 done
+if [ -n "${LEGION_CHECKOUT_STATE_TOOL:-}" ]; then
+  root=$(dirname "$(readlink -f "$runfiles/_main/.bazelrc")")
+  python3 "$LEGION_CHECKOUT_STATE_TOOL" checkout --root "$root" --verify
+fi
 
 if [ -n "$go_workspace_proxy" ]; then
   [ "$declared_go" = true ] || { echo "with-tools.sh: go_workspace requires the declared Go SDK" >&2; exit 2; }

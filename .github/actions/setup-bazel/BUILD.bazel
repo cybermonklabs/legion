@@ -27,6 +27,12 @@ harness_test(
     ],
 )
 
+# The checkout-state tool reuses this writer's canonical encoding and preflight verification.
+exports_files(
+    ["runtime_inputs.py"],
+    visibility = ["//visibility:public"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

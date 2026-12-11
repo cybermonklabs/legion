@@ -1,7 +1,7 @@
 load("@rules_itest//:itest.bzl", "itest_service")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 
-# The PostgreSQL 18 servers a Go test target's services start (rules_itest), each one its own
+# The PostgreSQL 18 servers a test target's services start (rules_itest), each one its own
 # cluster on a port svcinit assigns, from the tree extensions.bzl merges for the host's CPU type;
 # and the pinned trees a test that starts its own servers takes into its runfiles (PostgreSQL 18,
 # PostgreSQL 16 and PgBouncer), each with the program whose runfiles path the test's env names.
@@ -78,19 +78,25 @@ alias(
 sh_binary(
     name = "pg_server",
     srcs = ["pg_server.sh"],
-    data = [":postgres"],
+    data = [
+        ":postgres",
+        "//scripts/e2e/lib:process-tree.sh",
+    ],
 )
 
 sh_binary(
     name = "pg_ready",
     srcs = ["pg_ready.sh"],
-    data = [":postgres"],
+    data = [
+        ":postgres",
+        "//scripts/e2e/lib:process-tree.sh",
+    ],
 )
 
 # The settings of CI's job services (pg_server.sh says which). The port is svcinit's choice, not a
 # fixed one: the job's own server holds 5432 on a runner where linux-sandbox is not in use. SIGTERM
-# is a smart shutdown, which waits for every client, and svcinit sends it after the test process
-# ended, so none is left; 10 seconds leaves the checkpoint of a shutdown room before the SIGKILL.
+# reaches the wrapper, which gives its exact child 10 seconds for shutdown and records its exit.
+# svcinit allows another two seconds for that receipt before killing the wrapper and descendants.
 itest_service(
     name = "server",
     autoassign_port = True,
@@ -110,7 +116,7 @@ itest_service(
     ],
     health_check_timeout = "60s",
     hygienic = False,
-    shutdown_timeout = "10s",
+    shutdown_timeout = "12s",
     so_reuseport_aware = False,
     visibility = ["//visibility:public"],
 )
@@ -143,7 +149,7 @@ itest_service(
     ],
     health_check_timeout = "60s",
     hygienic = False,
-    shutdown_timeout = "10s",
+    shutdown_timeout = "12s",
     so_reuseport_aware = False,
     visibility = ["//visibility:public"],
 )

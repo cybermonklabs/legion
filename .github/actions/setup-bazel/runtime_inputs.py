@@ -563,6 +563,77 @@ def service_inputs(
     return identity({"schema": 1, "images": images}), identity({"schema": 1, "settings": settings})
 
 
+def checkout_inputs(root):
+    """The live checkout facts used by native builds, worktrees and provenance checks.
+
+    Hash semantic index entries, not the index's mutable stat cache. Ignored files are absent,
+    while nonignored untracked bytes participate just as built-from.sh's intent-to-add diff does.
+    No Git or jj storage directory is copied or used as an opaque identity.
+    """
+    root = Path(root).resolve(strict=True)
+    environment = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+
+    def command(*arguments, optional=False):
+        result = subprocess.run(
+            arguments, cwd=root, env=environment, capture_output=True, check=False,
+            timeout=COMMAND_TIMEOUT_SECONDS,
+        )
+        if result.returncode:
+            if optional and result.returncode == 1:
+                return None
+            raise ValueError("could not read a required checkout fact: " + arguments[0])
+        return result.stdout
+
+    def digest(value):
+        return hashlib.sha256(value).hexdigest()
+
+    head = command("git", "rev-parse", "HEAD").strip().decode("ascii")
+    untracked = {}
+    for name in command("git", "ls-files", "--others", "--exclude-standard", "-z").split(b"\0"):
+        if not name:
+            continue
+        path = root / os.fsdecode(name)
+        if path.is_symlink():
+            content_digest = digest(os.fsencode(os.readlink(path)))
+            mode = "symlink"
+        elif path.is_file():
+            content_digest = file_digest(path)
+            mode = "executable" if path.stat().st_mode & 0o111 else "file"
+        else:
+            raise ValueError("checkout contains an unsupported untracked entry")
+        untracked[os.fsdecode(name)] = {"mode": mode, "bytes": content_digest}
+    ref = command("git", "symbolic-ref", "-q", "HEAD", optional=True)
+    facts = {
+        "schema": 1,
+        "head": head,
+        "ref": os.fsdecode(ref.strip()) if ref is not None else None,
+        "shallow": command("git", "rev-parse", "--is-shallow-repository").strip().decode("ascii"),
+        "history": digest(command("git", "rev-list", "--parents", "HEAD")),
+        "index": digest(command("git", "ls-files", "--stage", "-v", "-z")),
+        "status": digest(command("git", "status", "--porcelain=v1", "--untracked-files=all", "-z")),
+        "diff": digest(command("git", "diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--")),
+        "untracked": untracked,
+        "jj": None,
+    }
+    if (root / ".jj").is_dir() and shutil.which("jj"):
+        # The first read takes the same real working-copy snapshot built-from.sh will read.
+        current = command("jj", "-R", str(root), "log", "-r", "@", "--no-graph",
+                          "-T", 'commit_id ++ "\\n" ++ parents.map(|p| p.commit_id()).join(" ") ++ "\\n" ++ if(empty, "", "yes")')
+        facts["jj"] = {
+            "current": digest(current),
+            "diff": digest(command("jj", "-R", str(root), "diff", "--git")),
+            "from_git_head": digest(command("jj", "-R", str(root), "diff", "--from", head, "--to", "@", "--name-only")),
+        }
+    return facts
+
+
+def verify_checkout(root, expected):
+    if not re.fullmatch(r"v1:sha256:[0-9a-f]{64}", expected or ""):
+        raise ValueError("LEGION_CHECKOUT_STATE is missing or invalid; export runtime_inputs.py checkout before invoking Bazel")
+    if identity(checkout_inputs(root)) != expected:
+        raise ValueError("LEGION_CHECKOUT_STATE is stale; refresh it before invoking Bazel")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="kind", required=True)
@@ -577,8 +648,17 @@ def main(argv=None):
     services.add_argument("--images-json", default="{}")
     services.add_argument("--settings-json", default="{}")
     services.add_argument("--docker-images-json", default="{}")
+    checkout = commands.add_parser("checkout", help="encode the live checkout before invoking Bazel")
+    checkout.add_argument("--root", default=".")
+    checkout.add_argument("--verify", action="store_true", help="refuse a missing or stale inherited checkout identity")
     args = parser.parse_args(argv)
     try:
+        if args.kind == "checkout":
+            if args.verify:
+                verify_checkout(args.root, os.environ.get("LEGION_CHECKOUT_STATE"))
+            else:
+                print("LEGION_CHECKOUT_STATE=" + identity(checkout_inputs(args.root)))
+            return
         if args.kind == "runner":
             inputs = runner_inputs()
             available = {

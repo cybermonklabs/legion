@@ -3,28 +3,37 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
 
 # Job daemon-go (unit daemon-go/legs): the Stage 1 live proof (`bash
-# scripts/e2e/stage1-skeleton.sh`). It builds the daemon's legion with the host go, checks its vcs
-# stamp against the checkout's HEAD and boots it on the job's Postgres (LEGION_E2E_PG_DSN) with
-# tmux, in the checkout: no-sandbox. Its data is legion's sources (go_srcs) and the files its
-# lines read.
+# scripts/e2e/stage1-skeleton.sh`). It builds the daemon's legion with the declared Go SDK and
+# offline workspace modules, checks its vcs stamp against the actual checkout, and boots it on
+# its owned TCP/password PostgreSQL (LEGION_E2E_PG_DSN) with tmux: no-sandbox. Its data holds the
+# daemon's sources and the files its lines read; the live checkout/stamp proof remains unchanged.
 # keep
 harness_test(
     name = "stage1_skeleton_test",
     timeout = "long",
     src = "e2e/stage1-skeleton.sh",
     checkout = True,
+    args = ["--with-declared-tools"],
     data = [
         "daemon-contract.sh",
         ":stage1_go_srcs",
         "//:bun_install_inputs",
         "//:go_work",
+        "//bazel/tools:with-tools.sh",
         "//packages/contracts:daemon_api_fixtures",
         "//packages/daemon/internal/api:all_files",
         "//scripts/e2e/lib:all_files",
     ],
+    env_inherit = ["LEGION_CHECKOUT_STATE"],
+    service_aliases = {"LEGION_E2E_PG_DSN": "postgres"},
+    services = ["postgres"],
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+    tools = [
+        "checkout_state",
+        "go_workspace",
     ],
 )
 

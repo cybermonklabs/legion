@@ -164,14 +164,17 @@ exports_files(
     ],
 )
 
-# PID-bound process-tree helpers sourced by the Dispatch browser shard wrapper, its readiness
-# script and its lifecycle harness.
+# PID-bound process-tree helpers sourced by browser and shell stack lifecycles, service wrappers
+# and their readiness checks.
 # keep
 exports_files(
     ["process-tree.sh"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//bazel/nats:__pkg__",
+        "//bazel/postgres:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
         "//packages/dispatch:__pkg__",
     ],
 )

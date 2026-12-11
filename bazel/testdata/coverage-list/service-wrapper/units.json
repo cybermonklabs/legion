@@ -1,0 +1,16 @@
+{
+  "sessions-script": {
+    "sessions-script": {
+      "legs": 1,
+      "patterns": ["//scripts/sessions:bun_test"],
+      "runs": [
+        {
+          "job": "sessions-script",
+          "runs_on": "ubuntu-24.04-arm",
+          "steps": [{"command": "test", "flags": []}],
+          "workflow": ".github/workflows/ci-job-sessions-script.yaml"
+        }
+      ]
+    }
+  }
+}

@@ -12,7 +12,9 @@ The harness runs through a runner of this package, with the harness itself in da
   spread over the target's shard_count shards;
 - checkout.sh, with checkout = True, for a harness that reads what no runfiles tree holds (git's
   index of the whole checkout, the node_modules that bun install wrote there): it runs from the
-  checkout's root, outside the sandbox, and its data still names every file it reads.
+  checkout's root, outside the sandbox, and its data still names every file it reads. Its first
+  harness argument --with-declared-tools runs the declared //bazel/tools:with-tools.sh around the
+  harness, for a suite whose --run_under is another wrapper.
 A src that is a label of another package (//bazel/sh:python-unittest.sh) is the target's own src.
 With services (the names bazel/go/services.bzl holds, postgres among them), harness_test starts
 those servers in the target, as bazel/go/defs.bzl's go_test does: `<name>_inner` is the harness's

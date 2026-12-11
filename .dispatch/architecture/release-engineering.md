@@ -1,7 +1,7 @@
 ---
 title: Release engineering
 parent: legion
-paths: [BUILD.bazel, .github/workflows, .github/scripts, .github/ci-images.yaml, .github/actions/install-crane, .github/actions/setup-bazel, .bazelrc, MODULE.bazel, MODULE.bazel.lock, bazel/ci_tools.bzl, bazel/bun, bazel/go, bazel/sh, bazel/nats, bazel/postgres, bazel/seaweedfs, bazel/tools, bazel/patches, tools/testservices/seaweedready, packages/dispatch/BUILD.bazel, packages/envoy/internal/tests3/BUILD.bazel]
+paths: [BUILD.bazel, .github/workflows, .github/scripts, .github/ci-images.yaml, .github/actions/install-crane, .github/actions/setup-bazel, .bazelrc, MODULE.bazel, MODULE.bazel.lock, bazel/ci_tools.bzl, bazel/bun, bazel/go, bazel/sh, bazel/nats, bazel/postgres, bazel/seaweedfs, bazel/tools, bazel/patches, tools/testservices/seaweedready, packages/dispatch/BUILD.bazel, packages/envoy/internal/tests3/BUILD.bazel, packages/envoy/scripts, scripts/BUILD.bazel, scripts/sessions, scripts/e2e/lib/BUILD.bazel]
 ---
 
 # Browser shard execution and reports
@@ -82,3 +82,18 @@ The selectors exclude its generated manual targets.
 The shell and Bun wrappers also accept `service_aliases` and preserve caller tags, including `external`.
 An empty `services` list keeps the existing rule and route.
 These interfaces do not by themselves move a target off job services or make its results reusable.
+
+The session Bun suite, database-skip controls, callout stack proof and Stage 1 daemon proof own PostgreSQL through these wrappers.
+The callout proof supplies its eight static stack executables as Bazel inputs through the existing `--binaries` seam and retains its authenticated NATS lifecycle.
+Database-skips and Stage 1 still execute native Go commands against their actual checkout, with the declared SDK and offline workspace module proxy.
+Their checkout runner's explicit `--with-declared-tools` argument activates the shared tool wrapper without replacing the outer CPU recorder.
+
+The PostgreSQL readiness check reads back encoding, non-C collation, connection ceiling, preloads, ICU availability and archive extensions before tests start.
+PostgreSQL and NATS keep their startup timing rows and write separate lifecycle receipts with the label, executable/digest, exact PID/start incarnation, endpoint, state root, readiness and final stop.
+In a Linux Bazel test context, callout NATS restarts each get their own incarnation receipt.
+The process-tree helper guards signals by start identity; receipts remain in test-owned output directories.
+
+The opt-in setup action exports `LEGION_CHECKOUT_STATE` before Bazel runs.
+Only database-skips and Stage 1 inherit it into their keyed test environments.
+The existing runtime identity writer hashes semantic HEAD/ref/history/index/dirty and applicable jj facts with its canonical serializer; it excludes index stat-cache refreshes and ignored files.
+The declared `checkout_state` tool verifies that inherited identity before the native command and refuses missing or stale values.

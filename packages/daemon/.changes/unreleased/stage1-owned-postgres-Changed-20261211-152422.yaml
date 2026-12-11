@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The Stage 1 Bazel proof starts pinned PostgreSQL with TCP password authentication.
+  Its native Go build and provenance check still use the actual checkout, with the
+  declared SDK, offline workspace modules and an inherited checkout-state identity
+  that is checked before the proof runs.
+  Wrong-password refusal, masking, retry, restart, readiness and project-hold checks
+  remain in the native proof.
+time: 2026-12-11T15:24:22Z
+custom:
+    Issue: stage1-owned-postgres

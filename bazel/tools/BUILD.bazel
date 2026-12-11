@@ -12,7 +12,10 @@ sh_binary(
 # The declared Bun install's archive form and publisher: the bun_checkout tool's runfile, which
 # with-tools.sh runs, and the repository rule's archiver.
 exports_files(
-    ["bun-checkout.sh"],
+    [
+        "bun-checkout.sh",
+        "with-tools.sh",
+    ],
     visibility = ["//visibility:public"],
 )
 

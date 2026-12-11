@@ -82,6 +82,12 @@ inputs:
       for Bazel no-sandbox tests that invoke the host go command.
     required: false
     default: "false"
+  export-checkout-state:
+    description: >-
+      'true' to export LEGION_CHECKOUT_STATE before Bazel for targets that explicitly inherit
+      it and declare the checkout_state tool. The tool refuses a missing or stale identity.
+    required: false
+    default: "false"
   require-tools:
     description: >-
       Space-separated runner input names that must be available before tests run.
@@ -112,6 +118,7 @@ runs:
       env:
         WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
         EXPORT_GO_ENV: ${{ inputs.export-go-env }}
+        EXPORT_CHECKOUT_STATE: ${{ inputs.export-checkout-state }}
         REQUIRE_TOOLS: ${{ inputs.require-tools }}
         JOB: ${{ inputs.job }}
         RESTORE_CACHE: ${{ inputs.restore-cache }}
@@ -193,6 +200,9 @@ runs:
           runner_args+=(--require "$tool")
         done
         python3 "$GITHUB_ACTION_PATH/runtime_inputs.py" "${runner_args[@]}" >> "$GITHUB_ENV"
+        if [ "$EXPORT_CHECKOUT_STATE" = true ]; then
+          python3 "$GITHUB_ACTION_PATH/runtime_inputs.py" checkout --root "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+        fi
         # The caches every Bazel command of this job reads: `common` applies an option to each
         # command that takes it (Bazel 8), so a query uses the repository cache and a test the disk
         # cache as well. Under /tmp, not $RUNNER_TEMP: the runner gives a container job's steps

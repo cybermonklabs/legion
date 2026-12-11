@@ -44,10 +44,23 @@
 #         targets); units.json, text-checks' units as `bazel/bazel-select.sh units` printed them;
 #         query.jsonl, `bazel query --output=streamed_jsonproto` of those targets at the head, each
 #         rule cut to its name, rule class, srcs, data and args.
+#   service-wrapper/  actual service-owning sessions declarations and its public-label reader:
+#         query.jsonl  `bazel query --output=streamed_jsonproto
+#                      'set(//scripts/sessions:bun_test //scripts/sessions:bun_test_inner)'`,
+#                      trimmed to name, rule class and srcs/data/args/test attributes. The full
+#                      capture's SHA-256 is
+#                      34ead443ace4cc16e9f777d222c48f8b350ffde7f1f9b8d50e2b6ba31f4a048b.
+#         bazel-bep-sessions-script-sessions-script-1/bep.json retains --config=ci and the
+#                      public testResult identity/status/strategy from run 48780575544's
+#                      sessions artifact; the full BEP's SHA-256 is
+#                      d1ef974dc1722640af09342439177dc718b49e3e31d7d22f8ad6fc4a700084eb.
+#                      This is a pre-migration execution record, not evidence of an executed
+#                      service wrapper. Its genuine public label exercises declaration lookup.
+#         units.json   the sessions-script unit metadata, limited to its native public label.
 # The checkouts each case reads (go.mod files, Go and Python test files, .bazelrc, ci.yaml) are
 # written here by hand, under $TMPDIR (mktemp -d honours it), never /tmp by name. A stand-in Bazel
-# answers the one query --from-bep asks from query.jsonl, so nothing here reaches Bazel or the
-# network.
+# answers declaration queries and referenced-executable lookups from captured query.jsonl records,
+# so nothing here reaches Bazel or the network.
 #
 # Run from anywhere: bazel/coverage-list.test.sh
 set -euo pipefail
@@ -390,6 +403,120 @@ BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl"
 check "exits 2" "$(is "$status" 2)"
 check "names the directory" \
   "$(contains "$(cat "$work/err")" "bazel-bep-text-checks-gone-1: no unit of the head is bazel-bep-<job>-<unit>-<leg> of it")"
+
+# --------------------------------------------------------- service-owned public label coverage
+
+root="$work/root-service-wrapper"
+mkdir -p "$root/.github/workflows" "$root/scripts/sessions/__tests__"
+touch "$root/scripts/sessions/__tests__/message-wait-usage.test.ts" \
+  "$root/scripts/sessions/__tests__/message-wait.test.ts"
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Service wrapper coverage fixture
+on: [merge_group]
+env:
+  CI_OK_EXEMPT: '["ci-ok"]'
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo
+  sessions-script:
+    needs: changes
+    if: ${{ needs.changes.outputs.sessions_script == 'true' }}
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - run: echo
+  ci-ok:
+    needs: [changes, sessions-script]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo
+YAML
+cat > "$work/service-bazel" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "${1:-}" = query ] || { echo "stand-in bazel: $* is no query" >&2; exit 2; }
+query=
+for arg in "$@"; do
+  case $arg in
+    --query_file=*) query=$(cat "${arg#--query_file=}") ;;
+  esac
+done
+[[ " $* " == *" --output=streamed_jsonproto "* ]] || exit 2
+{ IFS= read -r public; IFS= read -r inner; } < "$STUB_QUERY"
+case "$query" in
+  'tests("//...")'|'set(//scripts/sessions:bun_test)')
+    printf '%s\n' "$public"
+    if [ "${STUB_INCLUDE_INNER:-false}" = true ]; then printf '%s\n' "$inner"; fi
+    ;;
+  'set(//scripts/sessions:bun_test_inner)')
+    if [ "${STUB_MISSING_INNER:-false}" != true ]; then printf '%s\n' "$inner"; fi
+    ;;
+  *) echo "stand-in bazel: unexpected query $query" >&2; exit 2 ;;
+esac
+STUB
+chmod +x "$work/service-bazel"
+service_list() {
+  BAZEL="$work/service-bazel" STUB_QUERY="${SERVICE_QUERY:-$data/service-wrapper/query.jsonl}" \
+    python3 "$tool" "$@" --root "$root" --units "$data/service-wrapper/units.json"
+}
+
+echo "case: a public service wrapper retains native Bun files when its inner rule is already known"
+status=0
+list=$(STUB_INCLUDE_INNER=true service_list --from-graph 2> "$work/err") || status=$?
+check "the public graph listing exits 0" "$(is "$status" 0)"
+check "the public graph listing says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+for file in message-wait-usage.test.ts message-wait.test.ts; do
+  check "the public unit holds $file" \
+    "$(has "$list" "bun${tab}scripts/sessions/__tests__/$file${tab}sessions-script/sessions-script${tab}//scripts/sessions:bun_test")"
+done
+check "the referenced inner rule is not selected as a target of the public unit" \
+  "$(lacks "$list" "${tab}sessions-script/sessions-script${tab}//scripts/sessions:bun_test_inner")"
+
+echo "case: a public-only BEP label retains native files through its captured executable reference"
+status=0
+list=$(service_list --from-bep "$data/service-wrapper" 2> "$work/err") || status=$?
+check "the public BEP listing exits 0" "$(is "$status" 0)"
+check "the public BEP listing says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+for file in message-wait-usage.test.ts message-wait.test.ts; do
+  check "the actual public result label holds $file" \
+    "$(has "$list" "bun${tab}scripts/sessions/__tests__/$file${tab}sessions-script/sessions-script${tab}//scripts/sessions:bun_test (leg 1)")"
+done
+check "both native files retain the public execution identity" "$(is "$(count "$list" "^bun${tab}")" 2)"
+check "an executable dependency is not claimed as an executed target" "$(lacks "$list" "bun_test_inner")"
+
+echo "case: public wrapper arguments select native files instead of the inner rule's broader defaults"
+jq -c 'if .rule.ruleClass == "service_test" then
+  .rule.attribute |= map(if .name == "args" then
+    .stringListValue[-1] = "scripts/sessions/__tests__/message-wait-usage.test.ts" else . end)
+  else . end' "$data/service-wrapper/query.jsonl" > "$work/service-narrow.jsonl"
+status=0
+list=$(SERVICE_QUERY="$work/service-narrow.jsonl" STUB_INCLUDE_INNER=true \
+  service_list --from-graph 2> "$work/err") || status=$?
+check "the narrowed declaration lists successfully" "$(is "$status" 0)"
+check "the selected native file remains on the public unit" \
+  "$(has "$list" "bun${tab}scripts/sessions/__tests__/message-wait-usage.test.ts${tab}sessions-script/sessions-script${tab}//scripts/sessions:bun_test")"
+check "inner defaults do not broaden the public selection" \
+  "$(lacks "$list" "^bun${tab}scripts/sessions/__tests__/message-wait.test.ts${tab}sessions-script/sessions-script${tab}")"
+
+echo "case: incomplete service executable evidence cannot count as native coverage"
+jq -c 'if .rule.ruleClass == "service_test" then
+  .rule.attribute |= map(select(.name != "test")) else . end' \
+  "$data/service-wrapper/query.jsonl" > "$work/service-no-reference.jsonl"
+status=0
+list=$(SERVICE_QUERY="$work/service-no-reference.jsonl" service_list \
+  --from-bep "$data/service-wrapper" 2> "$work/err") || status=$?
+check "a missing executable reference exits 2" "$(is "$status" 2)"
+check "it identifies the incomplete public rule" \
+  "$(contains "$(cat "$work/err")" "service_test //scripts/sessions:bun_test has no test executable reference")"
+check "public data alone does not claim native coverage" "$(is "$list" "")"
+status=0
+list=$(STUB_MISSING_INNER=true service_list --from-bep "$data/service-wrapper" 2> "$work/err") || status=$?
+check "an absent referenced rule exits 2" "$(is "$status" 2)"
+check "it identifies the public rule and missing executable" \
+  "$(contains "$(cat "$work/err")" "service_test //scripts/sessions:bun_test: executable //scripts/sessions:bun_test_inner is missing from bazel query")"
+check "an unresolved executable does not claim native coverage" "$(is "$list" "")"
 
 # --------------------------------------------------------------------------------- --compare
 

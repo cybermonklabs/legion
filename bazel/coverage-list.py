@@ -882,21 +882,74 @@ def from_run(directory, checkout):
 
 
 def query_rules(text):
-    """{label: {kind, srcs, data, args}} of the rules a query names, from bazel query
-    --output=streamed_jsonproto read a line at a time (a line is a rule with all its
-    attributes; the whole graph's output is tens of megabytes)."""
-    rules = {}
-    try:
-        for line in bazel_patterns.query_lines(text, output="streamed_jsonproto"):
+    """Requested rules and their native executable views, from streamed Bazel query records.
+
+    service_test's test attribute names its executable; its own args are what svcinit runs,
+    not the inner test's defaults. Referenced rules supply source/runfiles evidence only:
+    fetching one must not add it to the requested or executed label set.
+    """
+    def read(query):
+        found = {}
+        for line in bazel_patterns.query_lines(query, output="streamed_jsonproto"):
             target = json.loads(line)
             rule = target.get("rule")
             if target.get("type") != "RULE" or not rule:
                 continue
-            attributes = {a["name"]: a.get("stringListValue", []) for a in rule.get("attribute", [])
-                          if a["name"] in ("srcs", "data", "args")}
-            rules[rule["name"]] = {"kind": rule.get("ruleClass"), **{k: attributes.get(k, []) for k in ("srcs", "data", "args")}}
+            attributes = {a["name"]: a for a in rule.get("attribute", [])
+                          if a["name"] in ("srcs", "data", "args", "test")}
+            record = {"kind": rule.get("ruleClass"), **{
+                key: attributes.get(key, {}).get("stringListValue", []) for key in ("srcs", "data", "args")
+            }}
+            if record["kind"] == "service_test":
+                record["test"] = attributes.get("test", {}).get("stringValue")
+            found[rule["name"]] = record
+        return found
+
+    try:
+        rules = read(text)
+        loaded = dict(rules)
+        while True:
+            missing = {}
+            for label, rule in loaded.items():
+                if rule["kind"] != "service_test":
+                    continue
+                reference = rule["test"]
+                if not reference:
+                    raise Failed(f"service_test {label} has no test executable reference")
+                if reference not in loaded:
+                    missing[reference] = label
+            if not missing:
+                break
+            fetched = read("set(" + " ".join(sorted(missing)) + ")")
+            absent = sorted(set(missing) - fetched.keys())
+            if absent:
+                reference = absent[0]
+                raise Failed(f"service_test {missing[reference]}: executable {reference} is missing from bazel query")
+            loaded.update(fetched)
     except bazel_patterns.QueryFailed as error:
         raise Failed(error.reason if isinstance(error.__cause__, OSError) else str(error)) from error
+
+    resolved = {}
+
+    def executable(label, chain=()):
+        if label in chain:
+            raise Failed("cyclic service_test executable reference: " + " -> ".join((*chain, label)))
+        if label not in resolved:
+            rule = loaded[label]
+            if rule["kind"] != "service_test":
+                resolved[label] = (label, rule)
+            else:
+                native_label, native = executable(rule["test"], (*chain, label))
+                resolved[label] = (native_label, {
+                    **native,
+                    "args": rule["args"],
+                    "data": list(dict.fromkeys(native["data"] + rule["data"])),
+                })
+        return resolved[label]
+
+    for label, rule in rules.items():
+        if rule["kind"] == "service_test":
+            rule["native_label"], rule["native"] = executable(label)
     return rules
 
 
@@ -940,6 +993,10 @@ def checkout_command(rule):
 def holds(label, rule, modes, checkout):
     """(kind, test) of each test the target holds, under each (tags, race) its unit runs it."""
     kind = rule["kind"]
+    if kind == "service_test":
+        if "native" not in rule:
+            raise Failed(f"service_test {label} has no resolved test executable evidence")
+        return holds(rule["native_label"], rule["native"], modes, checkout)
     srcs, data, args = rule["srcs"], rule["data"], rule["args"]
     files = [path for path in (path_of(item) for item in srcs + data) if path]
     held = set()

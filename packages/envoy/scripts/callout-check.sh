@@ -32,8 +32,9 @@
 # It runs against a stack one of two ways. In a shell that exported a callout stack's banner
 # (DEV_STACK_CALLOUT=1), against that stack: assertion 6 kills that stack's second broker, which
 # the stack outlives. With nothing exported, it starts dev-stack.sh --callout itself, passing its
-# own arguments on (--database-url, --binaries; else LEGION_TEST_PG_DSN or DATABASE_URL, as
-# dev-stack.sh reads them), drives it, and stops it on exit, which drops its databases. A
+# own arguments on (--database-url, --binaries, --nats-claim-dir; else LEGION_TEST_PG_DSN or
+# DATABASE_URL, as dev-stack.sh reads them), drives it, and stops it on exit, which drops its
+# databases and releases its claims in an explicitly supplied NATS claim directory. A
 # --database-url reaches dev-stack.sh as LEGION_TEST_PG_DSN, set for that one command, never in
 # its arguments. Prefer LEGION_TEST_PG_DSN or DATABASE_URL to the option for a URL that holds a
 # password: the option stays in this script's own arguments, which are in the process list for any

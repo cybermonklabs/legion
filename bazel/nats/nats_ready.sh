@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# svcinit polls this check until the server is healthy in the requested JetStream mode.
-# The first success records startup latency before the test can connect.
+# svcinit polls this check until the recorded process is healthy in the requested JetStream mode.
+# The first success records startup latency and a lifecycle receipt before the test can connect.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
@@ -30,7 +30,9 @@ else
 fi
 now=${EPOCHREALTIME/[.,]/}
 
-[ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ] || exit 0
+runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:?nats_ready.sh: TEST_SRCDIR is unset}}
+# shellcheck source=scripts/e2e/lib/process-tree.sh
+source "$runfiles/_main/scripts/e2e/lib/process-tree.sh"
 handoff=${TEST_TMPDIR:?nats_ready.sh: TEST_TMPDIR is unset}/nats-monitor-$port
 if ! read -r server started client recorded_mode <"$handoff.started"; then
   echo "nats_ready.sh: a server answers on port $port, but $handoff.started is missing" >&2
@@ -40,6 +42,9 @@ if [ "$recorded_mode" != "$mode" ]; then
   echo "nats_ready.sh: startup mode $recorded_mode differs from expected mode $mode" >&2
   exit 1
 fi
+receipt=$handoff.receipt.json
+incarnation=$(jq -er .incarnation "$receipt")
+incarnation_pid "$incarnation" >/dev/null
 marker=$handoff.timed
 if ! (set -o noclobber && : >"$marker") 2>/dev/null; then
   if [ -e "$marker" ]; then
@@ -50,11 +55,20 @@ if ! (set -o noclobber && : >"$marker") 2>/dev/null; then
 fi
 us=$((now - started))
 printf -v seconds '%d.%06d' $((us / 1000000)) $((us % 1000000))
-jsonl=$TEST_UNDECLARED_OUTPUTS_DIR/services-start.jsonl
-if ! printf '{"service":"nats","mode":"%s","part":"%s","seconds":%s,"pid":%d,"client":"127.0.0.1:%s","monitor":"127.0.0.1:%s"}\n' \
-  "$mode" start "$seconds" "$server" "$client" "$port" \
-  "$mode" healthy "$seconds" "$server" "$client" "$port" >>"$jsonl"; then
+receipt_dir=${TEST_UNDECLARED_OUTPUTS_DIR:-$TEST_TMPDIR}
+if ! jq -c '. + {part:"healthy",readiness:"passed"}' "$receipt" \
+  >>"$receipt_dir/services-lifecycle.jsonl"; then
   rm -f -- "$marker"
-  echo "nats_ready.sh: cannot append start and healthy lines to $jsonl" >&2
+  echo "nats_ready.sh: cannot append the readiness receipt" >&2
   exit 1
+fi
+if [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
+  jsonl=$TEST_UNDECLARED_OUTPUTS_DIR/services-start.jsonl
+  if ! printf '{"service":"nats","mode":"%s","part":"%s","seconds":%s,"pid":%d,"client":"127.0.0.1:%s","monitor":"127.0.0.1:%s"}\n' \
+    "$mode" start "$seconds" "$server" "$client" "$port" \
+    "$mode" healthy "$seconds" "$server" "$client" "$port" >>"$jsonl"; then
+    rm -f -- "$marker"
+    echo "nats_ready.sh: cannot append start and healthy lines to $jsonl" >&2
+    exit 1
+  fi
 fi

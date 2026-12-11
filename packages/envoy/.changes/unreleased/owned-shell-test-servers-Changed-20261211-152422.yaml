@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The database-skip controls and callout stack proof start their own pinned PostgreSQL server.
+  Database-skip controls keep their native checkout/worktree Go runs with a declared SDK,
+  offline workspace modules and a predeclared checkout-state identity.
+  The callout proof takes its eight stack executables from Bazel through the existing
+  --binaries input and keeps its authenticated NATS lifecycle and six assertions.
+  PostgreSQL and NATS lifecycle receipts record executable digests, process incarnations,
+  endpoints, readiness and final stops; PostgreSQL readiness also verifies its settings
+  and extension availability before tests start.
+time: 2026-12-11T15:24:22Z
+custom:
+    Issue: owned-shell-test-servers

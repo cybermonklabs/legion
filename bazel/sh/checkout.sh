@@ -8,8 +8,8 @@
 # file it reads, which is what the tool hashes; no sandbox holds the run to that list.
 #
 # Usage (the target's args):
-#   checkout.sh [--in <directory>] <script from the root> [<argument>...]
-#   checkout.sh [--in <directory>] -- <command> [<argument>...]
+#   checkout.sh [--in <directory>] <script from the root> [--with-declared-tools] [<argument>...]
+#   checkout.sh [--in <directory>] -- <command> [--with-declared-tools] [<argument>...]
 # --in runs from that directory of the checkout (a step's working-directory), not its root; the
 # script is still named from the root. The second form runs a command found on PATH (bun, bash,
 # docker), as a step's run: line does.
@@ -18,9 +18,11 @@
 # NAME, which the unit passes with --test_env (a job's output, such as the connection limit a leg
 # reads, or the tag a build gives its image), and the run fails when it is unset; Bazel expands
 # make variables in args, so a BUILD file writes it $${NAME}.
+# Immediately after the script/command, --with-declared-tools activates the existing tool
+# wrapper from declared runfiles. It is an argv opt-in, never an inherited environment hook.
 set -euo pipefail
 
-usage='usage: checkout.sh [--in <directory>] (<script from the root> | -- <command>) [<argument>...]'
+usage='usage: checkout.sh [--in <directory>] (<script from the root> | -- <command>) [--with-declared-tools] [<argument>...]'
 directory=.
 if [ "${1:-}" = --in ]; then
   directory=${2:?$usage}
@@ -34,6 +36,11 @@ else
   program=$root/${1:?$usage}
 fi
 shift
+with_tools=false
+if [ "${1:-}" = --with-declared-tools ]; then
+  with_tools=true
+  shift
+fi
 cd "$root/$directory"
 # Playwright keeps its transform cache at /tmp/playwright-transform-cache-<uid> on Linux, and the
 # steps Bazel runs at once from the checkout would share it (bazel/bun/runner.sh says why that
@@ -56,4 +63,12 @@ for argument in "$@"; do
   done
   arguments+=("$expanded$argument")
 done
+if [ "$with_tools" = true ]; then
+  helper=$TEST_SRCDIR/_main/bazel/tools/with-tools.sh
+  if [ ! -f "$helper" ]; then
+    echo "checkout.sh: --with-declared-tools requires //bazel/tools:with-tools.sh in data" >&2
+    exit 2
+  fi
+  exec bash "$helper" "$program" "${arguments[@]}"
+fi
 exec "$program" "${arguments[@]}"

@@ -601,6 +601,81 @@ class RuntimeInputsTest(unittest.TestCase):
         container["HostConfig"]["Memory"] = 2048
         self.assertNotEqual(after[1], runtime.service_inputs({"postgres": {"id": "second-container"}}, lambda name: container)[1])
 
+    def git_checkout(self):
+        root = self.root / "checkout"
+        root.mkdir()
+        home = self.root / "home"
+        home.mkdir()
+        environment = {
+            name: value for name, value in os.environ.items()
+            if not name.startswith(("GIT_", "LEGION_", "JJ_", "GH_", "GITHUB_"))
+        }
+        environment.update({
+            "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_STATE_HOME": str(home / ".local/state"), "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+            "GIT_COMMITTER_NAME": "Fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+            "GIT_ALLOW_PROTOCOL": "file",
+        })
+        patcher = mock.patch.dict(os.environ, environment, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        def git(*arguments):
+            subprocess.run(["git", *arguments], cwd=root, check=True, capture_output=True, timeout=10)
+
+        git("init", "-q", "-b", "main")
+        (root / ".gitignore").write_text("ignored.txt\n")
+        (root / "tracked.txt").write_text("first\n")
+        git("add", ".gitignore", "tracked.txt")
+        git("commit", "-q", "-m", "first")
+        return root, git
+
+    def test_checkout_identity_covers_live_checkout_facts_but_not_ignored_bytes(self):
+        root, git = self.git_checkout()
+        baseline = runtime.identity(runtime.checkout_inputs(root))
+        (root / "ignored.txt").write_text("unread ignored bytes\n")
+        self.assertEqual(baseline, runtime.identity(runtime.checkout_inputs(root)))
+        os.utime(root / "tracked.txt", ns=(1, 1))
+        git("status", "--porcelain")
+        self.assertEqual(baseline, runtime.identity(runtime.checkout_inputs(root)))
+
+        (root / "tracked.txt").write_text("worktree\n")
+        worktree = runtime.identity(runtime.checkout_inputs(root))
+        self.assertNotEqual(baseline, worktree)
+        git("add", "tracked.txt")
+        indexed = runtime.identity(runtime.checkout_inputs(root))
+        self.assertNotEqual(worktree, indexed)
+        (root / "untracked.txt").write_text("first untracked bytes\n")
+        untracked = runtime.identity(runtime.checkout_inputs(root))
+        self.assertNotEqual(indexed, untracked)
+        (root / "untracked.txt").write_text("changed untracked bytes\n")
+        self.assertNotEqual(untracked, runtime.identity(runtime.checkout_inputs(root)))
+        git("add", "untracked.txt")
+        git("commit", "-q", "-m", "second")
+        committed = runtime.identity(runtime.checkout_inputs(root))
+        git("checkout", "-q", "--detach")
+        self.assertNotEqual(committed, runtime.identity(runtime.checkout_inputs(root)))
+
+    def test_checkout_verification_refuses_missing_invalid_and_stale_state(self):
+        root, _ = self.git_checkout()
+        current = runtime.identity(runtime.checkout_inputs(root))
+        runtime.verify_checkout(root, current)
+        for value in ("", "not-an-identity"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "missing or invalid"):
+                runtime.verify_checkout(root, value)
+        (root / "tracked.txt").write_text("changed after export\n")
+        with self.assertRaisesRegex(ValueError, "stale"):
+            runtime.verify_checkout(root, current)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"LEGION_CHECKOUT_STATE": current}):
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                with self.assertRaises(SystemExit) as failure:
+                    runtime.main(["checkout", "--root", str(root), "--verify"])
+        self.assertEqual(failure.exception.code, 2)
+        self.assertIn("LEGION_CHECKOUT_STATE is stale", stderr.getvalue())
+        self.assertEqual(stdout.getvalue(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

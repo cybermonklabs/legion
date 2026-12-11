@@ -1,6 +1,22 @@
+load(":defs.bzl", "harness_test")
 load(":defs_test.bzl", "defs_test_suite")
 
 defs_test_suite(name = "defs_test")
+
+# Missing declared tools fail before the native command; literal arguments, exits and signals survive.
+harness_test(
+    name = "checkout_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel/sh",
+        "checkout_test",
+    ],
+    data = [
+        "checkout.sh",
+        "checkout_test.py",
+        "//bazel/tools:with-tools.sh",
+    ],
+)
 
 # The runners of the macros of defs.bzl: a harness run in a copy of its runfiles (harness.sh), a
 # harness or a step run in the checkout (checkout.sh), a Python unittest step

@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
@@ -139,6 +140,7 @@ harness_test(
     data = [
         ":files",
         "//scripts/e2e/lib:reads_envoy_scripts",
+        "//scripts/e2e/lib:process-tree.sh",
     ],
 )
 
@@ -238,17 +240,19 @@ harness_test(
 # Job envoy-go (unit envoy-go/skips, its envoy-go-skips runner): the database skip counter's test.
 # It plants skips into real tests of five packages through Go overlays and runs the counter, whose
 # go list and go test run in a git worktree of the checkout (git stash create, git worktree add),
-# against both databases of the job's Postgres service: it runs in the checkout, outside the
-# sandbox, and holds what those runs compile and read: the sources of each package's tests and of
-# every package they import, test-only helpers among them (database_skips_go_srcs), and each
-# package's own files, its testdata among them; and bazel_patterns.py, which
-# database-skips-targets.py, run by control 7, imports.
+# against both database variables of one owned PostgreSQL server. It runs in the checkout,
+# outside the sandbox, with the declared Go SDK and offline workspace modules, and holds what
+# those runs compile and read: the sources of each package's tests and every package they import,
+# test-only helpers among them (database_skips_go_srcs), each package's own files and testdata,
+# and bazel_patterns.py, which database-skips-targets.py, run by control 7, imports.
 harness_test(
     name = "database_skips_test",
     timeout = "long",
     src = "database-skips.test.sh",
     checkout = True,
+    args = ["--with-declared-tools"],
     data = [
+        "//bazel/tools:with-tools.sh",
         ":database_skips_go_srcs",
         ":files",
         "//:go_work",
@@ -259,9 +263,15 @@ harness_test(
         "//packages/envoy/internal/fold:all_files",
         "//packages/envoy/internal/holdrecord:all_files",
     ],
+    env_inherit = ["LEGION_CHECKOUT_STATE"],
+    services = ["postgres"],
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+    tools = [
+        "checkout_state",
+        "go_workspace",
     ],
 )
 
@@ -664,10 +674,39 @@ go_srcs(
     deps = ["//packages/envoy/internal/dispatch/legion:legion_test"],
 )
 
+# dev-stack.sh's fixed basenames for --binaries, each the actual Bazel-built command with its
+# executable mode; the directory is this package's callout-binaries runfiles directory.
+_CALLOUT_BINARIES = {
+    "agent-secrets": "//packages/envoy/cmd/cipher",
+    "agent-secrets-helper": "//packages/envoy/cmd/cipher-helper",
+    "broker": "//packages/envoy/cmd/cipherd",
+    "dev-oidc-issuer": "//packages/envoy/cmd/dev-oidc-issuer",
+    "dispatch": "//packages/envoy/cmd/dispatch",
+    "listener": "//packages/envoy/cmd/listener",
+    "natsd": "//packages/envoy/internal/testnats/cmd/natsd",
+    "natsprobe": "//packages/envoy/cmd/natsprobe",
+}
+
+[
+    copy_file(
+        name = "callout_bin_" + name.replace("-", "_"),
+        src = label,
+        out = "callout-binaries/" + name,
+        allow_symlink = True,
+        is_executable = True,
+    )
+    for name, label in _CALLOUT_BINARIES.items()
+]
+
+filegroup(
+    name = "callout_binaries",
+    srcs = [":callout_bin_" + name.replace("-", "_") for name in _CALLOUT_BINARIES],
+)
+
 # Job envoy-go (unit envoy-go/natslive-plain): callout-check.sh's proof of the hub behind the NATS
-# auth service on the local stack. dev-stack.sh builds the stack's eight commands with the host go
-# and runs them on the job's Postgres (LEGION_TEST_PG_DSN), on loopback ports, in the checkout:
-# no-sandbox. Its data is those commands' sources (go_srcs) and the scripts it sources.
+# auth service on the local stack. Its owned PostgreSQL supplies LEGION_TEST_PG_DSN; the existing
+# callout NATS/auth lifecycle runs unchanged. Eight declared Bazel-built commands enter through
+# dev-stack.sh's --binaries seam, without a runtime Go build or module download.
 # keep
 harness_test(
     name = "callout_check_stack_test",
@@ -675,31 +714,24 @@ harness_test(
     src = "callout-check.sh",
     checkout = True,
     data = [
-        ":callout_check_go_srcs",
+        ":callout_binaries",
         ":files",
-        "//:go_work",
+        "//bazel/tools:with-tools.sh",
         "//scripts/e2e/lib:all_files",
     ],
+    args = [
+        "--with-declared-tools",
+        "--binaries",
+        "$${TEST_SRCDIR}/_main/packages/envoy/scripts/callout-binaries",
+        "--nats-claim-dir",
+        "$${TEST_TMPDIR}/callout-claims",
+    ],
+    services = ["postgres"],
     tags = [
         "no-sandbox",
         "requires-network",
     ],
-)
-
-# The eight commands dev-stack.sh --callout builds.
-# keep
-go_srcs(
-    name = "callout_check_go_srcs",
-    deps = [
-        "//packages/envoy/cmd/cipher",
-        "//packages/envoy/cmd/cipher-helper",
-        "//packages/envoy/cmd/cipherd",
-        "//packages/envoy/cmd/dev-oidc-issuer",
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/cmd/natsprobe",
-        "//packages/envoy/internal/testnats/cmd/natsd",
-    ],
+    tools = ["postgresql"],
 )
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).

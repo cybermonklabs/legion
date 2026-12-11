@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/dev-stack.test.sh
 #
-# Checks dev-stack.sh's credential isolation with one run of its shell driver and local stand-ins.
+# Checks dev-stack.sh's credential isolation and explicit NATS claim cleanup with local stand-ins.
 # The run owns its signing records and the second box's credential stores. PostgreSQL passwords
 # reach psql through PGPASSWORD, client-secret files stay private, and no broker, listener,
 # Dispatch, env or python3 argument reveals a password or bearer token.
@@ -282,9 +282,11 @@ echo "[INF] Starting nats-server" >&2
 # The ports it was given, bound as nats-server binds them: -1 is its own choice, which this stub's
 # PID stands for, and any other port is that port. Its address is one of its own outside
 # 127.0.0.1, as the real natsd claims one when it is given no -a.
-client=$$ host="127.66.$(($$ / 250 % 250 + 1)).$(($$ % 250 + 1))"
+client=$$ host="127.66.$(($$ / 250 % 250 + 1)).$(($$ % 250 + 1))" claim_dir="" claim_for=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    -claim-dir) claim_dir="$2"; shift 2 ;;
+    -claim-for) claim_for="$2"; shift 2 ;;
     -p)
       [[ "$2" == -1 ]] || client="$2"
       shift 2
@@ -292,8 +294,25 @@ while [[ $# -gt 0 ]]; do
     *) shift ;;
   esac
 done
+if [[ -n "$claim_dir" ]]; then
+  mkdir -p -- "$claim_dir"
+  chmod 700 "$claim_dir"
+  printf '%s\n' "$claim_for" >"$claim_dir/$host"
+  # A normal shutdown must still hold its claim until this process exits.
+  trap '[[ -f "$claim_dir/$host" ]] && printf "stopped\n" >"$claim_dir.stopped"' EXIT
+fi
 echo "[INF] Listening for client connections on $host:$client" >&2
 echo "[INF] Server is ready" >&2
+if [[ -n "$claim_dir" ]]; then
+  sleeper=""
+  trap '[[ -e "$claim_dir.ignore-term" ]] || { kill "$sleeper" 2>/dev/null; exit 0; }' TERM INT
+  # A forced stop can kill this shell without its trap; any remaining sleep ends within 0.1 s.
+  while :; do
+    sleep 0.1 &
+    sleeper=$!
+    wait "$sleeper" || true
+  done
+fi
 NATSD
       ;;
     listener)
@@ -348,6 +367,7 @@ chmod +x "${fake_bin_dir}/go"
 # to this test, and neither database URL variable is inherited from the host.
 run_instance() {
   local log_file="$1" psql_call_file="$2"
+  shift 2
   : >"$log_file"
   : >"$psql_call_file"
   : >"${psql_call_file}.pgpassword"
@@ -355,7 +375,7 @@ run_instance() {
     PATH="${fake_bin_dir}:${PATH}" TMPDIR="$temporary_dir" \
     DEV_STACK_TEST_PSQL_CALL_FILE="$psql_call_file" \
     DEV_STACK_TEST_ARGV_FILE="$DEV_STACK_TEST_ARGV_FILE" \
-    bash "$driver" --database-url "$admin_url" >"$log_file" 2>&1 &
+    bash "$driver" --database-url "$admin_url" "$@" >"$log_file" 2>&1 &
   instance_pid=$!
 }
 
@@ -489,5 +509,39 @@ printf 'PASS: instance 1 started its broker, listener and Dispatch with exactly 
 
 kill -TERM "$instance_pid"
 wait_for_exit
+
+# An explicit directory can already belong to the caller and hold another process's claim.
+# Both normal and forced NATS shutdown release only this stack's record, after NATS stops.
+for shutdown in graceful forced; do
+  claim_dir="$temporary_dir/$shutdown claims"
+  mkdir -m 700 -- "$claim_dir"
+  foreign_claim="$claim_dir/127.0.0.1"
+  printf '%s\n' "$$" >"$foreign_claim"
+  log="$temporary_dir/$shutdown.log"
+  psql_calls="$temporary_dir/$shutdown.psql"
+  DEV_STACK_TEST_ARGV_FILE="$argv1" DEV_STACK_STOP_GRACE_SECONDS=1 \
+    run_instance "$log" "$psql_calls" --nats-claim-dir "$claim_dir"
+  assert_instance_ready "$shutdown claim cleanup" "$log" "$psql_calls"
+  nats_url="$(exported "$log" NATS_URLS)"
+  claim_host="${nats_url#nats://}"
+  claim_host="${claim_host%:*}"
+  own_claim="$claim_dir/$claim_host"
+  [[ -f "$own_claim" && "$(cat "$own_claim")" == "$instance_pid" ]] ||
+    fail "$shutdown stack's NATS did not hold a claim for the stack's PID"
+  if [[ "$shutdown" == forced ]]; then
+    : >"$claim_dir.ignore-term"
+  fi
+  kill -TERM "$instance_pid"
+  wait_for_exit
+  [[ ! -e "$own_claim" ]] || fail "$shutdown cleanup left this stack's NATS claim"
+  [[ -d "$claim_dir" && "$(cat "$foreign_claim")" == "$$" ]] ||
+    fail "$shutdown cleanup removed the caller's directory or another process's claim"
+  if [[ "$shutdown" == graceful ]]; then
+    [[ -f "$claim_dir.stopped" ]] || fail "cleanup removed the claim before NATS stopped"
+  else
+    [[ ! -e "$claim_dir.stopped" ]] || fail "the forced-cleanup fixture did not force NATS to stop"
+  fi
+  printf 'PASS: %s NATS cleanup released only this stack'"'"'s claim and retained the caller'"'"'s directory\n' "$shutdown"
+done
 
 printf 'ALL PASS: dev-stack.test.sh\n'

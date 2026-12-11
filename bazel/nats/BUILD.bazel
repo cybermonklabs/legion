@@ -6,12 +6,16 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 sh_binary(
     name = "nats_server",
     srcs = ["nats_server.sh"],
-    data = ["//packages/envoy/internal/testnats/cmd/natsd"],
+    data = [
+        "//packages/envoy/internal/testnats/cmd/natsd",
+        "//scripts/e2e/lib:process-tree.sh",
+    ],
 )
 
 sh_binary(
     name = "nats_ready",
     srcs = ["nats_ready.sh"],
+    data = ["//scripts/e2e/lib:process-tree.sh"],
 )
 
 itest_service(
@@ -34,7 +38,7 @@ itest_service(
         "client",
         "monitor",
     ],
-    shutdown_timeout = "10s",
+    shutdown_timeout = "12s",
     so_reuseport_aware = False,
     visibility = ["//visibility:public"],
 )
@@ -60,7 +64,7 @@ itest_service(
         "client",
         "monitor",
     ],
-    shutdown_timeout = "10s",
+    shutdown_timeout = "12s",
     so_reuseport_aware = False,
     visibility = ["//visibility:public"],
 )
