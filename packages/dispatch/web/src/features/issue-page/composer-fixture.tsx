@@ -1,5 +1,5 @@
 import { spyOn } from "bun:test";
-import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -40,7 +40,7 @@ import {
   type NodeType,
 } from "./page-words";
 import { publishedTree } from "./projection-fixture";
-import { issueMessagesOutlineQuery } from "./useIssueTree";
+import { issueCommentsQuery, issueMessagesOutlineQuery } from "./useIssueTree";
 import { viewOf } from "./view-reads-fixtures";
 
 /**
@@ -283,6 +283,9 @@ function ViewRows(): ReactNode {
   );
 }
 
+/** A fixed outline, or the outline projected from each answer of the comments read. */
+export type BoxTree = TreeNode | ((comments: readonly CommentWithTrees[]) => TreeNode);
+
 /** The body and the foot of the page: the outline, or a view's rows while a view is on, and the
  *  box after them, as `IssueOutlinePage.tsx` draws the stage and the foot slot. */
 function Page({
@@ -292,11 +295,13 @@ function Page({
 }: {
   held: { writer?: OutlineWriter };
   place: Place;
-  root: TreeNode;
+  root: BoxTree;
 }): ReactNode {
   held.writer = useOutlineWriter();
+  const comments = useQuery({ ...issueCommentsQuery(KEY), enabled: typeof root === "function" });
+  const tree = typeof root === "function" ? root(comments.data ?? []) : root;
   // The conversation's current point, as the body slot reads it from the whole tree (R12).
-  const point = useCurrentPoint(root);
+  const point = useCurrentPoint(tree);
   return (
     <div data-issue-page="">
       {place.viewOn === true ? (
@@ -312,9 +317,9 @@ function Page({
           isClosed={place.closed === true}
           onEditing={() => {}}
           point={point}
-          published={publishedTree(root)}
+          published={publishedTree(tree)}
           reveal={undefined}
-          root={root}
+          root={tree}
           rootRow
         />
       )}
@@ -322,7 +327,7 @@ function Page({
         documentOpen={place.documentOpen === true}
         isClosed={place.closed === true}
         issueKey={KEY}
-        tree={root}
+        tree={tree}
         viewOn={place.viewOn === true}
       />
     </div>
@@ -353,7 +358,7 @@ export function drawBoxPage(
   client: QueryClient,
   reads: BoxReads,
   place: Place = {},
-  root: TreeNode = outline()
+  root: BoxTree = outline()
 ): BoxPage {
   client.setQueryData(["asks", KEY], reads.asks);
   client.setQueryData(["comments", KEY], reads.comments);

@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { readAfterOwnEdit } from "../../api/corrected-post";
 import type { Actor } from "../../api/types";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageComposer } from "../../theme/classes";
@@ -633,9 +634,9 @@ function EditLine({
       }
       outline={look}
       owner={owner}
-      saveEdit={async (_id, save) => {
+      saveEdit={async (id, save) => {
         const saved = await save();
-        await queryClient.invalidateQueries({ queryKey: issueCommentsQuery(issueKey).queryKey });
+        await readAfterOwnEdit(queryClient, issueCommentsQuery(issueKey).queryKey, id);
         return saved;
       }}
     />
