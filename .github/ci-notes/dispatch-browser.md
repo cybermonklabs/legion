@@ -103,20 +103,22 @@ It must still cover the longest step plus 15 per cent, without exceeding the bou
 
   job           set-up  data build  browser step, longest  x 1.15 ->  bound  job sum                 ceiling
   shard            4 s        59 s  1,068 s                21 min     34   3,369 s, 56 min 9 s         56, 9 s short
-  alone            7 s        62 s    392 s                8 min      8   1,483 s, 24 min 43 s        25
+  alone            7 s        62 s    444 s                9 min      9   1,543 s, 25 min 43 s        26
   multiprocess     2 s        43 s    431 s                9 min     10   1,945 s, 32 min 25 s        33
   embedder         3 s        47 s     94 s                2 min      3   1,086 s, 18 min 6 s         19
   visual           2 s        45 s    183 s                4 min      4     944 s, 15 min 44 s        15, 44 s short
 
-The alone row is chromium-alone's, whose browser step runs both `background-read-budget.e2e.ts` and `conversation-large.e2e.ts`.
-Its 392 s is chromium-alone's browser step (job 149173689228) on run 48546107493, the first run to hold both clock specs on the final code.
-The earlier readings each lacked one of the two: run 48281005114's 285 s held no `conversation-large.e2e.ts`, and run 47943619221's 176 s held no `background-read-budget.e2e.ts`.
-So its bound is 392 x 1.15 = 450.8 s, rounded up to 8 minutes.
-The other legs' bound stays 3 minutes, from 141 s; run 48546107493 measured them at 51 s (firefox-alone, job 149173689539), 71 s (webkit-alone, job 149173689486) and 29 s (chromium-bus, job 149173689230).
-The row also uses run 48207550988's set-up maximum and the earlier model's recorded cold data-build maximum; run 48546107493's set-up took at most 7 s and its data build at most 55 s.
+The alone row is chromium-alone's, whose browser step runs `background-read-budget.e2e.ts`, `conversation-large.e2e.ts` and `block-places.e2e.ts` among its clock specs.
+No run has measured `block-places.e2e.ts` beside `background-read-budget.e2e.ts`, so its 444 s adds two readings.
+The first is chromium-alone's 396 s browser step (job 149883506140) on run 48749834018, which held every clock spec but `block-places.e2e.ts`.
+The second is the 48 s by which main's 224 s reading with `block-places.e2e.ts` (attempt 2 of run 48695701924) exceeds run 47943619221's 176 s without it.
+The earlier readings each lacked more: run 48546107493's 392 s held neither `block-places.e2e.ts` nor `selection-in-view-cost.e2e.ts`, run 48281005114's 285 s held no `conversation-large.e2e.ts`, and run 47943619221's 176 s held no `background-read-budget.e2e.ts`.
+So its bound is 444 x 1.15 = 510.6 s, rounded up to 9 minutes.
+The other legs' bound stays 3 minutes, from 141 s; run 48749834018 measured them at 38 s (firefox-alone, job 149883506196), 67 s (webkit-alone, job 149883506584) and 27 s (chromium-bus, job 149883506463).
+The row also uses run 48207550988's set-up maximum and the earlier model's recorded cold data-build maximum; run 48749834018's set-up took at most 6 s and its data build at most 54 s.
 The native command's earlier 291 s reading is history, not a Bazel measurement.
 Only the alone job's ceiling is that sum:
-`480 + 4*120 + 454 + 7 + 62 = 1483 seconds`, 24 minutes 43 seconds, rounded up to 25 minutes.
+`540 + 4*120 + 454 + 7 + 62 = 1543 seconds`, 25 minutes 43 seconds, rounded up to 26 minutes.
 [Alone budget](#alone-budget) gives the sources and the work included in the browser-step limits.
 
 The other rows retain the earlier model's per-job setup and data-build inputs; this integrated alone reading does not remeasure them.
@@ -144,6 +146,7 @@ The lane's own rows took 155 s at most over 18 legs (155 x 1.15 = 178 s, 3 min),
 Those two steps and the 17 s of steps that upload the second run's output give the lane the sum 840 + 180 + 480 + 503 + 4 + 59 + 180 + 120 = 2,366 s, 39 min 26 s, under the same ceiling of 56; the full lane's sum is 3,369 s.
 A step cut at its bound fails by name, which signals that its bound needs another derivation.
 For jobs other than alone, a sum above the fixed ceiling must be reduced by making a step faster.
+The remote cache's drain, the post step "Set up Bazel" adds ([the remote cache](ci-caches.md#the-remote-cache)), is in no step's bound and in no sum above: it runs after the job's last step, under the bound of "Set up Bazel", which sets none, waits only while the job's uploads stay queued, at most 60 s, and then counts the job's remote hits.
 
 The Bazel budget model's earlier sample measured its slowest alone leg at 3.88 minutes.
 The embedder job took 4.00 minutes and the visual job took 4.52 minutes.
@@ -234,11 +237,9 @@ scripts execute what this job built instead of building it
 (packages/dispatch/e2e/run-server.sh's DISPATCH_E2E_SERVER_BIN, run-signin-issuer.sh's
 DISPATCH_E2E_ISSUER_BIN and run-broker.sh's DISPATCH_E2E_BROKER_BIN_DIR).
 
-It carries no `if:` of its own, as no job of a reusable workflow needs one: the caller has
-already decided the call. ci.yaml's two callers hold the `dispatch_browser` and
+ci.yaml's two callers hold the `dispatch_browser` and
 `dispatch_browser_pr` outputs and the merge-group attempt term, and the
-nightly calls this file unconditionally, so a condition here could only hold back a run its
-caller had asked for.
+nightly calls this file unconditionally.
 
 ## Binaries budget
 
@@ -300,12 +301,11 @@ must find the artifact this job uploaded on the attempt before.
 
 ## Dashboard
 
-Each workflow call builds the primary dashboard (`packages/dispatch/web/dist`) once and uploads
-it as `<job>-dashboard`. Its thirteen consumers in the full lane are six shard legs, four alone
+Its thirteen consumers in the full lane are six shard legs, four alone
 legs (including `chromium-bus`), and the visual, multiprocess and embedder jobs. In the
 pull-request lane they are the six shard legs and the embedder and ask-card jobs.
 
-The dashboard job runs alongside the binaries job. The shards and alone jobs need both; the
+The shards and alone jobs need both; the
 other consumers need only the dashboard. Adding the frontend build after the Go build would
 put both on the path to every shard. A separate job leaves the Go build and the job that fills
 its cache identical. A queue wait or a slow artifact transfer can still delay a consumer.
@@ -588,8 +588,8 @@ The ten projects the shard command named (.github/scripts/dispatch-browser-shard
 counted 1,353 rows in 190 files. Four of those projects were in the pull-request lane, which
 counted 1,252 rows before filtering by `@pr` and 282 after. The two visual projects held 20
 rows, which the visual job ran one at a time.
-The clock projects list 53 rows across five files besides `e2e/background-read-budget.e2e.ts`'s seven;
-that spec and the Dismissed timing run only in Chromium.
+`packages/dispatch/e2e/configurations.ts#clockSpecNames` lists the current clock specs.
+Use Playwright's `--list` with the three `-alone` projects for their current row counts.
 
 ## Where the leg count is written, and how it was chosen
 
@@ -1104,9 +1104,9 @@ job and rides in it, which is what keeps one job list and not two
 (dispatch://INFRA-1443). The shard job's head says what each option is for and why the
 digest is a literal.
 
-Both mutually exclusive Bazel browser branches allow chromium-alone 8 minutes and each other leg 3 minutes.
-The job allows 25 minutes, the step-plus-job sum from this file's head.
-Run 48546107493 measured `conversation-large.e2e.ts` and `background-read-budget.e2e.ts` together, and the end of this section derives both values from it.
+Both mutually exclusive Bazel browser branches allow chromium-alone 9 minutes and each other leg 3 minutes.
+The job allows 26 minutes, the step-plus-job sum from this file's head.
+Run 48749834018 measured every clock spec but `block-places.e2e.ts`, and the end of this section derives both values from it and from main's reading with `block-places.e2e.ts`.
 No other job's fixed ceiling changes.
 
 The following readings describe the earlier native command.
@@ -1118,11 +1118,18 @@ The pull-request lane runs no leg of this job, so there is one run and three leg
   Browser-test dispatch dashboard                    116            111           141
   every other step summed                             74             72            82
 
-The rule is in this file's head. The browser step's maximum was webkit-alone's 141 s, so
-141 x 1.15 = 162 s -> 3 min. Three legs of one run is a thin reading, and these are the
-projects whose rows are read from the wall clock, so a slower machine moves them further
-than it moves a parallel row. The 15 per cent the rule adds is what carries that, and a
-leg that outran it fails the browser step by name, which is a reading of its own.
+The latest is run 48080947203, ci.yaml's full lane on a pull request labelled
+`lane:dispatch_browser`, after `block-places` and `selection-in-view-cost` joined
+`chromium-alone`: chromium-alone's browser step took 159 s (job 147541760988), and in the same
+run firefox-alone's took 31 s, webkit-alone's 50 s and chromium-bus's 25 s. chromium-alone's
+own budget is derived further down this section, from its readings.
+
+The rule is in this file's head. The other legs' browser step reached at most webkit-alone's
+141 s over these readings and the nine legs below, so 141 x 1.15 = 162 s -> 3 min. A few legs
+of each project is a thin reading, and these are the projects whose rows are read from the wall clock,
+so a slower machine moves them further than it moves a parallel row. The 15 per cent the rule
+adds is what carries that, and a leg that outran it fails the browser step by name, which is a
+reading of its own.
 
 The native job budget, the alone job's `timeout-minutes`, was the rule's arithmetic, read on sha256:ba003193 and not on the
 digest this file pins, for the reason the shard job's head gives, which also says why a
@@ -1163,13 +1170,13 @@ nine legs, in seconds:
 The three uploads are three steps here too, and the sum below counts each of them:
 2 + 2 + 1, not 2.
 
-The browser step's own 3 minutes above held over this reading: 69 s was the most it took over
-these nine legs, webkit-alone's again, under the 141 s that budget was derived from, so the
-pooled maximum the rule read stayed that 141 s.
+The most the browser step took over these nine legs is 69 s, webkit-alone's again, under the
+141 s of the other legs' readings above, so the pooled maximum the rule reads for them is
+still that 141 s.
 
 The browser step was the one step of this job that carried a budget, so the job's budget was
-that budget plus the maxima above of every step without one, which summed to 137 s:
-180 + 137 = 317 s, 5 min 17 s, rounded up to 6 minutes.
+that budget, then 180 s, plus the maxima above of every step without one, which summed to
+137 s: 180 + 137 = 317 s, 5 min 17 s, rounded up to 6 minutes.
 
 The shard job's note "THE TWO NETWORK READS, AT A BUSY HOUR" holds here too, and one of its
 two legs is this job's: in run 44213916667 alone (chromium-alone) spent 355 s pulling the
@@ -1323,7 +1330,7 @@ Run 48281005114's 285 s held `background-read-budget.e2e.ts` and not `conversati
 Until a run measured the two together, chromium-alone's browser step took 9 minutes from those two readings added, (285 + 176) x 1.15 = 530.15 s, which counted the clock specs both runs held twice.
 The job counted that 540 s limit: `540 + 4*120 + 454 + 7 + 62 = 1543 seconds`, 25 minutes 43 seconds, rounded up to 26 minutes.
 
-Run 48546107493, attempt 1 of a pull_request run at d8122f14ae8a2abe297b68d6e74b0a4a5d29b94e, is the first run to hold both clock specs on the final code.
+Run 48546107493, attempt 1 of a pull_request run at d8122f14ae8a2abe297b68d6e74b0a4a5d29b94e, was the first run to hold both clock specs.
 Each alone leg passed; every leg ran the selected-unit branch, and every target-by-name branch skipped.
 The jobs API gives each leg's whole browser step and whole job, in seconds:
 
@@ -1335,16 +1342,37 @@ The jobs API gives each leg's whole browser step and whole job, in seconds:
 
 Run 48450818749, attempt 1 of a pull_request run at b0f24295a55c6f393abddee40fed22a0f549b874, held both specs too, with an older walk of the paged comments route in `conversation-large.e2e.ts`.
 Its chromium-alone leg (job 148840788444) took 351 s in its browser step and 496 s as a job.
-The maximum over the readings that hold both specs is run 48546107493's 392 s.
-So chromium-alone's browser step takes 392 x 1.15 = 450.8 s, rounded up to 8 minutes, in both browser branches.
-The other legs keep 141 x 1.15 = 162 s -> 3 min: run 48546107493's 51, 71 and 29 s are under the 141 s.
+The maximum over the readings that held both specs was run 48546107493's 392 s.
+So chromium-alone's browser step took 392 x 1.15 = 450.8 s, rounded up to 8 minutes, in both browser branches, and the job `480 + 4*120 + 454 + 7 + 62 = 1483 seconds`, 24 minutes 43 seconds, rounded up to 25 minutes.
 Set up Bazel took at most 7 s (webkit-alone), the retained maximum, and the data build at most 55 s (chromium-alone), below the retained 62 s.
 
-The job's arithmetic counts that 480 s limit, the longest leg's, with the rest as above:
-`480 + 4*120 + 454 + 7 + 62 = 1483 seconds`.
-That is 24 minutes 43 seconds, rounded up to 25 minutes.
-The 454 s is not read again from run 47943619221, whose own derivation counted those steps at the 408 s above.
-The sources are the historical readings above, the completed jobs APIs of runs 48197865098, 48207550988, 48281005114, 48450818749 and 48546107493, run 47943619221's reading, and the actions:
+On main, `block-places` and `selection-in-view-cost` joined chromium-alone after the base those two runs merged.
+Run 48080947203, above, read chromium-alone at 159 s with `block-places` and `selection-in-view-cost` and without `conversation-large`.
+The first full-lane runs that held all three of those specs read it at 197 s (run 48605114674) and, after a merge of main, cut it at its 4-minute budget after 239 s (attempt 1 of run 48695701924); the re-run of that job at the same head took 224 s (attempt 2, 03:16:51Z to 03:20:35Z), and its whole job 371 s.
+Every spec of the leg was slower there than at 197 s, main's own included (`conversation-large` and `heavy-bodies` 11 per cent each), so the reading is the leg's and not one spec's.
+
+Run 48749834018, attempt 1 of a pull_request run at b0e5c2ee2873bc0920c2c05174a2b48d1e291944, held `selection-in-view-cost.e2e.ts` beside `background-read-budget.e2e.ts` and `conversation-large.e2e.ts`, and not `block-places.e2e.ts`.
+Each alone leg passed; every leg ran the selected-unit branch, and every target-by-name branch skipped.
+The jobs API gives each leg's whole browser step and whole job, in seconds:
+
+  leg              job id          browser step   job
+  chromium-alone   149883506140             396   549
+  firefox-alone    149883506196              38   176
+  webkit-alone     149883506584              67   216
+  chromium-bus     149883506463              27   169
+
+The merge of main that adds `block-places.e2e.ts` to that selection has no reading of its own.
+Until a run measures it, chromium-alone's browser step adds to run 48749834018's 396 s the 48 s by which run 48695701924's 224 s, with `block-places` and `selection-in-view-cost`, exceeds run 47943619221's 176 s, with neither.
+That counts `selection-in-view-cost.e2e.ts`, which run 48749834018 already held, twice.
+So chromium-alone's browser step takes (396 + 48) x 1.15 = 510.6 s, rounded up to 9 minutes, in both browser branches.
+The other legs keep 141 x 1.15 = 162 s -> 3 min: run 48749834018's 38, 67 and 27 s are under the 141 s.
+Set up Bazel took at most 6 s and the data build at most 54 s in run 48749834018, under the retained 7 s and 62 s.
+
+The job's arithmetic counts that 540 s limit, the longest leg's, with the rest as above:
+`540 + 4*120 + 454 + 7 + 62 = 1543 seconds`.
+That is 25 minutes 43 seconds, rounded up to 26 minutes.
+The 454 s is read again neither from run 47943619221, whose own derivation counted those steps at the 408 s above, nor from run 48749834018.
+The sources are the historical readings above, the completed jobs APIs of runs 48197865098, 48207550988, 48281005114, 48450818749, 48546107493 and 48749834018, the readings of runs 47943619221 and 48695701924, and the actions:
 `.github/actions/bazel-test/action.yml` and `.github/actions/setup-bazel/action.yml`.
 The job derivation retains the maximum for each unbudgeted step and counts only its executable path.
 Each leg's browser step still fires first.
@@ -1407,9 +1435,10 @@ box's row, a walk of the writing list's box with a question back and an answer, 
 each for the first two and 30 to 60 s for the third was the expectation, with natsd's start of
 well under a second added to the stack's. Its first full-lane run, 47604994284, took less: the
 jobs API's time for the browser step of `alone (chromium-bus)`, which passed, was 20 s, and for
-the job 117 s. The leg's browser step now has the other legs' 3-minute limit, inside the 25-minute job limit.
+the job 117 s; run 48080947203 read that step at 25 s.
+The leg's browser step now has the other legs' 3-minute limit, inside the 26-minute job limit.
 In integrated run 48281005114, its Bazel browser step took 30 s and its job 175 s.
-[The job's budget section](#alone-budget) preserves both measurements and gives the Bazel accounting.
+[The job's budget section](#alone-budget) preserves those measurements and gives the Bazel accounting.
 Its measured step was well under one shard leg, whose browser step took a median 428 s
 over the legs its budget was read from.
 
@@ -1478,9 +1507,9 @@ not in this step's `env:`, for the reason the job's head gives.
 
 No file store on this machine, and no DISPATCH_E2E_FILE_STORE_* names: the specs the three clock
 legs run are clock specs, and neither they nor the bus leg's spec upload or download anything.
-`chromium-alone` runs all seven wall-clock specs: `agent-workspace-budget`, `agent-workspace-timing`,
-`background-read-budget`, `conversation-large`, `heavy-bodies`, `inbox-dismissed-timing` and `nested-directive`
-(`packages/dispatch/e2e/configurations.ts#clockSpecNames`).
+`chromium-alone` runs all ten wall-clock specs: `agent-workspace-budget`, `agent-workspace-timing`,
+`background-read-budget`, `block-places`, `conversation-large`, `heavy-bodies`, `inbox-dismissed-timing`,
+`nested-directive`, `priority-page-lab` and `selection-in-view-cost` (`packages/dispatch/e2e/configurations.ts#clockSpecNames`).
 `firefox-alone` and `webkit-alone` run `heavy-bodies` only.
 The Dismissed focus and row-count spec stays in the regular Chromium project.
 And `packages/dispatch/e2e/harness-pool.ts#stackBucket` makes no bucket at one stack: it
@@ -1500,12 +1529,12 @@ beside the stack's own run directory: a file
 this step wrote into the checkout would leave it dirty afterwards. The blob report
 goes beside the list reporter's output, so a green run reports what it ran too.
 
-Both browser branches allow chromium-alone 8 minutes and the other legs 3 minutes, and the job allows 25 minutes.
+Both browser branches allow chromium-alone 9 minutes and the other legs 3 minutes, and the job allows 26 minutes.
 [The job's budget section](#alone-budget) derives them and keeps run 48100526008's native measurement as history.
-chromium-alone's 8 minutes rest on run 48546107493's 392 s, the first reading of all its specs on the final code; run 48281005114's 285 s and run 47943619221's 176 s each lacked one of `conversation-large.e2e.ts` and `background-read-budget.e2e.ts`.
+chromium-alone's 9 minutes rest on run 48749834018's 396 s, which held every clock spec but `block-places.e2e.ts`, and the 48 s that main's reading with `block-places.e2e.ts` added over run 47943619221's 176 s.
 The other legs' 3 minutes rest on the 141 s, which none of those runs came near.
 The containerised reading taken on sha256:ba003193 moves none of them: the most this step took over the nine legs listed there is 69 s.
-The `e2e_chromium_alone` target uses Bazel's `long` timeout class so its own limit cannot expire before the eight-minute browser-step limit.
+The `e2e_chromium_alone` target uses Bazel's `long` timeout class so its own limit cannot expire before the nine-minute browser-step limit.
 The other three alone targets stay `moderate`.
 No Playwright row guard changes.
 
@@ -1910,13 +1939,8 @@ multiprocess job's step that builds the same binary.
 
 ## Ask card
 
-The ask card's rows (e2e/ask-card-rewrite.e2e.ts, ask-card-define.e2e.ts, ask-card-menu.e2e.ts and ask-card-quote.e2e.ts), which a pull request must see on every push, where the shard job's lane cannot hold them: its real-stack share is full, at the 150 rows e2e/__tests__/pull-request-lane.test.ts holds it to, so they carry no `@pr` and the pull-request lane runs them here.
-On the full lane the shard job runs them with every untagged row, so this job runs on the pull-request lane alone, and no row runs twice in one run.
-Not on `references` either: that lane runs the spec files its arm of .github/scripts/dispatch-browser-shard-suite.sh names, and these four are none of them.
-The router admits this native job's pull-request caller even when Bazel reaches no browser target.
 It retains the existing full-lane replacement rule and the `inputs.lane == 'pull-request'` condition.
-No prepared target declaration is used to select or execute ask-card.
-`bazel/coverage-list.py` lists the native command with Playwright's `--list --reporter=json`, retaining its files, projects and pull-request-only eligibility.
+`bazel/coverage-list.py` lists the native command with Playwright's `--list --reporter=json`.
 
 It is the embedder job's shape: one Chromium install, one stack on the harness's own Postgres, the server built once so the harness finds it current, its own contracts build, and the dashboard job's build, downloaded and placed as every job that runs rows takes it ([that section](#dashboard-downloads)), so the job needs the dashboard job.
 
@@ -2155,7 +2179,6 @@ report, publishes four readings of it - the rows, the flake rate, the legs that 
 succeed and the row durations - and is the one job of this workflow that reports ci-ok, so a run gets one verdict
 and not nine.
 
-When a shard or alone job was admitted, this job runs after a failure too and reads the upstream results itself.
 When both blob-producing jobs were skipped, no blob report is owed, so the merge job skips.
 That includes a pull-request call whose only test job is native ask-card.
 Standalone jobs still decide the called workflow's result directly: their failure or cancellation cannot become success because the report merge skipped.
@@ -2356,7 +2379,7 @@ other two are in reading one, where they are found: a missing blob, and a row of
 selection that no shard leg ran or that two ran.
 
 The dashboard job's result is read apart from the other five, and only `success` admits a run:
-that job carries no `if:` and every job that runs rows serves what it built, so a `skipped`
+every job that runs rows serves what it built, so a `skipped`
 there is a producer that did not run, and it leaves every one of those jobs skipped too - which
 the other five results, written for the jobs a lane's own `if:` holds back, would read as a lane
 that ran nothing. An empty result is read the same way. The lanes keep their own reading: the

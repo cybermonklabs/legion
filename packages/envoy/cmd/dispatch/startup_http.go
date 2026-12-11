@@ -202,7 +202,7 @@ func (state *startupState) serve() {
 		EmbedderIdentity: embedderIdentity,
 		FileStore:        fileStore != nil,
 	}
-	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, instance.Commit, announcer,
+	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsClient, outboxPublisher, fileStore, instance.Commit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
