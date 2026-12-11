@@ -313,10 +313,13 @@ var (
 	IssueClaimed         = both("ISSUE_CLAIMED", http.StatusConflict)
 	IssueClosed          = both("ISSUE_CLOSED", http.StatusConflict)
 	IssueNotFound        = both("ISSUE_NOT_FOUND", http.StatusNotFound)
-	JSONContentType      = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
-	LabelsInput          = both("LABELS_INPUT", http.StatusBadRequest)
-	LegionNotConfigured  = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
-	LegionSettingInput   = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
+	// IssueCreateScopeRequired refuses issue creation when enforcement is on and the request's
+	// credential holds neither person nor issue-create; its challenge names issue-create.
+	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
+	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
+	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
+	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
+	LegionSettingInput       = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
 	// LegionStatusScopeRequired refuses one of R26's three writes of a Legion issue (#4601) to a
 	// credential that holds neither the person scope nor legion-status; its challenge names
 	// legion-status.
@@ -421,6 +424,7 @@ var (
 	SearchCoverageNotFilled        = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchCoverageTimeout          = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
 	SearchBusy                     = both("SEARCH_BUSY", http.StatusServiceUnavailable)
+	SearchItemsNotFilled           = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchTimeout                  = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
 	SessionGroupIDInput            = both("SESSION_GROUP_ID_INPUT", http.StatusBadRequest)
 	SessionGroupInput              = both("SESSION_GROUP_INPUT", http.StatusBadRequest)

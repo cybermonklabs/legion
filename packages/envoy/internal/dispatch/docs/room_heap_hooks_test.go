@@ -5,7 +5,6 @@ package docs
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -18,7 +17,7 @@ func TestABlocksReadInstallsAndReusesTheResidentEntry(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	service := newTestServiceOn(t, database)
-	service.srv.RoomIdleTimeout = time.Hour
+	holdRoomsResident(t, service)
 	httpServer := newTestServer(t, service)
 	markdown := heapFixtureMarkdown(t)
 	fixture, docID, _ := prepareHeapFixture(t, service, 1, markdown)

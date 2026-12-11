@@ -35,6 +35,9 @@ var v1CodeExceptions = map[string]string{
 	// The marked status write's refusal of a write_id an event already carries (POST
 	// /api/v2/issues/{key}/status-writes).
 	"WRITE_ID_TAKEN 409": bothVersionRowCode,
+
+	// Issue creation enforcement adds the same refusal to both existing create routes.
+	"ISSUE_CREATE_SCOPE_REQUIRED 403": "new default-off issue-creation permission refusal",
 }
 
 // bothVersionRowCode is why /api/v1 answers a code no route of c8a44f97 answered: the decoder's,

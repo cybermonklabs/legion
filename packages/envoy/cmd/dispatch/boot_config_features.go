@@ -54,12 +54,8 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		}
 		boot.ClosePullRequests = true
 	}
-	switch rule := env.get("DISPATCH_PARENT_STATUS_RULE"); rule {
-	case "", "off":
-	case "on":
-		boot.ParentStatusRule = true
-	default:
-		return bootConfig{}, fmt.Errorf("DISPATCH_PARENT_STATUS_RULE=%q (expected on, off or unset)", rule)
+	if boot.ParentStatusRule, err = strictOnOffSetting(env, "DISPATCH_PARENT_STATUS_RULE"); err != nil {
+		return bootConfig{}, err
 	}
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	if err := checkSignInSettings(boot, identityMode); err != nil {
@@ -143,12 +139,11 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	}
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
 	// leave a deployment that meant to refuse these writes taking them.
-	switch value := env.get("DISPATCH_LEGION_STATUS_SCOPE"); value {
-	case "", "off":
-	case "on":
-		boot.LegionStatusScope = true
-	default:
-		return bootConfig{}, fmt.Errorf("DISPATCH_LEGION_STATUS_SCOPE=%q (expected on, off or unset)", value)
+	if boot.LegionStatusScope, err = strictOnOffSetting(env, "DISPATCH_LEGION_STATUS_SCOPE"); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE"); err != nil {
+		return bootConfig{}, err
 	}
 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
 	if err != nil {
@@ -194,6 +189,17 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		return bootConfig{}, err
 	}
 	return boot, nil
+}
+
+func strictOnOffSetting(env settingValues, name string) (bool, error) {
+	switch value := env.get(name); value {
+	case "", "off":
+		return false, nil
+	case "on":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected on, off or unset)", name, value)
+	}
 }
 
 // rumIntakeHosts are Datadog's supported production sites and their Browser SDK intake hosts.

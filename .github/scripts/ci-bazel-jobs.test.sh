@@ -506,10 +506,12 @@ AUDITED_GO_SCRIPTS = {
           "d78cf9008ac4ed358e715ccbdb0892f6f8e01a248d9e19f08307df671d36703d"),)),
     "packages/envoy/loadtest/replay.sh": AuditedScript(
         "f038dfe026ec6bad46cbab1915b78b56e5c45c6cb46e67af6199b984b8058293", (),
-        "its go test is replay-seed-patch-check's, a verb of stack.sh, which sources it; no target or "
-        "workflow runs that verb (run-step.test.sh runs stack.sh setup with a stand-in go)",
+        "its go test is replay-seed-patch-check's, a verb of stack.sh, which sources it and dispatches "
+        "cmd_replay_seed_patch_check only for that verb; no target or workflow runs it. "
+        "run-step.test.sh runs stack.sh setup with a stand-in go; start_postgres reads and sets "
+        "Postgres preload and compression settings without calling the replay test",
         (("packages/envoy/loadtest/stack.sh",
-          "e3dca44d660339a3072164cbf49a6de1a58852fec49bdbbefeea1520ba972201"),)),
+          "166a6ca007a96c09cf9486fa22e2e86901da4bbc79ec652ebf61e73a72e7c44b"),)),
     "packages/envoy/infra/scripts/quoted-path-control.sh": AuditedScript(
         "e2bab476436802948915954a1b33ebcb816ffc44ee76c42f68a691763fa9fe86",
         (("packages/envoy/infra", 'go test -c -race -o "$test_bin" ./gcp'),),
@@ -576,7 +578,7 @@ AUDITED_GO_SCRIPTS = {
         "which imports the standard library alone: it builds outside every module, and no module of "
         "this repository holds it"),
     "bazel/bazel-select.test.sh": AuditedScript(
-        "939891cbe220e58735b6ec514847f197e5d78e048fc2f1ee2943211de89eeff0", (),
+        "d171857207aa05ff9ac8e7a5769dbe6b76d4e8ccf36c6c8cd54ac8eb46e60b60", (),
         "the match is bazel-select.sh's leg verb, leg <file> <legs> <leg> <command>, given the leg "
         '"$n" and the Bazel command test, against a stand-in bazel; it runs no go'),
     "bazel/coverage-list.py": AuditedScript(
@@ -623,9 +625,11 @@ AUDITED_GO_SCRIPTS = {
             "-run '^(TestEntryFixtures|TestEveryRecordedRequestFieldIsReadByName)$'")),
         "each runs in (cd packages/daemon && ...); the other match is its message"),
     "packages/pi-legion/scripts/skill-scenarios/label-texts.sh": AuditedScript(
-        "28f683e94fc0c5d9f19a6cd201e922c96e9da4ad9c99a66ec84eb0d8065852bd",
+        "f291e27760ef30604af96a26ae3f44cc6f917e89022f30f326f409b318f5a075",
         (("packages/daemon", 'go test -c -tags e2e -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api'),),
-        'compile() runs it after cd "$daemon", the label checkout\'s packages/daemon'),
+        'compile() runs its only Go command after cd "$daemon", the label checkout\'s packages/daemon. '
+        "build invokes compile in a subshell only when the keyed binaries are absent; the run verbs "
+        "execute those binaries directly, and key/tree_key run only git, path and hash commands"),
     "scripts/e2e/lib/live-daemon-proof.sh": AuditedScript(
         "dff5d4080c0d27143c3061cddf8f724a190d0ca02b732b9aa6eefbea94bfd053",
         (("packages/daemon", 'go -C "$root/packages/daemon" test -c -tags e2e "${ldflags[@]}" -o "$1" '

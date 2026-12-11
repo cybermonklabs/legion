@@ -122,6 +122,8 @@ beside its name (`kept`). A migration that adds a table puts it in one of them: 
 `e2e/reset.e2e.ts` reads the schema the server migrated and fails naming each table in none, an
 empty table included.
 
+Search reads `search_items`, which the server's search items worker fills from the live tables on a one-second tick, so a write becomes searchable within about one tick of its commit, not at once.
+A row that searches for what it has just written waits for each such item first with `searchable` (`e2e/search.ts`), which polls the keyword search for the item for at most 5 s.
 The reset runs before every row by default, as the automatic fixture `freshDatabase`
 (`e2e/test.ts`). One file runs it once instead: `e2e/conversation-large.e2e.ts`, whose three
 rows read one issue whose seed takes about a minute. Its rows are one serial group that
@@ -141,6 +143,10 @@ the SPA first, or the Playwright command itself, as in
 `bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/broadcast.e2e.ts`,
 which builds nothing. Playwright stops the harness
 when the run ends, a Ctrl-C included, and exits with its own status.
+A run writes its traces and failure shots under `e2e/test-results` (`outputDir` in
+`e2e/playwright.config.ts`) and empties that directory when it starts, so a second run in the same
+checkout deletes the first one's: give each of two runs that share a checkout its own
+`--output <dir>`.
 
 For a spec you add or change, the applicable [browser CI checks](../../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
 must pass at the head to prove the change.
@@ -1601,7 +1607,12 @@ with it places the rows on the legs by measured row time in place of Playwright'
 count (e2e/shard-split.ts says why), so a local `--shard` run holds the rows the CI leg of
 that number holds; the shard job names it in its own list for the same reason as above. With
 E2E_MEASURE_FILE set, the timing fixture's reporter writes one row per test beside the list
-reporter's own output (e2e/measure-reporter.ts); without it the run is untouched.
+reporter's own output (e2e/measure-reporter.ts); the optional timing reporter is absent when E2E_MEASURE_FILE is unset. Under
+Bazel, where TEST_UNDECLARED_OUTPUTS_DIR is set, the list also holds Playwright's own `json`
+reporter, which writes playwright-report.json into the target's undeclared outputs, where
+tools/bazelci/cmd/bazel-cache and the stable-proof evaluator read it; a run given a
+`--reporter` of its own writes no such report, and a target that runs Playwright more than
+once in one action keeps the last run's report.
 
 `trace`:
 One value for both runs. `retain-on-first-failure` records the first attempt and keeps it
