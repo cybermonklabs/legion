@@ -106,7 +106,8 @@ export LEGION_PRIVATE_NAME_RULES_FILE="$rule_file"
 
 # The frozen script's fifth rule, the deployment's own term list (PRIVATE_NAME_TERMS, an Actions
 # secret), has no port: no rule file of a public repository can spell those terms, and this job
-# holds no secret. So every case runs the frozen script with no list on a pull request's event,
+# holds no private-name terms and no release credential, and receives only the three cache
+# secrets. So every case runs the frozen script with no list on a pull request's event,
 # where it runs the four rules it spells and warns that it did (a line read_frozen does not read).
 # Whatever list or event the job's own environment holds is replaced, never read, and with no
 # tracing, which would print a term once a case sets one.

@@ -109,6 +109,9 @@ func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if input.Dismissed != nil {
+		warnOfALoneCR(r, "dismissed", (*input.Dismissed)...)
+	}
 	value, err := s.writeUserIssueState(r.Context(), actor, r.PathValue("key"), input)
 	var stale *userStateStale
 	if errors.As(err, &stale) {

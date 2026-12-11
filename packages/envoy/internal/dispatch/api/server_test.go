@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -162,6 +163,7 @@ type testServerOptions struct {
 	// mergeWindowQueueCaps is each of those repositories' queue cap
 	// (DepsInput.MergeWindowQueueCaps); nil gives none a cap.
 	mergeWindowQueueCaps mergewindow.QueueCaps
+	conflictWorker       *conflicts.Client
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
@@ -311,6 +313,10 @@ type testServerOptions struct {
 	// production's duplicateGateTimeout. A case that reads the gate's verdict passes
 	// nearCopyVerdictBound, so whether the machine met duplicateGateTimeout is not what it measures.
 	duplicateBound time.Duration
+	// referencesBound is the bound an issue's references read runs under
+	// (server.referencesBound); zero is testReferencesClosureBound. A test of the bound itself
+	// passes referencesClosureBound.
+	referencesBound time.Duration
 	// issueMapWalkLimit replaces the issue map's 10,000-descendant bound on this server.
 	issueMapWalkLimit int
 	// inboxStatementBound is the mark-all's and the dismissal's statement_timeout
@@ -397,6 +403,15 @@ type testServerOptions struct {
 // try took under half a second, which a test whose take-over answers on the second try relies on,
 // and the second, 500 ms later, never does, so a window run out costs about a quarter second.
 const testTakeoverWindow = 750 * time.Millisecond
+
+// testReferencesClosureBound is the bound an issue's references read runs under on a test server
+// that sets none. Production's referencesClosureBound measures the machine as much as the read: on
+// a CI database the package's other tests share, a read with nothing wrong in it can pass it and
+// be refused 503 REFERENCES_TIMEOUT. A product bound a test does not mean to race takes a value
+// past any run
+// (docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md),
+// so a read that hangs is ended by the test binary's deadline, not by this bound.
+const testReferencesClosureBound = pastTheRun
 
 // testServerURL is the public origin every test server serves under: what a link a handler
 // writes names, and what a DPoP proof's 'htu' is checked against (broker_token_test.go).
@@ -591,6 +606,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Events:           broker,
 		Renames:          options.renames,
 		MergeWindowRepos: options.mergeWindowRepos,
+		ConflictWorker:   options.conflictWorker,
 		App:              options.app,
 		GitHubAPIBase:    options.githubAPIBase,
 		TestHooksEnabled: options.testHooks,
@@ -645,6 +661,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
+	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
 	if options.issueMapWalkLimit > 0 {
 		served.issueMapWalkLimit = options.issueMapWalkLimit
 	}
