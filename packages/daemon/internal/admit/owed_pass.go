@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -64,11 +65,14 @@ func (a *Admission) OwedPasses() (owed, paid uint64, last PassReport) {
 }
 
 // owedTodoWake is the controller's todo wake an unlabelled todo event owes with its pass (applyFact):
-// the event's issue and the moment it made the wake due, todoWakeDelay after itself. The pass that
+// the event's issue, the moment it made the wake due, todoWakeDelay after itself, and the owed
+// count its owe raised (owe): a pass that read an owed count at or above it when it began judged
+// the project after the event, so its commit pays the wake or covers it (passed). The pass that
 // pays it queues it where it finds a slot free (wakeForOwedTodo).
 type owedTodoWake struct {
 	issue string
 	due   time.Time
+	owed  uint64
 }
 
 // factRun is what Apply records of the fact it runs: its type name and when Apply began it,
@@ -98,7 +102,7 @@ func startFact(fact intake.Fact, now time.Time) factRun {
 type factReadsKey struct{}
 
 // passRun is a pass Apply runs (beginPass): its report as it stands once its transaction commits
-// (passed), the owed todo wake it found standing when it began, which it pays, whether it pays the
+// (passed), the first owed todo wake standing when it began, which it pays, whether it pays the
 // owe of a fact that wrote a record admission reads (paysWrite), for which a pass the project's
 // pause stops judges the block (Apply's block rule), and what its line says of it besides.
 type passRun struct {
@@ -125,17 +129,21 @@ func (a *Admission) liveIssues(ctx context.Context, tx pgx.Tx) ([]record.Issue, 
 }
 
 // beginPass begins the pass of the fact Apply runs, once for the fact, and answers it: the pass
-// began when Apply did, under the fact lock, and it pays the owed count and the owed todo wake
-// it reads now, which every owe committed before the fact took the lock has raised
-// (intake.OnCommitBeforeNextFact), the owe of a fact that wrote a record admission reads among
-// them where the last such owe is above the count paid (owedByWrite). A pass no fact runs
-// (Reconcile's) begins none and answers nil.
+// began when Apply did, under the fact lock, and it pays the owed count and the first owed todo
+// wake standing (owedTodos) it reads now, which every owe committed before the fact took the lock
+// has raised (intake.OnCommitBeforeNextFact), the owe of a fact that wrote a record admission
+// reads among them where the last such owe is above the count paid (owedByWrite). A pass no fact
+// runs (Reconcile's) begins none and answers nil.
 func (a *Admission) beginPass() *passRun {
 	if a.fact.name == "" || a.fact.pass != nil {
 		return a.fact.pass
 	}
+	var todo *owedTodoWake
 	a.mu.Lock()
-	seen, todo, paysWrite := a.owed, a.owedTodo, a.owedByWrite > a.paid
+	seen, paysWrite := a.owed, a.owedByWrite > a.paid
+	if len(a.owedTodos) > 0 {
+		todo = a.owedTodos[0]
+	}
 	a.mu.Unlock()
 	a.fact.pass = &passRun{report: PassReport{Fact: a.fact.name, Owed: a.fact.owedPass, Began: a.fact.began, Paid: seen}, todo: todo,
 		paysWrite: paysWrite}
@@ -223,15 +231,17 @@ func (a *Admission) endFact(ctx context.Context) {
 
 // owe records one more owed pass, as the last owe of a fact that wrote a record admission reads
 // where wrote says so (owedByWrite), and todo, where the fact owed the controller's todo wake with
-// its pass, as the owed wake where none is owed yet, and tells the timer the owed count.
+// its pass, at the end of the owed todo wakes (owedTodos), with the owed count it raised. It tells
+// the timer the owed count.
 func (a *Admission) owe(todo *owedTodoWake, wrote bool) {
 	a.mu.Lock()
 	a.owed++
 	if wrote {
 		a.owedByWrite = a.owed
 	}
-	if a.owedTodo == nil {
-		a.owedTodo = todo
+	if todo != nil {
+		todo.owed = a.owed
+		a.owedTodos = append(a.owedTodos, todo)
 	}
 	owed, timer := a.owed, a.owedTimer
 	a.mu.Unlock()
@@ -241,19 +251,21 @@ func (a *Admission) owe(todo *owedTodoWake, wrote bool) {
 }
 
 // passed records that run committed, at its end: the count it paid, which only grows, so an owe
-// whose hook ran after the pass began stays owed; the owed todo wake it paid, where no other has
-// taken its place; and the last pass, which an older pass's hook running late never replaces, but
-// which replaces the bound of its own end (bounded). It settles the pass unsettled where run is
-// that pass or began after it, since then run took the fact lock after that pass's transaction
-// ended, and an older pass's hook running late settles nothing. It tells the timer.
+// whose hook ran after the pass began stays owed; every owed todo wake owed before it began as
+// paid, the first, which run paid itself (wakeForOwedTodo), and the rest, whose events run's
+// judgement came after, so a wake owed after run began stays owed for the next pass, in whatever
+// order the late hooks of passes whose commit's outcome the store could not say run, and the wakes
+// of a pass that rolled back stay too, since it calls no passed; and the last pass, which an older
+// pass's hook running late never replaces, but which replaces the bound of its own end (bounded).
+// It settles the pass unsettled where run is that pass or began after it, since then run took the
+// fact lock after that pass's transaction ended, and an older pass's hook running late settles
+// nothing. It tells the timer.
 func (a *Admission) passed(run *passRun) {
 	run.report.Ended = a.now()
 	report := run.report
 	a.mu.Lock()
 	a.paid = max(a.paid, report.Paid)
-	if a.owedTodo == run.todo {
-		a.owedTodo = nil
-	}
+	a.owedTodos = slices.DeleteFunc(a.owedTodos, func(wake *owedTodoWake) bool { return wake.owed <= report.Paid })
 	if !report.Began.Before(a.lastPass.Began) {
 		a.lastPass = report
 	}

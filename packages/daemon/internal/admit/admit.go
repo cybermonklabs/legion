@@ -107,18 +107,22 @@ type Admission struct {
 	// that began last, or the bound of one whose commit's outcome the store could not say
 	// (bounded): the owed pass's rest runs from its end, and its start is what the owed pass
 	// compares with the start of the pass the timer rested from (applyOwedPass, intake.OwedPass's
-	// Since). owedTodo is the controller's todo wake the first unlabelled todo event since the last
-	// paying pass owes with its pass (owedTodoWake). unsettled is the last pass whose commit's
-	// outcome the store could not say (unsettle), the zero report for none: its report waits for
-	// the store, and the owed pass rests from it until its report, a pass that began after it, or
-	// the owed pass that bounds its end settles it (passed, bounded). owedTimer is the daemon's
-	// timer for the owed pass (UseOwedPassTimer), told of each change; nil, which a test that
-	// registers none leaves, is told nothing.
+	// Since). owedTodos holds the controller's todo wakes the unlabelled todo events owe with their
+	// passes (owedTodoWake), in the order they were owed: a pass pays the first standing when it
+	// began (beginPass), and its commit removes every wake owed before it began (passed), so a
+	// wake owed after a pass began stays for the next pass however late that pass's hook runs,
+	// and a pass that rolled back removes none. In order, each pass pays the first wake owed since
+	// the last pass that paid one. unsettled is the last pass whose commit's outcome the store
+	// could not say (unsettle), the zero report for none: its report waits for the store, and the
+	// owed pass rests from it until its report, a pass that began after it, or the owed pass that
+	// bounds its end settles it (passed, bounded). owedTimer is the daemon's timer for the owed
+	// pass (UseOwedPassTimer), told of each change; nil, which a test that registers none leaves,
+	// is told nothing.
 	owed, paid  uint64
 	owedByWrite uint64
 	lastPass    PassReport
 	unsettled   PassReport
-	owedTodo    *owedTodoWake
+	owedTodos   []*owedTodoWake
 	owedTimer   OwedPassTimer
 
 	// retroHeldReads is, for each parent held before its retro (record.HoldForChildren), what the

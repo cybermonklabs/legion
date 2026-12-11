@@ -1267,6 +1267,122 @@ func TestAnUnlabelledTodoEventOwesItsWakeToTheNextPass(t *testing.T) {
 	})
 }
 
+// todoWakes plays, on one admission and with no database, the commit hooks of the facts that owe
+// the controller's todo wake and of the passes that pay it: owe is the hook of an unlabelled todo
+// event's fact (endFact's owe), begin begins a pass as Apply does under the fact lock (beginPass),
+// which hands the pass the wake it pays, and the test runs each pass's hooks itself, in the order
+// its row has them: passed at its commit, and unsettle first where the store could not say whether
+// it committed (store.OnCommitOutcomeUnknown), which hands the fact turn on before passed runs.
+type todoWakes struct {
+	a  *Admission
+	at time.Time
+}
+
+func newTodoWakes(t *testing.T) *todoWakes {
+	t.Helper()
+	r := &todoWakes{a: quiet(t, 1), at: fixedNow}
+	r.a.now = func() time.Time { return r.at }
+	return r
+}
+
+// owe is the commit hook of an unlabelled todo event of issue, which owes its pass and the wake.
+func (r *todoWakes) owe(issue string) {
+	r.a.owe(&owedTodoWake{issue: issue, due: r.at.Add(todoWakeDelay)}, false)
+}
+
+// begin begins the pass of an owed pass's fact a second after the last pass began, and answers it.
+func (r *todoWakes) begin() *passRun {
+	r.at = r.at.Add(time.Second)
+	r.a.fact = startFact(intake.OwedPass{}, r.at)
+	defer func() { r.a.fact = factRun{} }()
+	return r.a.beginPass()
+}
+
+// wakeIssue is wake's issue, "" for none.
+func wakeIssue(wake *owedTodoWake) string {
+	if wake == nil {
+		return ""
+	}
+	return wake.issue
+}
+
+// A pass whose commit's outcome the store could not say runs its hooks late, after the facts the
+// fact turn was handed on to meanwhile (endFact, store.OnCommitOutcomeUnknown). Its late hook
+// clears only the controller's todo wakes owed before that pass began: a wake an unlabelled todo
+// event owed after the pass began stays owed, and the next pass pays it, whatever order the late
+// hooks of several such passes run in. Where every hook runs in order, a pass pays the first wake
+// owed since the last pass that paid one and every wake owed before it began, and so do the pass
+// after one that rolled back, which ran no hook, and a pass that began after the later event while
+// the late hook still waited.
+func TestTheLateHookOfAPassWhoseOutcomeWasUnknownLeavesANewerTodoWakeOwed(t *testing.T) {
+	t.Parallel()
+	const first, newer, newest = "LEGION-FIRST", "LEGION-NEWER", "LEGION-NEWEST"
+	for _, tc := range []struct {
+		name string
+		// play owes the row's wakes, begins passes and runs their hooks, in the row's order.
+		play func(r *todoWakes)
+		// want is the issue of the wake the next pass pays once play has run: "" for none.
+		want string
+	}{
+		{name: "the paying pass's hook runs late, after a later event owed a wake", want: newer, play: func(r *todoWakes) {
+			r.owe(first)
+			late := r.begin()
+			r.a.unsettle(late.report)
+			r.owe(newer)
+			r.a.passed(late)
+		}},
+		{name: "two passes' hooks run late, the later pass's first, after a wake owed once both began", want: newest, play: func(r *todoWakes) {
+			r.owe(first)
+			older := r.begin()
+			r.a.unsettle(older.report)
+			r.owe(newer)
+			later := r.begin()
+			r.a.unsettle(later.report)
+			r.owe(newest)
+			r.a.passed(later)
+			r.a.passed(older)
+		}},
+		{name: "the paying pass's hook runs before a later event owes a wake", want: newer, play: func(r *todoWakes) {
+			r.owe(first)
+			r.a.passed(r.begin())
+			r.owe(newer)
+		}},
+		{name: "a wake owed before the paying pass began is paid with the first", play: func(r *todoWakes) {
+			r.owe(first)
+			r.owe(newer)
+			r.a.passed(r.begin())
+		}},
+		{name: "a pass that rolled back leaves the first owed, and the pass after it pays both", play: func(r *todoWakes) {
+			r.owe(first)
+			r.begin()
+			r.owe(newer)
+			r.a.passed(r.begin())
+		}},
+		{name: "a pass that began after the later event pays both, and the late hook after it clears nothing", play: func(r *todoWakes) {
+			r.owe(first)
+			late := r.begin()
+			r.a.unsettle(late.report)
+			r.owe(newer)
+			r.a.passed(r.begin())
+			r.a.passed(late)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newTodoWakes(t)
+			tc.play(r)
+			next := r.begin()
+			if got := wakeIssue(next.todo); got != tc.want {
+				t.Fatalf("the next pass pays the todo wake of %q, want %q (\"\" for none)", got, tc.want)
+			}
+			r.a.passed(next)
+			if got := wakeIssue(r.begin().todo); got != "" {
+				t.Fatalf("the pass after the next pays the todo wake of %q, want none: the next pass paid every wake owed before it began", got)
+			}
+		})
+	}
+}
+
 // Roots that arrive within one rest are decided together by the one pass the rest owes, in the
 // line's order, as one pass over both decides: with one slot free, the root ranked higher, which
 // arrived second, takes it, and the first to arrive waits.
