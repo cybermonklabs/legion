@@ -201,6 +201,23 @@ export const ArtifactRemovedEventPayloadSchema = /* @__PURE__ */ lazySchema(
 
 export type ArtifactRemovedEventPayload = z.output<typeof ArtifactRemovedEventPayloadSchema>;
 
+/** A late block index publishes previously unlisted mentions at its own ownerless event. */
+export const ReferencesPublishedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "ReferencesPublishedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        artifact_id: z.string(),
+        version: z.number().int(),
+        version_event_id: z.number().int().nullable(),
+      })
+      .readonly()
+);
+
+export type ReferencesPublishedEventPayload = z.output<
+  typeof ReferencesPublishedEventPayloadSchema
+>;
+
 export const artifactVersionEventPayloadFields = /* @__PURE__ */ lazySchema(
   "artifactVersionEventPayloadFields",
   () => ({
@@ -329,8 +346,8 @@ export const WrittenArtifactReviewEventPayloadSchema = /* @__PURE__ */ lazySchem
 export type ArtifactReviewEventPayload = z.output<typeof WrittenArtifactReviewEventPayloadSchema>;
 
 /** What a reader of the bus makes of an `artifact.approved` or `artifact.changes_requested`
- *  payload: every field optional, and the reviewer's `kind` an open string, since a frame
- *  retained from an earlier release may name a kind this one does not. */
+ *  payload: every field optional, because a frame is untrusted and a missing one must not
+ *  discard the event, and the actor an inbound writer, whose extra fields ride along. */
 export const ArtifactReviewEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "ArtifactReviewEventPayloadSchema",
   () =>

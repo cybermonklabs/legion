@@ -75,6 +75,7 @@ filegroup(
 filegroup(
     name = "action_ci_unit_result",
     srcs = [
+        "//:.github/ci/stable-proofs.json",
         "//.github/actions/ci-unit-result:all_files",
         "//.github/scripts:ci_unit_results.py",
         "//bazel:bazel_patterns.py",
@@ -117,6 +118,15 @@ filegroup(
     srcs = [
         "//:.claude-code-pin",
         "//.github/actions/install-claude-code:all_files",
+    ],
+)
+
+filegroup(
+    name = "action_install_codex",
+    srcs = [
+        ":ci_tools",
+        "//:.codex-pin",
+        "//.github/actions/install-codex:all_files",
     ],
 )
 
@@ -238,6 +248,7 @@ filegroup(
     srcs = [
         ":ci_tools",
         "//:bazel_pins",
+        "//.github/actions/remote-cache-drain:all_files",
         "//.github/actions/setup-bazel:all_files",
     ],
 )
@@ -449,10 +460,9 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_install_crane",
         "//:.github/ci-images.yaml",
-        "//:.github/docker/browser.Dockerfile",
         "//:.github/workflows/ci-image-build.yaml",
         "//.github/scripts:ci_images.py",
-        "//:github_pgvector_textsearch",
+        "//:github_docker",
     ],
 )
 
@@ -490,6 +500,7 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_claude_code",
+        ":action_install_codex",
         ":action_install_zsh",
         ":action_private_names_packed_plugin",
         ":action_pull_test_images",
@@ -721,17 +732,24 @@ job_steps_test(
     ],
 )
 
-# envoy-e2e-local: .github/workflows/ci-job-envoy-e2e-local.yaml.
+# envoy-e2e-local: .github/workflows/ci-job-envoy-e2e-local.yaml. Its step "Local end-to-end
+# acceptance" runs packages/envoy/scripts/e2e-local.sh, which sends its GitHub fixtures, builds the
+# listener and natsd with the host go (their sources, the workspace and module files) and runs
+# bun -e over nats from the install (//:bun_install_inputs) and @legion/envoy-client's modules. No
+# test target of the job holds them: this one does, so a change to any of them runs the job.
 job_steps_test(
     name = "envoy-e2e-local_steps",
     data = [
-        ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_setup_bazel",
         ":action_setup_bun",
         "//:.github/workflows/ci-job-envoy-e2e-local.yaml",
+        "//:bun_install_inputs",
+        "//:go_work",
+        "//packages/envoy:envoy_stack_go_srcs",
         "//packages/envoy:go.mod",
+        "//packages/envoy-client:srcs",
         "//packages/envoy/scripts:e2e-local.sh",
+        "//packages/envoy/scripts:files_fixtures_github_any",
     ],
 )
 
@@ -806,6 +824,7 @@ job_steps_test(
         "//:dispatch_spec",
         "//.github/actions:tree",
         "//.github/scripts:all_files",
+        "//.github/scripts:build-envoy-command.sh",
         "//.github/scripts:edited-migrations-base.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
         "//:github_workflows",
@@ -1067,7 +1086,6 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_install_crane",
         "//:.github/ci-images.yaml",
-        "//:.github/docker/browser.Dockerfile",
         "//:.github/workflows/ci-image-build.yaml",
         "//.github/scripts:ci_images.py",
         "//:github_pgvector_textsearch",
@@ -1266,7 +1284,8 @@ job_steps_test(
 # temurin-jre and apalache rows). It also holds the filegroup of each action its steps use, and of
 # each other action that names a file outside its own directory (architecture-check, bazel-test,
 # ci-unit-result, go-cpu-report, go-cpu-start, spec-check), since job-steps.sh holds every action of
-# the target to the files it names.
+# the target to the files it names. The script also reads MODULE.bazel for the rows a Bazel
+# repository rule reads (its `row = "<row>",` lines), so this target holds that file too.
 job_steps_test(
     name = "tool-fallback_steps",
     data = [
@@ -1289,6 +1308,7 @@ job_steps_test(
         ":action_setup_bun",
         ":action_spec_check",
         ":ci_tools_proof",
+        "//:MODULE.bazel",
         "//.github/actions:tree",
         "//.github/scripts:check-ci-tools.sh",
         "//.github/scripts:disk_watch.py",
@@ -1352,6 +1372,7 @@ job_steps_test(
         ":action_setup_bazel",
         "//:.github/workflows/worker-image.yaml",
         "//.github/scripts:repo-paths.sh",
+        "//.github/scripts:worker-image-keep-tag.sh",
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/daemon/internal/api:version.go",
         "//scripts:daemon-contract-order.sh",

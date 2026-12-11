@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The references.published event records the document, indexed version and nullable
+  version event of a late block index. Its publication position lets incremental
+  references readers discover mentions that no earlier read could list.
+time: 2026-12-09T23:55:00Z
+custom:
+    Issue: late-reference-publication
