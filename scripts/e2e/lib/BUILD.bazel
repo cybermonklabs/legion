@@ -113,10 +113,15 @@ filegroup(
 )
 
 # The port keeper packages/envoy/scripts/dev-stack.sh starts its servers on, which the harness of
-# that script holds (//packages/envoy/scripts:dev_stack_test).
+# that script holds (//packages/envoy/scripts:dev_stack_test), and the loopback-DSN guard
+# packages/envoy/scripts/short-transactions.sh sources at its start, which the recipe's test that
+# runs the whole script reads (//packages/envoy/scripts:bun_test).
 filegroup(
     name = "reads_envoy_scripts",
-    srcs = ["held-port.py"],
+    srcs = [
+        "held-port.py",
+        "loopback-dsn.sh",
+    ],
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 

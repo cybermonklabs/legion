@@ -225,8 +225,10 @@ harness_test(
 # scripts/short-transactions.test.ts` from packages/envoy, the verdict test of the transaction
 # recipe's analysis. Each case writes a run directory and runs `bun scripts/short-transactions.ts
 # analyze` on it as a process; it imports node: and bun: alone (no install, database or network).
-# Its shell cases run short-transactions.sh's own functions, one reads R3 lines of the longtx
-# export, and one validates the meaning catalog generator's real output (fixtures/).
+# Its shell cases run short-transactions.sh's own functions, one runs the whole script's drive up
+# to its argument refusals, which sources the loopback-DSN guard and the baseline library first, one
+# reads R3 lines of the longtx export, and one validates the meaning catalog generator's real
+# output (fixtures/).
 bun_test(
     name = "bun_test",
     srcs = ["short-transactions.test.ts"],
@@ -235,8 +237,10 @@ bun_test(
         "fixtures/meaning-catalog-generated.json",
         "short-transactions.sh",
         "short-transactions.ts",
+        "//packages/dispatch:reads_envoy_scripts",
         "//packages/envoy/internal/dispatch/causepaths:paths.json",
         "//packages/envoy/internal/dispatch/longtx:testdata/cloud-logging-export.json",
+        "//scripts/e2e/lib:reads_envoy_scripts",
     ],
     directory = "packages/envoy",
     install = False,
