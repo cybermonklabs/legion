@@ -27,22 +27,22 @@ func (r *roleClaimHandBackRig) claimRoleForPod(t *testing.T) store.RoleClaim {
 	if recorder := r.send(http.MethodPost, "/v1/roles/set", body); recorder.Code != http.StatusOK {
 		t.Fatalf("POST /v1/roles/set %s: status %d %s, want 200", body, recorder.Code, recorder.Body.String())
 	}
-	return r.stored()
+	return r.stored(t)
 }
 
 // handBackAs is POST /v1/interests/unsubscribe with body, which must answer 200; it answers the
 // topics the route reports removed.
-func (r *roleClaimHandBackRig) handBackAs(body string) []string {
-	r.t.Helper()
+func (r *roleClaimHandBackRig) handBackAs(t *testing.T, body string) []string {
+	t.Helper()
 	recorder := r.send(http.MethodPost, "/v1/interests/unsubscribe", body)
 	if recorder.Code != http.StatusOK {
-		r.t.Fatalf("POST /v1/interests/unsubscribe %s: status %d %s, want 200", body, recorder.Code, recorder.Body.String())
+		t.Fatalf("POST /v1/interests/unsubscribe %s: status %d %s, want 200", body, recorder.Code, recorder.Body.String())
 	}
 	var answer struct {
 		Removed []string `json:"removed"`
 	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
-		r.t.Fatalf("decode %s: %v", recorder.Body.String(), err)
+		t.Fatalf("decode %s: %v", recorder.Body.String(), err)
 	}
 	return answer.Removed
 }
@@ -75,7 +75,7 @@ func TestAPodClaimWithNoProcessGoesToThePodsFirstRegistration(t *testing.T) {
 		rig := newRoleClaimHandBackRig(t, sessionID, role)
 		// The pod's agent registers before the role claimer claims: the claimer claims only for
 		// a session the listener lists, and the route refuses a session it does not hold.
-		rig.register(holdingProcess, rig.ownTopics())
+		rig.register(t, holdingProcess, rig.ownTopics())
 
 		var claimed store.RoleClaim
 		if !t.Run("POST /v1/roles/set with no client_instance_id is granted and names no process", func(t *testing.T) {
@@ -89,8 +89,8 @@ func TestAPodClaimWithNoProcessGoesToThePodsFirstRegistration(t *testing.T) {
 
 		var adopted store.RoleClaim
 		if !t.Run("the session's next registration stating a process adopts the claim", func(t *testing.T) {
-			rig.register(holdingProcess, rig.ownTopics())
-			adopted = rig.stored()
+			rig.register(t, holdingProcess, rig.ownTopics())
+			adopted = rig.stored(t)
 			if adopted.HolderSessionID != sessionID || adopted.ClientInstanceID != holdingProcess || adopted.ClaimedAt != claimed.ClaimedAt || adopted.HandedBack {
 				t.Fatalf("the claim after the registration is %+v, want %s's claim of %d naming the process %q", adopted, sessionID, claimed.ClaimedAt, holdingProcess)
 			}
@@ -99,25 +99,25 @@ func TestAPodClaimWithNoProcessGoesToThePodsFirstRegistration(t *testing.T) {
 		}
 
 		t.Run("a later registration stating another process changes nothing", func(t *testing.T) {
-			rig.register(secondProcess, rig.ownTopics())
-			if stood := rig.stored(); !reflect.DeepEqual(stood, adopted) {
+			rig.register(t, secondProcess, rig.ownTopics())
+			if stood := rig.stored(t); !reflect.DeepEqual(stood, adopted) {
 				t.Fatalf("the claim after the second process's registration is %+v (revision %d), want it exactly as the adoption left it, %+v (revision %d)", stood, stood.Revision, adopted, adopted.Revision)
 			}
 		})
 
 		t.Run("a hand-back from that other process frees nothing", func(t *testing.T) {
-			rig.handBackAs(`{"session_id":"` + sessionID + `","topics":["` + lane + `"],"client_instance_id":"` + secondProcess + `"}`)
-			if stood := rig.stored(); !reflect.DeepEqual(stood, adopted) {
+			rig.handBackAs(t, `{"session_id":"`+sessionID+`","topics":["`+lane+`"],"client_instance_id":"`+secondProcess+`"}`)
+			if stood := rig.stored(t); !reflect.DeepEqual(stood, adopted) {
 				t.Fatalf("the claim after the second process's hand-back is %+v (revision %d), want it exactly as the adoption left it, %+v (revision %d)", stood, stood.Revision, adopted, adopted.Revision)
 			}
-			if topics := rig.topics(); !slices.Contains(topics, lane) {
+			if topics := rig.topics(t); !slices.Contains(topics, lane) {
 				t.Fatalf("the record after the second process's hand-back is %v, want the role's lane on it: the claim it belongs to stands", topics)
 			}
 		})
 
 		t.Run("control: the process that adopted the claim renews it", func(t *testing.T) {
-			rig.register(holdingProcess, rig.ownTopics())
-			if renewed := rig.stored(); renewed.Revision == adopted.Revision || renewed.ClientInstanceID != holdingProcess {
+			rig.register(t, holdingProcess, rig.ownTopics())
+			if renewed := rig.stored(t); renewed.Revision == adopted.Revision || renewed.ClientInstanceID != holdingProcess {
 				t.Fatalf("the claim after the adopting process's registration is %+v (revision %d), want it renewed past revision %d", renewed, renewed.Revision, adopted.Revision)
 			}
 		})
@@ -132,19 +132,19 @@ func TestAPodClaimWithNoProcessGoesToThePodsFirstRegistration(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Run("a pod's claim that names no process is marked and freed by nothing", func(t *testing.T) {
 					rig := newRoleClaimHandBackRig(t, sessionID, role)
-					rig.register(holdingProcess, fmtOwnTopics(handBackOwnTopic, podNoticeTopic))
+					rig.register(t, holdingProcess, fmtOwnTopics(handBackOwnTopic, podNoticeTopic))
 					claimed := rig.claimRoleForPod(t)
 
-					if removed := rig.handBackAs(body); slices.Contains(removed, lane) {
+					if removed := rig.handBackAs(t, body); slices.Contains(removed, lane) {
 						t.Fatalf("the hand-back reports %v removed, want the role's lane kept: its claim stands", removed)
 					}
 
-					marked := rig.stored()
+					marked := rig.stored(t)
 					if !marked.HandedBack || marked.HolderSessionID != sessionID || marked.ClientInstanceID != "" || marked.ClaimedAt != claimed.ClaimedAt {
 						t.Fatalf("the claim after the hand-back is %+v (revision %d), want %s's claim of %d marked handed back and naming no process", marked, marked.Revision, sessionID, claimed.ClaimedAt)
 					}
-					rig.register(holdingProcess, rig.ownTopics())
-					if stood := rig.stored(); !reflect.DeepEqual(stood, marked) {
+					rig.register(t, holdingProcess, rig.ownTopics())
+					if stood := rig.stored(t); !reflect.DeepEqual(stood, marked) {
 						t.Fatalf("the claim after the agent's next registration is %+v, want it exactly as the hand-back left it, %+v: no registration adopts or renews a marked claim", stood, marked)
 					}
 
@@ -166,13 +166,13 @@ func TestAPodClaimWithNoProcessGoesToThePodsFirstRegistration(t *testing.T) {
 				})
 				t.Run("control: a claim that names a process is marked as before", func(t *testing.T) {
 					rig := newRoleClaimHandBackRig(t, sessionID, role)
-					rig.register(holdingProcess, fmtOwnTopics(handBackOwnTopic, podNoticeTopic))
+					rig.register(t, holdingProcess, fmtOwnTopics(handBackOwnTopic, podNoticeTopic))
 					rig.claim(holdingProcess)
-					claimed := rig.stored()
+					claimed := rig.stored(t)
 
-					rig.handBackAs(body)
+					rig.handBackAs(t, body)
 
-					marked := rig.stored()
+					marked := rig.stored(t)
 					if !marked.HandedBack || marked.HolderSessionID != sessionID || marked.ClientInstanceID != holdingProcess || marked.ClaimedAt != claimed.ClaimedAt {
 						t.Fatalf("the claim after the hand-back is %+v, want %s's claim of process %q marked handed back", marked, sessionID, holdingProcess)
 					}

@@ -63,12 +63,12 @@ func newRoleClaimHandBackRig(t *testing.T, sessionID, role string) *roleClaimHan
 // it, and none of them names the role's own lane topic there: the lane topic reaches the
 // session's interest record from the claim (POST /v1/roles/set) and stays on it because a
 // registration merges its topics into the record rather than replacing them.
-func (r *roleClaimHandBackRig) register(instance string, topics string) {
-	r.t.Helper()
+func (r *roleClaimHandBackRig) register(t *testing.T, instance string, topics string) {
+	t.Helper()
 	body := fmt.Sprintf(`{"session_id":%q,%s"self_subscribed":true,"delivery":{"consumer":true,"epoch":"e"},"client_instance_id":%q}`, r.session, topics, instance)
 	recorder := r.send(http.MethodPost, "/v1/interests/subscribe", body)
 	if recorder.Code != http.StatusOK {
-		r.t.Fatalf("registration of %s by process %q: status %d %s, want 200", r.session, instance, recorder.Code, recorder.Body.String())
+		t.Fatalf("registration of %s by process %q: status %d %s, want 200", r.session, instance, recorder.Code, recorder.Body.String())
 	}
 }
 
@@ -104,7 +104,6 @@ func (r *roleClaimHandBackRig) handBack() {
 }
 
 func (r *roleClaimHandBackRig) send(method, target, body string) *httptest.ResponseRecorder {
-	r.t.Helper()
 	recorder := httptest.NewRecorder()
 	r.routes.ServeHTTP(recorder, httptest.NewRequest(method, target, strings.NewReader(body)))
 	return recorder
@@ -112,22 +111,22 @@ func (r *roleClaimHandBackRig) send(method, target, body string) *httptest.Respo
 
 // stored is the role's claim as the bucket holds it now, read with the test binary's deadline as
 // the read's only bound (testwait.Context).
-func (r *roleClaimHandBackRig) stored() store.RoleClaim {
-	r.t.Helper()
-	claim, err := r.deps.registry.RoleClaim(testwait.Context(r.t), r.role)
+func (r *roleClaimHandBackRig) stored(t *testing.T) store.RoleClaim {
+	t.Helper()
+	claim, err := r.deps.registry.RoleClaim(testwait.Context(t), r.role)
 	if err != nil {
-		r.t.Fatalf("read %s's claim: %v", r.role, err)
+		t.Fatalf("read %s's claim: %v", r.role, err)
 	}
 	return claim
 }
 
 // topics is the session's interest record as the routes have left it, read with the test binary's
 // deadline as the read's only bound (testwait.Context).
-func (r *roleClaimHandBackRig) topics() []string {
-	r.t.Helper()
-	item, err := r.deps.registry.Get(testwait.Context(r.t), r.session)
+func (r *roleClaimHandBackRig) topics(t *testing.T) []string {
+	t.Helper()
+	item, err := r.deps.registry.Get(testwait.Context(t), r.session)
 	if err != nil {
-		r.t.Fatalf("read %s's interest record: %v", r.session, err)
+		t.Fatalf("read %s's interest record: %v", r.session, err)
 	}
 	return item.Topics
 }
@@ -163,22 +162,22 @@ func TestARegistrationAfterAHandBackThatFreedNoClaimRenewsTheRoleNoFurther(t *te
 		sessionID = "ses_handing_role_back"
 	)
 	rig := newRoleClaimHandBackRig(t, sessionID, role)
-	rig.register(holdingProcess, rig.ownTopics())
+	rig.register(t, holdingProcess, rig.ownTopics())
 	rig.claim(holdingProcess)
-	claimed := rig.stored()
+	claimed := rig.stored(t)
 
 	// The control: before the hand-back the heartbeat renews the claim. The renewal is read as
 	// the revision it wrote rather than as a moment, since a claim taken and renewed inside one
 	// millisecond carries the same stamp twice.
-	rig.register(holdingProcess, rig.ownTopics())
-	renewed := rig.stored()
+	rig.register(t, holdingProcess, rig.ownTopics())
+	renewed := rig.stored(t)
 	if renewed.Revision == claimed.Revision {
 		t.Fatalf("the claim still stands at revision %d after the heartbeat before the hand-back: that registration renewed nothing", renewed.Revision)
 	}
 
 	rig.handBack()
 
-	stood := rig.stored()
+	stood := rig.stored(t)
 	if stood.HolderSessionID != sessionID || stood.ClientInstanceID != holdingProcess {
 		t.Fatalf("the claim after the hand-back is held by %q of process %q, want %q of %q: a release naming no process frees nothing",
 			stood.HolderSessionID, stood.ClientInstanceID, sessionID, holdingProcess)
@@ -189,14 +188,14 @@ func TestARegistrationAfterAHandBackThatFreedNoClaimRenewsTheRoleNoFurther(t *te
 	// The claim stands, so the role is still this session's and the interest half of that claim
 	// stays in the record: a release that freed no claim leaves that claim's lane topic where it
 	// is, and the reaper frees the role at its first pass past the live window.
-	if topics := rig.topics(); !slices.Contains(topics, contracts.RoleTopicPrefix+role) {
+	if topics := rig.topics(t); !slices.Contains(topics, contracts.RoleTopicPrefix+role) {
 		t.Fatalf("the record after the hand-back is %v, want the role's lane topic still on it: the claim it belongs to stands", topics)
 	}
 
 	for beat := range 2 {
 		for _, instance := range []string{holdingProcess, ""} {
-			rig.register(instance, rig.ownTopics())
-			if after := rig.stored(); !reflect.DeepEqual(after, stood) {
+			rig.register(t, instance, rig.ownTopics())
+			if after := rig.stored(t); !reflect.DeepEqual(after, stood) {
 				t.Fatalf("the claim after heartbeat %d by process %q is %+v, want it exactly as the hand-back left it, %+v: no registration renews a marked claim",
 					beat+1, instance, after, stood)
 			}
@@ -223,13 +222,13 @@ func TestARegistrationRenewsTheRoleItHoldsWhateverTopicsItCarries(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newRoleClaimHandBackRig(t, sessionID, role)
-			rig.register(holdingProcess, rig.ownTopics())
+			rig.register(t, holdingProcess, rig.ownTopics())
 			rig.claim(holdingProcess)
-			claimed := rig.stored()
+			claimed := rig.stored(t)
 
-			rig.register(holdingProcess, topics)
+			rig.register(t, holdingProcess, topics)
 
-			renewed := rig.stored()
+			renewed := rig.stored(t)
 			if renewed.Revision == claimed.Revision {
 				t.Fatalf("the claim still stands at revision %d, want the renewal this registration made: a renewal is weighed on the claim and not on a topic list",
 					renewed.Revision)
@@ -252,21 +251,21 @@ func TestAClaimGrantedAgainToTheProcessThatHandedTheRoleBackClearsTheMark(t *tes
 		sessionID = "ses_reclaiming_its_role"
 	)
 	rig := newRoleClaimHandBackRig(t, sessionID, role)
-	rig.register(holdingProcess, rig.ownTopics())
+	rig.register(t, holdingProcess, rig.ownTopics())
 	rig.claim(holdingProcess)
 	rig.handBack()
-	if marked := rig.stored(); !marked.HandedBack {
+	if marked := rig.stored(t); !marked.HandedBack {
 		t.Fatalf("the claim after the hand-back is %+v, want it marked handed back", marked)
 	}
 
 	rig.claim(holdingProcess)
 
-	granted := rig.stored()
+	granted := rig.stored(t)
 	if granted.HandedBack {
 		t.Fatalf("the claim granted again is %+v, want the mark gone: every claim writes a fresh record", granted)
 	}
-	rig.register(holdingProcess, rig.ownTopics())
-	if renewed := rig.stored(); renewed.Revision == granted.Revision {
+	rig.register(t, holdingProcess, rig.ownTopics())
+	if renewed := rig.stored(t); renewed.Revision == granted.Revision {
 		t.Fatalf("the claim still stands at revision %d after the heartbeat that followed the claim: the role is this process's to renew again", renewed.Revision)
 	}
 }
@@ -283,7 +282,7 @@ func TestTheRoleLookupReportsTheHandBackMark(t *testing.T) {
 		sessionID = "ses_looked_up_after_handback"
 	)
 	rig := newRoleClaimHandBackRig(t, sessionID, role)
-	rig.register(holdingProcess, rig.ownTopics())
+	rig.register(t, holdingProcess, rig.ownTopics())
 	rig.claim(holdingProcess)
 
 	// A pointer tells the field left out from the field answered false, which is what a client

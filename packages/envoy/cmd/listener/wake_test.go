@@ -110,7 +110,9 @@ func wakeLogged(t *testing.T, logs *lockedBuffer, msg string) map[string]any {
 func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
-	requireEveryWakeReportCrossesTheBus(t, url, url, func(_ int, publish func()) { publish() })
+	requireEveryWakeReportCrossesTheBus(t, url, url, func(_ int, kind string, publish func()) {
+		testwait.Returns(t, "the "+kind+" report to be published", publish)
+	})
 }
 
 // TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate is the row above, with the
@@ -124,9 +126,9 @@ func TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate(t *te
 	t.Parallel()
 	url := testnats.URL(t)
 	proxy := testnats.StartProxy(t, url)
-	requireEveryWakeReportCrossesTheBus(t, proxy.URL(), url, func(report int, publish func()) {
+	requireEveryWakeReportCrossesTheBus(t, proxy.URL(), url, func(report int, kind string, publish func()) {
 		if report != 0 {
-			publish()
+			testwait.Returns(t, "the "+kind+" report to be published", publish)
 			return
 		}
 		// The reader's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), so
@@ -138,6 +140,11 @@ func TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate(t *te
 		defer reader.Close()
 		proxy.FreezeServerReplies()
 		published := make(chan struct{})
+		defer func() {
+			// Release the acknowledgement before joining, even when the observer fails.
+			proxy.Restore()
+			testwait.Receive(t, "the "+kind+" report to be published", published)
+		}()
 		go func() {
 			defer close(published)
 			publish()
@@ -147,15 +154,13 @@ func TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate(t *te
 			return stored, stored >= 1
 		})
 		testwait.Pause(wakeReportAttempt + wakeReportAttempt/2)
-		proxy.Restore()
-		<-published
 	})
 }
 
 // requireEveryWakeReportCrossesTheBus publishes a report of each kind through a client of the
-// server at clientURL, each publish made inside around (around(i, publish) for the i-th report),
-// and reads what crossed the bus on a core subscriber of readURL, one message for each report.
-func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string, around func(report int, publish func())) {
+// server at clientURL and reads what crossed the bus on a core subscriber of readURL, one message
+// for each report. around runs on the test goroutine and bounds or joins the T-free publish.
+func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string, around func(report int, kind string, publish func())) {
 	t.Helper()
 	// The client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), as its
 	// acknowledgement wait is: the stream's ensure and the bucket opens of its start end when the
@@ -192,18 +197,17 @@ func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string
 		logger := logging.New("test")
 		var key string
 		var stored error
-		testwait.Returns(t, "the "+report.Kind+" report to be published", func() {
-			around(i, func() {
-				if report.Kind != wakeKindFollowed {
-					publishWakeReport(context.Background(), reportClock, client, logger, report)
-					return
-				}
-				now := time.Now()
-				report.At = now.UnixMilli()
-				key = followedWakeID(report.Session, report.Topic, now)
-				stored = storeKeyedWake(context.Background(), reportClock, client, logger, report, key)
-			})
-		})
+		publish := func() {
+			if report.Kind != wakeKindFollowed {
+				publishWakeReport(context.Background(), reportClock, client, logger, report)
+				return
+			}
+			now := time.Now()
+			report.At = now.UnixMilli()
+			key = followedWakeID(report.Session, report.Topic, now)
+			stored = storeKeyedWake(context.Background(), reportClock, client, logger, report, key)
+		}
+		around(i, report.Kind, publish)
 		if stored != nil {
 			t.Fatalf("store the followed-topic wake: %v", stored)
 		}

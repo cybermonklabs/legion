@@ -39,7 +39,7 @@ func TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim(t *testing.T) {
 	claim := func(sessionID, role string) *httptest.ResponseRecorder {
 		return postRoleClaim(rig.mux, sessionID, role, "", false)
 	}
-	holder := func(role string) string {
+	holder := func(t *testing.T, role string) string {
 		t.Helper()
 		claimed, err := rig.harness.registry.RoleHolder(role)
 		if err != nil {
@@ -47,7 +47,7 @@ func TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim(t *testing.T) {
 		}
 		return claimed
 	}
-	records := func(role string) int {
+	records := func(t *testing.T, role string) int {
 		t.Helper()
 		stored, err := rig.harness.client.TakeoverRecords(context.Background(), role)
 		if err != nil {
@@ -63,7 +63,7 @@ func TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim(t *testing.T) {
 			t.Fatalf("the takeover claim whose record did not store: %d (Retry-After %q, code %q) %s; want 503 with Retry-After: 1 and no code",
 				recorder.Code, recorder.Header().Get("Retry-After"), body.Code, recorder.Body.String())
 		}
-		if got := holder(role); got != previous {
+		if got := holder(t, role); got != previous {
 			t.Fatalf("role %s is held by %q, want %q: the claim wrote nothing", role, got, previous)
 		}
 		interest, err := rig.harness.registry.Get(context.Background(), claimant)
@@ -85,10 +85,10 @@ func TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim(t *testing.T) {
 		if recorder := claim(claimant, role); recorder.Code != http.StatusOK {
 			t.Fatalf("the takeover claim: %d %s; want 200", recorder.Code, recorder.Body.String())
 		}
-		if got := holder(role); got != claimant {
+		if got := holder(t, role); got != claimant {
 			t.Fatalf("role %s is held by %q, want %q", role, got, claimant)
 		}
-		if got := records(role); got != 1 {
+		if got := records(t, role); got != 1 {
 			t.Fatalf("the stream holds %d takeover records of %s, want 1", got, role)
 		}
 	})
@@ -120,7 +120,7 @@ func TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim(t *testing.T) {
 			}
 			wroteNothing(t, recorder, role)
 		}
-		if got := records(role); got != 0 {
+		if got := records(t, role); got != 0 {
 			t.Fatalf("the stream holds %d takeover records of %s, want none: the stream refused each", got, role)
 		}
 		// Age makes room in a deployment; the purge of the fill makes it here.
@@ -130,10 +130,10 @@ func TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim(t *testing.T) {
 		if recorder := claim(claimant, role); recorder.Code != http.StatusOK {
 			t.Fatalf("the takeover claim once the stream has room: %d %s; want 200", recorder.Code, recorder.Body.String())
 		}
-		if got := holder(role); got != claimant {
+		if got := holder(t, role); got != claimant {
 			t.Fatalf("role %s is held by %q, want %q", role, got, claimant)
 		}
-		if got := records(role); got != 1 {
+		if got := records(t, role); got != 1 {
 			t.Fatalf("the stream holds %d takeover records of %s, want 1: the claim that landed wrote its record first", got, role)
 		}
 	})

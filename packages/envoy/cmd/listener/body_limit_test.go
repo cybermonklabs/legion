@@ -258,7 +258,7 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 	realMessage := map[string]any{"source": "agent", "message": strings.Repeat("m", 1_000_000), "payload": strings.Repeat("p", 1_000_000)}
 	// The largest Legion agent entry the registry takes: a 128-byte session id and a 1,024-byte
 	// title (legionagents' maxSessionIDBytes and maxTitleBytes).
-	largestEntry := func(id string) string {
+	largestEntry := func(t *testing.T, id string) string {
 		return marshalled(t, map[string]string{
 			"session_id": id, "legion_project": "infra", "issue": "INFRA-3589", "role": "tester",
 			"role_token": "legion-infra-infra-3589-tester", "title": strings.Repeat("T", 1024),
@@ -366,7 +366,7 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 			real: func(t *testing.T, rig *bodyLimitRig) *http.Request {
 				entries := make([]string, legionagents.MaxBatch)
 				for i := range entries {
-					entries[i] = largestEntry(longID(rig.next("ses-body-limit-real-batch")))
+					entries[i] = largestEntry(t, longID(rig.next("ses-body-limit-real-batch")))
 				}
 				return v1Request(http.MethodPut, "/v1/legion/agents", `{"entries":[`+strings.Join(entries, ",")+`]}`)
 			},
@@ -379,7 +379,7 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 			},
 			real: func(t *testing.T, rig *bodyLimitRig) *http.Request {
 				id := longID(rig.next("ses-body-limit-real-entry"))
-				return v1Request(http.MethodPut, "/v1/legion/agents/sessions/"+id, largestEntry(id))
+				return v1Request(http.MethodPut, "/v1/legion/agents/sessions/"+id, largestEntry(t, id))
 			},
 		},
 		{

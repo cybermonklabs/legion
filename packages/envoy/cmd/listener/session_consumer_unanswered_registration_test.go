@@ -12,6 +12,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -187,9 +188,19 @@ func TestARegistrationThisListenerDidNotAnswerSettlesOnTheBucketsRowWhereTheFenc
 	// The session cache's watcher stops before the swap too, as in the first row of this file.
 	rig.harness.sessions.StopWatch()
 	var stored sync.Once
+	otherBody := consumerRegistration(sessionID, "epoch-1", followed, added)
+	var storedMu sync.Mutex
+	var otherRan bool
+	var otherRecorder *httptest.ResponseRecorder
 	swapSessionBucket(t, rig.deps.consumers, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {
 		return refusingEntryKV{KeyValue: kv, before: func() {
-			stored.Do(func() { other.subscribe(t, consumerRegistration(sessionID, "epoch-1", followed, added)) })
+			stored.Do(func() {
+				recorder := httptest.NewRecorder()
+				other.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(otherBody)))
+				storedMu.Lock()
+				otherRan, otherRecorder = true, recorder
+				storedMu.Unlock()
+			})
 		}}
 	})
 	var closed sync.Once
@@ -207,6 +218,19 @@ func TestARegistrationThisListenerDidNotAnswerSettlesOnTheBucketsRowWhereTheFenc
 	rig.deps.consumers.afterStoredRowRead = nil
 	if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "session registry unavailable") {
 		t.Fatalf("status = %d, body = %s; want the 503 of a session entry that could not be written", recorder.Code, recorder.Body.String())
+	}
+	storedMu.Lock()
+	ran, registered := otherRan, otherRecorder
+	storedMu.Unlock()
+	if !ran {
+		t.Fatal("the registration on the other listener did not run before the session entry's write")
+	}
+	if registered.Code != http.StatusOK {
+		t.Fatalf("POST /v1/interests/subscribe %s: status %d: %s", otherBody, registered.Code, registered.Body.String())
+	}
+	answer := subscribeAnswer{raw: registered.Body.String()}
+	if err := json.Unmarshal(registered.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode the registration's answer %s: %v", answer.raw, err)
 	}
 
 	row, newest, err := other.harness.registry.RefreshAt(context.Background(), sessionID)
