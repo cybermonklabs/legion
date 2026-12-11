@@ -1750,7 +1750,8 @@ For each required target, the evaluator reads that target's own native report: r
 Bazel writes a `test.xml` for every result, so the evaluator reads the Playwright report when both reports are listed.
 A target with neither report is refused.
 A Playwright case's name is the report's suite titles and the spec's title joined with ` > `, the same spelling `tools/bazelci/cmd/bazel-cache/playwright.go` uses.
-A row counts as passed when it holds at least one test and every test of it has status `expected` or `flaky`.
+A row counts as passed when it holds at least one test and every test/project has `expectedStatus` equal to `passed`, aggregate `status` of `expected` or `flaky`, and a nonempty `results` array whose final attempt has actual `status` equal to `passed`.
+A failed attempt followed by a passing retry remains supported.
 Every declared case must be reported passed, and a required target planned but omitted from execution is refused.
 
 The component proof's guarantee is its case list in `.github/ci/stable-proofs.json`: every required case must pass, so a test-name filter can drop only tests outside the list.

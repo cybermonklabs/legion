@@ -73,7 +73,6 @@ runs:
       with:
         pattern: ${{ steps.plan.outputs.artifact-pattern }}
         path: ${{ runner.temp }}/ci-unit-result/evidence
-    # Evaluation refuses a leg artifact whose provenance names another head, run or attempt.
     - id: evaluate
       name: Judge the planned execution
       if: inputs.mode == 'evaluate'

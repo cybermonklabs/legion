@@ -69,12 +69,14 @@ write_json(leg / "provenance.json", {
 write_json(web / "playwright-report.json", {"suites": [{
     "title": "rows.e2e.ts", "suites": [{"title": "a row", "specs": [
         {"title": "works", "tests": [
-            {"status": "expected", "results": [{"status": "passed", "retry": 0}]},
-            {"status": "flaky", "results": [{"status": "failed", "retry": 0},
-                                             {"status": "passed", "retry": 1}]},
+            {"expectedStatus": "passed", "status": "expected",
+             "results": [{"status": "passed", "retry": 0}]},
+            {"expectedStatus": "passed", "status": "flaky",
+             "results": [{"status": "failed", "retry": 0}, {"status": "passed", "retry": 1}]},
         ]},
         {"title": "another row", "tests": [
-            {"status": "expected", "results": [{"status": "passed", "retry": 0}]},
+            {"expectedStatus": "passed", "status": "expected",
+             "results": [{"status": "passed", "retry": 0}]},
         ]},
     ]}],
 }]})
@@ -213,6 +215,33 @@ for outcome in skipped unexpected missing; do
   check "a required Playwright row reported $outcome is refused with its target, case and declarations" \
     "$(refuses '//web:web_test' 'rows.e2e.ts > a row > works' "$fixture/proofs.json")"
 done
+
+new_fixture playwright-expected-failure
+change_json "$playwright" '
+  .suites[0].suites[0].specs[0].tests[1] |=
+    (.expectedStatus = "failed" | .status = "expected" | .results = [{"status": "failed", "retry": 0}])'
+run_evaluate --proof demo
+check "an expected Playwright failure is refused with its target, case and declarations" \
+  "$(refuses '//web:web_test' 'rows.e2e.ts > a row > works' "$fixture/proofs.json")"
+
+new_fixture playwright-missing-results
+change_json "$playwright" 'del(.suites[0].suites[0].specs[0].tests[1].results)'
+run_evaluate --proof demo
+check "a required Playwright row missing results is refused with its target, case and declarations" \
+  "$(refuses '//web:web_test' 'rows.e2e.ts > a row > works' "$fixture/proofs.json")"
+
+new_fixture playwright-empty-results
+change_json "$playwright" '.suites[0].suites[0].specs[0].tests[1].results = []'
+run_evaluate --proof demo
+check "a required Playwright row with empty results is refused with its target, case and declarations" \
+  "$(refuses '//web:web_test' 'rows.e2e.ts > a row > works' "$fixture/proofs.json")"
+
+new_fixture playwright-failed-final-attempt
+change_json "$playwright" '
+  .suites[0].suites[0].specs[0].tests[1] |= (.status = "expected" | .results[-1].status = "failed")'
+run_evaluate --proof demo
+check "an expected Playwright row whose final attempt failed is refused with its target, case and declarations" \
+  "$(refuses '//web:web_test' 'rows.e2e.ts > a row > works' "$fixture/proofs.json")"
 
 new_fixture playwright-unknown-status
 change_json "$playwright" '.suites[0].suites[0].specs[0].tests[1].status = "unrecognised-status"'

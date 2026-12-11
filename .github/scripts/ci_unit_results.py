@@ -30,7 +30,6 @@ OPENAPI_NAME = "envoy-go-build / unit envoy-go-build/openapi"
 
 
 class Proof(NamedTuple):
-    id: str
     source: str
     name: str
     unit: str
@@ -150,7 +149,7 @@ def load_proofs(path):
         if (not isinstance(variables, list)
                 or any(not isinstance(variable, str) or not variable for variable in variables)):
             raise Refused(f"{source}: refuse_test_env must be a list of nonempty strings")
-        proofs[proof_id] = Proof(proof_id, f"{path} proof {proof_id!r}", proof["name"], unit,
+        proofs[proof_id] = Proof(f"{path} proof {proof_id!r}", proof["name"], unit,
                                  targets, name_filters, variables)
     return proofs
 
@@ -294,7 +293,11 @@ def playwright_cases(folder, result):
                 status = test.get("status")
                 if status not in ("expected", "flaky", "skipped", "unexpected"):
                     raise Refused(f"Playwright report case {name!r} has unknown status {status!r}")
-                passed = passed and status in ("expected", "flaky")
+                attempts = test.get("results")
+                passed = (passed and status in ("expected", "flaky")
+                          and test.get("expectedStatus") == "passed"
+                          and isinstance(attempts, list) and bool(attempts)
+                          and attempts[-1].get("status") == "passed")
             cases[name] = passed
         for child in suite.get("suites", []):
             walk(path, child)
