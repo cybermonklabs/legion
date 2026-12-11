@@ -1659,7 +1659,7 @@ It is closed once the child, and in the pod the generation's leftover processes 
 The next generation binds a socket and writes a file of its own.
 
 How long the proxy outlives the moment the generation is told to end depends on two things: the deadline by which every process of the generation has been signalled, and the cleanup that follows, which the proxy waits for.
-In a pod every process of the generation is signalled: by role-init in an issue pod, as PID 1 of the role's PID namespace in gVisor and as the child subreaper of the role's processes in a microVM (`runRoleShim`, `roleinit_linux.go`), and by the launcher in the controller's pod (`signalGeneration`, `process.go`).
+In a pod every process of the generation is signalled: by role-init in an issue pod, as PID 1 of the role's PID namespace in gVisor and as the child subreaper of the role's processes in a microVM (`terminateRole` and `endRoleProcesses`, `roleinit_linux.go`), and by the launcher in the controller's pod (`signalGeneration`, `process.go`).
 The signals' deadline:
 
 - **A stop** — the daemon's stop, with its grace, or the container's SIGTERM, with `--stop-grace` (`worker_stop_timeout_seconds`, which is also the pod's `terminationGracePeriodSeconds`): at most that one grace.
@@ -1668,8 +1668,13 @@ The signals' deadline:
 
 - **A child that exits on its own** and leaves processes behind:
   in the controller's pod, where the launcher is not namespaced, the leftovers get up to `--stop-grace` more, SIGTERM then SIGKILL (`cleanExitedGeneration`, `internal/launcher/process.go`), with the proxy still serving them, so at most one grace after the child's exit.
-  In an issue pod the role's own role-init is what signals them: SIGTERM to every process of the role, then `roleNamespaceDrain`, two seconds, for them to go before the SIGKILL that ends them, `kill(-1)` as a gVisor role's PID 1 and a SIGKILL to each descendant in a microVM (`runRoleShim`, `internal/launcher/roleinit_linux.go`), so at most two seconds after the child's exit.
+  In an issue pod the role's own role-init is what signals them: SIGTERM to every process of the role, then `roleNamespaceDrain`, two seconds, for them to go before the SIGKILL that ends them, `kill(-1)` as a gVisor role's PID 1 and a SIGKILL to each descendant in a microVM, and role-init reaps until no process of the role is left (`endRoleProcesses`, `internal/launcher/roleinit_linux.go`), so at most two seconds after the child's exit.
   The role's output then says how that wait ended, with its span by role-init's own clock: `role-init: the role's namespace emptied <span> after its SIGTERM` when the processes left, or `role-init: the role's processes still ran <span> after its SIGTERM, the drain's bound of 2s: killing them` when the bound came first, which is where a git or a jj the role left can leave its lock in the issue's clone.
+
+- **A setup that fails** once the role's namespace is built, while role-init readies the role's workspace (a reviewer's own clone among it) or starts the shim:
+  role-init gives every process of the role the same teardown before it reports the failure, SIGTERM, up to `roleNamespaceDrain` and the SIGKILL, with the same line on how the wait ended (`endFailedSetup` and `endRoleProcesses`, `internal/launcher/roleinit_linux.go`).
+  It then writes `role-init: its setup failed; it ended every process of the role that still ran, <n> in all, before reporting the failure`, and its reason after that line, so the reason stays the role's last line.
+  A failure while role-init sets up the role's mounts, before the workspace, has started no process, and gets no teardown.
 
 The proxy closes only once the cleanup has completed, which can come after that deadline (`manager.wait`, `launcher.go`).
 In a gVisor issue pod it completes as role-init exits, since the role's PID namespace ends with its init, and in the controller's pod once `cleanExitedGeneration` finds no process of the generation left.
@@ -5271,7 +5276,7 @@ So while they count, and while the counter does not rise again in the wait, a pr
 No later wait names or counts them, a zombie that stays in `/proc` among them.
 
 A role's session ends with a SIGKILL of its own `role-init`'s.
-Once the role's shim has exited, `role-init` sends SIGTERM to every process of the role, its descendants, waits up to 2 s (`roleNamespaceDrain`) for them to go, and then sends SIGKILL to each one left, through a pidfd opened on each, until it has no descendant (`runRoleShim` in `packages/daemon/internal/launcher/roleinit_linux.go`, `killDescendants` in `packages/daemon/internal/launcher/process_linux.go`), which shows in `ShdPnd` as the kernel's does.
+Once the role's shim has exited, `role-init` sends SIGTERM to every process of the role, its descendants, waits up to 2 s (`roleNamespaceDrain`) for them to go, and then sends SIGKILL to each one left, through a pidfd opened on each, until it has no descendant (`endRoleProcesses` in `packages/daemon/internal/launcher/roleinit_linux.go`, `killDescendants` in `packages/daemon/internal/launcher/process_linux.go`), which shows in `ShdPnd` as the kernel's does.
 On a stop, `role-init` sends those SIGKILLs as soon as it has reaped the shim.
 So the watch keeps, for each role, the time that it last saw one of the role's session processes leave `/proc`: the role's `role-init`, its shim, or a direct child of its shim.
 Such a process has left where its `stat` is gone or its pid is back with another start time, and a zombie has not left.
@@ -5791,6 +5796,7 @@ reviewer, merger):
    A generation whose role-init fails before it starts the shim, setting up the role's namespaces, exits 71 (`launcher.RoleInitSetupFailedExit`, a status role-init uses for nothing else) and is reported with the exit code `-2` (`shimwire.LauncherExitSetupFailed`), which no shim exits with, and the daemon's detail for it quotes the role's last lines, role-init's reason among them;
    a role-init that ends any other way without reporting its shim's status (a panic's
    2) is reported with that exit as it is.
+   Where the setup failed once the role's namespace was built, readying the workspace or starting the shim, role-init first ends every process of the role, as after a shim's exit, and writes the line that counts them before its reason, so its reason stays the last line (`endFailedSetup`, `internal/launcher/roleinit_linux.go`).
 
 3. As well as the roles, the launcher, as the container's PID 1 alone (item 2), sweeps the issue clone's stale git lock files (`<file>.lock`) for the life of the pod (`internal/launcher/gitlocks.go`).
    The clone it sweeps is derived from the workspace's own path, through the layout provisioning laid that workspace out in (`workspace.WorkspaceOf`), and is never read from the workspace's `.jj/repo` or the repository's `store/git_target`, which every role of the pod can write:
@@ -12243,7 +12249,7 @@ The roles-dir form changes six things for the controller:
 
 - The launcher's lines for the role, and the lines of the controller's shim and Oh My Pi, carry the prefix `controller: ` in the container's log, as each role's lines do in an issue pod.
 
-- A process that the controller's generation leaves running after its shim exits gets role-init's drain: SIGTERM to every process of the role, two seconds (`roleNamespaceDrain`), then SIGKILL (`runRoleShim`, `internal/launcher/roleinit_linux.go`), in a microVM to each of role-init's descendants and then the launcher's sweep of its user namespace, as in an issue pod ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)).
+- A process that the controller's generation leaves running after its shim exits gets role-init's drain: SIGTERM to every process of the role, two seconds (`roleNamespaceDrain`), then SIGKILL (`endRoleProcesses`, `internal/launcher/roleinit_linux.go`), in a microVM to each of role-init's descendants and then the launcher's sweep of its user namespace, as in an issue pod ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)).
   In the single-role form, the launcher as PID 1 gives such a process up to `--stop-grace` (`cleanExitedGeneration`).
 
 - The orphans the controller's shim and Oh My Pi leave are reaped by role-init, inside the process group the shim shares with role-init, and the shim is not given `--reap-orphans` (`runRoleShim`).
