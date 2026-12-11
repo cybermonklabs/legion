@@ -66,7 +66,10 @@ Each is a non-unique concurrent build with a `select 0` census, and none takes a
 Its indexes hold `(last_event_id, key collate "C")` and `(project_key collate "C", last_event_id desc, key collate "C" desc)`.
 `20261203094525_events_issue_last_event` adds statement triggers on `events` that keep it for every writer, an older build's included; the append (`events.Broker`) upserts its row in the statement that inserts the event.
 `FillIssueLastEventIDs` writes the rows of the events stored before the triggers, in committed `for no key update skip locked` batches after the migrations and before the server listens, and a process whose fill fails exits, so a list reads the table with no test of a fill; a batch refused with `40001` by a copy write of `issue_resolved` (below) runs again with the fill's backoff.
-The ungrouped `sort=-updated` page and the one grouped by project walk an index, and read the issues with no event after the walk.
+The ungrouped `sort=-updated` page and the one grouped by project walk an index, and read the issues with no event after the walk (`api.lastEventPageRows`).
+Both the tail's existence test and its rows read `issues` until `issueResolvedValuesFilled` reads done in the page's statement.
+Once done, they probe `issue_resolved_priority_last_event_order` for each of the five `coalesce(priority, 4)` values and `coalesce(last_event_id, 0) = 0`, then join `issues` by key with the same tail conditions.
+The completed fill and the deferred copy trigger below make a null copy exactly an issue with no row of `issue_last_event`; the readiness gate runs only one tail source.
 The delete trigger is not safe for two transactions deleting one issue's events at once, and no production path deletes an event.
 
 **The priority orders and the grouped last-update orders read copies on `issue_resolved`.**

@@ -367,6 +367,20 @@ func anyOfSeeks(seeks []string) string {
 //     in the tail, 0 and a key, holds the walk to no row (no stored id is 0) and the tail to the
 //     keys past the position's, the tail's seeks being positionSeeks over its own fields.
 //
+// The tail test and the tail's leaf read issues until issueResolvedValuesFilled reads done in this
+// statement, a scan of every issue the range allows, which is every issue on a page where the
+// walk falls short across projects. Once it reads done, both reach their candidates through
+// issue_resolved_priority_last_event_order (20261210120009), whose expressions they repeat so its
+// scan serves them: coalesce(r.priority, 4) in (0, 1, 2, 3, 4), every value a priority takes, 0
+// to 3 or null (0024's check), and coalesce(r.last_event_id, 0) = 0. Each candidate joins its
+// issue by key and meets every tail condition above behind OFFSET 0 (fencedPageFilters' reason),
+// so the answer is the scan's. The fill records itself done only after issue_resolved's own fill
+// is done and no row holds a null copy of last_event_id where issue_last_event holds a row
+// (store's issueResolvedValuesOwed), and writer 5, the deferred trigger of 20261210120002, keeps
+// the copy equal to that row's last_event_id at every commit, null once the row goes: so a filled
+// issue with no row of issue_last_event has a null copy. Each source is gated as a whole by the
+// one uncorrelated readiness subquery, so Postgres runs one of them, as resolvedPageRows does.
+//
 // The page is one of two alternatives, each gated by last_event_tail as a whole, which Postgres
 // tests before it runs any node below the gate: where no tail issue is owed, the walk's leaves
 // merged in the order; where one is, the walk's leaves and the tail merged in the order. The tail
@@ -410,7 +424,10 @@ func lastEventPageRows(order issueListOrdering, filters, pageProject, pinnedJoin
 		}
 	}
 	tailWhere := filters + "\n\t\t\t  and not exists (select from issue_last_event l where l.key = i.key)" + tailRange + anyOfSeeks(tailSeeks)
-	terms = fmt.Sprintf(`last_event_walked as materialized (
+	ready := "last_event_tail_ready as materialized (\n\t\tselect " + issueResolvedValuesFilled + " as ready\n\t), "
+	filledTailFrom := "issue_resolved r\n\t\t\tjoin issues i on i.key = r.issue_key" + pinnedJoin
+	filledTailWhere := "where coalesce(r.priority, 4) in (0, 1, 2, 3, 4)\n\t\t\t  and coalesce(r.last_event_id, 0) = 0\n\t\t\t  and exists (select 1 " + tailWhere + " offset 0)"
+	terms = ready + fmt.Sprintf(`last_event_walked as materialized (
 		select %s
 		from (select seek.* from (
 			%s
@@ -420,9 +437,18 @@ func lastEventPageRows(order issueListOrdering, filters, pageProject, pinnedJoin
 	), last_event_tail as materialized (
 		select exists (select 1 from issues i%s
 			%s) as owed
-	), `, walkedColumns, strings.Join(walkLeaves, "\n\t\t\tunion all\n\t\t\t"), merged, limit, pinnedJoin, tailWhere)
-	tail := fmt.Sprintf("(select i.key, %s\n\t\t\tfrom issues i%s\n\t\t\t%s\n\t\t\torder by %s\n\t\t\tlimit %s)",
+		where not (select ready from last_event_tail_ready)
+		union all
+		select exists (select 1 from %s
+			%s) as owed
+		where (select ready from last_event_tail_ready)
+	), `, walkedColumns, strings.Join(walkLeaves, "\n\t\t\tunion all\n\t\t\t"), merged, limit, pinnedJoin, tailWhere, filledTailFrom, filledTailWhere)
+	unfilledTail := fmt.Sprintf("(select i.key, %s\n\t\t\tfrom issues i%s\n\t\t\t%s\n\t\t\torder by %s\n\t\t\tlimit %s)",
 		tailSelected, pinnedJoin, tailWhere, tailOrder, limit)
+	filledTail := fmt.Sprintf("(select i.key, %s\n\t\t\tfrom %s\n\t\t\t%s\n\t\t\torder by %s\n\t\t\tlimit %s)",
+		tailSelected, filledTailFrom, filledTailWhere, tailOrder, limit)
+	tail := fmt.Sprintf("((select tail.* from %s tail\n\t\twhere not (select ready from last_event_tail_ready))\n\t\tunion all\n\t\t(select tail.* from %s tail\n\t\twhere (select ready from last_event_tail_ready)))",
+		unfilledTail, filledTail)
 	paged := func(leaves []string) string {
 		return fmt.Sprintf("select seek.* from (\n\t\t\t%s\n\t\t) seek\n\t\torder by %s\n\t\tlimit $%d offset $%d",
 			strings.Join(leaves, "\n\t\t\tunion all\n\t\t\t"), merged, parameter, parameter+1)
@@ -440,8 +466,8 @@ func lastEventPageRows(order issueListOrdering, filters, pageProject, pinnedJoin
 // (issues_issue_resolved_values) and 20261210120002 (issue_last_event_issue_resolved) keep at each
 // commit, the fill of issue_resolved having recorded itself done before it (store's
 // issueResolvedValuesOwed). It is the one readiness source of the orders that walk the copies
-// (resolvedPageRows), read in the statement whose answer depends on it, never before it, so one
-// snapshot answers both the test and the rows.
+// (resolvedPageRows) and of lastEventPageRows' tail, read in the statement whose answer depends on
+// it, never before it, so one snapshot answers both the test and the rows.
 const issueResolvedValuesFilled = `coalesce((select f.done from issue_resolved_values_fill f), false)`
 
 // issueResolvedOrders are the orders of GET /api/v2/issues whose page of every project walks an

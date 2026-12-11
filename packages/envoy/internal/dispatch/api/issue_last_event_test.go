@@ -843,7 +843,9 @@ func TestTheLastUpdateListsAnswerTheNewestEventOrder(t *testing.T) {
 // their arguments and under the generic plan, and page selection runs no Sort (requirePageWalk):
 // the first page across every project, a page at offset 5,000, the page after a position two thirds
 // in, and the first page grouped by project. The corpus is seedIndexWalkCorpus's 30,000 issues,
-// each with one event, so every issue has its row, and no tail is read.
+// each with one event, so every issue has its row. Its terminal pages, ungrouped and grouped by
+// project, return the last three issues with bounded reads of issues once the copies' fill is
+// done. Issues with no event added afterwards still sort last, by key in byte order.
 func TestTheNewestUpdatePagesWalkIssueLastEvent(t *testing.T) {
 	t.Parallel()
 	trace := &speedTrace{}
@@ -856,7 +858,14 @@ func TestTheNewestUpdatePagesWalkIssueLastEvent(t *testing.T) {
 		from issues where project_key like 'WALK%' order by created_at, key`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), `analyze issue_last_event; analyze issues; analyze events`); err != nil {
+	if _, err := database.FillIssueResolvedValues(t.Context()); err != nil {
+		t.Fatalf("fill issue_resolved's copies: %v", err)
+	}
+	var filled bool
+	if err := database.Pool.QueryRow(t.Context(), `select done from issue_resolved_values_fill`).Scan(&filled); err != nil || !filled {
+		t.Fatalf("the copies' fill reads done=%t (%v), want true before measuring the pages", filled, err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `analyze issue_last_event; analyze issues; analyze events; analyze issue_resolved`); err != nil {
 		t.Fatal(err)
 	}
 	deep := readIssueView(t, handler, fmt.Sprintf("/api/v2/issues?sort=-updated&limit=1&offset=%d", issues*2/3), "alice")
@@ -893,5 +902,107 @@ func TestTheNewestUpdatePagesWalkIssueLastEvent(t *testing.T) {
 				})
 			}
 		})
+	}
+
+	lastEvents := map[string]issueListItemV2{}
+	for _, group := range []string{"none", "project"} {
+		t.Run("terminal/"+group, func(t *testing.T) {
+			list := "/api/v2/issues?sort=-updated&group=" + group
+			byOffset := readIssueView(t, handler, fmt.Sprintf("%s&limit=7&offset=%d", list, issues-4), "alice")
+			if len(byOffset.Items) != 4 || byOffset.Total != issues {
+				t.Fatalf("the last four rows of group=%s: %+v", group, byOffset)
+			}
+			lastEvents[group] = byOffset.Items[3]
+			want := itemKeys(byOffset.Items[1:])
+			target := list + "&limit=7&after=" + url.QueryEscape(issueRowPosition(t, byOffset.Items[0], "-updated", group))
+			answer := decodeBody[issueViewPage](t, tracedRead(t, handler, trace, target))
+			if got := itemKeys(answer.Items); !slices.Equal(got, want) || answer.Total != issues || answer.Offset != 0 {
+				t.Fatalf("GET %s answered %v, total %d at offset %d, want the last three rows %v, total %d at offset 0",
+					target, got, answer.Total, answer.Offset, want, issues)
+			}
+			sent := tracedListing(t, trace, target)
+			listing := storetest.TracedStatement{SQL: sent.sql, Args: sent.arguments}
+			for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+				t.Run(mode, func(t *testing.T) {
+					plan, raw := explainCrossRankPage(t, database, listing, mode)
+					requireBoundedLastEventTerminalPage(t, plan)
+					if t.Failed() {
+						t.Logf("the plan of %s under %s:\n%s", target, mode, raw)
+					}
+				})
+			}
+		})
+	}
+
+	// These keys sort differently by number and by bytes. Their priorities exercise all five
+	// equality probes of the filled tail, and WALKD puts them in the last project group.
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into issues (key, project_key, number, title, created_by, rank, status, priority)
+		values ('WALKD-9001', 'WALKD', 9001, 'No event', '{"kind":"user","id":"alice"}', 'U', 'todo', 0),
+		       ('WALKD-10000', 'WALKD', 10000, 'No event', '{"kind":"user","id":"alice"}', 'U', 'todo', 1),
+		       ('WALKD-9002', 'WALKD', 9002, 'No event', '{"kind":"user","id":"alice"}', 'U', 'todo', 2),
+		       ('WALKD-10001', 'WALKD', 10001, 'No event', '{"kind":"user","id":"alice"}', 'U', 'todo', 3),
+		       ('WALKD-9003', 'WALKD', 9003, 'No event', '{"kind":"user","id":"alice"}', 'U', 'todo', null)
+	`); err != nil {
+		t.Fatalf("insert the issues with no event: %v", err)
+	}
+	tailKeys := []string{"WALKD-9003", "WALKD-9002", "WALKD-9001", "WALKD-10001", "WALKD-10000"}
+	for _, group := range []string{"none", "project"} {
+		t.Run("terminal_with_no_events/"+group, func(t *testing.T) {
+			list := "/api/v2/issues?sort=-updated&group=" + group + "&limit=7"
+			after := issueRowPosition(t, lastEvents[group], "-updated", group)
+			answer := readIssueView(t, handler, list+"&after="+url.QueryEscape(after), "alice")
+			if got := itemKeys(answer.Items); !slices.Equal(got, tailKeys) || answer.Total != issues+len(tailKeys) || answer.Offset != 0 {
+				t.Fatalf("the terminal page of group=%s answers %v, total %d at offset %d, want %v, total %d at offset 0",
+					group, got, answer.Total, answer.Offset, tailKeys, issues+len(tailKeys))
+			}
+			for _, item := range answer.Items {
+				if item.LastEventID != nil {
+					t.Errorf("%s answers last_event_id %d, want null", item.Key, *item.LastEventID)
+				}
+			}
+			// A position inside the tail still seeks its keys in byte order.
+			after = issueRowPosition(t, answer.Items[1], "-updated", group)
+			rest := readIssueView(t, handler, list+"&after="+url.QueryEscape(after), "alice")
+			if got := itemKeys(rest.Items); !slices.Equal(got, tailKeys[2:]) || rest.Total != answer.Total || rest.Offset != 0 {
+				t.Fatalf("the terminal page after %s answers %v, total %d at offset %d, want %v, total %d at offset 0",
+					answer.Items[1].Key, got, rest.Total, rest.Offset, tailKeys[2:], answer.Total)
+			}
+		})
+	}
+}
+
+// requireBoundedLastEventTerminalPage holds the reads of issues of the terms that choose the
+// page, last_event_walked, last_event_tail and page, each term's own nodes (within), to a bound
+// far below a scan of the corpus. The terms outside them are not the tail's: the total counts
+// every issue by design, and the walk up the page rows' chains (subjects_chain), under the
+// generic plan, hashes every issue whatever the order.
+func requireBoundedLastEventTerminalPage(t *testing.T, plan analyzedNode) {
+	t.Helper()
+	terms := map[string]analyzedNode{}
+	for _, node := range plan.everyNode() {
+		if name, begins := node.term(); begins {
+			terms[name] = node
+		}
+	}
+	read := map[string]float64{}
+	for _, name := range []string{"last_event_walked", "last_event_tail", "page"} {
+		term, ok := terms[name]
+		if !ok {
+			t.Errorf("the plan computes no %s term", name)
+			continue
+		}
+		term.within(func(node analyzedNode) {
+			if node.RelationName == "issues" {
+				read[name] += node.Rows * node.Loops
+			}
+		})
+	}
+	// The walk reads the issues of the last three events by key, and the page reads them again;
+	// no issue lacks an event, so the tail reads none. 128 leaves room for repeated probes, and
+	// the tail's scan of every issue reads 30,000.
+	const bound = 128
+	if total := read["last_event_walked"] + read["last_event_tail"] + read["page"]; total > bound {
+		t.Errorf("the terminal page's terms read %.0f rows of issues (%v), want at most %d", total, read, bound)
 	}
 }
