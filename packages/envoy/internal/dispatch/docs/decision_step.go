@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // DecisionStep is the step of this release's boot and of a tick of its own that brings what the
@@ -325,11 +326,11 @@ func (c *stepConn) release(logger *slog.Logger) {
 // project is no failure (backfill). It reads nothing else - not whether another build is live, which
 // phase 1 does not wait on, and not what the restore and the conversion owe, which the process's
 // first tick counts (probe) - so the boot waits on no table phase 1 does not read. Its context is
-// marked for the pool's nested-acquire guard (store.WithTransactionTracking), as every entry point
+// marked for the pool's nested-acquire guard (poolguard.WithTransactionTracking), as every entry point
 // of the pool's transactions marks its own.
 // kept for one release: decisions-step
 func (s *DecisionStep) Boot(ctx context.Context) error {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	owed, err := graphcensus.AsksOwed(ctx, s.database)
 	if err != nil || !owed {
 		return err
@@ -360,7 +361,7 @@ func (s *DecisionStep) Boot(ctx context.Context) error {
 // marked for the pool's nested-acquire guard, as Boot's is.
 // kept for one release: decisions-step
 func (s *DecisionStep) Tick(ctx context.Context) error {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	work, err := s.probe(ctx)
 	if err != nil {
 		return err

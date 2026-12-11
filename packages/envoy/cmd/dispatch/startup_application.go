@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func (startup *startupState) buildAppContext() bool {
@@ -23,7 +24,7 @@ func (startup *startupState) buildAppContext() bool {
 	// over. With the setting off it reads and writes nothing. A stop during the wait is a clean stop,
 	// as one during the registry's admission wait in serve is; a step that fails ends the boot with
 	// no record, and the next boot plans again from what stands.
-	parentStatusRule, err := api.RunParentStatusFixAtBoot(store.WithTransactionTracking(ctx),
+	parentStatusRule, err := api.RunParentStatusFixAtBoot(poolguard.WithTransactionTracking(ctx),
 		api.Deps{Store: database, Docs: documentService, Events: broker}, parentStatusFixLeases, boot.ParentStatusRule)
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
@@ -40,7 +41,7 @@ func (startup *startupState) buildAppContext() bool {
 	// lock (restoreDecidedWordings, which main runs before this stage, and the parent status fix
 	// just before it), and before the outbox, every loop and the listen, so the server serves no
 	// project without an owner.
-	if err := store.EnsureProjectOwners(store.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
+	if err := store.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
 	}

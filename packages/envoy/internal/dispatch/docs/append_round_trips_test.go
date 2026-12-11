@@ -152,7 +152,7 @@ func (r *roundTripRecorder) recorded() []roundTrip {
 // roomLockRuns are the runs of round trips the holders of room's session-level advisory lock made
 // on their own connections: each from the pg_advisory_lock that took it to the pg_advisory_unlock
 // that released it (holdRoom, lockRoom). Nothing else runs on that connection meanwhile - the
-// holder marks its context as holding the connection (store.HoldsConnection) and does all its
+// holder marks its context as holding the connection (poolguard.HoldsConnection) and does all its
 // work through it - so a run is the whole cost of one such store. A room's own batch takes the
 // lock in the first statement of a pipeline (appendRoomTx) and releases it in the last of
 // another, so a run begins at the trip whose first statement takes the lock, pipeline or

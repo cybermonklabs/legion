@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // editNoticeRow is a document's pending edit notice as document_edit_notices holds it, with the
@@ -668,7 +669,7 @@ func TestEditNoticeSweepOfTwoServicesSendsEachNoticeOnce(t *testing.T) {
 		wg.Go(func() {
 			<-start
 			for range 3 {
-				sent, err := service.sendDueEditNotices(store.WithTransactionTracking(context.Background()))
+				sent, err := service.sendDueEditNotices(poolguard.WithTransactionTracking(context.Background()))
 				if err != nil {
 					t.Errorf("sweep: %v", err)
 				}
@@ -722,7 +723,7 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 		}
 		held = true
 		go func() {
-			sent, err := service.sendDueEditNotices(store.WithTransactionTracking(context.Background()))
+			sent, err := service.sendDueEditNotices(poolguard.WithTransactionTracking(context.Background()))
 			swept <- sweepResult{sent, err}
 		}()
 		deadline := time.Now().Add(10 * time.Second)
@@ -765,7 +766,7 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("no notice went once the quiet time passed")
 		}
-		if _, err := service.sendDueEditNotices(store.WithTransactionTracking(context.Background())); err != nil {
+		if _, err := service.sendDueEditNotices(poolguard.WithTransactionTracking(context.Background())); err != nil {
 			t.Fatalf("sweep after the quiet time: %v", err)
 		}
 		time.Sleep(50 * time.Millisecond)

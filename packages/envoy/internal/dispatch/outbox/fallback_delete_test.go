@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // commitAtStatementStart runs the commit it was armed with, once, as the first statement its
@@ -161,7 +162,7 @@ func TestAFallbackPassPublishesNoCopyOfACommentItsAuthorDeleted(t *testing.T) {
 		{name: "control: the mention fails and nothing deletes the comment", deletes: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := store.WithTransactionTracking(context.Background())
+			ctx := poolguard.WithTransactionTracking(context.Background())
 			database := storetest.Open(t)
 			atClaim := storetest.NewCommitBetweenReads("comment_fallback_copies")
 			atAttempts := commitAtStatement(mentionDeliveryQuery)
@@ -252,7 +253,7 @@ func TestAFallbackPassPublishesNoCopyHeldAfterItsCommentWasDeleted(t *testing.T)
 		{name: "control: the mention fails as that insert starts, nothing deleted", deletes: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := store.WithTransactionTracking(context.Background())
+			ctx := poolguard.WithTransactionTracking(context.Background())
 			database := storetest.Open(t)
 			atInsert := commitAtStatementContaining("insert into comment_fallback_copies")
 			publisher := &recordingPublisher{}

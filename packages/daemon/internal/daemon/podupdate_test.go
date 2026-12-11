@@ -509,7 +509,7 @@ func recordedReasons(texts ...string) string {
 // Handle, a lane's execute — with a hold mark of its own (store.ForConcurrentWorker), as each of
 // production's goroutines takes. On r.ctx the two would share one mark: the goroutine's
 // transaction would set it, and the pool would refuse the rig's next read a second connection it
-// does not hold (store.ErrNestedAcquire).
+// does not hold (poolguard.ErrNestedAcquire).
 func (r *podUpdateRig) worker() context.Context {
 	return store.ForConcurrentWorker(r.ctx)
 }

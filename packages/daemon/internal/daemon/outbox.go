@@ -94,7 +94,7 @@ type outbox struct {
 	// pool is the daemon's guarded pool (store.Pool): each lane opens its transactions on it
 	// under a hold mark of the lane's own (runLane), so a row's work that asks for a second
 	// connection while its transaction holds one is refused at that call
-	// (store.ErrNestedAcquire). A transaction whose body calls a transaction-owning trees method
+	// (poolguard.ErrNestedAcquire). A transaction whose body calls a transaction-owning trees method
 	// opens on trees.Pool(), so that method joins it even in a rig whose tree store is separate.
 	pool       *store.Pool
 	records    record.Store

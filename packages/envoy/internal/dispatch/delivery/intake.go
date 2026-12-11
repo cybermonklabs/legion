@@ -280,7 +280,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 // ctx is the message's own context (deliver), which derives from the delivery's handling context,
 // made from context.Background (heldDurable.subscribe), and nothing between holds a connection of
 // the pool on it, so the importer's read of its sources through the pool is not refused as a
-// second connection (store.ErrNestedAcquire).
+// second connection (poolguard.ErrNestedAcquire).
 func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]string) error {
 	branch, isBranch := strings.CutPrefix(payload["ref"], "refs/heads/")
 	if !isBranch {

@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // compactionSweepLease names the lease a sweep pass runs under, and compactionSweepPeriod the
@@ -45,7 +45,7 @@ func (s *Service) RunCompactionSweep(ctx context.Context, leases duty.Leases) {
 // a write deleted out of doc_updates and its backups, and it needs nothing but the database.
 // leases is required, as it is of every leased loop.
 func (s *Service) RunCompactionSweepEvery(ctx context.Context, period time.Duration, leases duty.Leases) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	duty.RunLeasedTo(ctx, s.logger, leases, compactionSweepLease, period, duty.TickAtStart, s.compactionSweepPass)
 }
 

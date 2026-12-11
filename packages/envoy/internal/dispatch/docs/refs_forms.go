@@ -8,7 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // RefsFormsLease names the lease one pass of the forms duty runs under
@@ -88,7 +88,7 @@ type RefsFormsTick struct {
 // passes run on the one connection of the lease pool the loop reserves ("refs forms",
 // cmd/dispatch's main), whichever of them was full or failed.
 func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	drains := newFormsDrains()
 	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, RefsFormsLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
 		return s.refsFormsTick(ctx, drains)

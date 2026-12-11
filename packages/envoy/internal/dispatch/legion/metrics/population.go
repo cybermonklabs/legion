@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // askTurnEventTypes are the ask events a person's turn starts and ends with: the two that hand an
@@ -287,10 +288,10 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time,
 	// read-only transaction, so the trees, the block and the timelines answer one moment: an intake
 	// commit between two reads would give an issue a tree from a record its timeline does not hold,
 	// or a timeline past its tree. The transaction opens here, on a hold mark of its own
-	// (store.ForConcurrentRead), because the scope is chosen from its first read, and the read
+	// (poolguard.ForConcurrentRead), because the scope is chosen from its first read, and the read
 	// that takes the observations in the group below commits it (readSampled): it holds that one
 	// connection and waits on no other, so it is one of the reads side by side.
-	sampled, err := store.ForConcurrentRead(ctx)
+	sampled, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -314,9 +315,9 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time,
 	// The nine reads below write disjoint fields — eight take the keys above and write fields of
 	// those issues, the ninth the population's phase work — so they run together rather than
 	// one after another, as the delivery population's independent reads do (api/delivery.go).
-	// store.ReadSideBySide answers the first error recorded, so which of two failing reads names
+	// poolguard.ReadSideBySide answers the first error recorded, so which of two failing reads names
 	// the failure is no longer fixed.
-	if err := store.ReadSideBySide(ctx,
+	if err := poolguard.ReadSideBySide(ctx,
 		func(ctx context.Context) error { return population.readRoleEvents(ctx, pool, keys) },
 		func(ctx context.Context) error { return population.readStatusMarks(ctx, pool, keys) },
 		func(ctx context.Context) error { return population.readAskTurns(ctx, pool, keys) },

@@ -312,7 +312,7 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 // placed on a body their editor never read. GET /api/v2/comments/{id}/body reads its body the
 // same way (readCommentBody). The answer is shaped once the transaction has ended
 // (shapeCommentThread), since the shaping reads the pool, which a request that holds a
-// transaction may not (store.ErrNestedAcquire), and the document service.
+// transaction may not (poolguard.ErrNestedAcquire), and the document service.
 func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, *model.ItemBlocks, error) {
 	var comment model.Comment
 	var replies []model.Comment

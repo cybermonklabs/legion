@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Ledger is what the document operations joined to one database transaction produce until it
@@ -1149,7 +1150,7 @@ func (l *Ledger) publishEvents() {
 // why a caller still holding a pooled connection stores nothing; the texts are gathered only
 // where there is something to store, so that caller builds no slice either.
 func (l *Ledger) storeVersionTrees(ctx context.Context) {
-	if len(l.versionTexts) == 0 || store.HoldsPooledConnection(ctx) {
+	if len(l.versionTexts) == 0 || poolguard.HoldsPooledConnection(ctx) {
 		return
 	}
 	written := l.versionTexts

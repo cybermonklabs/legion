@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // fillLease names the lease one pass runs under, and fillPeriod the period one pass serves
@@ -303,7 +304,7 @@ var restOfBatch = storedTexts + ` where created_at < $1`
 // it ends only when every text is stored - holds the lease for its whole length, and the ticks it
 // overran are dropped. leases is required, as it is of every leased loop.
 func Run(ctx context.Context, pool *store.Pool, leases duty.Leases) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	duty.RunLeased(ctx, leases, fillLease, fillPeriod, duty.TickAtStart, func(ctx context.Context) {
 		pass(ctx, pool)
 	})

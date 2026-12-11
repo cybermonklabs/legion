@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -2428,8 +2429,8 @@ func logMeaningStatementEnded(ctx context.Context, parameters searchParameters, 
 //
 // The meaning statement and the keyword read run side by side, each in a read transaction of its
 // own that takes no lock the other could wait on, so each takes its connection on a hold mark of
-// its own (store.ForConcurrentRead): on the request's one mark the pool would refuse the second
-// (store.ErrNestedAcquire). A search whose meaning statement runs past Deps.SearchHedgeAfter
+// its own (poolguard.ForConcurrentRead): on the request's one mark the pool would refuse the second
+// (poolguard.ErrNestedAcquire). A search whose meaning statement runs past Deps.SearchHedgeAfter
 // therefore holds two of the pool's connections until it answers.
 //
 // The request line names searchFallbackKeyword where the keyword read's answer decided the search,
@@ -2445,11 +2446,11 @@ func logMeaningStatementEnded(ctx context.Context, parameters searchParameters, 
 // meaning statement that decided the search leaves the record a meaning search's, and the read
 // it beat is no step of it.
 func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchParameters, vector []float32) (displaymodel.SearchResponse, error) {
-	meaningCtx, err := store.ForConcurrentRead(ctx)
+	meaningCtx, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	keywordRead, err := store.ForConcurrentRead(ctx)
+	keywordRead, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}

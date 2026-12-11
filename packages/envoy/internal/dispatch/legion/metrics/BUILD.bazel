@@ -20,6 +20,7 @@ go_library(
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

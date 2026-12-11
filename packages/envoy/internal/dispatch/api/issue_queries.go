@@ -1647,7 +1647,7 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 // count, and on an issue many documents cite the count is most of the read's database time.
 //
 // Each batch's results are closed before anything else reads: a batch holds its connection until
-// then, and a second connection taken while it is held is the nesting store.ErrNestedAcquire exists
+// then, and a second connection taken while it is held is the nesting poolguard.ErrNestedAcquire exists
 // to stop. The pool would not refuse it here: store.Pool.SendBatch checks the request's mark when
 // the batch is sent but sets none while the batch is open, so no callback below reads the database.
 // The route's reach is read after both (routeRosterOrUnknown), and only for an issue with a route:

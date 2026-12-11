@@ -93,7 +93,7 @@ type specWriter struct {
 
 // specWriterOf is the writer of r, recorded as actor. It resolves the request's credential
 // (callerHoldsScope), which reads the store, so a handler calls it before it opens its
-// transaction: the pool refuses a second connection inside one (store.ErrNestedAcquire).
+// transaction: the pool refuses a second connection inside one (poolguard.ErrNestedAcquire).
 func (s *server) specWriterOf(r *http.Request, actor model.Actor) specWriter {
 	return specWriter{actor: actor, person: s.callerHoldsScope(r, model.ScopePerson)}
 }

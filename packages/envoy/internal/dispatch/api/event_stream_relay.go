@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -541,7 +542,7 @@ func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 // an event observed above the horizon that this read could not publish, which run re-reads for.
 // ok false is a read that failed.
 func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkReset bool) (safe int64, gap events.Gap, ok bool) {
-	tracked := store.WithTransactionTracking(ctx)
+	tracked := poolguard.WithTransactionTracking(ctx)
 	horizon := r.server.horizon()
 	if checkReset {
 		if reset, ok := r.resetCursor(tracked, g); reset || !ok {

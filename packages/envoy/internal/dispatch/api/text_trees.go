@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // storeDisplayTrees stores the display tree of every text a committed write stored, so a read of
@@ -323,7 +323,7 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode) *rea
 // A caller still holding a pooled connection reads nothing from the table and stores nothing: a
 // document load and a compaction shape their answers inside read-only transactions
 // (docs/persistence.go, docs/compaction.go), and a second connection taken while one is held is
-// the deadlock store.ErrNestedAcquire refuses. The reader then builds every tree, which is the
+// the deadlock poolguard.ErrNestedAcquire refuses. The reader then builds every tree, which is the
 // one thing it is always allowed to fall back to. A failed query costs the same and no answer.
 func (r *displayTreeReader) resolve() {
 	if r == nil || len(r.texts) == 0 {
@@ -402,7 +402,7 @@ func (r *displayTreeReader) resolve() {
 // failed - each of which leaves every text to be read for display, as it was before there was a
 // table.
 func (r *displayTreeReader) storedTrees(keys []texttrees.Key) map[texttrees.Key]json.RawMessage {
-	if r.server == nil || len(keys) == 0 || store.HoldsPooledConnection(r.ctx) {
+	if r.server == nil || len(keys) == 0 || poolguard.HoldsPooledConnection(r.ctx) {
 		return nil
 	}
 	stored, err := texttrees.For(r.server.deps.Store).ReadKeys(r.ctx, keys)
@@ -428,10 +428,10 @@ func (r *displayTreeReader) storedTrees(keys []texttrees.Key) map[texttrees.Key]
 // It runs on the request's context detached from its cancellation and its line (detachedFrom), since
 // a reader who goes away must not leave the saving to the next one, and bounded by
 // storeTreesTimeout, which is what bounds it once cancellation no longer does. The hold mark is
-// the goroutine's own (store.ForConcurrentWorker), as the fill's connections are marked and as
+// the goroutine's own (poolguard.ForConcurrentWorker), as the fill's connections are marked and as
 // every other detached run of this server is: the request's mark is still in use when the
 // handler returns - keyedWrites settles the Idempotency-Key on it - and the pool refuses a
-// second connection under a mark that already holds one (store.ErrNestedAcquire).
+// second connection under a mark that already holds one (poolguard.ErrNestedAcquire).
 //
 // A caller still holding a pooled connection stores nothing, which is decided here, while that
 // connection is still held: a document load and a compaction shape their answers inside
@@ -440,7 +440,7 @@ func (r *displayTreeReader) storedTrees(keys []texttrees.Key) map[texttrees.Key]
 // the store refuses each write under a cut (asof.Bind), and the present read stores the same
 // trees, which are keyed by their text alone.
 func (r *displayTreeReader) storeOf(missing []int) {
-	if r.server == nil || len(missing) == 0 || store.HoldsPooledConnection(r.ctx) {
+	if r.server == nil || len(missing) == 0 || poolguard.HoldsPooledConnection(r.ctx) {
 		return
 	}
 	if _, atCut := asof.CutFrom(r.ctx); atCut {
@@ -457,7 +457,7 @@ func (r *displayTreeReader) storeOf(missing []int) {
 	if len(built) == 0 {
 		return
 	}
-	storing := store.ForConcurrentWorker(detachedFrom(r.ctx))
+	storing := poolguard.ForConcurrentWorker(detachedFrom(r.ctx))
 	r.server.detached.Go(func() {
 		ctx, cancel := context.WithTimeout(storing, storeTreesTimeout)
 		defer cancel()

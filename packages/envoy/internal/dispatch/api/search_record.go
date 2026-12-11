@@ -16,9 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The search record: one row of search_records for each search runSearch handles,
@@ -527,11 +527,11 @@ const searchRecordInsert = `
 // refuses every write under a cut (asof.Bind). It is bounded by searchRecordStoreTimeout, which is
 // what bounds it once cancellation no longer does.
 //
-// The hold mark is the goroutine's own (store.ForConcurrentWorker), as every other detached run of
+// The hold mark is the goroutine's own (poolguard.ForConcurrentWorker), as every other detached run of
 // this server takes one: the caller's mark may still be in use when the store starts - a route's
 // keyed or traced layers, an answer run's next search - and the pool refuses a second connection
-// under a mark that already holds one (store.ErrNestedAcquire). It does not ask
-// store.HoldsPooledConnection first, as the display trees' store does (displayTreeReader.storeOf):
+// under a mark that already holds one (poolguard.ErrNestedAcquire). It does not ask
+// poolguard.HoldsPooledConnection first, as the display trees' store does (displayTreeReader.storeOf):
 // that store skips optional work, and a record is no optional work, each search storing exactly
 // one. Nor does the fresh mark risk the deadlock that rule guards: the caller never waits for this
 // goroutine, so a connection the caller holds is given back whatever the store waits on, and every
@@ -541,7 +541,7 @@ func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
 	if !trace.origin.Valid() {
 		return
 	}
-	storing := store.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
+	storing := poolguard.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
 	pipeline := s.searchPipeline
 	s.detached.Go(func() {
 		ctx, cancel := context.WithTimeout(storing, searchRecordStoreTimeout)

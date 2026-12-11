@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // IssueSessionsFillBatch is how many rows of events one batch of FillIssueSessions reads when
@@ -177,7 +178,7 @@ func (s *Store) fillIssueSessionsBatch(ctx context.Context, batchSize int) (int6
 func (s *Store) tryFillIssueSessionsBatch(ctx context.Context, batchSize int) (rows int64, finished, locked bool, err error) {
 	// A batch is a transaction like any other, so it is marked like any other: nothing it runs
 	// may take a second pooled connection while it is open.
-	ctx = WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return 0, false, false, fmt.Errorf("begin an issue_sessions fill batch: %w", err)

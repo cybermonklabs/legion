@@ -253,7 +253,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		pending = append(pending, item)
 	}
 	// Closed before anything else reads the pool: a cursor still open holds one of its
-	// connections, and a caller asking for a second is refused (store.ErrNestedAcquire). Close is
+	// connections, and a caller asking for a second is refused (poolguard.ErrNestedAcquire). Close is
 	// idempotent, so the deferred one above still stands.
 	rows.Close()
 	if err := rows.Err(); err != nil && !stopped {

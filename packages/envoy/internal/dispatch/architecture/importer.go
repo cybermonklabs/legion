@@ -789,7 +789,7 @@ func (i *Importer) project(
 // It runs after the commit rather than inside the import's transaction, because a tree that
 // cannot be stored must not fail an import, and because the import holds the project's source
 // rows locked until it commits: a connection taken for this while it held them would be a second
-// one of the pool taken under a lock (store.ErrNestedAcquire).
+// one of the pool taken under a lock (poolguard.ErrNestedAcquire).
 //
 // A failure is logged with the project it was for and changes nothing: a read of a component
 // whose tree is missing reads its prose, as it did before there was a table. The store is

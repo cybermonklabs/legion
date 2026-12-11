@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -197,7 +198,7 @@ func (r *commitRig) wantHooks(t *testing.T, want int32) {
 func TestACommitWhoseReplyComesAfterTheCancelRunsItsHooks(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
-	ctx, cancel := context.WithCancel(WithTransactionTracking(context.Background()))
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	defer cancel()
 
 	fired := rig.fault.HoldReply(commitMatch, 300*time.Millisecond)
@@ -215,7 +216,7 @@ func TestACommitWhoseReplyComesAfterTheCancelRunsItsHooks(t *testing.T) {
 func TestACommitWhoseReplyNeverComesIsReadFromTheStore(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
-	ctx, cancel := context.WithCancel(WithTransactionTracking(context.Background()))
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	defer cancel()
 
 	fired := rig.fault.HoldReply(commitMatch, time.Hour)
@@ -241,7 +242,7 @@ func TestACommitWithNoCancelWaitsForItsReply(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
 	log := captureLog(t, rig.pool)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	hold := CommitSettleBound + time.Second
 
 	fired := rig.fault.HoldReply(commitMatch, hold)
@@ -266,7 +267,7 @@ func TestACommitCutAfterItLandedIsReadFromTheStore(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
 	log := captureLog(t, rig.pool)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 
 	fired := rig.fault.Cut(commitMatch, testdb.CutAfterCommit)
 	done := rig.transact(ctx, rig.write)
@@ -284,7 +285,7 @@ func TestACommitCutAfterItLandedIsReadFromTheStore(t *testing.T) {
 func TestACommitCutBeforeItLandedRunsNoHookAndItsRetryDoes(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 
 	fired := rig.fault.Cut(commitMatch, testdb.CutBeforeCommit)
 	done := rig.transact(ctx, rig.write)
@@ -312,7 +313,7 @@ func TestACommitCutBeforeItLandedRunsNoHookAndItsRetryDoes(t *testing.T) {
 func TestARollbackTheServerAnswersRunsNoHook(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 
 	err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "create temp table d (id int unique deferrable initially deferred) on commit drop; insert into d values (1),(1)"); err != nil {
@@ -363,7 +364,7 @@ func TestAnUnreachableStoreLeavesTheOutcomeUnknownUntilItAnswers(t *testing.T) {
 	log := captureLog(t, rig.pool)
 	// parent stays live for the whole test; child, which shares its hold mark, is the only
 	// context Transact sees.
-	parent := WithTransactionTracking(context.Background())
+	parent := poolguard.WithTransactionTracking(context.Background())
 	child, cancel := context.WithCancel(parent)
 	defer cancel()
 
@@ -414,7 +415,7 @@ func TestAnUnreachableStoreLeavesTheOutcomeUnknownUntilItAnswers(t *testing.T) {
 	if _, err := held.Exec(parent, "select 1"); err != nil {
 		t.Fatalf("the control transaction: %v", err)
 	}
-	if !holdsConnection(parent) {
+	if !poolguard.HoldsPooledConnection(parent) {
 		t.Fatal("the control transaction does not hold the caller's mark")
 	}
 	rig.fault.Refuse(false)
@@ -423,7 +424,7 @@ func TestAnUnreachableStoreLeavesTheOutcomeUnknownUntilItAnswers(t *testing.T) {
 		return rig.hooks.Load() == 1
 	})
 
-	if !holdsConnection(parent) {
+	if !poolguard.HoldsPooledConnection(parent) {
 		t.Fatal("the control transaction stopped holding the caller's mark during the wait")
 	}
 	if _, err := held.Exec(parent, "select 1"); err != nil {
@@ -450,7 +451,7 @@ func TestAHookThatPanicsOnTheWatchersGoroutineIsLoggedAndTheRestRun(t *testing.T
 	t.Parallel()
 	rig := newCommitRig(t)
 	log := captureLog(t, rig.pool)
-	parent := WithTransactionTracking(context.Background())
+	parent := poolguard.WithTransactionTracking(context.Background())
 	child, cancel := context.WithCancel(parent)
 	defer cancel()
 
@@ -490,7 +491,7 @@ func TestAHookThatPanicsOnTheWatchersGoroutineIsLoggedAndTheRestRun(t *testing.T
 func TestARetryWhoseOutcomeIsUnknownEndsWhenThePoolCloses(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
-	ctx, cancel := context.WithTimeout(WithTransactionTracking(context.Background()), time.Minute)
+	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(context.Background()), time.Minute)
 	defer cancel()
 	fired := rig.fault.Cut(commitMatch, testdb.CutAfterCommitRefusing)
 	done := make(chan error, 1)
@@ -520,12 +521,12 @@ func TestARetryRunsAgainOnlyAfterAFailureThatPasses(t *testing.T) {
 		runs int
 		want error
 	}{
-		{"a refused nested acquire", ErrNestedAcquire, 1, ErrNestedAcquire},
+		{"a refused nested acquire", poolguard.ErrNestedAcquire, 1, poolguard.ErrNestedAcquire},
 		{"a unique violation", &pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: "23505"}, 1, &pgconn.PgError{}},
 		{"a serialization failure, once", &pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: "40001"}, 2, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(WithTransactionTracking(context.Background()), time.Minute)
+			ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(context.Background()), time.Minute)
 			defer cancel()
 			runs := 0
 			started := time.Now()
@@ -561,7 +562,7 @@ func TestARetryRunsAgainOnlyAfterAFailureThatPasses(t *testing.T) {
 func TestAContextEndedBeforeTheCommitCommitsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
-	ctx, cancel := context.WithCancel(WithTransactionTracking(context.Background()))
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	defer cancel()
 
 	err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -585,7 +586,7 @@ func TestAContextEndedBeforeTheCommitCommitsNothing(t *testing.T) {
 func TestACancelAfterTheIDReadCommitsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
-	ctx, cancel := context.WithCancel(WithTransactionTracking(context.Background()))
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	defer cancel()
 	pool := testdb.CancelAfterScan(rig.pool, "pg_current_xact_id_if_assigned", cancel)
 
@@ -606,7 +607,7 @@ func TestATransactionThatWroteNothingNeedsNoRead(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
 	log := captureLog(t, rig.pool)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 
 	// The store refuses every connection once the reply is lost, so a read of the outcome fails.
 	fired := rig.fault.Cut("select 1", testdb.CutAfterCommitRefusing)
@@ -705,7 +706,7 @@ func TestTheOutcomeWatchEndsWhenThePoolCloses(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
 	log := captureLog(t, rig.pool)
-	ctx, cancel := context.WithCancel(WithTransactionTracking(context.Background()))
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	defer cancel()
 
 	fired := rig.fault.HoldReply(commitMatch, time.Hour)
@@ -741,7 +742,7 @@ func TestCommitScopedIsTrueOnlyWithinTransact(t *testing.T) {
 	rig := newCommitRig(t)
 	var scoped bool
 	var kept context.Context
-	if err := Transact(WithTransactionTracking(context.Background()), rig.pool, func(ctx context.Context, _ pgx.Tx) error {
+	if err := Transact(poolguard.WithTransactionTracking(context.Background()), rig.pool, func(ctx context.Context, _ pgx.Tx) error {
 		scoped, kept = CommitScoped(ctx), ctx
 		return nil
 	}); err != nil {
@@ -775,7 +776,7 @@ func TestOnCommitPanicsOutsideATransaction(t *testing.T) {
 func TestAPanicInTheBodyGivesItsConnectionBack(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 
 	var recovered any
 	func() {
@@ -793,7 +794,7 @@ func TestAPanicInTheBodyGivesItsConnectionBack(t *testing.T) {
 	if n := rig.rows(t); n != 0 {
 		t.Fatalf("commit_probe holds %d rows after the body panicked, want 0", n)
 	}
-	if holdsConnection(ctx) {
+	if poolguard.HoldsPooledConnection(ctx) {
 		t.Fatal("the caller still holds a connection after its body panicked")
 	}
 	if err := Transact(ctx, rig.pool, rig.write); err != nil {

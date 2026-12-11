@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -730,7 +731,7 @@ type keptRun struct {
 	t *testing.T
 	// ctx is the run's own calls' context — its facts, reads, writes and row runs — with a hold
 	// mark of its own (store.ForConcurrentWorker), so the pool refuses one of them a second
-	// connection while another holds one (store.ErrNestedAcquire). It is the mark of one
+	// connection while another holds one (poolguard.ErrNestedAcquire). It is the mark of one
 	// sequential flow: a goroutine the run starts beside it takes worker() instead. On an unmarked
 	// context the pool refuses nothing, and a run built on one passes whatever its calls do
 	// (TestTheKeptRunsGuardRefusesASecondConnectionOfItsOwnContext).
@@ -4241,7 +4242,7 @@ func (r *keptRun) tracef(format string, args ...any) {
 // step that runs rows beside each other (runTogether) — with a hold mark of its own
 // (store.ForConcurrentWorker), as each lane of the outbox takes in production. On r.ctx those
 // goroutines would share one mark: one's transaction would set it, and the pool would refuse
-// another a connection it does not hold (store.ErrNestedAcquire). The operation a publish races
+// another a connection it does not hold (poolguard.ErrNestedAcquire). The operation a publish races
 // against (keptPublisher.publish) runs on r.ctx: the publishing flow waits for it outside every
 // transaction, so nothing else on the run's mark runs beside it.
 func (r *keptRun) worker() context.Context {
@@ -4275,9 +4276,9 @@ func TestTheKeptRunsGuardRefusesASecondConnectionOfItsOwnContext(t *testing.T) {
 		what string
 		ctx  context.Context
 	}{{"the run's own read", r.ctx}, {"a read on the supervisor's context, a machine goroutine's with no Deps.Worker", r.sup.ctx}} {
-		if _, err := r.pool.Exec(shared.ctx, "select 1"); !errors.Is(err, store.ErrNestedAcquire) {
+		if _, err := r.pool.Exec(shared.ctx, "select 1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
 			t.Fatalf("%s while the planted holder holds a connection = %v, want %v: that context carries no hold mark, so nothing of this property can catch a goroutine that shares it",
-				shared.what, err, store.ErrNestedAcquire)
+				shared.what, err, poolguard.ErrNestedAcquire)
 		}
 	}
 	if r.sup.deps.Worker == nil {
