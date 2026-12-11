@@ -98,7 +98,8 @@ import { prefixReference, routeWithWholeIds, type TextSource } from "./text-refe
  * references at once - a document view (`ReadTogether`) - sends them inside reads of several
  * records, each member the single read's own answer, under the same keys
  * (`reference-reads-together.ts`), and every read it sends that way is fetched again only as
- * `EVENT_FRESH` says (`readTogetherOptions`). Every surface elsewhere sends each read alone.
+ * `EVENT_FRESH` says, save one whose record no event announces, which keeps its own staleness
+ * (`readTogetherOptions`). Every surface elsewhere sends each read alone.
  */
 
 /**
@@ -296,40 +297,67 @@ export const REFERENCE_READ = {
   retryOnMount: notAnsweredMissing,
 } as const;
 
+/** What a query builder says of its single read (`singleRead`) beyond where it is sent: each mark
+ *  is set or left out. */
+interface SingleReadMarks {
+  /** The read's answer can make more reads - a question map, whose answer names the asks its
+   *  `#id`s read, and a block's graph read, whose 404 for a block of a post reads that post -
+   *  which its readers hold the page's reads for, so a page that gathers its reads sends it
+   *  whatever holds. */
+  readonly enables?: true;
+  /** No event announces a change of the read's record - an agent conversation's file, whose
+   *  upload only the uploader's own browser refreshes (`refreshOwnerArtifacts`) - so a page that
+   *  gathers its reads keeps the staleness and the focus rule the query is given, where
+   *  `EVENT_FRESH` would never read it again (`readTogetherOptions`). */
+  readonly unannounced?: true;
+}
+
 /** The single read a query of a drawn reference makes, as the path and query its client sends it
  *  at (`routeUrl`, the one writer of the client's own request URLs), under the query's `meta`: a
  *  page that gathers its reads (`ReadsTogether`) sends that read inside a read of several records
- *  (`readTogetherOptions`), whose member is what the single read answers. `enables` marks a read
- *  whose answer can make more reads - a question map, whose answer names the asks its `#id`s
- *  read, and a block's graph read, whose 404 for a block of a post reads that post - which its
- *  readers hold the page's reads for, so such a page sends it whatever holds. A query whose
+ *  (`readTogetherOptions`), whose member is what the single read answers. The marks its builder
+ *  gives (`SingleReadMarks`) say how such a page sends the read and reads it again. A query whose
  *  values are not all known yet names none, as its single read would address no record. */
 function singleRead(
   pattern: string,
   params: Readonly<Record<string, string | undefined>>,
   query?: Readonly<Record<string, string | undefined>>,
-  enables = false
-): { meta?: { readonly referenceRead: string; readonly referenceReadEnables?: true } } {
+  { enables, unannounced }: SingleReadMarks = {}
+): {
+  meta?: {
+    readonly referenceRead: string;
+    readonly referenceReadEnables?: true;
+    readonly referenceReadUnannounced?: true;
+  };
+} {
   const values = [...Object.values(params), ...Object.values(query ?? {})];
   if (values.some((value) => value === undefined || value === "")) return {};
-  const referenceRead = routeUrl(pattern, params, query);
-  return { meta: enables ? { referenceRead, referenceReadEnables: true } : { referenceRead } };
+  return {
+    meta: {
+      referenceRead: routeUrl(pattern, params, query),
+      ...(enables === undefined ? {} : { referenceReadEnables: enables }),
+      ...(unannounced === undefined ? {} : { referenceReadUnannounced: unannounced }),
+    },
+  };
 }
 
 /**
  * `options` with its read sent through `together`, the reads of the page the query is drawn on,
  * where that page gathers them and the query names its single read (`singleRead`): the query
- * keeps its key and every option but how it fetches and when it is fetched again, so the record
- * lands where its single read lands, and the hover card, the Conversation and the event refresh
- * rules share it. Every fetch the query makes then goes through the page's reads - the first, a
- * retry, an event's refresh, the focus read of a failed read and the whole-cache refresh after a
- * gap in the feed - so none of them is a request of its own. Every such read is fetched again
- * only by those (`EVENT_FRESH`, with a read Dispatch answered with its target's absence not read
- * again on focus, `referenceFocus`), whatever its builder gives other surfaces - an agent
- * conversation's file, a project's architecture - so a tab shown again sends the page no read of
- * several records for a link nothing changed. A fetch of a query that already holds data - an
- * event's refresh, the refresh after a gap - is a refresh (`ReadsTogether.read`): it goes at the
- * page's next flush, and no reader's hold keeps it back. Elsewhere, `options` as they are.
+ * keeps its key and every option but how it fetches and, for a read an event announces, when it
+ * is fetched again, so the record lands where its single read lands, and the hover card, the
+ * Conversation and the event refresh rules share it. Every fetch the query makes then goes
+ * through the page's reads - the first, a retry, an event's refresh, a focus read and the
+ * whole-cache refresh after a gap in the feed - so none of them is a request of its own. A read
+ * an event announces is fetched again only by those (`EVENT_FRESH`, with a read Dispatch answered
+ * with its target's absence not read again on focus, `referenceFocus`), whatever its builder
+ * gives other surfaces - a project's architecture among them - so a tab shown again sends the
+ * page no read of several records for a link nothing changed. A read whose record no event
+ * announces (`SingleReadMarks.unannounced`) keeps its own staleness and focus rule, those
+ * `options` give it, since no event would read it again: a focus once it is stale reads it
+ * again, still through the page's reads. A fetch of a query that already holds data - an event's
+ * refresh, a focus read, the refresh after a gap - is a refresh (`ReadsTogether.read`): it goes
+ * at the page's next flush, and no reader's hold keeps it back. Elsewhere, `options` as they are.
  */
 export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefined }>(
   options: TOptions,
@@ -338,10 +366,13 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
   const read = options.meta?.referenceRead;
   if (together === undefined || typeof read !== "string") return options;
   const enables = options.meta?.referenceReadEnables === true;
+  const freshness =
+    options.meta?.referenceReadUnannounced === true
+      ? {}
+      : { ...EVENT_FRESH, refetchOnWindowFocus: referenceFocus(EVENT_FRESH.refetchOnWindowFocus) };
   return {
     ...options,
-    ...EVENT_FRESH,
-    refetchOnWindowFocus: referenceFocus(EVENT_FRESH.refetchOnWindowFocus),
+    ...freshness,
     // The member is the single read's own body, the data the query's own function answers: the
     // route answers it by that read's handler (`GET /api/v1/reference-reads`).
     queryFn: (context: QueryFunctionContext) =>
@@ -439,12 +470,19 @@ export const messageQuery = (key: string | undefined, id: string | undefined) =>
     ...singleRead("/api/v1/issues/{key}/messages/{id}", { id, key }),
   });
 
-/** An artifact of an agent's conversation, by its session and slug. */
+/** An artifact of an agent's conversation, by its session and slug. No event announces an upload
+ *  to the conversation: only the uploader's own browser reads it again (`refreshOwnerArtifacts`),
+ *  so the read keeps its own staleness on a page that gathers its reads (`unannounced`). */
 export const agentArtifactQuery = (session: string | undefined, slug: string | undefined) =>
   queryOptions({
     queryKey: ["agent-artifacts", session, slug],
     queryFn: () => api.getAgentArtifact(session ?? "", slug ?? ""),
-    ...singleRead("/api/v1/agents/{session_id}/artifacts/{slug}", { session_id: session, slug }),
+    ...singleRead(
+      "/api/v1/agents/{session_id}/artifacts/{slug}",
+      { session_id: session, slug },
+      undefined,
+      { unannounced: true }
+    ),
   });
 
 /** Every artifact of an agent's conversation, newest first: what the picker opens under the
@@ -566,7 +604,12 @@ export const questionsQuery = (source: TextSource | undefined) =>
       }
       return await api.getReferenceQuestions(source.kind, source.id);
     },
-    ...singleRead("/api/v1/references/questions", {}, { id: source?.id, kind: source?.kind }, true),
+    ...singleRead(
+      "/api/v1/references/questions",
+      {},
+      { id: source?.id, kind: source?.kind },
+      { enables: true }
+    ),
     retry: false,
     ...EVENT_FRESH,
   });

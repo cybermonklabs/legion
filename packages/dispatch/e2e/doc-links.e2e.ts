@@ -52,7 +52,10 @@
  * counts, one already there at the release as drawn then; in (6), the first drawing by the same
  * deadline counts only where each required read was sent by then and each title is drawn in other
  * words, and head holds that drawing to the base's too. Either fails where its last drawing no
- * longer passes. The driver records its reading's time beside the page's.
+ * longer passes. The driver records its reading's time beside the page's. A read's send time is
+ * the browser's own request start where Playwright gives one, else the driver's, and every
+ * comparison of the page's times with the test process's or the browser's assumes one host wall
+ * clock.
  * The only fixed waits are the check's own 35 s, 10 s and 20 s: the cut is restored 20 s after it
  * began, whatever its writes are doing, and a cut whose writes did not end inside it, or whose
  * 3,050 comments (written by SQL as `e2e/scale-seed.ts` writes its own) left fewer than 3,001 events

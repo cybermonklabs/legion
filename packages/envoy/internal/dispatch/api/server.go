@@ -117,6 +117,13 @@ type Deps struct {
 	// dispatch command reads the list the page reads and the API keeps no copy of the settings it
 	// is built from. nil, where neither list is set or no router built the API, names none.
 	WhoamiOrigins []string
+	// ReferenceReadGate wraps each single read a read of several records runs
+	// (GET /api/v2/reference-reads, referenceReadsMux), outside that read's mount and layers: the
+	// gate the router holds every /api/v1 path to before its mux runs (routes: gateAPIV1Member,
+	// beside endAPIV1), so a member is refused as its single read sent alone is - once /api/v1 has
+	// ended, 410 API_V1_ENDED. The router sets it as it registers the API; nil, as a test that
+	// mounts the API with no router leaves it, wraps nothing.
+	ReferenceReadGate func(http.Handler) http.Handler
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting

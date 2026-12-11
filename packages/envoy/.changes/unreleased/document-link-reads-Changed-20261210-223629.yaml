@@ -17,9 +17,11 @@ body: |-
   connection of its own.
   The web app's document view, past version view and priority description send their link
   titles and the question maps of their ask blocks through it, in requests of at most 256 reads
-  and 12,000 characters of query string, every request one kind and every one but the page's
-  last full, and each record still lands under its own query key, so an event's refresh, a focus
-  after a failure and the refresh after a gap in the live feed read it again in the same way.
+  and 12,000 characters of query string, every request one kind. Each send fills every request
+  but its last; a reader that waits on a question map or a graph read can add one more request,
+  which may be partial, for each wave of reads its answers name. Each record still lands under
+  its own query key, so an event's refresh, a focus after a failure and the refresh after a gap
+  in the live feed read it again in the same way.
   Question maps and block graph reads lead the first request, which the records already waiting
   fill. The last request waits until no reader on the page still waits for a question map, a
   shortened id's graph read or the graph read of a comment's or a message's block to answer, or
@@ -39,13 +41,17 @@ body: |-
   Ask, comment and message reference reads are read again only by an event that can change them,
   after a gap in the live feed, or on a window focus while in error, no longer when a tab is shown
   again after 30 seconds; so is every read a document view sends through the read of several
-  records, an agent conversation's file and a project's architecture among them. A reference read
-  Dispatch answered `404`, its target gone, is neither tried again nor read again on a window
-  focus, and an event's refresh of a record the page already holds goes with the page's next
-  request rather than waiting for the readers that hold the page's last one.
+  records, a project's architecture among them. An agent conversation's file, whose upload no
+  event announces, keeps its own staleness and is read again on a window focus, through the read
+  of several records. A reference read Dispatch answered `404`, its target gone, is neither tried
+  again nor read again on a window focus, and an event's refresh of a record the page already
+  holds goes with the page's next request rather than waiting for the readers that hold the
+  page's last one.
   A read-only token that carries a cut reaches each read named, answered at its cut where that
   single read answers one, or refused `403 AS_OF_TOKEN_NOT_SERVED` in that member where the single
   read is refused.
+  Once `/api/v1` has ended (`DISPATCH_API_V1_END`), a member naming an `/api/v1` read answers
+  `410 API_V1_ENDED`, as that read sent alone does.
   In the web app, query observer notifications queued together are delivered together in a later
   task, so the titles one batch of reads answers do not each force a separate React commit.
 time: 2026-12-10T22:36:29Z
