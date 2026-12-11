@@ -39,7 +39,7 @@ Each item below names an input and its default, then what it means.
   The run empties its `public` schema with [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, standalone sequence, routine and type goes, and the extensions stay.
   In a Legion pod, a database that `createdb` makes on the server `LEGION_TEST_PG_DSN` names holds `vector`, so it serves.
   The run leaves its data for inspection.
-  The driver uses `VERIFICATION_RESULTS_E2E_DATABASE_URL` for legacy pull-request attribution, the proof-local staged-attribute override and reads of persisted target/selection evidence.
+  The driver uses `VERIFICATION_RESULTS_E2E_DATABASE_URL` for legacy pull-request attribution, the isolated reader-before-create refusal row's temporary staging and reads of persisted target/selection evidence.
 
 - `DISPATCH_BIN` — unset
 
@@ -330,9 +330,10 @@ Each refusal checks its code and cause in the action's report log, stores no sel
 Admitting every ci.yaml job, skipping the run/attempt comparison or trusting the snapshot's job words makes the corresponding row fail.
 The first part of `v-ci-relay` still needs a hosted run: the job body references no secret, `changes` keeps `bazel_units` without a `Skip output` line, a routed job runs, and the relay downloads and sends that attempt's snapshot.
 
-Only this proof's database temporarily sets `creatable_since=16` on the three attribute rows `check/ci_target`, `check/ci_test` and `check/ci_config`.
-The driver waits until `GET /api/v1/schema/blocks` serves the override.
-It restores 17 and awaits the served schema before testing the reader-only refusal and in its cleanup.
+Positive P1, captured, target, configuration and relay rows create the three selectors under the shipped schema 17, without feature-enable SQL.
+Only `configuration-row-12-reader-before-create-refusals` temporarily stages `check/ci_target`, `check/ci_test` and `check/ci_config` above the served schema version.
+It seeds its existing target document before staging, waits until `GET /api/v1/schema/blocks` serves the temporary gates, and requires the addition of `ci_config` to fail naming that attribute.
+Its `finally` restores each original gate and awaits the served schema even if staging or the refusal assertion fails.
 It does not set the global staged-creation flag or change `plan_role` or `ci_repo`.
 Pull-request heads arrive through NATS delivery; an unfiltered run also exercises the comparison, refusal and text-flag cases.
 

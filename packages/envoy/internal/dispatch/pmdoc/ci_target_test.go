@@ -7,7 +7,7 @@ import (
 )
 
 func TestTargetSelectorsAreReadBeforeTheyCanBeCreated(t *testing.T) {
-	// Not parallel: it installs the previous and next build's manifests.
+	// Not parallel: it installs the reader and pre-reader builds' manifests.
 	for _, name := range []string{"ci_target", "ci_test", "ci_config"} {
 		element := Element{Kind: AttributeElement, Block: "check", Name: name}
 		if versions, present := element.Versions(); !present || versions.Since != 16 || versions.CreatableSince != 17 {
@@ -15,6 +15,15 @@ func TestTargetSelectorsAreReadBeforeTheyCanBeCreated(t *testing.T) {
 		}
 	}
 	const markdown = ":::check{#target ci_target=\"@@//example:checks_test\" ci_test=\"TestA/sub\" ci_config=\"race\" negative_control=\"Make the case fail.\"}\nThe case passes.\n:::\n"
+	reader, err := ManifestAsOfForTest(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoreReader, err := UseManifestForTest(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restoreReader)
 	stored, err := Parse(markdown)
 	if err != nil {
 		t.Fatalf("read staged selectors: %v", err)
@@ -30,6 +39,7 @@ func TestTargetSelectorsAreReadBeforeTheyCanBeCreated(t *testing.T) {
 	if _, err := ParseForWrite(markdown+"\nMore.\n", stored); err != nil {
 		t.Fatalf("edit beside stored selectors: %v", err)
 	}
+	restoreReader()
 	previous, err := ManifestAsOfForTest(15)
 	if err != nil {
 		t.Fatal(err)
@@ -38,22 +48,14 @@ func TestTargetSelectorsAreReadBeforeTheyCanBeCreated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(restore)
 	if _, err := Parse(markdown); !errors.Is(err, ErrUnknownElement) {
 		t.Errorf("previous build reading selectors: %v, want unknown content refusal", err)
 	}
 	restore()
-	next, err := ManifestAsOfForTest(17)
-	if err != nil {
-		t.Fatal(err)
-	}
-	restore, err = UseManifestForTest(next)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer restore()
 	written, err := ParseForWrite(markdown, nil)
 	if err != nil {
-		t.Fatalf("next build creates selectors: %v", err)
+		t.Fatalf("current build creates selectors: %v", err)
 	}
 	rendered, err := Render(written)
 	if err != nil {
@@ -61,6 +63,9 @@ func TestTargetSelectorsAreReadBeforeTheyCanBeCreated(t *testing.T) {
 	}
 	if !strings.Contains(rendered, `ci_target="@@//example:checks_test"`) {
 		t.Fatal("round trip changed the stored selector spelling")
+	}
+	if !strings.Contains(rendered, `ci_test="TestA/sub"`) {
+		t.Fatal("round trip changed the stored test-case spelling")
 	}
 	if !strings.Contains(rendered, `ci_config="race"`) {
 		t.Fatal("round trip lost the stored configuration selector")

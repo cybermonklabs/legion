@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Bazel target and selection report refusals follow the ordinary write-error contract.
+  An unserved report route throws instead of returning a successful missing-route skip response;
+  the report-specific DispatchCIReportNoRouteError export is removed.
+  Spec-file result reporting and the other write paths are unchanged.
+  Dispatch result and results help distinguish CI-owned ci_check job evidence from ci_target
+  target-report evidence and explain that neither kind accepts a manually recorded result.
+  Both kinds remain restricted to attributed pull-request heads with --at.
+time: 2026-12-11T02:40:24Z
+custom:
+  Issue: pr8782

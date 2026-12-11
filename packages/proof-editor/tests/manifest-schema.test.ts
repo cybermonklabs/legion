@@ -79,6 +79,27 @@ const laterManifest = {
           },
         };
       }
+      if (type.name === "check") {
+        // Keep selector refusal coverage independent of the shipped creation version.
+        return {
+          ...type,
+          attributes: {
+            ...type.attributes,
+            ci_target: {
+              ...type.attributes.ci_target,
+              creatable_since: stagedVersion + 1,
+            },
+            ci_test: {
+              ...type.attributes.ci_test,
+              creatable_since: stagedVersion + 1,
+            },
+            ci_config: {
+              ...type.attributes.ci_config,
+              creatable_since: stagedVersion + 1,
+            },
+          },
+        };
+      }
       return type;
     }),
     {
@@ -251,7 +272,7 @@ test("stored target selectors survive editor and markdown reads without enabling
     ci_test: "TestA/sub",
     ci_config: "natslive race",
   };
-  const reader = await createHeadlessProof({ blockSchema: manifest, readOnly: true });
+  const reader = await createHeadlessProof({ blockSchema: laterManifest, readOnly: true });
   const stored = reader.parseMarkdown(markdown);
   const attrs = (doc: ProseMirrorNode) => {
     const block = blockOfType(doc, "check");
@@ -278,6 +299,6 @@ test("stored target selectors survive editor and markdown reads without enabling
       }
       expect(handle.getMarkdown()).toBe(before);
     },
-    { blockSchema: manifest }
+    { blockSchema: laterManifest }
   );
 });

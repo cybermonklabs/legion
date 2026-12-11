@@ -1,7 +1,7 @@
 // What every part of the target process proof (verification-results-targets.ts) shares: the
 // driver surface verification-results.ts hands it, the invented identities of the semantic cases,
-// the check block those cases write, the results answer they read and the served schema's
-// selector override.
+// the check block those cases write, the results answer they read and the isolated reader-only
+// schema used by the refusal row.
 import { z } from "zod";
 
 export interface Proof {
@@ -60,22 +60,50 @@ const schemaSchema = z.object({
 });
 const selectorAttributes = ["ci_target", "ci_test", "ci_config"];
 
-export async function selectors(proof: Proof, version: number): Promise<void> {
-  await proof.sql(
-    `update graph_nodes set attributes=jsonb_set(attributes,'{creatable_since}',to_jsonb(${version}::int)) where kind='attribute' and id in (${selectorAttributes.map((name) => `'check/${name}'`).join(",")}) and attributes->>'creatable_since' is distinct from '${version}'`
-  );
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    const schema = schemaSchema.parse(await proof.asSession("GET", "/api/v1/schema/blocks"));
-    const check = schema.types.find((row) => row.name === "check");
-    if (
-      schema.version === 16 &&
-      selectorAttributes.every((name) => check?.attributes[name]?.creatable_since === version)
-    )
-      return;
-    if (Date.now() >= deadline)
-      throw new Error(`served selector schema did not install creatable_since=${version}`);
-    await Bun.sleep(50);
+// Temporarily stage the selectors above the served writer version for the reader-before-create
+// refusal row alone. Restore each original gate and await its installation even if the row or the
+// staging write fails. Positive rows never change the shipped schema.
+export async function withReaderOnlySelectors(
+  proof: Proof,
+  body: () => Promise<void>
+): Promise<void> {
+  const original = schemaSchema.parse(await proof.asSession("GET", "/api/v1/schema/blocks"));
+  const check = original.types.find((row) => row.name === "check");
+  const gates = selectorAttributes.map((name) => {
+    const attribute = check?.attributes[name];
+    if (attribute === undefined) throw new Error(`served schema has no check.${name}`);
+    return attribute.creatable_since;
+  });
+  const install = async (versions: readonly (number | undefined)[]) => {
+    const values = selectorAttributes
+      .map((name, index) => `('check/${name}',${versions[index] ?? "null"}::int)`)
+      .join(",");
+    await proof.sql(
+      `update graph_nodes n set attributes=case when v.version is null then n.attributes-'creatable_since' else jsonb_set(n.attributes,'{creatable_since}',to_jsonb(v.version)) end from (values ${values}) v(id,version) where n.kind='attribute' and n.id=v.id and n.attributes->>'creatable_since' is distinct from v.version::text`
+    );
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      const schema = schemaSchema.parse(await proof.asSession("GET", "/api/v1/schema/blocks"));
+      const served = schema.types.find((row) => row.name === "check");
+      if (
+        schema.version === original.version &&
+        selectorAttributes.every(
+          (name, index) =>
+            served?.attributes[name] !== undefined &&
+            served.attributes[name].creatable_since === versions[index]
+        )
+      )
+        return;
+      if (Date.now() >= deadline)
+        throw new Error(`served selector schema did not install creatable_since=${versions}`);
+      await Bun.sleep(50);
+    }
+  };
+  try {
+    await install(selectorAttributes.map(() => original.version + 1));
+    await body();
+  } finally {
+    await install(gates);
   }
 }
 

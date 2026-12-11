@@ -10,10 +10,9 @@ description: >-
   verdict of its step's outcome: success gives pass, failure gives fail, and any other outcome
   could_not_run. The same reporter takes `bazel-results` for one captured invocation's targets,
   or `bazel-selection` for complete selection snapshots, one per declared configuration set.
-  Only the report POST's own router refusal (404 NOT_FOUND) continues as not_reported, never
-  stored, with a notice naming its method, actual project route and status and no private URL.
-  It sends no route-index probe; resource, authentication, proxy and lost-answer errors still
-  fail the step. README.md beside this file says how a job calls it.
+  A report call fails the step when its answer names no stored write, a report route that the
+  server does not serve (404 NOT_FOUND) among them. README.md beside this file says how a job
+  calls it.
 
   On an event other than pull_request, merge_group, schedule and pull_request_review, on a pull
   request into another branch than the repository's default branch (the base the event's payload

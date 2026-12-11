@@ -1,5 +1,5 @@
 {
-  "version": 16,
+  "version": 17,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -200,7 +200,7 @@
         "ci_repo": {
           "kind": "string",
           "since": 14,
-          "creatable_since": 17
+          "creatable_since": 18
         },
         "ci_target": {
           "kind": "string",
@@ -302,7 +302,7 @@
         }
       },
       "since": 13,
-      "creatable_since": 17
+      "creatable_since": 18
     }
   ]
 }

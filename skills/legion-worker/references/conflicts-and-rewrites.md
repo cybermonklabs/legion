@@ -22,8 +22,8 @@ Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, 
    For a file with no such header, such as a JSON document, find the command that writes it by searching the repository's docs and CI workflows for the file's name.
 
 3. Push the merge as any code push and build the branch: a clean merge can change a function's signature under the branch's own callers.
-   Run again each check the merge can reach (*Reading a merge of the base*, below), and record each other check again at the merge head as carried from its earlier pass, without running it (`skill://legion-worker/references/results.md#what-a-result-is`).
-   A `ci_check` check is read again from its CI run at the merge head.
+   Run again each check with neither `ci_check` nor `ci_target` that the merge can reach (*Reading a merge of the base*, below), and record each other such check again at the merge head as carried from its earlier pass, without running it (`skill://legion-worker/references/results.md#what-a-result-is`).
+   A `ci_check` or `ci_target` check is read again from its job's run or target reports, respectively, at the merge head.
    The merger records none itself: it asks the implementer, and the tester where the task has a tester step, to record theirs at the merge head (its role prompt, "A head that conflicts with its base").
 
 4. Post one PR comment with the Legion footer: `forward merge <old-tip-sha> → <new-tip-sha>; <the condition it meets>`.

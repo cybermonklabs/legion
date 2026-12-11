@@ -5,7 +5,7 @@
 // reads stored spec-check results. result-commands.ts and job-result.ts route calls here.
 
 import type { SpecCheckResult, SpecCheckRunRead } from "@legion/contracts";
-import { DispatchCIReportNoRouteError, type DispatchClient } from "../dispatch-http";
+import type { DispatchClient } from "../dispatch-http";
 import { printable, printableJson } from "../runner-log";
 import { printsJson } from "./as-of";
 import { type DispatchToolResult, optionalBoolean, optionalString, stringArg } from "./context";
@@ -26,23 +26,8 @@ export async function specCheckResultCommand(
   const report = targets ?? selection;
   if (report !== undefined) {
     const kind = targets === undefined ? "ci-selections" : "ci-targets";
-    try {
-      const stored = await client.recordCIReport(project, kind, JSON.parse(report));
-      return { text: JSON.stringify(stored), details: { project, result: stored.id } };
-    } catch (error) {
-      // Release 1 only: this is the router's refusal, never a resource 404,
-      // authentication refusal, proxy failure or a write whose answer was lost.
-      if (!(error instanceof DispatchCIReportNoRouteError)) throw error;
-      const skipped = {
-        skipped_missing_route: error.route,
-        status: error.status,
-        code: error.code,
-      };
-      return {
-        text: JSON.stringify(skipped),
-        details: { project, ...skipped },
-      };
-    }
+    const stored = await client.recordCIReport(project, kind, JSON.parse(report));
+    return { text: JSON.stringify(stored), details: { project, result: stored.id } };
   }
   const observed = optionalString(args, "observed");
   const stored = await client.recordSpecCheckResult(project, {

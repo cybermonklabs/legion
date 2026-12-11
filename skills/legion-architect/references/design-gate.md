@@ -27,9 +27,11 @@ A child's own architect runs no gate.
 
 ## A check CI proves
 
-A check carrying `ci_check` is CI's (`skill://legion-worker/references/ci-checks.md`):
-it names the check run that proves it at the head, takes no `run`, its `when` is `before_merge`, and no role runs or records it.
+A check carrying `ci_check` or `ci_target` is CI's (`skill://legion-worker/references/ci-checks.md`):
+`ci_check` names the job's check run, while `ci_target` selects target reports, not the job conclusion.
+Either takes no `run`, keeps `when` as `before_merge`, and no role runs or records it.
 Where a CI job already makes a check's proof, write that check as `ci_check` rather than as a command.
+Where target reports make the proof, write that check as `ci_target` rather than as a command.
 A `run` that names tests names specific tests or files; a whole suite is the CI job that runs it.
 
 1. Name the check run of the job that runs the proof, never a roll-up, which can pass when jobs it did not select were skipped.

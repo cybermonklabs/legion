@@ -31,10 +31,8 @@ Selection mode runs in ci.yaml's relay job, `selection-report`, which sends unch
 How CI runs that relay, its jobs, artifact, re-runs, limits and secrets, is in .github/ci-notes/ci.md#the-selection-report-relay.
 What Dispatch verifies of a selection report, and what it stores of one, is the description of `POST /api/v1/projects/{key}/ci-selections` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), declared in `packages/envoy/internal/dispatch/api/route_api_v1_projects_{key}_ci-selections+post.go`; that of `POST /api/v1/projects/{key}/ci-targets` says the same of a target report, and that of `GET /api/v1/issues/{key}/results` how Dispatch derives a `ci_target` check from both.
 The reporter calls `POST /api/v1/projects/{key}/ci-targets` or `POST /api/v1/projects/{key}/ci-selections` through the authenticated result transport.
-Only that POST's own router refusal, `404 NOT_FOUND` with `no route for …`, continues as a compatibility skip.
-Its notice names the method, actual route with the real project key and status, but not the server's private URL.
-It marks the outcome `not_reported`, counts no stored report and sends no route-index probe.
-Resource 404s, authentication refusals, proxy refusals and lost answers still fail the step.
+A report call fails the step when its answer names no stored write.
+This includes a server that does not serve the report route (`404 NOT_FOUND` with `no route for …`), a resource 404, an authentication or proxy refusal, and a write whose outcome is unknown.
 
 It writes nothing, and succeeds, in these cases:
 

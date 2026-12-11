@@ -80,8 +80,8 @@ test("the page's compiled schema keeps each feature's read-before-create rollout
   const decisionGroup = [decision, reading, shaped, ...Object.values(decision.attributes)];
   const rollouts = [
     { elements: decisionGroup, since: 12, creatable: 15 },
-    { elements: [planRole], since: 13, creatable: 17 },
-    { elements: [ciRepo], since: 14, creatable: 17 },
+    { elements: [planRole], since: 13, creatable: 18 },
+    { elements: [ciRepo], since: 14, creatable: 18 },
     { elements: targets, since: 16, creatable: 17 },
   ];
   for (const { elements, since, creatable } of rollouts) {
@@ -107,6 +107,9 @@ test("the page's compiled schema keeps each feature's read-before-create rollout
       };
       expect(schemaCreatable(own)).toBeLessThan(since);
       expect(schemaCreatable({ ...own, version: creatable })).toBe(since);
+      expect(schemaCreatable({ ...own, version: compiledBlockSchema.version })).toBe(
+        creatable <= compiledBlockSchema.version ? since : 1
+      );
     }
   }
   expect(task.attributes.merges).toMatchObject({ choices: ["true", "false"], kind: "enum" });
@@ -128,10 +131,16 @@ test("the page's compiled schema keeps each feature's read-before-create rollout
     expect(schemaCreatable({ ...compiledBlockSchema, version })).toBe(12);
   }
   expect(schemaCreatable({ ...compiledBlockSchema, version: 17 })).toBe(16);
+  expect(schemaCreatable(compiledBlockSchema)).toBe(16);
+  expect(
+    schemaCreatable(
+      withoutAttributes(compiledBlockSchema, "check", ["ci_target", "ci_test", "ci_config"])
+    )
+  ).toBe(12);
   expect(
     schemaCreatable({
       ...withoutAttributes(compiledBlockSchema, "check", ["ci_target", "ci_test", "ci_config"]),
-      version: 17,
+      version: 18,
     })
   ).toBe(14);
   expect(
@@ -142,7 +151,7 @@ test("the page's compiled schema keeps each feature's read-before-create rollout
         "ci_config",
         "ci_repo",
       ]),
-      version: 17,
+      version: 18,
     })
   ).toBe(13);
 });

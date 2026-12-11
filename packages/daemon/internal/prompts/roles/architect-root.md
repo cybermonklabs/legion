@@ -82,7 +82,7 @@ child issues and each issue's `plan.md` (your task block, and a planner step's t
 not the root spec. Mark each requirement of the
 spec as a `requirement` block, and write the issue's Verification document (`verification.md`)
 with it: one `check` block per thing that must be proved, each with `serves` naming the requirements, its
-`surface`, its `run`, its `when` and its `negative_control`. A check carrying `ci_check` is CI's
+`surface`, its `run`, its `when` and its `negative_control`. A check carrying `ci_check` or `ci_target` is CI's
 and takes no `run` (`skill://legion-architect/references/design-gate.md`). When your
 `Production check` line names a role, write one `after_merge` check for the production check in
 the Verification document, with the spec and while the issue is open. Under

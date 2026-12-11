@@ -83,7 +83,7 @@ func runBazelReports(report bazelReport, stdout, stderr io.Writer) int {
 	}
 	calls := caller{cli: cli, project: project, commit: commit, env: callEnv(os.Environ()), bound: callBound, waitDelay: callWaitDelay, deadline: report.deadline}
 	token := os.Getenv(resultsToken)
-	failed, written, skipped, unsent := 0, 0, 0, 0
+	failed, written, unsent := 0, 0, 0
 	for _, payload := range payloads {
 		if !report.deadline.IsZero() && !time.Now().Before(report.deadline) {
 			// The deadline passed before this call: the report is not sent, and says so by name.
@@ -97,14 +97,9 @@ func runBazelReports(report bazelReport, stdout, stderr io.Writer) int {
 		}
 		reply := calls.invoke([]string{flag, "-"}, string(payload.bytes))
 		outcome := "reported"
-		switch {
-		case reply.skipped:
-			skipped++
-			outcome = "not_reported"
-			say(stderr, "notice: %s", reply.why)
-		case reply.stored:
+		if reply.stored {
 			written++
-		default:
+		} else {
 			failed++
 			outcome = "failed"
 		}
@@ -120,7 +115,7 @@ func runBazelReports(report bazelReport, stdout, stderr io.Writer) int {
 	if unsent > 0 {
 		say(stderr, "the reporter's total deadline, %s (--deadline), passed: %d of %d Bazel reports were not sent", report.deadline.UTC().Format(time.RFC3339), unsent, len(payloads))
 	}
-	say(stderr, "%d Bazel reports stored, %d missing-route skips, %d calls failed, %d not sent", written, skipped, failed, unsent)
+	say(stderr, "%d Bazel reports stored, %d calls failed, %d not sent", written, failed, unsent)
 	if failed > 0 || unsent > 0 {
 		return 1
 	}

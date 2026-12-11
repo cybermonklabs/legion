@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Architect, worker and retro guidance treats ci_target checks as CI-owned alongside ci_check.
+  Manual runs and records exclude both, while derived results use target reports or the named
+  job's run respectively. Existing job naming, label and settlement procedures stay job-only.
+time: 2026-12-11T04:26:35Z
+custom:
+  Issue: pr8782

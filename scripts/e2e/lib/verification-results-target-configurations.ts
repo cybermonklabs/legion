@@ -4,7 +4,13 @@
 // one.
 import { z } from "zod";
 import { equalEvidence } from "../ci-target-results-compare";
-import { base, block, selectors, source, terminal } from "./verification-results-target-common";
+import {
+  base,
+  block,
+  source,
+  terminal,
+  withReaderOnlySelectors,
+} from "./verification-results-target-common";
 import type { TargetRig } from "./verification-results-target-rig";
 
 interface ConfigurationRow {
@@ -180,15 +186,16 @@ async function readerBeforeCreateRefusals({ proof }: TargetRig): Promise<undefin
   const current = z
     .object({ token: z.string() })
     .parse(await proof.asSession("GET", `/api/v1/artifacts/${artifact.id}/text`));
-  await selectors(proof, 17);
-  const content = block("target", "//proof:reader-only", "race").replaceAll("%KEY%", readerIssue);
-  const refused = await proof.refusal("POST", `/api/v1/issues/${readerIssue}/artifacts`, {
-    name: "verification.md",
-    content,
-    precondition: { document: current.token },
+  await withReaderOnlySelectors(proof, async () => {
+    const content = block("target", "//proof:reader-only", "race").replaceAll("%KEY%", readerIssue);
+    const refused = await proof.refusal("POST", `/api/v1/issues/${readerIssue}/artifacts`, {
+      name: "verification.md",
+      content,
+      precondition: { document: current.token },
+    });
+    equalEvidence("reader-only configuration refusal", refused.answer, "400 INVALID_MARKDOWN");
+    if (!refused.error.includes('"ci_config"'))
+      throw new Error(`reader-only addition did not name ci_config: ${refused.error}`);
   });
-  equalEvidence("reader-only configuration refusal", refused.answer, "400 INVALID_MARKDOWN");
-  if (!refused.error.includes('"ci_config"'))
-    throw new Error(`reader-only addition did not name ci_config: ${refused.error}`);
   return undefined;
 }

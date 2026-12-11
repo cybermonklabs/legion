@@ -13,9 +13,8 @@
 //
 // With --bazel-results it sends the captured invocation's target records; --bazel-selection
 // sends the selector's complete snapshots, one per declared configuration set.
-// Only the report POST's router refusal, 404 NOT_FOUND, is a compatibility skip: its notice
-// names the method and project route, and its outcome is not_reported, never stored.
-// A resource, authentication or proxy refusal, or an unknown write outcome, still fails.
+// A report call fails when its answer names no stored write, as when Dispatch does not serve the
+// report route (404 NOT_FOUND).
 //
 // In a Bazel mode, --deadline, an RFC 3339 time, is the reporter's total deadline: the action
 // sets it below the whole report step's timeout-minutes, so a slow send ends with the reporter's
@@ -200,13 +199,12 @@ still running then: each report it did not finish has a failed line naming the d
 call it ended may have stored its report, and no unsent report is counted as stored.
 An explicit --commit is format-checked only in Bazel modes; spec-file modes also require
 the checkout to hold it. When omitted, every mode uses git rev-parse HEAD.
-Only a report POST's router refusal (404 NOT_FOUND) continues with a notice naming its
-method, project route and status: the outcome is not_reported, and no report was stored.
-Resource, authentication and proxy refusals and unknown write outcomes still fail.
+A Bazel report call fails when its answer names no stored write.
+A report route that Dispatch does not serve (404 NOT_FOUND) fails the call too.
 
 Exit status:
   0  each call stored its result, or no check of the job had a test that ran or a listed
-     outcome, the check run maps to no job, or a Bazel report's route is not yet served
+     outcome, or the check run maps to no job
   1  a call of the dispatch command failed, or a line could not be written on standard
      output: each result stored before it stays stored, and no later check gets a call;
      or a Bazel report was not finished before --deadline
@@ -636,13 +634,12 @@ func (c caller) record(p specreport.Planned) (code int, id, why string, stored b
 }
 
 type callReply struct {
-	code            int
-	id, why         string
-	stored, skipped bool
+	code    int
+	id, why string
+	stored  bool
 }
 
 // invoke is the bounded credential-preserving subprocess for every result mode.
-// It distinguishes an explicit missing-route skip from storage.
 // It returns the process status, stored report/result id, diagnostic and outcome.
 // A refused call stored nothing, and its words are what it wrote on both streams, its
 // warnings on standard error first (printed): Dispatch's refusal on standard output, and the
@@ -694,9 +691,6 @@ func (c caller) invoke(given []string, input string) callReply {
 		Landed  string          `json:"landed_without_answer"`
 		Unknown string          `json:"write_outcome_unknown"`
 		Airlock *airlockRefusal `json:"airlock_refused"`
-		Skipped string          `json:"skipped_missing_route"`
-		Status  int             `json:"status"`
-		Code    string          `json:"code"`
 	}
 	decoded := json.NewDecoder(bytes.NewReader(stdout.Bytes())).Decode(&line) == nil
 	// An unknown write outcome takes precedence over both the process status
@@ -723,13 +717,11 @@ func (c caller) invoke(given []string, input string) callReply {
 			words = grantEnded + " The dispatch command printed: " + words
 		}
 		return callReply{code: code, why: words}
-	// Only a successful process may acknowledge storage or a compatibility skip.
+	// Only a successful process may acknowledge storage.
 	case decoded && line.ID != "":
 		return callReply{id: line.ID, stored: true}
 	case decoded && line.Landed != "":
 		return callReply{why: fmt.Sprintf("the result was stored, and its answer was lost on the way back (%s), so its id is unknown", line.Landed), stored: true}
-	case decoded && line.Skipped != "":
-		return callReply{why: fmt.Sprintf("Dispatch does not yet serve %s (%d %s); no report was written", line.Skipped, line.Status, line.Code), skipped: true}
 	}
 	return callReply{why: "the dispatch command exited 0 and printed no stored result with an id"}
 }
