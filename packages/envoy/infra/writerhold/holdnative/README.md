@@ -123,6 +123,28 @@ The adapter reuses `writerhold.NewHTTPMonitor` for the actual storage-path read,
 The existing seed stores target AWS or Google APIs, not files.
 The launch, explicit-environment, retained-log and exact-child-stop conventions follow `packages/envoy/scripts/dev-stack.sh` and `packages/envoy/scripts/lib/callout-stack.sh`.
 
+Every external runtime case uses the same bootstrap prerequisite.
+One absolute 45-second deadline starts as soon as all declared client and monitor listeners are ready.
+Metadata readiness polls routes and metadata leader/term agreement every 150 ms within that deadline.
+The stored deadline survives cancellation of that wait's context.
+Time spent starting the issuer, generating the signing key, starting brokers, bootstrapping the hold row and entering the setup hold consumes the same allowance before the first bucket create; none of it starts a fresh placement allowance.
+
+Inside the real signed setup hold, the existing `STREAM.NAMES` check first qualifies the actual `Operator(held)` grant on a `NoReconnect` connection.
+The driver then creates the first required copied bucket, `envoy_interests`, with its existing shared configuration and three replicas.
+It uses `bus.CopiedBucketConfig`, `streamset.BucketStreamConfig` and a one-shot legacy `AddStream`, not an open that can retry unanswered requests or turn an already-in-use refusal into an update.
+Only that create's success qualifies actual placement; monitor membership or online flags do not.
+The remaining copied buckets and streams keep their seed order and configuration, and the post-seed leader checks include `KV_envoy_interests`.
+No dummy resource is created, and the undeclared peer still starts only after seeding.
+
+Only a typed legacy/current JetStream API refusal with `Code: 400`, `ErrorCode: 10005` and the exact description `no suitable peers for placement, peer offline` permits another first-bucket create, after the existing 150 ms poll.
+Other 10005 reasons, invalid configuration, insufficient storage, authentication and permission errors fail setup.
+Timeouts, disconnects, lost replies, no responders and other ambiguous outcomes also fail without another create; a missing answer never proves that no stream was created.
+The original absolute bootstrap deadline and one 36-second first-create stage hang guard cap all attempts together.
+Each request also keeps an explicit 30-second limit, since `nats.Context` replaces the legacy `MaxWait`.
+No attempt starts after either absolute cap, and expiry remains a failure naming the missing condition and last typed refusal, with the original causes available through `errors.Is`/`errors.As`.
+Error text masks credentials, and failed setup retains the bounded sanitized child evidence described below.
+The four-minute case limit, remaining creates and production bus retry behavior are unchanged.
+
 The package tests cover concurrent first-key publication, exact-child socket ownership, observed nonzero/forced exits, retained restart identities, a first start's and a restarted generation's exit before it listens, and pinned directory replacement.
 They are not the external writer-exclusion proof.
 The full writerhold/buckets race runs remain CI-only.

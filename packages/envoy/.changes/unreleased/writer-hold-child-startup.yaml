@@ -15,4 +15,16 @@ body: |-
   case's work directory is removed. The log text is at most 2,048 bytes of whole lines, quoted on one
   line; it masks every nonempty secret value the proof holds, a URL's userinfo and a JSON Web Token,
   and withholds a line that holds an nkey seed.
+
+  Every external runtime case now qualifies bootstrap placement by creating its first required
+  copied bucket, `envoy_interests`, with the existing configuration and three replicas inside the
+  real setup hold. A one-shot `AddStream` avoids hidden unanswered-request retries and
+  already-in-use update fallbacks. Metadata readiness and placement share the original absolute
+  45-second deadline, starting when every declared client and monitor listener is ready; issuer,
+  signing-key, broker and setup-hold work consumes that same allowance. The first-create stage
+  retains one 36-second hang guard across attempts and each request retains a 30-second cap.
+  Only the typed 400/10005 refusal with the exact offline-placement reason can wait for another
+  attempt. Other refusals and ambiguous outcomes fail with their causes preserved and credential
+  text masked. The remaining seed order, leader checks, held grant, delayed undeclared peer,
+  final fixture state and runtime assertions are unchanged.
 time: 2026-12-10T20:26:36Z
