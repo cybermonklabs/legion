@@ -386,6 +386,7 @@ The starting gate and a claim refused for contention or an unrecorded takeover a
 `code: role_claim_not_written`: that request wrote no claim. `handover_unrecorded` instead means
 the claim landed but its replaced-session handover was not recorded. Other 503s do not establish
 whether the claim landed.
+An unreadable role claim returns 500 rather than a retryable 503, and the stored record is unchanged.
 
 ## The relay socket
 

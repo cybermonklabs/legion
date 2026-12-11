@@ -34,6 +34,7 @@ type conditionalClaimRig struct {
 	roleKV   nats.KeyValue
 	set      http.Handler
 	get      http.Handler
+	deps     *listenerDeps
 }
 
 func newConditionalClaimRig(t *testing.T, sessionIDs ...string) *conditionalClaimRig {
@@ -69,6 +70,7 @@ func newConditionalClaimRig(t *testing.T, sessionIDs ...string) *conditionalClai
 		roleKV:   roleKV,
 		set:      roleSetHandler(deps, "test-machine", logging.New("test")),
 		get:      roleGetHandler(deps, logging.New("test")),
+		deps:     deps,
 	}
 }
 
@@ -385,6 +387,49 @@ func TestALookupOfALapsedHolderReportsItsStandingClaimRevisionWhichThenClaims(t 
 	}
 }
 
+func TestHolderConditionalRouteIsRegisteredAndProtectsAnotherHolder(t *testing.T) {
+	t.Parallel()
+	const role, first, other = "holder-mux", "ses_mux_first", "ses_mux_other"
+	rig := newConditionalClaimRig(t, first, other)
+	routes := http.NewServeMux()
+	registerV1Routes(routes, rig.deps, "test-machine", logging.New("test"))
+	claim := func(session string) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"session_id":%q,"role":%q,"if_holder_session_id":%q}`, session, role, session)
+		req := httptest.NewRequest(http.MethodPost, "/v1/roles/set-if-holder", strings.NewReader(body))
+		if _, pattern := routes.Handler(req); pattern != "/v1/roles/set-if-holder" {
+			t.Fatalf("conditional route resolved to %q, want its own pattern", pattern)
+		}
+		answer := httptest.NewRecorder()
+		routes.ServeHTTP(answer, req)
+		return answer
+	}
+	if answer := claim(first); answer.Code != http.StatusOK {
+		t.Fatalf("unheld role: %d %s, want 200", answer.Code, answer.Body.String())
+	}
+	if answer := claim(other); answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), `"holder":"ses_mux_first"`) {
+		t.Fatalf("held role: %d %s, want 409 naming the holder", answer.Code, answer.Body.String())
+	}
+	if got := rig.holder(role); got != first {
+		t.Fatalf("holder after refusal = %q, want %q", got, first)
+	}
+}
+
+func TestHolderConditionalClaimOfAnUnreadableRecordStopsRetrying(t *testing.T) {
+	t.Parallel()
+	for i, tc := range unreadableRoleClaims {
+		t.Run(tc.name, func(t *testing.T) {
+			const claimant = "ses_conditional_unreadable"
+			role := fmt.Sprintf("holder-unreadable-%d", i)
+			rig := newConditionalClaimRig(t, claimant)
+			if _, err := rig.roleKV.Put(role, []byte(tc.record)); err != nil {
+				t.Fatalf("store unreadable claim: %v", err)
+			}
+			request := fmt.Sprintf(`{"session_id":%q,"role":%q,"if_holder_session_id":%q}`, claimant, role, claimant)
+			answer := rig.claim(request)
+			assertUnreadableRoleClaimAnswer(t, answer, rig.registry, role, tc.record, tc.detail)
+		})
+	}
+}
 func TestHolderConditionalClaimDoesNotDisplaceAnotherSession(t *testing.T) {
 	t.Parallel()
 	const role, first, second = "holder-conditional", "ses_holder_first", "ses_holder_second"

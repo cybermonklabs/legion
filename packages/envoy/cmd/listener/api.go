@@ -3020,7 +3020,11 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			if conditional {
 				standing, readErr := d.registry.RoleClaimFromLeader(ctx, body.Role)
 				if readErr != nil {
-					writeStoreError(ctx, w, readErr, http.StatusServiceUnavailable)
+					if errors.Is(readErr, store.ErrMalformedRoleClaim) {
+						writeRoleClaimUnreadable(w, body.Role, readErr)
+					} else {
+						writeStoreError(ctx, w, readErr, http.StatusServiceUnavailable)
+					}
 					return
 				}
 				// The predecessor is supplied by the caller, not authenticated here. A worker

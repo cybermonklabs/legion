@@ -1,5 +1,5 @@
 kind: Fixed
-body: Conditional role claims accept an unheld role, the requesting session or its named predecessor. Unconditional claims read the leader so a lagging replica cannot cause repeated write conflicts.
+body: Conditional role claims accept an unheld role, the requesting session or its named predecessor, and answer 500 rather than 503 for unreadable claims. Unconditional claims read the leader so a lagging replica cannot cause repeated write conflicts.
 time: 2026-12-11T12:47:47.488789982Z
 custom:
     Issue: pr8959
