@@ -151,6 +151,43 @@
       "no_connection_call": "The four _test.go files import only encoding/json, math, os, slices and testing, and call no Connect, sql.Open, pgx or pool function. Their calls into explaintest reach only the 17 JSON plan-parsing, tree-walking, formatting and control-failure helpers bound under reach (OnePlan, Nodes, ScanReads, ScansWithoutIndexCondOf, RequireControlFails, planNodes, nodesUnder, planNode.asNode, unkeyedScan, scanRelation, bitmapHeapScanOf, describeScan, IndexScan.String, Node.String, ScanRead.String, controlFailures.Errorf and controlFailures.firstLines), whose external calls are fmt.Sprintf, json.Unmarshal, slices.Contains, strings.Cut, strings.Join and testing.TB methods; none opens a connection, runs a statement or constructs a pool or connection.",
       "no_connecting_init": "Neither explaintest.go nor batch.go declares a func init. Their package-level variables are slice literals (indexScanTypes, PlanCacheModes, NestedLoopsOnly), an atomic.Int64 zero value (preparedPlans) and four regexp.MustCompile values (indexKeyNoise, indexKeyWord, qualifiedColumn, stringLiteral). None opens a connection or sends a statement, and no blank or dot import appears.",
       "reason": "explaintest is in the population by the name rule only: comments in its test files name LEGION_TEST_PG_DSN to record how the checked-in EXPLAIN JSON fixtures were captured. Its test binary links no recorder, runs only JSON plan-parsing tests over checked-in fixtures, and opens no connection, so it requests nothing on any server; the wrapper's counter readings around it are the shared server's."
+    },
+    {
+      "id": "testpool-83323c43",
+      "package": "packages/envoy/testpool",
+      "observed": [
+        "run 48660922285 attempt 1, pin 83323c43, job 149578931060: testpool.test row 1796943798121112345-83120, server wrapper present and no request span; mergewindow row 1796943726523826448-11196 reads this peer's request evidence."
+      ],
+      "pins": {
+        "83323c4337ff5174e96e62f30b7d93c89cd9448d": {
+          "test_files": {
+            "packages/envoy/testpool/testpool_test.go": "cba50cffa57d9f9bbf000322b04f011373b98a48fdc595ae8c37c6a6596896d4"
+          },
+          "linked": {
+            "packages/envoy/testpool": {
+              "packages/envoy/testpool/testpool.go": "d2e3614673e077b141ad86eeda78a451cbb10d1a289d75459560fdd3f1e3fe35"
+            }
+          },
+          "reach": {
+            "packages/envoy/testpool/testpool.go": {
+              "Size": "ebf0b0721cf214b061efe781c809749a1f3610d6dfcd3538e46f1d99ae25fff4",
+              "ParseConfig": "534920e75fe0efe64d77deaba6f58de55379a57a6cd6e6400ba2142c85e6a7c4",
+              "parseConfig": "1067273bc67b3c02bb2108dc97d8c8369d648938a6830b4ed036639ef9ad86e0"
+            }
+          },
+          "parsers": {
+            "github.com/jackc/pgx/v5/pgconn.ParseConfig": "github.com/jackc/pgx/v5 v5.13.0 h1:Hl08k64maU0nrRyVUEbwCnK6/gT0EhMrtAqBHz9/gA4=",
+            "github.com/jackc/pgx/v5/pgxpool.ParseConfig": "github.com/jackc/pgx/v5 v5.13.0 h1:Hl08k64maU0nrRyVUEbwCnK6/gT0EhMrtAqBHz9/gA4="
+          },
+          "blobs": {
+            "packages/envoy/testpool/testpool.go": "e31ee60484b56ecb80b58d3d812bc3f5120cfeb0"
+          }
+        }
+      },
+      "links_no_testdbcost": "At this pin the test binary's only repository package is packages/envoy/testpool, with testpool.go and testpool_test.go. The test file imports testing and github.com/jackc/pgx/v5/pgxpool; the library imports context, github.com/jackc/pgx/v5/pgconn and github.com/jackc/pgx/v5/pgxpool. No file imports another repository package or testdbcost.",
+      "no_connection_call": "The three tests reach only Size, ParseConfig and parseConfig, bound under reach. Their manyCPUs callback calls pgxpool.ParseConfig and changes MaxConns; ParseConfig passes pgxpool.ParseConfig to parseConfig, which invokes that parser and then Size. Size calls config.ConnString and pgconn.ParseConfig, reads RuntimeParams and writes MaxConns. The only parser assumptions are the existing pgx parse-only allowance, with pgxpool.ParseConfig and pgconn.ParseConfig bound to the pinned module content line under parsers. NewPool is a pool constructor that calls pgxpool.NewWithConfig, but no test, reached helper or initializer calls it; this entry does not assert that the whole library lacks constructors.",
+      "no_connecting_init": "Neither testpool.go nor testpool_test.go declares an init function. The library has no package-level variables; PoolConns and poolMaxConns are constants. The test file's largeDefault is constant arithmetic and its sole package-level variable, sizeRows, is a slice of literal DSNs, booleans and sizes, with no initializer call. Neither file has a blank or dot import. There is no first-party initialization call whose reach is unresolved.",
+      "reason": "testpool is listed by the name rule because a comment in testpool_test.go names LEGION_TEST_PG_DSN. Its tests parse DSNs and apply pool sizes without constructing a pool, opening a connection or issuing a statement. The entry supplies only this wrapper-observed, span-free binary's zero logical checkpoint requests; the wrapper's counters still describe the shared server, and every other missing reading remains a gap."
     }
   ],
   "fake_spans": [
