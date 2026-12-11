@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Role-holder routes read and write the by-session set alone, retaining legacy response and
+  change-event shapes. The contraction migration removes the legacy mirror and primary key,
+  leaving the table and its other columns and indexes intact. It requires the reader release and
+  authorization-reader cleanup on every server. The documented rollback restores a current
+  legacy fold and mirror without losing sessions or claim metadata; application dual writes
+  resume with the reader build containing the authorization-reader cleanup.
+time: 2026-12-11T07:13:27Z
+custom:
+    Issue: pr6120

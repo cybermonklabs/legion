@@ -56,6 +56,10 @@ A change is therefore expand-then-contract across two releases:
 the expanding migration adds, with a default or a backfill, and the release that ships it writes both shapes, while the migration that drops, renames or narrows ships no earlier than the next release, once no running build reads the old shape.
 No migration is an exception:
 a change that cannot be written that way is split into releases that can, so no release stops every server process.
+
+The holder contraction, `20261211071327_issue_role_holders_contract`, requires every running server to use the reader release and the authorization-reader cleanup before it removes the legacy mirror and primary key.
+`../../../cmd/dispatch/README.md`, "Database migrations", gives the stop, SQL restoration, image rollback and roll-forward order.
+
 The node and tuple store's migrations of lenses and runs of the command bar expand alone:
 `20261123174710_lens_catalogue` and `20261123174720_lens_catalogue_further_kinds` write type nodes and catalogue nodes with their tuples, `20261122230406_interaction_source` writes the interaction type's `source` attribute node with its tuples the same way, `20261116081010_block_pointer_targets_present` and `20261117042519_block_moved_to_lens` restate a function that answers every call the release before makes as it did, and `20261126050002_graph_edges_asks_and_store_class` and `20261126050007_graph_edges_store_class_last`, the view's last restatement, restate `graph_edges` with every arm the release before reads.
 No migration writes a run's node: `envoy-dispatch backfill-graph-store` does that work in batches while the service runs.

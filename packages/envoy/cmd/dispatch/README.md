@@ -4973,7 +4973,7 @@ The release before this one neither reads nor writes the column and rolls beside
 Migration `20261116163813_issue_role_holders` creates `issue_role_holders`, the session that holds each Legion role of an issue, which the Legion daemon publishes (`PUT /api/v1/issues/{key}/role-holders` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 The key is `(issue_key, role)`, and a unique index on `(issue_key, session)` keeps a session to one role of an issue.
 The `role` check names the six Legion roles, and a row goes with its issue.
-The results route reads the table in the write transaction of a result (`POST /api/v1/issues/{key}/results` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), so that the stored role of a result is the role that its session holds on the recording issue, and no role where it holds none; the release that added the table stored the role the request named.
+The results route reads `issue_role_session_holders` in the write transaction of a result (`POST /api/v1/issues/{key}/results` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), so that the stored role of a result is the role that its session holds on the recording issue, and no role where it holds none.
 A new table: the foreign key holds `issues` in `SHARE ROW EXCLUSIVE` for the migration's transaction, so an issue write waits behind it while a read does not; otherwise nothing existing is read or rewritten, and the previous release neither reads nor writes it.
 
 Migration `20261125002856_issue_role_holders_daemon_proven` adds `issue_role_holders.daemon_proven`, `boolean not null default false`: whether the credential that wrote a pair held `legion-status` and proved a daemon's session, which only a daemon's own broker token does.
@@ -4989,12 +4989,12 @@ Migration `20261203183106_issue_role_holders_by_session` is the expanding half o
 `issue_role_holders` keeps its primary key on `(issue_key, role)`, its unique index on `(issue_key, session)` and its columns, as the previous release has them, and that release reads and writes it unchanged.
 A new table `issue_role_session_holders`, keyed by `(issue_key, session)`, holds each session with the role it holds, the claim it holds the role by, whether that claim works the role's step and when the pair was recorded;
 the migration fills it from `issue_role_holders`, one row per stored pair, with no claim, `works_step` false and the stored `recorded_at`.
-A server of this release writes both tables:
+The expansion release writes both tables:
 it replaces the issue's rows in `issue_role_session_holders` and writes `issue_role_holders` one row per role, the holder whose claim works the role's step, else the newest (`recorded_at`, then `session`).
 It serves the by-session set, with each holder's claim and `works_step`, at `PUT` and `GET /api/v2/issues/{key}/role-holder-session-set`, a new route the previous release does not serve;
 `/api/v1/issues/{key}/role-holders` and `/api/v2/issues/{key}/role-holder-set`, which the previous release serves too, keep their one-session-per-role shape and answer the fold (see the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) and the [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/)).
-A server of the previous release writes `issue_role_holders` alone, with its `PUT`'s `on conflict (issue_key, role)` insert, which the kept primary key still takes, so the two builds that serve while this release rolls out both answer `200`;
-its write reaches `issue_role_session_holders` through the `role_holders_mirror` trigger (`AFTER INSERT OR UPDATE OR DELETE`), which this release's own write of `issue_role_holders` does not fire, because it sets `legion.role_holders_by_session` for its transaction and the trigger reads and skips it.
+A server predating the expansion writes `issue_role_holders` alone, with its `PUT`'s `on conflict (issue_key, role)` insert, which the kept primary key still takes, so the two builds serving during the expansion's roll both answer `200`;
+its write reaches `issue_role_session_holders` through the `role_holders_mirror` trigger (`AFTER INSERT OR UPDATE OR DELETE`), which an expansion or reader server's own write of `issue_role_holders` skips by setting `legion.role_holders_by_session` for its transaction.
 A new table and a trigger: nothing existing is refused or rewritten.
 The `role_holders_mirror` trigger mirrors only rows of `issue_role_holders`, so during a roll that mixes this release's by-session publications with the previous release's writes, a session that exists only in `issue_role_session_holders` survives a previous-release whole-set replace, and the new table can hold a session the old table does not.
 There is no deploy order: a publication of a role two sessions hold to `/api/v2/issues/{key}/role-holder-session-set` that a server of the previous release does not serve is answered with its router's `404 NO_ROUTE`, which a publisher must read as a wait, so Dispatch and its callers deploy in either order.
@@ -5002,15 +5002,40 @@ The `role-holder-set` and `/api/v1` routes, which the previous release serves wi
 From the reader release on, `GET /api/v1/issues/{key}/role-holders`, `GET /api/v2/issues/{key}/role-holder-set` and each publication's previous event fold read `issue_role_session_holders` rather than `issue_role_holders`.
 Both v2 routes compare the whole by-session set for a no-op and derive their answer from it.
 A publication of only a fold that hides a second session removes that session.
-A republication of the complete set that passes the existing proof check writes nothing only while `issue_role_holders` holds the fold of that set.
-If a previous-release write left the legacy copy out of step with the by-session set, republication writes both tables to repair the copy.
-Servers of earlier releases still read that copy while a release rolls out.
+In the reader release, a republication of the complete set that passes the existing proof check writes nothing only while `issue_role_holders` holds the fold of that set.
+If a previous-release write left the legacy copy out of step with the by-session set, the reader release's republication writes both tables to repair the copy.
+Servers of earlier releases still read that copy while the reader release rolls out.
 The reader release adds no migration, and keeps application dual writes, the transaction marker, the mirror trigger and its function, both table schemas and the old primary key unchanged.
-The contracting release carries a later migration:
-once every running Dispatch server runs the reader release and the authorization-reader cleanup release, and every daemon that publishes role holders runs the expansion release or a later one, it ends the dual write, drops the `role_holders_mirror` trigger and its function, and drops `issue_role_holders`' own primary key.
-The contracting release ships no earlier than then.
-`20261203183106_issue_role_holders_by_session.up.sql`'s header holds the by-hand way back, with this release's servers stopped:
+`20261203183106_issue_role_holders_by_session.up.sql`'s header holds the expansion's by-hand way back, with its servers stopped:
 it drops the trigger, its function and `issue_role_session_holders`, leaves `issue_role_holders` untouched, and deletes the version row so the roll forward runs the file again.
+That expansion rollback drops authoritative data and is not the contraction's rollback.
+
+Migration `20261211071327_issue_role_holders_contract` is the contracting half.
+It ships only after every running Dispatch server uses a deployed release containing both the reader changes and the authorization-reader cleanup, and every daemon publishing role holders uses the expansion release or a later one.
+The expansion alone does not meet that condition: its legacy-shaped GETs, previous event fold and no-op comparisons still read the legacy table.
+The contracting release's routes read and write `issue_role_session_holders` alone, retaining the response shapes, fold ordering, pair times, publication checks and change-event payloads.
+Both v2 routes compare only the whole by-session set, not its lossy fold or the legacy copy.
+A republication of the complete set that passes the existing actor and proven-session checks writes nothing even when the legacy fold differs; a publication of only a fold that hides another session removes that session.
+The migration drops `role_holders_mirror`, its function and `issue_role_holders_pkey`, leaving the legacy table, its columns and its independent unique index on `(issue_key, session)` intact.
+The drop holds `ACCESS EXCLUSIVE` on the legacy table for catalogue writes alone under the runner's lock timeout; it reads and rewrites no rows.
+An older `on conflict (issue_key, role)` writer cannot run on that schema.
+
+To roll back the contraction:
+
+1. Stop every Dispatch server and prevent automatic restarts, so no server can publish between the fold restoration and the application rollback.
+2. Connect to Dispatch's database with `psql '<DATABASE_URL>' -X -v ON_ERROR_STOP=1`.
+   Run the complete transaction between `-- begin;` and `-- commit;` in `20261211071327_issue_role_holders_contract.up.sql`'s header, removing each leading `-- `.
+   It locks the two holder tables, clears the stale legacy copy, refills one winner per issue and role from the authoritative table, restores the primary key and mirror function/trigger, and removes only the contraction's version row.
+   The winners follow the API fold: `works_step` first, then descending `recorded_at`, then descending bytewise session order.
+   Their recorded times are copied unchanged; every by-session row, claim and `works_step` is preserved, including sessions the fold hides.
+   The legacy copy's other fields take their column defaults.
+3. Start the reader build containing the authorization-reader cleanup, without this contraction migration; it writes both tables and sets the transaction marker.
+   SQL restoration alone cannot restore application dual writes.
+   Do not restart the contracting binary after removing its version row: its boot would apply the contraction again.
+
+To roll forward again, establish the same deployed-reader and authorization-reader cleanup conditions, then roll out the contracting build.
+Boot reapplies the missing contraction version, drops the restored mirror and key, and leaves all authoritative rows and metadata unchanged.
+`TestTheContractStepDropsTheMirrorAndTheKeyAndItsWayBackRestoresThem` executes that actual header transaction, tests the restored pre-expansion insert and the dual-writer marker, and reapplies the migration.
 
 Migration `20261120131444_parent_status_fix` creates `parent_status_fix`, the record that the one-time parent status fix ran on this database (Running more than one process, above).
 It holds one row at most: `id` is always true, which its primary key and its check hold it to.

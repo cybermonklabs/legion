@@ -512,7 +512,7 @@ func readyDesignGates(t *testing.T, base routeFixture) lockedItemWrite {
 
 // roleHolderRouteWrite drives a role-holder write route at path, its {key} filled with the issue's
 // key, as its owner-lock and xid-window fixtures ask of it: it seeds the issue's tester with ses-a
-// through the route, publishes ses-b, and asserts the one fold row and that ses-b holds the tester.
+// through the route, publishes ses-b, and asserts the one stored row and that ses-b holds the tester.
 // holder builds the body's one holder from a session, the shape the route's PUT takes.
 func roleHolderRouteWrite(t *testing.T, base routeFixture, path string, holder func(session string) any) lockedItemWrite {
 	t.Helper()
@@ -533,7 +533,7 @@ func roleHolderRouteWrite(t *testing.T, base routeFixture, path string, holder f
 				t.Fatalf("publish the role holders once the lock was released: status=%d body=%s",
 					answer.Code, answer.Body.String())
 			}
-			if holders := fixture.rowCount(t, `select count(*) from issue_role_holders where issue_key = $1`, fixture.issueKey); holders != 1 {
+			if holders := fixture.rowCount(t, `select count(*) from issue_role_session_holders where issue_key = $1`, fixture.issueKey); holders != 1 {
 				t.Fatalf("the issue holds %d role holders, want the one the route published", holders)
 			}
 			requireHeldRole(t, fixture.database, fixture.issueKey, "ses-b", "tester")
@@ -541,8 +541,8 @@ func roleHolderRouteWrite(t *testing.T, base routeFixture, path string, holder f
 }
 
 // readyRoleHolders drives PUT /api/v1/issues/{key}/role-holders, which takes the issue's owner lock
-// with its read of the issue, reads the set it replaces under that lock, then rewrites both
-// role-holder tables and appends issue.role_holders_changed (roleHolderRouteWrite).
+// with its read of the issue, reads the set it replaces under that lock, then rewrites the
+// by-session table and appends issue.role_holders_changed (roleHolderRouteWrite).
 func readyRoleHolders(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	return roleHolderRouteWrite(t, base, "/api/v1/issues/{key}/role-holders",

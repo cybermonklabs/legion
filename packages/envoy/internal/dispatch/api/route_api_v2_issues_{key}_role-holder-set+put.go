@@ -36,10 +36,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"the fold appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. "+
 			"Answers 200 the fold of its stored by-session set, one session per role, %s. Its unchanged-set "+
 			"check compares the body, mapped to the by-session entries the write stores (no claim, works_step "+
-			"false), with the whole stored by-session set it replaces, not the one-per-role set it answers, and "+
-			"the stored fold with the fold of that set; so a body equal to GET /api/v2/issues/{key}/role-holder-set "+
-			"writes when the set by session holds a claim, works_step true, a session the fold hides, or a fold "+
-			"that drifted during a mixed roll. It writes nothing only when that whole set and its fold match. "+
+			"false), with the whole stored by-session set it replaces, not the one-per-role set it answers. A "+
+			"body equal to GET /api/v2/issues/{key}/role-holder-set writes when the set by session holds a claim, "+
+			"works_step true or a session the fold hides. It writes nothing only when the whole by-session set "+
+			"matches. "+
 			"A body without holders, a "+
 			"session that "+
 			"is not a session id or is over %d bytes, a role or a session named twice and an empty session are each "+

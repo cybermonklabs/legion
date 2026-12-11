@@ -168,8 +168,8 @@ func holdRole(t *testing.T, handler http.Handler, issue, role, session string) {
 }
 
 // resultRoleOf reads issue_role_session_holders, so a result the second session of a role records —
-// the session the fold drops — stores that role. The fold, issue_role_holders, keeps one session
-// per role, so a reader of the fold would store "" for the dropped session.
+// the session the fold drops — stores that role. The computed v1 fold keeps one session per role,
+// so a reader of that fold would store "" for the dropped session.
 func TestResultRoleOfReadsTheBySessionSet(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

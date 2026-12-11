@@ -1,0 +1,79 @@
+-- 20261211071327_issue_role_holders_contract.up.sql — the by-session set is the one holder store.
+--
+-- Every role-holder route reads and writes issue_role_session_holders alone. The v1-shaped routes
+-- fold that set in Go (api/issue_role_holders.go, foldRoleHolders), so issue_role_holders keeps no
+-- live reader or writer. This is the contracting half of
+-- 20261203183106_issue_role_holders_by_session: it drops the mirror trigger and its function and
+-- the legacy table's primary key, which a release-before publication's
+-- `on conflict (issue_key, role)` needs. The legacy table, its other columns and its other indexes
+-- stay; a later release drops them once no other reader remains.
+--
+-- It ships only once every running Dispatch server uses a deployed release containing both the
+-- authoritative reader changes and the authorization-reader cleanup. The expansion release alone
+-- still reads the legacy fold, so a server on that release cannot serve beside this contraction.
+-- Each daemon publishing role holders must use the expansion release or a later one.
+--
+-- The drop takes ACCESS EXCLUSIVE on issue_role_holders for the catalogue writes alone, under the
+-- runner's lock_timeout. No row is read, rewritten or refused. issue_role_session_holders and its
+-- claim and works_step fields are untouched.
+--
+-- There is no down file. The way back is the one transaction that closes this header, run against
+-- Dispatch's database with this release's servers stopped, through
+-- psql '<DATABASE_URL>' -X -v ON_ERROR_STOP=1, and before the way back of any earlier migration.
+-- It refills the legacy fold from the authoritative by-session set — the holder whose claim works
+-- the role's step, else the newest (recorded_at, then session compared by bytes), which is
+-- foldRoleHolders' rule — then restores the primary key, the mirror function and its trigger. The
+-- legacy table is cleared and refilled before the key returns, so a stale row left by the
+-- contraction cannot collide with a restored winner. The by-session rows, their claims and their
+-- works_step fields are never written, so nothing of the authoritative set is lost. The version
+-- row is deleted so the roll forward runs this file again.
+--
+-- SQL alone cannot restore application code: after this transaction commits, roll the servers back
+-- to the reader build containing the authorization-reader cleanup, whose routes read the
+-- by-session set and write both tables again. Until that build serves, a legacy write reaches the
+-- by-session set through the restored trigger, but no route of this release writes the legacy fold.
+--
+-- begin;
+-- lock table issue_role_holders in access exclusive mode;
+-- lock table issue_role_session_holders in share row exclusive mode;
+-- delete from issue_role_holders;
+-- insert into issue_role_holders (issue_key, role, session, recorded_at)
+--   select w.issue_key, w.role, w.session, w.recorded_at
+--   from (
+--     select distinct on (s.issue_key, s.role) s.issue_key, s.role, s.session, s.recorded_at
+--     from issue_role_session_holders s
+--     order by s.issue_key, s.role, s.works_step desc, s.recorded_at desc, s.session collate "C" desc
+--   ) w;
+-- alter table issue_role_holders add constraint issue_role_holders_pkey primary key (issue_key, role);
+-- create function role_holders_mirror() returns trigger language plpgsql as $$
+-- begin
+--   if current_setting('legion.role_holders_by_session', true) is distinct from 'on' then
+--     if tg_op = 'DELETE' then
+--       delete from issue_role_session_holders
+--         where issue_key = old.issue_key and session = old.session;
+--       return old;
+--     end if;
+--     insert into issue_role_session_holders (issue_key, role, session, recorded_at)
+--       values (new.issue_key, new.role, new.session, new.recorded_at)
+--       on conflict (issue_key, session) do update
+--         set role = excluded.role, recorded_at = excluded.recorded_at,
+--             claim = '', works_step = false;
+--   end if;
+--   if tg_op = 'DELETE' then
+--     return old;
+--   end if;
+--   return new;
+-- end $$;
+-- create trigger role_holders_mirror after insert or update or delete on issue_role_holders
+--   for each row execute function role_holders_mirror();
+-- delete from schema_migrations where version = 20261211071327;
+-- commit;
+drop trigger role_holders_mirror on issue_role_holders;
+-- The trigger is gone and every running server must already use the by-session reader and
+-- authorization-reader cleanup, so no compatibility caller remains.
+-- squawk-ignore ban-drop-function
+drop function role_holders_mirror();
+-- After the deployment precondition, no client uses the legacy shape; the rollback header
+-- restores its primary key.
+-- squawk-ignore ban-drop-constraint
+alter table issue_role_holders drop constraint issue_role_holders_pkey;

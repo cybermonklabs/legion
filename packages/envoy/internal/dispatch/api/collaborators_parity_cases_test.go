@@ -205,8 +205,8 @@ var collaboratorsParityCases = []collaboratorsParityCase{
 // the set appends one issue.role_holders_changed event as the issue's daemon
 // (legionDaemonSessionOf), at the publication's time, whose payload is issueRoleHoldersChange; one
 // that names the set already stored appends none (sameRoleHolders). The last set is left in
-// issue_role_holders, each pair with its time; a publication records nothing of its credential on
-// a pair and marks no project, so nothing else is written.
+// issue_role_session_holders, each pair with its time; a publication records nothing of its
+// credential on a pair and marks no project, so nothing else is written.
 func seedCollaboratorsParityCase(t *testing.T, c collaboratorsParityCase, options testServerOptions) (http.Handler, string) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, options)
@@ -255,7 +255,7 @@ func seedCollaboratorsParityCase(t *testing.T, c collaboratorsParityCase, option
 	ctx := context.Background()
 	for _, pair := range stored {
 		if _, err := database.Pool.Exec(ctx, `
-			insert into issue_role_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
+			insert into issue_role_session_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
 		`, key, pair.Role, pair.Session, pair.RecordedAt); err != nil {
 			t.Fatalf("store %s's %s %s: %v", key, pair.Role, pair.Session, err)
 		}

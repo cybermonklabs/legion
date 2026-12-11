@@ -3,8 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // v2_role_holders.go names an issue's role holders under /api/v2 and holds the two /api/v2 PUT
@@ -62,38 +60,20 @@ func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 	putIssueRoleHoldersFrom(s, w, r, body, sessionRoleHolderShape, true)
 }
 
-// roleHolderSetUnchanged reports whether a v2 role-holder PUT of sent to key changes nothing.
-// The body must equal the complete by-session set (putChangesNothing), and the stored legacy copy
-// must name the pairs in that set's fold (sameRoleHolders). Comparing the complete set ensures
-// that a publication of only the fold still removes a session the fold hides. Checking the copy
-// ensures that a republication repairs drift, since older servers still read the copy during a roll.
-//
-// Both reads run in one REPEATABLE READ read-only transaction, so they answer one snapshot. It is
-// rolled back, never committed: a commit runs the request's BeforeCommit step (store/pool.go),
-// which marks a keyed request's Idempotency-Key and fails in a read-only transaction. The answer
-// comes from the by-session set: its fold for role-holder-set, or the complete set for
-// role-holder-session-set (shape.answer).
+// roleHolderSetUnchanged reports whether a v2 role-holder PUT of sent to key changes nothing: the
+// body equals the whole authoritative by-session set (putChangesNothing). A publication equal to
+// the lossy fold alone still changes the set if it removes a hidden session. One statement on the
+// pool reads that set, so the check opens no transaction. It answers with shape.answer: the fold
+// for role-holder-set, the set by session for role-holder-session-set.
 func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent issueRoleHolderSetInput, shape roleHolderShape[A]) (bool, A, error) {
 	var zero A
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return false, zero, err
-	}
-	defer tx.Rollback(ctx)
-	storedSession, found, err := readIssueRoleHolderSet(ctx, tx, key)
+	storedSession, found, err := readIssueRoleHolderSet(ctx, s.deps.Store.Pool, key)
 	if err != nil || !found {
 		return false, zero, err
 	}
 	if !putChangesNothing(sent.sorted(), storedSession.asInput(sent.Actor), noSetterRecorded, "") {
 		return false, zero, nil
 	}
-	copied, err := readLegacyRoleHolders(ctx, tx, key)
-	if err != nil {
-		return false, zero, err
-	}
 	fold := foldRoleHolders(storedSession.Holders)
-	if !sameRoleHolders(copied, fold) {
-		return false, zero, nil
-	}
 	return true, shape.answer(storedSession.Issue, fold, storedSession.Holders), nil
 }
