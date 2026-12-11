@@ -336,24 +336,29 @@ test("IssueComponentsLine shows a none attachment with its reason, drawn as the 
 test("IssueComponentsLine draws a none attachment's reason from the tree the issue read sends", async () => {
   const reasonTree = displayTree("hiring, **not** code, for now");
   const parses = countEngineParses();
-  const view = renderLine(
-    { mode: "none", ids: [], unknown: [], reason: "hiring, **not** code", inherited_from: null },
-    undefined,
-    reasonTree
-  );
   try {
-    // The line is the value of the Components row of the header's Details, which names it, and
-    // once the project's sources answered that there are none it says why it is read-only.
-    await waitFor(() =>
-      expect(view.q.getByTestId("issue-components").textContent).toBe(
-        `None — hiring, not code, for now${NO_SOURCE} ${ADD_SOURCE}`
-      )
+    const view = renderLine(
+      { mode: "none", ids: [], unknown: [], reason: "hiring, **not** code", inherited_from: null },
+      undefined,
+      reasonTree
     );
-    expect(within(view.q.getByTestId("issue-components")).getByText("not").tagName).toBe("STRONG");
-    expect(parses.count()).toBe(0);
+    try {
+      // The line is the value of the Components row of the header's Details, which names it, and
+      // once the project's sources answered that there are none it says why it is read-only.
+      await waitFor(() =>
+        expect(view.q.getByTestId("issue-components").textContent).toBe(
+          `None — hiring, not code, for now${NO_SOURCE} ${ADD_SOURCE}`
+        )
+      );
+      expect(within(view.q.getByTestId("issue-components")).getByText("not").tagName).toBe(
+        "STRONG"
+      );
+      expect(parses.count()).toBe(0);
+    } finally {
+      view.unmountAll();
+    }
   } finally {
     parses.restore();
-    view.unmountAll();
   }
 });
 

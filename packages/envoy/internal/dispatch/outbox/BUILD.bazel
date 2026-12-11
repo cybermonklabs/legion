@@ -55,6 +55,7 @@ go_library(
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/session",
+        "//packages/envoy/roleholder",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
