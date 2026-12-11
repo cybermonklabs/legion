@@ -428,7 +428,8 @@ func (h *HubProcess) launch(t testing.TB, config string) {
 // skips otherwise. A package whose tests start a HubProcess names a test of its own that calls it,
 // and passes that test's name to StartCalloutHubProcess. Unlike start's servers, it listens on the
 // hub's own client address with no relay. It is never reloaded, so the race outliveResponseTimers
-// keeps a reloaded server from does not arise in it.
+// keeps a reloaded server from does not arise in it. As start's servers do, it turns the short
+// first PING of a callout hub off (serverOptions): HubProcess takes no KeepShortFirstPing.
 func ServeHubProcess(t *testing.T) {
 	dir := os.Getenv(hubProcessEnv)
 	if dir == "" {
@@ -442,7 +443,7 @@ func ServeHubProcess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the hub's address %q: %v", address, err)
 	}
-	opts, err := serverOptions(filepath.Join(dir, "nats.conf"), []string{"-js"}, filepath.Join(dir, "store"), host)
+	opts, err := serverOptions(filepath.Join(dir, "nats.conf"), []string{"-js"}, filepath.Join(dir, "store"), host, false)
 	if err != nil {
 		t.Fatalf("read the hub's configuration: %v", err)
 	}
