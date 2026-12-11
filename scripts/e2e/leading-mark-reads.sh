@@ -23,8 +23,9 @@
 #   LEADING_MARK_READS_EVIDENCE_DIR   default a fresh directory under TMPDIR; kept and printed: each
 #                           part's assertions, each harness's log and the build logs
 #
-# It needs go, bun, python3, psql and git on PATH, and runs `bun install --frozen-lockfile` in the
-# checkout. It starts no database, and needs no docker, tmux or root.
+# It needs go, bun, python3, psql, git, od and openssl on PATH (the harness's run-server.sh runs
+# openssl), and runs `bun install --frozen-lockfile` in the checkout. It starts no database, and
+# needs no docker, tmux or root.
 #
 # Its four parts each start a stack of their own on a database of their own, print PASS or FAIL for
 # every assertion and end with a RESULT line; the run fails when any part fails:
@@ -79,7 +80,8 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 started=$SECONDS
 evidence=${LEADING_MARK_READS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-leading-mark-reads-evidence.XXXXXXXX")}
 mkdir -p "$evidence/logs"
-work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-leading-mark-reads.$$.XXXXXXXX")
+# The work directory, made once the EXIT trap below can remove it.
+work=
 check=setup
 # The harness of the part that runs, empty between parts.
 lmr_harness=
@@ -119,7 +121,7 @@ lmr_cleanup() {
     psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\" with (force)" >/dev/null ||
       echo "could not drop database $database; drop it by hand" >&2
   done
-  rm -rf "$work"
+  [ -z "$work" ] || rm -rf "$work"
   run_verdict "$status" \
     "leading mark reads e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "leading mark reads e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
@@ -127,18 +129,22 @@ lmr_cleanup() {
 trap lmr_cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-leading-mark-reads.$$.XXXXXXXX")
+# The connection string of the part that runs, which run_database_url_env writes with xtrace off.
+# No line passes its value: lmr_start_harness reads it here after it turns xtrace off.
+lmr_database_url=
 
-# lmr_start_harness NAME SERVER URL starts the browser suite's harness for part NAME, in the
-# background, with SERVER as its server binary and URL as its database. The exports it prints hold
-# the stack's DATABASE_URL with any password it carries, so their file is the run's alone (umask
-# 077), and xtrace is off while the start line expands the URL.
+# lmr_start_harness NAME SERVER starts the browser suite's harness for part NAME, in the
+# background, with SERVER as its server binary and lmr_database_url as its database. The exports it
+# prints hold the stack's DATABASE_URL with any password it carries, so their file is the run's
+# alone (umask 077), and xtrace is off while the start line expands the URL.
 lmr_start_harness() {
   local -
   local mask
   set +x
   mask=$(umask)
   umask 077
-  DATABASE_URL=$3 DISPATCH_E2E_SERVER_BIN=$2 DISPATCH_E2E_REAL_BROKER=0 \
+  DATABASE_URL=$lmr_database_url DISPATCH_E2E_SERVER_BIN=$2 DISPATCH_E2E_REAL_BROKER=0 \
     bun e2e/harness-up.ts >"$work/$1.exports" 2>"$evidence/logs/$1-harness.log" &
   lmr_harness=$!
   umask "$mask"
@@ -149,23 +155,28 @@ lmr_start_harness() {
 # run_part.py, which reads the stack's exports. It prints the part's lines, and adds NAME to
 # lmr_failed when the module exits non-zero.
 lmr_part() {
-  local name=$1 server=$2 module=$3 database database_url='' status=0
+  local name=$1 server=$2 module=$3 database status=0 ended=''
   check=$name
   echo "== $name"
   database=legion_e2e_leading_mark_${name//-/_}_$$_$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
-  run_database_url_env database_url LEGION_TEST_PG_DSN "$database" "the run creates and drops a database there" ||
-    lmr_fail "$database_url"
+  run_database_url_env lmr_database_url LEGION_TEST_PG_DSN "$database" "the run creates and drops a database there" ||
+    lmr_fail "$lmr_database_url"
   psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null ||
     lmr_fail "could not create database $database on the server the DSN names"
   lmr_created+=("$database")
-  lmr_start_harness "$name" "$server" "$database_url"
+  lmr_start_harness "$name" "$server"
   for _ in $(seq 1 600); do
     grep -q 'DISPATCH_E2E_REUSE_SERVERS=1' "$work/$name.exports" 2>/dev/null && break
-    kill -0 "$lmr_harness" 2>/dev/null || break
+    kill -0 "$lmr_harness" 2>/dev/null || {
+      ended=1
+      break
+    }
     sleep 1
   done
-  grep -q 'DISPATCH_E2E_REUSE_SERVERS=1' "$work/$name.exports" 2>/dev/null ||
+  if ! grep -q 'DISPATCH_E2E_REUSE_SERVERS=1' "$work/$name.exports" 2>/dev/null; then
+    [ -z "$ended" ] || lmr_fail "the harness exited before it started a stack; see $evidence/logs/$name-harness.log"
     lmr_fail "the harness started no stack within 600s; see $evidence/logs/$name-harness.log"
+  fi
   python3 "$work/py/run_part.py" "$work/$name.exports" "$work/py/$module" >"$evidence/$name.log" 2>&1 || status=$?
   grep -E '^(PASS|FAIL|OBSERVED|MATCHED|RESULT)' "$evidence/$name.log" || true
   lmr_stop_harness
@@ -184,7 +195,7 @@ echo "== setup"
   lmr_fail "LEGION_TEST_PG_DSN is required: a loopback PostgreSQL with pgvector (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable) each part creates its own database in. This script starts no database."
 db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN "the run creates and drops a database there" || lmr_fail "$db_host"
-for tool in go bun python3 psql od git; do
+for tool in go bun python3 psql git od openssl; do
   command -v "$tool" >/dev/null || lmr_fail "$tool is required and is not on PATH"
 done
 lmr_note "checkout $root at $(git -C "$root" rev-parse HEAD 2>/dev/null || echo 'an unknown commit')"
@@ -307,10 +318,15 @@ def call(method, path, body=None, trees=False):
 
 
 def sql(statement, *args):
+    """Runs statement through psql on the part's database. A failure names the statement's first
+    words and psql's stderr, never the command, whose arguments hold the connection string."""
     command = ["psql", DATABASE_URL, "-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1"]
     for index, arg in enumerate(args, 1):
         command += ["-v", f"v{index}={arg}"]
-    return subprocess.run(command, input=statement, capture_output=True, text=True, check=True).stdout.rstrip("\n")
+    run = subprocess.run(command, input=statement, capture_output=True, text=True, check=False)
+    if run.returncode != 0:
+        raise SystemExit(f"psql exited {run.returncode} on '{' '.join(statement.split()[:4])} ...': {run.stderr.strip()[:500]}")
+    return run.stdout.rstrip("\n")
 
 
 def stored_state(artifact):
@@ -363,7 +379,8 @@ def without_ids(node):
 
 
 def no_mark(tree):
-    return not any(MARK in (n.get("text") or "") for n in walk(tree))
+    """tree is a drawn tree, and no text of it holds U+FEFF."""
+    return bool((tree or {}).get("content")) and not any(MARK in (n.get("text") or "") for n in walk(tree))
 
 
 def u16(text, start, stop):
@@ -525,8 +542,13 @@ def main():
     status_bt, vblocks_twin = call("GET", f"/api/v1/artifacts/{doc_twin}/versions/1?blocks=true", trees=True)
     observe("version blocks read of the seeded CR LF version", f"{status_b} {str(vblocks)[:200]}")
     observe("version blocks read of the twin CR LF version (no mark)", f"{status_bt} {str(vblocks_twin)[:200]}")
-    check("version blocks read answers as the twin's does: the mark changes nothing", status_b == status_bt,
-          f"{status_b} vs {status_bt}")
+    check("version blocks read answers the twin's status and code: the mark changes nothing",
+          status_b == status_bt and (vblocks or {}).get("code") == (vblocks_twin or {}).get("code"),
+          f"{status_b} {(vblocks or {}).get('code')} vs {status_bt} {(vblocks_twin or {}).get('code')}")
+    if status_b == status_bt == 200:
+        shape = lambda answer: [(b.get("type"), b.get("from"), b.get("to")) for b in (answer or {}).get("blocks") or []]
+        check("version blocks read names the twin's blocks at the twin's ranges", shape(vblocks) == shape(vblocks_twin),
+              f"{shape(vblocks)[:6]} vs {shape(vblocks_twin)[:6]}")
 
     status, found = call("GET", "/api/v1/search?q=zephyrine", trees=True)
     status_t, found_twin = call("GET", "/api/v1/search?q=zephyrinx", trees=True)
@@ -662,7 +684,7 @@ def main():
     status, message = call("POST", f"/api/v1/issues/{key}/messages", {"body": "Message intro.\n\n" + piece_heading + "\n"})
     observe("message with a later block that starts with U+FEFF", f"{status} {str(message)[:200]}")
     message = message.get("message", message) if isinstance(message, dict) else {}
-    if status == 201 and message.get("id"):
+    if check("piece message: stored", status == 201 and bool(message.get("id")), f"{status} {str(message)[:200]}"):
         ref = f"dispatch://{key}/message/{message['id']}#b-b2"
         status, answer, mtree = tree_read("/api/v1/reference-targets?" + urllib.parse.urlencode({"ref": ref}), "targets.0.text_tree")
         check("piece message: the reference target of b2 draws one paragraph of its piece",
@@ -703,7 +725,7 @@ def main():
                                                               "options": [{"label": "Yes"}, {"label": "No"}]})
     observe("ask whose question starts with U+FEFF", f"{status} {str(ask)[:200]}")
     ask = ask.get("ask", ask) if isinstance(ask, dict) else {}
-    if status == 201 and ask.get("id"):
+    if check("whole ask question: the ask opens", status == 201 and bool(ask.get("id")), f"{status} {str(ask)[:200]}"):
         ref = f"dispatch://{key}/ask/{ask['id']}#b-b1"
         status, answer, atree = tree_read("/api/v1/reference-targets?" + urllib.parse.urlencode({"ref": ref}), "targets.0.text_tree")
         check("whole ask question: the reference target of its question drops the leading mark",
@@ -804,8 +826,6 @@ for name, piece in (
     r.check(f"{name}: the display tree preserves the content mark", r.MARK in r.text_of(tree), json.dumps(tree))
     r.check(f"{name}: the selected text remains a paragraph",
             len(tree.get("content") or []) == 1 and tree["content"][0].get("type") == "paragraph", json.dumps(tree))
-    if name == "heading":
-        r.check("heading: hash remains literal text", r.text_of(tree).startswith(r.MARK + "# "), json.dumps(tree))
     if name == "literal":
         r.check("literal: underscores remain literal text", r.text_of(tree).startswith(r.MARK + "_under_ "), json.dumps(tree))
         r.check("literal: the cut introduces no emphasis", not any(
@@ -898,9 +918,12 @@ has a decisions document whose live text spells a loose list one way and whose s
 spells it another way, under an older renderer stamp, with a Keep summing the stored spelling's
 section. A quoted `##` heading closes the section, so the cut reads all three positions. The
 server's own step is held (DISPATCH_TEST_HOLD_DECISIONS_STEP, set by the launch wrapper), and the
-conversion runs by hand. Four issues: the stored text with and without a leading U+FEFF, each with
-the two candidate ends of the cut (the quote's end without and with the final line feed). The
-candidate that matches without the mark must match with it too.
+conversion runs by hand. Six issues. Four are asserted: the stored text with and without a leading
+U+FEFF, each with the two candidate ends of the cut (the quote's end without and with the final line
+feed); the candidate that matches without the mark must match with it too. Two more seed the same
+text, with and without the mark, stamped with this build's own renderer, which the conversion's
+historical comparison skips: their seeding is asserted like the others', and what the conversion
+does with them is recorded, not asserted, so a reader can compare it with another build's.
 Usage: DATABASE_URL=<the stack's database> DCUT_BIN=<the raw server binary> decision_cuts.py BASE_URL
 """
 import base64

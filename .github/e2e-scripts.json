@@ -541,7 +541,7 @@
     },
     {
       "script": "leading-mark-reads.sh",
-      "needs": "the commit it tests checked out, with the script in that checkout's own scripts/e2e: it is the driver a check runs against the commit a deployment serves, or against a commit under review with a copy of it put there, and which commit that is a caller's choice no job of this workflow can make. It runs by hand or in a Job of the cluster's builds namespace, with go, bun, python3, psql and git, a checkout whose `bun install --frozen-lockfile` it runs itself, and a loopback PostgreSQL carrying pgvector (LEGION_TEST_PG_DSN) where it creates and drops a database for each of its four parts"
+      "needs": "the commit it tests checked out, with the script in that checkout's own scripts/e2e: it is the driver a check runs against the commit a deployment serves, or against a commit under review with a copy of it put there, and which commit that is a caller's choice no job of this workflow can make. It runs by hand or in a Job of the cluster's builds namespace, with go, bun, python3, psql, git, od and openssl (the harness's run-server.sh runs openssl), a checkout whose `bun install --frozen-lockfile` it runs itself, and a loopback PostgreSQL carrying pgvector (LEGION_TEST_PG_DSN) where it creates and drops a database for each of its four parts"
     },
     {
       "script": "hook-prompt-two-builds.sh",

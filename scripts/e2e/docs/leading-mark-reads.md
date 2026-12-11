@@ -14,7 +14,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 # → "leading mark reads e2e: PASS in <n>s (evidence: <directory>)", exit 0
 ```
 
-Runs on any Linux host with `go`, `bun`, `python3`, `psql` and `git` — no Docker, tmux or root.
+Runs on any Linux host with `go`, `bun`, `python3`, `psql`, `git`, `od` and `openssl` (the harness's `run-server.sh` runs `openssl`) — no Docker, tmux or root.
 It runs `bun install --frozen-lockfile` in the checkout, builds `./cmd/dispatch` from `packages/envoy`, and starts each stack with `DISPATCH_E2E_SERVER_BIN` naming that build and `DISPATCH_E2E_REAL_BROKER=0`.
 It builds and drives the checkout it is in.
 To test another commit with the same assertions, copy the script into that commit's `scripts/e2e` and run the copy there:
@@ -62,10 +62,13 @@ Each part prints `PASS` or `FAIL` for every assertion, `OBSERVED` for what it re
   `\ufeff\ufeff\nShip it` gives a string that keeps both marks, since a line at its text's first byte is a cut of the given text, and a subject tree whose text is one U+FEFF;
   and the same text with no mark gives `Ship it`
 
-- `decision-cuts` — four decisions documents whose stored version spells a loose list another way under an older renderer stamp, with a Keep summing that spelling's section, the stored text with and without a leading U+FEFF, each with the two candidate ends of the cut
+- `decision-cuts` — six decisions documents whose stored version spells a loose list another way, with a Keep summing that spelling's section.
+  Four are stamped with an older renderer: the stored text with and without a leading U+FEFF, each with the two candidate ends of the cut.
+  Two more hold the same text with and without the mark, stamped with this build's own renderer, which the conversion's historical comparison skips
 
   `envoy-dispatch convert-decisions --project DCUT`, run by hand beside a server whose decisions step is held (`DISPATCH_TEST_HOLD_DECISIONS_STEP`), exits 0;
-  exactly one candidate cut matches the Keep without the mark, and the same cut matches it with the mark, so `docs.decisionCuts` reads `pmdoc.RenderingOutline`'s `LineStart`, `Start` and `ContainerEnd` three bytes on
+  of the four, exactly one candidate cut matches the Keep without the mark, and the same cut matches it with the mark, so `docs.decisionCuts` reads `pmdoc.RenderingOutline`'s `LineStart`, `Start` and `ContainerEnd` three bytes on;
+  the seeding of all six is asserted, and what the conversion does with the two current-renderer seeds is recorded, not asserted, so a reader can compare it with another build's
 
 The last line is the verdict, from [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh):
 PASS only for a run that reached its end with every part passed, or FAIL naming the step it stopped at.
