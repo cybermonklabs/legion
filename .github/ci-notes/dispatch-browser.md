@@ -1244,8 +1244,9 @@ rows. The merge job reads the leg as it reads every alone leg, `alone-share (chr
 
 Where its bus comes from. Each stack of a bus run starts one natsd of its own before its
 harness (`packages/dispatch/e2e/harness-pool.ts#startPool`), the nats-server of
-`packages/envoy/internal/testnats/cmd/natsd/main.go#run`, JetStream on and 127.0.0.1 alone, on a
-port the kernel chooses and read back from its log; the starter is
+`packages/envoy/internal/testnats/cmd/natsd/main.go#run`, JetStream on, on a loopback address it
+claims for itself (127.0.0.1 off Linux) and a port the kernel chooses, both read back from its
+log; the starter is
 packages/dispatch/e2e/harness-bus.ts, beside harness-postgres.ts. Its address reaches both
 readers as the stack's
 `DISPATCH_E2E_NATS_URLS`: `packages/dispatch/e2e/run-server.sh#nats_urls` hands it to the

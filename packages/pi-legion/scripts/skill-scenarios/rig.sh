@@ -260,7 +260,8 @@
 # loopback port its own bind chooses, and Postgres answers on its unix socket. The listener serves
 # on a port the kernel chose and scripts/e2e/lib/rig.sh holds for it until it serves (start_held),
 # each run's Dispatch on its own run-server.sh holds the same way and reports, and the kernel
-# assigns each run's daemon stand-in its port.
+# assigns each run's daemon stand-in its port. The NATS container binds a loopback address of the
+# batch's own, which packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off Linux).
 #
 # A build pod has no docker: the runner's pod gives a Postgres and a NATS of its own, which
 # scored-job.sh gives the batch as SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL. The
@@ -588,7 +589,7 @@ judge_image=ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78
 superpowers_skills=(writing-plans brainstorming)
 # The model stand-in's provider block and model, which install_standin_route writes into a
 # profile; model-standin.ts answers any model a request names, and the transcript of a run on it
-# names this one (rig.test.ts, "the model stand-in mode routes the provider to model-standin.ts").
+# names this one.
 # The base its block names until a run routes it to the run's own stand-in (route_model_standin) is
 # a name that resolves nowhere, so a run that was not routed reaches no model at all.
 model_standin=standin/standin-model
@@ -642,6 +643,8 @@ timeout_hook=
 # rig.test.ts sources too.
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/rpc.sh disable=SC1091 # followed under shellcheck -x
 . "$here/rpc.sh"
+# shellcheck source-path=SCRIPTDIR/../../../.. source=packages/envoy/scripts/lib/nats-host.sh disable=SC1091 # followed under shellcheck -x
+. "$root/packages/envoy/scripts/lib/nats-host.sh"
 
 tag=skill-scenarios-$(printf '%s' "$work" | sha256sum | cut -c1-8)
 tmux_socket=$work/tmux.sock
@@ -1839,6 +1842,8 @@ connections_needed() {
 # a socket (loopbackDatabase, packages/envoy/cmd/dispatch/boot_config_features.go), and pg_url,
 # the login label_texts gives a label's entry, names that socket too. The container runs as this
 # user, so the socket and its lock are this user's to remove.
+# NATS binds the loopback address claim_nats_host claims for the batch (`-a`; 127.0.0.1 off
+# Linux), so no client of another stack on this machine reaches it; services_down releases it.
 #
 # A given Postgres must be a postgres:// or postgresql:// URL, the one form safe_url and pg_sql take
 # a password out of. It must hold no sslpassword parameter, a client key's passphrase: pg_sql takes
@@ -1908,13 +1913,14 @@ services_up() {
     # refuse a nats-server below the floor packages/envoy/natsversion holds, every 2.10 among them.
     # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/nats-image.sh disable=SC1091 # followed under shellcheck -x
     . "$root/scripts/e2e/lib/nats-image.sh"
+    claim_nats_host "$S" || fail "no loopback address could be claimed for NATS (above)"
     # shellcheck disable=SC2154 # nats-image.sh assigns it
-    docker run -d --name "$tag-nats" "${owner[@]}" --network host --cpus 1 --memory 512m "$nats_image" -js -a 127.0.0.1 -p -1 >>"$S/containers"
+    docker run -d --name "$tag-nats" "${owner[@]}" --network host --cpus 1 --memory 512m "$nats_image" -js -a "$nats_host" -p -1 >>"$S/containers"
     until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Postgres to accept TCP connections" docker exec "$tag-pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres
     until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "NATS to be ready" sh -c "docker logs '$tag-nats' 2>&1 | grep -q 'Server is ready'"
-    nats_port=$(docker logs "$tag-nats" 2>&1 | sed -n 's/.*Listening for client connections on 127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p' | head -1)
-    [ -n "$nats_port" ] || fail "NATS logged no client port on 127.0.0.1; see docker logs $tag-nats"
-    nats_url=nats://127.0.0.1:$nats_port
+    nats_port=$(docker logs "$tag-nats" 2>&1 | sed -n "s/.*Listening for client connections on ${nats_host//./\\.}:\([0-9][0-9]*\)\$/\1/p" | head -1)
+    [ -n "$nats_port" ] || fail "NATS logged no client port on $nats_host; see docker logs $tag-nats"
+    nats_url=nats://$nats_host:$nats_port
     postgres=$pg_socket
     pg_url="postgres:///postgres?host=$pg_socket&user=postgres&sslmode=disable"
   fi
@@ -1936,6 +1942,7 @@ services_up() {
 services_down() {
   stop_tree "${listener_pid:-}"
   given_services || docker rm -fv "$tag-nats" "$tag-pg" >/dev/null 2>&1 || true
+  release_nats_host
   [ -z "$pg_socket" ] || rm -rf -- "$pg_socket"
   rm -f "$services_env" "$services_postgres" "$S/up"
 }

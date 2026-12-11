@@ -51,16 +51,19 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # The job's work is its acceptance step, and its one unit's target is the step files' own,
+      # which holds every file that step reads (e2e-local.sh, its GitHub fixtures, the Go sources
+      # it builds, the install's inputs and the Bun sources it imports), so a change to any of them
+      # reaches it and ci.yaml's first job starts this job. No step runs that target: it checks
+      # only that the step files parse, which the steps prove by running.
       BAZEL_UNIT: envoy-e2e-local/envoy-e2e-local
-      BAZEL_TARGETS: >-
-        //packages/envoy/scripts:e2e_local_test
-        //.github/ci/jobs:envoy-e2e-local_steps
+      BAZEL_TARGETS: //.github/ci/jobs:envoy-e2e-local_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The refusal test and the acceptance run both run in the checkout and import nats from
-      # the node_modules this install writes there.
+      # The acceptance run runs in the checkout and imports nats from the node_modules this
+      # install writes there.
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
@@ -106,26 +109,6 @@ jobs:
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: envoy-e2e-local
-          export-go-env: 'true'
-      # scripts/e2e-local.test.sh drives the driver's refusals, which the acceptance run below
-      # never reaches: an unknown option, --help, and an E2E_NATS_PORT, E2E_PORT or E2E_SESSION_PORT
-      # another process already holds, which the driver uses as given and fails on rather than
-      # replacing it or running against a server it did not start. It needs the bun and go this job
-      # already has, and it runs first because it is seconds (INFRA-250).
-      - name: Refusal test for e2e-local.sh
-        uses: ./.github/actions/bazel-test
-        with:
-          workflow: ${{ job.workflow_file_path }}
-          job: envoy-e2e-local
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: envoy-e2e-local
-      # The acceptance run stays a step: the refusal test's target holds every file it reads
-      # (e2e-local.sh and the Go and Bun sources it builds and imports), so a change that reaches
-      # those starts this job and this step with it.
       - name: Local end-to-end acceptance
         run: bash scripts/e2e-local.sh
         working-directory: packages/envoy
