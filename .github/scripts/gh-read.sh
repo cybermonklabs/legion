@@ -62,6 +62,12 @@
 # (_gh_read_gh): gh's own words are on the caller's stderr the moment gh writes them, which is
 # where an attempt whose wrapper was killed before gh ended is read from.
 #
+# dispatch-worker-image.sh's first read of a run it dispatched, and first read of that run's
+# jobs, set GH_READ_RETRY_404=yes on gh alone. A traced HTTP 404 then leaves no permanent word:
+# GitHub may not show a run it just created yet. Those calls keep retry_fetch's five attempts,
+# bounds and pauses, without another ladder. A 401, 410, permission 403 or GraphQL NOT_FOUND
+# still ends the call at that attempt. Every other read keeps its terminal 404.
+#
 # THE COMPOSED FORM'S RESULT, so that a caller stops at an answer no retry changes without reading
 # gh's words again: 0 for a success; 77 where the call failed and that file, the permanent marker,
 # holds a word after the final run of the ladder, which is where the ladder ended on such an
@@ -558,6 +564,9 @@ _gh_read_permanent() {
   [ "$3" -ne 0 ] || return 0
   code=$(sed -n 1p "$1")
   url=$(sed -n 2p "$1")
+  if [ "$code" = 404 ] && [ "${GH_READ_RETRY_404:-}" = yes ]; then
+    return 0
+  fi
   case $code in
     401 | 404 | 410)
       printf 'GitHub answered HTTP %s to %s\n' "$code" "$url" > "$into"

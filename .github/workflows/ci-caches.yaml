@@ -1030,15 +1030,15 @@ jobs:
           persist-credentials: false
       - name: Delete this Dispatch build's entries older than main's, and every other ref's
         if: needs.dispatch-builds.outputs[matrix.build] != ''
-        # Its own retry arithmetic, which is cache-superseded.sh's: the list and the three deletes
-        # a run makes at most, 325 + 3 x 325 = 1300 s -> 22 min.
-        # Each ladder includes its attempts' five-second kill graces.
+        # List, head, up to 999 commit comparisons and three deletes: 1004 x 325 = 326300 s.
+        # Each ladder is 5 x (30 + 5) + 150 = 325 s; the existing step and job limits cut this.
         timeout-minutes: 4 # cut: other 7 s (run 47472861206); floor rule: .github/ci-budgets.md#the-budgets-note
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           KEEP: ${{ needs.dispatch-builds.outputs[matrix.build] }}
           REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
           STEP_TIMEOUT_MINUTES: 4 # equals timeout-minutes
         run: .github/scripts/cache-superseded.sh build
 

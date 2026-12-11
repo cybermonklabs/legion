@@ -26,17 +26,29 @@
 #                          the same runner and Go, other module files, the hashless key included.
 #   build                  dispatch-builds-superseded: KEEP is a Dispatch build's key, the build,
 #                          the runner's OS and architecture, the script's 64-hex hash and the
-#                          40-hex commit. Deletes REF's entries of that build, OS and architecture
-#                          created before KEEP's, and every one of any other ref, whatever its age.
+#                          40-hex commit it built. With main's head read as a commit, deletes
+#                          entries of that build, OS and architecture on any other ref, whatever
+#                          their age. Where that head is SHA, it also deletes REF's entries
+#                          created before KEEP's whose build commit is KEEP's, an ancestor of
+#                          KEEP's, or unreadable from the key, and keeps a later or diverged
+#                          commit's and one whose order cannot be read, since two runs at one head
+#                          can build two releases.
 #   version <family>       bun-superseded: KEEP names the family, OS, architecture, optional
 #                          variant and dotted version. Deletes only other dotted versions
 #                          under the same prefix; a key of another shape is refused.
 #
 # KEEP is required except in commit-batch, which keeps <base>-$SHA for each input base.
 # REF names the ref being filled; build mode also deletes other refs' old build entries.
-# Each existing single-family mode reads one list and deletes three entries at most,
+# SHA names the fill's commit in commit, commit-batch and build modes; GH_TOKEN and GH_REPO are
+# for gh. Each single-family mode reads one list and deletes three entries at most,
 # through retry_fetch at 30 s an attempt and gh_wait_reset within the job and step limits.
+# Build mode also reads main's head and compares different build commits from that list through
+# the same ladders before selecting up to three safe deletions. A list holds at most 1000 entries,
+# KEEP included, so at most 999 commits need a comparison; no key is split or printed raw, only
+# a numeric id and a validated 40-hex build commit. An unreadable main head keeps every entry,
+# and an unreadable comparison keeps that entry.
 # commit-batch retains the Bazel fill's one paginated list and per-base supersession policy.
+# None is deleted unless the kept key (KEEP, or <base>-$SHA in commit-batch) is among REF's entries.
 set -euo pipefail
 # shellcheck source=.github/scripts/ci-retry.sh
 source "$(dirname "$0")/ci-retry.sh"
@@ -151,7 +163,11 @@ case "$mode" in
     why="which the kept version supersedes"
     ;;
   build)
-    if ! [[ $KEEP =~ ^dispatch-(previous|first-rollout)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-[0-9a-f]{64}-[0-9a-f]{40}$ ]]; then
+    : "${SHA:?"SHA must name this run's commit (github.sha)"}"
+    # KEEP's shape, which an entry's key needs for its last 40 hex to be the commit it built.
+    shape='^dispatch-(previous|first-rollout)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-'
+    shape+='[0-9a-f]{64}-[0-9a-f]{40}$'
+    if ! [[ $KEEP =~ $shape ]]; then
       echo "::error::the kept key does not have the shape dispatch-builds gives it, so nothing is deleted" >&2
       exit 1
     fi
@@ -162,7 +178,6 @@ case "$mode" in
     # limit, far above what one build holds.
     list=(--sort created_at --order desc --limit 1000)
     name=$base
-    select="$INDEXED"' | select((.key | startswith($base)) and (.ref != $ref or $at > $kept)) | .id'
     why="which this repository keeps no more"
     ;;
 esac
@@ -170,7 +185,59 @@ esac
 entries=$(gh_wait_reset retry_fetch "the $name entries" 30 -- \
   gh cache list --key "$base" "${list[@]}" --json id,key,ref)
 kept "$entries" "$name" >&2 || exit 0
-found=$(jq -r --arg keep "$KEEP" --arg ref "$REF" --arg base "$base" "$select" <<<"$entries")
+if [ "$mode" = build ]; then
+  # Stale fills can save after a newer release; only the current main identity may prune main.
+  own=false
+  if ! head=$(gh_wait_reset retry_fetch "main's head" 30 -- \
+    gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha); then
+    echo "::warning::main's head could not be read, so no entry is deleted" >&2
+    exit 0
+  elif ! [[ $head =~ ^[0-9a-f]{40}$ ]]; then
+    echo "::warning::main's head was read as no 40-hex commit, so no entry is deleted" >&2
+    exit 0
+  elif [ "$head" != "$SHA" ]; then
+    echo "main's head is $head, not this run's commit $SHA, so no entry of $REF is deleted"
+  else
+    own=true
+  fi
+  keep_commit=${KEEP##*-}
+  # jq's `$` also matches before a final newline, so a key of KEEP's shape ending in one would
+  # split its record: the newline guard stands beside the anchored test for that reason.
+  found=$(jq -r --arg keep "$KEEP" --arg ref "$REF" --arg base "$base" --arg shape "$shape" \
+    --arg keep_commit "$keep_commit" --argjson own "$own" "$INDEXED"'
+    | select((.key | startswith($base)) and (.ref != $ref or ($own and $at > $kept)))
+    | (.id | if type == "number" then tostring else "invalid" end) as $id
+    | if .ref == $ref and $id != "invalid" and (.key | (contains("\n") | not) and test($shape))
+        and .key[-40:] != $keep_commit
+      then "\($id) \(.key[-40:])" else "\($id) -" end' <<<"$entries" |
+    while read -r id commit; do
+      if [ "$commit" = - ]; then
+        echo "$id"
+        continue
+      fi
+      compare="repos/$GH_REPO/compare/$keep_commit...$commit?per_page=1"
+      if ! status=$(gh_wait_reset retry_fetch "the build commit order of entry $id" 30 -- \
+        gh api "$compare" --jq .status </dev/null); then
+        echo "::warning::entry $id: the order of its build commit and this run's could not" \
+          "be read, so it is kept" >&2
+        continue
+      fi
+      case $status in
+        behind) echo "$id" ;;
+        ahead) echo "Entry $id built a later commit than this run's build, so it is kept" >&2 ;;
+        diverged)
+          echo "::warning::entry $id built a commit that diverged from this run's build," \
+            "so it is kept" >&2
+          ;;
+        *)
+          echo "::warning::entry $id: GitHub's compare of its build commit with this run's" \
+            "answered none of ahead, behind or diverged, so it is kept" >&2
+          ;;
+      esac
+    done)
+else
+  found=$(jq -r --arg keep "$KEEP" --arg ref "$REF" --arg base "$base" "$select" <<<"$entries")
+fi
 ids=()
 [ -z "$found" ] || mapfile -t ids <<<"$found"
 # Three at most, in the list's order: the header says why three.

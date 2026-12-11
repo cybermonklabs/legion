@@ -114,13 +114,14 @@ LABEL org.opencontainers.image.description="Playwright v1.64.1-noble with Postgr
 # Read rather than inferred from an error: mcr.microsoft.com/playwright:v1.64.1-noble answers
 # today with this base's own digest, none of the seven layers of its linux/amd64 manifest holds
 # usr/bin/make, gcc, g++, cc or c++, and the 515 packages of its dpkg status hold no make, gcc,
-# g++, binutils or libc6-dev. build-essential below is what answers for that, and says why.
+# g++, binutils or libc6-dev. build-essential below is what answers for that.
 ARG DEBIAN_FRONTEND=noninteractive
 
 # PostgreSQL's own apt repository (apt.postgresql.org), because Ubuntu noble carries 16 and the
 # harness's migration 0072 needs a `vector` extension built against the server it runs
-# (packages/dispatch/e2e/harness-postgres.ts). noble-pgdg carries postgresql-18 18.6 and
-# postgresql-18-pgvector 0.8.7.
+# (packages/dispatch/e2e/harness-postgres.ts). The install pins postgresql-18-pgvector at the
+# pgvector of CI's Postgres service (packages/envoy/internal/testpg/testpg.go), so the build
+# fails once noble-pgdg stops serving that version.
 # pg_textsearch is built above for the same server major.
 ARG PG_MAJOR=18
 ARG PGDG_KEY_SHA256
@@ -177,7 +178,7 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
       apt-get install -y --no-install-recommends \
       "postgresql-${PG_MAJOR}" \
       "postgresql-client-${PG_MAJOR}" \
-      "postgresql-${PG_MAJOR}-pgvector" \
+      "postgresql-${PG_MAJOR}-pgvector=0.8.7-2.pgdg24.04+1" \
       python3 \
       # yaml, which .github/scripts/ci-tools.sh imports to read a row of
       # .github/ci-tools.yaml (its functions ci_tools__row and ci_tools_rows). GitHub's
@@ -206,18 +207,9 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
       # extractZip execs `unzip` on Linux (dist/setup/index.js, extractZipNix). Without it
       # ./.github/actions/setup-bun fails in a container before anything else runs.
       unzip \
-      # A C and C++ toolchain, for the dependency whose prebuilt binary is not there to be
-      # downloaded: `bun install --frozen-lockfile` falls back to building that package from
-      # source with node-gyp, which runs make and a compiler. The bare ubuntu-24.04 runner
-      # these jobs ran on until this image carries build-essential, so that fallback compiled
-      # there and nobody had to think about it. This container had nothing to fall back to:
-      # job 128723749461 died inside `bun install` with
-      # `gyp ERR! stack Error: not found: make` before a browser started, because
-      # better-sqlite3 12.11.1's prebuilt download was answering 5xx through that run. No
-      # green leg's log holds `node-gyp` at all, so the source build is the exception -- which
-      # is what makes it worth carrying here rather than reading again at the next 5xx, since
-      # an image that is occasionally less survivable than the runner it replaces is this
-      # issue's own failure mode in a new coat.
+      # build-essential supplies C and C++ tools for Bazel's `rules_cc` toolchain, used by the
+      # `shard` and `alone` jobs of .github/workflows/dispatch-browser.yaml to build and test.
+      # Their `bun install` steps use --ignore-scripts, so installs build no dependency from source.
       #
       # build-essential and not a hand-picked `make gcc g++`: gcc pulls libc6-dev and g++
       # pulls libstdc++-13-dev either way, so the trio is 41 new packages and 236 MiB
@@ -264,14 +256,8 @@ RUN set -eux; \
         || { echo "::error::the GStreamer registry holds no $element"; exit 1; }; \
       echo "gst-inspect-1.0 --exists $element: present"; \
     done; \
-    # Every tool the Dispatch end-to-end harness and run-server.sh reach for, and the toolchain
-    # a source build of a dependency reaches for, proven here so a missing one fails the build
-    # rather than a job. make, gcc and g++ are what build-essential installs; cc and c++ are the
-    # update-alternatives links gcc's and g++'s own postinst registers. A node-gyp build reaches
-    # for both kinds: the Makefile gyp writes leaves CC and CXX to make's built-in rules, which
-    # are `cc` and `g++`, and its host compilers default to the literal `gcc` and `g++`
-    # (node-gyp's gyp/pylib/gyp/generator/make.py). All five, so the build fails on a package
-    # that went missing and on an alternative that was never registered alike.
+    # The Dispatch end-to-end harness, run-server.sh and Bazel's `rules_cc` toolchain need these
+    # tools on PATH. A missing tool fails the image build here.
     for tool in psql initdb pg_ctl pg_config python3 flock jq weed git openssl unzip tar curl \
       node fc-match make gcc g++ cc c++; do \
       command -v "$tool" >/dev/null || { echo "::error::the image holds no $tool"; exit 1; }; \

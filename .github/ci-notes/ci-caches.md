@@ -86,7 +86,7 @@ Nine Go families, each one a restore step of ci.yaml's run names, keyed on the r
 architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
 go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion), go-envoy
-(envoy-go-build, envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall
+(envoy-go-build and its readme-guard job, envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall
 and envoy-refill, the embedder and ask-card jobs of .github/workflows/dispatch-browser.yaml,
 the re-record job of .github/workflows/dispatch-browser-nightly.yaml, and ci-caches.yaml's
 envoy, envoy-darwin-vet and envoy-linux-vet jobs), go-envoy-test
@@ -880,39 +880,29 @@ its tag.
 
 ## What dispatch-builds-superseded deletes
 
-It deletes the entries of the two Dispatch builds this repository keeps no more, on main once
-dispatch-builds has looked its keys up. For each build it keeps main's entry under the key
-dispatch-builds found or saved, and every main entry created after it, which a run that resolved
-a newer release beside this one saved (a release's dispatch-builds run can overlap a push's). It
-deletes the main entries created before it, of an older release or an older script, and every
-entry of that build, runner and architecture on any other ref, which only that ref's runs could
-read: the entries dispatch-two-builds saved in its runs' own refs before it stopped saving. That
-is a retention choice, not a proof that nothing reads them: a pull request whose merge base is
-older than main's newest release still resolves the older release, misses, and builds it (107 s
-at the median), as most runs did before. A run that is downloading a deleted entry at that
-moment gets a cache miss: actions/cache/restore warns and the job builds the release, slower but
-not failed. Main alone: dispatch-builds saves nothing on another branch. None is deleted unless
-the kept key is among main's entries and has the shape dispatch-builds gives it (the build, the
-runner's OS and architecture, the script's 64-hex hash, the 40-hex commit), from which
-.github/scripts/cache-superseded.sh's build mode takes the prefix it deletes under; the entries
-come from GitHub newest first and the script reads every one of them, so "created before" is
-GitHub's own order. The safety of envoy-infra-superseded, for the same reasons: a job of its own,
-the list kept as JSON, jq selecting numeric ids, each id checked to be a number before `gh cache
-delete` gets it.
+The job removes cache entries of a Dispatch build only after the kept key is present on main.
+The kept key identifies the build, runner OS, architecture, script hash and build commit.
+Entries of that build, OS and architecture on other refs are eligible for deletion, whatever their age.
+The script reads main's current commit first.
+A failed or invalid read keeps every entry.
+A stale fill can prune other refs but cannot prune main.
 
-A leg deletes three entries at most, newest first, in the script's loop over three literal
-passes, as refill-superseded does and for its reason (#the-refill-superseded-job): each read and
-each delete
-retries through `.github/scripts/ci-retry.sh` at 30 s an attempt, the bound this repository gives
-a `gh` read of the API (dispatch://INFRA-1545, R1), so the list is one ladder,
-5 x (30 + 5) + 150 = 325 s, each delete one more, and three of them are priced ladders inside the job's
-budget. Any more stay, a warning says how
-many, and the next run deletes three more, so the 25 entries other refs held on 2026-11-23 go in
-five runs at least, six a run. A delete whose first attempt landed and whose answer was lost is
-refused on its retry as an entry that is gone, and fails the step by name; the next run deletes
-what is left. The step's own retry arithmetic is 325 + 3 x 325 = 1300 s -> 22 min;
-`dispatch-builds-superseded` keeps `main`'s 5-minute limit
-(`.github/ci-budgets.md#the-budgets-note`), so the step is cut to 4 minutes.
+When main still points at this fill's `SHA`, main entries created before the kept entry are eligible only when their build commit is the kept commit or its ancestor, or their key has no readable build commit.
+A later or diverged build commit stays.
+An unreadable commit comparison keeps that entry.
+The creation order still comes from GitHub's newest-first list, but creation order alone cannot remove a newer release that another run built at the same head.
+The implementation is `.github/scripts/cache-superseded.sh#build`.
+It keeps the list as JSON and validates each numeric id before passing it to `gh cache delete`.
+
+A leg deletes three entries at most, newest first, through three literal passes (#the-refill-superseded-job).
+The list, current-main read, commit comparisons and deletes each use `retry_fetch` at 30 s per attempt.
+One ladder costs at most `5 x (30 + 5) + 150 = 325 s`.
+The list holds at most 1000 entries, including the kept entry, so at most 999 entries need a comparison.
+The upper bound is one list, one main-head read, 999 comparisons and three deletes: `1004 x 325 = 326300 s`, excluding rate-limit waits, or 5439 minutes rounded up.
+The configured ladders can therefore exceed the step limit. `dispatch-builds-superseded` keeps its 5-minute job limit, and the step remains cut to 4 minutes (`.github/ci-budgets.md#the-budgets-note`).
+Entries beyond the three deletions remain for later runs, with a warning that gives their count.
+A delete whose request succeeded but whose response was lost is refused on retry as an absent entry and fails the step.
+The next run handles what remains.
 
 ## What bun-superseded deletes
 
@@ -1231,6 +1221,78 @@ Only results with neither `cachedLocally` nor `executionInfo.cachedRemotely` bec
 The CPU wrapper is not executed on a cache hit, and its old CPU evidence is not replayed.
 `docs/testing/which-tests-a-ci-job-ran.md` explains the distinction.
 A reused result keeps its undeclared outputs: on a local hit and on a disk-cache hit in a new output base, Bazel 8.9.0 lists `test.outputs/<file>` among the result's `testActionOutput` and writes it under the target's testlogs directory, so the pack targets' tarballs are under `test.outputs` whether the result ran or was reused.
+
+### Native evidence readers
+
+`tools/bazelci/bep.Read` and `ReadFile` return no usable stream on a parse or read error.
+The artifact-pair readers, `Bundle`, `bazel-cache ran`, uploads and daily comparisons keep that strict behavior, including refusal of a cut compact log or files from two invocations.
+`bep.ReadPrefix` instead returns fully validated earlier events together with the first error, without skipping an invalid event.
+On a non-EOF read error, it discards the unterminated suffix, even valid JSON, and preserves the error for `errors.Is`.
+Only EOF accepts a complete final JSON object without a newline.
+It is for retaining native failure evidence, not accepting partial cache artifacts.
+`bep.ReadPrefixObserved` uses that same parser and calls its read-only observer only after each event validates and the event count increments.
+An observer error returns that validated prefix and the original error, without reading later events.
+
+`bazel-cache verdict --requested LABELS [--command test|build] BEP` reads one native BEP file without an execution log, reports or credentials.
+`LABELS` is the consumer's explicit, already-expanded selection artifact: one label per line, exactly as the native events name it; blank lines and lines starting with `#` are ignored.
+The JSON stdout object gives an overall `outcome`, evidence `complete` flag, `reasons` and the requested `targets`, each with its configuration outcomes and reasons.
+All reported outcomes (`PASS`, `FAIL`, `INCOMPLETE`) exit 0; command/output errors exit 1 and usage errors exit 2.
+A caller must read the JSON outcome, never interpret an arbitrary nonzero command exit as a proven check failure.
+A nonempty native `BuildStarted` command must match `--command`, which defaults to `test`; a mismatch leaves the invocation incomplete.
+
+A confirmed failed test attempt or target build remains `FAIL` after a passing retry, a missing requested target or a truncated suffix.
+Native failed/timed-out/flaky test statuses and nonzero check-action exits are failure evidence; an invocation's nonzero `BuildFinished` alone is not.
+Missing or aborted payloads, unknown statuses without other failure evidence, missing configurations, test runs/shards/attempts or invocation end leave evidence incomplete.
+In `test` mode, a test target needs its summary and all native attempt identities, not just a successful build or shard.
+In `build` mode, a compile-only test target with one successful own build completion and no announced test execution needs no test events, but still needs complete build and invocation evidence.
+Where test execution is present, either mode judges all its native results.
+A failed native build of a test target is its terminal `FAIL` when no test result or summary was announced: Bazel posts neither for a test that failed to build.
+A summary's attempt count must equal Bazel's: each shard's attempts summed across runs, the largest of those totals.
+An empty requested file does not prove that selection completed.
+Reasons use native statuses and identities, not diagnostic matching.
+This reader does not apply declared-input semantics outside BEP, prove full check selection, or establish hook timing, process cleanup or memory bounds.
+
+On Linux, `bazel-cache verdict --requested LABELS [--command test|build] --follow --failure-marker FILE BEP` follows one existing regular BEP file with filesystem notifications.
+Other platforms reject `--follow`; non-follow reads keep the contracts above.
+Both follow flags are required together.
+The caller supplies a unique, fresh BEP file and an invocation-local marker path; an existing empty marker is allowed for `mktemp`, but a nonempty regular marker is refused.
+The marker and BEP must be separate files.
+Startup input, marker-open and watch errors are command errors, not check verdicts.
+
+The watches are installed before the first BEP read: one on the BEP inode and one on its parent directory.
+A rename over the BEP name need not notify the replaced inode (under gVisor nothing reached a watch on it), so the directory watch rechecks the path's identity on each create, delete or move of an entry with the BEP's own name.
+Directory-entry events with other names, including names that share the BEP's prefix, are ignored.
+Loss of either watch remains an explicit error even when the path and inode are unchanged; removing a hard-link alias can cause this watch loss under gVisor.
+The reader retains framing across appends without reparsing the prefix, and observes each new native completion, result or summary once with the same failure predicates as the final batch judgment.
+The first confirmed failure for each requested target/configuration is appended as one JSON line with its native label, configuration, event ordinal and reasons, before any stdout verdict.
+The marker is never truncated or cleared, is not reused across invocations, and is never a selection input, result cache or receipt.
+A nonempty marker establishes a confirmed native failure even if later evidence is incomplete.
+Writes provide ordinary append visibility, not crash persistence: there is no `fsync` deadline guarantee.
+
+Control stdin is separate from BEP: its EOF, not the BEP file's current EOF or `IN_CLOSE_WRITE`, signals producer completion.
+The caller is the only reader of control stdin and closes its writer only after the producer finishes its final append.
+The reader then drains through a read begun after completion was observed, accepts a complete final object without a newline, and prints the existing JSON report once.
+It never closes shared process stdin: one goroutine reads control stdin to its end of file, and where the reader returns first that goroutine stays blocked in its read in a process about to exit.
+Control stdin may be any input: a pipe, a terminal, a regular file or `/dev/null`.
+No status polling or sleeps drive observation.
+
+SIGINT/SIGTERM cancellation is different from normal completion.
+The reader checks cancellation before file reads and at validated-event callback entry, so already-buffered events cannot promote a new failure after cancellation.
+An append already accepted before cancellation finishes synchronously.
+Cancellation returns a command error without a new JSON verdict; it does not drain a backlog to obtain a post-cutoff result.
+A future consumer must wait for observer exit before signaling its producer; this reader neither signals nor supervises that producer.
+
+Unlink (including a zero link count on an inode still held open), move, path replacement, size below the read offset, loss of either watch, a move or deletion of the parent directory and notification-queue overflow are explicit BEP read errors.
+The reader does not reopen a different inode, skip an invalidation, or fall back to a snapshot.
+Such errors leave the final report incomplete while preserving any failure already recorded.
+A fast truncate-and-regrow that restores the size before observation is not generically detectable; the contract is one unique, fresh append-only producer file.
+
+Only follow mode adds exit 3: a typed failure identifies a confirmed native target/configuration whose marker write or close failed, including a short write.
+It prints that identity and the I/O error on stderr and no stdout JSON, even if cancellation also arrives.
+Startup marker-open/watch failures remain exit 1, reported JSON outcomes remain exit 0, and flag misuse remains exit 2.
+Consumers must treat this documented exit 3 as native-failure evidence, not treat every nonzero exit as `FAIL`.
+SIGKILL between classification and recording is an unobserved boundary, not a guaranteed marker write.
+This extension establishes no general Bazel flush bound or live observer-cutoff integration proof.
 
 ### Why the caches are at /tmp/legion-bazel
 
