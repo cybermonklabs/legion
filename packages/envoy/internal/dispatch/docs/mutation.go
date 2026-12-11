@@ -467,7 +467,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		return err
 	}
 	pointers := pmdoc.IntroducedBlockPointers(tree.Node(), weighedFrom)
-	if err := s.refuseBlockPointers(ctx, op.tx, artifactID, tree.Node(), weighedFrom, pointers, introducedBlockTypes(pointers, offsets)); err != nil {
+	if err := refuseBlockPointers(ctx, op.tx, artifactID, tree.Node(), weighedFrom, pointers, introducedBlockTypes(pointers, offsets)); err != nil {
 		return err
 	}
 	if err := refuseCICheckBlocks(ctx, op.tx, artifactID, introduced); err != nil {
@@ -650,7 +650,7 @@ func joinedSchemaError(err error, start func() error) error {
 // Settlement and reconciliation never refuse a browser's already-stored write.
 // A pointer to a block no document holds stays unresolved, and a tie of a browser's write to
 // another issue is one the block index states nothing of (refs.DecisionFacts).
-func (s *Service) refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, introduced []pmdoc.BlockPointer, types map[string]string) error {
+func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, introduced []pmdoc.BlockPointer, types map[string]string) error {
 	if err := pmdoc.CheckIntroducedBlockPointers(introduced, func(targets []text.Ref) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
 		// The address is resolved here, inside the check's one call, so a write that
 		// introduces no pointer reads nothing for it.
@@ -908,7 +908,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID string, prepared Prep
 	// every one it seeds is checked against what the database holds: a pointer's target, a tie's
 	// issue, a check's recorded result and the answer of the ask a reading stands in. PrepareSeed
 	// listed the pointers and the check blocks before the transaction.
-	if err := s.refuseBlockPointers(ctx, tx, artifactID, prepared.rendered.tree, nil, prepared.introducedPointers, prepared.blockTypes); err != nil {
+	if err := refuseBlockPointers(ctx, tx, artifactID, prepared.rendered.tree, nil, prepared.introducedPointers, prepared.blockTypes); err != nil {
 		return "", err
 	}
 	if err := refuseCICheckBlocks(ctx, tx, artifactID, prepared.checks); err != nil {

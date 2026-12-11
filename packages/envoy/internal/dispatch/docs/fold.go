@@ -344,15 +344,11 @@ func readsBackOtherwise(state []byte, made crdt.StateVector, maxPending int) (*c
 }
 
 func eachUpdateThrough(ctx context.Context, q store.Queryer, room string, version persistence.Version, use func([]byte) error) error {
-	return eachStoredUpdate(ctx, q, use, `
+	rows, err := q.Query(ctx, `
 		select update from doc_updates
 		where artifact_id = $1 and version <= $2
 		order by version asc
 	`, room, int64(version))
-}
-
-func eachStoredUpdate(ctx context.Context, q store.Queryer, use func([]byte) error, query string, args ...any) error {
-	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("read document updates: %w", err)
 	}
