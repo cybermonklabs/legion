@@ -3,7 +3,7 @@
 Read this before deciding why a required check or review holds a pull request.
 
 1. **Read what the base requires from both sources.** Repositories can use either or both:
-   - Rulesets: `repos/<o>/<r>/rules/branches/<base>`, entries of type `required_status_checks`, `workflows` or `code_scanning`.
+   - Rulesets: every page of `repos/<o>/<r>/rules/branches/<base>`, entries of type `required_status_checks`, `workflows` or `code_scanning`.
    - Branch protection: `repos/<o>/<r>/branches/<base>`, field `protection.required_status_checks.checks`.
 
    URL-encode each part of the base name between its slashes.
@@ -15,6 +15,12 @@ Read this before deciding why a required check or review holds a pull request.
 2. **Read every page of the head's check runs and commit statuses.**
    The newest run of a name decides. Read the list, not the combined `state`.
    A head with no status can read `pending`. A skipped check ran nothing.
+
+   For `merge-window`, select the newest run in this order:
+   1. Read every page of `repos/<o>/<r>/commits/<headRefOid>/check-runs?check_name=merge-window&filter=all&per_page=100`.
+   2. Keep runs whose `.app.id` matches a required `merge-window` `integration_id` in the base's `required_status_checks` rules. Without a required App, keep all Apps.
+   3. Select the greatest check-run id (`max_by(.id)`) across the retained runs from all pages. Read its `status`, `conclusion` and `.output.title`.
+
 3. **An unconcluded run decides nothing.**
    This includes `queued`, `requested`, `waiting`, `pending` and `in_progress`.
    Legion wakes the role when CI settles.

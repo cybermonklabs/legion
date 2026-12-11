@@ -35,7 +35,7 @@ For an assigned fix, beside step or fix/CI hold, read `skill://legion-pr-state/r
 Its approval exceptions apply only to that assigned running fix. Required merge gates remain unchanged.
 
 Before judging required checks or reviews, read `skill://legion-pr-state/references/required-checks.md`.
-It holds both protection reads, strictness, every-page head reads, missing-run causes and applicable approvals.
+It holds both protection reads, strictness, every-page head reads, the `merge-window` run selection, missing-run causes and applicable approvals.
 
 ## 3. A refused merge or a queue entry
 
