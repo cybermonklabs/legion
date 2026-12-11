@@ -597,7 +597,7 @@ func alignChildren(parent string, written, back []*Node, ignore skip) ([][2]int,
 			i, j = i+1, j+1
 			continue
 		}
-		di, dj, found := resync(written, back, i, j, ignore)
+		di, dj, found := resync(written, back, i, j, func(a, b *Node) bool { return readDifference(a, b, ignore) == "" })
 		if !found {
 			break
 		}
@@ -623,14 +623,17 @@ func alignChildren(parent string, written, back []*Node, ignore skip) ([][2]int,
 	return pairs, misread
 }
 
-func resync(written, back []*Node, i, j int, ignore skip) (int, int, bool) {
+// resync is the nearest offsets past written[i] and back[j], each at most resyncWindow, whose
+// blocks are the same by same, nearer by their summed distance and, at one distance, with fewer
+// written blocks skipped: where alignChildren and fingerprintAlignment pick up after a mismatch.
+func resync[T any](written, back []T, i, j int, same func(a, b T) bool) (int, int, bool) {
 	for distance := 1; distance <= 2*resyncWindow; distance++ {
 		for di := range distance + 1 {
 			dj := distance - di
 			if di > resyncWindow || dj > resyncWindow || i+di >= len(written) || j+dj >= len(back) {
 				continue
 			}
-			if readDifference(written[i+di], back[j+dj], ignore) == "" {
+			if same(written[i+di], back[j+dj]) {
 				return di, dj, true
 			}
 		}

@@ -49,7 +49,7 @@ type ranIn struct{ Name, Tree, Pkg string }
 // rows are left out of it.
 func missingRuns(mode string, trees []string, ran map[ranIn]bool) []string {
 	var missing []string
-	for _, test := range sectionNine {
+	for _, test := range plannedTests {
 		if mode == "baseline" && test.Kind == headOnly {
 			continue
 		}
@@ -459,7 +459,7 @@ func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
 		for key := range ran {
 			counted[key.Name] = true
 		}
-		fmt.Fprintf(w, "\noutcomes: %d runs, %d of the plan's tests and benchmarks, every outcome as the table holds it\n", len(runs), len(counted))
+		fmt.Fprintf(w, "\noutcomes: %d runs, %d tests and benchmarks, every outcome as the table holds it\n", len(runs), len(counted))
 		return nil
 	}
 	sort.Strings(problems)

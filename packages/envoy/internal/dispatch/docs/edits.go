@@ -1417,11 +1417,10 @@ type batchWrite struct {
 	prepared  bool
 	// Database-backed checks are collected inside speculation and run after it restores the
 	// document, before any later refusal or append.
-	tableChecks    []tableAnchorRead
-	tableOperation int
-	dropped        map[string]struct{}
-	dropAfter      *pmdoc.Node
-	by             dropper
+	tableAnchorChecks
+	dropped   map[string]struct{}
+	dropAfter *pmdoc.Node
+	by        dropper
 }
 
 func (w *batchWrite) prepareStored(from, now *pmdoc.Layout) error {
@@ -2161,11 +2160,6 @@ func sparseBatchTree(sparse *sparseBatch) *batchTree {
 	return &batchTree{node: sparse.doc, sparse: sparse}
 }
 
-// validatedBatchTree reuses the validation the caller already paid for.
-func validatedBatchTree(valid pmdoc.ValidDocument) *batchTree {
-	return &batchTree{node: valid.Node(), valid: valid, done: true}
-}
-
 // validated is the tree as a validated document. operation names the step that first needed it,
 // which pmdoc.ValidateDocument's refusal of a tree that is no document names; every edit path
 // hands this a document read off the live fork, so only a caller that does not refuses.
@@ -2522,12 +2516,20 @@ type tableAnchorRead struct {
 	marks     []pmdoc.MarkRef
 }
 
-func (w *batchWrite) collectTableAnchor(tree *batchTree, op model.EditOp) error {
-	operation := w.tableOperation
-	w.tableOperation++
+// tableAnchorChecks is the table anchor reads a batch collects as it reaches each table deletion
+// (collectTableAnchor), each beside the index of the operation that made it, for the database
+// checks that run once speculation restored the document.
+type tableAnchorChecks struct {
+	tableChecks    []tableAnchorRead
+	tableOperation int
+}
+
+func (c *tableAnchorChecks) collectTableAnchor(tree *batchTree, op model.EditOp) error {
+	operation := c.tableOperation
+	c.tableOperation++
 	snapshot, marks, table, err := tableAnchorCheck(tree, op)
 	if err == nil && table {
-		w.tableChecks = append(w.tableChecks, tableAnchorRead{operation: operation, snapshot: snapshot, marks: marks})
+		c.tableChecks = append(c.tableChecks, tableAnchorRead{operation: operation, snapshot: snapshot, marks: marks})
 	}
 	return err
 }
@@ -2615,7 +2617,7 @@ func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, 
 // transaction re-derives before it writes (verifyTableAnchors). An agent edit runs it over the
 // sparse document its blocks are read into (prevalidateLiveOperations).
 func (s *Service) prevalidateTableOperations(ctx context.Context, artifactID string, start *batchTree, ops []model.EditOp, before string) ([]tableAnchorSnapshot, error) {
-	checks := &batchWrite{}
+	checks := &tableAnchorChecks{}
 	_, batchErr := applyBatch(start, ops, checks.collectTableAnchor, before)
 	return s.checkTableAnchorReads(ctx, artifactID, checks.tableChecks, batchErr)
 }
@@ -2696,12 +2698,6 @@ func (s *Service) rejectUnindexedTableMarks(ctx context.Context, artifactID, axi
 	}
 	sort.Strings(missing)
 	return &ErrInvalidOp{Field: "index", Reason: fmt.Sprintf("%s index %d has unindexed anchor marks: %s", axis, index, strings.Join(missing, ", "))}
-}
-
-// verifyTableAnchorSnapshots is verifyTableAnchors over a tree read whole, which is how this
-// package's own tests hold the check (edits_test.go).
-func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots []tableAnchorSnapshot, before string) error {
-	return verifyTableAnchors(newBatchTree(tree), ops, snapshots, before)
 }
 
 // verifyTableAnchors re-derives each table deletion's marks over start, the document the write's

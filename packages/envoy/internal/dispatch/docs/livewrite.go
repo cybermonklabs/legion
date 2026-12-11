@@ -509,14 +509,8 @@ func (s *Service) awaitLiveWriter(ctx context.Context, artifactID string) error 
 // ran against. A caller that wants the window after the read alone takes the first call (onFirst
 // in the tests).
 func (s *Service) writeDocument(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
-	if write.finished {
-		return nil, errForkReleased
-	}
-	if !write.opened {
-		if err := s.readFork(ctx, write); err != nil {
-			return nil, err
-		}
-		write.opened = true
+	if err := s.openWrite(ctx, write); err != nil {
+		return nil, err
 	}
 	doc, err := s.operationDocument(ctx, write)
 	if err != nil {
@@ -537,6 +531,21 @@ func (s *Service) writeDocument(ctx context.Context, write *liveWrite) (*crdt.Do
 		s.checkRendering("fork", write)
 	}
 	return s.operationDocument(ctx, write)
+}
+
+// openWrite takes write's read point where it has none: the one read of the room or the store
+// its operations and its version all run against (readFork). A finished write is released.
+func (s *Service) openWrite(ctx context.Context, write *liveWrite) error {
+	if write.finished {
+		return errForkReleased
+	}
+	if !write.opened {
+		if err := s.readFork(ctx, write); err != nil {
+			return err
+		}
+		write.opened = true
+	}
+	return nil
 }
 
 // errForkReleased refuses a write to a document whose transaction's fork is gone and cannot be
@@ -828,7 +837,7 @@ func (s *Service) loadRendering(write *liveWrite) *layoutRendering {
 	}
 	var refused []int
 	write.private.GetXmlFragment(fragmentName).EachChild(func(index int, child crdt.XMLNode) bool {
-		if element, ok := child.(*crdt.YXmlElement); ok && pmdoc.TransactionReaderRefuses(element) {
+		if transactionRefused(child) {
 			refused = append(refused, index)
 		}
 		return true

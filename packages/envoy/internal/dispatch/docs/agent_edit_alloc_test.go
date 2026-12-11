@@ -210,7 +210,7 @@ func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
 		if listErr != nil {
 			t.Fatalf("list the document's rendered blocks: %v", listErr)
 		}
-		want, wantErr := editCostAnswer(t, editCostText(t, service, artifactID), ops...)
+		want, wantErr := editCostAnswer(t, documentText(t, service, artifactID), ops...)
 		if wantErr != nil {
 			t.Fatalf("this tree's own operations refused the footnote row's edit: %v", wantErr)
 		}
@@ -336,7 +336,7 @@ func TestAnEditsPointerCheckAllocatesInProportion(t *testing.T) {
 	for _, blocks := range []int{100, 10_000} {
 		service, artifactID := editCostRoom(t, editCostPointerDocument(blocks))
 		reference := editCostBlockReference(t, service, artifactID, "t-first")
-		held := editCostText(t, service, artifactID)
+		held := documentText(t, service, artifactID)
 		before, err := parseInput(held)
 		if err != nil {
 			t.Fatalf("parse the pointer row's document: %v", err)
@@ -421,7 +421,7 @@ func TestADecodableStatePastTheClockThresholdIsNotCopied(t *testing.T) {
 		t.Fatalf("the document's clocks sum to %d, want them past the %d one update decodes", clocks, maxUpdateItems)
 	}
 	state := len(crdt.EncodeStateAsUpdateV1(live, nil))
-	versions := editCostVersions(t, service, artifactID)
+	versions := latestVersionNumber(t, service, artifactID)
 	ops := []model.EditOp{{Op: "replace", Find: "Paragraph 4 holds", With: "Paragraph 4 firmly holds"}}
 
 	var outcome EditOutcome
@@ -435,8 +435,8 @@ func TestADecodableStatePastTheClockThresholdIsNotCopied(t *testing.T) {
 		failAsExpectedAtBase(t, "stored state copy", "a decodable state past the clock threshold",
 			"the edit allocated %d bytes, want less than half the %d bytes of the state it never copies", allocated, state)
 	}
-	if !outcome.Changed || editCostVersions(t, service, artifactID) != versions+1 {
-		t.Fatalf("the edit changed %t and left version %d, want it committed as a version of its own", outcome.Changed, editCostVersions(t, service, artifactID))
+	if !outcome.Changed || latestVersionNumber(t, service, artifactID) != versions+1 {
+		t.Fatalf("the edit changed %t and left version %d, want it committed as a version of its own", outcome.Changed, latestVersionNumber(t, service, artifactID))
 	}
 	work, held := readBlockWork(t, service)
 	if held && (len(work.Whole) != 0 || len(work.Loaded) != 0) {

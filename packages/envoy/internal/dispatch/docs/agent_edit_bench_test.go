@@ -138,22 +138,14 @@ func BenchmarkAgentEdit(b *testing.B) {
 
 // settleForBench runs the settlement of artifactID's room to its end, through the calls
 // settleCurrentGeneration makes and both trees have: the waits for the room's live updates to
-// reach its persistence and to land, and then the settlement at the room's current generation
-// (service_test.go:5180-5185, which takes a *testing.T a benchmark has none of). The waits are
-// bounded by agentEditSettleBound rather than by a room's idle signal, since a row that waits
-// longer than that is stuck; settleNow runs on the test's own goroutine through testwait, so a
-// settlement that never returns fails the row by name instead of hanging the binary.
-func settleForBench(tb testing.TB, service *Service, artifactID string) {
-	tb.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), agentEditSettleBound)
-	defer cancel()
-	if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
-		tb.Fatalf("wait for %s's live updates to reach persistence: %v", artifactID, err)
-	}
-	if err := service.waitForDurableAppends(ctx, artifactID); err != nil {
-		tb.Fatalf("wait for %s's appends to become durable: %v", artifactID, err)
-	}
-	testwait.Returns(tb, "the settlement of "+artifactID+" to end", func() { settleNow(service, artifactID) })
+// reach its persistence and to land (drainRoomAppends), and then the settlement at the room's
+// current generation (service_test.go:5180-5185, which takes a *testing.T a benchmark has none
+// of). settleNow runs on the test's own goroutine through testwait, so a settlement that never
+// returns fails the row by name instead of hanging the binary.
+func (f *agentEditFixture) settleForBench(b *testing.B, artifactID string) {
+	b.Helper()
+	f.drainRoomAppends(b, artifactID)
+	testwait.Returns(b, "the settlement of "+artifactID+" to end", func() { settleNow(f.service, artifactID) })
 }
 
 // baseLoadRendering is the whole read and the whole render a room's load makes of the document a
@@ -286,7 +278,7 @@ func (f *agentEditFixture) runEdit(b *testing.B, row agentEditRow) {
 		b.StartTimer()
 		switch {
 		case row.settle:
-			settleForBench(b, f.service, artifactID)
+			f.settleForBench(b, artifactID)
 		case row.room == behindRoom:
 			caughtUp += f.catchUpToHead(b, artifactID)
 			f.commitAgentEdit(b, artifactID, f.editedPhrase(), replacement)

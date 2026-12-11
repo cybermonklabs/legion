@@ -200,7 +200,7 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 		}
 	})
 
-	t.Run("R1's bounds over the captured rows", func(t *testing.T) {
+	t.Run("the allocation bounds over the captured rows", func(t *testing.T) {
 		t.Parallel()
 		rows, err := readBench(filepath.Join("testdata", "bench.json"))
 		if err != nil {
@@ -229,7 +229,7 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 			}
 		}
 		if readings[0].Bound != hundredKiBBound {
-			t.Fatalf("the 100 KiB bound reads %v, and R1's is %d", readings[0].Bound, hundredKiBBound)
+			t.Fatalf("the 100 KiB bound reads %v, and the bound is %d", readings[0].Bound, hundredKiBBound)
 		}
 		if want := readings[0].Figure + perMarkdownByte*(1048360-101112); readings[1].Bound != want {
 			t.Fatalf("the 1 MiB bound reads %v, and the 100 KiB figure plus four for each byte of the difference is %v", readings[1].Bound, want)
@@ -246,7 +246,7 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 			t.Fatalf("the bounds of the raised row: %v", err)
 		}
 		if past[0].Within {
-			t.Fatalf("a 100 KiB row of %v bytes is within R1's bound of %d", past[0].Figure, hundredKiBBound)
+			t.Fatalf("a 100 KiB row of %v bytes is within the bound of %d", past[0].Figure, hundredKiBBound)
 		}
 	})
 
@@ -273,7 +273,7 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 		}
 		readings, err := boundsOf(taken, []boundTarget{{benchRef{"BenchmarkSample", "warm"}, nil}})
 		if err == nil {
-			t.Fatalf("a row that reported no B/op was held to R1's bound all the same: %+v", readings)
+			t.Fatalf("a row that reported no B/op was held to the bound all the same: %+v", readings)
 		}
 		if want := "BenchmarkSample/size=100KiB/warm reported no B/op"; !strings.Contains(err.Error(), want) {
 			t.Fatalf("the refusal reads %v, and it does not name %q", err, want)
@@ -297,7 +297,7 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 		}
 		err = bench(io.Discard, "acceptance", out)
 		if err == nil {
-			t.Fatal("an acceptance run that measured the base alone passed R1's bounds")
+			t.Fatal("an acceptance run that measured the base alone passed the allocation bounds")
 		}
 		if want := "no benchmark row of the head tree"; !strings.Contains(err.Error(), want) {
 			t.Fatalf("the refusal reads %v, and it does not name %q", err, want)
@@ -310,7 +310,7 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 		// Every row run where its own row holds it: a head-only row at the head, every other row
 		// in both trees, each in the package its row names.
 		whole := map[ranIn]bool{}
-		for _, test := range sectionNine {
+		for _, test := range plannedTests {
 			whole[ranIn{Name: test.Name, Tree: "head", Pkg: test.Pkg}] = true
 			if test.Kind != headOnly {
 				whole[ranIn{Name: test.Name, Tree: "base", Pkg: test.Pkg}] = true

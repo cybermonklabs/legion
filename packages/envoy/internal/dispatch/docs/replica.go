@@ -805,9 +805,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 				hits++
 				edit = pmdoc.BlockChanged
 				old[index].id = blockIDOf(view, old[index].node)
-				if element, ok := old[index].node.(*crdt.YXmlElement); ok {
-					old[index].refusesTransaction = pmdoc.TransactionReaderRefuses(element)
-				}
+				old[index].refusesTransaction = transactionRefused(old[index].node)
 				note.touched = append(note.touched, touchedBlock{id: old[index].id, kind: blockTouchChanged})
 				scratch.reread = append(scratch.reread, index)
 			}
@@ -854,9 +852,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 			if _, hit := changed[node]; hit {
 				edit = pmdoc.BlockChanged
 				block.id = blockIDOf(view, node)
-				if element, ok := node.(*crdt.YXmlElement); ok {
-					block.refusesTransaction = pmdoc.TransactionReaderRefuses(element)
-				}
+				block.refusesTransaction = transactionRefused(node)
 				note.touched = append(note.touched, touchedBlock{id: block.id, kind: blockTouchChanged})
 				scratch.reread = append(scratch.reread, len(next))
 			}
@@ -864,10 +860,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 			next = append(next, block)
 			return true
 		}
-		block := roomBlock{node: node, id: blockIDOf(view, node)}
-		if element, ok := node.(*crdt.YXmlElement); ok {
-			block.refusesTransaction = pmdoc.TransactionReaderRefuses(element)
-		}
+		block := roomBlock{node: node, id: blockIDOf(view, node), refusesTransaction: transactionRefused(node)}
 		note.touched = append(note.touched, touchedBlock{id: block.id, kind: blockTouchInserted})
 		scratch.reread = append(scratch.reread, len(next))
 		scratch.runs = pmdoc.AppendBlockRun(scratch.runs, pmdoc.BlockInserted, 1)
@@ -884,14 +877,18 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 func appendChildBlocks(dst []roomBlock, view *crdt.ApplyView, fragment *crdt.YXmlFragment) []roomBlock {
 	fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
 		node, _ := child.(crdt.SharedType)
-		block := roomBlock{node: node, id: blockIDOf(view, node)}
-		if element, ok := node.(*crdt.YXmlElement); ok {
-			block.refusesTransaction = pmdoc.TransactionReaderRefuses(element)
-		}
+		block := roomBlock{node: node, id: blockIDOf(view, node), refusesTransaction: transactionRefused(node)}
 		dst = append(dst, block)
 		return true
 	})
 	return dst
+}
+
+// transactionRefused reports whether node, a top-level child of the document's fragment, is an
+// element the transaction reader refuses (pmdoc.TransactionReaderRefuses); no other node is.
+func transactionRefused(node any) bool {
+	element, ok := node.(*crdt.YXmlElement)
+	return ok && pmdoc.TransactionReaderRefuses(element)
 }
 
 // childBlocks is the fragment's children as blocks, with their ids and no ask ids, in the

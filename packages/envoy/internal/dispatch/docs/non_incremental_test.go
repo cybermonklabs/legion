@@ -1,10 +1,10 @@
 package docs
 
-// A layout no splice continues (the plan's section 19, the no-splice rule): one whose blocks'
-// parses define two labels that fold to one key, and one whose first block opens front matter its
-// own bytes leave open. Every commit that changes such a document's blocks renders it whole; a
-// browser commit that changes only the margin map changes no block, so the room answers it before
-// it would splice or render, as for any other document, and renders nothing.
+// A layout no splice continues (the no-splice rule): one whose blocks' parses define two labels
+// that fold to one key, and one whose first block opens front matter its own bytes leave open.
+// Every commit that changes such a document's blocks renders it whole; a browser commit that
+// changes only the margin map changes no block, so the room answers it before it would splice or
+// render, as for any other document, and renders nothing.
 //
 // This file is head only: it reads the room's retained rendering (residentRoom), which only the
 // head holds, so the edit-cost Job copies it onto no base tree (its copySkipped list).

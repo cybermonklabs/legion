@@ -2,7 +2,7 @@ package pmdoc
 
 import (
 	"fmt"
-	"reflect"
+	"maps"
 
 	"github.com/reearth/ygo/crdt"
 )
@@ -153,7 +153,7 @@ func (w *liveWalk) text(t *crdt.YXmlText) error {
 			switch {
 			case !w.runOpen:
 				copyYAttributes(w.runAttrs, w.current)
-			case attrsDirty && !sameYAttributes(w.current, w.runAttrs):
+			case attrsDirty && !sameYTextRunAttrs(w.current, w.runAttrs):
 				if err := w.closeRun(); err != nil {
 					return err
 				}
@@ -262,24 +262,7 @@ func (w *liveWalk) closeRun() error {
 // cloneYAttributes makes a map.
 func copyYAttributes(dst, src crdt.Attributes) {
 	clear(dst)
-	for key, value := range src {
-		dst[key] = value
-	}
-}
-
-// sameYAttributes reports whether two live attribute sets hold the same values, as
-// readUnsharedText compares a run's snapshot with the set a later string stands in: each value by
-// reflect.DeepEqual, so a NaN never matches itself and never joins two runs.
-func sameYAttributes(left, right crdt.Attributes) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for key, value := range left {
-		if other, ok := right[key]; !ok || !reflect.DeepEqual(value, other) {
-			return false
-		}
-	}
-	return true
+	maps.Copy(dst, src)
 }
 
 // markupOfYAttributes is the inline markup a text node carrying the live attribute set attrs has,

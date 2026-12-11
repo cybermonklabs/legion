@@ -17,7 +17,7 @@ import (
 
 // replayRow is one line of the file TestAgentEditsStoreTheBasesVersions writes to
 // AGENT_EDIT_REPLAY_OUT: one edit, what it stored and what it answered. The two trees write the
-// same columns, and the compare reads them all (the plan's section 9, edit_replay_test.go).
+// same columns, and the compare reads them all (internal/dispatch/docs/edit_replay_test.go).
 //
 //   - shape, edit, room: the corpus shape, the edit kind and warm or cold;
 //   - error: the refusal the edit answered, or the empty string where it answered none;
@@ -155,7 +155,7 @@ type column struct {
 // columnsOf is the row as the compare reads it, with every minted id renamed. The two token
 // digests are read as the digests of the renamed bytes: a digest of the bytes as they stand
 // differs between the trees wherever a minted id does, and checkDigests has already held each of
-// them to its own bytes (the plan's section 9, the round-95 decision's way A).
+// them to its own bytes.
 func columnsOf(row replayRow, names map[string]string) []column {
 	renamed := func(text string) string { return rename(names, text) }
 	digest := func(held, bytes string) string {

@@ -129,7 +129,7 @@ func (s *Service) operationDocument(ctx context.Context, write *liveWrite) (*crd
 		if !stands {
 			return nil, s.releaseLiveOperation(write, releaseAfterAbandon)
 		}
-		write.storedStateCause = "an abandoned operation"
+		write.storedStateCause = storedStateAbandoned
 		return s.writeStoredState(ctx, write)
 	}
 	if stands {
@@ -154,19 +154,19 @@ func (s *Service) operationDocument(ctx context.Context, write *liveWrite) (*crd
 	s.liveWrites.countStoredStatePath(counts)
 	var causes []string
 	if counts.parked > 0 {
-		causes = append(causes, "parked")
+		causes = append(causes, storedStateParked)
 	}
 	if counts.fragment > 0 {
-		causes = append(causes, "changed fragment")
+		causes = append(causes, storedStateChangedFragment)
 	}
 	if counts.margin > 0 {
-		causes = append(causes, "margin only")
+		causes = append(causes, storedStateMarginOnly)
 	}
 	write.storedStateCause = strings.Join(causes, ",")
 	if write.storedStateCause == "" {
-		write.storedStateCause = "room replaced"
+		write.storedStateCause = storedStateRoomReplaced
 		if gone != nil {
-			write.storedStateCause = "room gone"
+			write.storedStateCause = storedStateRoomGone
 		}
 	}
 	doc, err := s.writeStoredState(ctx, write)
@@ -178,6 +178,19 @@ func (s *Service) operationDocument(ctx context.Context, write *liveWrite) (*crd
 		"parked", counts.parked, "changed_fragment", counts.fragment, "margin_only", counts.margin)
 	return doc, nil
 }
+
+// The causes that send a live write to its stored state (operationDocument), which its log line
+// reports as stored_state_cause: an operation after an abandoned one, and otherwise each kind of
+// commit the room made since the read point, joined by commas, or, where it made none of those,
+// a room replaced since the read point or gone.
+const (
+	storedStateAbandoned       = "an abandoned operation"
+	storedStateParked          = "parked"
+	storedStateChangedFragment = "changed fragment"
+	storedStateMarginOnly      = "margin only"
+	storedStateRoomReplaced    = "room replaced"
+	storedStateRoomGone        = "room gone"
+)
 
 // blockWorkWriteState tags the decode of the write's stored state, which the recorder holds in
 // `loaded`.

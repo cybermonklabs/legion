@@ -105,7 +105,7 @@ func (s *Service) newSparseBatch(txn *crdt.Transaction, fragment *crdt.YXmlFragm
 	batch.doc = &pmdoc.Node{Type: "doc", Children: batch.stand}
 	s.countSparseBatchRead()
 	if layout.TransactionReaderRefused() {
-		done := wholeRenderAt("ReadUnshared", "refused content")
+		done := wholeRenderAt("ReadUnshared", wholeCauseRefusedContent)
 		countWholeRead("ReadUnshared")
 		err := batch.fillAll()
 		done()
@@ -433,32 +433,6 @@ func (b *sparseBatch) fillWritten(doc *pmdoc.Node) error {
 		}
 	}
 	return nil
-}
-
-// touchedBlockIDs is the id of each block of doc the batch changed or wrote - the blocks runs
-// names changed and inserted - which is the set the lost-write record reads the authored runs of
-// (recordInsertedText, pmdoc.AuthoredTextRuns): the blocks the write inserted into are among
-// them, and no untouched block is walked for them.
-func touchedBlockIDs(doc *pmdoc.Node, runs []pmdoc.BlockRun) map[string]struct{} {
-	touched := make(map[string]struct{})
-	index := 0
-	for _, run := range runs {
-		switch run.Edit {
-		case pmdoc.BlockDeleted:
-		case pmdoc.BlockKept:
-			index += run.Blocks
-		default:
-			for range run.Blocks {
-				if index >= 0 && index < len(doc.Children) {
-					if id := doc.Children[index].ID(); id != "" {
-						touched[id] = struct{}{}
-					}
-				}
-				index++
-			}
-		}
-	}
-	return touched
 }
 
 // streamWriteToken is the document token of the state write's transaction stands at: a streamed

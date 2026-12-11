@@ -153,7 +153,7 @@ func TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation(t *testing
 	if !markText(tree) {
 		t.Fatal("delete cell text missing")
 	}
-	err = verifyTableAnchorSnapshots(tree, []model.EditOp{op}, []tableAnchorSnapshot{snapshot}, "")
+	err = verifyTableAnchors(newBatchTree(tree), []model.EditOp{op}, []tableAnchorSnapshot{snapshot}, "")
 	var invalid *ErrInvalidOp
 	if !errors.As(err, &invalid) || invalid.Field != "index" || !strings.Contains(invalid.Reason, "changed during validation") {
 		t.Fatalf("table snapshot validation error = %v", err)

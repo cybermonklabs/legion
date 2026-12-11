@@ -842,7 +842,7 @@ func editWorkMarkedCheckApproved(t *testing.T) (*Service, string) {
 	t.Helper()
 	service, artifactID := editCostRoom(t, editCostChecksDocument(editWorkCheckApprovedParagraph, "", firstWords))
 	settleNow(service, artifactID)
-	approveStoredVersion(t, serviceStore(service), artifactID, editCostVersions(t, service, artifactID), "alice")
+	approveStoredVersion(t, serviceStore(service), artifactID, latestVersionNumber(t, service, artifactID), "alice")
 	browser, err := pmdoc.Parse(editCostChecksDocument(editWorkCheckBrowserParagraph, gainedMarks, firstWords))
 	if err != nil {
 		t.Fatalf("parse the browser's text: %v", err)
@@ -859,7 +859,7 @@ func editWorkApprovedUnderAnotherRenderer(markdown string) func(t *testing.T) (*
 		t.Helper()
 		service, artifactID := editCostRoom(t, markdown)
 		settleNow(service, artifactID)
-		approveStoredVersion(t, serviceStore(service), artifactID, editCostVersions(t, service, artifactID), "alice")
+		approveStoredVersion(t, serviceStore(service), artifactID, latestVersionNumber(t, service, artifactID), "alice")
 		stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion-1)
 		return service, artifactID
 	}
@@ -876,7 +876,7 @@ func editWorkApprovedBeforeTheLatest(markdown string) func(t *testing.T) (*Servi
 		t.Helper()
 		service, artifactID := editCostRoom(t, markdown)
 		settleNow(service, artifactID)
-		approved := editCostVersions(t, service, artifactID)
+		approved := latestVersionNumber(t, service, artifactID)
 		approveStoredVersion(t, serviceStore(service), artifactID, approved, "alice")
 		stampVersionRenderer(t, service, artifactID, approved, pmdoc.RendererVersion-1)
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -887,7 +887,7 @@ func editWorkApprovedBeforeTheLatest(markdown string) func(t *testing.T) (*Servi
 			return tree
 		})
 		settleNow(service, artifactID)
-		if latest := editCostVersions(t, service, artifactID); latest <= approved {
+		if latest := latestVersionNumber(t, service, artifactID); latest <= approved {
 			t.Fatalf("the document's latest version is %d, want one past the approved version %d", latest, approved)
 		}
 		closeDocumentRoom(t, service, artifactID)

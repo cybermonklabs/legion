@@ -1,12 +1,12 @@
 package pmdoc
 
-// The narrowed reading of R1's seventh case (verbatim_contained.go, the plan's section 19). The
-// writer rule of P7 marks every block holding text the renderer writes as it stands; the
-// narrowing asks one thing more of such a block before the layout flags it, which an agent edit's
-// splice declines: whether the block's own rendering, read at its place in the document with the
-// labels the blocks' parses define and together with the block that follows it, is refused, does
-// not read back as the block as written, or changes how the following block reads. The
-// document's last block has no follower and is read by itself.
+// The narrowed reading of verbatim text (verbatim_contained.go). The writer rule marks every
+// block holding text the renderer writes as it stands; the narrowing asks one thing more of such a
+// block before the layout flags it, which an agent edit's splice declines: whether the block's own
+// rendering, read at its place in the document with the labels the blocks' parses define and
+// together with the block that follows it, is refused, does not read back as the block as written,
+// or changes how the following block reads. The document's last block has no follower and is read
+// by itself.
 //
 // These are head-only tests: the narrowed rule is a function only the head has, so the file
 // compiles at the base and each test fails there naming the probe method it cannot find (section
@@ -17,11 +17,11 @@ package pmdoc
 //
 //   - NarrowedVerbatimBlocks(tree *Node) ([]int, bool, error): the top-level blocks of tree the
 //     narrowed flag marks, ascending, which are the blocks its layout flags; whether the labels
-//     the blocks' parses define hold two spellings the parser reads as one, which is R1's first
-//     case and marks no block; and the refusal of the render that reads them, which leaves a
-//     state of the measurement uncertain.
+//     the blocks' parses define hold two spellings the parser reads as one, which is a
+//     footnote-label case and marks no block; and the refusal of the render that reads them,
+//     which leaves a state of the measurement uncertain.
 //
-// Every probe value of the plan's section 19 has a row: each that reads back at its place is
+// Every probe value of the narrowed rule has a row: each that reads back at its place is
 // marked by the writer rule and by no narrowed flag, and each that does not is marked. Each
 // start of a block of HTML that outlives a blank line has a row of its own
 // (narrowedHTMLBlockStartRows), the rows of two labels that fold to one key answer folded, in
@@ -105,7 +105,7 @@ func TestNarrowedVerbatimBlocksMarksWhatDoesNotReadBack(t *testing.T) {
 	}
 }
 
-// narrowedRows are the probe values of the plan's section 19, each in the place its row names,
+// narrowedRows are the probe values of the narrowed rule, each in the place its row names,
 // and the rows of two labels the parser reads as one.
 func narrowedRows() []narrowedRow {
 	var rows []narrowedRow
@@ -121,7 +121,7 @@ func narrowedRows() []narrowedRow {
 	return append(rows, narrowedFrontMatterRows()...)
 }
 
-// narrowedProbe is one probe value of the plan's section 19 in the block that holds it, which a
+// narrowedProbe is one probe value of the narrowed rule in the block that holds it, which a
 // middle block, or any other place the schema admits, stands it in.
 type narrowedProbe struct {
 	what  string
@@ -418,7 +418,7 @@ type narrowedSoundness struct {
 // reads back at its place as written, and the layout's measure is MeasureDocument's; where the
 // whole parse refuses, ParseBlocks answers its refusal; and for an edit of each block, an agent
 // edit's splice and the room's equal the whole render where they splice, and the agent's declines
-// with the cause `verbatim text` where a block is marked, and with the cause of R1's first case
+// with the cause `verbatim text` where a block is marked, and with the footnote-label cause
 // where the labels fold. It answers the marked blocks, and false where tree does not render.
 func (s *narrowedSoundness) sound(t *testing.T, name string, tree *Node) ([]int, bool) {
 	t.Helper()
@@ -532,7 +532,7 @@ func renderingOfTree(tree *Node) (editCostRendering, error) {
 	return editCostRendering{markdown: markdown, offsets: offsets, layout: layout}, err
 }
 
-// narrowedWriter is one writer of R1's seventh case as the generated set of
+// narrowedWriter is one writer of verbatim text as the generated set of
 // TestTheNarrowedVerbatimRuleIsSound writes it: its probe values that read back at their place
 // and those that do not, and the node holding a value. A writer of inline text puts that node in
 // a paragraph's line of text; the code block language's node is the code block itself.
@@ -544,8 +544,8 @@ type narrowedWriter struct {
 }
 
 // narrowedWriters is the writers the generated set covers: inline html, a code span, a link's and
-// an image's title, and a code block's language, each with the probe values of the plan's
-// section 19.
+// an image's title, and a code block's language, each with the probe values of the narrowed
+// rule.
 func narrowedWriters() []narrowedWriter {
 	return []narrowedWriter{
 		{"inline html", true, []string{"<span>", "</span>", "<br/>", "<!-- c -->"}, []string{"~~~", "<!--", "<span\n\ntitle>"}, narrowedHTML},
@@ -576,7 +576,7 @@ type narrowedPlace struct {
 	declines    func(value string) bool
 }
 
-// narrowedPlaces is the places of the plan's section 19: the document's first block, a middle
+// narrowedPlaces is the places the narrowed rule is held in: the document's first block, a middle
 // block, its last block, a list item, a blockquote, a table cell, a heading, a footnote
 // definition and a typed block. A heading holds inline content alone and a table cell one
 // paragraph, so neither admits a code block. A marked heading does not read back at its place
@@ -617,7 +617,7 @@ func narrowedPlaces() []narrowedPlace {
 	}
 }
 
-// narrowedNextBlocks is the blocks of the plan's section 19 that follow the writer's block: a
+// narrowedNextBlocks is the blocks the narrowed rule is held before, after the writer's block: a
 // paragraph that calls `[^n]` and holds `[x]`, a bullet list, an ordered list, a rule, a fenced
 // code block, a typed block, a footnote definition, and no block (nil).
 func narrowedNextBlocks() []struct {
@@ -728,9 +728,9 @@ func narrowedGuardParagraph(lines int) *Node {
 	return paragraphOf(inline...)
 }
 
-// TestTheNarrowedVerbatimRuleIsSound holds the narrowed rule of R1's seventh case to the whole
-// parse and the whole render (the plan's section 19): it never splices where the whole render or
-// the whole read of the document differs from the splice. Over every shape of the corpus, and
+// TestTheNarrowedVerbatimRuleIsSound holds the narrowed rule of verbatim text to the whole parse
+// and the whole render: it never splices where the whole render or the whole read of the document
+// differs from the splice. Over every shape of the corpus, and
 // over a generated set - each writer, with each probe value, in each place the schema admits it,
 // before each next block - each document is held to narrowedSoundness.sound, and each generated
 // row's edit to the decision and cause it names before it runs; a pair the schema does not admit

@@ -199,13 +199,9 @@ func (s *splicer) measure(written *Node, start int) string {
 func (s *splicer) carry(old int, markdown string) {
 	index := int32(len(s.next.ends) - 1)
 	s.follow(old, markdown == "")
-	for s.atStored < len(s.l.stored) && s.l.stored[s.atStored].block < int32(old) {
-		s.atStored++
-	}
 	var stored blockStored
-	if s.atStored < len(s.l.stored) && s.l.stored[s.atStored].block == int32(old) {
-		stored = s.l.stored[s.atStored]
-		s.atStored++
+	if taken := takeBlock(s.l.stored, &s.atStored, func(record blockStored) int32 { return record.block }, old); len(taken) > 0 {
+		stored = taken[0]
 	}
 	if old < len(s.l.blocks) {
 		record := s.l.blocks[old]
@@ -228,35 +224,22 @@ func (s *splicer) carry(old int, markdown string) {
 	if labels := s.sourcesFrom(old); len(labels) > 0 {
 		s.next.sources = append(s.next.sources, blockLabels{block: index, labels: labels})
 	}
-	for s.atMarked < len(s.l.marked) && s.l.marked[s.atMarked].block < int32(old) {
-		s.atMarked++
-	}
-	if s.atMarked < len(s.l.marked) && s.l.marked[s.atMarked].block == int32(old) {
-		marked := blockMarked{block: index, node: s.l.marked[s.atMarked].node}
+	if taken := takeBlock(s.l.marked, &s.atMarked, func(record blockMarked) int32 { return record.block }, old); len(taken) > 0 {
+		marked := blockMarked{block: index, node: taken[0].node}
 		s.next.marked = append(s.next.marked, marked)
 		if (old == 0) != (index == 0) {
 			s.decide = append(s.decide, marked)
 		} else {
 			s.pending, s.pendingOld, s.pendingNode = int(index), old, marked.node
 		}
-		s.atMarked++
 	}
-	for s.atElements < len(s.l.uncreatable) && s.l.uncreatable[s.atElements].block < int32(old) {
-		s.atElements++
-	}
-	for s.atElements < len(s.l.uncreatable) && s.l.uncreatable[s.atElements].block == int32(old) {
-		elements := s.l.uncreatable[s.atElements]
+	for _, elements := range takeBlock(s.l.uncreatable, &s.atElements, func(record blockElements) int32 { return record.block }, old) {
 		s.next.uncreatable = append(s.next.uncreatable, blockElements{block: index, elements: elements.elements})
-		s.atElements++
 	}
 	s.carryScan(old, int(index), markdown)
 	s.carryApproval(old, int(index))
-	for s.atCarry < len(s.l.carryUnits) && s.l.carryUnits[s.atCarry].block < int32(old) {
-		s.atCarry++
-	}
-	if s.atCarry < len(s.l.carryUnits) && s.l.carryUnits[s.atCarry].block == int32(old) {
-		s.next.carryUnits = append(s.next.carryUnits, blockCarryUnit{block: index, unit: s.l.carryUnits[s.atCarry].unit})
-		s.atCarry++
+	if taken := takeBlock(s.l.carryUnits, &s.atCarry, func(record blockCarryUnit) int32 { return record.block }, old); len(taken) > 0 {
+		s.next.carryUnits = append(s.next.carryUnits, blockCarryUnit{block: index, unit: taken[0].unit})
 	}
 }
 
@@ -350,7 +333,7 @@ func (l *Layout) recordUncreatable(index int, block *Node) {
 	}
 	var held []Element
 	manifest.eachElement([]*Node{block}, func(element Element) bool {
-		if manifest.uncreatable[element] && !containsElement(held, element) {
+		if manifest.uncreatable[element] && !slices.Contains(held, element) {
 			held = append(held, element)
 		}
 		return true
@@ -358,15 +341,6 @@ func (l *Layout) recordUncreatable(index int, block *Node) {
 	if len(held) > 0 {
 		l.uncreatable = append(l.uncreatable, blockElements{block: int32(index), elements: held})
 	}
-}
-
-func containsElement(elements []Element, element Element) bool {
-	for _, held := range elements {
-		if held == element {
-			return true
-		}
-	}
-	return false
 }
 
 // FootnoteLabels is every footnote label the document l was recorded with defines, in document
@@ -385,24 +359,6 @@ func (l *Layout) FootnoteLabels() []string {
 		labels = append(labels, block.labels...)
 	}
 	return labels
-}
-
-// UncreatableElements is each element this build reads but cannot create that the blocks of l's
-// document other than those in touched hold, each once, in document order: what an operation's
-// own check asks of the blocks it does not read (refuseUncreatable). touched is ascending.
-func (l *Layout) UncreatableElements(touched []int) []Element {
-	var held []Element
-	for _, block := range l.uncreatable {
-		if containsIndex(touched, int(block.block)) {
-			continue
-		}
-		for _, element := range block.elements {
-			if !containsElement(held, element) {
-				held = append(held, element)
-			}
-		}
-	}
-	return held
 }
 
 // Tasks is the task items the document l was recorded with holds and the checked ones, the sums
@@ -457,17 +413,4 @@ func (l *Layout) Measure(markdown string) (weight, nodes, padding int, size Docu
 		size.Elements, size.Counted = weight, true
 	}
 	return weight, nodes, padding, size
-}
-
-// containsIndex reports whether indexes, ascending, holds index.
-func containsIndex(indexes []int, index int) bool {
-	for _, held := range indexes {
-		if held == index {
-			return true
-		}
-		if held > index {
-			return false
-		}
-	}
-	return false
 }

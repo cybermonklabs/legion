@@ -53,7 +53,7 @@ func stampedRowsAreAtTheCommit(t *testing.T, row string, tracked bool) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	highest := highestStoredVersion(t, service, artifactID)
+	highest := storedHead(t, service.store, artifactID)
 
 	var sampled time.Time
 	sample := func(at time.Time) { sampled = at }
@@ -143,16 +143,4 @@ func storedRowStamps(t *testing.T, service *Service, artifactID string, above in
 		t.Fatalf("read the stored updates' stamps: %v", err)
 	}
 	return stamps
-}
-
-// highestStoredVersion is the newest stored update's version, 0 for a document with none.
-func highestStoredVersion(t *testing.T, service *Service, artifactID string) int64 {
-	t.Helper()
-	var highest int64
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select coalesce(max(version), 0) from doc_updates where artifact_id = $1
-	`, artifactID).Scan(&highest); err != nil {
-		t.Fatalf("read the document's newest stored update: %v", err)
-	}
-	return highest
 }

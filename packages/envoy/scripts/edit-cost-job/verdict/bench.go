@@ -35,12 +35,12 @@ const (
 	markdownBytes = "markdown-bytes"
 )
 
-// hundredKiBBound is R1's first bound: the 100 KiB rows allocate at most 4,404,019 bytes (4.2 MiB,
-// Verification document v21's c-edit-cost).
+// hundredKiBBound is the first allocation bound: the 100 KiB rows allocate at most 4,404,019
+// bytes (4.2 MiB).
 const hundredKiBBound = 4404019
 
-// perMarkdownByte is R1's second bound: a 1 MiB row allocates at most the 100 KiB figure plus four
-// bytes for each byte by which the 1 MiB markdown is longer.
+// perMarkdownByte is the second allocation bound: a 1 MiB row allocates at most the 100 KiB
+// figure plus four bytes for each byte by which the 1 MiB markdown is longer.
 const perMarkdownByte = 4
 
 // benchSizes are the two fixtures, smaller first, as the bounds read them.
@@ -141,7 +141,7 @@ func median(values []float64) float64 {
 }
 
 // medians is each row's median metric over its runs. A row with another count of runs is refused:
-// a missing benchmark row is no evidence (the plan's section 10).
+// a missing benchmark row is no evidence.
 func medians(rows map[string][]benchSample, runs int) (map[string]map[string]float64, error) {
 	taken := make(map[string]map[string]float64, len(rows))
 	var wrong []string
@@ -181,9 +181,9 @@ func (r benchRef) key(size string) string {
 	return r.Bench + "/size=" + size + "/" + r.Row
 }
 
-// boundTarget is a row R1 bounds, with the rows whose medians come off it: a cold row pays for its
+// boundTarget is a bounded row, with the rows whose medians come off it: a cold row pays for its
 // fixture's load and render beside the edit, and a route row pays for the docs pair of its
-// fixture, measured on the same stored history (the plan's section 10).
+// fixture, measured on the same stored history.
 type boundTarget struct {
 	benchRef
 	Subtract []benchRef
@@ -194,7 +194,7 @@ const (
 	routeBench = "BenchmarkAgentEditRoute"
 )
 
-// boundTargets are the rows R1 bounds, in the order the table prints them.
+// boundTargets are the bounded rows, in the order the table prints them.
 var boundTargets = []boundTarget{
 	{benchRef{docsBench, "warm"}, nil},
 	{benchRef{docsBench, "warm-anchored"}, nil},
@@ -221,7 +221,7 @@ type boundReading struct {
 	Within   bool
 }
 
-// boundsOf reads each target at both sizes. The smaller fixture's bound is R1's 4,404,019 bytes;
+// boundsOf reads each target at both sizes. The smaller fixture's bound is 4,404,019 bytes;
 // the larger's is that row's own smaller figure plus four bytes for each byte by which the larger
 // markdown is longer.
 func boundsOf(taken map[string]map[string]float64, targets []boundTarget) ([]boundReading, error) {
@@ -229,8 +229,7 @@ func boundsOf(taken map[string]map[string]float64, targets []boundTarget) ([]bou
 	var missing []string
 	// A row the reading does not hold and a figure the row did not report are named apart: a run
 	// that took no -benchmem reports no B/op, and a figure read as a zero would be within every
-	// bound rather than failing the Job (the plan's section 10: a missing benchmark row is no
-	// evidence).
+	// bound rather than failing the Job, where a missing benchmark row is no evidence.
 	rowOf := func(ref benchRef, size string) (map[string]float64, bool) {
 		metrics, held := taken[ref.key(size)]
 		if !held {
@@ -288,7 +287,7 @@ func boundsOf(taken map[string]map[string]float64, targets []boundTarget) ([]bou
 	}
 	if len(missing) > 0 {
 		sort.Strings(missing)
-		return readings, fmt.Errorf("%d figures R1's bounds need are missing:\n  %s", len(missing), strings.Join(missing, "\n  "))
+		return readings, fmt.Errorf("%d figures the allocation bounds need are missing:\n  %s", len(missing), strings.Join(missing, "\n  "))
 	}
 	return readings, nil
 }
@@ -315,7 +314,7 @@ func benchMain(args []string) error {
 }
 
 // bench prints every benchmark row of every tree and, at the head of an acceptance run, holds the
-// rows R1 bounds to those bounds.
+// bounded rows to their allocation bounds.
 func bench(w io.Writer, mode, out string) error {
 	runs, err := readRuns(out)
 	if err != nil {
@@ -340,10 +339,10 @@ func bench(w io.Writer, mode, out string) error {
 	if len(byTree) == 0 {
 		return fmt.Errorf("the Job's runs hold no benchmark command: there is nothing to measure")
 	}
-	// R1's bounds are read at the head of an acceptance run, so an acceptance run whose head
-	// made no benchmark row measured no bound, and a pass of it would say the bounds held.
+	// The allocation bounds are read at the head of an acceptance run, so an acceptance run whose
+	// head made no benchmark row measured no bound, and a pass of it would say the bounds held.
 	if mode == "acceptance" && byTree["head"] == nil {
-		return fmt.Errorf("the acceptance run holds no benchmark row of the head tree, where R1's two bounds are measured")
+		return fmt.Errorf("the acceptance run holds no benchmark row of the head tree, where the two allocation bounds are measured")
 	}
 	for _, tree := range slices.Sorted(maps.Keys(byTree)) {
 		taken, err := medians(byTree[tree], benchRuns)
@@ -367,7 +366,7 @@ func bench(w io.Writer, mode, out string) error {
 			}
 		}
 		if len(past) > 0 {
-			return fmt.Errorf("%d rows are past R1's bounds:\n  %s", len(past), strings.Join(past, "\n  "))
+			return fmt.Errorf("%d rows are past the allocation bounds:\n  %s", len(past), strings.Join(past, "\n  "))
 		}
 	}
 	return nil
@@ -388,7 +387,7 @@ func printRows(w io.Writer, tree string, taken map[string]map[string]float64) {
 // printBounds prints each bounded row: what it allocated, what came off it, the figure the bound
 // holds and the bound itself.
 func printBounds(w io.Writer, readings []boundReading) {
-	fmt.Fprint(w, "\nR1's bounds at the head\n")
+	fmt.Fprint(w, "\nthe allocation bounds at the head\n")
 	table := tabwriter.NewWriter(w, 2, 8, 2, ' ', tabwriter.AlignRight)
 	fmt.Fprint(table, "row\tsize\tB/op\tless\tfigure\tbound\tverdict\t\n")
 	for _, reading := range readings {

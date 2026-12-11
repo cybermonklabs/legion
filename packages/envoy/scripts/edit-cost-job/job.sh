@@ -5,20 +5,20 @@
 #   job.sh render <baseline|acceptance> <base sha> <head sha>   prints the Job manifest to submit
 #   job.sh run    <baseline|acceptance> <base sha> <head sha>   what the Job's container runs
 #
-# The two modes (the plan's section 10):
+# The two modes:
 #
 #   baseline    the run of the tests-only commit before any production change. It runs the two
-#               benchmark commands and this issue's two-tree test commands, no command marked
-#               head only and none of the child publish-rule rows, and it holds no
-#               bound: nothing of production has changed, so each parity test passes in both trees
-#               and each new-behaviour test fails in both on the row the verdict's table names.
+#               benchmark commands and the two-tree test commands, no command marked head only
+#               and none of the child publish-rule rows, and it holds no bound: nothing of
+#               production has changed, so each parity test passes in both trees and each
+#               new-behaviour test fails in both on the row the verdict's table names.
 #   acceptance  every later run, the one that records the result at the head. It runs every
-#               command, and R1's two bounds are mandatory at the head.
+#               command, and the verdict's two allocation bounds are mandatory at the head.
 #
 # Both trees are fetched from the public repository by SHA, with no credential. Every file the head
-# ADDED that is a _test.go file or sits under a testdata/ directory, in the four packages this
-# issue touches, is copied onto the base tree, less the files copySkipped names by hand, which are
-# the unit tests of production code this pull request adds and are written to out/skipped.txt; a
+# ADDED that is a _test.go file or sits under a testdata/ directory, in the four packages
+# copyAdded names, is copied onto the base tree, less the files copySkipped names by hand, which
+# are the unit tests of production code the head adds and are written to out/skipped.txt; a
 # production file and a file the head only modified are not copied either, so a test helper the
 # head changed in place stays the base's at the base.
 #
@@ -53,9 +53,9 @@ if [ -n "${CHILD_BASE:-}" ] && [[ ! $CHILD_BASE =~ ^[0-9a-f]{40}$ ]]; then
 fi
 readonly short=${head:0:12}
 
-# Each command carries its own timeout: Go's own is ten minutes, and a package of this issue's
-# tests on a Postgres of its own runs longer than that, so the default would end the Job's
-# evidence rather than measure it.
+# Each command carries its own timeout: Go's own is ten minutes, and a package of these tests on a
+# Postgres of its own runs longer than that, so the default would end the Job's evidence rather
+# than measure it.
 readonly testTimeout=60m
 
 # The names of internal/dispatch/pmdoc/testdata/corpus that the write corpus driver accepts, by
@@ -81,9 +81,9 @@ readonly -a write_corpus_shapes=(
   overlapping-marks.md
 )
 
-# The files whose every `func Test` name makes $EXISTING_DOCS, $EXISTING_API and $EXISTING_PMDOC
-# (the plan's section 10): the tests c-same-answers names, and the splice's own, so each runs in
-# both trees. The alternation is taken from each tree's own copy of these files.
+# The files whose every `func Test` name makes $EXISTING_DOCS, $EXISTING_API and $EXISTING_PMDOC:
+# the existing tests whose answers must not change, and the splice's own, so each runs in both
+# trees. The alternation is taken from each tree's own copy of these files.
 readonly -a existing_docs_files=(
   internal/dispatch/docs/fork_reads_test.go
   internal/dispatch/docs/write_corpus_reads_test.go
@@ -111,7 +111,7 @@ readonly -a existing_docs_files=(
 readonly -a existing_api_files=(internal/dispatch/api/edit_read_back_test.go)
 readonly -a existing_pmdoc_files=(internal/dispatch/pmdoc/display_test.go internal/dispatch/pmdoc/layout_test.go)
 
-# The tests of this issue that each two-tree command runs, in the plan's own order.
+# The new tests each two-tree command runs, and the head-only tests, by package.
 readonly docs_new='TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks|TestAnEditsPointerCheckAllocatesInProportion|TestTheReadPointTakesItsStateVectorWithItsPosition|TestTheTailRuleTouchesNoYoungerRow|TestAGuardedEditRendersWholeAndSaysSo|TestARefusedOrRolledBackEditLeavesTheLiveRoomUnchanged|TestALaterOperationSeesTheEarlierOnes|TestALaterOperationOverABlockChangedSinceTheReadIsReleased|TestALaterStructuralOperationAfterAStructuralCommitIsReleased|TestABrowserEditOfAnotherBlockBetweenTwoOperationsLandsBesideThem|TestABrowserEditParkedBeforeTheWriteStaysOutOfItsVersion|TestAMarginOperationAfterABrowserCommitLands|TestAFreshReadFollowsAnAbandonBeforeAnyAppend|TestAReplacedRoomIsNotTheReadPoint|TestAFailedRoomRefusesTheWritesNextOperation|TestARefusalBeforeTheMutationAbandonsNothing|TestSuccessiveFormattedOperationsStoreTheBasesText|TestAConditionalTableEditReadsOnlyItsTable|TestAMixedConditionalBatchGivesTheBasesFirstError|TestTableDeletesCheckTheirAnchorsAsTheBaseDoes|TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck|TestAParkedBrowserEditBetweenTwoOperationsStaysOutOfTheVersion|TestALaterOperationOnTheWritesStoredStateSeesItsOwnText|TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened|TestTheGrowthWeighAnswersFromTheLayout|TestADecodableStatePastTheClockThresholdIsNotCopied|TestAStoredAskAttributeIsStrippedBySplice|TestTheAskWordingDigestMatchesAsTheWordingMatch|TestAnApprovalCarriesOverAnUntouchedMarkedCheck|TestAListItemSelectorEditsWithoutAWholeRead|TestARepeatedPhraseReadsOnlyTheChosenOccurrence|TestAnEarlierOperationsReadBackRefusalStands|TestARepeatedBlockIDIsJudgedOverTheWholeDocument|TestAMoveInPlaceIsNamedWithoutReadingUntouchedBlocks|TestEveryRouteThatOpensTwoLiveOperationsIsListed|TestAWindowCommitIsMeasuredOnTheStoredPrefix|TestAnEditsIndexWritesWhatTheWholeIndexWrites|TestAnEditsIndexAllocatesInProportion|TestAColdWritesLossVerdictLoadsNothingWhenTheHeadIsItsOwn|TestTheProseFixturesMeasureAsPlanned|TestABrowserEditOfAFootnoteDefinitionBetweenTwoOperationsLandsBesideThem|TestAFirstOperationThatChangesNothingKeepsTheRoomsUnstoredText'
 readonly docs_publish='TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState|TestAPublishThatReleasesAParkedEditIsClassifiedByItsState|TestEveryCommitIntoALiveRoomIsClassifiedOnce'
 readonly docs_head_only='TestTheLayoutsAddedBytesOnTheProseFixture|TestAgentEditsRecordNoWholeWork|TestARefusedContentDocumentTakesTheWholePath|TestEveryTextContentTypeHasAFlagRow|TestTheRecorderSeesAWholeRenderOnEveryPath|TestAnAgentEditLogsItsPath|TestAgentEditsTouchOnlyTheirBlocks|TestTheReadPointClockIsTheReadPointsWhenACommitFollows|TestARepeatedPhraseAllocatesNothingPerUnselectedMatch|TestAMarginCommitOnANonIncrementalLayoutRendersNothing|TestACarryReadsNoUntouchedBlock|TestTheBlockCarryEqualsTheWholeCarry|TestAnOwedIndexIsPaidInsideTheEditsTransaction|TestAnOwedIndexAboveTheWriteBoundIsReconciled'
@@ -214,15 +214,15 @@ fetch() {
 # code's own symbols, so a base tree holding it would not compile - and a base that does not
 # compile is no evidence. Head-only selectors run these files only in acceptance at the head.
 readonly -a copySkipped=(
-  # BlockIDCensus and its stamp, which the base's parse does not hold (section 6).
+  # BlockIDCensus and its stamp, which the base's parse does not hold.
   packages/envoy/internal/dispatch/pmdoc/block_id_census_test.go
-  # The sparse document's StandIn and the batch over it, which the base does not hold (section 6).
+  # The sparse document's StandIn and the batch over it, which the base does not hold.
   packages/envoy/internal/dispatch/pmdoc/sparse_test.go
-  # StreamDocumentToken and the anchor marks one streamed pass reads (section 6).
+  # StreamDocumentToken and the anchor marks one streamed pass reads.
   packages/envoy/internal/dispatch/pmdoc/stream_marks_test.go
   # The service's liveWrites counters, which the base has no stored-state path to count.
   packages/envoy/internal/dispatch/docs/live_write_paths_test.go
-  # This issue's head-only index rows: refs.DeriveBlockIndex and the service's version index.
+  # The head-only index, carry, read-back and refusal rows, whose symbols the base does not hold.
   packages/envoy/internal/dispatch/docs/index_alloc_head_test.go
   packages/envoy/internal/dispatch/pmdoc/block_carry_test.go
   packages/envoy/internal/dispatch/pmdoc/block_readback_stored_test.go
@@ -231,8 +231,6 @@ readonly -a copySkipped=(
   packages/envoy/internal/dispatch/docs/approval_carry_stream_test.go
   packages/envoy/internal/dispatch/docs/correctness_hooks_test.go
   packages/envoy/internal/dispatch/docs/non_incremental_test.go
-  # refs is outside copyAdded's four-package allowlist; keep its head-only seam explicit.
-  packages/envoy/internal/dispatch/refs/block_derive_test.go
 )
 
 # skipCopy answers whether copySkipped names this path.
@@ -245,11 +243,12 @@ skipCopy() {
 }
 
 # copyAdded copies onto the base tree every file the head added that is a test file or a fixture of
-# the four packages this issue touches, less the files copySkipped names: never a production file,
-# and never a file the head only modified.
+# the four packages its first case names, less the files copySkipped names: never a production
+# file, and never a file the head only modified. The head commit comes from the head tree already
+# fetched, so the base tree makes no second network fetch.
 copyAdded() {
   local path copied=0 skipped=0
-  git -C "$SRC/base" fetch -q --depth 1 origin "$head"
+  git -C "$SRC/base" fetch -q --depth 1 "file://$SRC/head" "$head"
   git -C "$SRC/base" diff --name-only --diff-filter=A "$base" "$head" > "$OUT/added.txt"
   while IFS= read -r path; do
     case "$path" in
@@ -332,7 +331,7 @@ runOne() {
       ;;
   esac
   local file="$tree-$name.json" stderr="$tree-$name.stderr" status=0 started=$SECONDS
-  local -a arguments=(-p=1 -json -count=1 -run "$runPattern")
+  local -a arguments=(-json -count=1 -run "$runPattern")
   if [ -n "$benchPattern" ]; then
     arguments+=(-bench "$benchPattern" -benchmem -benchtime=6x -count=6)
   fi
@@ -351,7 +350,7 @@ runOne() {
   put "$OUT/rc.txt"
 }
 
-# runTree runs every command of one tree, in the plan's own order.
+# runTree runs every command of one tree: the benchmarks first, then each test command.
 runTree() {
   local tree=$1
   local dir="$SRC/$tree/packages/envoy" corpus
@@ -372,7 +371,7 @@ runTree() {
   # read as a failed test.
   local compiled=0 pkg
   for pkg in ./internal/dispatch/docs/ ./internal/dispatch/pmdoc/ ./internal/dispatch/api/ ./cmd/dispatch/; do
-    (cd "$dir" && go test "${tags[@]}" -p=1 -count=1 -run '^$' "$pkg") >> "$OUT/$tree-compile.txt" 2>&1 || compiled=$?
+    (cd "$dir" && go test "${tags[@]}" -count=1 -run '^$' "$pkg") >> "$OUT/$tree-compile.txt" 2>&1 || compiled=$?
   done
   say "$tree compile exit=$compiled"
   put "$OUT/$tree-compile.txt"
@@ -394,9 +393,9 @@ runTree() {
   runOne "$tree" pmdoc-new ./internal/dispatch/pmdoc/ "^($pmdoc_new)\$" '' base,head both -timeout "$testTimeout"
   runOne "$tree" pmdoc-existing ./internal/dispatch/pmdoc/ "^($existingPmdoc)\$" '' base,head both -timeout "$testTimeout"
   runOne "$tree" docs-head-only ./internal/dispatch/docs/ "^($docs_head_only)\$" '' head acceptance -timeout "$testTimeout"
-  # Section 6's row, in both trees: the base's named failure and the head's pass.
+  # The commit-stamp row, in both trees: the base's named failure and the head's pass.
   runOne "$tree" docs-commit-stamp ./internal/dispatch/docs/ '^TestALiveWritesRowsAreStampedAtTheCommit$' '' base,head both -timeout "$testTimeout"
-  # c-same-answers' folded-prefix row, in both trees, the same way.
+  # The folded-prefix row, in both trees, the same way.
   runOne "$tree" docs-folded-prefix ./internal/dispatch/docs/ '^TestAWindowClassWhosePrefixWasFoldedStandsAsObserved$' '' base,head both -timeout "$testTimeout"
   runOne "$tree" docs-trees-at-versions ./internal/dispatch/docs/ '^TestTreesAtVersionsRenderEachVersionsMarkdown$' '' head acceptance -timeout "$testTimeout"
   runOne "$tree" pmdoc-head-only ./internal/dispatch/pmdoc/ "^($pmdoc_head_only)\$" '' head acceptance -timeout "$testTimeout"
@@ -410,7 +409,7 @@ runTree() {
     runOne head c-cached-render ./internal/dispatch/docs/ '^(TestAResidentRoomRendersOncePerVersion|TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry|TestAResidentReadAfterACommitTakesNoRenderingOfTheVersionBefore|TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond|TestConcurrentFirstReadsOfOneVersionShareOneBuild|TestBlockPathVisitsInProportionToItsPath)$' '' head acceptance -timeout "$testTimeout"
     runOne head c-linear-walk-items ./internal/dispatch/pmdoc/ '^TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems$' '' head acceptance -timeout "$testTimeout"
     local status=0
-    (cd "$dir" && go test "${tags[@]}" -p=1 -run '^$' -fuzz '^FuzzParseBlocksDetectsEveryRefusal$' -fuzztime "${FUZZTIME:-10m}" ./internal/dispatch/pmdoc/) > "$OUT/head-pmdoc-fuzz.txt" 2>&1 || status=$?
+    (cd "$dir" && go test "${tags[@]}" -run '^$' -fuzz '^FuzzParseBlocksDetectsEveryRefusal$' -fuzztime "${FUZZTIME:-10m}" ./internal/dispatch/pmdoc/) > "$OUT/head-pmdoc-fuzz.txt" 2>&1 || status=$?
     say "head pmdoc-fuzz exit=$status"
     put "$OUT/head-pmdoc-fuzz.txt"
     [ "$status" = 0 ] || extraFailed=1
@@ -423,7 +422,7 @@ runChildLinear() {
   local tree=$1 dir="$SRC/$1/packages/envoy" status=0
   (
     cd "$dir"
-    go test "${tags[@]}" -p=1 -count=1 -json -run '^$' -bench '^BenchmarkUpdateReplacingEveryOtherBlock$' -benchmem -benchtime=50x -count=10 ./internal/dispatch/pmdoc/
+    go test "${tags[@]}" -count=1 -json -run '^$' -bench '^BenchmarkUpdateReplacingEveryOtherBlock$' -benchmem -benchtime=50x -count=10 ./internal/dispatch/pmdoc/
   ) > "$OUT/$tree-c-linear-walk.json" 2>&1 || status=$?
   say "$tree c-linear-walk exit=$status"
   put "$OUT/$tree-c-linear-walk.json"
@@ -432,7 +431,7 @@ runChildLinear() {
     status=0
     (
       cd "$dir"
-      go test "${tags[@]}" -p=1 -count=1 -json -run '^TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems$' ./internal/dispatch/pmdoc/
+      go test "${tags[@]}" -count=1 -json -run '^TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems$' ./internal/dispatch/pmdoc/
     ) > "$OUT/child-base-c-linear-walk-items.json" 2>&1 || status=$?
     say "child-base c-linear-walk-items exit=$status"
     put "$OUT/child-base-c-linear-walk-items.json"
@@ -456,6 +455,8 @@ put "$OUT/added.txt"
 if [ -f "$OUT/copied.txt" ]; then put "$OUT/copied.txt"; fi
 if [ -f "$OUT/skipped.txt" ]; then put "$OUT/skipped.txt"; fi
 
+# Every go command below runs on one processor (GOMAXPROCS=1) with a small heap target (GOGC=20),
+# and builds and tests one package at a time (GOFLAGS' -p=1), so no command repeats -p=1.
 export GOGC=20 GOMAXPROCS=1
 export GOFLAGS="${GOFLAGS:-} -p=1"
 say "go $(cd "$SRC/head/packages/envoy" && go version)"
@@ -490,7 +491,7 @@ fi
 # The verdicts. Each runs whatever the one before it found, so one Job posts every answer, and the
 # Job fails where any of them did.
 verdict="$WORK/verdict"
-(cd "$SRC/head/packages/envoy" && go build -p=1 -o "$verdict" ./scripts/edit-cost-job/verdict)
+(cd "$SRC/head/packages/envoy" && go build -o "$verdict" ./scripts/edit-cost-job/verdict)
 failed=$extraFailed
 judge() {
   local name=$1

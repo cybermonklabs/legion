@@ -28,8 +28,8 @@ fixtures, not stored here.
 
 ## The captures
 
-`edit-id-route-200.txt`, the first line of this capture (the plan's section 18 read the window
-with the same filter):
+`edit-id-route-200.txt`, the first line of this capture, whose filter selects the `POST` lines of
+every edit route:
 
 ```
 gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch" AND textPayload:"msg=\"dispatch: request\" method=POST route=" AND textPayload:"/edits path=" AND timestamp>="2026-11-30T04:59:00Z" AND timestamp<"2026-11-30T05:00:00Z"' --project=<gcp-project> --limit=5 --format='value(textPayload)'

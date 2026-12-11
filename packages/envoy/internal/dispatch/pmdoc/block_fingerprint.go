@@ -246,7 +246,7 @@ func fingerprintAlignment(written, back []storedFingerprint, aside bool) (pairs 
 			i, j = i+1, j+1
 			continue
 		}
-		di, dj, found := fingerprintResync(written, back, i, j, aside)
+		di, dj, found := resync(written, back, i, j, func(a, b storedFingerprint) bool { return a.equal(b, aside) })
 		if !found {
 			break
 		}
@@ -270,19 +270,4 @@ func fingerprintAlignment(written, back []storedFingerprint, aside bool) (pairs 
 		}
 	}
 	return pairs, unpaired
-}
-
-func fingerprintResync(written, back []storedFingerprint, i, j int, aside bool) (int, int, bool) {
-	for distance := 1; distance <= 2*resyncWindow; distance++ {
-		for di := range distance + 1 {
-			dj := distance - di
-			if di > resyncWindow || dj > resyncWindow || i+di >= len(written) || j+dj >= len(back) {
-				continue
-			}
-			if written[i+di].equal(back[j+dj], aside) {
-				return di, dj, true
-			}
-		}
-	}
-	return 0, 0, false
 }

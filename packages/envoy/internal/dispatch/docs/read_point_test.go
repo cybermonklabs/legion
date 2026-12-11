@@ -167,7 +167,7 @@ func TestALaterOperationOverABlockChangedSinceTheReadIsReleased(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			service, artifactID := readPointWarmService(t, readPointProse)
-			versions := readPointVersions(t, service, artifactID)
+			versions := latestVersionNumber(t, service, artifactID)
 
 			err := joinedWrite(service, func(ctx context.Context) error {
 				if err := readPointApply(ctx, service, artifactID,
@@ -187,11 +187,11 @@ func TestALaterOperationOverABlockChangedSinceTheReadIsReleased(t *testing.T) {
 			})
 			readPointRequireReleased(t, "the release of a later operation", row.name, err)
 
-			if now := readPointVersions(t, service, artifactID); now != versions {
+			if now := latestVersionNumber(t, service, artifactID); now != versions {
 				t.Errorf("the released write left version %d, want the document still at %d", now, versions)
 			}
 			readPointNotCredited(t, service, artifactID)
-			live := readPointLiveText(t, service, artifactID)
+			live := documentText(t, service, artifactID)
 			if !strings.Contains(live, row.with) {
 				t.Errorf("the room renders\n%s\nwant the browser's edit %q in it", live, row.with)
 			}
@@ -218,7 +218,7 @@ func TestALaterOperationOverABlockChangedSinceTheReadIsReleased(t *testing.T) {
 func TestALaterStructuralOperationAfterAStructuralCommitIsReleased(t *testing.T) {
 	t.Parallel()
 	service, artifactID := readPointWarmService(t, readPointProse)
-	versions := readPointVersions(t, service, artifactID)
+	versions := latestVersionNumber(t, service, artifactID)
 
 	err := joinedWrite(service, func(ctx context.Context) error {
 		if err := readPointApply(ctx, service, artifactID,
@@ -235,11 +235,11 @@ func TestALaterStructuralOperationAfterAStructuralCommitIsReleased(t *testing.T)
 	})
 	readPointRequireReleased(t, "the release of a later operation", "a structural commit between two structural operations", err)
 
-	if now := readPointVersions(t, service, artifactID); now != versions {
+	if now := latestVersionNumber(t, service, artifactID); now != versions {
 		t.Errorf("the released write left version %d, want the document still at %d", now, versions)
 	}
 	readPointNotCredited(t, service, artifactID)
-	live := readPointLiveText(t, service, artifactID)
+	live := documentText(t, service, artifactID)
 	if !strings.Contains(live, "Echo paragraph the browser typed") {
 		t.Errorf("the room renders\n%s\nwant the browser's inserted paragraph in it", live)
 	}
@@ -312,7 +312,7 @@ func TestABrowserEditOfAnotherBlockBetweenTwoOperationsLandsBesideThem(t *testin
 			if row.outOfVersion != "" && strings.Contains(markdown, row.outOfVersion) {
 				t.Errorf("the write's version renders\n%s\nwant nothing of the browser's commit in it", markdown)
 			}
-			live := readPointLiveText(t, service, artifactID)
+			live := documentText(t, service, artifactID)
 			for _, want := range []string{"Alpha paragraph now holds", "Bravo paragraph now holds", row.inRoom} {
 				if !strings.Contains(live, want) {
 					t.Errorf("the room renders\n%s\nwant %q in it: both writers' edits land", live, want)
@@ -366,7 +366,7 @@ func TestABrowserEditOfAFootnoteDefinitionBetweenTwoOperationsLandsBesideThem(t 
 	if strings.Contains(markdown, "the note the browser has rewritten") {
 		t.Errorf("the write's version renders\n%s\nwant none of the browser's later text in it", markdown)
 	}
-	live := readPointLiveText(t, service, artifactID)
+	live := documentText(t, service, artifactID)
 	if !strings.Contains(live, "the note the browser has rewritten") || !strings.Contains(live, "a call [^n] the edit has rewritten") {
 		t.Errorf("the room renders\n%s\nwant both writers' edits in it", live)
 	}
@@ -484,7 +484,7 @@ func TestABrowserEditParkedBeforeTheWriteStaysOutOfItsVersion(t *testing.T) {
 				if pending := service.srv.GetDoc(artifactID).PendingStats(); pending.Items != 0 || pending.DeleteRanges != 0 {
 					t.Fatalf("the room still parks %+v once the write published, so its publish released nothing", pending)
 				}
-				row.landed(t, readPointLiveText(t, service, artifactID), markdown)
+				row.landed(t, documentText(t, service, artifactID), markdown)
 			})
 		}
 	}
@@ -698,7 +698,7 @@ func TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened(t *testing.T) 
 			service, artifactID := readPointService(t, readPointProse)
 			closeDocumentRoom(t, service, artifactID)
 			state := readPointStoredState(t, service, artifactID)
-			versions := readPointVersions(t, service, artifactID)
+			versions := latestVersionNumber(t, service, artifactID)
 
 			var version int
 			var updates [][]byte
@@ -731,7 +731,7 @@ func TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened(t *testing.T) 
 
 			if row.released {
 				readPointRequireReleased(t, "the release of a cold write's later operation", row.name, err)
-				if now := readPointVersions(t, service, artifactID); now != versions {
+				if now := latestVersionNumber(t, service, artifactID); now != versions {
 					t.Errorf("the released write left version %d, want the document still at %d", now, versions)
 				}
 				readPointNotCredited(t, service, artifactID)
@@ -745,7 +745,7 @@ func TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened(t *testing.T) 
 					t.Errorf("the write's version renders\n%s\nwant nothing of the browser's commit in it", markdown)
 				}
 			}
-			live := readPointLiveText(t, service, artifactID)
+			live := documentText(t, service, artifactID)
 			for _, want := range row.holds {
 				if !strings.Contains(live, want) {
 					t.Errorf("the room renders\n%s\nwant %q in it", live, want)
@@ -1093,7 +1093,7 @@ func TestAParkedBrowserEditBetweenTwoOperationsStaysOutOfTheVersion(t *testing.T
 			if pending := room.PendingStats(); pending.Items != 0 {
 				t.Fatalf("the room still parks %+v once its dependency arrived", pending)
 			}
-			live := readPointLiveText(t, service, artifactID)
+			live := documentText(t, service, artifactID)
 			for _, want := range []string{
 				"[the browser's first words]", "[the browser's parked words]",
 				"Alpha paragraph now holds", "Bravo paragraph now holds",
@@ -1245,7 +1245,7 @@ func TestAConditionalTableEditReadsOnlyItsTable(t *testing.T) {
 		readPointAnchoredComment(t, service, artifactID, "00000000-0000-4000-8000-000000000031", "first", false)
 		tableID := readPointBlockOfType(t, service, artifactID, "table")
 		before := readPointMarkdown(t, service, artifactID)
-		versions := readPointVersions(t, service, artifactID)
+		versions := latestVersionNumber(t, service, artifactID)
 
 		err := joinedWrite(service, func(ctx context.Context) error {
 			_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "delete_row", Block: tableID, Index: []byte("1")}},
@@ -1256,7 +1256,7 @@ func TestAConditionalTableEditReadsOnlyItsTable(t *testing.T) {
 		if now := readPointMarkdown(t, service, artifactID); now != before {
 			t.Errorf("the refused delete left the document\n%s\nwant it as it stood\n%s", now, before)
 		}
-		if now := readPointVersions(t, service, artifactID); now != versions {
+		if now := latestVersionNumber(t, service, artifactID); now != versions {
 			t.Errorf("the refused delete left version %d, want the document still at %d", now, versions)
 		}
 	})
@@ -1272,7 +1272,7 @@ func TestAConditionalTableEditReadsOnlyItsTable(t *testing.T) {
 		closeDocumentRoom(t, service, artifactID)
 		tableID := readPointBlockOfType(t, service, artifactID, "table")
 		precondition := &model.EditPrecondition{Document: readPointStoredToken(t, service, artifactID)}
-		versions := readPointVersions(t, service, artifactID)
+		versions := latestVersionNumber(t, service, artifactID)
 		wrapper.during = func() {
 			readPointLoadRoom(t, service, artifactID)
 			editAsPeer(t, service, artifactID, replaceRun("Charlie paragraph holds", "Charlie paragraph as the browser holds"))
@@ -1291,10 +1291,10 @@ func TestAConditionalTableEditReadsOnlyItsTable(t *testing.T) {
 		if !errors.As(err, &stale) {
 			t.Fatalf("the edit answered %v, want the precondition's refusal once the room that opened held another document", err)
 		}
-		if now := readPointVersions(t, service, artifactID); now != versions {
+		if now := latestVersionNumber(t, service, artifactID); now != versions {
 			t.Errorf("the refused edit left version %d, want the document still at %d", now, versions)
 		}
-		if live := readPointLiveText(t, service, artifactID); !strings.Contains(live, "| first |") {
+		if live := documentText(t, service, artifactID); !strings.Contains(live, "| first |") {
 			t.Errorf("the room renders\n%s\nwant the row the refused delete named still in it", live)
 		}
 	})
@@ -1378,7 +1378,7 @@ func TestAMixedConditionalBatchGivesTheBasesFirstError(t *testing.T) {
 					closeDocumentRoom(t, service, artifactID)
 				}
 				before := readPointMarkdown(t, service, artifactID)
-				versions := readPointVersions(t, service, artifactID)
+				versions := latestVersionNumber(t, service, artifactID)
 
 				err := joinedWrite(service, func(ctx context.Context) error {
 					_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{
@@ -1403,7 +1403,7 @@ func TestAMixedConditionalBatchGivesTheBasesFirstError(t *testing.T) {
 				if now := readPointMarkdown(t, service, artifactID); now != before {
 					t.Errorf("the refused batch left the document\n%s\nwant it as it stood\n%s", now, before)
 				}
-				if now := readPointVersions(t, service, artifactID); now != versions {
+				if now := latestVersionNumber(t, service, artifactID); now != versions {
 					t.Errorf("the refused batch left version %d, want the document still at %d", now, versions)
 				}
 			})
@@ -1428,7 +1428,7 @@ func TestTableDeletesCheckTheirAnchorsAsTheBaseDoes(t *testing.T) {
 		readPointAnchoredComment(t, service, artifactID, "00000000-0000-4000-8000-000000000051", "first", true)
 		readPointAnchoredComment(t, service, artifactID, "00000000-0000-4000-8000-000000000052", "second", false)
 		tableID := readPointBlockOfType(t, service, artifactID, "table")
-		versions := readPointVersions(t, service, artifactID)
+		versions := latestVersionNumber(t, service, artifactID)
 
 		var second error
 		err := joinedWrite(service, func(ctx context.Context) error {
@@ -1441,10 +1441,10 @@ func TestTableDeletesCheckTheirAnchorsAsTheBaseDoes(t *testing.T) {
 			return second
 		})
 		readPointRequireActiveAnchorRefusal(t, "the second delete, of what was row 2", err)
-		if now := readPointVersions(t, service, artifactID); now != versions {
+		if now := latestVersionNumber(t, service, artifactID); now != versions {
 			t.Errorf("the refused write left version %d, want the document still at %d", now, versions)
 		}
-		if live := readPointLiveText(t, service, artifactID); !strings.Contains(live, "| first |") || !strings.Contains(live, "| second |") {
+		if live := documentText(t, service, artifactID); !strings.Contains(live, "| first |") || !strings.Contains(live, "| second |") {
 			t.Errorf("the room renders\n%s\nwant both rows still in it: the write was refused whole", live)
 		}
 	})
@@ -1572,7 +1572,7 @@ func TestAReplacedRoomIsNotTheReadPoint(t *testing.T) {
 			// with an update still to store would wait there for that lock.
 			editAsPeer(t, service, artifactID, replaceRun("Delta paragraph holds", "Delta paragraph as the browser holds"))
 			waitForLandedAppends(t, service, artifactID)
-			versions := readPointVersions(t, service, artifactID)
+			versions := latestVersionNumber(t, service, artifactID)
 			at, err := service.CommitPositionForTest(artifactID)
 			if err != nil {
 				t.Fatalf("read the room's commit position: %v", err)
@@ -1614,7 +1614,7 @@ func TestAReplacedRoomIsNotTheReadPoint(t *testing.T) {
 
 			if row.released {
 				readPointRequireReleased(t, "the release of an operation after the room was replaced", row.name, writeErr)
-				if now := readPointVersions(t, service, artifactID); now != versions {
+				if now := latestVersionNumber(t, service, artifactID); now != versions {
 					t.Errorf("the released write left version %d, want the document still at %d", now, versions)
 				}
 				readPointNotCredited(t, service, artifactID)
@@ -1671,7 +1671,7 @@ func TestAFailedRoomRefusesTheWritesNextOperation(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			service, artifactID := readPointWarmService(t, readPointProse)
-			versions := readPointVersions(t, service, artifactID)
+			versions := latestVersionNumber(t, service, artifactID)
 			stale := readPointStoredToken(t, service, artifactID)
 
 			err := joinedWrite(service, func(ctx context.Context) error {
@@ -1705,7 +1705,7 @@ func TestAFailedRoomRefusesTheWritesNextOperation(t *testing.T) {
 			} else if !errors.Is(err, ErrServiceUnavailable) {
 				t.Fatalf("the second operation answered %v, want the failed room's refusal, which the route serves as 503", err)
 			}
-			if now := readPointVersions(t, service, artifactID); now != versions {
+			if now := latestVersionNumber(t, service, artifactID); now != versions {
 				t.Errorf("the refused write left version %d, want the document still at %d", now, versions)
 			}
 			recovery, cancel := context.WithTimeout(context.Background(), recoveryBound)
@@ -1713,7 +1713,7 @@ func TestAFailedRoomRefusesTheWritesNextOperation(t *testing.T) {
 			if err := service.awaitRoomRecovery(recovery, artifactID); err != nil {
 				t.Fatalf("wait for the failed room's recovery once the write rolled back: %v", err)
 			}
-			if live := readPointLiveText(t, service, artifactID); strings.Contains(live, "Alpha paragraph now holds") {
+			if live := documentText(t, service, artifactID); strings.Contains(live, "Alpha paragraph now holds") {
 				t.Errorf("the recovered room renders\n%s\nwant nothing of the rolled-back write", live)
 			}
 		})
@@ -1915,7 +1915,7 @@ func TestAMarginOperationAfterABrowserCommitLands(t *testing.T) {
 		t.Fatalf("the margin operation after the browser's commit: %v", err)
 	}
 
-	live := readPointLiveText(t, service, artifactID)
+	live := documentText(t, service, artifactID)
 	for _, want := range []string{"Alpha paragraph now holds", "Charlie paragraph as the browser holds"} {
 		if !strings.Contains(live, want) {
 			t.Errorf("the room renders\n%s\nwant %q in it", live, want)

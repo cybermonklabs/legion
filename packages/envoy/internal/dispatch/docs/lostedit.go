@@ -74,21 +74,9 @@ func newLossCheck(client crdt.ClientID, since uint64, blocks []map[string]struct
 	return &lossCheck{client: client, since: since, blocks: blocks, inserted: claimed}
 }
 
-// authoredClock is the clock the calling transaction's write to artifactID has reached on doc,
-// which is the line between the text its next update inserts and everything it wrote before.
-// It reads the document's state vector, which takes the document lock, so callers take it before
-// they open their Yjs transaction.
-func authoredClock(ctx context.Context, artifactID string, doc *crdt.Doc) uint64 {
-	live := joinedLiveWrite(ctx, artifactID)
-	if live == nil || doc == nil {
-		return 0
-	}
-	return doc.StateVector()[live.clientID]
-}
-
 // recordInsertedText runs write, the Yjs update one batch of operations makes, and records on the
 // calling transaction's live write what that update inserted and where. since is the clock that
-// write had reached beforehand (authoredClock, taken outside the Yjs transaction), and suggestion
+// write had reached beforehand (the transaction's state vector at authoredClient), and suggestion
 // names the accepted comment when the write is an accept rather than a batch, which has one
 // implicit operation. Outside a transaction there is no fork and no window: the mutation reaches
 // the room inside its own apply, with no later merge to survive, so there is nothing to record.

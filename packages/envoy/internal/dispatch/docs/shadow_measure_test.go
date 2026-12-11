@@ -68,7 +68,7 @@ func twoWindowCommits(t *testing.T) {
 	service, artifactID := threeParagraphService(t)
 	service.addConnection(artifactID, 1, storedOrderBob)
 	defer service.removeConnection(artifactID, 1)
-	above := highestStoredVersion(t, service, artifactID)
+	above := storedHead(t, service.store, artifactID)
 	service.afterLiveCommit = onFirst(artifactID, func() {
 		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
 		editAsPeer(t, service, artifactID, replaceRun("Third.", "Third, bob."))
@@ -125,7 +125,7 @@ func aFlushThatRollsBackAndIsRetried(t *testing.T) {
 	service, artifactID, entered, release := heldAppendService(t)
 	service.addConnection(artifactID, 1, storedOrderBob)
 	defer service.removeConnection(artifactID, 1)
-	above := highestStoredVersion(t, service, artifactID)
+	above := storedHead(t, service.store, artifactID)
 	removeSecondUnderBob(t, service, artifactID, &service.afterLiveCommit)
 	awaitHeldAppend(t, entered)
 
@@ -151,7 +151,7 @@ func aFlushThatRollsBackAndIsRetried(t *testing.T) {
 func aColdRoomLoadingInTheWindow(t *testing.T) {
 	service, artifactID := storedOrderService(t)
 	closeDocumentRoom(t, service, artifactID)
-	above := highestStoredVersion(t, service, artifactID)
+	above := storedHead(t, service.store, artifactID)
 	opened := false
 	service.afterForkRead = func(room string) {
 		if room != artifactID || opened || service.srv.GetDoc(artifactID) != nil {
@@ -185,7 +185,7 @@ func theReviewersSequence(t *testing.T) {
 	settleCurrentGeneration(t, service, artifactID)
 	service.addConnection(artifactID, 1, storedOrderBob)
 	defer service.removeConnection(artifactID, 1)
-	above := highestStoredVersion(t, service, artifactID)
+	above := storedHead(t, service.store, artifactID)
 	service.afterLiveCommit = onFirst(artifactID, func() {
 		editAsPeer(t, service, artifactID, withoutTopLevelBlocks("C.", "D."))
 		editAsPeer(t, service, artifactID, replaceRun("A.", "A, bob."))
@@ -210,7 +210,7 @@ func aStoredBrowserParagraphEditedInTheWindow(t *testing.T) {
 	service, artifactID, entered, release := heldAppendService(t)
 	service.addConnection(artifactID, 1, storedOrderBob)
 	defer service.removeConnection(artifactID, 1)
-	above := highestStoredVersion(t, service, artifactID)
+	above := storedHead(t, service.store, artifactID)
 	editAsPeer(t, service, artifactID, appendBlocks(t, "Bob's paragraph.\n"))
 	awaitHeldAppend(t, entered)
 	service.afterLiveCommit = onFirst(artifactID, func() {
@@ -265,7 +265,7 @@ func theTailRuleInTheWindow(t *testing.T) {
 	service, artifactID := storedOrderService(t)
 	service.addConnection(artifactID, 1, storedOrderBob)
 	defer service.removeConnection(artifactID, 1)
-	above := highestStoredVersion(t, service, artifactID)
+	above := storedHead(t, service.store, artifactID)
 	service.afterLiveCommit = onFirst(artifactID, func() {
 		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
 		versioned, isPg := service.persistence.(*PgVersioned)
@@ -312,7 +312,7 @@ func aBackfillRowAboveTheWritesRows(t *testing.T) {
 			t.Errorf("the block-id backfill above the write's rows = %+v, want a stamped row", report)
 			return
 		}
-		backfilled = highestStoredVersion(t, service, artifactID)
+		backfilled = storedHead(t, service.store, artifactID)
 		ageUpdateVersions(t, service.store, artifactID, time.Hour, backfilled)
 		if _, err := NewPgVersioned(service.store).compactRoom(boundedContext(t, 30*time.Second), artifactID, tailRule, true); err != nil {
 			t.Errorf("run the production tail rule above the write's rows: %v", err)
@@ -358,7 +358,7 @@ func aTransactionThatOutlastsTheTail(t *testing.T) {
 	settleCurrentGeneration(t, service, artifactID)
 	service.addConnection(artifactID, 1, storedOrderBob)
 	defer service.removeConnection(artifactID, 1)
-	above := highestStoredVersion(t, service, artifactID)
+	above := storedHead(t, service.store, artifactID)
 	service.afterLiveCommit = onFirst(artifactID, func() {
 		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
 		if _, err := NewPgVersioned(service.store).compactRoom(boundedContext(t, 30*time.Second), artifactID, tailRule, true); err != nil {
@@ -417,7 +417,7 @@ func aDeletedMiddleParagraphEditedInTheWindow(t *testing.T) {
 	service, artifactID := threeParagraphService(t)
 	service.addConnection(artifactID, 1, storedOrderBob)
 	defer service.removeConnection(artifactID, 1)
-	above := highestStoredVersion(t, service, artifactID)
+	above := storedHead(t, service.store, artifactID)
 	service.afterLiveCommit = onFirst(artifactID, func() {
 		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
 	})
@@ -472,7 +472,7 @@ func anAbandonedOperationInTheWindow(t *testing.T) {
 	service, artifactID := storedOrderService(t)
 	service.addConnection(artifactID, 1, storedOrderBob)
 	defer service.removeConnection(artifactID, 1)
-	above := highestStoredVersion(t, service, artifactID)
+	above := storedHead(t, service.store, artifactID)
 	service.afterLiveCommit = onFirst(artifactID, func() {
 		editAsPeer(t, service, artifactID, retypeBlockID("First.", "bob-retyped-first"))
 	})
@@ -515,7 +515,7 @@ func parkedAgainstTheWrite(t *testing.T, park func(t *testing.T, service *Servic
 	service, artifactID := storedOrderService(t)
 	service.addConnection(artifactID, 1, storedOrderBob)
 	defer service.removeConnection(artifactID, 1)
-	above := highestStoredVersion(t, service, artifactID)
+	above := storedHead(t, service.store, artifactID)
 	service.afterLiveCommit = onFirst(artifactID, func() {
 		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
 	})

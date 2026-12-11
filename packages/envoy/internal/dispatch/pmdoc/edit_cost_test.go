@@ -1929,10 +1929,9 @@ func spannedTable(colspan, rowspan, rows int, text string) *Node {
 }
 
 // verbatimShape is a document holding text the renderer writes as it stands that does not read
-// back at its place, next to the block an edit changes: the seventh case of the spec's R1 (the
-// plan's P7), one row for each shape rounds 71 to 79 named. roomDeclines says the document's
-// first block opens front matter its own bytes leave open, which no splice continues, the room's
-// included (the plan's section 19, the no-splice rule).
+// back at its place, next to the block an edit changes: one row for each verbatim-text shape.
+// roomDeclines says the document's first block opens front matter its own bytes leave open, which
+// no splice continues, the room's included (the no-splice rule).
 type verbatimShape struct {
 	name         string
 	doc          *Node
@@ -1967,7 +1966,7 @@ func verbatimShapes(t testing.TB) []verbatimShape {
 	}
 }
 
-// readBackShapes is a document holding each probe value of the plan's section 19 that reads back
+// readBackShapes is a document holding each probe value of the narrowed rule that reads back
 // at its place, between two plain paragraphs, the last of which an edit changes: the writer rule
 // marks the probe's block and the narrowed rule clears it, so the agent edit splices. Among them
 // the row `a link whose title is ~note`, a one-line title, which the writer rule alone declined.
@@ -2083,9 +2082,9 @@ func narrowedPredecessorRows(t testing.TB, add func(name string, doc *Node, chan
 	add("predecessor: a paragraph appended after a trailing marked block", trailing, newBlockChanger(trailing, "inserted", "a paragraph appended").keep(2).insert(appended).done(), true)
 }
 
-// wantVerbatimCause and wantLabelCause are the causes AgentSplice names for R1's seventh case and
-// for its first, a footnote label added or removed or two labels the parser reads as one, as this
-// file spells them, so it compiles in a tree that names neither.
+// wantVerbatimCause and wantLabelCause are the causes AgentSplice names for verbatim text and for
+// a footnote label added or removed or two labels the parser reads as one, as this file spells
+// them, so it compiles in a tree that names neither.
 const (
 	wantVerbatimCause = "verbatim text"
 	wantLabelCause    = "a footnote label added or removed"
@@ -2164,7 +2163,7 @@ func spliceDecisionRows(t testing.TB) []spliceDecisionRow {
 	for _, shape := range verbatimShapes(t) {
 		add("verbatim: "+shape.name, shape.doc, editedAt(t, shape.doc, shape.edited), false).cause = wantVerbatimCause
 	}
-	// The narrowed rule (the plan's section 19): each probe value that reads back at its place
+	// The narrowed rule: each probe value that reads back at its place
 	// splices, with no decline cause; each start of a block of HTML that outlives a blank line
 	// declines where a line opens it and splices where it is closed mid-line; the labels a block's
 	// parse defines; and the block before an edited, inserted or deleted block.
@@ -2244,12 +2243,12 @@ func TestSpliceEqualsTheWholeRender(t *testing.T) {
 	}
 }
 
-// TestTheSpliceDecidesAsPlanned holds P7's decisions: each positive row splices, rendering exactly
-// the neighbours it names and reading none it names unread, and each negative row declines, a
-// verbatim-text row with the cause "verbatim text": one or more for each of the seven cases of the
-// spec's R1. At the base the stand-in is the base's own Layout.Splice, which declines a table that
-// already charged span cells (layout_test.go's G6 row "a block that charged spans"), so the first
-// row fails there.
+// TestTheSpliceDecidesAsPlanned holds the agent edit's splice decisions: each positive row
+// splices, rendering exactly the neighbours it names and reading none it names unread, and each
+// negative row declines, a verbatim-text row with the cause "verbatim text": one or more for each
+// case the splice declines for. At the base the stand-in is the base's own Layout.Splice, which
+// declines a table that already charged span cells (layout_test.go's G6 row "a block that charged
+// spans"), so the first row fails there.
 func TestTheSpliceDecidesAsPlanned(t *testing.T) {
 	t.Parallel()
 	agentSplice := primitive(t, editCostProbe(t), "AgentSplice", wholeAgentSplice)
@@ -2304,7 +2303,7 @@ func TestTheSpliceDecidesAsPlanned(t *testing.T) {
 // block next to each verbatim shape: the base's guards G0 to G8 read no inline HTML, title or code
 // span, so each row splices, and its markdown, layout and offsets equal an independent whole render
 // of the edited document, in both trees. The three shapes whose first block opens front matter its
-// own bytes leave open are the plan's section 19 no-splice rule: no splice continues such a
+// own bytes leave open are the no-splice rule: no splice continues such a
 // document, the room's included, so the room renders it whole; the base splices them, and each
 // fails there through the EDITCOST-EXPECTED marker naming its row.
 //
@@ -2360,7 +2359,7 @@ func checkRoomCommit(t *testing.T, row string, doc *Node, change blockChange, de
 	}
 }
 
-// roomCommitRow is one room commit of the plan's section 19 no-splice rule: the change to doc
+// roomCommitRow is one room commit of the no-splice rule: the change to doc
 // and whether the room's splice declines it.
 type roomCommitRow struct {
 	name     string
@@ -3827,8 +3826,8 @@ const (
 )
 
 // verbatimProbes is the values the inventory writes into field: a line break followed by
-// line-start block syntax, a value starting with each fence character, the two of spec v16's
-// seventh case that a fence the renderer chooses meets (a backtick before a line break and a
+// line-start block syntax, a value starting with each fence character, the two verbatim-text
+// values that a fence the renderer chooses meets (a backtick before a line break and a
 // tilde run, and a tilde before a backtick), and, for a text field, a URL-shaped value, which
 // the bare-URL path takes only where the whole value is one.
 func verbatimProbes(field verbatimField) []string {
@@ -4097,7 +4096,7 @@ func verbatimLeak(field verbatimField, value string) string {
 // flags its block by or held with the reason the renderer's own syntax holds a probe in; it fails
 // on a field with no row, on a field that leaks with no flagged row, and on a held row whose
 // probe leaks, and each flagged row's rule is held to the flag the layout writes. Under the
-// narrowed rule (the plan's section 19) each flagged row's leaking probe makes an agent edit of
+// narrowed rule each flagged row's leaking probe makes an agent edit of
 // the paragraph after its block decline with the cause `verbatim text`, and where the writer has a
 // probe that reads back (verbatimReadBackProbes) that probe's edit splices. It runs at the head
 // alone: the flag is the head's.
@@ -4177,7 +4176,7 @@ func TestEveryVerbatimWriterIsFlagged(t *testing.T) {
 }
 
 // verbatimReadBackBlocks is, for each flagged writer that has one, a block holding each probe
-// value that reads back at its place, which the narrowed rule clears (the plan's section 19): a
+// value that reads back at its place, which the narrowed rule clears: a
 // mid-line inline html tag, a code span across lines, a link's and an image's one-line title
 // starting with a fence character and a link title across lines, and a code block language
 // starting with a tilde; and the first front-matter node's closed front matter, which the writer

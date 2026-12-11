@@ -126,7 +126,7 @@ func readPointColdCatchUpRow(t *testing.T, loadsBehind, targeted bool) {
 	// The read point the write will take: the store at the head, which the write's own cold fork
 	// reads through the same Load the row arms below for the room alone.
 	state := readPointStoredState(t, service, artifactID)
-	versions := readPointVersions(t, service, artifactID)
+	versions := latestVersionNumber(t, service, artifactID)
 	if !loadsBehind && !roomBehind(t, service, artifactID) {
 		t.Fatal("the room stands at the head after the other process's row, so the write would not fork the store")
 	}
@@ -183,7 +183,7 @@ func readPointColdCatchUpRow(t *testing.T, loadsBehind, targeted bool) {
 		readPointRequireReleased(t, "the release of a cold write's later operation",
 			"a counted catch-up of the second operation's target", err)
 		readPointCountsRelease(t, service, "a counted catch-up")
-		if now := readPointVersions(t, service, artifactID); now != versions {
+		if now := latestVersionNumber(t, service, artifactID); now != versions {
 			t.Errorf("the released write left version %d, want the document still at %d", now, versions)
 		}
 		readPointNotCredited(t, service, artifactID)
@@ -197,7 +197,7 @@ func readPointColdCatchUpRow(t *testing.T, loadsBehind, targeted bool) {
 	if !strings.Contains(markdown, readPointOtherProcessText) {
 		t.Errorf("the write's version renders\n%s\nwant the other process's row, which the write read from the store, in it", markdown)
 	}
-	live := readPointLiveText(t, service, artifactID)
+	live := documentText(t, service, artifactID)
 	for _, want := range []string{readPointOtherProcessText, "Alpha paragraph now holds", "Bravo paragraph now holds"} {
 		if !strings.Contains(live, want) {
 			t.Errorf("the room renders\n%s\nwant %q in it", live, want)
@@ -348,7 +348,7 @@ func readPointAbandonDrainedParkRow(t *testing.T) {
 	if !strings.Contains(stored, inserted) {
 		t.Errorf("the stored document renders\n%s\nwant the first operation's words in it, as at the base", stored)
 	}
-	t.Logf("the room renders\n%s", readPointLiveText(t, service, artifactID))
+	t.Logf("the room renders\n%s", documentText(t, service, artifactID))
 }
 
 // readPointAbandonParkedDependencyRow is the row whose browser edit is still parked through the
@@ -464,7 +464,7 @@ func readPointAbandonRotatedClientRow(t *testing.T) {
 	if authored == opened {
 		t.Errorf("the write still authors as %d after its abandon replay, want the client that replay takes (rebuildFork)", opened)
 	}
-	live := readPointLiveText(t, service, artifactID)
+	live := documentText(t, service, artifactID)
 	if !strings.Contains(live, inserted) {
 		t.Errorf("the room renders\n%s\nwant the insertion the write made after its rebuild: the parked delete names the old author's clocks", live)
 	}

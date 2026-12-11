@@ -104,9 +104,9 @@ func blockStandIns(markdown string, keys FootnoteLabelKeys) string {
 }
 
 // sourceLabelsAt is the labels the footnote definitions of markdown, the bytes a render wrote for
-// one top-level block, define read at the block's place (first saying it opens the document,
-// where front matter is recognised), at any depth, each as its source bytes spell it
-// (sourceFootnoteLabels). Whether a line is a definition does not depend on any other
+// one top-level block or for the whole document, define read at their place (first saying they
+// open the document, where front matter is recognised), at any depth, each as its source bytes
+// spell it (sourceFootnoteLabels). Whether a line is a definition does not depend on any other
 // definition, so the bytes are read alone, by goldmark's parse and on the read-back budget,
 // which stops at no element count: a definition after the growth guard's stop is found too, and
 // so is one in bytes conversion would refuse. Bytes holding no `[^` define none and are not read.

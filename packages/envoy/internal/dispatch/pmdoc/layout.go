@@ -53,8 +53,8 @@ type Layout struct {
 	// parses define none holds none.
 	sources []blockLabels
 	// folded says two of those labels spell one key two ways (foldedLabels), where a block read
-	// alone can resolve a call otherwise than the whole parse: R1's first case, which no splice
-	// takes (finish).
+	// alone can resolve a call otherwise than the whole parse: a footnote-label case, which no
+	// splice takes (finish).
 	folded bool
 	// marked is, for each top-level block the writer rule marks (VerbatimTextCause) but a
 	// front-matter node, the block as written, in document order: the node a splice decides
@@ -431,9 +431,12 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 	return append(runs, BlockRun{Edit: edit, Blocks: blocks})
 }
 
-// The cause of each decline, as spec v16's R1 names the case it renders a document whole for.
-// Every decline of AgentSplice answers one, which the agent edit's write path logs.
+// The cause of each decline: the case an agent edit renders its document whole for. Every decline
+// of AgentSplice answers one, which the agent edit's write path logs.
 const (
+	// causeRefusedContent: the document holds content the transaction reader refuses
+	// (TransactionReaderRefused), which an agent edit's splice declines.
+	causeRefusedContent = "refused content"
 	// causeNotSpliceable: the rendering, the offsets or the change is not one a splice
 	// continues (G0, G1).
 	causeNotSpliceable = "the rendering is not one a splice continues"
@@ -518,7 +521,7 @@ const (
 //     every document holding such text. A new first block that opens front matter its own bytes
 //     leave open declines, rendered or kept, since such a document is not incremental (finish).
 //
-// The narrowed flag of R1's seventh case (blockVerbatimText) is decided again for each block the
+// The narrowed flag of verbatim text (blockVerbatimText) is decided again for each block the
 // writer rule marks that the splice renders, for each kept one whose place as the first the
 // change changed, and for each kept one whose following block the change changed (splicer.follow),
 // from its rendering read together with its new follower (declinesAt); every other kept block
@@ -562,8 +565,8 @@ func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 // flags a block (blockVerbatimText: text the renderer writes as it stands that does not read back
 // at its place, the narrowed rule of VerbatimTextCause) renders whole, with the cause "verbatim
 // text", and one whose blocks' parses define two labels that fold to one key (folded) renders
-// whole with the cause of a footnote label added or removed, R1's first case. A room's commit
-// calls Splice, which records the flag and splices beside a flagged block as it always has.
+// whole with the cause of a footnote label added or removed. A room's commit calls Splice, which
+// records the flag and splices beside a flagged block as it always has.
 func (l *Layout) AgentSplice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool, string, []int) {
 	return l.spliceRendering(markdown, offsets, runs, read, true)
 }
@@ -606,7 +609,7 @@ func (l *Layout) spliceRendering(markdown string, offsets []BlockOffset, runs []
 func (l *Layout) spliceDecision(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error), agent, summed bool) (*splicedRendering, bool, string) {
 	if agent {
 		if l.TransactionReaderRefused() {
-			return nil, false, "refused content"
+			return nil, false, causeRefusedContent
 		}
 		if cause := l.verbatimCause(); cause != "" {
 			return nil, false, cause
@@ -997,10 +1000,10 @@ func (l *Layout) labelsFrom(at, index int) ([]string, int) {
 // held, and the one block that moved is the one read. A rule the change makes the document's
 // first declines (G3), and so does a front-matter node it makes first that its own bytes do not
 // close (G9: such a document is not incremental, finish); an agent edit's splice declines the
-// block whose flag the move sets, the seventh case of spec v16's R1 (G9, splicer.keepRun). The
-// block's own parse at its new place, from its bytes in markdown, l's rendering, must define the
-// labels it defined at its old one (G4): front matter first hides the definitions its lines make
-// anywhere else.
+// block whose flag the move sets, as it declines every block holding verbatim text (G9,
+// splicer.keepRun). The block's own parse at its new place, from its bytes in markdown, l's
+// rendering, must define the labels it defined at its old one (G4): front matter first hides the
+// definitions its lines make anywhere else.
 func (l *Layout) movedFlags(markdown string, read func(index int) (*Node, error), old, index int) (movedFirstBlock, string) {
 	block, err := read(index)
 	if err != nil || block == nil {
@@ -1185,6 +1188,20 @@ func (s *splicer) sourcesFrom(old int) []string {
 		return s.l.sources[s.atSources].labels
 	}
 	return nil
+}
+
+// takeBlock is the records of old block old, read through the cursor at: it passes the records
+// of every block before old, answers old's own and leaves at past them. records are in block
+// order, the order a splice carries its kept blocks in.
+func takeBlock[T any](records []T, at *int, block func(T) int32, old int) []T {
+	for *at < len(records) && block(records[*at]) < int32(old) {
+		*at++
+	}
+	from := *at
+	for *at < len(records) && block(records[*at]) == int32(old) {
+		*at++
+	}
+	return records[from:*at]
 }
 
 // touchedBlock is one block a splice renders: the node read for it, that node as the renderer

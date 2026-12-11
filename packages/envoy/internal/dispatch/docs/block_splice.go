@@ -20,9 +20,14 @@ import (
 
 // wholeCauseNoRendering marks the whole render an operation makes where nothing vouches for a
 // rendering of the state it started from: a room whose own render failed holds no layout, so
-// there is nothing to splice into (the plan's P2, "Where the rendering state holds no layout at
-// all").
+// there is nothing to splice into.
 const wholeCauseNoRendering = "no rendering"
+
+// wholeCauseRefusedContent marks the whole read a batch makes of a document holding content the
+// transaction reader refuses (pmdoc.Layout.TransactionReaderRefused): the batch reads every block
+// through ReadUnshared before it starts (sparseBatch.fillAll), and the splice declines with the
+// same cause.
+const wholeCauseRefusedContent = "refused content"
 
 // wholeCauseAbandonReplay marks the whole render an operation makes where an abandon's replay
 // dropped the rendering the write held: the read point held pending work, which that replay

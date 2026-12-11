@@ -179,7 +179,7 @@ func storedTreesVersion(t *testing.T, service *Service, artifactID string, ops [
 	}); err != nil {
 		t.Fatalf("write a version of the document: %v", err)
 	}
-	number := editCostVersions(t, service, artifactID)
+	number := latestVersionNumber(t, service, artifactID)
 	if number == 0 {
 		t.Fatal("the document has no version after the write that should have written one")
 	}

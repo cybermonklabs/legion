@@ -1282,11 +1282,7 @@ func (m *agentEditMeasurement) report(out io.Writer) int {
 
 	fmt.Fprintf(out, "%s: agent edits=%d flagged=%d not_flagged=%d uncertain=%d\n", agentEditShareLabel,
 		agentEdits, flagged, notFlagged, uncertain)
-	counted := make([]string, 0, agentEditReasons)
-	for reason, name := range agentEditReasonNames {
-		counted = append(counted, fmt.Sprintf("%s=%d", name, reasons[reason]))
-	}
-	fmt.Fprintf(out, "%s: uncertain %s\n", agentEditShareLabel, strings.Join(counted, " "))
+	fmt.Fprintf(out, "%s: uncertain %s\n", agentEditShareLabel, agentEditCounts(agentEditReasonNames[:], reasons[:]))
 	fmt.Fprintf(out, "%s: share low=%.2f high=%.2f\n", agentEditShareLabel, low, high)
 	for _, cause := range causeOrder {
 		fmt.Fprintf(out, "%s: cause %q flagged=%d\n", agentEditShareLabel, cause, causes[cause])
@@ -1396,11 +1392,7 @@ func (m *agentEditMeasurement) reportNarrowed(out io.Writer, agentEdits int) {
 	low, high := agentEditShareOf(flagged, agentEdits), agentEditShareOf(flagged+uncertain, agentEdits)
 	fmt.Fprintf(out, "%s: narrowed agent edits=%d flagged=%d not_flagged=%d uncertain=%d\n", agentEditShareLabel,
 		flagged+notFlagged+uncertain, flagged, notFlagged, uncertain)
-	counted := make([]string, 0, agentEditReasons)
-	for reason, name := range agentEditReasonNames {
-		counted = append(counted, fmt.Sprintf("%s=%d", name, reasons[reason]))
-	}
-	fmt.Fprintf(out, "%s: narrowed uncertain %s\n", agentEditShareLabel, strings.Join(counted, " "))
+	fmt.Fprintf(out, "%s: narrowed uncertain %s\n", agentEditShareLabel, agentEditCounts(agentEditReasonNames[:], reasons[:]))
 	fmt.Fprintf(out, "%s: narrowed share low=%.2f high=%.2f\n", agentEditShareLabel, low, high)
 	fmt.Fprintf(out, "%s: narrowed flagged documents low=%d high=%d\n", agentEditShareLabel,
 		len(flaggedDocuments), len(uncertainDocuments)+references)
@@ -1433,11 +1425,7 @@ func (m *agentEditMeasurement) reportNarrowed(out io.Writer, agentEdits int) {
 		foldedRequests, undecidedRequests, foldedLow, foldedHigh)
 	fmt.Fprintf(out, "%s: folded labels documents low=%d high=%d\n", agentEditShareLabel,
 		len(foldedDocuments), len(bracketDocuments)+references)
-	undecided := make([]string, 0, agentEditFoldReasons)
-	for reason, name := range agentEditFoldReasonNames {
-		undecided = append(undecided, fmt.Sprintf("%s=%d", name, foldReasons[reason]))
-	}
-	fmt.Fprintf(out, "%s: folded labels undecided %s\n", agentEditShareLabel, strings.Join(undecided, " "))
+	fmt.Fprintf(out, "%s: folded labels undecided %s\n", agentEditShareLabel, agentEditCounts(agentEditFoldReasonNames[:], foldReasons[:]))
 	fmt.Fprintf(out, "%s: folded labels current trees documents=%d folded=%d unfolded=%d no_state=%d refused=%d folded_edits=%d share=%.2f\n",
 		agentEditShareLabel, m.narrowed.documents(), m.narrowed.currentFolded, m.narrowed.currentUnfolded,
 		m.narrowed.current[agentEditNoStateRead], m.narrowed.current[agentEditStateRefused],
@@ -1468,15 +1456,11 @@ type agentEditDiagnostic struct {
 	// noLaterVersion is how many of those requests stand under a document holding no version
 	// above their after state's cursor.
 	noLaterVersion int
-	// exact is the 2x2 of a state's exact class, the flag of the tree the fold read, against
-	// the class of the parse of the stored version markdown at the same cursor, over the before
-	// and after states of every request whose class is exact, each state one row of the table.
-	// The first index is the exact class and the second the markdown's: 0 flagged, 1 not
-	// flagged (agentEditTableAt).
-	exact [2][2]int
-	// exactNoMarkdown and exactRefused are the states of those requests the table holds no cell
-	// for: a cursor no stored version stands at, and one whose markdown the parse refused.
-	exactNoMarkdown, exactRefused int
+	// agentEditTable is the 2x2 of a state's exact class, the flag of the tree the fold read,
+	// against the class of the parse of the stored version markdown at the same cursor, over the
+	// before and after states of every request whose class is exact, and the states it holds no
+	// cell for.
+	agentEditTable
 	// flaggedStates is how many stored states the run read and the layout's flag holds, each
 	// document's cursor counted once, and flaggedFromMarkdown how many of them are the parse
 	// of a version's stored markdown rather than a tree the fold read.
@@ -1497,26 +1481,38 @@ func agentEditTableAt(flagged bool) int {
 	return 1
 }
 
+// agentEditTable is the 2x2 of a state's exact class against the class of the parse of the
+// stored version markdown at the same cursor, each state one row of the table, and the states of
+// those requests it holds no cell for.
+type agentEditTable struct {
+	// exact is the table. The first index is the exact class and the second the markdown's:
+	// 0 flagged, 1 not flagged (agentEditTableAt).
+	exact [2][2]int
+	// exactNoMarkdown and exactRefused are the states the table holds no cell for: a cursor no
+	// stored version stands at, and one whose markdown the parse refused.
+	exactNoMarkdown, exactRefused int
+}
+
 // count takes one state of a request whose class is exact into the table: into its cell, or
 // beside the table where no stored version stands at its cursor or the parse refused what one
 // holds.
-func (d *agentEditDiagnostic) count(flagged bool, markdown agentEditClass) {
+func (t *agentEditTable) count(flagged bool, markdown agentEditClass) {
 	switch markdown {
 	case agentEditNoStateRead:
-		d.exactNoMarkdown++
+		t.exactNoMarkdown++
 	case agentEditStateRefused:
-		d.exactRefused++
+		t.exactRefused++
 	default:
-		d.exact[agentEditTableAt(flagged)][agentEditTableAt(markdown == agentEditFlagged)]++
+		t.exact[agentEditTableAt(flagged)][agentEditTableAt(markdown == agentEditFlagged)]++
 	}
 }
 
 // marksMarkdownUnsure reports whether the table holds a state its exact class flags that the
-// stored version markdown at the same cursor calls not flagged: the one cell that moves a
-// markdown class of not flagged to the high share (the rule of `c-edit-cost`, Verification
-// document v30). The other disagreeing cell moves nothing; the output posts all four.
-func (d agentEditDiagnostic) marksMarkdownUnsure() bool {
-	return d.exact[agentEditTableAt(true)][agentEditTableAt(false)] > 0
+// stored version markdown at the same cursor calls not flagged: the dangerous cell, the one that
+// moves a markdown class of not flagged to the high share. The other disagreeing cell moves
+// nothing; the output posts all four.
+func (t agentEditTable) marksMarkdownUnsure() bool {
+	return t.exact[agentEditTableAt(true)][agentEditTableAt(false)] > 0
 }
 
 // takeFlagged counts one stored state the run read by the writers that flag it, where the
@@ -1646,15 +1642,10 @@ type agentEditNarrowedRun struct {
 	// once (agentEditHTMLBlockStart), so the counts of kinds 1, 2, 3 and 5 sum to the states
 	// `c-edit-cost` names and kind 4 stands beside that sum.
 	htmlBlockStarts [agentEditHTMLStartKindCount]int
-	// exact is the 2x2 of a state's exact narrowed class against the class of the stored
-	// version markdown at the same cursor, over every state of each request the fold classes
-	// exactly at the narrowed flag. The first index is the exact class and the second the
-	// markdown's: 0 flagged, 1 not flagged (agentEditTableAt).
-	exact [2][2]int
-	// exactNoMarkdown and exactRefused are the states of those requests the table holds no
-	// cell for: a cursor no stored version stands at, and one whose markdown the parse
-	// refused.
-	exactNoMarkdown, exactRefused int
+	// agentEditTable is the 2x2 of a state's exact narrowed class against the class of the
+	// stored version markdown at the same cursor, over every state of each request the fold
+	// classes exactly at the narrowed flag, and the states it holds no cell for.
+	agentEditTable
 	// current is the class of each edited document's current stored tree at the narrowed
 	// flag, one count per document, and currentEdits the window's agent edits counted by the
 	// class of their own document's tree, which the share by those trees is per (v37's
@@ -1729,27 +1720,6 @@ func (n *agentEditNarrowedRun) takeCurrent(state docs.StoredTree, edits int) {
 	n.currentEdits[class] += edits
 }
 
-// count takes one state of a request the fold classes exactly at the narrowed flag into the
-// table, as the diagnostic's own count takes one into its table.
-func (n *agentEditNarrowedRun) count(flagged bool, markdown agentEditClass) {
-	switch markdown {
-	case agentEditNoStateRead:
-		n.exactNoMarkdown++
-	case agentEditStateRefused:
-		n.exactRefused++
-	default:
-		n.exact[agentEditTableAt(flagged)][agentEditTableAt(markdown == agentEditFlagged)]++
-	}
-}
-
-// marksMarkdownUnsure reports whether the narrowed table holds a state its exact narrowed class
-// flags that the stored version markdown at the same cursor calls not flagged: the dangerous
-// cell, which moves a markdown class of not flagged to the high share. The other disagreeing
-// cell moves nothing; the output posts all four and that cell's count apart.
-func (n agentEditNarrowedRun) marksMarkdownUnsure() bool {
-	return n.exact[agentEditTableAt(true)][agentEditTableAt(false)] > 0
-}
-
 // documents is how many edited documents the run read a current stored tree of.
 func (n agentEditNarrowedRun) documents() int {
 	return agentEditClassTotal(n.current)
@@ -1770,6 +1740,16 @@ func agentEditShareOf(part, whole int) float64 {
 		return 0
 	}
 	return float64(part) / float64(whole)
+}
+
+// agentEditCounts is each of names with its count in counts, as name=count, in their order and
+// joined by spaces: the form of the output's `uncertain` and `undecided` lines.
+func agentEditCounts(names []string, counts []int) string {
+	counted := make([]string, len(names))
+	for at, name := range names {
+		counted[at] = fmt.Sprintf("%s=%d", name, counts[at])
+	}
+	return strings.Join(counted, " ")
 }
 
 // agentEditTally is `agent-edit-share --tally`: the `dispatch: agent edit` lines of the serving

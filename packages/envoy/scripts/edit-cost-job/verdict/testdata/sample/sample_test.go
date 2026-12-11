@@ -1,9 +1,9 @@
 // Package sample is the verdict's own fixture: one test that passes, one that fails through the
-// EDITCOST-EXPECTED marker a test of new behaviour prints before the assertion the base fails
-// (the plan's section 3), one that fails without it, one that skips, one that panics, and a
-// benchmark that reports B/op, allocs/op and a custom metric. The verdict's fixtures under
-// scripts/edit-cost-job/verdict/testdata/ are captured from runs of this package, each with the
-// command written beside it in the verdict's test.
+// EDITCOST-EXPECTED marker a test of new behaviour prints before the assertion the base fails,
+// one that fails without it, one that skips, one that panics, and a benchmark that reports B/op,
+// allocs/op and a custom metric. The verdict's fixtures under scripts/edit-cost-job/verdict/testdata/
+// are captured from runs of this package, each with the command written beside it in the
+// verdict's test.
 //
 // The package sits under testdata, which ./... never builds, so its failing and panicking samples
 // run only when a command names this directory.

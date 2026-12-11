@@ -9,7 +9,7 @@ import (
 	extensionast "github.com/yuin/goldmark/extension/ast"
 )
 
-// The narrowed rule of R1's seventh case. The trigger stays the writer rule (VerbatimTextCause): a
+// The narrowed rule of verbatim text. The trigger stays the writer rule (VerbatimTextCause): a
 // block holding a front-matter node's text, an inline HTML node's value, an attribute the renderer
 // writes as it stands or a code span across lines. The narrowing asks one thing more of such a
 // block before it declines an agent edit's splice: whether its own rendering, read at its place in
@@ -31,15 +31,16 @@ import (
 // (Layout.measure), a splice for each marked block it renders, for each kept marked block whose
 // follower the splice changed, which it reads again from its retained rendering and its retained
 // node as written, and for a kept block whose place as the document's first the splice changed
-// (splicer.decide). Two places keep the rule of P7, since the parse of a block alone cannot see
-// them: a front-matter node after any other block is flagged always, its `---` reading there as a
-// rule and its lines as markdown, and a first one that the parser does not read whole as closed
-// front matter opens front matter its own bytes leave open, under which no block reads as its own
-// bytes alone: such a document is read whole (Layout.flagFromTheWholeParse) and takes no splice.
+// (splicer.decide). Two places keep the writer rule alone, since the parse of a block alone cannot
+// see them: a front-matter node after any other block is flagged always, its `---` reading there
+// as a rule and its lines as markdown, and a first one that the parser does not read whole as
+// closed front matter opens front matter its own bytes leave open, under which no block reads as
+// its own bytes alone: such a document is read whole (Layout.flagFromTheWholeParse) and takes no
+// splice.
 //
-// Two footnote labels that the parser reads as one are R1's first case, not the seventh, so no
-// block is flagged for them: the layout records them (Layout.folded) and takes no splice of such
-// a document either.
+// Two footnote labels that the parser reads as one are a footnote-label case, not verbatim text,
+// so no block is flagged for them: the layout records them (Layout.folded) and takes no splice of
+// such a document either.
 //
 // The measurement reads the same rule: NarrowedVerbatimBlocks for a state read as the tree it
 // stands as, which is the layout's own flag, and NarrowedMarkdownBlocks for a state read only as
@@ -90,7 +91,7 @@ func NarrowedMarkdownBlocks(markdown string) (blocks []int, folded bool, err err
 		labels = sourceFootnoteLabels(root)
 	})
 	if err != nil {
-		return nil, foldedLabels(renderingSourceLabels(markdown)), err
+		return nil, foldedLabels(sourceLabelsAt(markdown, true)), err
 	}
 	ensureBlockIDs(tree, mintBlockID)
 	folded = foldedLabels(labels)
@@ -183,7 +184,7 @@ func pairDeclines(block *Node, pair string, followerStart int, first bool, keys 
 func (l *Layout) flagFromTheWholeParse(written *Node, markdown string) []string {
 	groups, labels, err := renderingGroups(markdown, l)
 	if err != nil {
-		labels = renderingSourceLabels(markdown)
+		labels = sourceLabelsAt(markdown, true)
 	}
 	for index, block := range written.Children {
 		if VerbatimTextCause(block, index == 0) == "" {
@@ -255,19 +256,6 @@ func readBlockAtItsPlace(markdown string, first bool, standIns string) ([]*Node,
 	return nodes, starts[:len(nodes)], labels, nil
 }
 
-// renderingSourceLabels is the labels the footnote definitions of markdown's blocks define, as
-// their source bytes spell them, read from goldmark's tree alone: the reading left where the
-// conversion of that tree is refused, which a call matching no definition raises.
-func renderingSourceLabels(markdown string) []string {
-	source := []byte(nulAsReplacement(markdown))
-	_, rest, unclosed := parseFrontmatterBlock(source)
-	root, err := blockReader.parse(source[rest:], unclosed, readBackBudget(), fromStart)
-	if err != nil {
-		return nil
-	}
-	return sourceFootnoteLabels(root)
-}
-
 // sourceFootnoteLabels is the label of each footnote definition root holds, at any depth, as the
 // source bytes of the parse spell it (goldmark's Ref, before decodeMarkdownText), each once and
 // in the order the parse found them: the labels the whole parse matches a call against
@@ -326,9 +314,8 @@ func standInDefinitions(labels []string) string {
 // bytes spell them, hold two spellings that differ and that the parser reads as one: it matches a
 // call by its exact bytes first, and else by the first definition in document order whose
 // case-folded label matches (FootnoteLabelKey), so two such labels make a document whose blocks
-// each read alone while the whole parse resolves a call otherwise, or refuses it. That is R1's
-// first case, a footnote label added or removed or two that fold to one key, and no block is
-// marked for it.
+// each read alone while the whole parse resolves a call otherwise, or refuses it. That is a
+// footnote-label case, like a footnote label added or removed, and no block is marked for it.
 func foldedLabels(labels []string) bool {
 	if len(labels) < 2 {
 		return false

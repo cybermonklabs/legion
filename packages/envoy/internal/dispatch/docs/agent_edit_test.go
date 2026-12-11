@@ -73,16 +73,6 @@ func editCostApply(service *Service, artifactID string, ops []model.EditOp, prec
 	return outcome, err
 }
 
-// editCostText is the document as the service holds it now.
-func editCostText(t *testing.T, service *Service, artifactID string) string {
-	t.Helper()
-	text, err := service.Text(context.Background(), artifactID)
-	if err != nil {
-		t.Fatalf("read the document: %v", err)
-	}
-	return text
-}
-
 // editCostAnswerOf is what this tree's own operations make of tree: the tree they leave and its
 // whole render, or the refusal they or that render give. It is the answer every row of a parity
 // test is held to, made by the test out of the document the row's edit met, so no row takes its
@@ -117,19 +107,6 @@ func editCostAnswer(t *testing.T, markdown string, ops ...model.EditOp) (string,
 	return rendered, answerErr
 }
 
-// editCostVersions is how many versions the document has had, so a row holds a refusal to writing
-// none.
-func editCostVersions(t *testing.T, service *Service, artifactID string) int {
-	t.Helper()
-	var number int
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select coalesce(max(number), 0) from artifact_versions where artifact_id = $1
-	`, artifactID).Scan(&number); err != nil {
-		t.Fatalf("read the document's latest version: %v", err)
-	}
-	return number
-}
-
 // editCostStoredText is the markdown of the document the store holds, read and rendered by the
 // test itself (persistedProofTree).
 func editCostStoredText(t *testing.T, service *Service, artifactID string) string {
@@ -156,11 +133,11 @@ const editCostFrontMatter = "---\ntitle: a spec\n---\n\n"
 
 // A guarded edit - one of a document whose touched blocks other blocks can read differently -
 // answers what this tree's own operations answer on the same document, and stores their bytes
-// (spec v17's R1 list, with the three guards H12 names beside it). This is a parity test: a pass
-// in both trees. Each assertion on the recorder that R1's list suggests - that the edit rendered
-// the document whole, and the cause it recorded - is a row of the head-only
-// TestAgentEditsTouchOnlyTheirBlocks on the same fixture, not an assertion here, since the base
-// has no recorder to make it with (section 3).
+// (editCostGuardedRows, every splice decline). This is a parity test: a pass in both trees. Each
+// assertion on the recorder that list suggests - that the edit rendered the document whole, and
+// the cause it recorded - is a row of the head-only TestAgentEditsTouchOnlyTheirBlocks on the
+// same fixture, not an assertion here, since the base has no recorder to make it with (section
+// 3).
 //
 // Each row names the document it edits and the operation it sends, and holds the service to the
 // answer editCostAnswer makes of the same document out of the same operations: the stored bytes
@@ -175,7 +152,7 @@ func TestAGuardedEditRendersWholeAndSaysSo(t *testing.T) {
 			if err != nil {
 				t.Fatalf("render the document the row edits: %v", err)
 			}
-			versions := editCostVersions(t, service, artifactID)
+			versions := latestVersionNumber(t, service, artifactID)
 			left, want, wantErr := editCostAnswerOf(t, met, row.ops...)
 
 			outcome, err := editCostApply(service, artifactID, row.ops, nil)
@@ -186,10 +163,10 @@ func TestAGuardedEditRendersWholeAndSaysSo(t *testing.T) {
 				if got, want := editCostRefusalClass(err), editCostRefusalClass(wantErr); got != want {
 					t.Fatalf("the edit was refused as %s, want %s, the refusal this tree's own operations give", got, want)
 				}
-				if now := editCostVersions(t, service, artifactID); now != versions {
+				if now := latestVersionNumber(t, service, artifactID); now != versions {
 					t.Fatalf("the refused edit left version %d, want the document at version %d", now, versions)
 				}
-				if held := editCostText(t, service, artifactID); held != before {
+				if held := documentText(t, service, artifactID); held != before {
 					t.Fatalf("the refused edit left %d bytes of markdown, want the %d bytes it met", len(held), len(before))
 				}
 				return
@@ -198,7 +175,7 @@ func TestAGuardedEditRendersWholeAndSaysSo(t *testing.T) {
 			if outcome.Written == "" {
 				t.Fatal("the edit read nothing back, want the lines of what it wrote")
 			}
-			number := editCostVersions(t, service, artifactID)
+			number := latestVersionNumber(t, service, artifactID)
 			if number != versions+1 {
 				t.Fatalf("the edit left version %d, want version %d", number, versions+1)
 			}
@@ -245,10 +222,10 @@ func editCostRefusalClass(err error) string {
 	return err.Error()
 }
 
-// editCostGuardedRow is one case of R1's list: the document the row edits, as markdown or as the
-// tree a row seeds whose table's spans the document must hold unpadded, and the operations sent
-// to it. splices says the row's document holds text the renderer writes as it stands that reads
-// back at its place, which the narrowed seventh case splices beside (the plan's section 19), and
+// editCostGuardedRow is one case of the list of splice declines: the document the row edits, as
+// markdown or as the tree a row seeds whose table's spans the document must hold unpadded, and the
+// operations sent to it. splices says the row's document holds text the renderer writes as it
+// stands that reads back at its place, which the narrowed verbatim-text rule splices beside, and
 // cause names the one cause the head's whole render must record, "" where any cause will do.
 type editCostGuardedRow struct {
 	name     string
@@ -267,7 +244,7 @@ func (row editCostGuardedRow) room(t *testing.T) (*Service, string, *pmdoc.Node)
 		return service, artifactID, row.tree
 	}
 	service, artifactID := editCostRoom(t, row.markdown)
-	met, err := parseInput(editCostText(t, service, artifactID))
+	met, err := parseInput(documentText(t, service, artifactID))
 	if err != nil {
 		t.Fatalf("parse the document the row's edit meets: %v", err)
 	}
@@ -295,10 +272,10 @@ func editCostTreeRoom(t *testing.T, tree *pmdoc.Node) (*Service, string) {
 	return service, artifactID
 }
 
-// editCostGuardedRows is the whole list of splice declines: spec v17's R1 cases, the three guards
-// H12 names beside them, and the verbatim-text cases the architect's round-80 decision settled.
-// Each row names the shape that makes the document one whose touched blocks other blocks can read
-// differently; what the test holds the service to is the answer of this tree's own operations.
+// editCostGuardedRows is the whole list of splice declines: each case the splice declines for, and
+// the verbatim-text cases the narrowed rule settles. Each row names the shape that makes the
+// document one whose touched blocks other blocks can read differently; what the test holds the
+// service to is the answer of this tree's own operations.
 func editCostGuardedRows() []editCostGuardedRow {
 	const body = "Alpha paragraph holds the words the edit rewrites.\n\nBravo paragraph stands untouched beside it.\n"
 	replaceAlpha := []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}
@@ -436,7 +413,7 @@ func editCostGuardedRows() []editCostGuardedRow {
 			ops:  []model.EditOp{{Op: "delete", Block: "verbatim-block"}},
 		})
 	}
-	// The narrowed seventh case (the plan's section 19): text written as it stands that reads
+	// The narrowed verbatim-text rule: text written as it stands that reads
 	// back at its place, together with the block after it, changes how no other block reads, so
 	// the edit of the paragraph beside it splices; and each start of a block of HTML that
 	// outlives a blank line, at the start of a paragraph's line, which the reader refuses, keeps
@@ -563,7 +540,7 @@ func editCostCapture(t *testing.T, service *Service, artifactID string, peer *do
 	state := editCostRoomState{
 		update:   crdt.EncodeStateAsUpdateV1(live, nil),
 		vector:   live.StateVector(),
-		markdown: editCostText(t, service, artifactID),
+		markdown: documentText(t, service, artifactID),
 		stored:   editCostStoredText(t, service, artifactID),
 	}
 	if peer != nil {
@@ -626,18 +603,6 @@ func editCostParagraphs(t *testing.T, markdown string) []*pmdoc.Node {
 		t.Fatalf("parse %q: %v", markdown, err)
 	}
 	return tree.Children
-}
-
-// editCostCodeTree is a document of the blocks before holds and a code block of lines lines: one
-// block holding one text, whose markdown takes a parse past its node guard, so the document is
-// one the measure does not count and no parse of its markdown would be taken.
-func editCostCodeTree(lines int, before ...*pmdoc.Node) *pmdoc.Node {
-	code := &pmdoc.Node{
-		Type:     "code_block",
-		Attrs:    pmdoc.Attrs{Core: pmdoc.CodeBlockAttrs{Language: pmdoc.Null[string]()}},
-		Children: []*pmdoc.Node{{Type: "text", Text: strings.Repeat("a line of code\n", lines)}},
-	}
-	return &pmdoc.Node{Type: "doc", Children: append(append([]*pmdoc.Node{}, before...), code)}
 }
 
 // An edit refused after it changed the document, one whose change panics, and one whose
@@ -866,13 +831,6 @@ type editCostGrowthRow struct {
 	tooHeavy bool
 }
 
-// editCostCodeLines is a code block of count lines, markdown whose lines take the parse past its
-// node guard while the document holds one block with one text: an uncounted document that costs
-// no 50,000 blocks to make.
-func editCostCodeLines(count int) string {
-	return "```\n" + strings.Repeat("a line of code\n", count) + "```\n"
-}
-
 // editCostNestedQuote is a paragraph under depth blockquotes, the shape a browser can write and
 // the parse of its markdown refuses (pmdoc/nesting_test.go:411-419).
 func editCostNestedQuote(depth int) *pmdoc.Node {
@@ -1008,7 +966,7 @@ func TestTheGrowthWeighAnswersFromTheLayout(t *testing.T) {
 				met = row.tree
 			} else {
 				service, artifactID = editCostRoom(t, row.markdown)
-				parsed, err := parseInput(editCostText(t, service, artifactID))
+				parsed, err := parseInput(documentText(t, service, artifactID))
 				if err != nil {
 					t.Fatalf("parse the document the row edits: %v", err)
 				}
@@ -1035,14 +993,14 @@ func TestTheGrowthWeighAnswersFromTheLayout(t *testing.T) {
 			if wantErr == nil {
 				weighed = weighRendering(before, want)
 			}
-			versions := editCostVersions(t, service, artifactID)
+			versions := latestVersionNumber(t, service, artifactID)
 
 			_, err = editCostApply(service, artifactID, ops, nil)
 			if got, want := editCostRefusalClass(err), editCostRefusalClass(weighed); got != want {
 				t.Fatalf("the edit answered %s (%v), want %s: what weigh answers of the markdown before it and after it", got, err, want)
 			}
 			if weighed != nil {
-				if now := editCostVersions(t, service, artifactID); now != versions {
+				if now := latestVersionNumber(t, service, artifactID); now != versions {
 					t.Fatalf("the refused edit left version %d, want the document at version %d", now, versions)
 				}
 				return
@@ -1061,7 +1019,7 @@ func TestAListItemSelectorEditsWithoutAWholeRead(t *testing.T) {
 	t.Parallel()
 	const markdown = "1. deploy\n\nAn untouched paragraph stands beside the list.\n"
 	service, artifactID := editCostRoom(t, markdown)
-	before := editCostText(t, service, artifactID)
+	before := documentText(t, service, artifactID)
 	ops := []model.EditOp{{Op: "replace", Find: "5. deploy", With: "ship"}}
 	want, wantErr := editCostAnswer(t, before, ops...)
 	if wantErr != nil {
@@ -1073,7 +1031,7 @@ func TestAListItemSelectorEditsWithoutAWholeRead(t *testing.T) {
 		t.Fatalf("the selector's edit answered %v, want it taken as this tree's own operations take it", err)
 	}
 	editCostStoredTextIs(t, service, artifactID, want)
-	number := editCostVersions(t, service, artifactID)
+	number := latestVersionNumber(t, service, artifactID)
 	if stored := versionMarkdown(t, service.store, artifactID, number); stored != want {
 		t.Fatalf("version %d holds %q, want %q", number, stored, want)
 	}
@@ -1147,7 +1105,7 @@ func TestAnEarlierOperationsReadBackRefusalStands(t *testing.T) {
 			} else if service.srv.GetDoc(artifactID) != nil {
 				t.Fatal("a room holds the document; the cold row's write must fork the store")
 			}
-			versions := editCostVersions(t, service, artifactID)
+			versions := latestVersionNumber(t, service, artifactID)
 			table := tree.Children[1].ID()
 			if table == "" {
 				t.Fatal("the seeded table has no block id")
@@ -1166,7 +1124,7 @@ func TestAnEarlierOperationsReadBackRefusalStands(t *testing.T) {
 			if !strings.Contains(invalid.Reason, "limit 100000") {
 				t.Fatalf("the refusal says %q, want it to name the read-back limit", invalid.Reason)
 			}
-			if now := editCostVersions(t, service, artifactID); now != versions {
+			if now := latestVersionNumber(t, service, artifactID); now != versions {
 				t.Fatalf("the refused write left version %d, want the document at version %d", now, versions)
 			}
 		})
@@ -1222,8 +1180,8 @@ func TestARepeatedBlockIDIsJudgedOverTheWholeDocument(t *testing.T) {
 				if mode.cold {
 					closeDocumentRoom(t, service, artifactID)
 				}
-				before := editCostText(t, service, artifactID)
-				versions := editCostVersions(t, service, artifactID)
+				before := documentText(t, service, artifactID)
+				versions := latestVersionNumber(t, service, artifactID)
 				want, wantErr := editCostAnswer(t, before, row.ops...)
 
 				_, err := editCostApply(service, artifactID, row.ops, nil)
@@ -1238,7 +1196,7 @@ func TestARepeatedBlockIDIsJudgedOverTheWholeDocument(t *testing.T) {
 					if !strings.Contains(invalid.Reason, "would name two blocks") {
 						t.Fatalf("the refusal says %q, want it to say the id would name two blocks", invalid.Reason)
 					}
-					if now := editCostVersions(t, service, artifactID); now != versions {
+					if now := latestVersionNumber(t, service, artifactID); now != versions {
 						t.Fatalf("the refused write left version %d, want the document at version %d", now, versions)
 					}
 					return
@@ -1416,7 +1374,7 @@ func TestAStoredAskAttributeIsStrippedBySplice(t *testing.T) {
 			if _, err := editCostApply(service, artifactID, ops, nil); err != nil {
 				t.Fatalf("the paragraph edit answered %v, want it taken", err)
 			}
-			stored := versionMarkdown(t, service.store, artifactID, editCostVersions(t, service, artifactID))
+			stored := versionMarkdown(t, service.store, artifactID, latestVersionNumber(t, service, artifactID))
 			t.Logf("the version the edit wrote:\n%s", stored)
 			if stored != want {
 				t.Fatalf("the version holds %q, want %q, the whole render of the tree the operations leave", stored, want)
@@ -1506,7 +1464,7 @@ func TestAnApprovalCarriesOverAnUntouchedMarkedCheck(t *testing.T) {
 			if _, err := editCostApply(service, artifactID, ops, nil); err != nil {
 				t.Fatalf("the agent's edit answered %v, want it taken", err)
 			}
-			number := editCostVersions(t, service, artifactID)
+			number := latestVersionNumber(t, service, artifactID)
 			if number != 2 {
 				t.Fatalf("the agent's edit left version %d, want version 2", number)
 			}
@@ -1936,10 +1894,23 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 	const marker = "MARKEDTEXT"
 	const document = "Alpha paragraph holds " + marker + " the words the edit rewrites.\n\nBravo paragraph holds " + marker + " words of its own.\n"
 	const html = "Opening <span>~~~</span> paragraph holds " + marker + ".\n\n" + document
+	leakingHTML := &pmdoc.Node{
+		Type: "doc",
+		Children: []*pmdoc.Node{
+			{Type: "paragraph", Children: []*pmdoc.Node{
+				{Type: "text", Text: "Opening "},
+				{Type: "html", Attrs: pmdoc.Attrs{Core: pmdoc.HTMLAttrs{Value: pmdoc.Some("<!--")}}},
+				{Type: "text", Text: " paragraph holds " + marker + "."},
+			}},
+			{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Alpha paragraph holds " + marker + " the words the edit rewrites."}}},
+			{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Bravo paragraph holds " + marker + " words of its own."}}},
+		},
+	}
 	editAlpha := []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}
 	for _, row := range []struct {
 		name     string
 		document string
+		tree     *pmdoc.Node
 		// prepare leaves the room as the row needs it and answers nothing; the edit follows.
 		prepare func(t *testing.T, service *Service, artifactID string)
 		ops     []model.EditOp
@@ -1976,8 +1947,20 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 			causes: "load",
 		},
 		{
-			name:     "a warm edit of a document holding an inline html node",
+			name:     "a warm edit of a document holding a mid-line inline html node",
 			document: html,
+			prepare: func(t *testing.T, service *Service, artifactID string) {
+				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+					t.Fatalf("load the document's room: %v", err)
+				}
+				stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+			},
+			ops:  editAlpha,
+			want: map[string]string{"path": "warm", "whole_renders": "0"},
+		},
+		{
+			name: "a warm edit of a document holding a leaking inline html node",
+			tree: leakingHTML,
 			prepare: func(t *testing.T, service *Service, artifactID string) {
 				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 					t.Fatalf("load the document's room: %v", err)
@@ -2039,7 +2022,18 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 			if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
 				t.Fatalf("index the fixture's first version: %+v", tick)
 			}
-			seedServiceText(t, service, artifactID, row.document)
+			if row.tree != nil {
+				pmdoc.EnsureBlockIDs(row.tree)
+				update, err := encodeDocumentTree(row.tree)
+				if err != nil {
+					t.Fatalf("encode the row's document: %v", err)
+				}
+				if _, err := service.persistence.AppendUpdate(context.Background(), artifactID, update); err != nil {
+					t.Fatalf("store the row's document: %v", err)
+				}
+			} else {
+				seedServiceText(t, service, artifactID, row.document)
+			}
 			row.prepare(t, service, artifactID)
 			mark := logs.Len()
 
@@ -2213,9 +2207,9 @@ func TestTheLayoutsAddedBytesOnTheProseFixture(t *testing.T) {
 // A document whose paragraph holds content the transaction reader refuses takes the whole path:
 // an edit of another block answers the base's refusal, a write deleting the paragraph stores the
 // base's text, and the recorder holds each with the cause `refused content`, which the committed
-// delete's `dispatch: agent edit` line names and the refused edit logs no line for (spec v17's
-// R1). Head only: `whole` and its cause are the recorder's, which is the head's (section 3); at
-// the base this test fails naming the method the head holds.
+// delete's `dispatch: agent edit` line names and the refused edit logs no line for. Head only:
+// `whole` and its cause are the recorder's, which is the head's (section 3); at the base this test
+// fails naming the method the head holds.
 func TestARefusedContentDocumentTakesTheWholePath(t *testing.T) {
 	t.Parallel()
 	const cause = "refused content"
@@ -2321,7 +2315,7 @@ func TestARepeatedPhraseReadsOnlyTheChosenOccurrence(t *testing.T) {
 		// selects the second, which commits all the same.
 		editAsConnectedPeer(t, service, artifactID, 1, editCostBrowser, replaceRun("First body.", "First body, edited."))
 		waitForLandedAppends(t, service, artifactID)
-		before := editCostText(t, service, artifactID)
+		before := documentText(t, service, artifactID)
 		chosen := []model.EditOp{{Op: "replace", Find: "Deploy", With: "Ship", Occurrence: occurrence(1)}}
 		want, wantErr := editCostAnswer(t, before, chosen...)
 		if wantErr != nil {
@@ -2336,7 +2330,7 @@ func TestARepeatedPhraseReadsOnlyTheChosenOccurrence(t *testing.T) {
 		t.Parallel()
 		document := strings.Repeat("A paragraph holds "+phrase+" among its words.\n\n", 5)
 		service, artifactID := editCostRoom(t, document)
-		before := editCostText(t, service, artifactID)
+		before := documentText(t, service, artifactID)
 		chosen := []model.EditOp{{Op: "replace", Find: phrase, With: "another phrase", Occurrence: occurrence(2)}}
 		want, wantErr := editCostAnswer(t, before, chosen...)
 		if wantErr != nil {
@@ -2350,7 +2344,7 @@ func TestARepeatedPhraseReadsOnlyTheChosenOccurrence(t *testing.T) {
 	t.Run("a match spanning two blocks", func(t *testing.T) {
 		t.Parallel()
 		service, artifactID := editCostRoom(t, "A"+strings.Repeat(" ", 10)+"\n\nB\n\nA  B\n")
-		before := editCostText(t, service, artifactID)
+		before := documentText(t, service, artifactID)
 		spanning := []model.EditOp{{Op: "replace", Find: "A B", With: "C", Occurrence: occurrence(0)}}
 		_, wantErr := editCostAnswer(t, before, spanning...)
 		_, err := editCostApply(service, artifactID, spanning, nil)
@@ -2390,7 +2384,7 @@ func TestARepeatedPhraseReadsOnlyTheChosenOccurrence(t *testing.T) {
 	t.Run("two replaces at occurrence 0 on two paragraphs", func(t *testing.T) {
 		t.Parallel()
 		service, artifactID := editCostRoom(t, "First paragraph holds X here.\n\nSecond paragraph holds X too.\n")
-		before := editCostText(t, service, artifactID)
+		before := documentText(t, service, artifactID)
 		batch := []model.EditOp{
 			{Op: "replace", Find: "X", With: "Y", Occurrence: occurrence(0)},
 			{Op: "replace", Find: "X", With: "Z", Occurrence: occurrence(0)},

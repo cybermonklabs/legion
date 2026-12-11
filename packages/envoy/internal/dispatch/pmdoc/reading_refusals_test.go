@@ -1,11 +1,10 @@
 package pmdoc
 
-// The refusals of ParseRendering, classed (the plan's section 19): Layout.ParseBlocks detects
-// wherever the whole parse of a rendering refuses, from the blocks' records and the touched
-// blocks' own reads, and then answers the whole parse's own refusal. A refusal at a block's place
-// is seen by that block's record or read; one summed over blocks, the padding of their tables, by
-// the records' sum; one that reads another block, two labels that fold to one key, by the
-// layout's folded labels.
+// The refusals of ParseRendering, classed: Layout.ParseBlocks detects wherever the whole parse of
+// a rendering refuses, from the blocks' records and the touched blocks' own reads, and then
+// answers the whole parse's own refusal. A refusal at a block's place is seen by that block's
+// record or read; one summed over blocks, the padding of their tables, by the records' sum; one
+// that reads another block, two labels that fold to one key, by the layout's folded labels.
 //
 // This file is head only: it names Layout.ParseBlocks and the layout's records, which only the
 // head holds, so the edit-cost Job copies it onto no base tree (its copySkipped list).
@@ -17,7 +16,7 @@ import (
 	"testing"
 )
 
-// readingRefusal is one refusal of the plan's section 19 table: its name, its class, and a
+// readingRefusal is one refusal of ParseRendering's table: its name, its class, and a
 // fixture that reaches it from a tree the renderer writes, a paragraph of text and an inline html
 // value holding a blank line and then the refusing markdown, which the renderer writes as it
 // stands. is names the refusal the whole parse must give, nil where its message alone is held.

@@ -1007,25 +1007,3 @@ func parentTuple(address, toKind, toID string, at time.Time, writer model.Actor,
 		At: at, Who: writer, Asserted: asserted,
 	}}
 }
-
-// blockParents names, for each block, the index of the tightest block of the same document
-// that holds it, or -1 for a block at the document's top level. blocks are in document order,
-// each parent before its children, which is the order innermostBlocks walks too; over a
-// block's own From that helper answers the block itself, because it pushes every block
-// starting at or before the offset before it reads the top of its stack, so the parent is the
-// entry below the block on the stack and not the top of it.
-func blockParents(blocks []model.ArtifactBlock) []int {
-	parents := make([]int, len(blocks))
-	stack := make([]int, 0, 8)
-	for index, block := range blocks {
-		for len(stack) > 0 && blocks[stack[len(stack)-1]].To <= block.From {
-			stack = stack[:len(stack)-1]
-		}
-		parents[index] = -1
-		if len(stack) > 0 {
-			parents[index] = stack[len(stack)-1]
-		}
-		stack = append(stack, index)
-	}
-	return parents
-}

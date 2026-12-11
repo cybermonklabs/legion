@@ -5,12 +5,12 @@
 //	verdict bench --mode <baseline|acceptance> --out <dir>
 //	verdict replay-compare <base.jsonl> <head.jsonl>
 //
-// outcomes reads each tree's `go test -json` files and holds every test the plan's section 9 names
-// to the outcome its table expects in that tree and that mode. bench reads the benchmark lines out
-// of the same files, takes each row's median over its six runs, prints them, and at the head of an
-// acceptance run holds the rows R1 bounds to those bounds. replay-compare checks each replay file's
-// digests, renames the ids the edits' generator minted, and compares the two files column by
-// column.
+// outcomes reads each tree's `go test -json` files and holds every test its table (table.go)
+// names to the outcome the table expects in that tree and that mode. bench reads the benchmark
+// lines out of the same files, takes each row's median over its six runs, prints them, and at the
+// head of an acceptance run holds the bounded rows to their allocation bounds. replay-compare
+// checks each replay file's digests, renames the ids the edits' generator minted, and compares the
+// two files column by column.
 //
 // --out names the directory the Job wrote, which holds runs.jsonl, one JSON object per command the
 // Job ran (runRecord), and the `go test -json` file each of them names. --base-dir and --head-dir

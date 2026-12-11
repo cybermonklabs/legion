@@ -12,9 +12,9 @@ const verbatimTextCause = "verbatim text"
 // none. Text written as it stands is markdown the renderer did not write: it can open a construct
 // across the blocks after it (`~~~` opens a code fence), join the neighbour after it (a bullet
 // before a bullet list reads as one list with it), or define what a far block reads (`[x]: url`).
-// It is the trigger of R1's seventh case: the layout reads each block it marks once more, at its
-// place and together with the block after it, and flags the block only where that reading is
-// refused, does not read back as the block as written, or changes how the block after it reads
+// It is the trigger of the verbatim-text decline: the layout reads each block it marks once more,
+// at its place and together with the block after it, and flags the block only where that reading
+// is refused, does not read back as the block as written, or changes how the block after it reads
 // (the narrowed rule, verbatim_contained.go). An edit of a document whose layout flags any block
 // renders whole instead of splicing. This one function answers the trigger to both the layout's
 // record and the measurement's diagnostic.
@@ -53,7 +53,7 @@ func VerbatimTextCause(block *Node, first bool) string {
 	return ""
 }
 
-// VerbatimTextWriters names the writers of R1's seventh case that block, one top-level block of
+// VerbatimTextWriters names the writers of verbatim text that block, one top-level block of
 // a document and its first where first says so, holds: the writers of the text the renderer
 // writes as it stands, each named once and in the order the rules above name them:
 //

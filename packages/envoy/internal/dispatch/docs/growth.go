@@ -257,12 +257,16 @@ func (w anchorWatch) refusal() error {
 		ErrDocumentTooLarge, binarySize(maxAnchorBytes), maxAnchorBytes, held, was)
 }
 
+// markKey is one mark identity, its type and its id: a key a repeat visit looks up without
+// building a string.
+type markKey struct{ typ, id string }
+
 // anchorMarkSum is a visitor for the document token's streaming pass that sums what anchorText
 // sums over a tree: the text of the attributes of the first occurrence of each comment, ask and
 // suggestion mark identity. It keeps a key for each identity it has seen and nothing of the
 // document's text.
 func anchorMarkSum() (visit pmdoc.MarkVisitor, sum func() int) {
-	seen := map[string]bool{}
+	seen := map[markKey]bool{}
 	text := 0
 	return func(markType string, attrs pmdoc.MarkAttrs) {
 			switch MarkKind(markType) {
@@ -270,8 +274,7 @@ func anchorMarkSum() (visit pmdoc.MarkVisitor, sum func() int) {
 			default:
 				return
 			}
-			id := attrs.ID().Value()
-			key := markType + "\x00" + id
+			key := markKey{typ: markType, id: attrs.ID().Value()}
 			if seen[key] {
 				return
 			}
@@ -285,7 +288,7 @@ func anchorMarkSum() (visit pmdoc.MarkVisitor, sum func() int) {
 }
 
 func anchorText(tree *pmdoc.Node) int {
-	seen := map[string]bool{}
+	seen := map[markKey]bool{}
 	text := 0
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		for _, mark := range node.Marks {
@@ -294,8 +297,7 @@ func anchorText(tree *pmdoc.Node) int {
 			default:
 				continue
 			}
-			id := mark.Attrs.ID().Value()
-			if key := mark.Type + "\x00" + id; !seen[key] {
+			if key := (markKey{typ: mark.Type, id: mark.Attrs.ID().Value()}); !seen[key] {
 				seen[key] = true
 				for value := range mark.Strings() {
 					text += len(value)

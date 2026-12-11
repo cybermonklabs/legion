@@ -160,19 +160,6 @@ func readPointVersion(t *testing.T, service *Service, artifactID string, number 
 	return markdown, token
 }
 
-// readPointVersions is how many versions the document has had, so a row holds a released write to
-// writing none.
-func readPointVersions(t *testing.T, service *Service, artifactID string) int {
-	t.Helper()
-	var number int
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select coalesce(max(number), 0) from artifact_versions where artifact_id = $1
-	`, artifactID).Scan(&number); err != nil {
-		t.Fatalf("read the document's latest version: %v", err)
-	}
-	return number
-}
-
 // readPointHoldsVersion fails the test unless the document's version number renders markdown and
 // hashes token: the write's version is the read point's state plus the write's own updates, which
 // the row replayed for itself (readPointReplayOf).
@@ -185,17 +172,6 @@ func readPointHoldsVersion(t *testing.T, service *Service, artifactID string, nu
 	if storedToken != token {
 		t.Errorf("version %d holds the document token %q, want the replay's %q", number, storedToken, token)
 	}
-}
-
-// readPointLiveText is the document as the service holds it now: the room's, where one is
-// resident, and the store's otherwise.
-func readPointLiveText(t *testing.T, service *Service, artifactID string) string {
-	t.Helper()
-	text, err := service.Text(context.Background(), artifactID)
-	if err != nil {
-		t.Fatalf("read the document: %v", err)
-	}
-	return text
 }
 
 // readPointWriteUpdates is the updates the open write has recorded, copied out of it: what the

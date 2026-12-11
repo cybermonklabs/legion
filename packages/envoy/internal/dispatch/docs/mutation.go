@@ -2391,15 +2391,9 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, artifactID stri
 	// opens before then it wins; otherwise coldFork checks the state's full stamp
 	// and reuses it instead of loading and decoding the same history twice.
 	if !write.opened && len(write.updates) == 0 && s.srv.GetDoc(artifactID) == nil {
-		loaded, err := s.persistence.LoadDocument(ctx, artifactID)
+		loaded, err := s.loadStoredDocument(ctx, artifactID)
 		if err != nil {
-			if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return nil, err
-			}
-			return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
-		}
-		if loaded.Doc == nil {
-			loaded.Doc = newDocumentCopy()
+			return nil, err
 		}
 		currentBlockWork().loadedState(blockWorkColdLoad)
 		tree, err := treeOf(loaded.Doc)
@@ -2413,7 +2407,7 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, artifactID stri
 	if err != nil {
 		return nil, err
 	}
-	checks := &batchWrite{}
+	checks := &tableAnchorChecks{}
 	var batchErr error
 	if _, _, err := s.speculateOperation(write, doc, func(txn *crdt.Transaction) error {
 		sparse, err := s.newSparseBatch(txn, txn.GetXmlFragment(fragmentName), heldLayout(write))
@@ -3376,17 +3370,11 @@ func keptAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdo
 // removed the text the write inserted, and the write must not be versioned as applied then
 // (refuseLostWrite).
 func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, write *liveWrite, actor *model.Actor) (renderedTree, authorCapture, error) {
-	if write.finished {
-		return renderedTree{}, authorCapture{}, errForkReleased
-	}
 	// Establish a read point only if this write has none. A captured rendering already
 	// describes the write's state; choosing an operation document here can decode the whole
 	// stored state after a browser commit, only to discard it when reuseRendering succeeds.
-	if !write.opened {
-		if err := s.readFork(ctx, write); err != nil {
-			return renderedTree{}, authorCapture{}, err
-		}
-		write.opened = true
+	if err := s.openWrite(ctx, write); err != nil {
+		return renderedTree{}, authorCapture{}, err
 	}
 	if err := ledgerFrom(ctx).flushThrough(ctx, tx, room, write.point); err != nil {
 		return renderedTree{}, authorCapture{}, fmt.Errorf("store the room's updates ahead of a version: %w", err)
@@ -3453,17 +3441,11 @@ func (s *Service) storedTree(ctx context.Context, artifactID string) (*pmdoc.Nod
 // the document's, while here the room is sound and only behind, and its catch-up brings it to the
 // head (roomCatchUps). The caller answers ErrServiceUnavailable instead, and its caller retries.
 func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unstored []byte) (*pmdoc.Node, error) {
-	loaded, err := s.persistence.LoadDocument(ctx, artifactID)
+	loaded, err := s.loadStoredDocument(ctx, artifactID)
 	if err != nil {
-		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		return nil, err
 	}
 	doc := loaded.Doc
-	if doc == nil {
-		doc = newDocumentCopy()
-	}
 	if len(unstored) > 0 {
 		if err := crdt.ApplyUpdateV1(doc, unstored, nil); err != nil {
 			return nil, fmt.Errorf("%w: merge a room's not-yet-stored updates into the stored document: %w", ErrServiceUnavailable, err)
@@ -3471,6 +3453,24 @@ func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unst
 	}
 	countWholeRead("treeOf")
 	return treeOf(doc)
+}
+
+// loadStoredDocument is artifactID's stored document as LoadDocument reads it, with a fresh
+// document in place of none. A load that fails is the document's own refusal where the store
+// cannot decode it or the caller gave up, and ErrServiceUnavailable otherwise, which the caller's
+// caller retries.
+func (s *Service) loadStoredDocument(ctx context.Context, artifactID string) (LoadedDocument, error) {
+	loaded, err := s.persistence.LoadDocument(ctx, artifactID)
+	if err != nil {
+		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return LoadedDocument{}, err
+		}
+		return LoadedDocument{}, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+	}
+	if loaded.Doc == nil {
+		loaded.Doc = newDocumentCopy()
+	}
+	return loaded, nil
 }
 
 // latestVersionRow is a document's latest version as a write reads it to decide whether to write

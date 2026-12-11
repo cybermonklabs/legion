@@ -39,21 +39,10 @@ func StreamDocumentToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, tou
 	return stream.token(), nil
 }
 
-// StreamDocumentTokenAndAnchors is StreamDocumentToken and, in the same pass, the quote, range and
-// attributes of each mark identity in keys, as FindMarks reads them over the whole tree: a write
-// that refreshes its open anchors after its batch takes both from one walk of the document, at a
-// cost in proportion to the anchored text alone. A key no text run carries is absent from the
-// answer, as FindMarks leaves an orphan out.
-func StreamDocumentTokenAndAnchors(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, keys []MarkRef) (string, map[MarkRef]MarkFound, error) {
-	stream, anchors := newTokenStream(), newAnchorQuotes(keys)
-	if err := streamDocument(txn, fragment, touched, blocks, stream, anchors, nil); err != nil {
-		return "", nil, err
-	}
-	return stream.token(), anchors.found(), nil
-}
-
-// StreamAnchorQuotes is the anchor quotes of StreamDocumentTokenAndAnchors without its token, for
-// a caller that needs no token: the same answer FindMarks gives over the whole tree.
+// StreamAnchorQuotes is the quote, range and attributes of each mark identity in keys, as
+// FindMarks reads them over the whole tree, taken in one streamed pass of the document at a cost in
+// proportion to the anchored text alone. A key no text run carries is absent from the answer, as
+// FindMarks leaves an orphan out.
 func StreamAnchorQuotes(txn *crdt.Transaction, fragment *crdt.YXmlFragment, keys []MarkRef) (map[MarkRef]MarkFound, error) {
 	anchors := newAnchorQuotes(keys)
 	if err := streamDocument(txn, fragment, nil, nil, nil, anchors, nil); err != nil {

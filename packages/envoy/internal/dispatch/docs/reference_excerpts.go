@@ -251,8 +251,9 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 	return fillOffsetBlocks(make([]model.ArtifactBlock, len(offsets)), offsets)
 }
 
-// indexBlockBuffers reuse the projection only while requests need it. The pool
-// may discard idle buffers, and returned buffers hold no document strings.
+// indexBlockBuffer is one reusable projection of a version's block offsets (indexOffsetBlocks),
+// pooled in indexBlockBuffers only while requests need it. The pool may discard idle buffers,
+// and returned buffers hold no document strings.
 type indexBlockBuffer struct {
 	blocks []model.ArtifactBlock
 }

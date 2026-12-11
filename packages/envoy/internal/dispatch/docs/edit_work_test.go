@@ -87,7 +87,7 @@ func (row editWorkRow) run(t *testing.T) {
 		// Make that initial version describe the seed, then index it before measuring an edit.
 		// Otherwise refs.textSince reconstructs the unindexed placeholder with a whole render.
 		if latestVersionNumber(t, service, artifactID) == 1 {
-			markdown := editCostText(t, service, artifactID)
+			markdown := documentText(t, service, artifactID)
 			if markdown != versionMarkdown(t, service.store, artifactID, 1) {
 				if _, err := service.store.Pool.Exec(context.Background(),
 					`update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1`, artifactID, markdown); err != nil {

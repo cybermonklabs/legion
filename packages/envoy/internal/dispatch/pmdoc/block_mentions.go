@@ -254,13 +254,8 @@ func (s *splicer) carryScan(old, index int, markdown string) {
 		if s.scan.carries() {
 			s.next.carried = append(s.next.carried, blockCarried{block: int32(index), carry: s.scan})
 		}
-		for s.atQuestions < len(s.l.questions) && s.l.questions[s.atQuestions].block < int32(old) {
-			s.atQuestions++
-		}
-		for s.atQuestions < len(s.l.questions) && s.l.questions[s.atQuestions].block == int32(old) {
-			declared := s.l.questions[s.atQuestions]
+		for _, declared := range takeBlock(s.l.questions, &s.atQuestions, func(record blockQuestion) int32 { return record.block }, old) {
 			s.next.questions = append(s.next.questions, blockQuestion{block: int32(index), question: declared.question})
-			s.atQuestions++
 		}
 		if old+1 < len(s.l.ends) {
 			s.scan = s.carriedAt(old + 1)
@@ -296,16 +291,6 @@ func (l *Layout) carriedAt(index int) blockCarry {
 		}
 	}
 	return blockCarry{}
-}
-
-// carriedAfter is what the scan carries out of top-level block index, whose own bytes are own: the
-// state the render recorded at the block after it, and for the document's last block what the
-// block's own bytes leave.
-func (l *Layout) carriedAfter(index int, own string) blockCarry {
-	if index+1 < len(l.ends) {
-		return l.carriedAt(index + 1)
-	}
-	return l.carriedAt(index).after(own, index == 0)
 }
 
 // QuestionBlocks is every question block the document l was recorded with declares, in document

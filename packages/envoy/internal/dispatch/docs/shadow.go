@@ -376,7 +376,9 @@ func (sh *roomShadow) measure(room string, class *queuedClass, repairs []shadowR
 
 // measureBatch measures classes in sequence order, rebuilding the prefix at most once.
 // The rebuilt document advances through repairs and measured classes and is dropped on return;
-// only each class's verdict and update survive for a later flush that rolled back.
+// only each class's verdict and update survive for a later flush that rolled back. A class that
+// follows another with nothing applied between them reads that class's rendering as its own
+// before, so the document is not rendered twice in the same state.
 func (sh *roomShadow) measureBatch(room string, classes []*queuedClass, repairs []shadowRepair) []bool {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
@@ -390,6 +392,7 @@ func (sh *roomShadow) measureBatch(room string, classes []*queuedClass, repairs 
 	var cause string
 	repairAt, measuredAt := 0, 0
 	applied := true
+	var prevNow *string
 	for index, class := range classes {
 		if class.shadowed {
 			changed[index] = class.shadowChanged
@@ -417,6 +420,7 @@ func (sh *roomShadow) measureBatch(room string, classes []*queuedClass, repairs 
 			changed[index] = sh.departed(class, cause)
 			continue
 		}
+		advanced := false
 		for repairAt < len(repairs) || measuredAt < len(sh.measured) {
 			repair := repairAt < len(repairs) && (measuredAt == len(sh.measured) || repairs[repairAt].seq <= sh.measured[measuredAt].seq)
 			var next shadowRepair
@@ -434,10 +438,15 @@ func (sh *roomShadow) measureBatch(room string, classes []*queuedClass, repairs 
 				measuredAt++
 			}
 			applied = applied && applyToShadow(sh.logger, room, doc, next.update)
+			advanced = true
 		}
-		was := shadowMarkdown(doc, applied)
+		was := prevNow
+		if advanced || prevNow == nil {
+			was = shadowMarkdown(doc, applied)
+		}
 		applied = applied && applyToShadow(sh.logger, room, doc, class.update)
 		now := shadowMarkdown(doc, applied)
+		prevNow = now
 		if measuredAt < len(sh.measured) && sh.measured[measuredAt].seq == class.seq {
 			measuredAt++
 		}
