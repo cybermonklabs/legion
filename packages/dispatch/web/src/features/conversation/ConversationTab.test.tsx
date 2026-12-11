@@ -2579,6 +2579,20 @@ test("a reply's targeted-message retry checks the thread's current role holder a
   }
 });
 
+async function openRootEdit(user: UserEvent, text: string): Promise<HTMLElement> {
+  const card = await screen.findByTestId("margin-comment-root-comment");
+  await user.click(screen.getByRole("button", { name: "Expand thread" }));
+  await waitFor(() =>
+    expect(within(card).getAllByRole("button", { name: "Edit" })).toHaveLength(2)
+  );
+  await user.click(within(card).getAllByRole("button", { name: "Edit" })[0] as HTMLElement);
+  const editField = screen.getByLabelText("Edit comment");
+  await user.clear(editField);
+  await user.click(editField);
+  await user.paste(text);
+  return card;
+}
+
 test("Conversation hides reply editing while its owner saves a comment", async () => {
   const user = userEvent.setup();
   const root = comment("root-comment", { body: "Root comment" });
@@ -2591,16 +2605,7 @@ test("Conversation hides reply editing while its owner saves a comment", async (
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    const card = await screen.findByTestId("margin-comment-root-comment");
-    await user.click(screen.getByRole("button", { name: "Expand thread" }));
-    await waitFor(() =>
-      expect(within(card).getAllByRole("button", { name: "Edit" })).toHaveLength(2)
-    );
-    await user.click(within(card).getAllByRole("button", { name: "Edit" })[0] as HTMLElement);
-    const editField = screen.getByLabelText("Edit comment");
-    await user.clear(editField);
-    await user.click(editField);
-    await user.paste("Updated root");
+    const card = await openRootEdit(user, "Updated root");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
@@ -2640,16 +2645,7 @@ test("Conversation restores edit controls and the draft when its owner save reje
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    const card = await screen.findByTestId("margin-comment-root-comment");
-    await user.click(screen.getByRole("button", { name: "Expand thread" }));
-    await waitFor(() =>
-      expect(within(card).getAllByRole("button", { name: "Edit" })).toHaveLength(2)
-    );
-    await user.click(within(card).getAllByRole("button", { name: "Edit" })[0] as HTMLElement);
-    const editField = screen.getByLabelText("Edit comment");
-    await user.clear(editField);
-    await user.click(editField);
-    await user.paste("Draft survives");
+    const card = await openRootEdit(user, "Draft survives");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
@@ -2704,16 +2700,7 @@ test("Conversation keeps an edit's comments read through the viewer's own edit e
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    const card = await screen.findByTestId("margin-comment-root-comment");
-    await user.click(screen.getByRole("button", { name: "Expand thread" }));
-    await waitFor(() =>
-      expect(within(card).getAllByRole("button", { name: "Edit" })).toHaveLength(2)
-    );
-    await user.click(within(card).getAllByRole("button", { name: "Edit" })[0] as HTMLElement);
-    const editField = screen.getByLabelText("Edit comment");
-    await user.clear(editField);
-    await user.click(editField);
-    await user.paste(saved.body);
+    const card = await openRootEdit(user, saved.body);
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     const before = commentsRead.mock.calls.length;
     commentsRead.mockImplementationOnce(() => read.promise);

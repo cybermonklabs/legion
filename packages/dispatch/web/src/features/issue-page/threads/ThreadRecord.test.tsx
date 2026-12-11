@@ -46,9 +46,9 @@ import { commentThreadsQuery } from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 /**
- * The opened record of Threads (dispatch://INFRA-5704/spec#b-r-open, R9) over the server's answers
- * captured at the stack base (`fixtures/README.md`): the read mark, the boxes and the send (R11),
- * the renderer its entries are drawn through, and the link of a record on text to its node (R8).
+ * The opened record of Threads over the server's answers captured at the stack base
+ * (`fixtures/README.md`): the read mark, the boxes and the send, the renderer its entries are drawn
+ * through, and the link of a record on text to its node.
  */
 
 const COMMENTS = (commentsInBody as unknown as CommentThreadPage).threads ?? [];
