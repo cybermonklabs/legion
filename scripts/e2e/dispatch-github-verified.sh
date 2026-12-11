@@ -79,8 +79,9 @@
 set -euo pipefail
 
 # A variable that a step's function reads is named dgv_*; the export further down says why.
-self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
-dgv_root=$(cd "$(dirname "$self")/../.." && pwd -P)
+here=$(cd "$(dirname "$0")" && pwd -P)
+self=$here/$(basename "$0")
+dgv_root=$(cd "$here/../.." && pwd -P)
 started=$SECONDS
 label='dispatch github verified e2e'
 usage='bash scripts/e2e/dispatch-github-verified.sh --dispatch-commit <commit> --listener-commit <commit>'
@@ -384,7 +385,7 @@ step() {
   rm -f "$dgv_work/judge"
   echo "== $name ($checks)"
   echo "   in $dir: $*"
-  (cd "$dir" && exec timeout "$step_seconds" bash -c 'unexported "$@"' "$name" "$@") \
+  (cd "$dir" && exec timeout "$step_seconds" bash -c 'unexported "$@"' _ "$@") \
     >"$dgv_step_log" 2>&1 </dev/null &
   step_pid=$!
   wait "$step_pid" || last_rc=$?

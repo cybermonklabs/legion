@@ -2154,6 +2154,17 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "dispatch-github-verified.sh's step (:379-411) runs each step as bash -c 'unexported \"$@\"' _ \"$@\" under timeout (:388); unexported (:532-539) stops exporting the driver's dgv_ variables and functions, then runs its remaining arguments (:538). Every caller of step, directly or through need (:464-470) and spec (:875-878), names a function of the driver (fetch_commits, add_tree, toolchain, dashboard, verified_binaries, listener_build, static_binaries, read_connections, postgres_start, file_store_start, chromium_launch, go_tests, pw_list, pw_run), bun with literal words, or env RUNNER_TEMP=<the run's store directory> sh <a script of the checkout> (:904-905); the driver uses no credential, and no secret-named setting is among those words. The reader does not bind the command that step forwards through $@.",
+        refused: [
+          ...[388, 538].map(
+            (line) =>
+              "scripts/e2e/dispatch-github-verified.sh:" +
+              line +
+              ': ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read'
+          ),
+        ],
+      },
+      {
         why: "The command strings run readiness checks (a container log, a port, an issue and its claim), record a process's pid, enter a role's namespaces, mount an NFS server, compare package versions, or remove a scratch path. share-volumes-kind.sh:263's token is a written-by-pod timestamp, not a credential. github-apps.sh:489 runs the operator's token command, whose output is the credential, not its command text. The claim token used at claude-backend-tmux.sh:1440 is not a NAME= setting; this rule does not cover credentials in other argument forms.",
         refused: [
           "scripts/e2e/claude-backend-tmux.sh:1310: sh \"'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\\$issue]' >/dev/null\": a command string that is not literal text, which this reader does not read",
