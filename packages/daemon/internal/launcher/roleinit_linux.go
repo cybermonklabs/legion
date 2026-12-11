@@ -20,7 +20,6 @@ import (
 
 	"github.com/sjawhar/envoy/programfile"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -75,8 +74,8 @@ func roleNamespaceAttr(microVM bool) (*syscall.SysProcAttr, error) {
 // process's child until it ends. Run anywhere but where the launcher clones it, it refuses before
 // it mounts anything or starts any process (requireLaunched).
 //
-// A setup that fails once the role's namespace is built — readying the workspace (roleWorkspace),
-// where a reviewer's own clone runs git and jj, or starting the shim (runRoleShim) — gets the
+// A setup that fails once the role's namespace is built — preparing recorded review objects in
+// the workspace (roleWorkspace), or starting the shim (runRoleShim) — gets the
 // teardown a shim's exit gets (endRoleProcesses) before roleInit returns its error
 // (endFailedSetup): every process the setup left running, one in a session of its own included, is
 // asked to leave, drained and killed, so nothing of a failed generation outlives role-init's
@@ -130,72 +129,60 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	return nil
 }
 
-// roleWorkspace readies the workspace the role is told it works in (LEGION_WORKSPACE), in the
-// role's own namespace once it is built, and makes it the directory the shim starts in. A
-// reviewer whose LEGION_WORKSPACE is its own clone of the issue (workspace.ReviewLocation of the
-// issue's workspace on the same volume) makes that clone from the issue's shared clone, or brings
-// the one there to the head the daemon gives it (workspace.ReviewHeadEnv), refusing to start
-// where the clone cannot stand there, with the first compiled git and jj on its PATH, the image's
-// own and never their wrappers (workspace.ProvisionReviewClone). Each of those git and jj
-// commands starts in the role's own unprivileged user namespace, as the role's shim does
-// (enterRoleUserNamespace), where the covers role-init made are locked: the clone's configuration
-// and the reviewer's home are the reviewer's to write, and a command either names runs with no
-// power over the mounts that hide every other role's credentials. This runs as the reviewer's
-// role-init, after the launcher has answered the start, so the wait counts against the
-// registration deadline a launching role is given, which holds the pod's provisioning bound.
-// The provisioning makes its jj home in TMPDIR, which in a pod is on the issue's volume, and the
-// reviewer can be the first role a new pod starts, before any shim has made that directory, so
-// the reviewer's role-init first makes the scratch directories its environment names, as the
-// shim makes them (podsafety.EnsureScratch): the environment is the one role-init hands the shim,
-// and role-init's uid 0 is the uid outside its namespaces that the shim runs as, so the shim's
-// own call finds them made, the role's unprivileged user owns them, and the shim changes nothing.
-// Every other role covers the volume's reviews directory with an empty filesystem of its own, as
-// the roles directory is covered, so no role but the reviewer sees or writes a reviewer's clone. A
-// role told no workspace, the controller, has none to ready.
+// roleWorkspace readies the issue workspace that LEGION_WORKSPACE names and starts each role
+// there, in the role's own namespace once it is built. Before a reviewer with a recorded head
+// starts, its read credential fills any launch commit the shared object store lacks
+// (prepareReviewObjects), each git of that fetch in the role's own unprivileged user namespace, as
+// the role's shim runs (enterRoleUserNamespace), where the covers role-init made are locked. This
+// runs as the reviewer's role-init, after the launcher has answered the start, so the wait counts
+// against the registration deadline a launching role is given, which holds the pod's provisioning
+// bound. The fetch makes its own Git directory under the role's own /tmp (the review reader's
+// staging root), never under TMPDIR, so a reviewer that is the first role a new pod starts needs
+// no scratch directory made before it (podsafety.EnsureScratch, which the shim calls). Every
+// role's namespace covers the volume's reviews directory (coverReviews), where an earlier build
+// kept the reviewer's own clone. A role told no workspace, the controller, has none to ready.
 func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 	dir := os.Getenv("LEGION_WORKSPACE")
 	if dir == "" {
 		return nil
 	}
-	issue := workspace.IssueWorkspace(dir)
-	switch {
-	case cfg.Role == string(claim.RoleReviewer) && issue != dir:
-		request, err := workspace.ReviewRequestFor(dir, os.Getenv("LEGION_ISSUE"), os.Getenv("LEGION_DEFAULT_BRANCH"), os.Getenv(workspace.ReviewHeadEnv))
-		if err != nil {
+	if root, err := workspace.ReviewRootOf(dir); err == nil {
+		if err := coverReviews(root); err != nil {
 			return err
 		}
-		request.Log = func(line string) { fmt.Fprintln(os.Stderr, "role-init: the reviewer's own clone: "+line) }
-		tools := map[string]string{}
-		for _, name := range []string{"git", "jj"} {
-			if tools[name] = CompiledOnPath(name); tools[name] == "" {
-				return fmt.Errorf("the reviewer's own clone: no compiled %s on PATH (%s)", name, os.Getenv("PATH"))
-			}
-		}
-		if err := podsafety.EnsureScratch(os.Environ()); err != nil {
-			return fmt.Errorf("the reviewer's own clone: %w", err)
-		}
-		run := workspace.NewRunnerEntering(roleSetupStarter, workspace.CommandTimeout, tools, enterRoleUserNamespace(0))
-		head, err := workspace.ProvisionReviewClone(ctx, run, request)
-		if err != nil {
-			return fmt.Errorf("the reviewer's own clone: %w", err)
-		}
-		// The pod's roles log is where a production check reads the commit the reviewer starts
-		// on, so the line names the full commit, read in the clone itself after the check. Its
-		// shape is its own: the refusal of a clone on another commit reads "stands on X, not on Y".
-		request.Log(fmt.Sprintf("review clone %s verified at %s, the head under review, read in that clone", request.Dir, head))
-	case cfg.Role != string(claim.RoleReviewer):
-		// A workspace outside a state directory's layout has no reviews directory beside it, and
-		// no reviewer's clone the layout could name.
-		if root, err := workspace.ReviewRootOf(issue); err == nil {
-			if err := coverReviews(root); err != nil {
-				return err
-			}
+	}
+	if cfg.Role == string(claim.RoleReviewer) {
+		if err := prepareReviewObjects(ctx, dir); err != nil {
+			return err
 		}
 	}
 	if err := os.Chdir(dir); err != nil {
-		return fmt.Errorf("start the role in its workspace: %w", err)
+		return fmt.Errorf("start the role in %s: %w", dir, err)
 	}
 	return nil
+}
+
+// prepareReviewObjects fills, for a reviewer told a recorded head (workspace.ReviewHeadEnv), the
+// launch commits the shared object store of the workspace dir lacks, through the first compiled
+// git on PATH in the role's own unprivileged user namespace, and tells the reviewer that git
+// (workspace.ReviewGitExecEnv). A reviewer told no head prepares nothing.
+func prepareReviewObjects(ctx context.Context, dir string) error {
+	head := os.Getenv(workspace.ReviewHeadEnv)
+	if head == "" {
+		return nil
+	}
+	git := CompiledOnPath("git")
+	if git == "" {
+		return errors.New("review requires a compiled Git executable")
+	}
+	run := workspace.NewRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git}, enterRoleUserNamespace(0))
+	base := os.Getenv(workspace.ReviewBaseEnv)
+	if err := workspace.PreparePodReviewObjects(ctx, run, dir, base, head); err != nil {
+		return fmt.Errorf("prepare the recorded review commits: %w", err)
+	}
+	// The pod log records the verified launch commits, not the shared checkout's HEAD.
+	fmt.Fprintf(os.Stderr, "role-init: recorded review commits verified in %s: head %s, base %s\n", dir, head, base)
+	return os.Setenv(workspace.ReviewGitExecEnv, git)
 }
 
 // roleSetupStarter is only for roleWorkspace: role-init's first reap comes after workspace setup
@@ -206,8 +193,9 @@ func roleSetupStarter(cmd *exec.Cmd) (func(), error) {
 }
 
 // coverReviews puts an empty filesystem of the role's own over root, the volume's reviews
-// directory, making root first where no reviewer has yet. A link there is refused rather than
-// followed: the cover would land on what it names and leave root itself uncovered.
+// directory, where an earlier build kept the reviewer's own clone, making root first where no such
+// clone was ever made. A link there is refused rather than followed: the cover would land on what
+// it names and leave root itself uncovered.
 func coverReviews(root string) error {
 	if info, err := os.Lstat(root); err == nil && info.Mode()&fs.ModeSymlink != 0 {
 		return fmt.Errorf("cover %s: it is a link", root)
@@ -726,8 +714,8 @@ func carryOver(cfg RoleInitConfig, dir, stage string, place func() error) error 
 // the child's parent runs as (0, the init's own, in a contained namespace), and setgroups off. The
 // child holds no capability outside that namespace, so every mount the init made — the covers over
 // the roles directory, the home mounts and the reviews directory — is locked to it: it can neither
-// unmount nor remount one. The role's shim starts in it (runRoleShim), and so do every git and jj
-// of the reviewer's own clone's provisioning (roleWorkspace), every jj of the workspace read
+// unmount nor remount one. The role's shim starts in it (runRoleShim), and so do every git of the
+// reviewer's launch-commit fetch (prepareReviewObjects), every jj of the workspace read
 // (nestedReadStarter), and the git of the sweep's ref pack (PackRefs).
 func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
 	return func(attr *syscall.SysProcAttr) {
@@ -1359,16 +1347,16 @@ func containCovered(cover RoleCover, proc procCover) error {
 // git lock sweep's pack (PackRefs, packrefs.go) — where it sees no directory that any role's
 // namespace covers: every path a role's namespace replaces (containCovered, which holds this
 // namespace's mounts private, covers RoleCover.replaced and stands at `/`), and the volume's
-// reviews directory (reviews, where non-empty, through coverReviews), which every role's
-// namespace but the reviewer's covers apart. A gVisor pod's child is given a procfs of its own PID
-// namespace; a microVM pod's (microVM) keeps the container's /proc, as a microVM role-init does,
-// since the guest kernel refuses it a procfs of its own and the nested user namespace each tool
-// starts in is mapped through /proc. What that tool opens there of the launcher's processes, a
-// role's or its own is what its user namespace lets it open, as for a microVM role
-// (roleNamespaceAttr). Both callers enter this one function so both share one list of covers;
-// /legion is otherwise left as the container mounted it, and each caller starts its tool in the
-// role's own unprivileged user namespace nested in it (enterRoleUserNamespace), where those covers
-// are locked.
+// reviews directory (reviews, where non-empty, through coverReviews), which every role's namespace
+// covers, since the tool needs the workspace or the clone alone. A gVisor pod's child is given a
+// procfs of its own PID namespace; a microVM pod's (microVM) keeps the container's /proc, as a
+// microVM role-init does, since the guest kernel refuses it a procfs of its own and the nested
+// user namespace each tool starts in is mapped through /proc. What that tool opens there of the
+// launcher's processes, a role's or its own is what its user namespace lets it open, as for a
+// microVM role (roleNamespaceAttr). Both callers enter this one function so both share one list
+// of covers; /legion is otherwise left as the container mounted it, and each caller starts its
+// tool in the role's own unprivileged user namespace nested in it (enterRoleUserNamespace), where
+// those covers are locked.
 func containEveryRoleCover(cover RoleCover, reviews string, microVM bool) error {
 	proc := procOwn
 	if microVM {

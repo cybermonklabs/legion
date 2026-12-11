@@ -114,8 +114,9 @@ Each leg runs on a runner of its own architecture, so no build runs under emulat
 settings. Neither pushes: each leg writes its image as an OCI archive and hands it over with its
 digest, two artifacts per leg, and docker_push or merge_window_push pushes it on main. Each leg
 hands its digest over as a file of its own because a matrix job output would retain only one
-leg's value. The worker build, push, index and attestation are independent of Envoy's release, so
-a worker build failure neither publishes a worker index nor stops Envoy publication.
+leg's value. The worker build, push and index jobs publish no Envoy image. A worker build failure
+publishes no worker index. `release_publish` requires `merge_window_attest` to succeed, so any
+failure or skip in the worker lane stops that run's `latest` move and `legion-envoy-v*` release.
 
 ## Why the builder sets provenance-add-gha to false, and its image
 
@@ -220,7 +221,8 @@ the digest files are empty.
 
 The two index jobs use the same steps, each with its own image name and artifact prefix.
 Each joins its native manifests into a commit-tagged index and passes the index's digest to its
-attestation job. Only the Envoy index is an input to `release_publish`.
+attestation job. `release_publish` reads only the Envoy index's digest, and requires both `attest`
+and `merge_window_attest` to succeed.
 Each needs its image's push job, so it runs on main alone, once both legs are in the registry.
 The index jobs hold `packages: write` and run no dependency code, but their inputs come from jobs that ran dependency code.
 Each index job checks that the two build digests are SHA-256 digests with 64 lowercase hexadecimal digits before passing them to a command.
@@ -355,12 +357,22 @@ docker_push and image_index publish the immutable `envoy:<sha>` index in paralle
 jobs, outside release_publish's group; release_publish serializes only moving tags and releases.
 Only main pushes, moves `latest` or cuts a `legion-envoy-v*` tag and release: a workflow_dispatch
 from any other branch builds and smoke-tests its images and stops there, and image-candidate.yaml
-pushes its `envoy:<sha>` image once the run has ended green. `latest` moves whatever release_build did;
-the release steps run only on its success, release_names' and dispatch_grant's, and once "Confirm
-the version" finds no other run took the version. release_publish needs targets too: it holds
-contents: write, the deploy key and the rest, so it runs no script to derive the image it tags and
-reads back, and takes it from targets' output, which `needs` carries only to a job naming targets
-directly.
+pushes its `envoy:<sha>` image once the run has ended green. release_publish requires attest and
+merge_window_attest to succeed. The release's own Envoy and merge-window indexes therefore have
+GitHub build-provenance attestations before its `legion-envoy-v*` tag and release are published.
+A failure or skip in either chain skips release_publish, so that run moves no `latest` tag and
+publishes no release. Any index already pushed stays in the registry. A rerun of failed jobs or a
+later run on main can release the commit. Once both attestations succeed, `latest` moves whatever
+release_build did;
+the release steps run only on its success, release_names' and dispatch_grant's, and once
+"Confirm the version" finds no other run took the version. release_publish needs targets too: it
+holds contents: write, the deploy key and the rest, so it runs no script to derive the image it
+tags and reads back, and takes it from targets' output, which `needs` carries only to a job naming
+targets directly.
+
+`latest` is not covered by this own-release guarantee. Determine latest can select a newer run's
+index before that run attests it. The walk checks tag existence only; this change provides no
+attestation check for consumers of `latest`.
 
 ## Why release_publish queues every run
 
