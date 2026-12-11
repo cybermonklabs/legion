@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const agentTokenPrefixLength = 8
@@ -135,7 +136,8 @@ func (s *server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 // it: the work of POST /api/v1/me/agent-tokens and POST /api/v2/me/agent-tokens once each has read
 // its body.
 func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentTokenInput) {
-	input.Name = strings.TrimSpace(input.Name)
+	// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is.
+	input.Name = strings.TrimSpace(pmdoc.LineFeeds(input.Name))
 	if input.Name == "" {
 		writeError(w, r, apicode.AgentTokenInput, "name is required")
 		return
@@ -350,7 +352,9 @@ func callerScopes(actor model.Actor) []string {
 
 // revokeAgentToken is DELETE /api/v1/me/agent-tokens/{id}: it revokes one of the caller's tokens,
 // whichever table keeps it, in one statement. A token already revoked keeps the time it was first
-// revoked, so a repeat answers 204 as the first did.
+// revoked, so a repeat answers 204 as the first did. Once the statement commits, the token's next
+// request is refused 401 TOKEN_REVOKED, since personalTokenActor reads the token's row on each
+// request.
 func (s *server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
