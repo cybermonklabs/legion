@@ -192,7 +192,7 @@ func holdLock(ctx context.Context, pool *store.Pool, lock, unlock string) (*pgxp
 			slog.Error("dispatch: give back the dashboard assets' lock; its connection leaves the pool", "error", err)
 		}
 	}
-	held, err := store.WaitForSessionLock(marked, conn, lock, lockName)
+	held, err := store.WaitForSessionLock(marked, conn, lock, unlock, lockName)
 	if err != nil {
 		if held {
 			release()

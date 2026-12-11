@@ -948,7 +948,7 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 	defer release()
 	if wait {
 		key := store.RoomKey(room)
-		if held, err := store.WaitForSessionLock(ctx, conn, key.Session, key.Args...); err != nil {
+		if held, err := store.WaitForSessionLock(ctx, conn, key.Session, key.Unlock, key.Args...); err != nil {
 			if held {
 				freeRoomLock(p.logger, conn, room)
 			}

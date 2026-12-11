@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -1012,6 +1013,372 @@ func TestAHoldStepWithinABudgetEndsAsALockTimeoutDoes(t *testing.T) {
 		t.Errorf("the hold ended after %v, want its last try no longer than what was left of its budget %v", waited, budget)
 	}
 	settledHolds(t, s, waiting, acquired, holder.PgConn().PID())
+}
+
+// racingTryFunction is two try statements' functions. racing_try's first call ends as Postgres ends
+// a try whose lock_timeout's error beat its read of a holder's grant: the session holds the lock,
+// which the error's cleanup kept (LockErrorCleanup's GrantAwaitedLock,
+// src/backend/storage/lmgr/proc.c), and the try answers 55P03. racing_try_without_grant's first
+// call ends as a try whose lock_timeout came before any grant: it answers 55P03 holding nothing.
+// Every later call of either takes the lock as pg_advisory_lock does. A sequence counts the calls,
+// since a call's error rolls back everything else it writes, and racing_try's first call sleeps
+// 10 ms so that a budget of a millisecond has ended when it answers.
+const racingTryFunction = `
+	create sequence racing_tries;
+	create function racing_try(k bigint) returns void language plpgsql as $$
+	begin
+		perform pg_advisory_lock(k);
+		if nextval('racing_tries') = 1 then
+			perform pg_sleep(0.01);
+			raise exception 'canceling statement due to lock timeout' using errcode = 'lock_not_available';
+		end if;
+	end $$;
+	create function racing_try_without_grant(k bigint) returns void language plpgsql as $$
+	begin
+		if nextval('racing_tries') = 1 then
+			raise exception 'canceling statement due to lock timeout' using errcode = 'lock_not_available';
+		end if;
+		perform pg_advisory_lock(k);
+	end $$`
+
+// sentStatements records the SQL of each statement a connection sends alone (pgx.QueryTracer),
+// so a test reads which reads and unlocks a wait sent; a try's batch is no such statement.
+type sentStatements struct {
+	mu   sync.Mutex
+	sent []string
+}
+
+func (r *sentStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sent = append(r.sent, data.SQL)
+	return ctx
+}
+
+func (*sentStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// A try that ends at its lock_timeout although Postgres granted it the lock leaves the session
+// holding the lock once. The wait reads that grant and gives it back before its next try, and
+// before it answers a budget's end, so a hold that then takes the lock and gives it back at its
+// transaction's begin, and a hold that ends at its budget, each leave no advisory lock on the
+// connection the pool gets back. A wait that took the lock again over the kept grant would hold
+// it twice, give it back once at the begin, and return its connection holding it, and every other
+// session would wait on that connection's lock for as long as it lives. A try that ends at its
+// lock_timeout with no grant is read and given nothing back: the wait sends no unlock, so Postgres
+// sends the client no notice that the session does not own the lock.
+func TestATryEndedAtItsLockTimeoutGivesBackTheGrantItKept(t *testing.T) {
+	t.Parallel()
+	s, _ := heldStore(t)
+	ctx := context.Background()
+	if _, err := s.Pool.Exec(ctx, racingTryFunction); err != nil {
+		t.Fatalf("create the racing try: %v", err)
+	}
+	acquired := s.Pool.Stat().AcquiredConns()
+	key := AdvisoryKey{
+		What:    "a key whose first try keeps its grant",
+		Session: `select racing_try($1)`,
+		Xact:    `select pg_advisory_xact_lock($1)`,
+		Unlock:  `select pg_advisory_unlock($1)`,
+		Args:    []any{int64(0x52414345)},
+	}
+	// tries starts the count of racing_try's calls again and answers a read of it.
+	tries := func(t *testing.T) func() int64 {
+		t.Helper()
+		if _, err := s.Pool.Exec(ctx, `select setval('racing_tries', 1, false)`); err != nil {
+			t.Fatalf("start the tries' count again: %v", err)
+		}
+		return func() int64 {
+			var called int64
+			if err := s.Pool.QueryRow(ctx, `select case when is_called then last_value else 0 end from racing_tries`).Scan(&called); err != nil {
+				t.Fatalf("read the tries' count: %v", err)
+			}
+			return called
+		}
+	}
+	// keyHolders reads, on a connection of its own, how many sessions hold key. settledHolds reads
+	// the database's advisory locks on a connection of the pool, which leaves out that
+	// connection's own, and the pool hands that read the connection the hold gave back last.
+	apart := connectApart(t, s)
+	keyHolders := func(t *testing.T) int {
+		t.Helper()
+		var holders int
+		if err := apart.QueryRow(ctx, `
+			select count(*) from pg_locks
+			where locktype = 'advisory' and granted and classid = 0 and objid::bigint = $1::bigint and objsubid = 1
+			  and database = (select oid from pg_database where datname = current_database())`, key.Args[0]).Scan(&holders); err != nil {
+			t.Fatalf("read the key's holders: %v", err)
+		}
+		return holders
+	}
+	unheld := func(t *testing.T) {
+		t.Helper()
+		if holders := keyHolders(t); holders != 0 {
+			t.Errorf("%d sessions hold the key once the hold has ended, want none: the pool got back a connection holding the grant its timed-out try kept", holders)
+		}
+	}
+
+	t.Run("a hold that takes the lock at its next try", func(t *testing.T) {
+		made := tries(t)
+		waiting := WithTransactionTracking(ctx)
+		tx, err := s.Pool.BeginHolding(waiting, pgx.TxOptions{}, HoldKeys(key))
+		if err != nil {
+			t.Fatalf("begin holding: %v", err)
+		}
+		if err := tx.Commit(waiting); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+		if got := made(); got != 2 {
+			t.Fatalf("the hold made %d tries, want 2: the try that kept its grant and the one that took the lock", got)
+		}
+		unheld(t)
+		settledHolds(t, s, waiting, acquired)
+	})
+
+	t.Run("a hold whose budget ends at that try", func(t *testing.T) {
+		made := tries(t)
+		waiting := WithTransactionTracking(ctx)
+		tx, err := s.Pool.BeginHolding(waiting, pgx.TxOptions{}, HoldKeys(key).Within(time.Millisecond))
+		if err == nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("the hold whose budget ended at its first try began its transaction")
+		}
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+			t.Fatalf("the hold answered %v, want its try's lock_timeout error (55P03)", err)
+		}
+		if got := made(); got != 1 {
+			t.Fatalf("the hold made %d tries, want 1", got)
+		}
+		unheld(t)
+		settledHolds(t, s, waiting, acquired)
+	})
+
+	t.Run("a try that ends at its lock_timeout with no grant", func(t *testing.T) {
+		made := tries(t)
+		var noticed sync.Mutex
+		var notices []string
+		statements := &sentStatements{}
+		config := s.Pool.Config().Copy()
+		config.MaxConns = 1
+		// The recorder goes beside the tracer the store's configuration holds, the transaction
+		// watch, whose frontend the configuration keeps.
+		tracers := []pgx.QueryTracer{statements}
+		if watch := config.ConnConfig.Tracer; watch != nil {
+			tracers = append(tracers, watch)
+		}
+		config.ConnConfig.Tracer = multitracer.New(tracers...)
+		config.ConnConfig.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
+			noticed.Lock()
+			defer noticed.Unlock()
+			notices = append(notices, notice.Severity+": "+notice.Message)
+		}
+		pool, err := pgxpool.NewWithConfig(ctx, config)
+		if err != nil {
+			t.Fatalf("open a pool whose connection records its notices: %v", err)
+		}
+		defer pool.Close()
+		conn, err := pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("take the pool's connection: %v", err)
+		}
+		defer conn.Release()
+		// The wait's second try takes the key at once unless a session still holds it, as one an
+		// earlier case left holding would: bounded, that ends the case rather than the package.
+		waiting, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		if _, err := WaitForSessionLock(waiting, conn, `select racing_try_without_grant($1)`, key.Unlock, key.Args...); err != nil {
+			t.Fatalf("wait for the key: %v", err)
+		}
+		if got := made(); got != 2 {
+			t.Fatalf("the wait made %d tries, want 2: the try that ended with no grant and the one that took the lock", got)
+		}
+		noticed.Lock()
+		received := slices.Clone(notices)
+		noticed.Unlock()
+		if len(received) != 0 {
+			t.Errorf("the wait's connection received the notices %q, want none: it unlocked a lock its timed-out try was never granted", received)
+		}
+		statements.mu.Lock()
+		sent := slices.Clone(statements.sent)
+		statements.mu.Unlock()
+		reads, unlocks := 0, 0
+		for _, statement := range sent {
+			switch {
+			case strings.Contains(statement, "pg_locks"):
+				reads++
+			case strings.Contains(statement, "pg_advisory_unlock"):
+				unlocks++
+			}
+		}
+		if reads != 1 || unlocks != 0 {
+			t.Errorf("the wait sent %d reads of its grant and %d unlocks, want 1 and none: %q", reads, unlocks, sent)
+		}
+		if holders := keyHolders(t); holders != 1 {
+			t.Errorf("%d sessions hold the key once the wait took it, want 1", holders)
+		}
+		var freed bool
+		if err := conn.QueryRow(ctx, key.Unlock, key.Args...).Scan(&freed); err != nil || !freed {
+			t.Fatalf("give back the key the wait took: freed %t, %v", freed, err)
+		}
+		unheld(t)
+	})
+}
+
+// Every unlock statement of the module derives a read (heldReadOf) that finds its own lock's
+// grant on Postgres: the key's session statement takes the lock, the read finds it, the key's
+// unlock gives it back, and the read then finds nothing. This package's keys are its own; the keys
+// and unlocks of other packages, which this package cannot import, are spelled as the file named
+// beside each spells them, with arguments of their types. A hold of a lock in one mode is not
+// found by the read of the other mode, an unlock of any other shape is refused, and a wait refuses
+// it before its first try.
+func TestEveryUnlockSpellingReadsItsOwnGrant(t *testing.T) {
+	t.Parallel()
+	s, owner := heldStore(t)
+	ctx := context.Background()
+	conn := connectApart(t, s)
+	held := func(t *testing.T, read string, args ...any) bool {
+		t.Helper()
+		var found bool
+		if err := conn.QueryRow(ctx, read, args...).Scan(&found); err != nil {
+			t.Fatalf("read the grant: %v", err)
+		}
+		return found
+	}
+	const hashedOwners int32 = -1234567
+	keys := []AdvisoryKey{
+		ownerKey(owner, false),
+		ownerKey(owner, true),
+		ownerHashKey(hashedOwners, "owners of one hash", false),
+		ownerHashKey(hashedOwners, "owners of one hash, shared", true),
+		RoomKey("room-1"),
+		ProjectArtifactsKey("CORE"),
+		AgentArtifactsKey("session-1"),
+		IssueRankKey("CORE"),
+		ProjectDependenciesKey("CORE"),
+		DeploymentDependenciesKey(),
+		PersonMarksKey("alice", false),
+		PersonMarksKey("alice", true),
+		repoRenameKey,
+		searchItemsKey,
+		sessionOwnerKey("alice"),
+		{What: "api/spec_terms.go", Session: `select pg_advisory_lock(hashtext('spec-terms:' || $1))`,
+			Unlock: `select pg_advisory_unlock(hashtext('spec-terms:' || $1))`, Args: []any{"CORE"}},
+		{What: "delivery/changes.go", Session: `select pg_advisory_lock(6900, 0)`, Unlock: `select pg_advisory_unlock(6900, 0)`},
+		{What: "delivery/deploys.go", Session: `select pg_advisory_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`,
+			Unlock: `select pg_advisory_unlock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`, Args: []any{"acme/widgets", "delivery"}},
+		{What: "delivery/groups.go", Session: `select pg_advisory_lock(hashtext('delivery-session-groups'))`,
+			Unlock: `select pg_advisory_unlock(hashtext('delivery-session-groups'))`},
+		{What: "delivery/pull_request_heads.go",
+			Session: `select pg_advisory_lock(hashtextextended('pull-request-link-read:' || lower($1) || '#' || $2::bigint::text, 0))`,
+			Unlock:  `select pg_advisory_unlock(hashtextextended('pull-request-link-read:' || lower($1) || '#' || $2::bigint::text, 0))`,
+			Args:    []any{"Acme/Widgets", int64(42)}},
+		{What: "docs/conditional_edit_queue.go", Session: `select pg_advisory_lock($1, hashtext($2)) as conditional_edit_queue_hold`,
+			Unlock: `select pg_advisory_unlock($1, hashtext($2))`, Args: []any{int32(0x43455155), "artifact-1"}},
+		{What: "docs/copied_asks.go", Session: `select pg_advisory_lock($1, hashtext($2)) as copy_lock_hold`,
+			Unlock: `select pg_advisory_unlock($1, hashtext($2))`, Args: []any{int32(0x434f5059), "CORE"}},
+		{What: "docs/decision_step.go", Session: `select pg_advisory_lock($1)`, Unlock: `select pg_advisory_unlock($1)`,
+			Args: []any{int64(0x4444454349534E53)}},
+		{What: "dashboard/dashboard.go, shared", Session: `select pg_advisory_lock_shared(hashtext($1))`,
+			Unlock: `select pg_advisory_unlock_shared(hashtext($1))`, Args: []any{"dispatch-dashboard-assets"}},
+		{What: "dashboard/dashboard.go", Session: `select pg_advisory_lock(hashtext($1))`,
+			Unlock: `select pg_advisory_unlock(hashtext($1))`, Args: []any{"dispatch-dashboard-assets"}},
+		{What: "embedqueue/counts.go, the counts", Session: `select pg_advisory_lock(hashtext('search-coverage-counts'))`,
+			Unlock: `select pg_advisory_unlock(hashtext('search-coverage-counts'))`},
+		{What: "embedqueue/counts.go, a part", Session: `select pg_advisory_lock(hashtext($1::text), $2::int)`,
+			Unlock: `select pg_advisory_unlock(hashtext($1::text), $2::int)`, Args: []any{"window-parts:document_block", 7}},
+		{What: "graphstore/lens_catalogue.go", Session: `select pg_advisory_lock(hashtext('lens-kind:' || $1))`,
+			Unlock: `select pg_advisory_unlock(hashtext('lens-kind:' || $1))`, Args: []any{"task"}},
+		{What: "legion/store.go", Session: `select pg_advisory_lock($1, 0)`, Unlock: `select pg_advisory_unlock($1, 0)`,
+			Args: []any{int32(6901)}},
+		{What: "mergewindow/evaluator_state.go", Session: `select pg_advisory_lock($1,hashtext($2))`,
+			Unlock: `select pg_advisory_unlock($1,hashtext($2))`, Args: []any{int32(0x4d575254), "123"}},
+		{What: "prioritystore/rank.go", Session: `select pg_advisory_lock(hashtext('priority-rank'))`,
+			Unlock: `select pg_advisory_unlock(hashtext('priority-rank'))`},
+		{What: "processes/processes.go", Session: `select pg_advisory_lock($1) as registry_hold`,
+			Unlock: `select pg_advisory_unlock($1)`, Args: []any{int64(0x4450524F43524547)}},
+	}
+	for _, key := range keys {
+		t.Run(key.What, func(t *testing.T) {
+			read, err := heldReadOf(key.Unlock)
+			if err != nil {
+				t.Fatalf("derive the read of %s: %v", key.Unlock, err)
+			}
+			if held(t, read, key.Args...) {
+				t.Fatalf("the read finds a grant before the session statement ran")
+			}
+			if _, err := conn.Exec(ctx, key.Session, key.Args...); err != nil {
+				t.Fatalf("take the lock: %v", err)
+			}
+			if !held(t, read, key.Args...) {
+				t.Errorf("the read finds no grant of the lock its session statement took")
+			}
+			var freed bool
+			if err := conn.QueryRow(ctx, key.Unlock, key.Args...).Scan(&freed); err != nil || !freed {
+				t.Fatalf("give the lock back: freed %t, %v", freed, err)
+			}
+			if held(t, read, key.Args...) {
+				t.Errorf("the read still finds the grant its unlock gave back")
+			}
+		})
+	}
+
+	t.Run("a hold in the other mode", func(t *testing.T) {
+		shared, exclusive := ownerKey(owner, true), ownerKey(owner, false)
+		sharedRead, err := heldReadOf(shared.Unlock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exclusiveRead, err := heldReadOf(exclusive.Unlock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, shared.Session, shared.Args...); err != nil {
+			t.Fatalf("take the owner shared: %v", err)
+		}
+		if held(t, exclusiveRead, exclusive.Args...) {
+			t.Errorf("the exclusive read finds the shared hold")
+		}
+		if !held(t, sharedRead, shared.Args...) {
+			t.Errorf("the shared read finds no shared hold")
+		}
+		var freed bool
+		if err := conn.QueryRow(ctx, shared.Unlock, shared.Args...).Scan(&freed); err != nil || !freed {
+			t.Fatalf("give the shared hold back: freed %t, %v", freed, err)
+		}
+	})
+
+	t.Run("an unlock of another shape", func(t *testing.T) {
+		for _, unlock := range []string{
+			`select pg_advisory_unlock_all()`,
+			`select pg_advisory_xact_lock($1)`,
+			`select pg_advisory_unlock()`,
+			`select pg_advisory_unlock($1, $2, $3)`,
+			`select pg_advisory_unlock($1) as freed`,
+			`select pg_advisory_unlock(hashtext($1)`,
+			`select pg_advisory_unlock('open)`,
+			`select pg_advisory_unlock($1, )`,
+		} {
+			if read, err := heldReadOf(unlock); err == nil {
+				t.Errorf("the unlock %q derived the read %q, want a refusal", unlock, read)
+			}
+		}
+		pooled, err := s.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("take a connection of the pool: %v", err)
+		}
+		defer pooled.Release()
+		held, err := WaitForSessionLock(ctx, pooled, `select pg_advisory_lock(424242)`, `select pg_advisory_unlock_all()`)
+		if err == nil || held {
+			t.Errorf("the wait with an unlock it cannot read answered held %t, %v, want a refusal holding nothing", held, err)
+		}
+		var locks int
+		if err := conn.QueryRow(ctx, `select count(*) from pg_locks where locktype = 'advisory' and objid = 424242`).Scan(&locks); err != nil {
+			t.Fatalf("read the advisory locks: %v", err)
+		}
+		if locks != 0 {
+			t.Errorf("the refused wait took its lock anyway: %d holders", locks)
+		}
+	})
 }
 
 // BeginHoldingAndLock reads its hold again where the transaction's own first lock call names an

@@ -279,7 +279,7 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
 	c.held = key
 	if wait {
-		held, err := store.WaitForSessionLock(ctx, c.conn, `select pg_advisory_lock($1)`, key)
+		held, err := store.WaitForSessionLock(ctx, c.conn, `select pg_advisory_lock($1)`, `select pg_advisory_unlock($1)`, key)
 		if err != nil {
 			if !held {
 				c.held = 0

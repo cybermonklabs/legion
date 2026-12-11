@@ -508,7 +508,7 @@ waits:
 			deadline = time.Now().Add(step.budget)
 		}
 		for _, key := range keys[index] {
-			if held, err := waitForSessionLockUntil(ctx, r.conn, deadline, name, key.Session, key.Args...); err != nil {
+			if held, err := waitForSessionLockUntil(ctx, r.conn, deadline, name, key.Session, key.Unlock, key.Args...); err != nil {
 				if held {
 					r.held = append(r.held, key)
 				}
