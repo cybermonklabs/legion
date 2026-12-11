@@ -63,7 +63,7 @@ func readOutboxProductionProfile(t testing.TB) *outboxProductionProfile {
 		if _, err := time.Parse(time.RFC3339Nano, read.At); err != nil {
 			t.Fatalf("production count transaction time %q: %v", read.At, err)
 		}
-		if read.Outbox <= 0 || read.Claims <= 0 || read.Issues <= 0 || read.LiveClaims < 0 || read.LiveClaims > read.Claims || read.Resumes < 0 || read.Pauses < 1 {
+		if read.Outbox < 3 || read.Claims <= 0 || read.Issues <= read.Slots || read.LiveClaims < 0 || read.LiveClaims > read.Claims || read.Resumes < 0 || read.Pauses < 1 {
 			t.Fatalf("invalid production counts: %+v", read)
 		}
 		if read.Slots < 2 || read.Deliveries <= 0 || read.Releases <= 0 {

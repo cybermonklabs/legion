@@ -111,7 +111,7 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 		seed.Close()
 		t.Fatal(err)
 	}
-	t.Logf("PostgreSQL: %s; fixture source: generate_series plus one open pause and one stop; LEGION_OUTBOX_PLAN_ROWS=%d", version, n)
+	t.Logf("PostgreSQL: %s; fixture source: generate_series plus one open pause and one stop; generated outbox rows=%d", version, n)
 	for _, relation := range []string{"outbox", "project_pauses", "project_pause_stops", "pod_resumes"} {
 		var count int64
 		if err := seed.QueryRow(ctx, "select count(*) from "+pgx.Identifier{relation}.Sanitize()).Scan(&count); err != nil {

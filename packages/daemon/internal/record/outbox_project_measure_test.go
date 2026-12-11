@@ -35,6 +35,7 @@ type outboxRelationCount struct {
 type outboxPlanCapture struct {
 	cases            []outboxCapturedCase
 	version          string
+	fixtureSource    string
 	rows             int
 	relations        []outboxRelationCount
 	instrumentFailed bool
@@ -222,7 +223,7 @@ func measureProjectOutboxStatements(t *testing.T, consumer uint64, holderOnly bo
 	if capture.instrumentFailed {
 		t.Error("the shared outbox plan capture reported an instrumentation failure")
 	}
-	t.Logf("PostgreSQL: %s; fixture source: generate_series plus one notice, two held starts, one pause, two issues and two slots; LEGION_OUTBOX_PLAN_ROWS=%d", capture.version, capture.rows-3)
+	t.Logf("PostgreSQL: %s; fixture source: %s; generated outbox rows=%d", capture.version, capture.fixtureSource, capture.rows-3)
 	for _, relation := range capture.relations {
 		t.Logf("relation=%s count=%d source=fixture", relation.name, relation.count)
 	}
@@ -256,6 +257,10 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 	t.Log("building the shared outbox fixture")
 	ctx := context.Background()
 	profile := readOutboxProductionProfile(t)
+	capture.fixtureSource = "generate_series plus one notice, two held starts, one pause, two issues and two slots"
+	if profile != nil {
+		capture.fixtureSource = "single-project " + profile.Shape + " production-count profile"
+	}
 	n := 50000
 	projectKey, otherProject := "LEGION", "OTHR"
 	if profile != nil {
@@ -278,15 +283,16 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedProject := ""
+	seedProject, issueCycle := "", 1
 	if profile != nil {
-		seedProject = projectKey
+		seedProject, issueCycle = projectKey, profile.selected().Issues-2
 	}
 	_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		select case when (i / 100) % 10 = 0 then 'notice' else 'dispatch_message' end,
-		case when $2::text <> '' then $2 when i % 100 = 0 then 'LEGION' else 'OTHER' || (i % 100)::text end || '-' || i,
+		case when $2::text <> '' then $2 || '-' || (100001 + (i - 1) % $3::int)
+		     else (case when i % 100 = 0 then 'LEGION' else 'OTHER' || (i % 100)::text end) || '-' || i end,
 		'{}'::jsonb, 0, case when (i / 100) % 10 = 0 then now() + interval '1 hour' else now() - interval '1 hour' end,
-		'' from generate_series(1, $1::int) i`, n, seedProject)
+		'' from generate_series(1, $1::int) i`, n, seedProject, issueCycle)
 	if err != nil {
 		seed.Close()
 		t.Fatal(err)
