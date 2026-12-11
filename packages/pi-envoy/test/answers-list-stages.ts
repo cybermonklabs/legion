@@ -21,11 +21,15 @@ import {
   sessionAnswersChanged,
   sessionAnswersWindow,
 } from "@legion/envoy-client/session-answers";
-import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
+import {
+  HANDLED_ATTEMPT_ENTRY,
+  WRITE_RESERVATION_ENTRY,
+} from "@legion/pi-shared/dispatch-user-turn";
 import { ownMessages, type Request } from "@legion/pi-shared/test/omp-harness";
 import { endsWhole, type Writer, writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { until } from "@legion/test-fixtures/wait";
 import { COMMAND_RECEIPT_ENTRY } from "../src/dispatch-command-receipts";
+import { NATIVE_WRITE_RECEIPT_ENTRY } from "../src/native-write-receipts";
 import { ANSWERS_SENT_ENTRY } from "../src/session-answers-context";
 
 export const MINUTE = 60_000;
@@ -601,22 +605,26 @@ export function handledAttemptNaming(id: string): (entry: JournalEntry) => boole
     record(entry.data)?.message_id === id;
 }
 
-/** The two records pi-envoy at main writes with a Dispatch `message_id`: neither is a take. */
-const MAIN_MESSAGE_RECORDS: ReadonlySet<unknown> = new Set([
+/** The records pi-envoy writes with a Dispatch `message_id` that are no take: the handled
+ *  attempt and the command receipt, and the write reservation and native-write receipt of the
+ *  attempt's owner, each written before the take or with no take at all. */
+const NON_TAKE_MESSAGE_RECORDS: ReadonlySet<unknown> = new Set([
   HANDLED_ATTEMPT_ENTRY,
   COMMAND_RECEIPT_ENTRY,
+  WRITE_RESERVATION_ENTRY,
+  NATIVE_WRITE_RECEIPT_ENTRY,
 ]);
 
 /**
  * A take record of Dispatch message `id`: a custom entry (`pi.appendEntry`) whose data names the
- * message as its `message_id`, of any type but the two main writes with one, the handled attempt
- * and the command receipt, which are written before the take. Read by its message id rather than
- * by its type, so the witness holds whatever the record is called.
+ * message as its `message_id`, of any type but those that are no take
+ * (`NON_TAKE_MESSAGE_RECORDS`). Read by its message id rather than by its type, so the witness
+ * holds whatever the record is called.
  */
 export function takeRecordNaming(id: string): (entry: JournalEntry) => boolean {
   return (entry) =>
     entry.type === "custom" &&
-    !MAIN_MESSAGE_RECORDS.has(entry.customType) &&
+    !NON_TAKE_MESSAGE_RECORDS.has(entry.customType) &&
     record(entry.data)?.message_id === id;
 }
 
