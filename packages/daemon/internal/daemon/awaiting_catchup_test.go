@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -26,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -631,6 +634,122 @@ func TestCatchUpAwaitingStopsTheStartOnATLSFailureOfDispatch(t *testing.T) {
 				t.Fatalf("the catch-up logged a skip, want none:\n%s", logs.String())
 			}
 		})
+	}
+}
+
+// boundedCatchUpEvents holds the event-window read until its context ends, after the independent
+// approval read has returned its configured refusal. arrived observes the held read.
+type boundedCatchUpEvents struct {
+	refusingEvents
+	arrived chan struct{}
+}
+
+func (d *boundedCatchUpEvents) EventsAfter(ctx context.Context, _ string, _ int64) ([]json.RawMessage, error) {
+	select {
+	case d.arrived <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestCatchUpAttemptRetriesOnlyItsOwnBound(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		tls  bool
+	}{
+		{name: "its own bound"},
+		{name: "a TLS refusal joined with its own deadline", tls: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &boundedCatchUpEvents{arrived: make(chan struct{}, 1)}
+			client.issue = dispatch.Issue{Key: "CAPTURE-2", LastSeq: 9}
+			if tc.tls {
+				client.approval = &net.OpError{Op: "remote error", Err: errors.New("tls: protocol version not supported")}
+			}
+			pool, w := catchUpRig(t, client, 0)
+			waitingRoots(t, pool, "CAPTURE-2")
+			seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+				if err := records.StartHandout(ctx, tx, "CAPTURE-2"); err != nil {
+					return err
+				}
+				if tc.tls {
+					return records.PutGate(ctx, tx, record.DesignGate{Issue: "CAPTURE-2", ArtifactID: "artifact-root", LatestVersion: 2})
+				}
+				return nil
+			})
+			seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, _ *record.Postgres) error {
+				return w.holdForCatchUp(ctx, tx)
+			})
+			parent := testwait.Context(t)
+			got := readinessAttempt(w.catchUpAttempt(parent), 3*time.Second, dispatch.Unreachable)(parent)
+			select {
+			case <-client.arrived:
+			default:
+				t.Fatalf("the attempt ended before reaching the held event read: %+v", got)
+			}
+			if parent.Err() != nil {
+				t.Fatalf("the daemon's context ended: %v", parent.Err())
+			}
+			if tc.tls {
+				var transient *dispatch.TransientError
+				if got.Refusal == nil || !dispatch.TransportRefusal(got.Refusal) ||
+					!errors.Is(got.Refusal, client.approval) || !errors.Is(got.Refusal, context.DeadlineExceeded) ||
+					errors.As(got.Refusal, &transient) {
+					t.Fatalf("Outcome = %+v, want the TLS refusal joined with the deadline, unchanged and not marked transient", got)
+				}
+				if got.Detail != "" {
+					t.Fatalf("a transport refusal has transient detail %q", got.Detail)
+				}
+			} else if got.Passed || got.Refusal != nil ||
+				!strings.Contains(got.Detail, "the catch-up attempt reached its own bound while the daemon runs") {
+				t.Fatalf("Outcome = %+v, want the attempt's own bound reported as transient detail", got)
+			}
+			if held := w.admission.CatchUpHeld(); !slices.Equal(held, []string{"CAPTURE-2"}) {
+				t.Fatalf("roots still held = %v, want CAPTURE-2", held)
+			}
+		})
+	}
+}
+
+func TestCatchUpAttemptStopsWhenItsParentIsCancelled(t *testing.T) {
+	t.Parallel()
+	client := &boundedCatchUpEvents{arrived: make(chan struct{}, 1)}
+	client.issue = dispatch.Issue{Key: "CAPTURE-2", LastSeq: 9}
+	pool, w := catchUpRig(t, client, 0)
+	waitingRoots(t, pool, "CAPTURE-2")
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := records.StartHandout(ctx, tx, "CAPTURE-2"); err != nil {
+			return err
+		}
+		return w.holdForCatchUp(ctx, tx)
+	})
+	parent, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		select {
+		case <-client.arrived:
+			cancel()
+		case <-parent.Done():
+		}
+	}()
+	attempts := 0
+	attempt := readinessAttempt(w.catchUpAttempt(parent), 3*time.Second, dispatch.Unreachable)
+	err := bootprobe.Run(parent, "catch up the roots that run or wait on a person", readinessRetry, quietLogger(), func(ctx context.Context) bootprobe.Outcome {
+		attempts++
+		outcome := attempt(ctx)
+		if outcome.Detail != "" || !errors.Is(outcome.Refusal, context.Canceled) {
+			t.Errorf("cancelled attempt = %+v, want a cancellation, not a transient", outcome)
+		}
+		return outcome
+	})
+	cancel()
+	<-ended
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "probe was abandoned") || attempts != 1 {
+		t.Fatalf("boot probe = %v after %d attempts, want an abandoned cancellation after one", err, attempts)
 	}
 }
 
@@ -1553,19 +1672,34 @@ func TestTwoEventsThatFailInOneWindowStopTheCursorBelowTheFirst(t *testing.T) {
 }
 
 // catchUpApplies records the id of every catch-up event fact a pool's connections begin to apply:
-// each fact transaction's processed_events insert (record.Store.MarkProcessed).
-type catchUpApplies struct{ ids []string }
+// each fact transaction's processed_events insert (record.Store.MarkProcessed). all includes
+// completion facts too, for a whole boot that must finish each root only once.
+type catchUpApplies struct {
+	mu  sync.Mutex
+	ids []string
+	all bool
+}
 
 func (c *catchUpApplies) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(data.SQL, "insert into processed_events") && len(data.Args) == 2 {
-		if id, ok := data.Args[1].(string); ok && strings.HasPrefix(id, catchUpEventID("event:")) {
+		if id, ok := data.Args[1].(string); ok &&
+			(strings.HasPrefix(id, catchUpEventID("event:")) || c.all && strings.HasPrefix(id, catchUpEventID("caught-up:"))) {
+			c.mu.Lock()
 			c.ids = append(c.ids, id)
+			c.mu.Unlock()
 		}
 	}
 	return ctx
 }
 
 func (c *catchUpApplies) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// appliedIDs is a stable read while the daemon still applies facts.
+func (c *catchUpApplies) appliedIDs() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.ids)
+}
 
 // An event that fails at every boot keeps the cursor below it, so each boot reads the events after
 // it again. Those the first boot applied are passed over in one read, not applied again one fact
