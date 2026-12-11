@@ -51,7 +51,7 @@ A derived pair below is also present in that mix, with this file as its `From` i
 The CI encoded-size use is R20 of the processor's issue, dispatch://INFRA-8421/spec#b-ip-ci-lane, which names its test `TestTheCILaneMeasuresEachKind` in `packages/envoy/internal/intake/processor/cilane_test.go` and these files.
 That test reads the four named `workflow_job` files and every `check_run-*.json` and `workflow_run-*.json` as separate rows, measuring the source bytes and SHA256 and the compact payload and Envelope sizes.
 Those sizes are observed sizes of examples, not a bound on GitHub deliveries.
-The processor and its CI measurement and state-table consumer tests are not in this checkout.
+The processor and its CI measurement test are not in this checkout.
 They belong to that later issue.
 
 ## Payloads
@@ -62,7 +62,7 @@ They belong to that later issue.
 - Raw SHA256: `0c8bef19e50e4c66848fe3c109efdf1ccc70429ce9d866beb7c2898af0950aae`
 - Committed SHA256: `dd68aeea7f2e020f5abaf7d02c201700a28384e9a263f55e31cfdf4c57fccfc3`
 - Redactions: 2 logins, 7 numeric ids, 6 node ids; hosts in 105 fields; no emails.
-- Use: pair `github/check_run/completed`; the CI encoded-size measurement above; the sender's own shape through `intaketest.GitHubFixture(t, ciFixture)` in `packages/envoy/internal/intake/processor/state_table_test.go`, where `ciFixture` is `recorded/check_run-completed.json` and `TestTheDeliveryStateTable` reads it for its CI-delivery row.
+- Use: pair `github/check_run/completed`; the CI encoded-size measurement above.
   The corpus uses this example for its two minute templates (2 MiB and 25 MiB) and the CI-lane phase's 604,604,194 volume bytes, padding only `check_run.output.text` without changing the committed file.
 
 ### check_run-created.json
