@@ -170,23 +170,34 @@ func keepDuration(raw string) (time.Duration, bool) {
 	return bus.ParseKeepFor(raw)
 }
 
-// rawRecordPacket encodes the actual exported record types. Create-only CAS is a method
-// boundary, not a missing convenience builder: a second CAS0 write on one physical subject
-// cannot be acknowledged without changing the producer semantics or adding subjects.
+// rawRecordPacket encodes the actual exported record types. A CAS record (casRecordOf) is
+// returned as its subject's first write, with no Nats-Msg-Id and the expectation 0, for its
+// widths and accounting: the run writes every one through recordWriter, the producers' own
+// exported writers, which carry each write's real expectation.
 func rawRecordPacket(member MixtureMember, subject, key string) (*nats.Msg, error) {
 	var record any
 	switch {
-	case strings.Contains(member.Constructor, "PublishCursorAt"),
-		strings.Contains(member.Constructor, "WriteTakeoverRecord"),
-		strings.Contains(member.Constructor, "WriteHandoverRecord"):
-		return nil, fmt.Errorf("member %s (%s): one-subject isolation cannot replay create-only ExpectLastSequencePerSubject(0) after its first stored message; cursor/update CAS also needs its read predecessor; no header, subject or ID was changed", member.ID, member.Constructor)
+	case casRecordOf(member) != noCASRecord:
+		if member.Packet.KeepFor != "" || key != "" {
+			return nil, fmt.Errorf("member %s: a CAS record carries no key and no keep headers", member.ID)
+		}
+		_, data, err := casRecordValue(member, subject, 0)
+		if err != nil {
+			return nil, err
+		}
+		if target := member.Packet.BodyBytesTarget; target != nil && *target != len(data) {
+			return nil, fmt.Errorf("member %s raw record body is %d bytes and has no source padding field for target %d", member.ID, len(data), *target)
+		}
+		msg := &nats.Msg{Subject: subject, Data: data, Header: nats.Header{nats.ExpectedLastSubjSeqHdr: {"0"}}}
+		return msg, checkPacketWidths(member, msg, false)
 	case strings.Contains(member.Constructor, "recordResumeFloorAt"):
 		if member.Packet.IDForm != "key_template" || !hexOfLength(key, 32) || !strings.HasPrefix(subject, bus.SessionResumeSubjectPrefix) {
 			return nil, fmt.Errorf("member %s resume record needs its raw32hex ID and SessionResumeSubject", member.ID)
 		}
-		// StreamID has the 22-byte width of the nuid.Next identity topology.Apply stamps
-		// (topology/apply.go). Floor 0 is a fixed synthetic value: the contract carries no width.
-		record = bus.SessionResumeRecord{Floor: 0, StreamID: strings.Repeat("a", 22)}
+		// The widths are the table's canonical body (65 B): an 8-digit floor, and the 32-hex
+		// stream identity of the capture head's bus/stream.go (id.New), longer than the rig base's
+		// 22-byte nuid (internal/topology/apply.go), so the longer eligible form is the one stored.
+		record = bus.SessionResumeRecord{Floor: 10_000_000, StreamID: strings.Repeat("a", 32)}
 	case strings.Contains(member.Constructor, "PublishKeptCopyExpiry"), strings.Contains(member.Constructor, "KeptExpiryMsgID"):
 		role, ok := strings.CutPrefix(subject, bus.KeptExpiredSubjectPrefix)
 		prefix := "envoy.kept-expired." + role + "."
@@ -195,14 +206,15 @@ func rawRecordPacket(member MixtureMember, subject, key string) (*nats.Msg, erro
 		if !ok || !hasKey || err != nil || sequence == 0 || key != bus.KeptExpiryMsgID(role, sequence) || member.Packet.IDForm != "key_template" {
 			return nil, fmt.Errorf("member %s expiry record disagrees with KeptExpiredSubject/KeptExpiryMsgID", member.ID)
 		}
-		// Role and Sequence come from the member's subject and ID; the other fields are fixed
-		// synthetic values, since the contract carries no width for them.
+		// Role and Sequence come from the member's subject and ID. The other fields take the
+		// table's canonical widths: 32-byte event ids, a 228-byte dedupe key (the longest kept
+		// key it determined), attempt 1 and 13-digit millisecond times.
 		record = bus.KeptCopyExpiry{
 			EventID:       strings.Repeat("a", 32),
-			SourceEventID: "1",
+			SourceEventID: strings.Repeat("b", 32),
 			Role:          role,
 			Attempt:       1,
-			DedupeKey:     "dispatch-1",
+			DedupeKey:     strings.Repeat("c", 228),
 			Sequence:      sequence,
 			KeptAt:        syntheticIssuedAt,
 			DroppedAt:     syntheticIssuedAt + int64(time.Hour/time.Millisecond),
@@ -247,8 +259,13 @@ func checkPacketWidths(member MixtureMember, msg *nats.Msg, longer bool) error {
 func packetAccounting(msg *nats.Msg) PacketAccounting {
 	headerBytes := msg.Size() - len(msg.Subject) - len(msg.Reply) - len(msg.Data)
 	idBytes := len(msg.Header.Get(jetstream.MsgIDHeader))
+	extra := headerBytes - 27 - idBytes
+	if idBytes == 0 {
+		// No Nats-Msg-Id line: every header byte past the block's 12-byte frame is extra.
+		extra = max(headerBytes-12, 0)
+	}
 	return PacketAccounting{
 		SubjectBytes: len(msg.Subject), IDBytes: idBytes, BodyBytes: len(msg.Data),
-		HeaderBytes: headerBytes, ExtraHeaderBytes: headerBytes - 27 - idBytes,
+		HeaderBytes: headerBytes, ExtraHeaderBytes: extra,
 	}
 }

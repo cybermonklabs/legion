@@ -19,7 +19,8 @@ const mixtureSchema = "natsmem-mixture/v1"
 // weights, never a raw captured subject, ID, key or body. The rig reads every field the contract
 // names and refuses any other, so a table that grows a field it does not know is not run under
 // rules written before the field existed. Sums is kept as the table wrote it: the run recomputes
-// every count it uses from Members.
+// every count it uses from Members. Provenance is the table author's diagnostic object, which the
+// rig echoes in its result (MixtureResult.Input) and reads nothing in.
 type MixtureInput struct {
 	Schema               string          `json:"schema"`
 	Status               string          `json:"status"`
@@ -31,6 +32,7 @@ type MixtureInput struct {
 	WindowInterpretation string          `json:"window_interpretation"`
 	Members              []MixtureMember `json:"members"`
 	Sums                 json.RawMessage `json:"sums"`
+	Provenance           json.RawMessage `json:"provenance,omitempty"`
 }
 
 // MixtureCapture is the capture the table's weights come from. Initial is the conservative
@@ -139,6 +141,8 @@ func (input MixtureInput) validate() error {
 		return fmt.Errorf("the mixture's capture counts disagree: %+v", input.Capture)
 	case !hexOfLength(input.Capture.TarSHA256, 64) || !hexOfLength(input.Heads.Capture, 40) || !hexOfLength(input.Heads.RigBase, 40):
 		return fmt.Errorf("the mixture needs the capture's SHA-256 and both heads as full hex")
+	case len(input.Provenance) != 0 && !jsonObject(input.Provenance):
+		return fmt.Errorf("the mixture's provenance is not a JSON object")
 	}
 	windows := map[string]int{"longest": 0, "mixture": 0}
 	ids := map[string]bool{}
@@ -163,8 +167,8 @@ func (input MixtureInput) validate() error {
 			controls++
 		}
 	}
-	if windows["longest"] == 0 || windows["mixture"] == 0 {
-		return fmt.Errorf("the mixture needs both windows: longest holds %d messages and mixture %d", windows["longest"], windows["mixture"])
+	if windows["longest"] == 0 || windows["longest"] != windows["mixture"] {
+		return fmt.Errorf("both windows must carry the same complete message count: longest holds %d messages and mixture %d", windows["longest"], windows["mixture"])
 	}
 	if controls > (int(^uint(0)>>1)-total)/2 {
 		return fmt.Errorf("the boundary-control ordinal range overflows")
@@ -172,6 +176,7 @@ func (input MixtureInput) validate() error {
 	// Every packet of the run, the two of each boundary control among them, takes an ordinal of
 	// its own (rig.mixture), so the highest is the one each nonce must still render at its width.
 	last := uint64(total + 2*controls)
+	casWindows := map[string]string{}
 	for _, member := range input.Members {
 		for _, template := range member.Packet.templates() {
 			for _, segment := range template {
@@ -182,13 +187,33 @@ func (input MixtureInput) validate() error {
 				}
 			}
 		}
-		// A member the source builder cannot produce exactly, a raw CAS boundary among them, stops
-		// the table here with its own reason rather than at its first publish.
-		if _, err := (SourcePacketBuilder{}).Build(member, 1, false, input.PayloadBytes); err != nil {
+		// A member the source builder cannot produce exactly stops the table here with its own
+		// reason rather than at its first publish.
+		msg, err := (SourcePacketBuilder{}).Build(member, 1, false, input.PayloadBytes)
+		if err != nil {
 			return fmt.Errorf("member %s cannot be generated exactly: %w", member.ID, err)
 		}
+		// A CAS chain expects its subject's previous write to be the rig's own and still stored.
+		// A message of another member on that lane, or a window-2 write after the window-1
+		// record could have expired, would make the expectation the rig tracks wrong.
+		if casRecordOf(member) == noCASRecord {
+			if casLane(msg.Subject) {
+				return fmt.Errorf("member %s writes %s on a CAS record lane without its CAS writer", member.ID, msg.Subject)
+			}
+			continue
+		}
+		if window, seen := casWindows[msg.Subject]; seen && window != member.Window {
+			return fmt.Errorf("member %s writes a CAS record subject that window %s writes too: give each window distinct subjects", member.ID, window)
+		}
+		casWindows[msg.Subject] = member.Window
 	}
 	return nil
+}
+
+// jsonObject reports whether raw is one JSON object.
+func jsonObject(raw json.RawMessage) bool {
+	var object map[string]json.RawMessage
+	return json.Unmarshal(raw, &object) == nil && object != nil
 }
 
 // validate checks one member's own fields: its label and citation, its envelope and ID form, its
@@ -224,7 +249,7 @@ func (member MixtureMember) validate() error {
 			return fmt.Errorf("member %s has the keep_for %q, which the listener does not take", member.ID, p.KeepFor)
 		}
 	}
-	nonces, upstreams := 0, 0
+	nonces := 0
 	for _, template := range p.templates() {
 		for _, segment := range template {
 			if _, err := segment.render(1, false); err != nil {
@@ -232,9 +257,6 @@ func (member MixtureMember) validate() error {
 			}
 			if segment.Nonce {
 				nonces++
-			}
-			if segment.Kind == "token" && segment.Type == "upstream" {
-				upstreams++
 			}
 		}
 	}
@@ -246,14 +268,16 @@ func (member MixtureMember) validate() error {
 		return fmt.Errorf("member %s has %d nonce tokens, require %d", member.ID, nonces, expectedNonces)
 	}
 	if member.HeaderBound {
-		// The control lengthens the upstream token by one byte, so that token must be the one the
-		// member's ID carries, the nonce, and the packet must be the real Slack constructor's.
+		// The control lengthens the nonce upstream token alone by one byte (render), so that
+		// token must be the member's key's, the complete ID is one byte longer, the subject (whose
+		// team, channel and thread tokens may be upstream tokens too) is unchanged, and the
+		// packet must be the real Slack constructor's.
 		upstream := false
 		for _, segment := range p.KeyTemplate {
 			upstream = upstream || segment.Nonce && segment.Type == "upstream"
 		}
-		if p.Envelope != "slack" || p.IDForm != "forward" || upstreams != 1 || !upstream {
-			return fmt.Errorf("member %s: a header-bound member is a slack forward whose one upstream token is its key's nonce", member.ID)
+		if p.Envelope != "slack" || p.IDForm != "forward" || !upstream {
+			return fmt.Errorf("member %s: a header-bound member is a slack forward whose key's nonce is an upstream token", member.ID)
 		}
 	}
 	return nil
@@ -300,7 +324,7 @@ func (s MixtureSegment) render(ordinal uint64, longer bool) (string, error) {
 		n = ordinal
 	}
 	width := s.Bytes
-	if longer && s.Type == "upstream" {
+	if longer && s.Nonce && s.Type == "upstream" {
 		width++
 	}
 	switch s.Type {

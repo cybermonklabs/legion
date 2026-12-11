@@ -74,13 +74,14 @@ type BoundaryControl struct {
 	Passed             bool             `json:"passed"`
 }
 
-// MixtureWindowResult is one window of the continuous run: its stored (Published) and
-// ID-bearing (IDAcknowledged) fills, its schedule and the times it achieved, its checkpoint's
-// stream state, and its heap rise at the checkpoint and at its sampled peak.
+// MixtureWindowResult is one window of the continuous run: its stored (Published), ID-bearing
+// (IDAcknowledged) and ID-less CAS (NoIDRecords) writes, its schedule and the times it achieved,
+// its checkpoint's stream state, and its heap rise at the checkpoint and at its sampled peak.
 type MixtureWindowResult struct {
 	Name               string       `json:"name"`
 	Published          int          `json:"published"`
 	IDAcknowledged     int          `json:"id_acknowledged"`
+	NoIDRecords        int          `json:"no_id_records"`
 	ScheduledStart     time.Time    `json:"scheduled_start"`
 	ScheduledEnd       time.Time    `json:"scheduled_end"`
 	FirstPublish       time.Time    `json:"first_publish"`

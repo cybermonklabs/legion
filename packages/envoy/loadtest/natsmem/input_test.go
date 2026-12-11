@@ -67,7 +67,10 @@ func TestRawResumeAndExpiryKeepTheirActualIDForms(t *testing.T) {
 			if err := json.Unmarshal(msg.Data, &body); err != nil {
 				t.Fatal(err)
 			}
-			if kind == "resume" && (body["floor"] != float64(0) || body["stream_id"] == nil) || kind == "expiry" && (body["role"] != "synthetic" || body["sequence"] != float64(42)) {
+			// The table's canonical bodies: 65 B for a resume record, and for an expiry notice
+			// 429 B plus the role and the sequence's decimal digits (449 B plus the role at the
+			// table's 20-digit sequence; this fixture's sequence is 42).
+			if kind == "resume" && (body["floor"] != float64(10_000_000) || len(msg.Data) != 65) || kind == "expiry" && (body["role"] != "synthetic" || body["sequence"] != float64(42) || len(msg.Data) != 429+len("synthetic")+len("42")) {
 				t.Fatalf("raw constructor was replaced by an envelope: %s", msg.Data)
 			}
 		})

@@ -194,6 +194,37 @@ func TestBoundaryControlRequiresExactErrorAndUnchangedState(t *testing.T) {
 	}
 }
 
+// The table writes a Slack thread member's team, channel and thread as upstream tokens too; the
+// boundary control lengthens the key's nonce alone, so the subject stays and the ID grows by one.
+func TestSlackBoundaryLengthensOnlyTheKeysNonce(t *testing.T) {
+	t.Parallel()
+	upstream := func(bytes int, nonce bool) MixtureSegment {
+		return MixtureSegment{Kind: "token", Type: "upstream", Bytes: bytes, Nonce: nonce}
+	}
+	member := slackBoundaryFixture()
+	member.Packet.SubjectTemplate = []MixtureSegment{
+		{Kind: "literal", Value: "notifications.slack."}, upstream(11, false), {Kind: "literal", Value: "."}, upstream(11, false),
+		{Kind: "literal", Value: ".thread."}, upstream(17, false), {Kind: "literal", Value: ".message"},
+	}
+	member.SubjectBytes = 76
+	member.Packet.KeyTemplate = []MixtureSegment{{Kind: "literal", Value: "slack."}, upstream(65508-7-76, true)}
+	if err := member.validate(); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := (SourcePacketBuilder{}).Build(member, 3, false, 1837)
+	if err != nil {
+		t.Fatal(err)
+	}
+	longer, err := (SourcePacketBuilder{}).Build(member, 3, true, 1837)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bound.Subject != longer.Subject || packetAccounting(bound).HeaderBytes != 65535 || packetAccounting(longer).HeaderBytes != 65536 || len(longer.Data) != len(bound.Data)+2 {
+		t.Fatalf("the +1 control changed the subject or more than the key: %s / %s, headers %d / %d, bodies %d / %d",
+			bound.Subject, longer.Subject, packetAccounting(bound).HeaderBytes, packetAccounting(longer).HeaderBytes, len(bound.Data), len(longer.Data))
+	}
+}
+
 func TestSlackBoundaryUsesRealConstructorOnThreeServerPath(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -311,11 +342,11 @@ func TestContinuousTwoWindowRunKeepsOrderingAndProvesTurnover(t *testing.T) {
 		r.names = append(r.names, server.Name())
 		before[i] = Reading{Heap: 1024, VarzMem: 1024, NumGC: 1}
 	}
-	out := MixtureResult{LiveIDs: 4}
+	var out MixtureResult
 	if err := r.measureMixture(ctx, "TWOWINDOW", input, before, &out); err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Windows) != 2 || out.Windows[0].Name != "longest" || out.Windows[1].Name != "mixture" || !out.Windows[0].CheckpointAt.Before(out.Windows[1].FirstPublish) || out.Windows[1].FirstSequence != 5 || out.Windows[1].State.LastSeq != 8 || out.Windows[1].State.Messages != 4 {
+	if out.LiveIDs != 4 || len(out.Windows) != 2 || out.Windows[0].Name != "longest" || out.Windows[1].Name != "mixture" || out.Windows[0].IDAcknowledged != 4 || out.Windows[1].NoIDRecords != 0 || !out.Windows[0].CheckpointAt.Before(out.Windows[1].FirstPublish) || out.Windows[1].FirstSequence != 5 || out.Windows[1].State.LastSeq != 8 || out.Windows[1].State.Messages != 4 {
 		t.Fatalf("missing ordered complete turnover: %+v", out.Windows)
 	}
 	if out.WholeRun.EndedAt.Sub(out.WholeRun.StartedAt) < 2*window || len(out.WholeRun.Servers) != 3 || out.WholeRun.Samples < 2 {
@@ -336,14 +367,19 @@ func TestContinuousTwoWindowRunKeepsOrderingAndProvesTurnover(t *testing.T) {
 	}
 }
 
-func TestRawCASBoundaryRefusesWithoutInventingIDs(t *testing.T) {
+func TestRawCASRecordPreviewCarriesNoIDAndTheFirstExpectation(t *testing.T) {
 	t.Parallel()
-	member := mixtureFixture().Members[0]
-	member.Constructor = "packages/envoy/internal/bus/takeover.go::WriteTakeoverRecord"
-	member.Packet.Envelope, member.Packet.IDForm = "raw_record", "none"
-	member.IDBytes = 0
-	member.Packet.KeyTemplate = nil
-	if _, err := (SourcePacketBuilder{}).Build(member, 1, false, 1837); err == nil || !strings.Contains(err.Error(), "ExpectLastSequencePerSubject(0)") {
-		t.Fatalf("CAS0 boundary was faked or lost: %v", err)
+	member := casFixture("takeover", "packages/envoy/internal/bus/takeover.go::WriteTakeoverRecordAt", "notifications.envoy.takeover.synthetic.previous.attempt")
+	msg, err := (SourcePacketBuilder{}).Build(member, 1, false, 1837)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := msg.Header[jetstream.MsgIDHeader]; ok || msg.Header.Get(nats.ExpectedLastSubjSeqHdr) != "0" || packetAccounting(msg).IDBytes != 0 {
+		t.Fatalf("CAS preview minted an ID or lost the first write's expectation: %v", msg.Header)
+	}
+	member.Packet.SubjectTemplate = []MixtureSegment{{Kind: "literal", Value: "notifications.agent.synthetic"}}
+	member.SubjectBytes = len("notifications.agent.synthetic")
+	if _, err := (SourcePacketBuilder{}).Build(member, 1, false, 1837); err == nil {
+		t.Fatal("a takeover record was accepted off its takeover lane")
 	}
 }

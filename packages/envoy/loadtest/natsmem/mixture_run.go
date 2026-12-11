@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/bits"
+	"slices"
 	"strings"
 	"time"
 
@@ -97,11 +98,13 @@ func (r *rig) mixture(ctx context.Context, result *Result) (err error) {
 		}
 		total += member.Count
 	}
+	// Both windows carry the same complete message count (MixtureInput.validate) and the ID-less
+	// records at the same captured weights, so their ID-bearing counts are equal too; a table in
+	// which they are not is refused here rather than given a denominator of either window's.
 	if idsLongest == 0 || idsLongest != idsMixture {
-		return fmt.Errorf("coefficient denominator needs reviewed equal ID-bearing fills, found longest=%d mixture=%d; stored and conservative capture counts are separate", idsLongest, idsMixture)
+		return fmt.Errorf("the windows' ID-bearing counts differ, longest=%d mixture=%d, though both carry the same message count", idsLongest, idsMixture)
 	}
-	out.LiveIDs = idsMixture
-	out.CoefficientDenominator = "equal per-window ID-bearing acknowledgements, separate from stored counts and the conservative initial count/drift; no additional count factor for expired references"
+	out.CoefficientDenominator = "the ID-bearing messages the rig wrote and had acknowledged in one window, equal in both; the ID-less CAS records, cumulative publishes and the conservative initial count are not in it, and no count factor is added for expired references"
 	if err := r.idle(ctx, result); err != nil {
 		return err
 	}
@@ -201,6 +204,13 @@ func (r *rig) mixtureStream(ctx context.Context, out *MixtureResult) error {
 }
 
 func (r *rig) measureMixture(ctx context.Context, stream string, input MixtureInput, before []Reading, out *MixtureResult) (err error) {
+	var records *recordWriter
+	if slices.ContainsFunc(input.Members, func(member MixtureMember) bool { return casRecordOf(member) != noCASRecord }) {
+		if records, err = r.newRecordWriter(); err != nil {
+			return err
+		}
+		defer records.close()
+	}
 	if err := r.phase("mixture-whole-run-start"); err != nil {
 		return err
 	}
@@ -246,7 +256,7 @@ func (r *rig) measureMixture(ctx context.Context, stream string, input MixtureIn
 	for i, window := range []string{"longest", "mixture"} {
 		from := start.Add(time.Duration(i)*r.cfg.PerID.Window + r.cfg.Settle)
 		to := start.Add(time.Duration(i+1)*r.cfg.PerID.Window - r.cfg.Settle)
-		entry, next, err := r.publishMixtureWindow(ctx, input, window, ordinal, from, to)
+		entry, next, err := r.publishMixtureWindow(ctx, input, window, ordinal, from, to, records)
 		if err != nil {
 			return err
 		}
@@ -290,20 +300,24 @@ func (r *rig) measureMixture(ctx context.Context, stream string, input MixtureIn
 		out.LargestIDFill = max(out.LargestIDFill, entry.IDAcknowledged)
 		previous = entry
 	}
+	if out.Windows[0].IDAcknowledged != out.Windows[1].IDAcknowledged {
+		return fmt.Errorf("the windows had %d and %d ID-bearing messages acknowledged, not one live-ID count", out.Windows[0].IDAcknowledged, out.Windows[1].IDAcknowledged)
+	}
+	out.LiveIDs = out.Windows[1].IDAcknowledged
 	// Include the whole two-window interval, not merely the time needed to send the last packet.
 	return wait(ctx, time.Until(start.Add(2*r.cfg.PerID.Window)))
 }
 
 // publishMixtureWindow paces every message, not one burst followed by an expiry wait. Input
 // order is preserved within each window; the two windows share no quiet/read/delete boundary.
-func (r *rig) publishMixtureWindow(ctx context.Context, input MixtureInput, window string, ordinal uint64, from, to time.Time) (entry MixtureWindowResult, next uint64, err error) {
+// An ID-bearing or keyed message goes through the rig's asynchronous publisher; a CAS record goes
+// through records, synchronously, since each write names the sequence its predecessor took.
+// IDAcknowledged counts the ID-bearing messages actually written, once every one is acknowledged.
+func (r *rig) publishMixtureWindow(ctx context.Context, input MixtureInput, window string, ordinal uint64, from, to time.Time, records *recordWriter) (entry MixtureWindowResult, next uint64, err error) {
 	entry = MixtureWindowResult{Name: window, ScheduledStart: from.UTC(), ScheduledEnd: to.UTC()}
 	for _, member := range input.Members {
 		if member.Window == window {
 			entry.Published += member.Count
-			if member.IDBytes > 0 {
-				entry.IDAcknowledged += member.Count
-			}
 		}
 	}
 	span := to.Sub(from)
@@ -312,7 +326,14 @@ func (r *rig) publishMixtureWindow(ctx context.Context, input MixtureInput, wind
 	if err != nil {
 		return entry, ordinal, err
 	}
-	defer func() { err = errors.Join(err, p.close()); entry.AllAcknowledged = time.Now().UTC() }()
+	ids := 0
+	defer func() {
+		err = errors.Join(err, p.close())
+		entry.AllAcknowledged = time.Now().UTC()
+		if err == nil {
+			entry.IDAcknowledged = ids
+		}
+	}()
 	builder, sent := r.packetBuilder(), 0
 	for _, member := range input.Members {
 		if member.Window != window {
@@ -339,8 +360,21 @@ func (r *rig) publishMixtureWindow(ctx context.Context, input MixtureInput, wind
 				entry.FirstPublish = now
 			}
 			entry.LastPublish = now
-			if err := p.publish(ctx, msg); err != nil {
-				return entry, ordinal, err
+			if casRecordOf(member) != noCASRecord {
+				if records == nil {
+					return entry, ordinal, fmt.Errorf("member %s is a CAS record and the run has no record writer", member.ID)
+				}
+				if _, err := records.write(ctx, member, msg.Subject); err != nil {
+					return entry, ordinal, err
+				}
+				entry.NoIDRecords++
+			} else {
+				if err := p.publish(ctx, msg); err != nil {
+					return entry, ordinal, err
+				}
+				if member.IDBytes > 0 {
+					ids++
+				}
 			}
 			ordinal++
 			sent++
