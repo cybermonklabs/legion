@@ -19,7 +19,7 @@ import (
 )
 
 // A reconnect of the session-consumer connection costs the sessions this listener relays nothing
-// but the restart itself. The pull's request is dropped with the connection it was sent on
+// but the restart itself. The pull's request is lost with the connection it was sent on
 // (bus.ErrSessionPullReconnected), which says nothing about the session or its consumer, so the
 // relay restarts at the session's ack floor at once rather than waiting out the retry backoff its
 // run's earlier failures had raised (sessionRelays.relay, relayReconnected).
@@ -338,6 +338,9 @@ func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing
 			kept := keptToOldInbox(traffic)
 			t.Logf("the wait ended %s after the store: %d kept deliveries to the old pull's inbox %s on connection %d; the consumer's NumAckPending is %d", time.Since(start).Round(time.Millisecond), kept, oldInbox, oldPull.Conn, readConsumer().NumAckPending)
 			t.Logf("the proxy read the pull requests %+v, and the kept deliveries %+v", traffic.PullRequests, traffic.KeptDeliveries)
+			if frame.msg != nil {
+				t.Logf("the session was sent stream sequence %d (the message stored after the restart is %d) with %s %q", frame.seq, storedSeq, relayHeaderDelivered, frame.msg.Header.Get(relayHeaderDelivered))
+			}
 			if !sent {
 				t.Fatalf("session %s was not sent the message stored after the relay's restart before the consumer's ack wait passed (%s): the server made %d deliveries to the old pull's inbox %s, on the old connection the proxy kept open, where nothing reads them", sessionID, bus.SessionConsumerAckWait, kept, oldInbox)
 			}

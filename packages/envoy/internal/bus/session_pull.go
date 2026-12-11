@@ -83,10 +83,16 @@ var ErrSessionPullStalled = errors.New("bus: the session consumer's pull heard n
 
 // ErrSessionPullReconnected ends a pull (SessionPull.Next) whose request a connection event of the
 // client (Client.ConnectionChanged) lost: a reconnect in place, a close, or a connection dialled
-// to replace a closed one (connWatch.lostRequest). The server drops a pull request with the
-// connection it was sent on, so the pull would hear nothing more for it. A disconnect alone ends
-// no pull: the pull ends at the reconnect that follows, or with ErrSessionPullStalled once it has
-// heard nothing for twice sessionPullHeartbeat.
+// to replace a closed one (connWatch.lostRequest). The pull sends nothing more for that request.
+// The server does not drop it with its connection: it keeps a waiting pull request while a
+// subscription on its reply inbox is left, and the connection the request was sent on keeps its
+// subscription until the server reads that connection's close, which a reconnect in place, or a
+// proxy or load balancer that keeps the server's end of the old connection open, puts off until
+// the request expires (sessionPullExpires). So the restart after such a pull does not keep a
+// consumer the server still holds a waiting request for
+// (SessionConsumers.RestartAtFloorDroppingRequests). A disconnect alone ends no pull: the pull
+// ends at the reconnect that follows, or with ErrSessionPullStalled once it has heard nothing for
+// twice sessionPullHeartbeat.
 var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull request was lost when its connection reconnected")
 
 // errSessionPullLateConfirmation identifies a drain whose initial-flush bound passed
@@ -102,9 +108,9 @@ var errSessionPullLateConfirmation = errors.New("the inbox drain was not confirm
 // subscription.
 type SessionPull struct {
 	// watch follows the connection the pull's requests go out on, through the SessionConsumers'
-	// client's connection events (Client.ConnectionChanged), to tell a request the server still
-	// holds from one a connection event dropped (connWatch.lostRequest). Only Next's goroutine
-	// reads or replaces its channel (take).
+	// client's connection events (Client.ConnectionChanged), to tell a request the pull's
+	// connection still carries from one a connection event lost (connWatch.lostRequest). Only
+	// Next's goroutine reads or replaces its channel (take).
 	watch connWatch
 	sub   *nats.Subscription
 	// sessionID is the session whose consumer it pulls; name is the consumer's, next its pull
@@ -378,7 +384,7 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 }
 
 // take returns the first message the server sent that Next has not read, waiting until one comes,
-// ctx ends, a connection event dropped the pull's request (connWatch.lostRequest), or the server
+// ctx ends, a connection event lost the pull's request (connWatch.lostRequest), or the server
 // has sent nothing for twice sessionPullHeartbeat on the pull's clock. The messages the server
 // already sent are handed out first: they are the consumer's, not the lost request's, and acking
 // one is a publish like any other.
@@ -448,14 +454,19 @@ func (a sessionAck) NakWithDelay(delay time.Duration) error {
 // A caller that wants them back at once ends the pull with Release instead.
 //
 // On a live connection it waits, at most sessionPullStopFlush, for the server to confirm the
-// unsubscribe (a flush), so the pull's request has no subscriber left by the time Stop returns.
-// The server skips a waiting request whose reply subject nobody subscribes to, which is what lets
-// the caller's restart keep a consumer with nothing awaiting an ack (RestartAtFloor) and pull
-// again. Without the wait, the server could take a message stored after Stop for the old request
-// while the unsubscribe was still on its way, and that message would wait out the consumer's ack
-// wait. That happens after a reconnect in place, whose resend gave the old inbox a subscription
-// on the new connection. On a connection that is down the unsubscribe only drops the
-// subscription from the client, which then sends it to no server.
+// unsubscribe (a flush), so the pull's inbox has no subscription left on this connection by the
+// time Stop returns. nats-server drops a waiting pull request once no subscription on its reply
+// subject is left (nats-server v2.15.1 server/consumer.go, nextWaiting and processWaiting), which
+// is what lets the caller's restart keep a consumer with nothing awaiting an ack (RestartAtFloor)
+// and pull again. Without the wait, the server could take a message stored after Stop for the old
+// request while the unsubscribe was still on its way, and that message would wait out the
+// consumer's ack wait. That happens after a reconnect in place, whose resend gave the old inbox a
+// subscription on the new connection. The unsubscribe takes away that connection's subscription
+// only: an earlier connection's stays at the server until it reads that connection's close, and a
+// request of this pull can take a message until then, which is why the restart after a pull lost
+// with its connection does not keep a consumer the server holds a waiting request for
+// (SessionConsumers.RestartAtFloorDroppingRequests). On a connection that is down the unsubscribe
+// only drops the subscription from the client, which then sends it to no server.
 func (p *SessionPull) Stop() {
 	_ = p.sub.Unsubscribe()
 	if p.watch.conn.IsConnected() {
@@ -503,13 +514,19 @@ func (p *SessionPull) WaitConnected(ctx context.Context) bool {
 	return p.watch.client.ensureConnWithContext(ctx) == nil && p.Connected()
 }
 
-// Detach takes the pull's interest away without answering anything: the server's next attempt to
-// deliver on the pull request still standing for this pull finds no interest and drops that
-// request. A caller that holds messages of this pull's consumer elsewhere -- a relay holding
-// frames it published -- detaches first, so that naking those does not deliver them straight back
-// into the pull it is giving up, from where they reach the next owner only once Release naks them
-// again, as a further delivery and out of stream order. Release detaches by itself, so a caller
-// that only returns what the pull holds needs this not at all.
+// Detach takes the pull's subscription away on the connection it is on, without answering
+// anything: nats-server drops a waiting pull request once no subscription on its reply subject is
+// left (nats-server v2.15.1 server/consumer.go, nextWaiting and processWaiting), so with no other
+// left, the server's next attempt to deliver on a request still standing for this pull drops that
+// request. An earlier connection's subscription on the inbox stays until the server reads that
+// connection's close: nats.go subscribes the inbox again on the new connection at a reconnect, and
+// a detach there takes away only that new subscription, so after a reconnect in place a request of
+// this pull can still take a message (SessionConsumers.RestartAtFloorDroppingRequests). A caller
+// that holds messages of this pull's consumer elsewhere -- a relay holding frames it published --
+// detaches first, so that naking those does not deliver them straight back into the pull it is
+// giving up, from where they reach the next owner only once Release naks them again, as a further
+// delivery and out of stream order. Release detaches by itself, so a caller that only returns what
+// the pull holds needs this not at all.
 //
 // The first call begins the drain of the pull's inbox subscription, and no call drains it again.
 // Each call then waits under its own ctx: for the first Drain call to return before it can flush,
@@ -698,7 +715,8 @@ func flushEndOf(caller context.Context, err error) SessionPullFlushEnd {
 
 // Release ends the pull and returns to the server, at once, every message it holds that Next did
 // not read, and reports how many it returned. It detaches the pull (Detach, under ctx) before it
-// naks any of them, so the server has no interest of this pull's left to deliver them back into.
+// naks any of them, so the server has no interest of this pull's on its connection left to deliver
+// them back into; a subscription an earlier connection left at the server still counts (Detach).
 // The consumer's next pull is delivered those messages at once rather than after
 // SessionConsumerAckWait, in the server's own order; a restart of the consumer at its ack floor
 // (RestartAtFloor) delivers them in stream order.

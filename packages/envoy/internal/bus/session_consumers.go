@@ -593,9 +593,16 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // session is never without a consumer, and the server writes no consumer to its store. A message
 // the session never answered still awaits an ack once its ack wait has passed, since the consumer
 // carries MaxDeliver -1, no limit (applySettings), so such a consumer is restarted and never kept
-// (TestAMessageWhoseAckWaitPassedStillAwaitsAnAck). A waiting pull request of a pull that ended is
-// no reason to restart: the server skips one whose reply subject nobody subscribes to any more
-// (nats-server v2.10.29 consumer.nextWaiting).
+// (TestAMessageWhoseAckWaitPassedStillAwaitsAnAck). RestartAtFloor does not read the consumer's
+// waiting pull requests: nats-server keeps a waiting pull request while its account has interest
+// on the request's reply subject, and hands the next message to the first such request in the
+// consumer's queue; it drops one with no interest left, and one past its expiry (nats-server
+// v2.15.1 server/consumer.go, nextWaiting and processWaiting). A pull its caller stopped
+// (SessionPull.Stop) on the connection it was sent on leaves its requests no interest once the
+// server has the unsubscribe. A pull lost with its connection can leave the server a request that
+// the old connection's subscription still reaches, so the restart after such a pull is
+// RestartAtFloorDroppingRequests, which does not keep a consumer the server holds a waiting
+// request for.
 //
 // A consumer with nothing awaiting an ack whose next sequence (ackFloor plus one) is past the
 // sequence after the stream's last is not kept but restarted: such a consumer skips every message
@@ -649,8 +656,64 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // holds on the session's own agent subject, its restart reads the consumer as missing, and its
 // calls are not ordered with this one's.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
+	return s.restartAtFloor(ctx, sessionID, subjects, false)
+}
+
+// RestartAtFloorDroppingRequests is RestartAtFloor for the restart that follows a pull of the
+// consumer that itself ended, lost with its connection or failed (cmd/listener's
+// sessionRelays.restart). It keeps the consumer only when nothing it delivered awaits an ack and
+// the server reports no waiting pull request for it (NumWaiting 0, mayKeepAtFloor). Any other
+// consumer it deletes and creates again at the sequence after its floor, as RestartAtFloor does
+// for a consumer awaiting an ack, and in the fresh mode it replaces the current there
+// (freshRestartAtFloor).
+//
+// nats-server keeps a waiting pull request while its account has interest on the request's reply
+// subject, and hands the next message to the first such request in the consumer's queue; it drops
+// one with no interest left, and one past its expiry (nats-server v2.15.1 server/consumer.go,
+// nextWaiting and processWaiting). So it drops a waiting pull request only when no subscription
+// on its reply inbox is left, which for the connection the request was sent on comes when the
+// server reads that connection's close. A reconnect in place, or a proxy or load balancer that
+// keeps the server's end of the old connection open, puts that off until the request expires
+// (sessionPullExpires, 30 s). nats.go subscribes every subscription again on the new connection at
+// a reconnect, so a detach (SessionPull.Detach) or an unsubscribe (SessionPull.Stop) on the
+// connection that came back takes away only that new subscription, never the old connection's. A
+// consumer kept with such a request waiting would hand the next message stored to that request,
+// into an inbox nobody reads, and the session would be sent the message only once its ack wait
+// (SessionConsumerAckWait) had passed.
+//
+// The server counts a consumer's waiting requests in its info after it has dropped each one with
+// no interest left or past its expiry (nats-server v2.15.1 server/consumer.go,
+// infoWithSnapAndReply calling processWaiting), so a NumWaiting above 0 at the restart's read is a
+// request some subscription still reaches. The caller reads the consumer before it starts its next
+// pull, so none of those requests is that pull's: after a reconnect it is the old connection's,
+// which nothing on the client can take away. A consumer's delete takes its waiting pull requests
+// with it: the server answers each with 409 Consumer Deleted and empties the queue (nats-server
+// v2.15.1 server/consumer.go, stopWithFlags calling releaseAnyPendingRequests). The consumer
+// created again starts with no waiting request, and so does the fresh mode's replacement, whose
+// predecessor is deleted, its requests with it, once the replacement is published (consumernames
+// Names.Replace). After a reconnect whose old connection the server has already closed, no request
+// waits, and the consumer is kept as RestartAtFloor keeps it.
+//
+// A message the old pull took and nobody acked awaits an ack at the restart's read, so the
+// consumer is created again at the floor, which delivers it again at once, as RestartAtFloor
+// delivers one.
+func (s *SessionConsumers) RestartAtFloorDroppingRequests(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
+	return s.restartAtFloor(ctx, sessionID, subjects, true)
+}
+
+// mayKeepAtFloor reports whether a restart at the floor may keep the consumer info reads
+// (keepAtFloor) rather than create it again: nothing it delivered awaits an ack, and, for a
+// restart that drops the waiting pull requests (RestartAtFloorDroppingRequests), the server
+// reports none waiting for it.
+func mayKeepAtFloor(info *jetstream.ConsumerInfo, dropRequests bool) bool {
+	return info.NumAckPending == 0 && (!dropRequests || info.NumWaiting == 0)
+}
+
+// restartAtFloor is RestartAtFloor, and with dropRequests RestartAtFloorDroppingRequests: the two
+// differ only in the consumer they may keep (mayKeepAtFloor).
+func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
 	if s.fresh != nil {
-		return s.freshRestartAtFloor(ctx, sessionID, subjects)
+		return s.freshRestartAtFloor(ctx, sessionID, subjects, dropRequests)
 	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
@@ -660,7 +723,7 @@ func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string,
 	// share (streamState); only a restart that can keep the consumer waits for it.
 	stream := s.joinStreamRead()
 	info, err := s.info(ctx, name)
-	if err == nil && info.NumAckPending == 0 {
+	if err == nil && mayKeepAtFloor(info, dropRequests) {
 		// A consumer keepAtFloor does not keep, its next sequence past the stream's end, is
 		// restarted below at that sequence, as one awaiting an ack is.
 		if start, kept, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream); err != nil || kept {
@@ -707,11 +770,11 @@ func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string,
 	return start, nil
 }
 
-// keepAtFloor is RestartAtFloor of consumer name, read as info, when nothing it delivered awaits an
-// ack: it updates the consumer's filters and settings in place, drops any pending start (the
-// consumer exists, so it holds its own position), and returns the sequence the consumer examines
-// next as the start, with the stream's identity and gap as the stream read it held that sequence
-// to reads them, and true.
+// keepAtFloor is RestartAtFloor or RestartAtFloorDroppingRequests of consumer name, read as info,
+// when that restart may keep it (mayKeepAtFloor): it updates the consumer's filters and settings
+// in place, drops any pending start (the consumer exists, so it holds its own position), and
+// returns the sequence the consumer examines next as the start, with the stream's identity and gap
+// as the stream read it held that sequence to reads them, and true.
 //
 // A consumer whose next sequence (ackFloor plus one) is past the sequence after the stream's last
 // is not kept (RestartAtFloor): that sequence is held to stream, joined before the consumer's info
