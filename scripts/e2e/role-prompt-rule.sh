@@ -132,10 +132,11 @@ EOF
 say "the scratch copy's merger part grew from $before to $(wc -c <"$part") bytes"
 driver=pass
 (
-  root=$copy
   control_evidence=$evidence
+  # The control changes only the merger prompt, not these libraries.
   # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
   . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+  root=$copy
   live_daemon_proof "role prompt rule $arm" "role-prompt-rule-$arm" \
     TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive "$control_evidence"
 ) || driver=fail

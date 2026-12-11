@@ -6,6 +6,8 @@
 #   root          the checkout
 #   arch_name     the script's name and evidence prefix (mode-switch)
 #   arch_prefix   its variables' prefix (MODE_SWITCH: MODE_SWITCH_EVIDENCE_DIR, _PREBUILT)
+#   arch_evidence the optional evidence directory, otherwise a fresh directory
+#   arch_prebuilt the optional prebuilt directory, otherwise LIVE_RIG_PREBUILT
 #   arch_pattern  the driver's -test.run
 #   arch_arm_env  the variable the driver reads the arm from
 #   arch_mutated  an associative array: each control, which runs from a scratch copy of the
@@ -42,11 +44,11 @@ arch_check_main() {
         ;;
     esac
   done
-  local evidence_var=${arch_prefix}_EVIDENCE_DIR prebuilt_var=${arch_prefix}_PREBUILT
-  local evidence=${!evidence_var:-}
+  local prebuilt_var=${arch_prefix}_PREBUILT
+  local evidence=${arch_evidence:-}
   [ -n "$evidence" ] || evidence=$(mktemp -d "${TMPDIR:-/tmp}/$arch_name-$arm-evidence.XXXXXXXX")
   mkdir -p "$evidence"
-  local prebuilt=${!prebuilt_var:-${LIVE_RIG_PREBUILT:-}}
+  local prebuilt=${arch_prebuilt:-${LIVE_RIG_PREBUILT:-}}
   local mutated=${arch_mutated[$arm]:-}
   arch_evidence=$evidence arch_arm=$arm
   arch_kit=$(mktemp -d "${TMPDIR:-/tmp}/$arch_name-kit.XXXXXXXX")
@@ -87,10 +89,12 @@ arch_check_main() {
     export "$arch_arm_env=$arm"
     controller_rig_prebuilt "$prebuilt" "$run_root"
     # lib/live-daemon-proof.sh, which lib/live-rig.sh sources, empties `evidence` as it loads.
-    root=$run_root rig_evidence=$evidence
+    rig_evidence=$evidence
     export LEGION_E2E_REPO_ROOT=$run_root
+    # The controls mutate daemon code and role text, not these libraries.
     # shellcheck source-path=SCRIPTDIR source=live-rig.sh
     . "$root/scripts/e2e/lib/live-rig.sh"
+    root=$run_root
     live_rig_proof "$arch_name $arm capture" "$arch_name-$arm" "$arch_pattern" "$rig_evidence" pass standin
   ) || status=$?
   arch_say "the rig's run exited $status (its transcript: $evidence/transcript.log)"

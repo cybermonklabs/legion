@@ -2006,96 +2006,14 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   test("every start's settings can be read, but for the words named here", () => {
     const exceptions: { why: string; refused: string[] }[] = [
       {
-        why: "approved-version-news.sh:409-414 reads a sessions news-mark name and its literal text from Go source, then uses the text to find a commit (:420-433). The reader treats a command's output as its input words, so the capture reaches first, sha and base_sha, and the shared base_sha, verdict and passed variables elsewhere; those sites carry revisions, verdict paths and status messages, not secret settings. dispatch-openapi-document.sh's base_sha is the 40-digit merge_base_commit.sha that merge_base_sha takes from GitHub's compare (:103, lib/merge-base.sh:13-18), or BASE_COMMIT as git rev-parse resolves it or as a 40-digit SHA (:107-110); fetch_base_commit's sha (:83) is the commit it is called with (:105, :109). The refused words there give that commit to git cat-file -e (:84), git fetch (:86, :88), the test against HEAD (:104), fetch_base_commit and its fail message (:105), and git archive and its fail message (:131): each is a commit id, not a secret setting.",
+        why: "mode-switch.sh sets arch_arm_env to LEGION_E2E_MODE_SWITCH_ARM. arch_check_main limits arm to check or keys of arch_mutated; neither the setting's name nor its value is a credential.",
         refused: [
-          ...[1026, 1031, 1078, 1097, 1098, 433, 926, 937, 938, 941, 970, 971, 972].map(
-            (line) =>
-              "scripts/e2e/approved-version-news.sh:" +
-              line +
-              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          'scripts/e2e/approved-version-news.sh:352: "$verdict": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
-          'scripts/e2e/approved-version-news.sh:354: "$passed": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
-          'scripts/e2e/approved-version-news.sh:420: "$mark": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
-          'scripts/e2e/approved-version-news.sh:423: "$sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
-          'scripts/e2e/approved-version-news.sh:429: "<(printf \'%s\\\\n\' \\"${adders[@]}\\")": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
-          'scripts/e2e/approved-version-news.sh:430: "${adders[*]}": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
-          ...[431, 432, 433].map(
-            (line) =>
-              "scripts/e2e/approved-version-news.sh:" +
-              line +
-              ': "$first": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          'scripts/e2e/approved-version-news.sh:937: "$(git -C \\"$root\\" ls-tree --name-only \\"$base_sha\\" \\"$module\\")": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
-          'scripts/e2e/approved-version-news.sh:970: "$(git -C \\"$root\\" ls-tree --name-only \\"$base_sha\\" \\"$prompts_dir/roles\\")": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
-          ...[1483, 1515].map(
-            (line) =>
-              "scripts/e2e/claude-backend-tmux.sh:" +
-              line +
-              ': "$verdict": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          ...[104, 105, 131].map(
-            (line) =>
-              "scripts/e2e/dispatch-openapi-document.sh:" +
-              line +
-              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          ...[84, 86, 88].map(
-            (line) =>
-              "scripts/e2e/dispatch-openapi-document.sh:" +
-              line +
-              ': "$sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          'scripts/e2e/dispatch-search-two-builds.sh:231: "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
-          ...[151, 178, 181].map(
-            (line) =>
-              "scripts/e2e/dispatch-served-addresses.sh:" +
-              line +
-              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          ...[239, 242, 248, 250].map(
-            (line) =>
-              "scripts/e2e/hook-prompt-two-builds.sh:" +
-              line +
-              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          'scripts/e2e/issue-pod-start-kind.sh:432: "$verdict": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
-          ...[34, 41, 59, 63, 66].map(
-            (line) =>
-              "scripts/e2e/lib/run-verdict.sh:" +
-              line +
-              ': "$1": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          'scripts/e2e/lib/run-verdict.sh:66: "$(run_status \\"$1\\")": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
-          ...[228, 240, 241, 246].map(
-            (line) =>
-              "scripts/e2e/lib/two-builds.sh:" +
-              line +
-              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          'scripts/e2e/merger-queued-conflict.sh:185: "$verdict": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
-          'scripts/e2e/merger-queued-conflict.sh:187: "$passed": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
-          ...[390, 391, 392, 394, 395].map(
-            (line) =>
-              "scripts/e2e/merger-queued-conflict.sh:" +
-              line +
-              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          'scripts/e2e/plan-pointer-drive.sh:323: "$(git -C \\"$root\\" ls-tree --name-only \\"$base_sha\\" packages/daemon)": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
-          ...[323, 324, 325, 326, 343, 351, 352, 368].map(
-            (line) =>
-              "scripts/e2e/plan-pointer-drive.sh:" +
-              line +
-              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          'scripts/e2e/plan-pointer-drive.sh:325: "$(git -C \\"$root\\" ls-tree --name-only \\"$base_sha\\" packages/envoy)": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
+          'scripts/e2e/lib/architect-checks.sh:89: "$arch_arm_env=$arm": a declaration whose name this reader cannot read, of a tainted value',
         ],
       },
       {
-        why: "The indirect reads are a port, PID, repository name, required input or caller's DSN; BASH_REMATCH reads a news-mark name, a jj version or the cache-summary suffix. psql_env (loopback-dsn.sh:152) gives psql the DSN, which may carry a password, as its first argument: that leak is outside this NAME= setting rule, not a claim that the DSN is public.",
+        why: "The indirect reads are a port, PID, repository name, required input or caller's DSN; BASH_REMATCH reads a jj version or the cache-summary suffix. psql_env (loopback-dsn.sh:152) gives psql the DSN, which may carry a password, as its first argument: that leak is outside this NAME= setting rule, not a claim that the DSN is public.",
         refused: [
-          'scripts/e2e/approved-version-news.sh:411: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
-          'scripts/e2e/approved-version-news.sh:414: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
           'scripts/e2e/dispatch-live-stop.sh:398: "${!2}": an expansion whose variable this reader cannot name',
           'scripts/e2e/lib/live-daemon-proof.sh:116: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
           'scripts/e2e/lib/live-daemon-proof.sh:116: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
@@ -2237,12 +2155,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: news-mark names, a jj version, build-input names and paths, an owner/name repository, a port and a DSN variable's name. The messages carry no secret-named setting.",
+        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port and a DSN variable's name. The messages carry no secret-named setting.",
         refused: [
-          'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
-          'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
-          'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
-          'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
           'scripts/e2e/nats-callout-sessions.sh:236: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${!2}" "$*"',
           'scripts/e2e/tar-pin.sh:87: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${!2}" "$*"',
         ],

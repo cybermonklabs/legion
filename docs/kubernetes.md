@@ -9837,9 +9837,12 @@ Where the decline on record for the same pod names work that an earlier read fou
 An update round's notice also says what the round was opened for, and names each launch that waits for the round.
 These notices replace the round's `workspace-kept` notice and the controller's `update-stalled` notice for the same read.
 After those facts, each copy ends with its reader's steps for the case that the evidence shows, so the architect's copy and the controller's copy differ.
-The architect's copy says when the architect asks no person, and when it asks the project's controller, in a Dispatch comment on the issue, to resume a role other than the reviewer.
+The architect's copy says when the architect asks no person, and when it uses the `legion` tool's `escalate` to ask the project's controller to resume a role other than the reviewer.
+The reason names the issue and the pod's uid.
 Where a role's shim refused the read and the notice names no work, the architect's copy gives the steps of one Dispatch ask on the tree's root whose question starts `Pod release of <KEY>`, with the options `Done` and `Can't`.
-It also gives the comment that the architect posts on the issue after a `Done`, whose first line is `Pod release answered`, for the controller.
+It also tells the architect to use `escalate` after a `Done`, with `Pod release answered` as the reason's first line.
+The next lines name the issue, the pod's uid and the ask's reference.
+The controller receives these requests as `architect-escalation` notices, not as Dispatch comments from another agent.
 The controller's copy says when the controller resumes a role with `resume_agent`, when it asks the person itself, in the two cases below, and when it runs `confirm_pod_release`, with which arguments.
 Where a role's shim refused the read or no shim was asked, and the notice names no work, the controller's copy also gives a step for each day that the pod stays.
 The controller names the issue, the pod's uid and any ask about the pod in the day's report, and reads the pod's observation again then.
