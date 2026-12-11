@@ -21,6 +21,7 @@ targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-n
 A Bun target with `git_index = True`, for tests that ask git which files the checkout tracks, makes that copy a git repository whose index holds each copied file the checkout's index holds.
 A link the checkout tracks is that link again in the copy, so the index holds it as the checkout's does, and no file of a linked directory is tracked there; every other declared file keeps the bytes copied from the worktree, not the bytes git added.
 `git_index` never goes with `checkout = True`, which runs in the checkout and makes no copy: `bazel/bun/defs.bzl` and `bazel/bun/runner.sh` refuse the pair.
+`bash bazel/bun/runner.test.sh` exercises this copy and the conflicting-option refusal on fixture repositories without starting Bazel or installing dependencies.
 
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
 The worker image carries Bazel:

@@ -1231,7 +1231,7 @@ def head_jobs(checkout, units, listing):
 
 def job_steps(checkout, document, job, source, seen, native_only=False, inputs=None):
     """Steps through local calls with known typed inputs and defaults; unknown gates remain
-    possible. Modelled execution units stay out of a native inventory."""
+    possible. Only bazel-test execution steps stay out of a native inventory."""
     definition = document.get("jobs", {}).get(job) or {}
     uses = definition.get("uses")
     if isinstance(uses, str) and uses.startswith("./"):
@@ -1253,10 +1253,10 @@ def job_steps(checkout, document, job, source, seen, native_only=False, inputs=N
             yield from job_steps(checkout, inner, name, called, seen, native_only, given)
         return
     env = {**(document.get("env") or {}), **(definition.get("env") or {})}
-    if native_only and any(re.fullmatch(r"BAZEL_UNIT(?:_\d+)?", key) for key in env):
-        return
     default = ((definition.get("defaults") or document.get("defaults") or {}).get("run") or {}).get("working-directory")
     for step in definition.get("steps") or []:
+        if native_only and step.get("uses") == "./.github/actions/bazel-test":
+            continue
         if default and "working-directory" not in step:
             step = {**step, "working-directory": default}
         yield source, {**step, "_env": {**env, **(step.get("env") or {})},

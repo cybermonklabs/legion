@@ -593,4 +593,84 @@ for framework in go bun; do
   check "failed $framework inventory names the native command" "$(contains "$(cat "$work/err")" "native inventory")"
 done
 
+echo "case: a native job with one modelled unit retains its plain execution"
+root="$work/root-native-mixed"
+cp -R "$work/root-native" "$root"
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Mixed native inventory fixture
+env:
+  CI_OK_EXEMPT: '[]'
+  GOFLAGS: -count=1
+defaults:
+  run:
+    working-directory: lib
+jobs:
+  changes:
+    outputs:
+      mixed: ${{ github.event_name == 'merge_group' }}
+  mixed:
+    if: needs.changes.outputs.mixed == 'true'
+    env:
+      BAZEL_UNIT: mixed/modelled
+      BAZEL_TARGETS: //scripts:modelled_test
+    strategy:
+      matrix:
+        leg: [1, 2]
+    steps:
+      - name: Native Bun tests
+        env:
+          GOFLAGS: -race
+        run: bun run test --path-ignore-patterns=skip.test.ts
+      - name: Run the modelled harness
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: mixed
+          unit: modelled
+      - name: Native harness
+        working-directory: scripts
+        run: own.test.sh
+YAML
+cat > "$root/units.json" <<'JSON'
+{
+  "mixed": { "modelled": { "patterns": ["//scripts:modelled_test"], "runs": [] } }
+}
+JSON
+status=0
+list=$(native_list "$root/units.json" 2> "$work/err") || status=$?
+check "the mixed native listing exits 0" "$(is "$status" 0)"
+check "the mixed native listing says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "the mixed job's plain framework execution stays native" \
+  "$(contains "$list" "^bun${tab}lib/kept.test.ts${tab}mixed${tab}")"
+check "the mixed job's plain framework exclusion still applies" "$(lacks "$list" "^bun${tab}lib/skip.test.ts${tab}")"
+check "the mixed job's plain harness execution stays native" \
+  "$(contains "$list" "^harness${tab}scripts/own.test.sh${tab}mixed${tab}")"
+check "the mixed job's unit still holds its test payload" \
+  "$(has "$list" "harness${tab}scripts/modelled.test.sh${tab}mixed/modelled${tab}//scripts:modelled_test")"
+check "the mixed job's modelled payload is not native execution" \
+  "$(lacks "$list" "^harness${tab}scripts/modelled.test.sh${tab}mixed${tab}")"
+status=0
+python3 - "$tool" "$root" <<'PY' || status=$?
+import importlib.util
+import sys
+from pathlib import Path
+
+import yaml
+
+spec = importlib.util.spec_from_file_location("coverage_list", sys.argv[1])
+coverage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(coverage)
+checkout = coverage.Checkout(Path(sys.argv[2]))
+source = ".github/workflows/ci.yaml"
+document = yaml.safe_load((checkout.root / source).read_text())
+steps = list(coverage.job_steps(checkout, document, "mixed", source, set(), native_only=True))
+assert [step["name"] for _, step in steps] == ["Native Bun tests", "Native harness"], steps
+all_steps = list(coverage.job_steps(checkout, document, "mixed", source, set()))
+assert [step["name"] for _, step in all_steps] == [
+    "Native Bun tests", "Run the modelled harness", "Native harness",
+], all_steps
+PY
+check "the native step walk excludes only the Bazel action; ordinary traversal retains it" \
+  "$(is "$status" 0)"
+
 summary "coverage-list.py reads each shape of a run's record, a run's BEP files, and compares the two lists"

@@ -1746,9 +1746,10 @@ check "  text-checks, a job its output selects and not one ci-ok runs on every c
   "$(is "$(jq -c '[.plain_checks["text-checks"] | .class, .admitted, (.runs[] | .steps | map([.name, .admitted]))]' "$effective")" \
     '["selected_by:text_checks",true,[["Check the text'"'"'s own rule",true]]]')"
 pull_request_lane=$(lane)
+pull_request_lint=$(jq -c '.jobs.lint.admitted' "$effective")
 run_effective "$root"
-check "the same pull request with no GITHUB_RUN_ATTEMPT: each job's if: reads the attempt, so its admission stays null" \
-  "$(is "$(lane)/$(jq -c '.jobs.lint.admitted' "$effective")" '[null,null,"false"]/null')"
+check "the same pull request with no GITHUB_RUN_ATTEMPT: each job's if: reads the attempt only on a merge group, so its admission is the same as with attempt 1" \
+  "$(is "$(lane)/$(jq -c '.jobs.lint.admitted' "$effective")" "$pull_request_lane/$pull_request_lint")"
 run_select "$root" pull_request '{"pull_request": {"number": 7, "draft": false, "base": {"sha": "BASE"}, "labels": [{"name": "lane:envoy_go_checks"}]}}' go-leaf \
   OUTCOMES="plan=success setup=skipped affected=skipped"
 run_effective "$root" GITHUB_RUN_ATTEMPT=1

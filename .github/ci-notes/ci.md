@@ -1848,41 +1848,26 @@ among them, as unknown). To add a class, add its line to .gitattributes and its 
 classes.go: the census package's tests TestRootGitattributesUsesOnlyKnownClassesAndEveryClass
 and TestRootGitattributesSetsEveryClassByValue hold the two to each other.
 
-The lint job's step "Check the daemon API contract: no numbered entry is added or renumbered, an
-entry and its fixture stay, and no file commits a number; then every shell file the change adds or
-edits with ShellCheck at error severity" runs the daemon API contract check when `JOB_STATUS` is
-`success` and then runs ShellCheck 0.11.0, the one the actionlint image of .github/ci-images.yaml
-carries, with `--norc --severity=error` over the `shell`-class files that a pull request or a
-merge group adds or changes: `git diff --no-renames --diff-filter=d` from the base commit to the
-checked-out commit, through the pathspec `:(attr:quality-class=shell)`. The ShellCheck half is
-written inline, with Git and that image alone, so it adds no script, no harness and no gate file,
-and it fetches nothing: on a pull request and on a dispatch that selects as one the synchronous
-base-fetch step before the pool has already fetched `BASE` (together with the base commits the
-contract check and the quality report read, in one depth-1 fetch), and on a merge group the job's
-step "Find main's commit under this merge group" has found and fetched it, so no pooled command
-fetches with a depth. When the change
-edits .gitattributes or .github/workflows/ci-job-lint.yaml, it reads every `shell`-class file
-instead, because a reclassified file or a new ShellCheck then reaches files the diff does not list.
-`--norc` and no `-x` make the result for each file depend on that file alone, so once main holds
-no error, the changed files are the whole set that can hold a new one. On a pull request the base
-is `pull_request.base.sha`, which can be older than the merge ref's first parent: that only adds
-files to the set, never removes one. On a merge group it is main's commit under the group, which
-that step found with edited-migrations-base.sh for the daemon API contract check too, so both
-checks measure the group from one commit and the group checks the files of every entry ahead of it
-(#the-commit-a-change-is-measured-against). That step runs under `!cancelled()`, as this one does,
-so an earlier failure does not skip it; where it found no commit it failed, and ShellCheck refuses
-rather than fetch. On a dispatch that selects as a pull request the base is the commit the changes
-job found. The census is a pooled command of its own and cannot stop ShellCheck;
-ShellCheck runs after the contract check whatever its result; and `!cancelled()` lets the step
-queue them after an earlier plain step failed (the bun.lock check, the base step or the base
-fetch). The combined command exits 1 if either half failed. When the `shell` class lists no
-tracked file, ShellCheck prints UNKNOWN and fails: an edit of .gitattributes that leaves the class
-empty passes the census step, since every path still has a value, and would leave this check
-nothing to read and a pass. A typo in one pattern that leaves the class non-empty is the quality
-report's to show, as an unknown class value. A dispatched run of main skips this step, the base
-step and the base-fetch step before it
-(`.github/workflows/ci-job-lint.yaml#check-daemon-api-contract.sh`): the change has merged, and no
-base is there to compare with.
+The lint job's step "Run the daemon API contract check with Bazel" runs `//.github/scripts:check_daemon_api_contract` as the Bazel unit `lint/daemon-api-contract`, with `always-whole: 'true'`.
+Its `if:` is `github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true'`.
+`DAEMON_API_CONTRACT_BASE` is the base step's commit on a merge group and the changes job's base otherwise.
+ShellCheck runs in a pooled step of its own, "Check every shell file the change adds or edits with ShellCheck at error severity".
+It runs ShellCheck 0.11.0, the one the actionlint image of .github/ci-images.yaml carries, with `--norc --severity=error` over the `shell`-class files that a pull request, a merge group or a dispatch that selects as a pull request adds or changes: `git diff --no-renames --diff-filter=d` from the base commit to the checked-out commit, through the pathspec `:(attr:quality-class=shell)`.
+The ShellCheck command is written inline, with Git and that image alone, so it adds no script, no harness and no gate file, and it fetches nothing.
+On a pull request and on a dispatch that selects as one, the synchronous base-fetch step before the pool has already fetched any missing `BASE` together with the base commits the contract check and the quality report read, in one depth-1 fetch.
+On a merge group the job's step "Find main's commit under this merge group" has found and fetched `BASE`, so no pooled command fetches with a depth.
+When the change edits .gitattributes or .github/workflows/ci-job-lint.yaml, it reads every `shell`-class file instead, because a reclassified file or a new ShellCheck then reaches files the diff does not list.
+`--norc` and no `-x` make the result for each file depend on that file alone, so once main holds no error, the changed files are the whole set that can hold a new one.
+On a pull request the base is `pull_request.base.sha`, which can be older than the merge ref's first parent: that only adds files to the set, never removes one.
+On a merge group it is main's commit under the group, which the base step found with edited-migrations-base.sh for the daemon API contract check too, so both checks measure the group from one commit and the group checks the files of every entry ahead of it (#the-commit-a-change-is-measured-against).
+That step runs under `!cancelled()`, as the ShellCheck step does, so an earlier failure does not skip it; where it found no commit it failed, and ShellCheck refuses rather than fetch.
+On a dispatch that selects as a pull request the base is the commit the changes job found.
+The census is a pooled command of its own and cannot stop ShellCheck.
+ShellCheck is queued independently of the Bazel contract check.
+`!cancelled()` lets the ShellCheck step queue its command after an earlier plain step failed (the bun.lock check, the base step or the base fetch).
+When the `shell` class lists no tracked file, ShellCheck prints UNKNOWN and fails: an edit of .gitattributes that leaves the class empty passes the census step, since every path still has a value, and would leave this check nothing to read and a pass.
+A typo in one pattern that leaves the class non-empty is the quality report's to show, as an unknown class value.
+A dispatched run of main skips the contract-check and ShellCheck steps, the base step and the base-fetch step before the pool (`.github/workflows/ci-job-lint.yaml#check_daemon_api_contract`): the change has merged, and no base is there to compare with.
 
 Each container runs one ShellCheck process per file, with `--` before the file's name, and 1 CPU.
 One ShellCheck process holds the memory of every file it read, so a process over many files grows

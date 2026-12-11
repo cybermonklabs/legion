@@ -301,6 +301,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start bazel/bazel-select.test.sh bash bazel/bazel-select.test.sh
       - name: Test the shared Bazel bootstrap and setup-bazel's run body
         run: .github/scripts/harness-pool.sh start .github/scripts/setup-bazel-bootstrap.test.sh .github/scripts/setup-bazel-bootstrap.test.sh
+      - name: Test the Bun runner's copied Git index
+        run: .github/scripts/harness-pool.sh start bazel/bun/runner.test.sh bash bazel/bun/runner.test.sh
       # It builds the head's native verdict reader (//tools/bazelci/cmd/bazel-cache) with the Go
       # that setup-go installs above, since a native run has no Bazel runfiles to take it from.
       - name: Test the check of a pushed commit on CI's selection
