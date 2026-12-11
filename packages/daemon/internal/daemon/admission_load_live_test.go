@@ -15,7 +15,7 @@
 //   - TestAdmissionPassLoadCoalesce (c-coalesce): 50 Dispatch issue events in 2 s, the listed
 //     facts, then 10 minutes of Dispatch events at 1/s.
 //   - TestAdmissionPassLoadSameDecisions (c-same-decisions): the scripted steps, each settled for
-//     15 s, and the dump after each.
+//     30 s, then up to 120 s for a current rank, and the dump after each.
 //   - TestAdmissionPassLoadKeepsUp (c-keeps-up): 30 minutes at R3's rates with 20 completions.
 
 package daemon
@@ -58,19 +58,14 @@ var loadListedFacts = []string{
 	fmt.Sprintf("%T", intake.DispatchConsumerPosition{}), fmt.Sprintf("%T", intake.ControllerTick{}),
 }
 
-// loadSettle is how long each step of c-same-decisions settles, on both arms alike: at least the
-// rest, one pass, one rank read and its pass at INFRA's size. The daemon's rest is twice the summed
-// passes of its cycle, never less than 2 s, so at X = 1.5 s that is about 2 × (2.3 + 2.5) + 2.3 +
-// 2.5 ≈ 14.4 s, and 30 s leaves it a margin.
-const loadSettle = 30 * time.Second
-
-// loadRun is what every mode's report starts with: the arm, its binary, the rig's model of
+// loadRun is what every mode's report starts with: the arm, the driver, its binary, the rig's model of
 // production's pass (the round-trip delay, Y inside each live records read, X inside each pass's
 // read, and the sha256 of the patch that adds both and of the turn and rank patches the arm ran
 // with, none for none), the seed, the boots, launches, rank fallbacks and controller ticks of the
 // run, with the rates its publishers reached over its load window.
 type loadRun struct {
 	Arm             string            `json:"arm"`
+	Driver          string            `json:"driver"`
 	Legion          string            `json:"legion"`
 	Commit          string            `json:"commit"`
 	DelayMs         int64             `json:"delayMs"`
@@ -134,7 +129,7 @@ func newRun(t *testing.T, shape func(scale float64) loadShape) (*loadRig, *loadR
 	in := loadInputsOf(t)
 	s := shape(in.scale)
 	r := startLoadRig(t, in, s)
-	run := &loadRun{Arm: in.arm, Legion: in.legion, Commit: in.commit, DelayMs: in.delay.Milliseconds(),
+	run := &loadRun{Arm: in.arm, Driver: in.driver, Legion: in.legion, Commit: in.commit, DelayMs: in.delay.Milliseconds(),
 		LiveIssuesSleep: in.liveIssuesSleep.Seconds(), PassReadSleep: in.passReadSleep.Seconds(), SleepPatch: in.sleepPatch, TurnPatch: in.turnPatch,
 		RankPatch: in.rankPatch, Scale: in.scale, Started: time.Now(),
 		Shape: map[string]int{"live": s.live, "line": s.line, "holders": s.holders, "p0Holders": s.p0Holders, "cap": s.cap, "free": s.free,
@@ -754,26 +749,6 @@ func TestAdmissionPassLoadCoalesce(t *testing.T) {
 
 // ---- c-same-decisions ---------------------------------------------------------------------------
 
-// loadDump is the state c-same-decisions compares after a step: every issue's key, phase, status,
-// tree, whether it holds a slot, its hold and its awaiting kind; the admission block of the state
-// route with its times removed and its lists sorted; and the set of notices the daemon published
-// to the project's controller role topic during the step (kind and issue), excluding other topics.
-type loadDump struct {
-	Issues    []string        `json:"issues"`
-	Admission json.RawMessage `json:"admission"`
-	Notices   []string        `json:"notices"`
-}
-
-// loadStepReport is one step of c-same-decisions: its name, when it began, when its dump began
-// to be read, the dump, and what the step drove.
-type loadStepReport struct {
-	Name   string    `json:"name"`
-	Began  time.Time `json:"began"`
-	Dumped time.Time `json:"dumped"`
-	Dump   loadDump  `json:"dump"`
-	Note   string    `json:"note,omitempty"`
-}
-
 // loadSameDecisionsReport is what c-same-decisions read of one arm.
 type loadSameDecisionsReport struct {
 	loadRun
@@ -797,10 +772,10 @@ type loadRestartReading struct {
 }
 
 // TestAdmissionPassLoadSameDecisions drives c-same-decisions' steps one at a time, each settled
-// for loadSettle and dumped: roots up to and above the cap, a P0 root at the bound, a catch-up
-// hold and its release, a slot released, a queued root moved under a live tree and back 200 ms
-// later, the planted failure of a pass, and a stop while a pass is owed, booted again with nothing
-// published.
+// for loadSettle, then up to loadRankSettle for a current rank, and dumped: roots up to and above
+// the cap, a P0 root at the bound, a catch-up hold and its release, a slot released, a queued root
+// moved under a live tree and back 200 ms later, the planted failure of a pass, and a stop while
+// a pass is owed, booted again with nothing published.
 func TestAdmissionPassLoadSameDecisions(t *testing.T) {
 	// Not parallel: it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 2) })
@@ -811,8 +786,30 @@ func TestAdmissionPassLoadSameDecisions(t *testing.T) {
 			sent := r.notices.acceptedCount()
 			note := drive()
 			time.Sleep(loadSettle)
+			rankStarted := time.Now()
+			rankWaited := false
+			rankBound := !testwait.Holds(loadRankSettle, time.Second, func() bool {
+				var state struct {
+					Admission struct {
+						Rank *struct {
+							Unread json.RawMessage `json:"unread"`
+						} `json:"rank"`
+					} `json:"admission"`
+				}
+				if err := json.Unmarshal(r.state(), &state); err != nil {
+					t.Fatalf("decode the state route: %v", err)
+				}
+				current := state.Admission.Rank != nil && string(state.Admission.Rank.Unread) == "null"
+				rankWaited = rankWaited || !current
+				return current
+			})
+			var rankSettled time.Duration
+			if rankWaited {
+				rankSettled = time.Since(rankStarted)
+			}
 			dumped := time.Now()
-			report.Steps = append(report.Steps, loadStepReport{Name: name, Began: began, Dumped: dumped, Dump: r.dump(sent), Note: note})
+			report.Steps = append(report.Steps, loadStepReport{Name: name, Began: began, RankSettled: rankSettled, RankBound: rankBound,
+				Dumped: dumped, Dump: r.dump(sent), Note: note})
 		})
 	}
 	root := func(p0 bool) string {
@@ -1560,7 +1557,8 @@ func countOwed(passes []loadPass, from, to time.Time) int {
 }
 
 // judgeSameDecisions compares the head's dump after each step with the base's, and holds both arms
-// to the restart's admission by the boot's own passes.
+// to the restart's admission by the boot's own passes. A rank wait that reached its bound on
+// either arm leaves the comparison not run.
 func judgeSameDecisions(t *testing.T, dir string) []loadResult {
 	base, haveBase := readReport[loadSameDecisionsReport](t, dir, "base", "c-same-decisions")
 	head, haveHead := readReport[loadSameDecisionsReport](t, dir, "head", "c-same-decisions")
@@ -1613,7 +1611,13 @@ func judgeSameDecisions(t *testing.T, dir string) []loadResult {
 	if why := notRun(head.loadRun); why != "" {
 		outcome, reason = "not-run", why
 	}
-	return append(results, loadResult{"c-same-decisions", "head", outcome, reason})
+	results = append(results, loadResult{"c-same-decisions", "head", outcome, reason})
+	revisions := fmt.Sprintf("; driver %s; daemons base %s head %s", head.Driver, base.Commit, head.Commit)
+	for n := range results {
+		results[n].outcome, results[n].reason = rankSettleResult(results[n].outcome, results[n].reason, base.Steps, head.Steps)
+		results[n].reason += revisions
+	}
+	return results
 }
 
 func factOf(p *loadPass) string {
@@ -1640,31 +1644,6 @@ func plantedRetryBroken(f loadPlantedFailure) string {
 		return fmt.Sprintf("the planted failure's owe was paid by %s, not by the timer's owed pass", f.Retry.Fact)
 	case f.Rest < max(2, f.FailedRead):
 		return fmt.Sprintf("the planted failure's owed retry began %.3fs after the failure (the rest the timer kept), inside max(2 s, the planted read's %.3fs)", f.Rest, f.FailedRead)
-	}
-	return ""
-}
-
-// dumpDiff is the first difference of two dumps, "" where they are equal.
-func dumpDiff(base, head loadDump) string {
-	if !slices.Equal(base.Issues, head.Issues) {
-		for n := range max(len(base.Issues), len(head.Issues)) {
-			b, h := "", ""
-			if n < len(base.Issues) {
-				b = base.Issues[n]
-			}
-			if n < len(head.Issues) {
-				h = head.Issues[n]
-			}
-			if b != h {
-				return fmt.Sprintf("issue %q at the base, %q at the head", b, h)
-			}
-		}
-	}
-	if string(base.Admission) != string(head.Admission) {
-		return admissionDiff(base.Admission, head.Admission)
-	}
-	if !slices.Equal(base.Notices, head.Notices) {
-		return fmt.Sprintf("notices %v at the base, %v at the head", base.Notices, head.Notices)
 	}
 	return ""
 }

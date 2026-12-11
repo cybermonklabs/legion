@@ -1,46 +1,36 @@
-# The admission-pass load rig's Job on the build farm: scripts/e2e/admission-pass-load.sh in one pod,
-# the base arm and then the head arm (scripts/e2e/docs/admission-pass-load.md says what each mode
-# runs and how to read its log). The code arrives as a git bundle in the build farm's input bucket,
-# so the Job needs no GitHub token and no pushed branch: the pod clones the public repository,
-# fetches every head the bundle lists into it, and runs the script of HEAD against BASE and HEAD.
+# The admission-pass load rig's Job runs scripts/e2e/admission-pass-load.sh in one pod, the base arm and then the head arm.
+# scripts/e2e/docs/admission-pass-load.md says what each mode runs and how to read its log.
+# The code arrives as a git bundle in the build farm's input bucket, so the Job needs no GitHub token and no pushed branch.
+# The pod clones the public repository, fetches every head the bundle lists into it, and runs DRIVER's script against BASE and HEAD.
+# DRIVER supplies the driver and OMP stand-in for both arms; BASE and HEAD supply their own daemons.
+# Set DRIVER to HEAD for the same driver and head daemon revision.
 # The bundle holds the commits the public repository lacks, made in a git clone of the commits:
-#   git bundle create legion.bundle <head> --not origin/main
-# The bundle, and the optional instrumentation-only patch the base tree takes before its build, are
-# each read by the generation the upload printed and checked against their sha256, since any build
-# member may replace an object under the input prefix.
-# The log is the evidence: judge it by its RESULT lines and its closing VERDICT line, never by the
-# Job's phase. The container exits 0 once the script printed its verdict, so a run that reached one
-# is not run again; only a pod that ends before its verdict is retried. Each arm's output goes to
-# gs://<bucket>/out/builds/<RUN>/ as it is produced, since the worker keeps no pod and no log after
-# the Job ends.
+#   git bundle create legion.bundle <driver> <head> --not origin/main
+# The bundle, and the optional instrumentation-only patch the base tree takes before its build, are each read by the generation the upload printed and checked against their sha256, since any build member may replace an object under the input prefix.
+# The log is the evidence: judge it by its RESULT lines and its closing VERDICT line, never by the Job's phase.
+# The container exits 0 once the script printed its verdict, so a run that reached one is not run again; only a pod that ends before its verdict is retried.
+# Each arm's output goes to gs://<bucket>/out/builds/<RUN>/ as it is produced, since the worker keeps no pod and no log after the Job ends.
 # Fill the ${…} variables, and only those, so the script's own variables are left for the shell.
-# LABEL_DOMAIN is the build farm's label domain and BUCKET its input and output bucket, the
-# deployment's own; this public file names neither, so the render refuses when one is unset, as it
-# refuses any variable unset. PATCH_GENERATION and PATCH_SHA256 are `none` for a run with no patch;
-# TURN_PATCH_ARMS names the arms the temporary turn patch of the checkout
-# (scripts/e2e/admission-pass-load-turn-holder.patch) is applied to: `base head`, `head` or `none`,
-# and RANK_PATCH_ARMS the arms the temporary rank patch of the checkout
-# (scripts/e2e/admission-pass-load-rank-reader.patch) is applied to, the same way;
-# DELAY_MS is the round-trip delay, 1 for every run; LIVE_ISSUES_SLEEP
-# is Y, the sleep each live records read takes after its query, and PASS_READ_SLEEP X, the sleep
-# each pass's read takes after its reads, in both arms' rig builds
-# (scripts/e2e/admission-pass-load-read-sleeps.patch), each a Go duration: 0s for a smoke, and Y
-# and the X the calibration chose for a measured check; SCALE is the seed's share of INFRA's size
-# (0.05 for a smoke); ARMS is the arms a smoke runs (`base head`, `base` or `head`); WINDOW is a Go
-# duration replacing each mode's own load window, or `mode` for the mode's own; BASE_REPORTS is
-# `none`, or the object name, under the output prefix, of an earlier two-arm run's base reports,
-# `<RUN>/base-reports.tgz`, which that run uploads, for a run of the head arm alone.
-#   export RUN=<project>/<run> MODE=smoke BASE=<base commit> HEAD=<head commit> \
+# LABEL_DOMAIN is the build farm's label domain and BUCKET its input and output bucket, the deployment's own; this public file names neither, so the render refuses when one is unset, as it refuses any variable unset.
+# PATCH_GENERATION and PATCH_SHA256 are `none` for a run with no patch.
+# TURN_PATCH_ARMS names the arms the temporary turn patch from DRIVER (scripts/e2e/admission-pass-load-turn-holder.patch) is applied to: `base head`, `head` or `none`.
+# RANK_PATCH_ARMS names the arms the temporary rank patch from DRIVER (scripts/e2e/admission-pass-load-rank-reader.patch) is applied to, the same way.
+# DELAY_MS is the round-trip delay, 1 for every run.
+# LIVE_ISSUES_SLEEP is Y, the sleep each live records read takes after its query, and PASS_READ_SLEEP X, the sleep each pass's read takes after its reads, in both arms' rig builds (scripts/e2e/admission-pass-load-read-sleeps.patch), each a Go duration: 0s for a smoke, and Y and the X the calibration chose for a measured check.
+# SCALE is the seed's share of INFRA's size (0.05 for a smoke).
+# ARMS is the arms a smoke runs (`base head`, `base` or `head`).
+# WINDOW is a Go duration replacing each mode's own load window, or `mode` for the mode's own.
+# BASE_REPORTS is `none`, or the object name, under the output prefix, of an earlier two-arm run's base reports, `<RUN>/base-reports.tgz`, which that run uploads, for a run of the head arm alone.
+#   export RUN=<project>/<run> MODE=smoke BASE=<base commit> HEAD=<head commit> DRIVER=<driver commit> \
 #     BUNDLE_GENERATION=<generation> BUNDLE_SHA256=<sha256> PATCH_GENERATION=none PATCH_SHA256=none TURN_PATCH_ARMS='base head' RANK_PATCH_ARMS='base head' \
 #     DELAY_MS=1 LIVE_ISSUES_SLEEP=0s PASS_READ_SLEEP=0s SCALE=0.05 ARMS='base head' WINDOW=mode BASE_REPORTS=none \
 #     OWNER=<person> PROJECT=<project> OMP_SESSION=<id> OMP_SESSION_TITLE=<title> LABEL_DOMAIN=<domain> BUCKET=<bucket>
-#   python3 -c 'import os, re, sys; names = ("RUN", "MODE", "BASE", "HEAD", "BUNDLE_GENERATION", "BUNDLE_SHA256", "PATCH_GENERATION", "PATCH_SHA256", "TURN_PATCH_ARMS", "RANK_PATCH_ARMS", "DELAY_MS", "LIVE_ISSUES_SLEEP", "PASS_READ_SLEEP", "SCALE", "ARMS", "WINDOW", "BASE_REPORTS", "OWNER", "PROJECT", "OMP_SESSION", "OMP_SESSION_TITLE", "LABEL_DOMAIN", "BUCKET"); missing = [n for n in names if not os.environ.get(n)]; missing and sys.exit("admission-pass-load.yaml: set " + ", ".join(missing)); sys.stdout.write(re.sub(r"\$\{(" + "|".join(names) + r")\}", lambda m: os.environ[m[1]], sys.stdin.read()))' \
+#   python3 -c 'import os, re, sys; names = ("RUN", "MODE", "BASE", "HEAD", "DRIVER", "BUNDLE_GENERATION", "BUNDLE_SHA256", "PATCH_GENERATION", "PATCH_SHA256", "TURN_PATCH_ARMS", "RANK_PATCH_ARMS", "DELAY_MS", "LIVE_ISSUES_SLEEP", "PASS_READ_SLEEP", "SCALE", "ARMS", "WINDOW", "BASE_REPORTS", "OWNER", "PROJECT", "OMP_SESSION", "OMP_SESSION_TITLE", "LABEL_DOMAIN", "BUCKET"); missing = [n for n in names if not os.environ.get(n)]; missing and sys.exit("admission-pass-load.yaml: set " + ", ".join(missing)); sys.stdout.write(re.sub(r"\$\{(" + "|".join(names) + r")\}", lambda m: os.environ[m[1]], sys.stdin.read()))' \
 #     < admission-pass-load.yaml > "$TMPDIR/admission-pass-load.yaml"
 #   KUBECONFIG=<the manager's kubeconfig> kubectl -n builds create --dry-run=server -f "$TMPDIR/admission-pass-load.yaml"
 #   KUBECONFIG=<the manager's kubeconfig> kubectl -n builds create -f "$TMPDIR/admission-pass-load.yaml"
-# The build runs in the one container, not in an init container, so the pod is Ready at its start
-# and the Job needs no wait-for-pods-ready annotation of its own. The class is the pool's Spot class:
-# a smoke or a check's run is under four hours, and a reclaim runs it again from the start.
+# The build runs in the one container, not in an init container, so the pod is Ready at its start and the Job needs no wait-for-pods-ready annotation of its own.
+# The class is the pool's Spot class: a smoke or a check's run is under four hours, and a reclaim runs it again from the start.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -106,6 +96,7 @@ spec:
         - {name: MODE, value: "${MODE}"}
         - {name: BASE, value: "${BASE}"}
         - {name: HEAD, value: "${HEAD}"}
+        - {name: DRIVER, value: "${DRIVER}"}
         - {name: BUCKET, value: "${BUCKET}"}
         - {name: BUNDLE_GENERATION, value: "${BUNDLE_GENERATION}"}
         - {name: BUNDLE_SHA256, value: "${BUNDLE_SHA256}"}
@@ -130,7 +121,7 @@ spec:
         - |
           set -euo pipefail
           mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /scratch/out
-          echo "MARK start $(date -u +%FT%TZ) run=$RUN mode=$MODE base=$BASE head=$HEAD delay=${DELAY_MS}ms Y=$LIVE_ISSUES_SLEEP X=$PASS_READ_SLEEP scale=$SCALE arms=$ARMS window=$WINDOW node=$NODE_NAME"
+          echo "MARK start $(date -u +%FT%TZ) run=$RUN mode=$MODE base=$BASE head=$HEAD driver=$DRIVER delay=${DELAY_MS}ms Y=$LIVE_ISSUES_SLEEP X=$PASS_READ_SLEEP scale=$SCALE arms=$ARMS window=$WINDOW node=$NODE_NAME"
           gcloud storage cp "gs://$BUCKET/in/builds/$RUN/legion.bundle#$BUNDLE_GENERATION" /scratch/legion.bundle
           echo "$BUNDLE_SHA256  /scratch/legion.bundle" | sha256sum --check
           export LOAD_BASE_PATCH=''
@@ -150,12 +141,12 @@ spec:
           cd /scratch/src
           git bundle verify /scratch/legion.bundle
           git fetch /scratch/legion.bundle $(git bundle list-heads /scratch/legion.bundle | awk '{print "+" $2 ":refs/bundle/" NR}')
-          git checkout --detach "$HEAD"
-          echo "MARK checkout $(git rev-parse HEAD) base=$(git rev-parse "$BASE^{commit}")"
+          git checkout --detach "$DRIVER"
+          echo "MARK checkout driver=$(git rev-parse HEAD) head=$(git rev-parse "$HEAD^{commit}") base=$(git rev-parse "$BASE^{commit}")"
           window=$WINDOW
           [ "$window" != mode ] || window=''
           rc=0
-          LOAD_SOURCE=/scratch/src LOAD_WORK=/scratch/work LOAD_BASE="$BASE" LOAD_HEAD="$HEAD" LOAD_DELAY_MS="$DELAY_MS" \
+          LOAD_SOURCE=/scratch/src LOAD_WORK=/scratch/work LOAD_BASE="$BASE" LOAD_HEAD="$HEAD" LOAD_DRIVER="$DRIVER" LOAD_DELAY_MS="$DELAY_MS" \
             LOAD_LIVE_ISSUES_SLEEP="$LIVE_ISSUES_SLEEP" LOAD_PASS_READ_SLEEP="$PASS_READ_SLEEP" LOAD_TURN_PATCH_ARMS="$TURN_PATCH_ARMS" \
             LOAD_RANK_PATCH_ARMS="$RANK_PATCH_ARMS" \
             LOAD_SCALE="$SCALE" LOAD_ARMS="$ARMS" LOAD_WINDOW="$window" LOAD_OUT_URL="gs://$BUCKET/out/builds/$RUN" \

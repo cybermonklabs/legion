@@ -7,7 +7,7 @@
   No model, GitHub App, deployed Dispatch or Docker.
 
 ```sh
-LOAD_WORK=<scratch> LOAD_BASE=<base commit> LOAD_HEAD=<head commit> LOAD_LIVE_ISSUES_SLEEP=<Y> LOAD_PASS_READ_SLEEP=<calibrated X> bash scripts/e2e/admission-pass-load.sh <mode>
+LOAD_WORK=<scratch> LOAD_BASE=<base commit> LOAD_HEAD=<head commit> LOAD_DRIVER=<driver commit> LOAD_LIVE_ISSUES_SLEEP=<Y> LOAD_PASS_READ_SLEEP=<calibrated X> bash scripts/e2e/admission-pass-load.sh <mode>
 ```
 
 It runs as a Job on the build farm, never on a shared host: a check's run takes 8 CPUs and 32 GiB for up to two hours.
@@ -15,17 +15,19 @@ It runs as a Job on the build farm, never on a shared host: a check's run takes 
 ## What it runs
 
 For each arm the script archives the arm's commit (`git archive <commit> | tar -x`), applies the rig's sleeps patch to it (below), and the turn and rank patches to the arms each names, builds its `legion` (`go build ./cmd/legion`) and reads its daemon API contract (`scripts/daemon-contract.sh`).
-It builds the driver, the daemon package's `-tags e2e` test binary, and the OMP stand-in (`internal/runtime/tmux/testdata/omp-standin.go`) from the head once, so both arms are seeded and driven by the same code.
+It archives `LOAD_DRIVER`, which defaults to `LOAD_HEAD`, and builds the driver, the daemon package's `-tags e2e` test binary, and the OMP stand-in (`internal/runtime/tmux/testdata/omp-standin.go`) from that tree once, so both arms are seeded and driven by the same code.
+The driver's tree also supplies the default sleeps, turn and rank patches, the event mix and the nats-server pin.
+Each arm's daemon still builds only from its own commit.
 It refuses an arm whose tree the sleeps patch, the turn patch, the rank patch, or the base's instrumentation patch, does not apply to, with a `FAIL` line.
 A run whose two trees' migrations differ prints `VERDICT not-run` before any build and exits 0, since one seed serves both arms.
 
-Each run of an arm starts its own PostgreSQL 18 with `initdb`, loaded with `shared_preload_libraries=pg_stat_statements`, and its own `nats-server -js` at `scripts/e2e/lib/live-daemon-proof.sh`'s pin.
+Each run of an arm starts its own PostgreSQL 18 with `initdb`, loaded with `shared_preload_libraries=pg_stat_statements`, and its own `nats-server -js` at the driver's `scripts/e2e/lib/live-daemon-proof.sh` pin.
 It sets `track_activity_query_size=65536` so `pg_stat_activity` retains the full live-records query, including the slot subquery that identifies the backend for the planted failure.
 The driver (`packages/daemon/internal/daemon/admission_load_live_test.go` and `admission_load_rig_live_test.go`) then:
 
 - generates the seed from INFRA's shape: 3,600 live records, 300 roots waiting in the line, a cap of 157 with 157 non-P0 and 227 P0 slot holders, no P0 bound, 20 leaf roots whose planner's claim is mid-launch so the boot starts its stand-in, and every other claim operator-suspended with its session kept, so the boot starts nothing for it;
 
-- writes the seed into the arm's database with the head's record writers, and onto the daemon package's board stand-in (`liveDispatch`), which serves the boot listing, the issue reads, the handoff records, the delivery-rank route and the read-back of each Dispatch event the driver publishes;
+- writes the seed into the arm's database with the driver's record writers, and onto the daemon package's board stand-in (`liveDispatch`), which serves the boot listing, the issue reads, the handoff records, the delivery-rank route and the read-back of each Dispatch event the driver publishes;
 
   Running subtrees have separate roots in `awaiting_children`, so open children do not hold the planners whose completions the run drives.
   Each running issue has a phase row and a matching claim.
@@ -110,8 +112,13 @@ A smoke requires one such line of each arm that ran with the patch.
 - `c-coalesce`: 50 Dispatch issue events in 2 s across every branch of the Dispatch path, after the boot's first tick, then the listed facts in their order (the operator's P0 bound, a root of the line moved under a running tree, `project.updated`, a restart whose boot holds a root its listing shows ahead of its record, the rank read, the consumer position that releases the hold, and the restart's first controller tick), then 10 minutes of Dispatch events at 1/s.
   The tick is the restart's boot's first, a minute after its runtime starts; its pass is read from its processed event, `controller-tick:<project>:<boot>:<ns>`, as each Dispatch fact's is from its own, and the next tick comes an hour later.
 
-- `c-same-decisions`: the scripted steps one at a time, each settled 30 s, on both arms alike, and dumped (every issue's phase, status, tree, slot, hold and awaiting kind; the state route's admission block with its times removed and its lists sorted; the set of notices published to the project's controller role topic, by kind and issue, excluding other topics): roots up to and above the cap, a P0 root at the bound, a catch-up hold and its release, a slot released, a root moved under a live tree and back 200 ms later, a planted failure of a pass (`pg_terminate_backend` of the backend running the live records read), and a stop while a pass is owed.
-  The settle is at least the rest, one pass, one rank read and its pass: the daemon's rest is twice the summed passes of its cycle, never less than 2 s, about 14.4 s with those at X = 1.5 s.
+- `c-same-decisions`: the scripted steps one at a time, on both arms alike: roots up to and above the cap, a P0 root at the bound, a catch-up hold and its release, a slot released, a root moved under a live tree and back 200 ms later, a planted failure of a pass (`pg_terminate_backend` of the backend running the live records read), and a stop while a pass is owed.
+  Each step settles 30 s, then waits up to 120 s until the arm's rank decision is current (`GET /legion/v1/state`'s `admission.rank.unread` is null).
+  Each step's report records that extra wait as `rankSettled`, a duration in nanoseconds, and whether it reached the bound as `rankBound`.
+  A wait is zero if the first state read already finds the rank current, so a positive wait names a step whose rank was still unread after the 30 s settle.
+  The step then dumps every issue's phase, status, tree, slot, hold and awaiting kind, the state route's admission block with its times removed and its lists sorted, and the set of notices published to the project's controller role topic, by kind and issue, excluding other topics.
+  Reaching the rank wait's bound does not fail the driver test: it records the bound and dumps, and the judge records the head's comparison as `not-run`, naming every such step and arm.
+  The 30 s settle allows the rest, one pass, one rank read and its pass: the daemon's rest is twice the summed passes of its cycle, never less than 2 s, about 14.4 s with those at X = 1.5 s.
 
 - `c-keeps-up`: 30 minutes of Dispatch events at 1/s, GitHub check settlements at 0.5/s (5 of them review approvals) and listener wakes at 2/s, with the 20 completions spread over the window and each consumer read every minute.
 
@@ -153,9 +160,12 @@ Its report keeps the refresher's read, lock-wait and lock-held medians where the
 
 - `LOAD_HEAD`, required: the head commit.
 
+- `LOAD_DRIVER`: the commit supplying the driver and OMP stand-in for both arms, their default patches, the event mix and the nats-server pin; `LOAD_HEAD` when unset.
+  The script's first `MARK` line, each `ARM` line and each report's `driver` field record this commit.
+
 - `LOAD_BASE`: the base commit, required unless `LOAD_BASE_REPORTS` names a directory of an earlier run's base reports, which runs the head arm alone and judges it against them.
 
-- `LOAD_SOURCE`: the git repository holding both commits, this checkout when unset.
+- `LOAD_SOURCE`: the git repository holding all commits, this checkout when unset.
 
 - `LOAD_BASE_PATCH`: an instrumentation-only patch the base tree takes before its build.
   The base's `ARM` line prints its sha256 and whether each arm's tree writes the refresh timing line, read from its non-test Go sources.
@@ -164,7 +174,7 @@ Its report keeps the refresher's read, lock-wait and lock-held medians where the
 
 - `LOAD_PASS_READ_SLEEP`: X, the sleep inside each pass's read of both arms, a Go duration, `0s` when unset; required for a measured check, which runs at the calibration's choice, and set by the calibration itself for each of its runs.
 
-- `LOAD_SLEEP_PATCH`: the patch that adds both sleeps, `scripts/e2e/admission-pass-load-read-sleeps.patch` of the checkout when unset.
+- `LOAD_SLEEP_PATCH`: the patch that adds both sleeps, `scripts/e2e/admission-pass-load-read-sleeps.patch` of `LOAD_DRIVER` when unset.
 
 - `LOAD_TURN_PATCH` and `LOAD_TURN_PATCH_ARMS`: the turn patch and the arms it applies to (above).
 
@@ -186,10 +196,12 @@ Its report keeps the refresher's read, lock-wait and lock-held medians where the
 
 `scripts/e2e/admission-pass-load.yaml` is the Job, in the form of `packages/envoy/internal/dispatch/legion/legionbench/r8.yaml`: gVisor, the worker image by digest, the pool's Spot class, 8 CPUs and 32 GiB requested and limited.
 Its opening comment lists the inputs it renders and the command that renders it; the build farm's label domain and bucket are inputs this file does not name.
+The Job checks out `DRIVER` and runs its script with `LOAD_HEAD=HEAD` and `LOAD_DRIVER=DRIVER`, keeping the driver separate from both daemon revisions.
+Set `DRIVER` to `HEAD` to use the same revision for the driver and the head daemon.
 
 From an issue pod, follow the deployment's heavy-work page for a Job in `builds`:
 
-1. Make the bundle in a git clone of the commits, `git bundle create legion.bundle <head> --not origin/main`, and stage it, and any base patch, under the bucket's input prefix, keeping the generation each upload prints and each file's sha256.
+1. Make the bundle in a git clone of the commits, `git bundle create legion.bundle <driver> <head> --not origin/main`, and stage it, and any base patch, under the bucket's input prefix, keeping the generation each upload prints and each file's sha256.
 
 2. Render the Job, dry run it on the MultiKueue manager, and create it there.
 
@@ -203,7 +215,7 @@ A suspended Job waits for a worker; it is queued, not stuck.
 
 The log is the evidence, never the Job's phase.
 
-- `ARM <arm> commit=<sha> sleep-patch=<sha256> turn-patch=<sha256|none> rank-patch=<sha256|none> [patch=<sha256|none>] instrumented=yes|no`: each arm's tree.
+- `ARM <arm> commit=<sha> driver=<sha> sleep-patch=<sha256> turn-patch=<sha256|none> rank-patch=<sha256|none> [patch=<sha256|none>] instrumented=yes|no`: each arm's daemon tree and the driver revision that drives it.
 
 - `MARK <time> <what>`: each build, each run's PostgreSQL and JetStream, and each run's exit.
 
@@ -212,6 +224,8 @@ The log is the evidence, never the Job's phase.
 - `RESULT <check> <arm> pass|fail|not-run <reason>; model: delay <n>ms, Y <y>s, X <x>s (sleep patch <sha256>), turn patch <sha256|none>, rank patch <sha256|none>, base <commit prefix> median handler <s>s (<n> facts); read-back: in-process stand-in, Dispatch API time not measured`: the check's rule at that arm, the base commit it was compared with, the base's median `handler` at X, and the read-back the run does not measure.
   For `c-coalesce` and `c-keeps-up` the base arm is the negative control, which must fail; a base that passes makes the check `not-run`, as a base that keeps up at the chosen X does `c-keeps-up`.
   `c-same-decisions` compares the head's dump after each step with the base's; a step whose dumps differ is followed by the rank reads around each arm's dump (above).
+  The head's `c-same-decisions` reason also names the driver revision, both daemon commits, each arm's rank wait at every step, and which steps were still unread when the 30 s settle ended.
+  A rank wait that reaches 120 s on either arm makes that comparison `not-run`, never a pass, without removing the rank from the dumps or changing their comparison.
 
 - `TURNS <check> <arm> <n> fact(s) held the turn over <s>s (turn patch <sha256|none>)`, then `TURNS <check> <arm> #<k> <fact> <source>/<event id> at <time> held <s>s (lock <s>s, <handler> <s>s, …, settle <s>s)` for the ten longest: each run's facts that held the fact turn long.
 

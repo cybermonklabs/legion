@@ -502,6 +502,93 @@ func longestAskGaps(gaps []loadAskGap, n int) []loadAskGap {
 	return sorted[:min(n, len(sorted))]
 }
 
+// loadSettle is how long each step of c-same-decisions settles, on both arms alike: at least the
+// rest, one pass, one rank read and its pass at INFRA's size. The daemon's rest is twice the summed
+// passes of its cycle, never less than 2 s, so at X = 1.5 s that is about 2 × (2.3 + 2.5) + 2.3 +
+// 2.5 ≈ 14.4 s, and 30 s leaves it a margin.
+const loadSettle = 30 * time.Second
+
+// loadRankSettle bounds the wait for a current rank after loadSettle, because a rank read and
+// the pass that applies it can still be pending when the fixed settle ends.
+const loadRankSettle = 120 * time.Second
+
+// loadDump is the state c-same-decisions compares after a step: every issue's key, phase, status,
+// tree, whether it holds a slot, its hold and its awaiting kind; the admission block of the state
+// route with its times removed and its lists sorted; and the set of notices the daemon published
+// to the project's controller role topic during the step (kind and issue), excluding other topics.
+type loadDump struct {
+	Issues    []string        `json:"issues"`
+	Admission json.RawMessage `json:"admission"`
+	Notices   []string        `json:"notices"`
+}
+
+// loadStepReport is one step of c-same-decisions: its name, when it began, its rank wait after
+// loadSettle (zero if the first read is current), whether the wait reached its bound, when its
+// dump began to be read, the dump, and what the step drove.
+type loadStepReport struct {
+	Name        string        `json:"name"`
+	Began       time.Time     `json:"began"`
+	RankSettled time.Duration `json:"rankSettled"`
+	RankBound   bool          `json:"rankBound"`
+	Dumped      time.Time     `json:"dumped"`
+	Dump        loadDump      `json:"dump"`
+	Note        string        `json:"note,omitempty"`
+}
+
+// dumpDiff is the first difference of two dumps, "" where they are equal.
+func dumpDiff(base, head loadDump) string {
+	if !slices.Equal(base.Issues, head.Issues) {
+		for n := range max(len(base.Issues), len(head.Issues)) {
+			b, h := "", ""
+			if n < len(base.Issues) {
+				b = base.Issues[n]
+			}
+			if n < len(head.Issues) {
+				h = head.Issues[n]
+			}
+			if b != h {
+				return fmt.Sprintf("issue %q at the base, %q at the head", b, h)
+			}
+		}
+	}
+	if string(base.Admission) != string(head.Admission) {
+		return admissionDiff(base.Admission, head.Admission)
+	}
+	if !slices.Equal(base.Notices, head.Notices) {
+		return fmt.Sprintf("notices %v at the base, %v at the head", base.Notices, head.Notices)
+	}
+	return ""
+}
+
+// rankSettleResult leaves a dump comparison not run if either arm's rank wait reached its bound,
+// naming every such arm and step. It always reports both arms' waits and the steps that were
+// still unread after loadSettle, and otherwise keeps the comparison's outcome and reason.
+func rankSettleResult(outcome, reason string, base, head []loadStepReport) (string, string) {
+	var bounds, waits, unread []string
+	for _, arm := range []struct {
+		name  string
+		steps []loadStepReport
+	}{{"base", base}, {"head", head}} {
+		var armWaits, armUnread []string
+		for _, step := range arm.steps {
+			armWaits = append(armWaits, fmt.Sprintf("%s %.1fs", step.Name, step.RankSettled.Seconds()))
+			if step.RankBound {
+				bounds = append(bounds, arm.name+" "+step.Name)
+			}
+			if step.RankSettled > 0 {
+				armUnread = append(armUnread, step.Name)
+			}
+		}
+		waits = append(waits, arm.name+": "+strings.Join(armWaits, ", "))
+		unread = append(unread, arm.name+": "+cmp.Or(strings.Join(armUnread, ", "), "none"))
+	}
+	if len(bounds) > 0 {
+		outcome, reason = "not-run", fmt.Sprintf("rank not current within %s: %s", loadRankSettle, strings.Join(bounds, ", "))
+	}
+	return outcome, reason + "; rank waits " + strings.Join(waits, "; ") +
+		fmt.Sprintf("; rank unread after %s %s", loadSettle, strings.Join(unread, "; "))
+}
+
 // admissionDiff names up to three differing paths between two admission dumps on one line, never
 // containing a newline so a RESULT line stays whole through line-based readers. Both inputs are
 // already known to differ (dumpDiff).
@@ -1404,5 +1491,69 @@ func TestTheLoadRigFormatsAdmissionDiffsOnOneLine(t *testing.T) {
 	if !strings.Contains(got, `admission.rank.order[0]: "ACME-383" at the base, "ACME-255" at the head`) ||
 		!strings.Contains(got, `admission.rank.unread: null at the base, {"reason":"does not match"} at the head`) {
 		t.Errorf("admissionDiff = %q, want both differing paths", got)
+	}
+}
+
+// A rank wait that reached its bound on either arm makes the comparison not run even for equal
+// dumps. Once both ranks settle, the dump comparison still decides pass or fail, including rank.
+func TestTheLoadRigDoesNotJudgeStepsWhoseRankWaitReachedItsBound(t *testing.T) {
+	t.Parallel()
+	current := loadDump{Admission: json.RawMessage(`{"rank":{"order":["ACME-1"],"unread":null}}`)}
+	different := loadDump{Admission: json.RawMessage(`{"rank":{"order":["ACME-2"],"unread":null}}`)}
+	for _, row := range []struct {
+		name                 string
+		baseBound, headBound bool
+		headDump             loadDump
+		wantOutcome          string
+		wantBounds           string
+	}{
+		{"base bound", true, false, current, "not-run", "base a-slot-released"},
+		{"head bound", false, true, current, "not-run", "head a-slot-released"},
+		{"both bound", true, true, current, "not-run", "base a-slot-released, head a-slot-released"},
+		{"bound with different dumps", true, false, different, "not-run", "base a-slot-released"},
+		{"settled equal dumps", false, false, current, "pass", ""},
+		{"settled different rank", false, false, different, "fail", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			base := loadStepReport{Name: "a-slot-released", RankSettled: 2 * time.Second, RankBound: row.baseBound, Dump: current}
+			head := loadStepReport{Name: "a-slot-released", RankBound: row.headBound, Dump: row.headDump}
+			if base.RankBound {
+				base.RankSettled = loadRankSettle
+			}
+			if head.RankBound {
+				head.RankSettled = loadRankSettle
+			}
+			outcome, reason := "pass", "the dumps are equal"
+			if diff := dumpDiff(base.Dump, head.Dump); diff != "" {
+				outcome, reason = "fail", diff
+			}
+			compared := reason
+			outcome, reason = rankSettleResult(outcome, reason, []loadStepReport{base}, []loadStepReport{head})
+			if outcome != row.wantOutcome {
+				t.Errorf("rankSettleResult = %s %q, want %s", outcome, reason, row.wantOutcome)
+			}
+			if row.wantBounds != "" {
+				want := fmt.Sprintf("rank not current within %s: %s; ", loadRankSettle, row.wantBounds)
+				if !strings.HasPrefix(reason, want) {
+					t.Errorf("reason = %q, want prefix %q", reason, want)
+				}
+			} else if !strings.HasPrefix(reason, compared+"; ") {
+				t.Errorf("reason = %q, want the dump comparison %q kept", reason, compared)
+			}
+			wantWaits := fmt.Sprintf("rank waits base: a-slot-released %.1fs; head: a-slot-released %.1fs",
+				base.RankSettled.Seconds(), head.RankSettled.Seconds())
+			if !strings.Contains(reason, wantWaits) {
+				t.Errorf("reason = %q, want %q", reason, wantWaits)
+			}
+			headUnread := "none"
+			if head.RankSettled > 0 {
+				headUnread = head.Name
+			}
+			wantUnread := "rank unread after 30s base: a-slot-released; head: " + headUnread
+			if !strings.Contains(reason, wantUnread) {
+				t.Errorf("reason = %q, want %q", reason, wantUnread)
+			}
+		})
 	}
 }

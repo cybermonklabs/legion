@@ -7,10 +7,10 @@
 // publishers of Dispatch, GitHub and wake envelopes, and the reads the modes take of the daemon's
 // log, its state route, its database, pg_stat_statements and JetStream.
 //
-// The driver is built once from the head and run once per arm with that arm's binary, so both
-// arms are seeded and driven by the same code, from the same seed, at the same rates. The seed is
-// written with the head's store and record writers into a database the head's migrations made;
-// the script refuses a run whose two arms' migrations differ, so the base reads the same schema.
+// The driver is built once from LOAD_DRIVER (LOAD_HEAD by default) and run once per arm with that
+// arm's binary, so both arms are seeded and driven by the same code, from the same seed, at the
+// same rates. The seed is written with the driver's store and record writers into a database the
+// driver's migrations made; the script refuses a run whose two arms' migrations differ.
 
 package daemon
 
@@ -66,6 +66,8 @@ const (
 	loadLegionEnv = "ADMISSION_LOAD_LEGION"
 	// loadArmEnv is the arm's name, base or head, which the report records.
 	loadArmEnv = "ADMISSION_LOAD_ARM"
+	// loadDriverEnv is the commit the driver and OMP stand-in were built from.
+	loadDriverEnv = "ADMISSION_LOAD_DRIVER"
 	// loadStandinEnv names the OMP stand-in (internal/runtime/tmux/testdata/omp-standin.go) every
 	// launch runs.
 	loadStandinEnv = "ADMISSION_LOAD_STANDIN"
@@ -147,8 +149,8 @@ const (
 
 // loadInputs is one run's inputs (loadInputsOf).
 type loadInputs struct {
-	legion, arm, standin, contract, out string
-	delay                               time.Duration
+	legion, arm, driver, standin, contract, out string
+	delay                                       time.Duration
 	// liveIssuesSleep is Y and passReadSleep X (loadLiveIssuesSleepEnv, loadPassReadSleepEnv), and
 	// turnHoldLong the turn line's threshold (loadTurnHoldLongEnv).
 	liveIssuesSleep, passReadSleep, turnHoldLong time.Duration
@@ -172,7 +174,7 @@ func loadInputsOf(t *testing.T) loadInputs {
 	for _, required := range []struct {
 		name string
 		into *string
-	}{{loadLegionEnv, &in.legion}, {loadArmEnv, &in.arm}, {loadStandinEnv, &in.standin}, {loadContractEnv, &in.contract},
+	}{{loadLegionEnv, &in.legion}, {loadArmEnv, &in.arm}, {loadDriverEnv, &in.driver}, {loadStandinEnv, &in.standin}, {loadContractEnv, &in.contract},
 		{loadOutEnv, &in.out}, {loadSleepPatchEnv, &in.sleepPatch}, {loadTurnPatchEnv, &in.turnPatch}, {loadRankPatchEnv, &in.rankPatch},
 		{loadCommitEnv, &in.commit}, {"LEGION_TEST_PG_DSN", &in.adminDSN}} {
 		if *required.into = os.Getenv(required.name); *required.into == "" {

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# The admission-pass load rig: the real daemon of each arm, at INFRA's size, under R3's load, on a
-# PostgreSQL 18 and a JetStream of its own, driven by the daemon package's `-tags e2e` driver
-# (packages/daemon/internal/daemon/admission_load_live_test.go). See
-# scripts/e2e/docs/admission-pass-load.md for each mode, its inputs, and how to read its log.
+# The admission-pass load rig runs the real daemon of each arm at INFRA's size, under R3's load, on a PostgreSQL 18 and a JetStream of its own.
+# LOAD_DRIVER supplies the driver and OMP stand-in for both arms; LOAD_HEAD and LOAD_BASE supply only their own daemons.
+# The driver is packages/daemon/internal/daemon/admission_load_live_test.go, built with `-tags e2e`.
+# See scripts/e2e/docs/admission-pass-load.md for each mode, its inputs, and how to read its log.
 #
 # usage: admission-pass-load.sh <mode>
 #   smoke             both arms at a small seed: every part of the rig once
@@ -10,22 +10,19 @@
 #                     one check, both arms
 #   measure           the three checks, both arms
 #
-# It prints one `RESULT <check> <arm> pass|fail|not-run <reason>` line per check and arm and a
-# closing `VERDICT` line, and exits 0 once it has printed the verdict, whatever the verdict (two
-# arms whose migrations differ print `VERDICT not-run` before any build); it exits 1, with a FAIL
-# line and no verdict, when it could not reach one (a build, a database, a patch or a driver that
-# failed), and 2 for an input it refuses.
+# It prints one `RESULT <check> <arm> pass|fail|not-run <reason>` line per check and arm and a closing `VERDICT` line, and exits 0 once it has printed the verdict, whatever the verdict (two arms whose migrations differ print `VERDICT not-run` before any build).
+# It exits 1, with a FAIL line and no verdict, when it could not reach one (a build, a database, a patch or a driver that failed), and 2 for an input it refuses.
 #
-# It needs what scripts/e2e/admission-pass-load.yaml's Job gives it, one pod of 8 CPUs and 32 GiB in
-# the build farm's builds namespace: PostgreSQL 18's server programs with pg_stat_statements, psql,
-# tmux, jj, git, Go, tar and jq, and gcloud where LOAD_OUT_URL is set.
+# It needs what scripts/e2e/admission-pass-load.yaml's Job gives it, one pod of 8 CPUs and 32 GiB in the build farm's builds namespace: PostgreSQL 18's server programs with pg_stat_statements, psql, tmux, jj, git, Go, tar and jq, and gcloud where LOAD_OUT_URL is set.
 #
 # Environment:
 #   LOAD_WORK          scratch for everything the run writes (required); out/ holds each run's
 #                      output, reports/<arm>/ the reports the judge reads, and judge.log
-#   LOAD_HEAD          the head commit (required); its driver and stand-in drive both arms
-#   LOAD_BASE          the base commit (required unless LOAD_BASE_REPORTS is set)
-#   LOAD_SOURCE        the git repository holding both commits (this checkout when unset)
+#   LOAD_HEAD          the head daemon commit (required)
+#   LOAD_DRIVER        the driver and stand-in commit (LOAD_HEAD when unset), also supplying the
+#                      default patches, the event mix and the nats-server pin
+#   LOAD_BASE          the base daemon commit (required unless LOAD_BASE_REPORTS is set)
+#   LOAD_SOURCE        the git repository holding all commits (this checkout when unset)
 #   LOAD_BASE_PATCH    an instrumentation-only patch (`git apply`) applied to the base tree before
 #                      its build; its sha256 is printed on the base's ARM line
 #   LOAD_BASE_REPORTS  a directory of an earlier run's base reports: the head arm runs alone and is
@@ -39,17 +36,17 @@
 #                      takes after its reads, a Go duration (0s, which sleeps nothing; a measured
 #                      check runs at the X the calibration chose)
 #   LOAD_SLEEP_PATCH   the rig-only patch that adds both sleeps to both arms' trees (`git apply`;
-#                      scripts/e2e/admission-pass-load-read-sleeps.patch of this checkout by
+#                      scripts/e2e/admission-pass-load-read-sleeps.patch of LOAD_DRIVER by
 #                      default); its sha256 is printed on each ARM line, and an arm it does not
 #                      apply to is refused
 #   LOAD_TURN_PATCH    the temporary rig-only patch that logs each fact holding the fact turn longer
 #                      than 5 s (50 ms in a smoke, so its short run writes the line too),
-#                      scripts/e2e/admission-pass-load-turn-holder.patch of this checkout by
+#                      scripts/e2e/admission-pass-load-turn-holder.patch of LOAD_DRIVER by
 #                      default, applied after the sleeps to the arms LOAD_TURN_PATCH_ARMS names
 #                      (`base head`, the default, `head`, or `none`); its sha256, or none, is
 #                      printed on each ARM line
 #   LOAD_RANK_PATCH    the temporary rig-only patch that logs each ask the rank reader takes,
-#                      scripts/e2e/admission-pass-load-rank-reader.patch of this checkout by
+#                      scripts/e2e/admission-pass-load-rank-reader.patch of LOAD_DRIVER by
 #                      default, applied after the turn patch to the arms LOAD_RANK_PATCH_ARMS names
 #                      (`base head`, the default, `head`, or `none`); its sha256, or none, is
 #                      printed on each ARM line
@@ -87,14 +84,14 @@ scale=${LOAD_SCALE:-1}
 delay=${LOAD_DELAY_MS:-1}
 live_issues_y=${LOAD_LIVE_ISSUES_SLEEP:-0s}
 pass_read_x=${LOAD_PASS_READ_SLEEP:-0s}
-sleep_patch=${LOAD_SLEEP_PATCH:-$here/admission-pass-load-read-sleeps.patch}
-turn_patch=${LOAD_TURN_PATCH:-$here/admission-pass-load-turn-holder.patch}
+sleep_patch=${LOAD_SLEEP_PATCH:-$work/driver/scripts/e2e/admission-pass-load-read-sleeps.patch}
+turn_patch=${LOAD_TURN_PATCH:-$work/driver/scripts/e2e/admission-pass-load-turn-holder.patch}
 turn_arms=${LOAD_TURN_PATCH_ARMS:-base head}
 case "$turn_arms" in
   'base head' | head | none) ;;
   *) echo "LOAD_TURN_PATCH_ARMS is '$turn_arms', want 'base head', head or none" >&2; exit 2 ;;
 esac
-rank_patch=${LOAD_RANK_PATCH:-$here/admission-pass-load-rank-reader.patch}
+rank_patch=${LOAD_RANK_PATCH:-$work/driver/scripts/e2e/admission-pass-load-rank-reader.patch}
 rank_arms=${LOAD_RANK_PATCH_ARMS:-base head}
 case "$rank_arms" in
   'base head' | head | none) ;;
@@ -146,9 +143,10 @@ done
 [ -x "$PGBIN/initdb" ] || fail "prerequisites: no initdb under PGBIN ($PGBIN)"
 
 head=$(git -C "$source_dir" rev-parse "$LOAD_HEAD^{commit}")
-mark "admission-pass-load $mode: head $head, scale $scale, delay ${delay}ms, Y $live_issues_y, X $pass_read_x, source $source_dir"
+driver=$(git -C "$source_dir" rev-parse "${LOAD_DRIVER:-$LOAD_HEAD}^{commit}")
+mark "admission-pass-load $mode: driver $driver, head $head, scale $scale, delay ${delay}ms, Y $live_issues_y, X $pass_read_x, source $source_dir"
 
-# Each arm's tree is its commit's archive, so neither arm reads the other's files.
+# Each tree is its commit's archive, so the driver and each arm read only their own files.
 tree_of() {
   local commit=$1 dir=$2
   rm -rf "$dir"
@@ -171,6 +169,7 @@ instrumented() {
   if grep -rqF --include='*.go' --exclude='*_test.go' 'daemon: live records refresh timing (temporary)' "$1/packages/daemon/internal/daemon"; then echo yes; else echo no; fi
 }
 
+tree_of "$driver" "$work/driver"
 [ -f "$sleep_patch" ] || fail "prerequisites: LOAD_SLEEP_PATCH names no file: $sleep_patch"
 sleep_patch=$(cd "$(dirname "$sleep_patch")" && pwd)/$(basename "$sleep_patch")
 sleep_hash=$(sha256sum "$sleep_patch" | awk '{print $1}')
@@ -200,7 +199,7 @@ tree_of "$head" "$work/head"
 patch_tree "$sleep_patch" "$work/head" "the read sleeps patch"
 [ "$(turn_of head)" = none ] || patch_tree "$turn_patch" "$work/head" "the turn patch"
 [ "$(rank_of head)" = none ] || patch_tree "$rank_patch" "$work/head" "the rank patch"
-echo "ARM head commit=$head sleep-patch=$sleep_hash turn-patch=$(turn_of head) rank-patch=$(rank_of head) instrumented=$(instrumented "$work/head")"
+echo "ARM head commit=$head driver=$driver sleep-patch=$sleep_hash turn-patch=$(turn_of head) rank-patch=$(rank_of head) instrumented=$(instrumented "$work/head")"
 if [ -z "$base_reports" ]; then
   base=$(git -C "$source_dir" rev-parse "$LOAD_BASE^{commit}")
   tree_of "$base" "$work/base"
@@ -213,9 +212,9 @@ if [ -z "$base_reports" ]; then
     patch_hash=$(sha256sum "$LOAD_BASE_PATCH" | awk '{print $1}')
     patch_tree "$(cd "$(dirname "$LOAD_BASE_PATCH")" && pwd)/$(basename "$LOAD_BASE_PATCH")" "$work/base" "the instrumentation patch"
   fi
-  echo "ARM base commit=$base sleep-patch=$sleep_hash turn-patch=$(turn_of base) rank-patch=$(rank_of base) patch=$patch_hash instrumented=$(instrumented "$work/base")"
-  # Both arms run on one schema: the seed is written with the head's writers into a database the
-  # head's migrations made, and the base daemon migrates it at its boot.
+  echo "ARM base commit=$base driver=$driver sleep-patch=$sleep_hash turn-patch=$(turn_of base) rank-patch=$(rank_of base) patch=$patch_hash instrumented=$(instrumented "$work/base")"
+  # The driver seeds each arm's database with its own writers and migrations, and each daemon migrates it at boot.
+  # Both arms must run on the same schema.
   migrations=packages/daemon/internal/store/migrations
   if ! diff -r -q "$work/base/$migrations" "$work/head/$migrations" >/dev/null; then
     echo "VERDICT not-run the two arms' migrations differ ($migrations), so one seed cannot serve both"
@@ -223,10 +222,10 @@ if [ -z "$base_reports" ]; then
   fi
 fi
 
-# The builds: the driver and the OMP stand-in from the head once, each arm's legion from its tree.
+# The driver and OMP stand-in build once from LOAD_DRIVER; each arm's legion builds from its own tree.
 mark "build the driver"
-go -C "$work/head/packages/daemon" test -c -tags e2e -o "$work/bin/driver.test" ./internal/daemon || fail "build: the driver did not build"
-go -C "$work/head/packages/daemon" build -o "$work/bin/omp-standin" ./internal/runtime/tmux/testdata/omp-standin.go || fail "build: the stand-in did not build"
+go -C "$work/driver/packages/daemon" test -c -tags e2e -o "$work/bin/driver.test" ./internal/daemon || fail "build: the driver did not build"
+go -C "$work/driver/packages/daemon" build -o "$work/bin/omp-standin" ./internal/runtime/tmux/testdata/omp-standin.go || fail "build: the stand-in did not build"
 arms=(head)
 [ -n "$base_reports" ] || arms=(base head)
 if [ "$mode" = smoke ] && [ -n "${LOAD_ARMS:-}" ]; then
@@ -245,7 +244,7 @@ done
 if [ -n "${LEGION_E2E_NATS_BIN:-}" ]; then
   nats_bin=$LEGION_E2E_NATS_BIN
 else
-  nats_version=$(awk -F= '/^nats_version=/ {print $2; exit}' "$work/head/scripts/e2e/lib/live-daemon-proof.sh")
+  nats_version=$(awk -F= '/^nats_version=/ {print $2; exit}' "$work/driver/scripts/e2e/lib/live-daemon-proof.sh")
   [ -n "$nats_version" ] || fail "build: scripts/e2e/lib/live-daemon-proof.sh names no nats_version"
   GOBIN="$work/bin" go install "github.com/nats-io/nats-server/v2@$nats_version" || fail "build: nats-server $nats_version did not install"
   nats_bin=$work/bin/nats-server
@@ -298,9 +297,9 @@ run_arm() {
   fi
   # The driver runs in its package's directory, as go test runs a test, so it reads the committed
   # event mix from its testdata.
-  (cd "$work/head/packages/daemon/internal/daemon" &&
+  (cd "$work/driver/packages/daemon/internal/daemon" &&
     LEGION_E2E_NATS_URL="nats://127.0.0.1:$nats_port" LEGION_TEST_PG_DSN="$admin" \
-      ADMISSION_LOAD_LEGION="$work/bin/legion-$arm" ADMISSION_LOAD_ARM="$arm" ADMISSION_LOAD_STANDIN="$work/bin/omp-standin" \
+      ADMISSION_LOAD_LEGION="$work/bin/legion-$arm" ADMISSION_LOAD_ARM="$arm" ADMISSION_LOAD_DRIVER="$driver" ADMISSION_LOAD_STANDIN="$work/bin/omp-standin" \
       ADMISSION_LOAD_CONTRACT="$(cat "$work/bin/contract-$arm")" ADMISSION_LOAD_OUT="$dir" ADMISSION_LOAD_DELAY_MS="$delay" \
       ADMISSION_LOAD_LIVE_ISSUES_SLEEP="$live_issues_y" ADMISSION_LOAD_PASS_READ_SLEEP="$pass_read_x" ADMISSION_LOAD_SLEEP_PATCH="$sleep_hash" \
       ADMISSION_LOAD_TURN_PATCH="$(turn_of "$arm")" ADMISSION_LOAD_TURN_HOLD_LONG="$turn_long" ADMISSION_LOAD_RANK_PATCH="$(rank_of "$arm")" \
@@ -325,7 +324,7 @@ run_arm() {
 
 # judge runs the driver's judge over the reports under DIR and prints its lines.
 judge() {
-  (cd "$work/head/packages/daemon/internal/daemon" &&
+  (cd "$work/driver/packages/daemon/internal/daemon" &&
     ADMISSION_LOAD_REPORTS="$1" ADMISSION_LOAD_CHECKS="${checks[*]}" "$work/bin/driver.test" -test.count=1 -test.run '^TestAdmissionPassLoadJudge$') |
     grep -E '^(RESULT|VERDICT|TURNS|RANKS|FAIL|---)' | tee -a "$out/judge.log" || true
 }
