@@ -144,7 +144,7 @@ func pageAccountingLoad(t *testing.T, root, inputs, label string) pageAccounting
 func pageAccountingEpochPreflight(t *testing.T, e *pageAccountingEvidence, inputs, out, admin string) {
 	t.Helper()
 	controlOut := filepath.Join(out, "epoch-controls")
-	cmd := exec.Command(filepath.Join(inputs, "bin/driver"), "-test.run=^TestPageAccountingEpochControls$", "-test.count=1", "-test.parallel=1", "-test.timeout=150s", "-test.v")
+	cmd := exec.Command(filepath.Join(inputs, "bin/driver"), "-test.run=^TestPageAccountingEpochControls$", "-test.count=1", "-test.parallel=1", "-test.timeout=10m", "-test.v")
 	cmd.Env = append(pendingEnv(t), "AUDIT_BINARIES="+filepath.Join(inputs, "bin"), "PAGE_ACCOUNTING_GUARD_CAPTURE="+controlOut, "BROKER_TEST_DATABASE_URL="+admin)
 	raw, err := cmd.CombinedOutput()
 	exit := -1

@@ -240,6 +240,7 @@ type pageAccountingSuite struct {
 	configuration                                                                   string
 	sourcePID                                                                       int
 	visibilityChecks                                                                atomic.Int64
+	setupM2                                                                         uint64
 }
 
 func (s *pageAccountingSuite) start(t *testing.T, dsn string) {
@@ -343,7 +344,6 @@ func (s *pageAccountingSuite) measureScale(t *testing.T, scale string) {
 		membershipSQL(t, s.db, `update requests r set state='cancelled',decided_at=coalesce(r.decided_at,clock_timestamp()) from page_accounting_source_checkpoint c where r.id=c.id and r.state='pending'`)
 		s.reader(t)
 		s.stageEpoch(t)
-		s.acquireGuard(t)
 		for _, phase := range []string{"post_write_pre_vacuum", "post_vacuum"} {
 			s.physical = phase
 			if phase == "post_vacuum" {

@@ -155,6 +155,7 @@ go_test(
         "ordering_test.go",
         "outage_test.go",
         "page_accounting_process_fixture_test.go",
+        "page_accounting_process_handoff_test.go",
         "page_accounting_process_inputs_test.go",
         "page_accounting_process_matrix_test.go",
         "page_accounting_process_test.go",

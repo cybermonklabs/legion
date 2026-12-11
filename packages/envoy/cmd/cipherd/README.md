@@ -195,19 +195,43 @@ The tenfold response-time distribution has a two-second p99 target, not a two-se
 
 Primary and anyone-queue accounting use separate paired epochs on fresh file-copy databases from the same pristine source.
 Each peer completes its boot sweep and commits a visible serving-clock beat before staging restores the original fixture lease timestamps.
-Staging and the independent intended-state checkpoint commit before dedicated request and machine-login row guards begin.
+Before the first peer-visible staging write, the setup handoff registers cleanup and deferred `SIGCONT`, stops only its owned peer PID, and checks every thread twice.
+The existing relay ledger must be settled, issue-free and idle with no unanswered execution; observer-only `pg_stat_activity` checks must account for every peer backend and show idle sessions with no transaction.
+Setup nonce markers enclose staging, its commit, guard acquisition and independent coverage of both expiry target sets, with zero peer client frames between the markers.
+Evidence and physical-state writes follow the locks.
+The peer resumes before any measured page, page nonce window, replay or VACUUM.
+The handoff then requires a committed post-resume serving beat, no new outage give-back log line and no lease drift.
+The give-back window starts at the stopped peer's positive quiescence, before the first setup marker, and ends at that beat; its baseline, final and new counts are retained.
+A boot give-back the peer already logged for the copied serving row precedes staging, which restores the intended leases, so it stays in the baseline; this is not a claim that the peer never gave time back.
+The actual pause plus a sixty-second sweep interval must remain strictly below the serving row's `not_serving_after`; a slow setup fails rather than compensating for elapsed time.
+Any handoff failure releases the guards, resumes the peer and refuses measurement without publishing an epoch.
 Only obsolete cancelled events on agent-secret records revived as pending are removed; terminal records and interleaved launcher boot-expiry events remain.
 Every filter and page runs before any explicit vacuum, then after vacuum of those same guarded rows, with no logical population writes in between.
-Normal serving beats continue.
-The original future judge, deadline and lease windows must cover a fifteen-minute epoch, or the run fails without rebasing any timestamp.
+Normal serving beats continue during measurement; only the bounded setup handoff pauses the peer.
+The original future judge, deadline and lease windows must cover the finite sixty-minute observer epoch, or the run fails without rebasing any timestamp.
+That observer choice does not establish that an unmeasured one-times or tenfold epoch fits.
+At initial corpus creation only, `corpus-horizons.json` retains the five-row old/new horizon manifest, source timestamp ordering, derived anchor intervals and earliest future window.
+The cancelled row and three future unverifiable launcher rows use twelve-hour horizons; the held row's eleven-hour judge horizon must precede its twelve-hour deadline.
+The immutable launcher records receive their final expiry in the initial `INSERT`; none of those records is updated or replaced.
+The manifest's `before` and `after` source values and anchors are actual reads, with the launcher expiry already final in both.
+Its separate `launcher_old_recipe_intent` records the old one-hour expression and the intended expiry from the insertion's `now()`, recovered from the observed `created_at = now() + interval '1 second'`; it is not a former stored value.
+Both sides of a credited comparison must use this same creation recipe, unless the five rows are shown to lie outside every credited range.
+This horizon delta is separate from `BulkFixture`; matching logical classifications alone earns no lower-selection credit or fixture-preservation claim.
 Independent request, event, dismissal, anchor revision/computed-state and full enrollment-cohort digests are checked before and after every timed page, outside both the timer and the nonce window.
 Guards are released before peer shutdown, writer comparisons, exact-boundary cases and native sweeps.
 A released peer may commit real expiry work, so its database is never reused for another accounting configuration.
 
 Every head run first invokes `TestPageAccountingEpochControls` through the retained driver and refuses to load the large corpus if that control fails.
-It exercises both real expiry paths on PostgreSQL while actual peer pages and a normal serving beat proceed, then checks expiry commits after guard release.
+It stops a fresh-beat peer past a real sixty-second tick for at least 62 seconds, acquires both guards before resuming, and proves the resumed peer's request expiry starts after the second setup marker and queues behind the guard while actual page walks proceed.
+It exercises both native expiry paths and another normal serving beat, then checks committed updated rows and new launcher-expiry event IDs after guard release, retaining the actual SQL and command tags.
+The native request-expiry CTE ends in a `SELECT`, so its wire command tag is `SELECT n`; the evidence records that tag and the returned updated-row count, not a fabricated `UPDATE n`.
+Native launcher expiry must return `INSERT 0 k` with `k >= 1`; SQLSTATEs 23505, 55P03 and 57014 fail the control.
 It compares guarded and guard-less copies of the same small real-writer population, retaining raw vacuum notices, physical state and complete page EXPLAIN envelopes, including buffers and Heap Fetches.
-It also checks incomplete guard coverage, state and enrollment drift, invalid clock/lease windows and cancellation cleanup.
+It also checks both incomplete guard target subsets, state and enrollment drift, invalid clock/lease windows, guard cancellation cleanup and old commit-to-lock expiry drift even when the live oracle and page agree.
+Before either native expiry actor opens a relay connection, the actual `page-accounting-reader` backend's expiry is witnessed blocked behind the guard by PID, application name, blocking chain and `Lock` wait.
+Quiescence must refuse that exact blocked execution; the evidence keeps its culprit PID and execution.
+The cancellation-while-stopped control covers only the pause's stop and its context-cancellation resumption, not the handoff's own refusal path.
+The complete control inventory exceeds the issue pod's three-minute rule and runs on the external worker without dropping cases.
 Neither a control pass nor guarded accounting proves unrestricted sweep concurrency, physical preservation of an earlier fixture recipe, or full M3 success.
 The standalone external-worker invocation uses the existing built broker and driver:
 
@@ -216,14 +240,14 @@ AUDIT_BINARIES="$OUT/build/head/bin" \
   BROKER_TEST_DATABASE_URL="$DISPOSABLE_POSTGRES_URL" \
   PAGE_ACCOUNTING_GUARD_CAPTURE="$OUT/epoch-controls" \
   "$OUT/build/head/bin/driver" -test.run '^TestPageAccountingEpochControls$' \
-  -test.count=1 -test.parallel=1 -test.timeout=150s -test.v
+  -test.count=1 -test.parallel=1 -test.timeout=10m -test.v
 ```
 
 The writer comparisons reuse the inventoried native operations of the membership driver.
 Exact judge/deadline rows use the existing test-database comparison-clock pattern on the actual broker connection.
 They compare all filters immediately before, exactly at and immediately after each boundary, without a sweep, then after a native sweep.
-The `membership_migrate_ref` row requires passing same-head M4 evidence for concurrent old/new writers, rollback, activation and concurrent-index validity.
-Neither a unit test nor a smoke result supplies that reference.
+The `membership_migrate_ref` row requires fresh passing same-head M4 evidence for concurrent old/new writers, rollback, activation and concurrent-index validity, with both `Candidate` and `Parent` matching the accounting manifest.
+Neither a unit test, smoke result nor synthetic observer-publication probe supplies that native M4 reference or a passing control artifact.
 
 Run each retained control with its own label, inputs and fresh capture directory:
 `history_scan`, `per_id_loading`, `drop_loading_from_total`, `multiply_denominator`,
