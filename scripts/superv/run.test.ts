@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { parseArguments, sessionsForSteps, orderBackfill, recordFailure, countBudgetUnknown, pullRequests } from './run';
+import { parseArguments, sessionsForSteps, orderBackfill, recordFailure, countBudgetUnknown, pullRequests, processBatches, batchCost } from './run';
 import { openStore } from './store';
 
 test('requires a real calendar day and recognises dry run', () => {
@@ -60,7 +60,7 @@ test('reads linked pull requests in their own repository and preserves non-budge
     if (query.includes('\"other\"')) return {repository:{p0:{number:42,headRefName:'feature',body:'',createdAt:'2026-12-01',updatedAt:'2026-12-02',state:'OPEN',mergedAt:null,closedAt:null}}} as T;
     throw new Error('access denied');
   }};
-  const issue={key:'ACME-1',project:'ACME',repo:'example/app',status:'in_progress',parent:null,root:null,sessions:[],linkedPrs:[{repo:'example/other',number:42}],children:[],updatedAt:null};
+  const issue={key:'ACME-1',project:'ACME',repo:'example/app',status:'in_progress',parent:null,root:null,sessions:[],linkedPrs:[{repo:'example/other',number:42}],children:[],updatedAt:null,closedAt:null};
   const result=await pullRequests(db,reader,[{issue,steps:[]}]);
   expect(result.values.get('ACME-1')?.map(entry => entry.pr.repo)).toEqual(['example/other']);
   const denied=await pullRequests(db,{graphql:async () => {throw new Error('access denied');}},[{issue,steps:[]}]);
@@ -68,4 +68,35 @@ test('reads linked pull requests in their own repository and preserves non-budge
   expect(denied.errors.get('ACME-1')).toContain('access denied');
   expect(denied.errors.get('ACME-1')).not.toContain('GitHub budget');
   db.close();
+});
+
+test('reads a batch of lists and heads before starting the next batch', async () => {
+  const calls:string[]=[];
+  const items=Array.from({length:26},(_,index) => index);
+  const result=await processBatches(items,25,async batch => {calls.push(`lists:${batch.length}`); return batch;},async batch => {calls.push(`heads:${batch.length}`);},async batch => batch);
+  expect(calls).toEqual(['lists:25','heads:25','lists:1','heads:1']);
+  expect(result).toEqual(items);
+});
+
+test('prioritizes cached recent merges, then uncached recently closed issues', () => {
+  const items=[
+    {key:'ACME-1',status:'in_progress',updatedAt:'2026-12-10T00:00:00Z',mergedAt:null,cached:false,closedAt:null},
+    {key:'ACME-2',status:'done',updatedAt:'2026-12-10T00:00:00Z',mergedAt:null,cached:false,closedAt:'2026-12-09T00:00:00Z'},
+    {key:'ACME-3',status:'done',updatedAt:'2026-12-10T00:00:00Z',mergedAt:'2026-12-08T00:00:00Z',cached:true,closedAt:'2026-12-08T00:00:00Z'},
+    {key:'ACME-4',status:'done',updatedAt:'2026-11-01T00:00:00Z',mergedAt:null,cached:false,closedAt:'2026-11-01T00:00:00Z'},
+  ];
+  expect(orderBackfill(items,'2026-12-10').map(item => item.key)).toEqual(['ACME-3','ACME-2','ACME-1','ACME-4']);
+});
+
+test('a focused run counts budget unknowns only for its selected issues', () => {
+  const db=openStore(':memory:');
+  db.run("INSERT INTO accounts(day,issue,bucket,hours,rework_cause) VALUES('2026-12-11','ACME-1','ci_wait',0,NULL),('2026-12-11','ACME-2','ci_wait',NULL,'checks not read (GitHub budget)')");
+  expect(countBudgetUnknown(db,'2026-12-11',['ACME-1'])).toBe(0);
+  expect(countBudgetUnknown(db,'2026-12-11',['ACME-2'])).toBe(1);
+  db.close();
+});
+
+test('reports batch point cost per fully read issue without dividing by zero', () => {
+  expect(batchCost(12,5)).toEqual({points:12,completed:5,pointsPerCompleted:2.4});
+  expect(batchCost(12,0)).toEqual({points:12,completed:0,pointsPerCompleted:null});
 });

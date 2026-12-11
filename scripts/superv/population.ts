@@ -1,8 +1,8 @@
 import { readConfig, type ProjectConfig } from './config';
 
 export interface SessionRow { host: string; title: string | null; session_id: string }
-export interface IssueRef { key: string; project: string; repo: string | null; status: string; parent: string | null; root: string | null; sessions: SessionRow[]; linkedPrs: {repo:string;number:number}[]; children:string[] | null; updatedAt:string | null }
-interface DispatchIssue { key: string; project: string; status: string; parent: string | null; resolved_repo?: string | null; repo?: string | null; pull_request?: {repo:string;number:number} | null; external_links?: {url:string}[]; children?:{key:string}[]; updated_at?:string }
+export interface IssueRef { key: string; project: string; repo: string | null; status: string; parent: string | null; root: string | null; sessions: SessionRow[]; linkedPrs: {repo:string;number:number}[]; children:string[] | null; updatedAt:string | null; closedAt:string | null }
+interface DispatchIssue { key: string; project: string; status: string; parent: string | null; resolved_repo?: string | null; repo?: string | null; pull_request?: {repo:string;number:number} | null; external_links?: {url:string}[]; children?:{key:string}[]; updated_at?:string; closed_at?:string | null }
 export type ReadOperation = <T>(source:string,read:() => Promise<T>) => Promise<T>;
 const direct:ReadOperation = (_source,read) => read();
 
@@ -62,7 +62,7 @@ export async function populationFromRows(rows: readonly SessionRow[], projects: 
         } catch { /* A non-URL external link is not a pull request. */ }
       }
       const sessions = rows.filter(row => row.title?.endsWith(` · ${issue.key}`) && hosts.get(row.host) === issue.project);
-      result[index] = { key: issue.key, project: issue.project, repo, status: issue.status, parent: issue.parent, root: null, sessions, linkedPrs:[...linked.values()], children:Array.isArray(issue.children) ? issue.children.map(child => child.key) : null, updatedAt:issue.updated_at ?? null };
+      result[index] = { key: issue.key, project: issue.project, repo, status: issue.status, parent: issue.parent, root: null, sessions, linkedPrs:[...linked.values()], children:Array.isArray(issue.children) ? issue.children.map(child => child.key) : null, updatedAt:issue.updated_at ?? null, closedAt:issue.closed_at ?? null };
     }
   }));
   return result;

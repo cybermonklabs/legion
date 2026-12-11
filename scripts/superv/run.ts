@@ -40,11 +40,28 @@ export function sessionsForSteps(key:string,sessions:readonly SessionRow[],steps
 
 const ms = (value:string) => Date.parse(value.includes('T') ? value : value.replace(' ','T')+'Z');
 
-export function orderBackfill<T extends {key:string;status:string;updatedAt:string | null;mergedAt:string | null}>(items:readonly T[],day:string):T[] {
+export function orderBackfill<T extends {key:string;status:string;updatedAt:string | null;mergedAt:string | null;cached?:boolean;closedAt?:string | null}>(items:readonly T[],day:string):T[] {
   const end=Date.parse(`${day}T00:00:00Z`)+86_400_000;
   const start=end-7*86_400_000;
-  const rank=(item:T) => item.mergedAt && ms(item.mergedAt) >= start && ms(item.mergedAt) < end ? 0 : item.status !== 'done' ? 1 : 2;
-  return [...items].sort((a,b) => rank(a)-rank(b) || (rank(a) === 1 ? (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '') : 0) || a.key.localeCompare(b.key));
+  const inWindow=(time:string | null | undefined) => !!time && ms(time) >= start && ms(time) < end;
+  const rank=(item:T) => inWindow(item.mergedAt) ? 0 : item.status === 'done' && !item.cached && inWindow(item.closedAt) ? 1 : item.status !== 'done' ? 2 : 3;
+  return [...items].sort((a,b) => rank(a)-rank(b) || (rank(a) === 2 ? (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '') : 0) || a.key.localeCompare(b.key));
+}
+
+export async function processBatches<T,L,R>(items:readonly T[],size:number,lists:(batch:readonly T[]) => Promise<L>,heads:(value:L,batch:readonly T[]) => Promise<void>,record:(batch:readonly T[],value:L) => Promise<readonly R[]>):Promise<R[]> {
+  if (!Number.isInteger(size) || size < 1) throw new Error('batch size must be positive');
+  const result:R[]=[];
+  for (let offset=0;offset<items.length;offset+=size) {
+    const batch=items.slice(offset,offset+size);
+    const value=await lists(batch);
+    await heads(value,batch);
+    result.push(...await record(batch,value));
+  }
+  return result;
+}
+
+export function batchCost(points:number,completed:number) {
+  return {points,completed,pointsPerCompleted:completed ? points/completed : null};
 }
 
 export function recordFailure(db:Store,day:string,issue:string,stage:string,reason:string,startedAt:string | null):void {
@@ -62,8 +79,10 @@ export function recordFailure(db:Store,day:string,issue:string,stage:string,reas
     db.query('INSERT INTO issue_clocks(day,issue,started_at,merged_at,hours,reason) VALUES(?,?,?,?,?,?)').run(day,issue,startedAt,null,null,`${stage} not read`);
   })();
 }
-export function countBudgetUnknown(db:Store,day:string):number {
-  return db.query<{n:number},[string]>("SELECT count(DISTINCT issue) AS n FROM accounts WHERE day=? AND hours IS NULL AND instr(coalesce(rework_cause,''),'GitHub budget')>0").get(day)?.n ?? 0;
+export function countBudgetUnknown(db:Store,day:string,issues?:readonly string[]):number {
+  if (issues?.length === 0) return 0;
+  const restriction=issues ? ` AND issue IN (${issues.map(() => '?').join(',')})` : '';
+  return db.query<{n:number},string[]>(`SELECT count(DISTINCT issue) AS n FROM accounts WHERE day=? AND hours IS NULL AND instr(coalesce(rework_cause,''),'GitHub budget')>0${restriction}`).get(day,...(issues ?? []))?.n ?? 0;
 }
 
 
@@ -345,20 +364,35 @@ async function main():Promise<void> {
     });
     const prepared=gathered.filter(item => item.steps.some(step => step.role === 'implementer' && typeof step.started_at === 'string' && ms(step.started_at) < until));
     const reader=new GithubReader(db);
-    const prs=await pullRequests(db,reader,prepared);
-    const ordered=orderBackfill(prepared.map(item => ({...item,key:item.issue.key,status:item.issue.status,updatedAt:item.issue.updatedAt,mergedAt:prs.values.get(item.issue.key)?.flatMap(entry => entry.pr.mergedAt ? [entry.pr.mergedAt] : []).sort().at(-1) ?? null})),options.day);
-    await populateHeads(db,reader,ordered,prs.values);
-    const results=await parallelMap(ordered,4,async item => {
-      try { return await recordIssue(db,item,prs.values.get(item.issue.key) ?? null,prs.errors.get(item.issue.key),options.day,new Date(until),() => new DispatchClient(dispatch.url,dispatch.credential)); }
-      catch (error) {
-        const first=item.steps.find(step => step.role === 'implementer' && typeof step.started_at === 'string');
-        recordFailure(db,options.day,item.issue.key,'records',String(error).slice(0,500),typeof first?.started_at === 'string' ? first.started_at : null);
-        return {project:item.issue.project,issue:item.issue.key,started_at:String(first?.started_at),merged_at:null,clock:'unknown' as const,admission_to_production:null,unknownReason:'records not read'};
-      }
-    });
-    const accounts:OutcomeAccount[]=results;
+    const ordered=orderBackfill(prepared.map(item => {
+      const cached=db.query<{complete:number},[string]>('SELECT complete FROM pr_read_state WHERE issue=?').get(item.issue.key)?.complete === 1;
+      const mergedAt=cachedPrs(db,item.issue.key).flatMap(entry => entry.pr.mergedAt ? [entry.pr.mergedAt] : []).sort().at(-1) ?? null;
+      return {...item,key:item.issue.key,status:item.issue.status,updatedAt:item.issue.updatedAt,closedAt:item.issue.closedAt,mergedAt,cached};
+    }),options.day);
+    const actualPoints=db.query<{n:number},[]>("SELECT coalesce(sum(cast(note AS REAL)),0) AS n FROM runs WHERE kind LIKE 'github:%' AND ok=1");
+    let batchStart=0,batchAt='';
+    const accounts:OutcomeAccount[]=await processBatches(ordered,25,
+      batch => { batchAt=new Date().toISOString(); batchStart=actualPoints.get()?.n ?? 0; return pullRequests(db,reader,batch); },
+      (prs,batch) => populateHeads(db,reader,batch,prs.values),
+      async (batch,prs) => {
+        const completed=batch.filter(item => {
+          const entries=prs.values.get(item.issue.key);
+          return entries !== null && entries !== undefined && entries.every(entry => entry.heads !== null && entry.heads.every(head => head.checks_state !== 'unknown'));
+        }).length;
+        const cost=batchCost((actualPoints.get()?.n ?? 0)-batchStart,completed);
+        db.query('INSERT INTO runs(id,kind,started_at,ended_at,ok,note) VALUES(?,?,?,?,?,?)').run(crypto.randomUUID(),'github_batch',batchAt,new Date().toISOString(),1,JSON.stringify({...cost,issues:batch.length}));
+        console.log(`GitHub batch ${JSON.stringify(cost)}`);
+        return parallelMap(batch,4,async item => {
+          try { return await recordIssue(db,item,prs.values.get(item.issue.key) ?? null,prs.errors.get(item.issue.key),options.day,new Date(until),() => new DispatchClient(dispatch.url,dispatch.credential)); }
+          catch (error) {
+            const first=item.steps.find(step => step.role === 'implementer' && typeof step.started_at === 'string');
+            recordFailure(db,options.day,item.issue.key,'records',String(error).slice(0,500),typeof first?.started_at === 'string' ? first.started_at : null);
+            return {project:item.issue.project,issue:item.issue.key,started_at:String(first?.started_at),merged_at:null,clock:'unknown' as const,admission_to_production:null,unknownReason:'records not read'};
+          }
+        });
+      });
     if (options.issues) {
-      console.log(`issues: ${accounts.length}; GitHub unknown: ${countBudgetUnknown(db,options.day)}`);
+      console.log(`issues: ${accounts.length}; GitHub unknown: ${countBudgetUnknown(db,options.day,options.issues)}`);
       return;
     }
     recordOutcomes(db,options.day,projectKeys,accounts);
