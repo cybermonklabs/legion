@@ -378,16 +378,34 @@ func (e *Engine) askCloseRead(ctx context.Context, tx pgx.Tx, issue record.Issue
 // of its own time and at (record.Store.ExpediteOutbox) rather than left where it stands, since a
 // backoff can have left it an hour out and an event's read would wait that hour for it. So a
 // later ask moves no nearer row out, and no ask queues a second row: the issue keeps one read.
+// Once tx commits, one line says what the ask did, by its outcome: a row enqueued due at at, the
+// waiting row expedited to at, or the waiting row kept where it stands because ExpediteOutbox moved
+// nothing, its own next_at being no later than at.
 func (e *Engine) askCloseReadAt(ctx context.Context, tx pgx.Tx, issue record.Issue, at time.Time) error {
+	const asked = "workflow: a read of an issue's checks is asked for"
 	waiting, found, err := e.store.OutboxWaiting(ctx, tx, issue.Key, record.OutboxKindCloseRead)
 	if err != nil {
 		return err
 	}
 	if found {
-		_, err := e.store.ExpediteOutbox(ctx, tx, waiting, at)
+		moved, err := e.store.ExpediteOutbox(ctx, tx, waiting, at)
+		if err != nil {
+			return err
+		}
+		outcome := "kept"
+		if moved {
+			outcome = "expedited"
+		}
+		e.logOnCommit(ctx, asked, "issue", issue.Key, "outcome", outcome, "row", waiting.ID, "row_due", waiting.NextAt,
+			"attempts", waiting.Attempts, "due", at, "phase", issue.Phase, "generation", issue.Generation, "change", issue.NextChange)
+		return nil
+	}
+	if err := e.enqueueAt(ctx, tx, issue.Key, record.CloseRead{Generation: issue.Generation}, at); err != nil {
 		return err
 	}
-	return e.enqueueAt(ctx, tx, issue.Key, record.CloseRead{Generation: issue.Generation}, at)
+	e.logOnCommit(ctx, asked, "issue", issue.Key, "outcome", "enqueued", "due", at, "phase", issue.Phase,
+		"generation", issue.Generation, "change", issue.NextChange)
+	return nil
 }
 
 // publishWait makes the row that writes issue's stored wait onto close-wait.md due now: the row of
@@ -688,18 +706,35 @@ func checkHeldBack(wait record.CloseWait) bool {
 // production failure, a recorded result may request that failure's assessment at the retained
 // merge. A read alone is no trigger.
 // A done issue that this release closed on its checks tells the controller of a fail.
+// Once the fact commits, one line says whether the event asked for a read and why: the issue is in
+// verifying or works its next change, or it is not recorded, is done, or is judged by neither.
 func (e *Engine) resultChanged(ctx context.Context, tx pgx.Tx, fact intake.DispatchResultChanged) (intake.Result, error) {
+	const (
+		asks   = "workflow: a change of Dispatch's results asks for a read of the issue's checks"
+		asksNo = "workflow: a change of Dispatch's results asks for no read of the issue's checks"
+	)
 	issue, err := e.store.Issue(ctx, tx, fact.Key)
-	if err != nil || issue == nil {
+	if err != nil {
 		return intake.Result{}, err
+	}
+	if issue == nil {
+		e.logOnCommit(ctx, asksNo, "issue", fact.Key, "cause", "no_record", "seq", fact.Seq, "result", fact.ResultID,
+			"check", fact.Check, "verdict", fact.Verdict)
+		return intake.Result{}, nil
+	}
+	decided := func(msg, cause string) {
+		e.logOnCommit(ctx, msg, "issue", issue.Key, "cause", cause, "phase", issue.Phase, "generation", issue.Generation,
+			"change", issue.NextChange, "seq", fact.Seq, "result", fact.ResultID, "check", fact.Check, "verdict", fact.Verdict)
 	}
 	switch issue.Phase {
 	case phase.Done:
+		decided(asksNo, "done")
 		return intake.Result{}, e.tellClosedCheckFailed(ctx, tx, *issue, fact)
 	case phase.Verifying:
 		if err := e.lookAfterNotRun(ctx, tx, *issue, fact); err != nil {
 			return intake.Result{}, err
 		}
+		decided(asks, "verifying")
 		return intake.Result{}, e.askCloseRead(ctx, tx, *issue)
 	}
 	// An open next change ends when each of its reasons is resolved, a check's by its pass, so a
@@ -708,8 +743,10 @@ func (e *Engine) resultChanged(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if err := e.reassessAfterResult(ctx, tx, *issue, fact); err != nil {
 			return intake.Result{}, err
 		}
+		decided(asks, "next_change")
 		return intake.Result{}, e.askCloseRead(ctx, tx, *issue)
 	}
+	decided(asksNo, "not_judged")
 	return intake.Result{}, nil
 }
 

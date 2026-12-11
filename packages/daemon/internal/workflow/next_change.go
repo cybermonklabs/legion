@@ -722,7 +722,9 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 // each reason it carries is resolved, the change ends (endChange). Otherwise its wait is stored as
 // the close's is (storeWait), which reads the checks again on the backoff after a read that did not
 // decide: the change ends only at a fresh read (changeResolved), and no other event need come to
-// read them.
+// read them. Once tx commits, a change that stays open logs why, by its cause: it opened a pull
+// request of its own (opened_pr), its newest read does not count (unread), that read is of another
+// generation (read_generation_differs), or a reason it carries is not resolved (unresolved_reason).
 func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
 	if !worksOpenChange(issue) {
 		e.logOnCommit(ctx, "workflow: an issue at done works no change, so its open change is not judged", "issue", issue.Key,
@@ -750,9 +752,27 @@ func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	if none && changeResolved(issue, view) {
+	resolved := changeResolved(issue, view)
+	if none && resolved {
 		return e.endChange(ctx, tx, issue, withdrawn)
 	}
+	read := view.facts.Read
+	var readGeneration uint64
+	if read != nil {
+		readGeneration = read.Generation
+	}
+	cause := "unresolved_reason"
+	switch {
+	case !none:
+		cause = "opened_pr"
+	case view.wait.Unread || read == nil:
+		cause = "unread"
+	case readGeneration != issue.Generation:
+		cause = "read_generation_differs"
+	}
+	e.logOnCommit(ctx, "workflow: an open next change stays open", "issue", issue.Key, "cause", cause, "phase", issue.Phase,
+		"generation", issue.Generation, "change", issue.NextChange, "no_own_pull_request", none, "resolved", resolved,
+		"unread", view.wait.Unread, "read", read != nil, "read_generation", readGeneration)
 	return e.storeWait(ctx, tx, issue, view, withdrawn)
 }
 

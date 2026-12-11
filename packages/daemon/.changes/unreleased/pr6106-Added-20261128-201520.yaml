@@ -4,6 +4,7 @@ body: |-
   A `todo` on a child of a live tree during an active next change keeps its generation, task, gates and requests, and reasserts the workflow status instead of restarting the child.
   A stopped task's restart keeps responsibility for its generation's reported defects while waiting for unfinished needs. Its first-step task discloses those defects when the needs finish, including when an open child holds that ready start.
   A known merge's missing head, base, merge commit and merge time come only from its own repository and pull request number, never from a same-number pull request in another repository.
+  The daemon logs check-read scheduling, execution outcomes and why an active next change stays open, all by issue key.
 time: 2026-11-28T20:15:20Z
 custom:
     Issue: pr6106
