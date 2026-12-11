@@ -68,9 +68,10 @@ import (
 //   - results: api/results_ci.go, from both results routes (deriveCIResults).
 //   - proxy: githubapi/proxy.go, from the proxy's mount (routes/router.go).
 //   - api: api/settings_delivery.go, api/architecture_source.go, api/github_app_installation.go,
+//     api/forward_merges.go (getForwardMerges's contents-token mint and its base-branch read),
 //     specresults and the delivery reads a route makes (branch.go, commit_held.go, merges.go,
-//     pull_request_heads.go), all under the route table's one tag; the delivery settings save
-//     stands for them.
+//     pull_request_heads.go), all under the route table's one tag (routeContext); the delivery
+//     settings save stands for them.
 //   - merge_window: delivery/window_reconcile.go, from its pass and its refresh, and the head row
 //     a pass writes (pull_request_heads.go); and mergewindow/evaluator.go and evaluator_state.go,
 //     from the evaluator's pass (mergewindow.Run and Evaluator.Pass), whose first call, the check
