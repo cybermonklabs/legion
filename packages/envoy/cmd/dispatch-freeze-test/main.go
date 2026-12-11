@@ -1,5 +1,9 @@
 // Command dispatch-freeze-test drives HNSW freeze proofs and writes their wrong-build overlays.
-// Scenario and seed modes use the scratch loopback PostgreSQL 18 server with pgvector in DATABASE_URL.
+// Scenario and seed modes use DATABASE_URL's scratch loopback PostgreSQL 18 server.
+// The server needs pgvector and pg_textsearch extension files and must preload pg_textsearch at startup.
+// Its login must create databases and any required extensions not inherited from their template.
+// Creating pg_textsearch on plain PostgreSQL requires a superuser unless the template already holds it.
+// These are scratch-server prerequisites; the proof changes no production flag and restarts no production server.
 // Each scenario gets its own database; seed arms reuse one serially. Evidence is never removed.
 package main
 

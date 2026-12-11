@@ -10,7 +10,11 @@ DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" \
   --base-commit <full-40-hex-main-commit> --output /work/freeze-seed
 ```
 
-The scratch server must be PostgreSQL 18 with pgvector and a login that can create databases and extensions.
+The scratch server must be PostgreSQL 18 with the pgvector and pg_textsearch extension files installed.
+Start that server with `pg_textsearch` in `shared_preload_libraries`.
+The login must be able to create databases and any required extensions not inherited from their template.
+On plain PostgreSQL, creating `pg_textsearch` requires a superuser; an installed extension inherited from the template needs no extension-creation privilege.
+These are scratch-server prerequisites; do not change production flags or restart a production server for the proof.
 The existing libpq guard requires `DATABASE_URL` to name exactly `127.0.0.1`, `localhost` or `::1` and refuses other inputs before any directory creation or build.
 Give PostgreSQL disk-backed storage rather than the runner's small memory-backed default.
 The server README's approximately 14 GB is an older size observation, not an assertion that this fixed fixture is ten times the current production database.

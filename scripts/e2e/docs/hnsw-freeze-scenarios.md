@@ -9,7 +9,11 @@ DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" \
   --base-commit <full-40-hex-main-commit> --output /work/freeze-scenarios
 ```
 
-The scratch PostgreSQL must be version 18 with pgvector and a login that can create databases and extensions.
+The scratch server must be PostgreSQL 18 with the pgvector and pg_textsearch extension files installed.
+Start that server with `pg_textsearch` in `shared_preload_libraries`.
+The login must be able to create databases and any required extensions not inherited from their template.
+On plain PostgreSQL, creating `pg_textsearch` requires a superuser; an installed extension inherited from the template needs no extension-creation privilege.
+These are scratch-server prerequisites; do not change production flags or restart a production server for the proof.
 The existing libpq guard requires `DATABASE_URL` to name exactly `127.0.0.1`, `localhost` or `::1` and refuses other inputs before any directory creation or build.
 Start that scratch server with `autovacuum_freeze_max_age=50010000` and `autovacuum_naptime=1s`.
 The resulting production threshold is 10000, so the proof exercises the real subtraction of 50000000 without consuming 150 million transaction IDs or changing a production flag.

@@ -7,6 +7,12 @@ The guard accepts only `127.0.0.1`, `localhost` or `::1`, requires libpq, and re
 The output directory must be empty, so a new run cannot reuse an earlier successful verdict; the builds runner may create the empty directory before starting the command.
 It builds only in the builds Job that invoked it; there is no local or issue-pod build route.
 
+The scratch server must be PostgreSQL 18 with the pgvector and pg_textsearch extension files installed.
+Start that server with `pg_textsearch` in `shared_preload_libraries`.
+The login must be able to create databases and any required extensions not inherited from their template.
+On plain PostgreSQL, creating `pg_textsearch` requires a superuser; an installed extension inherited from the template needs no extension-creation privilege.
+These are scratch-server prerequisites; do not change production flags or restart a production server for the proof.
+
 The helper builds `cmd/dispatch` and `cmd/dispatch-freeze-test` from the checkout and records the checkout commit and each binary's SHA-256.
 Scenario mode uses `dispatch-freeze-test --mode mutants` to write checked source overlays outside the checkout, then builds the five wrong server binaries.
 Seed mode archives the recorded main commit into its own scratch directory and builds that server, then builds the checkout's unmodified `cmd/dispatch-seed`.
