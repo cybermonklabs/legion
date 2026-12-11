@@ -450,7 +450,10 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr recor
 // A head that moves off the one a merge forward was asked of is that merge landing, in whatever
 // phase the issue stands (mergeForwardLanded, dispatch://INFRA-4374 R1): the record keeps the new
 // head as the merge's, and the phase's worker is told. It is recorded before the phase's own
-// handling below, which goes on as it would for any move.
+// handling below, which goes on as it would for any move. A new head of the own pull request of a
+// task that stands at its merge is a change of its work after its last step passed: each step
+// whose pass it made stale runs again at that head beside the merge, and the merger is held until
+// they passed again there (rerunBesideMerge, record.RerunOwnHead).
 func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact intake.PullRequestSynchronized) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
@@ -485,6 +488,9 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	}
 	if moved {
 		if err := e.mergeForwardLanded(ctx, tx, s, pr); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.rerunBesideMerge(ctx, tx, s, pr, record.RerunOwnHead, pr.HeadSHA); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -809,8 +815,12 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 	}
 	// The task that merges awaits its merge where it stands in merging, held from it included
-	// (TaskScope.awaitsMerge).
+	// (TaskScope.awaitsMerge). A merge while its merger was held beside a run again is taken all the
+	// same: the hold ends unproven and the architect is told (mergedWhileRerunHeld).
 	if s.awaitsMerge() {
+		if err := e.mergedWhileRerunHeld(ctx, tx, s, pr); err != nil {
+			return intake.Result{}, err
+		}
 		if _, err := e.closeMerged(ctx, tx, s, pr, pr); err != nil {
 			return intake.Result{}, err
 		}

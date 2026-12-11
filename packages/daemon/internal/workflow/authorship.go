@@ -49,7 +49,11 @@ func (e *Engine) readAuthorship(ctx context.Context, tx pgx.Tx, s TaskScope) (au
 }
 
 // waitForAuthor gates a new attesting run before it reserves or starts any agent. A retry or an
-// owed entry never comes through this door: it sends its existing run's entry and decision.
+// owed entry never comes through this door: it sends its existing run's entry and decision. A step
+// that runs again beside its task's merge (TaskScope.rerun) writes no wait and keeps no waited start
+// on the task, which stands at its merge: it queues the read once (record.Store.StepAuthorQueued)
+// and waits, and the derive asks again at each settle (settleMergeRerun), the settle of the read's
+// own fact among them (besideMergeAuthorRead).
 func (e *Engine) waitForAuthor(ctx context.Context, tx pgx.Tx, s *TaskScope, begun record.WaitedStart) (bool, error) {
 	if !needsAuthor(*s) {
 		return false, nil
@@ -63,20 +67,26 @@ func (e *Engine) waitForAuthor(ctx context.Context, tx pgx.Tx, s *TaskScope, beg
 	decision := task.AuthorDecision
 	if !at.ready || decision == nil || decision.Position != read.Position || decision.Starts != at.starts ||
 		decision.Candidate != read.Candidate || decision.Fence != read.Fence {
-		// Unavailable heads are not a known empty change; no commit read can decide them.
-		result := record.AuthorshipResult{Verdict: record.AuthorshipUndecidable, Reason: "judged heads are unavailable"}
-		if at.ready {
-			result, _ = record.ScreenAuthorship(s.plan, read.Task, read.Position, read.Candidate, at.runs, at.heads)
+		// The screen reads the candidate's runs first: a candidate that ran no implementation step of
+		// the tasks the judged change takes in authored none of it, whatever the heads, and no commit
+		// is read (dispatch://INFRA-6539/comment/ad93994d-39ae-4fab-9b52-e4e47ba5f1ee: "No GitHub read
+		// happens at all while the claim ran no such run"). Unavailable heads are not a known empty
+		// change, so only a screen that needs a read of them is undecidable, with no read.
+		result, _ := record.ScreenAuthorship(s.plan, read.Task, read.Position, read.Candidate, at.runs, at.heads)
+		if !at.ready && result.Verdict == record.AuthorshipReadNeeded {
+			result = record.AuthorshipResult{Verdict: record.AuthorshipUndecidable, Reason: "judged heads are unavailable"}
 		}
 		if result.Verdict == record.AuthorshipReadNeeded {
-			if task.StepWait != record.StepWaitAuthor {
-				since := e.now()
-				if err := e.store.SetStepWait(ctx, tx, s.issue.Key, read.Generation, read.Task, record.StepWaitAuthor, &since); err != nil {
+			if s.rerun == nil {
+				if task.StepWait != record.StepWaitAuthor {
+					since := e.now()
+					if err := e.store.SetStepWait(ctx, tx, s.issue.Key, read.Generation, read.Task, record.StepWaitAuthor, &since); err != nil {
+						return false, err
+					}
+				}
+				if err := e.store.KeepWaitedStart(ctx, tx, s.issue.Key, read.Generation, read.Task, begun); err != nil {
 					return false, err
 				}
-			}
-			if err := e.store.KeepWaitedStart(ctx, tx, s.issue.Key, read.Generation, read.Task, begun); err != nil {
-				return false, err
 			}
 			queued, err := e.store.StepAuthorQueued(ctx, tx, s.issue.Key, read)
 			if err != nil || queued {
@@ -111,7 +121,11 @@ func (e *Engine) waitForAuthor(ctx context.Context, tx pgx.Tx, s *TaskScope, beg
 	}
 	// Refresh the effective claim and the hand-off, but do not screen that fresh claim again:
 	// the run must keep the decision about the original candidate that required its replacement.
-	*s, err = e.scopeAgain(ctx, tx, *s)
+	if s.rerun != nil {
+		*s, err = e.besideMergeScopeAgain(ctx, tx, *s)
+	} else {
+		*s, err = e.scopeAgain(ctx, tx, *s)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -133,6 +147,9 @@ func (e *Engine) stepAuthorRead(ctx context.Context, tx pgx.Tx, fact intake.Step
 		return intake.Result{}, err
 	}
 	task, ok := stored.TaskOf(fact.Task)
+	if ok && task.State == record.TaskRunning && task.Place.Kind == record.PlaceMerge {
+		return intake.Result{}, e.besideMergeAuthorRead(ctx, tx, *issue, stored, task, fact)
+	}
 	if !ok || task.State != record.TaskRunning || task.StepWait != record.StepWaitAuthor || task.JoinAttempt != fact.Attempt ||
 		task.Place.Kind != record.PlaceStep || task.Place.Position != fact.Position {
 		return intake.Result{}, nil
@@ -165,8 +182,62 @@ func (e *Engine) stepAuthorRead(ctx context.Context, tx pgx.Tx, fact intake.Step
 	return intake.Result{}, e.start(ctx, tx, s, role, task.WaitedStart, taskPull{})
 }
 
+// besideMergeAuthorRead is the authorship read of a start of a step of task, which stands at its
+// merge, that runs again beside the merge (startMergeRerun): it keeps its decision where it is the
+// read of the start the derive would make now — the merger held at the head the task's work stands
+// at, no run again open, the earliest stale step at the fact's position, the task's join attempt and
+// the same candidate and fence (readAuthorship) — and then the derive starts that step
+// (settleMergeRerunOf). Any other read decides nothing, and the derive reads the authorship again.
+// It writes no wait: the task waited for none.
+func (e *Engine) besideMergeAuthorRead(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask,
+	fact intake.StepAuthorRead) error {
+	s, ok := scopeOn(issue, stored, task.Task)
+	if !ok || !standsAtMerge(s) || task.JoinAttempt != fact.Attempt {
+		return nil
+	}
+	s, err := scopeWithRun(ctx, e.store, tx, s)
+	if err != nil {
+		return err
+	}
+	pr, err := e.scopePullRequest(ctx, tx, s)
+	if err != nil || pr == nil || pr.MergeRerun == nil || pr.MergeRerun.Stage != record.MergeRerunHeld || pr.MergeRerun.Head != task.JoinedHead {
+		return err
+	}
+	if _, open, err := e.openBesideMerge(ctx, tx, s); err != nil || open {
+		return err
+	}
+	evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	stale, found := staleStepPass(stored, task, evidence)
+	if !found || stale.Position != fact.Position {
+		return nil
+	}
+	rs := mergeRerunScope(s, record.TaskPlace{Kind: record.PlaceStep, Position: fact.Position},
+		record.RunRerun{Cause: pr.MergeRerun.Cause, Head: pr.MergeRerun.Head}, record.StepRef{})
+	if !needsAuthor(rs) {
+		return nil
+	}
+	at, err := e.readAuthorship(ctx, tx, rs)
+	if err != nil {
+		return err
+	}
+	if at.ready && fact.Candidate == at.read.Candidate && fact.Fence == at.read.Fence {
+		decision := &record.AuthorDecision{Position: fact.Position, Starts: at.starts, Candidate: fact.Candidate,
+			Fence: fact.Fence, Verdict: fact.Verdict, Reason: fact.Reason, DefaultCommit: fact.DefaultCommit, DecidedAt: e.now()}
+		if err := e.store.SetAuthorDecision(ctx, tx, issue.Key, issue.Generation, task.Task, decision); err != nil {
+			return err
+		}
+	}
+	return e.settleMergeRerunOf(ctx, tx, issue.Key, task.Task)
+}
+
 // authorAgain repairs a lost read-only outbox row through the same start door as taskJoined's
-// joinAgain sweep. A start held on children or in a lingering tree stays held.
+// joinAgain sweep. A start held on children or in a lingering tree stays held. A step that runs
+// again beside its task's merge waits for no read (TaskScope.rerun), so this sweep does not visit
+// it: SettleFact runs settleAttestations on every issue it hands this sweep, before it, and that
+// derive (settleMergeRerun) reaches waitForAuthor, which queues again a read the store no longer holds.
 func (e *Engine) authorAgain(ctx context.Context, tx pgx.Tx, keys []string) error {
 	for _, key := range keys {
 		issue, err := e.store.Issue(ctx, tx, key)

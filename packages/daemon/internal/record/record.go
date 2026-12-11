@@ -2285,6 +2285,21 @@ type PullRequest struct {
 	// the head leave it as it is (classify's replayRun, withJudgement and advance): the arrival of
 	// a new head is what Landed records, not a reason to drop the ask.
 	MergeForward *MergeForward
+	// MergeRerun is the hold of the merger while a step of the pull request's task runs again
+	// beside the task's merge (workflow's rerunBesideMerge), nil while none was written: the head
+	// whose change made a step's pass stale, why it changed, and where the hold stands
+	// (MergeRerun.Stage). One record stands for one head, and a new head replaces it.
+	//
+	// Who writes it: workflow's rerunBesideMerge, held, in the transaction that records the new
+	// head and tells the merger not to merge; workflow's settleMergeRerun, released, once no pass is
+	// stale at that head and no run again of it is open, telling the merger it may merge; and
+	// workflow's mergedWhileRerunHeld, merged_unproven, where GitHub merged the pull request while
+	// it was held. A new generation clears it (Store.ClearGeneration).
+	//
+	// Who reads it: MergeRerunHolds, which the merger's completion fence (workflow's handoff) and
+	// the owed route (api's owedBy) read; and workflow's settleMergeRerun, which starts each run
+	// again at that head while the hold stands.
+	MergeRerun *MergeRerun
 	// ConflictNotice is the delivery state of the notice of a confirmed conflict that no merge
 	// forward covers (workflow's tellConfirmedConflict), nil while no notice was assigned. It
 	// names the head and the issue generation it is of, and stands for that head and generation
@@ -2436,6 +2451,31 @@ func (m MergeForward) Asked() claim.Role {
 		return claim.RoleImplementer
 	}
 	return m.Role
+}
+
+// MergeRerunStage is where the hold of a merger beside a run again stands (MergeRerun.Stage).
+type MergeRerunStage string
+
+const (
+	// MergeRerunHeld is a hold that stands: a step's pass is stale at the hold's head, and the
+	// merger was told not to merge until each such step passed again there.
+	MergeRerunHeld MergeRerunStage = "held"
+	// MergeRerunReleased is a hold that ended: each step passed again at its head, and the merger
+	// was told it may merge.
+	MergeRerunReleased MergeRerunStage = "released"
+	// MergeRerunMergedUnproven is a hold GitHub's merge of the pull request ended while it stood:
+	// a step never passed again at its head, and the issue's architect was told so.
+	MergeRerunMergedUnproven MergeRerunStage = "merged_unproven"
+)
+
+// MergeRerun is the hold of a merger beside a run again (PullRequest.MergeRerun): Head is the head
+// of the task's work at which a pass went stale, Cause why the work changed (the cause each run
+// again of the hold keeps, RunRerun), and Stage where the hold stands. It is stored as the jsonb of
+// pull_requests.merge_rerun, null for nil.
+type MergeRerun struct {
+	Head  string          `json:"head"`
+	Cause RerunCause      `json:"cause"`
+	Stage MergeRerunStage `json:"stage"`
 }
 
 // LandedMergeForward is a merge forward that landed before the ask the record holds

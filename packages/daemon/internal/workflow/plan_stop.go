@@ -44,6 +44,9 @@ import (
 // may work another task's step. The task's state is the caller's to have read: a task done or left
 // is no task to stop (StopTask refuses it).
 func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said string, end StepEnd, held bool) (*intake.Refusal, error) {
+	if err := besideMergeRefusal(s, "the stop"); err != nil {
+		return nil, err
+	}
 	if refusal := stopRefusal(s); refusal != nil {
 		return refusal, nil
 	}

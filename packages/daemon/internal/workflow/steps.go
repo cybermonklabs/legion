@@ -207,14 +207,16 @@ func placeOnWalk(w Walk, site stepSite) (standing, bool) {
 	return standing{place: stands.StepPlace(w.Task), role: role, typ: typ, agent: agent}, true
 }
 
-// stepAgent is the identity of the agent of the step issue stands in on w, which a start of that
-// step's work names (record.SuperviseRequest.Agent): the agent the step the issue stands in carries
-// (stepAt where the task stands in record.StandsAt, standingIn, so a held issue's is the step of
-// the phase its hold is from, stepOfWalk). It is "" for an issue whose key records no steps
-// (recordsSteps), for a walk with no plan rows, for the merge and for a step of the key owner, so
-// such a start names no agent and takes the session its claim holds.
+// stepAgent is the identity of the agent of the step w's task stands in, which a start of that
+// step's work names (record.SuperviseRequest.Agent): the agent the step at the phase of the walk's
+// own place carries (stepAt where the task stands in Walk.placePhase, standingIn, so a held task's
+// is the step of the phase its hold is from, a task of a plan of several tasks is read at its own
+// place whatever phase the issue's copy names, and a step that runs again beside its task's merge,
+// whose walk stands at that step, at that step, stepOfWalk). It is "" for an issue whose key
+// records no steps (recordsSteps), for a walk with no plan rows, for the merge and for a step of
+// the key owner, so such a start names no agent and takes the session its claim holds.
 func stepAgent(w Walk, issue record.Issue) plan.AgentID {
-	step, ok := stepAt(w, issue, standingIn(record.StandsAt(issue)))
+	step, ok := stepAt(w, issue, standingIn(w.placePhase()))
 	if !ok {
 		return ""
 	}
@@ -344,7 +346,7 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 	var write record.StepRecord
 	place := step.place.TaskPlace()
 	run, err := e.store.StartRun(ctx, tx, s.taskID, place, record.RunStart{Claim: agent, StartedAt: now,
-		Entry: entry, Author: author, Record: func(ref record.StepRef) record.StepRecord {
+		Entry: entry, Author: author, Rerun: s.rerun, Record: func(ref record.StepRef) record.StepRecord {
 			write = stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
 			write.StartedAt = new(now)
 			if head != "" {

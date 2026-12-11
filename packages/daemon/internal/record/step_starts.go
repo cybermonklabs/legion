@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -173,8 +174,10 @@ func PullRequestOfRunIn(prs []PullRequest, named *RunPullRequest) *PullRequest {
 // latest of its last step, the run's start and that moment (workflow.OwnerSilentSince); and the
 // commit its start named (StartCommit), the head of its task's own pull request then, and the
 // commit its end named (EndCommit, EndRun), each "" for none, and EndCommit "" until the run ends
-// (workflow's startStep and endRun); and the authorship decision its start kept (Author), nil
-// where none was made, which no later write changes.
+// (workflow's startStep and endRun); the authorship decision its start kept (Author), nil
+// where none was made, which no later write changes; and why the run runs its step again beside its
+// task's merge (Rerun, MergeRerunRun), nil for every other run, which its start writes and no later
+// write changes.
 //
 // Role is the role the run's step runs as, which the run stores (pods.RunRoleSQL): its start wrote
 // it from the plan rows in force then, by the one rule of the role that works a place (PlaceRole),
@@ -207,6 +210,63 @@ type Run struct {
 	EndCommit     string
 	Wait          *RunWait
 	Author        *AuthorDecision
+	Rerun         *RunRerun
+}
+
+// RerunCause is why a step of a task that stands at its merge runs again beside that merge
+// (RunRerun): the change of the task's work that made the step's pass stale.
+type RerunCause string
+
+// RerunOwnHead is a new head of the task's own pull request while the task stands at its merge: a
+// commit of the task's own work after its last step passed.
+const RerunOwnHead RerunCause = "own_head"
+
+// RunRerun is what a run of a step that runs again beside its task's merge keeps (Run.Rerun): the
+// change that made the step's pass stale (Cause) and the head the run reads up to and reports at
+// (Head), where it pushes no commit. It is stored as the jsonb of step_starts.rerun, null for nil.
+type RunRerun struct {
+	Cause RerunCause `json:"cause"`
+	Head  string     `json:"head"`
+}
+
+// MergeRerunRun says whether run is a run of a step of task that runs again beside task's merge,
+// the one rule every reader of such a run reads (workflow's completion scope, end rule and readers
+// of an agent's work; api's completion position): the run is open, of issue at its generation, of
+// a step (PlaceStep) of task, its start kept why it runs again (Run.Rerun), and task stands running
+// at its merge (PlaceMerge), so the issue stands in merging for it. A task that left its merge, by a
+// stop, a return or the merge itself, runs no such run any more.
+func MergeRerunRun(run Run, issue Issue, task PlanTask) bool {
+	return run.Rerun != nil && run.Mark == RunOpen && run.Ref.Issue() == issue.Key && run.Ref.Generation() == issue.Generation &&
+		run.Ref.Kind() == PlaceStep && run.Ref.Task().String() == task.Task &&
+		task.State == TaskRunning && task.Place.Kind == PlaceMerge
+}
+
+// MergeRerunSteps is the running step of each of runs that runs a step of its task again beside
+// that task's merge (MergeRerunRun), where running, an issue's running steps (Issue.Running), holds
+// the task's merge and not held: the task stands running at its merge. Each names its task, the
+// place of its step, the role its run keeps (Run.Role), the phase of that role's step (Run.Phase)
+// and the agent its claim names as both of a step's agents (RunningStep.Agent, RunsAsAgent), so a
+// reader of an agent's work finds that agent busy while the run is open, as it finds the agent of
+// any running step. None where runs hold none.
+func MergeRerunSteps(issue Issue, running []RunningStep, runs []Run) []RunningStep {
+	var steps []RunningStep
+	for _, run := range runs {
+		if run.Rerun == nil {
+			continue
+		}
+		task := run.Ref.Task().String()
+		at := slices.IndexFunc(running, func(step RunningStep) bool {
+			return step.Task == task && step.Place.Kind == PlaceMerge && !step.Held
+		})
+		if at < 0 || !MergeRerunRun(run, issue, PlanTask{Task: task, State: TaskRunning, Place: running[at].Place}) {
+			continue
+		}
+		works, _ := run.Phase()
+		_, agent, _ := run.Claim.Cut()
+		steps = append(steps, RunningStep{Task: task, Place: run.Ref.Place().TaskPlace(), Role: run.Role, Phase: works,
+			Agent: agent, RunsAsAgent: agent})
+	}
+	return steps
 }
 
 // ClaimOf is the claim that runs r, and true, where that claim is a claim of project, the project's
@@ -290,13 +350,19 @@ func RunOfStep(runs []Run, issue string, step RunningStep) (Run, bool) {
 // phase, none at a wait. Outside step that is the role of every step there either way, since a
 // running step at any other phase is the role of Legion's own step there (RunningStep.Role); at
 // step, where every role the deployment defines runs and the plan names the role, it is the role
-// of the open run, where two tasks stand at step with different roles.
+// of the open run, where two tasks stand at step with different roles. A step of a task that runs
+// again beside the task's merge (MergeRerunSteps) is one of its running steps at the phase of that
+// step while its run is open, so the role of that run works the issue there.
 func (i Issue) RunWorkerAt(runs []Run, task string, p phase.Phase) claim.Role {
 	named, found := TodaysRole(p), false
 	if p == phase.Admitted {
 		named = claim.RoleArchitect
 	}
-	for _, step := range i.Running {
+	running := i.Running
+	if reruns := MergeRerunSteps(i, i.Running, runs); len(reruns) > 0 {
+		running = append(slices.Clone(i.Running), reruns...)
+	}
+	for _, step := range running {
 		if step.Phase != p || task != "" && step.Task != task {
 			continue
 		}
@@ -311,15 +377,17 @@ func (i Issue) RunWorkerAt(runs []Run, task string, p phase.Phase) claim.Role {
 }
 
 // RunStart is what a start writes beside its task identity, place and allocated attempt:
-// the claim, the moment it started, the entry it raised, the record built from its StepRef and
-// the authorship decision for that start, if any (Author). The task's generation is the only
-// source of the run's generation.
+// the claim, the moment it started, the entry it raised, the record built from its StepRef, the
+// authorship decision for that start, if any (Author), and why the run runs its step again beside
+// its task's merge, if it does (Rerun). The task's generation is the only source of the run's
+// generation.
 type RunStart struct {
 	Claim     claim.Token
 	StartedAt time.Time
 	Entry     RunEntry
 	Record    func(StepRef) StepRecord
 	Author    *AuthorDecision
+	Rerun     *RunRerun
 }
 
 // runRole is the role the run's step runs as, of a row of step_starts named by its table's name, as
@@ -331,7 +399,7 @@ var runRole = builtSQL(pods.RunRoleSQL("step_starts"))
 // alias, as runRole names it.
 var runColumns builtSQL = `issue, generation, task, kind, place, starts, claim, entry, entry_task, given_task, entry_from,
 	entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, started_at, run, record, start_totals,
-	start_commit, end_commit, owner_told_launch, owner_told_session, owner_notice_ended_at, declared_wait, author_decision, ` + runRole
+	start_commit, end_commit, owner_told_launch, owner_told_session, owner_notice_ended_at, declared_wait, author_decision, rerun, ` + runRole
 
 // runKey is the condition that names one run's row by its key, on the parameters $1 to $6 (keyArgs).
 const runKey = `issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`
@@ -436,7 +504,8 @@ func runStarts(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (i
 // own pull request of that branch as every read of a branch's pull request chooses it
 // (ownOnBranch): a linked one, one of another repository and one a later pull request of the branch
 // passes over name no run. The start commit is the one the record names, and a new run names no
-// end commit.
+// end commit. Why the run runs its step again beside its task's merge (RunStart.Rerun) is written
+// once here, null for every other run.
 func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, place TaskPlace, starts int64, start RunStart) (Run, error) {
 	ref := StepRef{task: task, kind: place.Kind, place: place.Position, starts: starts}
 	written := start.Record(ref)
@@ -449,6 +518,13 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 		author, err = json.Marshal(start.Author)
 		if err != nil {
 			return Run{}, fmt.Errorf("%s: encode its authorship decision: %w", describe, err)
+		}
+	}
+	var rerun []byte
+	if start.Rerun != nil {
+		rerun, err = json.Marshal(start.Rerun)
+		if err != nil {
+			return Run{}, fmt.Errorf("%s: encode why it runs its step again beside the merge: %w", describe, err)
 		}
 	}
 	var at *time.Time
@@ -475,18 +551,18 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 		delete from step_sign_offs where issue = $1 and task = $3 and kind = $4 and place = $5)
 		insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
 		record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number,
-		start_commit, end_commit, role, author_decision)
+		start_commit, end_commit, role, author_decision, rerun)
 		select $1::text, $2::bigint, $3::text, $4::text, $5::integer, $6::bigint, $7::text, $8::timestamptz, 'open', $9::jsonb,
 			$10::bigint, $11::text, $12::text, $13::text, $14::boolean,
 			coalesce(given.artifact_id, ''), coalesce(given.version, 0), $15::text, $16::text, $17::integer,
-			$18::text, '', step_run_role($1, $2, $3, $4, $5), $19::jsonb
+			$18::text, '', step_run_role($1, $2, $3, $4, $5), $19::jsonb, $20::jsonb
 		from (select 1) one
 		left join lateral (select plan.artifact_id, plan.version from issue_plans plan
 			where plan.issue = $1 and plan.generation = $2 order by plan.version desc limit 1) given on true
 		returning `+string(runColumns),
 		task.issue, int64(task.generation), task.id, place.Kind, place.Position, starts, string(start.Claim), at, kept,
 		start.Entry.Entry, storetext.Text(start.Entry.Task), storetext.Text(start.Entry.Given), string(start.Entry.From), start.Entry.MovedBack,
-		branch, prRepo, prNumber, textOf(written.StartCommit), author))
+		branch, prRepo, prNumber, textOf(written.StartCommit), author, rerun))
 	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -911,6 +987,9 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID
 	if start.Author != nil {
 		return false, fmt.Errorf("%s: the boot's open of an uncounted run keeps no authorship decision", describe)
 	}
+	if start.Rerun != nil {
+		return false, fmt.Errorf("%s: the boot's open of an uncounted run runs no step again beside a merge", describe)
+	}
 	latest := StepRef{task: task, kind: place.Kind, place: place.Position}
 	var mark StepRun
 	var generation int64
@@ -1003,11 +1082,11 @@ func scanRun(row pgx.Row) (Run, error) {
 	var repo *string
 	var number *int
 	var at, ended *time.Time
-	var kept, totals, waiting, author []byte
+	var kept, totals, waiting, author, rerun []byte
 	if err := row.Scan(&run.Ref.task.issue, &generation, &run.Ref.task.id, &run.Ref.kind, &run.Ref.place, &run.Ref.starts, &run.Claim,
 		&run.Entry.Entry, &run.Entry.Task, &run.Entry.Given, &run.Entry.From, &run.Entry.MovedBack, &run.PlanArtifact, &run.PlanVersion,
 		&run.Branch, &repo, &number, &at, &run.Mark, &kept, &totals, &run.StartCommit, &run.EndCommit, &launch, &run.OwnerTold.Session, &ended,
-		&waiting, &author, &run.Role); err != nil {
+		&waiting, &author, &rerun, &run.Role); err != nil {
 		return Run{}, err
 	}
 	run.Ref.task.generation = uint64(generation)
@@ -1042,6 +1121,12 @@ func scanRun(row pgx.Row) (Run, error) {
 	run.Author, err = authorDecisionFrom(author)
 	if err != nil {
 		return Run{}, fmt.Errorf("read the authorship decision of %s: %w", run.Ref.describe(), err)
+	}
+	if rerun != nil {
+		run.Rerun = new(RunRerun)
+		if err := json.Unmarshal(rerun, run.Rerun); err != nil {
+			return Run{}, fmt.Errorf("read why %s runs its step again beside the merge: %w", run.Ref.describe(), err)
+		}
 	}
 	return run, nil
 }

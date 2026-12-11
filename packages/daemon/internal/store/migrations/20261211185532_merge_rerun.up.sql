@@ -1,0 +1,39 @@
+-- 20261211185532_merge_rerun.up.sql — the run of a step that runs again beside its task's merge,
+-- and the hold of the merger while it runs (R13, R24).
+--
+-- step_starts.rerun is why a run runs its step again beside its task's merge (record.Run.Rerun,
+-- record.RunStart.Rerun, record.Postgres.StartRun): nullable jsonb with no default other than null.
+-- It holds the cause of the run (record.RerunCause, the first value a new head of the task's own
+-- pull request) and the head the run reads up to and reports at. The start writes it once and no
+-- later write changes it; every other run reads null. A task whose work changes after its last
+-- step passed, while it stands at its merge, runs each step whose pass the change made stale again
+-- at the new head and stays at its merge (workflow's rerunBesideMerge, settleMergeRerun).
+--
+-- pull_requests.merge_rerun is the hold of the merger while such runs run (record.PullRequest.MergeRerun):
+-- nullable jsonb with no default other than null, holding the head whose change made a pass
+-- stale, its cause and the stage of the hold (held, released, merged_unproven). It is written only
+-- through record.Postgres.PutPullRequest, and a new generation clears it. Neither column back-fills
+-- anything: every run and pull request the upgrade finds reads null.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only — so the way
+-- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
+-- with every daemon using this database stopped and before pinning an earlier image, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, using a password-free URL.
+-- An earlier release names every column it writes and reads of step_starts (insertRun, runColumns)
+-- and pull_requests (PutPullRequest, pullRequestColumns), so the added nullable columns break none
+-- of its SQL. It reads no run again beside a merge: such an open run is a run at a step its task
+-- does not stand at, which its end rule ends stopped at the next settle of the issue, and a held
+-- merger is told nothing more (docs/rollbacks/20261211185532_merge_rerun.md says what the operator
+-- tells it). The way back drops step_starts.rerun and pull_requests.merge_rerun and deletes this
+-- migration's version row. Each statement is guarded so it runs again with no error, also after
+-- ways back that dropped step_starts or pull_requests. Run this way back in its place in the
+-- reverse of the store's recorded application order ("The ways back a rollback runs" in
+-- docs/kubernetes.md), only where recorded and absent from the destination release.
+--
+-- begin;
+-- alter table if exists step_starts drop column if exists rerun;
+-- alter table if exists pull_requests drop column if exists merge_rerun;
+-- delete from schema_version where version = 20261211185532;
+-- commit;
+alter table step_starts add column rerun jsonb;
+alter table pull_requests add column merge_rerun jsonb;

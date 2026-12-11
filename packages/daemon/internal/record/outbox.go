@@ -3376,6 +3376,20 @@ func MergeForwardHolds(pr *PullRequest, issue Issue, runs []Run, at phase.Phase,
 	return reaches && worker == role && role != asked.Asked()
 }
 
+// MergeRerunHolds says whether the hold pr records beside a run again (PullRequest.MergeRerun)
+// holds role while its issue stands at at: the hold stands (MergeRerunHeld) on a pull request that
+// is open, the issue stands in merging, and role is the merger. The hold told the merger not to
+// merge until each step of the task whose pass the head's change made stale passed again at that
+// head, and its release tells it that it may (workflow's settleMergeRerun). It is the one rule of
+// that hold, beside MergeForwardHolds in each reader where the merger's completion and owed work
+// are judged: the merger's completion fence (workflow's handoff, MERGE_RERUN_HELD) and the owed
+// route (api's owedBy), which tells a held merger that it owes no completion. A nil pr, one that
+// records no hold, a hold released or ended by the merge, and every other role, hold nothing.
+func MergeRerunHolds(pr *PullRequest, at phase.Phase, role claim.Role) bool {
+	return pr != nil && pr.State == PullRequestOpen && pr.MergeRerun != nil && pr.MergeRerun.Stage == MergeRerunHeld &&
+		pr.MergeRerun.Head == pr.HeadSHA && at == phase.Merging && role == claim.RoleMerger
+}
+
 // ConflictNotice is the informational message for a confirmed conflict that has no merge request.
 func ConflictNotice(pr *PullRequest) string {
 	return fmt.Sprintf("Pull request https://github.com/%s/pull/%d at %s conflicts with %s. No merge forward request is open.",
@@ -4840,10 +4854,11 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // (workflow's taskStopped), whose notice names the architect that made the call (StoppedBy) and
 // reaches the issue's architect only when that is another claim (the daemon's deliverNotice);
 // or by a failed step that no step before it of the type implementation can take the work back
-// from (workflow's stopUnreturned); or by a step whose role the deployment no longer defines,
-// stopped on a move onto it, at the daemon's boot or kept stopped at a person's todo (workflow's
-// lostStop), whose notice names that role. The task's owner reads which task, and which step,
-// which architect or which role, in its reason.
+// from (workflow's stopUnreturned), a step that ran again beside its task's merge among them, which
+// stops the task at its merge (workflow's stopFailedBesideMerge); or by a step whose role the
+// deployment no longer defines, stopped on a move onto it, at the daemon's boot or kept stopped at
+// a person's todo (workflow's lostStop), whose notice names that role. The task's owner reads which
+// task, and which step, which architect or which role, in its reason.
 //
 // `retro-held` is a parent whose task's last step is not the owner's acceptance, held before its
 // retro because it passed its last step, or moved back out of merging, while a hold on its

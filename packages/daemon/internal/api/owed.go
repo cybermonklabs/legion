@@ -307,7 +307,9 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 	if role == claim.RoleArchitect {
 		return nothing
 	}
-	works := issue.RunsAt(at, role)
+	// A run of a step that runs again beside its task's merge is the work of its role at that step
+	// while it is open, as a running step is (completionPosition.besideMerge).
+	works := issue.RunsAt(at, role) || position.besideMerge
 	notTheStepsWorker := position.stepClaim != "" && c.Token != "" && c.Token != position.stepClaim
 	if position.lingers || !works || notTheStepsWorker {
 		return nothing
@@ -315,8 +317,10 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 	entered := position.roleEntry(role).Entry.Entry
 	serving, entry, _ := claimServes(c, *issue, at, role, entered)
 	row := position.roleRow(role)
+	// A merger held while steps of its task run again beside its merge (record.MergeRerunHolds) owes
+	// no completion, as one a merge forward holds owes none: the hold's release tells it it may merge.
 	if !record.PhaseOwed(serving, issue.Generation, entry, entered, row.Completed(),
-		record.MergeForwardHolds(position.pullRequest, *issue, position.runs, at, role),
+		record.MergeForwardHolds(position.pullRequest, *issue, position.runs, at, role) || record.MergeRerunHolds(position.pullRequest, at, role),
 		record.MergedInMerging(position.pullRequest, at)) {
 		return nothing
 	}

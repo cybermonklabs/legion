@@ -499,6 +499,32 @@ func retroWalk(w Walk) Walk {
 	return w
 }
 
+// mergeRerunScope is s, the scope of a task that stands at its merge, standing at place, a step of
+// that task that runs again beside the merge for rerun (record.RunRerun), run being that run, the
+// zero ref before it starts: the one scope of such a run, as retroWalk is the walk of the retro
+// beside the merge. Its walk stands running at place, with no wait, so its phase, the phase its
+// worker works and its start is stamped with, its role's row and entry and the agent its start names
+// are the step's (Walk.placePhase, stepAgent); its issue's copy names that phase and holds that
+// step among its running steps, so the readers of a completion of that step (handoff's stepIsOf,
+// intake.EntryFence) read it worked. It is flagged (TaskScope.rerun), and no write of the task's
+// place, standing or hold takes it (besideMergeRefusal: putScope, moveTask, arrive, holdTask,
+// stopTask, scopeAgain): the task's stored place stays its merge, and the issue's phase merging. A
+// move the run's report makes reads the task at its merge again (mergeRerunPassed,
+// returnBesideMerge).
+func mergeRerunScope(s TaskScope, place record.TaskPlace, rerun record.RunRerun, run record.StepRef) TaskScope {
+	s.walk.Place, s.walk.State = place, record.TaskRunning
+	s.walk.HoldOriginUnknown = false
+	s.walk.Wait, s.walk.WaitSince = record.StepWaitNone, nil
+	at := s.walk.placePhase()
+	step, planned := record.StepOfPlace(s.walk.Steps, place)
+	agent, claimAgent := record.PlaceAgents(step, planned, record.PlaceRoleAt(s.walk.Steps, place))
+	s.issue.Phase, s.issue.Hold = at, nil
+	s.issue.Running = append(slices.Clone(s.issue.Running), record.RunningStep{Task: s.walk.Task, Place: place,
+		Role: record.PlaceRoleAt(s.walk.Steps, place), Phase: at, Agent: agent, RunsAsAgent: claimAgent})
+	s.rerun, s.run = &rerun, run
+	return s
+}
+
 // retroScope is the scope of the retro of stood, the issue as it stood in the retro of its run
 // (retroStood): the scope of its task that merges (mergingScope), whose retro it is on every line
 // (Walk.PlaceOf), read on stood itself. A run with no plan rows is stood itself.

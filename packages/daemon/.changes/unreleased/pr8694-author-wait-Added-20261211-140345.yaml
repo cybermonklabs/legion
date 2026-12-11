@@ -27,9 +27,11 @@ body: |-
   each judged head and each recorded implementation range compared from that one commit, a
   task's first implementation run that names no start commit included. A list shorter than
   GitHub's `ahead_by`, a judged commit outside every recorded range, a run with no end commit
-  or judged heads that are not recorded are undecidable. An author or an undecidable decision
-  starts a fresh agent at the step; a candidate that authored none of the judged work starts
-  itself. A failed GitHub read is tried again on the outbox's backoff, at most seven attempts
+  or judged heads that are not recorded are undecidable. A candidate claim that ran no
+  implementation step of the tasks the judged change takes in is no author whatever the heads,
+  and its start reads nothing of GitHub. An author or an undecidable decision starts a fresh
+  agent at the step; a candidate that authored none of the judged work starts itself. A failed
+  GitHub read is tried again on the outbox's backoff, at most seven attempts
   in all, and the last attempt's failure is decided undecidable; a failed store read is retried
   and decides nothing. A read the store has moved past since it was queued reads nothing of
   GitHub, and the start goes back through the wait, which queues the current read.

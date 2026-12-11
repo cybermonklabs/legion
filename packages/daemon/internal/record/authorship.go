@@ -309,17 +309,25 @@ func AuthorshipFence(p *StoredPlan, task string, position int, starts int64, att
 }
 
 // AuthorshipSnapshot is what one attesting start's authorship decision reads of the store, given
-// the store's own reads: the heads the step at position of task judges (CompletionInputs over
-// rows, the issue's phases rows), whether those heads are recorded, and the fence (AuthorshipFence)
-// over them, every run of the issue, the place's start count before the start, the join attempt
-// and the candidate claim. The workflow's gate and the outbox's read of the commits both take it,
-// so the two compute one fence for one start. Heads that are not ready are none, and their fence
-// is computed all the same: no commit read can decide such a start.
+// the store's own reads: the heads the step at position of task judges, whether those heads are
+// recorded, and the fence (AuthorshipFence) over them, every run of the issue, the place's start
+// count before the start, the join attempt and the candidate claim. CompletionInputs supplies the
+// source heads whose provenance the step proves. A task running at its merge also supplies its
+// joined head: a step that runs again beside that merge reads the changed work up to that head,
+// not only its earlier implementation source. This changes no completion input's provenance.
+// The workflow's gate and the outbox's commit read both take this snapshot, so their judged heads
+// and fence agree. A missing read head is not a known empty change and makes the snapshot unready.
 func AuthorshipSnapshot(p *StoredPlan, rows []PhaseRow, runs []Run, starts int64, task string, position, attempt int, candidate claim.Token) ([]string, bool, string) {
 	inputs, ready := p.CompletionInputs(task, position, rows)
 	heads := make([]string, 0, len(inputs))
 	for _, head := range inputs {
 		heads = append(heads, head)
+	}
+	if row, ok := p.TaskOf(task); ok && row.State == TaskRunning && row.Place.Kind == PlaceMerge {
+		ready = ready && row.JoinedHead != ""
+		if row.JoinedHead != "" && !slices.Contains(heads, row.JoinedHead) {
+			heads = append(heads, row.JoinedHead)
+		}
 	}
 	return heads, ready, AuthorshipFence(p, task, position, starts, attempt, candidate, runs, heads)
 }

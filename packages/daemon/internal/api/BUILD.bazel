@@ -202,6 +202,7 @@ go_test(
         "compact_step_test.go",
         "compact_test.go",
         "comparison_rows_test.go",
+        "completion_beside_merge_test.go",
         "completion_retro_report_test.go",
         "completion_standing_test.go",
         "contract_20261125181047_p-0-bound_test.go",

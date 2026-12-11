@@ -543,6 +543,11 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.statusRepairTick(ctx, tx)
 	case intake.EntrySweep:
 		return intake.Result{}, e.expireDeferredReviews(ctx, tx)
+	case intake.TaskConfirmed:
+		// A role's agent took the work the daemon gave it, so its start is no longer queued: a step
+		// that runs again beside its task's merge, which waited for the merger's start to be taken
+		// (mergerStartQueued), starts now (settleMergeRerunsOf).
+		return intake.Result{}, e.settleMergeRerunsOf(ctx, tx, fact.Issue)
 	default:
 		return intake.Result{}, nil
 	}
@@ -558,6 +563,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// takes no status the daemon sets back as acceptance, and the record's fences, at which an event
 	// a listing has already recorded stops.
 	if err := e.retireSupersededSetBacks(ctx, tx, fact); err != nil {
+		return intake.Result{}, err
+	}
+	// The close or the move of a Dispatch child can end what held the start of a step of its
+	// parent's task that runs again beside the parent's merge (childrenHoldingTaskStart): this fact
+	// writes no record of the parent, so the parent's derive reads it again here, after the
+	// mirror's handler wrote the child's reading (settleMergeRerunsOf).
+	if err := e.settleMergeRerunsOf(ctx, tx, fact.Parent); err != nil {
 		return intake.Result{}, err
 	}
 	// The issue may be an ancestor that steps of other roots wait on, closed, whatever tree it is
@@ -1624,15 +1636,6 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 			return intake.Result{Refusal: refusal, Unspent: true}, nil
 		}
 	}
-	if refusal := intake.EntryFence(*issue, at, fact.Role, fact.Entry, entry.Entry.Entry, entry.Entry.MovedBack, fact.Commit, pr, nil); refusal != nil {
-		return intake.Result{Refusal: refusal, Unspent: true}, nil
-	}
-	// A role can still be mid-turn in a phase the issue has left: the review event moves reviewing
-	// on, so a reviewer's own request for changes starts the implementer before the reviewer's
-	// handoff lands. Its completion is recorded on its own row and moves nothing (leftItsPhase),
-	// and the handoff it names is the report of the run of its step the move ended
-	// (reportEndedStep).
-	//
 	// reported is the phase this completion is of: the phase of the run its claim runs or last ran
 	// (reportedRun), which is the task's own where the run is open there and,
 	// for a run the task has moved on without, the phase of that run's place, which pastCompletion
@@ -1642,6 +1645,21 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if err != nil {
 		return intake.Result{}, err
 	}
+	// A late report of a run again beside the merge that a new head or the merge ended
+	// (endStaleBesideMerge) is refused RERUN_ENDED below, whatever entry its role stands on since:
+	// the next run of its step, which a new head starts at once, raised a later one.
+	endedBeside, err := e.store.Processed(ctx, tx, rerunEndedSource, besideMergeEndedKey(rerunEndedKey(ref)))
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if refusal := intake.EntryFence(*issue, at, fact.Role, fact.Entry, entry.Entry.Entry, entry.Entry.MovedBack, fact.Commit, pr, nil); refusal != nil && !endedBeside {
+		return intake.Result{Refusal: refusal, Unspent: true}, nil
+	}
+	// A role can still be mid-turn in a phase the issue has left: the review event moves reviewing
+	// on, so a reviewer's own request for changes starts the implementer before the reviewer's
+	// handoff lands. Its completion is recorded on its own row and moves nothing (leftItsPhase),
+	// and the handoff it names is the report of the run of its step the move ended
+	// (reportEndedStep).
 	current := reported == at && s.stepIsOf(fact.Role)
 	// The report of a run that ran again for a stale pass until a return of its task ended it is
 	// refused, whatever step the task stands at now (rerunEndedRefusal), as a stopped task's late
@@ -1690,6 +1708,12 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		}
 		if fenced {
 			return refusal.Result(), nil
+		}
+		// The merger's completion while a step of its task runs again beside the merge, which the
+		// hold told it not to merge before (record.MergeRerunHolds), is refused and left unspent:
+		// the same completion applies once the hold's release tells it it may merge.
+		if record.MergeRerunHolds(pr, at, fact.Role) {
+			return intake.Result{Refusal: mergeRerunHeldRefusal(*issue, s.walk.Task, *pr.MergeRerun), Unspent: true}, nil
 		}
 	}
 	lateAttestation := current && intake.LateAttestationReport(s.plan, s.walk.Task, s.walk.Place.Position, row, entry, fact.Commit)
@@ -4118,6 +4142,13 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		snapshot.CloseWaits = !view.wait.Done()
 	}
 	row, ok := w.row(at, trigger, target, snapshot)
+	// The pass of a step that runs again beside its task's merge (mergeRerunScope) moves no task: its
+	// run ends passed with its report, and the task stays at its merge, where the next step whose
+	// pass is stale runs, or the merger is released (mergeRerunPassed). Its failure goes back as any
+	// failure goes, below, from the task's merge (returnBesideMerge).
+	if s.rerun != nil && !returnsWork(trigger) {
+		return e.mergeRerunPassed(ctx, tx, s, trigger, handoff)
+	}
 	// The first step has no backward row, but an unnamed failure is still judged
 	// against the recorded step types (returnOf).
 	if !ok && !w.returnsUnnamed(at, trigger, target) {
@@ -4127,7 +4158,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		return err
 	}
 	// A task with no implementation step returns only the inputs its report failed.
-	if w.TaskAttestations && returnsWork(trigger) && !s.plan.Implements(w.Task) &&
+	if s.rerun == nil && w.TaskAttestations && returnsWork(trigger) && !s.plan.Implements(w.Task) &&
 		len(s.plan.AttestedInputs(w.Task, w.Place.Position)) > 0 {
 		evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
@@ -4142,6 +4173,20 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	row, stops, err := w.returnOf(issue.Key, at, trigger, target, row, snapshot)
 	if err != nil {
 		return err
+	}
+	// The failure of a step that runs again beside its task's merge ends its run failed and takes
+	// the task from its merge to the step the failure returns to, as the merger's return does: the
+	// rest of this move reads the task at its merge (returnBesideMerge), counts the return and ends
+	// the retro beside the merge. With no step to return to, the task stops at its merge.
+	if s.rerun != nil {
+		rerun := s
+		if s, err = e.returnBesideMerge(ctx, tx, rerun, trigger, row, stops, handoff); err != nil {
+			return err
+		}
+		if stops {
+			return e.stopFailedBesideMerge(ctx, tx, s, rerun, trigger, handoff)
+		}
+		issue, w, at = s.issue, s.walk, phase.Merging
 	}
 	if stops {
 		if w.TaskAttestations && s.plan.BeforeImplementation(w.Task, w.Place.Position) {
@@ -4613,6 +4658,9 @@ func mergeClosesAtMove(pr *record.PullRequest, into phase.Phase) bool {
 // status.
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, record.Issue, error) {
+	if err := besideMergeRefusal(*s, "the arrival"); err != nil {
+		return "", record.Issue{}, err
+	}
 	issue, w := &s.issue, &s.walk
 	// The task of a merged issue is done at its merge, whether the issue closes there or waits in
 	// verifying for its close.

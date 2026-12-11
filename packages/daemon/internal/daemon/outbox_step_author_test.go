@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -368,6 +369,89 @@ func TestAnAuthorOfTheJudgedWorkIsReplacedByAFreshAgent(t *testing.T) {
 				t.Fatalf("the authorship read compared %v, want the judged head and every implementation range %v", reads, want)
 			}
 		})
+	}
+}
+
+// A step that runs again beside its task's merge judges the head the task's work stands at there
+// (record.PlanTask.JoinedHead), beside the head its earlier pass proved: c, which stands at its
+// merge, joined a at a's head, and a commit of the candidate's implementation run of a then moved
+// c's own pull request's head. Executing the row the workflow's gate queues for c's step, under the
+// fence the gate takes of the same snapshot (record.AuthorshipSnapshot, as workflow's
+// readAuthorship takes it), compares that head with main's commit too, finds the candidate's commit
+// in it, and applies the author verdict.
+// One-site control in record/authorship.go (AuthorshipSnapshot):
+// old: 	if row, ok := p.TaskOf(task); ok && row.State == TaskRunning && row.Place.Kind == PlaceMerge {
+// new: 	if row, ok := p.TaskOf(task); ok && false {
+// The check fails with "the read beside c's merge applied [...]: want one author verdict ...".
+func TestAReadBesideTheMergeJudgesTheHeadTheTasksWorkStandsAt(t *testing.T) {
+	t.Parallel()
+	rig := newAuthorRig(t, authorPlan...)
+	main := rig.github.Head(t, "main")
+	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "A's work\n"}, "A's work")
+	rig.passed(t, "a", a)
+	rig.implemented(t, "a", rig.stepClaim(t, "a", claim.RoleImplementer), "", a)
+	rig.branchAt(t, rig.branch(t, "c"), a)
+	fixed := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"fix.txt": "the candidate's fix\n"}, "the candidate's fix")
+	rig.implemented(t, "a", rig.candidate, a, fixed)
+	var read record.StepAuthor
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := rig.records.MoveTask(ctx, tx, storedTaskID(t, tx, rig.records, taskBranchIssue.Key, 1, "c"),
+			record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
+			return err
+		}
+		if err := rig.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, "c", fixed, map[string]string{"a": a}); err != nil {
+			return err
+		}
+		stored, err := rig.records.Plan(ctx, tx, taskBranchIssue.Key, 1)
+		if err != nil {
+			return err
+		}
+		task, ok := stored.TaskOf("c")
+		if !ok {
+			return fmt.Errorf("the plan holds no task c")
+		}
+		starts, err := rig.records.RunStarts(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
+		if err != nil {
+			return err
+		}
+		runs, err := rig.records.AllRuns(ctx, tx, taskBranchIssue.Key)
+		if err != nil {
+			return err
+		}
+		rows, err := rig.records.Phases(ctx, tx, taskBranchIssue.Key)
+		if err != nil {
+			return err
+		}
+		_, ready, fence := record.AuthorshipSnapshot(stored, rows, runs, starts, "c", 1, task.JoinAttempt, rig.candidate)
+		if !ready {
+			return fmt.Errorf("the heads c's step judges at its merge are not ready")
+		}
+		read = record.StepAuthor{Generation: 1, Task: "c", Position: 1, Attempt: task.JoinAttempt, Candidate: rig.candidate, Fence: fence}
+		return nil
+	}); err != nil {
+		t.Fatalf("stand c at its merge at %s and take its gate's snapshot: %v", fixed, err)
+	}
+	facts := &outboxFactHandler{}
+	rig.runner.handlers = []intake.Handler{facts}
+	rig.watch(t, nil)
+	row := mustOutboxRow(t, taskBranchIssue.Key, read, time.Now())
+	row.ID = 1
+
+	rig.execute(t, row)
+	applied := facts.facts()
+	var fact intake.StepAuthorRead
+	if len(applied) == 1 {
+		fact, _ = applied[0].(intake.StepAuthorRead)
+	}
+	if fact.Verdict != record.AuthorshipAuthor || fact.Candidate != rig.candidate || fact.Fence != read.Fence || fact.DefaultCommit != main {
+		t.Fatalf("the read beside c's merge applied %+v: want one author verdict about %s, read from main's commit %s under the gate's fence", applied, rig.candidate, main)
+	}
+	_, reads := rig.seen()
+	want := []string{compareOf(main, a), compareOf(main, fixed), compareOf(main, a), compareOf(a, fixed)}
+	slices.Sort(reads)
+	slices.Sort(want)
+	if !slices.Equal(reads, want) {
+		t.Fatalf("the read beside c's merge compared %v, want the head c's work stands at, the head its pass proved and every implementation range %v", reads, want)
 	}
 }
 

@@ -89,6 +89,10 @@ type completionPosition struct {
 	stepClaim       claim.Token
 	retro           *record.RunRetro
 	plan            *record.StoredPlan
+	// besideMerge says the completing run runs a step of its task again beside the task's merge
+	// (record.MergeRerunRun): the task stands at that run's own place for the completion
+	// (completionStanding), and its role works the step there while the run is open (owedBy).
+	besideMerge bool
 }
 
 // roleRow is the report row where role's task stands. Entries and workers come from runs.
@@ -274,7 +278,11 @@ func selectCompletion(position completionPosition, c *supervise.Claim, token cla
 // needs (selectCompletion), so the completion route (handoffPosition) and the claimed record
 // (describeCompletion) each read them once, in their own snapshot, and select alike for the same
 // stored state. It reads no tree root, entry run, pull request or check, and leaves the task's base
-// to the completion route (handoffPosition).
+// to the completion route (handoffPosition). The completion of a run of a step that runs again
+// beside its task's merge (record.MergeRerunRun) stands where that run's own place puts it — the
+// step's place, the phase of its role's step and the task running there — while the task's stored
+// place stays its merge, as the workflow reads it (workflow's completionScope, mergeRerunScope), so
+// every fence of the route judges the step's own entry, row and worker.
 func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *record.Issue, completing claim.Token) (completionPosition, error) {
 	key := issue.Key
 	rows, err := s.records.Phases(ctx, tx, key)
@@ -310,6 +318,13 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 			// verifying reaches the workflow rather than being refused as a finished task's,
 			// by the case of record.StandingOfTask that holds it.
 			pos.phase, pos.hold = record.StandingOfTask(*issue, task, record.Line(stored.Steps[task.Task], pos.merges))
+			if ran && record.MergeRerunRun(run, *issue, task) {
+				pos.at, pos.taskState, pos.hold = run.Ref.Place().TaskPlace(), record.TaskRunning, nil
+				if works, known := run.Phase(); known {
+					pos.phase = works
+				}
+				pos.besideMerge = true
+			}
 		}
 	}
 	pos.pass = counts.Pass

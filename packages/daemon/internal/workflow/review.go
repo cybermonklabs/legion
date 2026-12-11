@@ -1079,6 +1079,11 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
+	// A review while the reviewer's step runs again beside its task's merge decides that run's
+	// round, read on its own scope, where the task stands at that step (besideMergeScopeOfRole).
+	if s, err = e.besideMergeScopeOfRole(ctx, tx, s, claim.RoleReviewer); err != nil {
+		return intake.Result{}, err
+	}
 	issue := &s.issue
 	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
 	if err != nil {

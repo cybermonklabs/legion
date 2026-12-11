@@ -536,7 +536,9 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		Base: "main", BaseMoved: "f0e1d2",
 		ReviewSeen:   ReviewOrder{ID: 4411, SubmittedAt: updatedAt.Add(-2 * time.Hour)},
 		Mergeability: MergeabilityMergeable,
-		MergeState:   MergeStateClean,
+		// The hold of the merger beside a run again reads back as written (MergeRerun).
+		MergeRerun: &MergeRerun{Head: "b1c2d3", Cause: RerunOwnHead, Stage: MergeRerunMergedUnproven},
+		MergeState: MergeStateClean,
 		// The review requests GitHub holds open, the head's rollup, the null reads of `mergeable`
 		// and the read time of the read that wrote them, read back as written beside the merge state.
 		ReviewsRequested:   new(2),
@@ -1141,6 +1143,7 @@ func samePullRequest(got, want PullRequest) bool {
 		reflect.DeepEqual(got.ConflictRead, want.ConflictRead) && reflect.DeepEqual(got.MergeForward, want.MergeForward) &&
 		reflect.DeepEqual(got.ConflictNotice, want.ConflictNotice) &&
 		reflect.DeepEqual(got.ReviewDecision, want.ReviewDecision) &&
+		reflect.DeepEqual(got.MergeRerun, want.MergeRerun) &&
 		reflect.DeepEqual(got.SettledHeads, want.SettledHeads)
 }
 

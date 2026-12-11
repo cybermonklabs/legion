@@ -23,13 +23,28 @@ import (
 // (noPlanScope). Every function that starts, moves, holds, stops or restarts a step takes one, and
 // its fields are unexported, so no package but workflow can make or change a scope: a bare
 // record.Issue reaches no step, and the one place a run with no plan rows becomes a scope is
-// noPlanScope.
+// noPlanScope. rerun is set on the scope of a step of a task that runs again beside the task's
+// merge (mergeRerunScope) alone: why it runs again and the head it reads up to, which no write of
+// the task's place, standing or hold takes (besideMergeRefusal).
 type TaskScope struct {
 	issue  record.Issue
 	walk   Walk
 	plan   *record.StoredPlan
 	taskID record.TaskID
 	run    record.StepRef
+	rerun  *record.RunRerun
+}
+
+// besideMergeRefusal is the error of what, a write of the place, the standing or the hold of s's
+// task, on the scope of a step of that task that runs again beside its merge (mergeRerunScope): that
+// scope stands the task at the step only for the run's own reads, and the task's stored place stays
+// its merge, the issue's phase merging. Nil for every other scope.
+func besideMergeRefusal(s TaskScope, what string) error {
+	if s.rerun == nil {
+		return nil
+	}
+	return fmt.Errorf("%s of task %s of %s on the scope of its step %d, which runs again beside its merge at head %s: that scope moves, holds and stops nothing",
+		what, s.walk.Task, s.issue.Key, s.walk.Place.Position, s.rerun.Head)
 }
 
 // standing is where s's task stands: for a run with plan rows the phase and the hold its walk's
@@ -91,7 +106,9 @@ func (s TaskScope) stepIsOf(role claim.Role) bool {
 }
 
 // running is the running steps a fresh read of s's issue gives where s's task stands, its hold with
-// it (runningAt over standing), read in tx.
+// it (runningAt over standing), read in tx, with the step of each run of a step of a task that runs
+// again beside that task's merge (record.MergeRerunSteps) among them: its agent works that step, so
+// every reader of an agent's work here (waitForAgent, handOn, agentBusyIn, readRunning) books it.
 func (e *Engine) running(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.RunningStep, error) {
 	at, hold := s.standing()
 	running, err := e.runningAt(ctx, tx, s.issue, at, hold)
@@ -111,17 +128,30 @@ func (e *Engine) running(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.
 			}
 		}
 	}
-	return running, nil
+	return append(running, record.MergeRerunSteps(s.issue, running, runs)...), nil
 }
 
 // workingRoles is the role of each step that works s's issue at p (record.WorkingRoles, over s's
-// standing): each running step there, held or not (record.Issue.RolesAt), and, where s's task
+// standing): each running step there, held or not (record.Issue.RolesAt); the role of each run of a
+// step of a task that runs again beside that task's merge at p (record.MergeRerunSteps, over the
+// issue's open runs, read where a task of the issue stands at its merge); and, where s's task
 // stands stopped at p, the step its stop ended (record.Store.StoppedStep of s's task, read in tx on
 // store), since a stopped task's step is no running step: a late report of it, its claim's failure,
 // an operator's retry of it and a CI settlement each meet that stop rather than a phase another
 // role works.
 func workingRoles(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope, p phase.Phase) ([]claim.Role, error) {
 	roles := s.issue.RolesAt(p)
+	if slices.ContainsFunc(s.issue.Running, func(step record.RunningStep) bool { return step.Place.Kind == record.PlaceMerge }) {
+		runs, err := store.OpenRuns(ctx, tx, []string{s.issue.Key})
+		if err != nil {
+			return nil, err
+		}
+		for _, step := range record.MergeRerunSteps(s.issue, s.issue.Running, runs) {
+			if step.Phase == p && !slices.Contains(roles, step.Role) {
+				roles = append(roles, step.Role)
+			}
+		}
+	}
 	at, hold := s.standing()
 	if record.StandsAtOf(at, hold) != p || !record.HeldForOf(at, hold, record.HoldTaskStopped) {
 		return roles, nil
@@ -617,6 +647,9 @@ func claimRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 // is false: the completion is of no step, and moves no task. A run with no plan rows is its issue.
 // A record key that is no issue key names no claim and keeps no run (recordsSteps, factClaim's ""),
 // so a completion there that names no task is of the running step its role works (Issue.Running).
+// A completion of the claim whose open run runs a step of the task again beside the task's merge
+// (record.MergeRerunRun) is read on that run's own scope (besideMergeScopeOf): the task stands at
+// that step for the completion, at its merge for every write.
 func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -648,7 +681,21 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 		return s, false, nil
 	}
 	s, err = scopeWithRun(ctx, e.store, tx, s)
-	return s, err == nil, err
+	if err != nil {
+		return s, false, err
+	}
+	if standsAtMerge(s) && token != "" {
+		run, ran, err := claimRun(ctx, e.store, tx, issue, token)
+		if err != nil {
+			return s, false, err
+		}
+		if ran {
+			if rs, besides := besideMergeScopeOf(s, run); besides {
+				return rs, true, nil
+			}
+		}
+	}
+	return s, true, nil
 }
 
 // actScope is the scope an owner's call on the act at answers is read on (sign_off and the
@@ -830,6 +877,9 @@ func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskSc
 	if issue == nil {
 		return TaskScope{}, fmt.Errorf("read %s again for task %s: the record holds no such issue", s.issue.Key, s.walk.Task)
 	}
+	if err := besideMergeRefusal(s, "a read again"); err != nil {
+		return TaskScope{}, err
+	}
 	return e.scopeOf(ctx, tx, *issue, s.walk.Task)
 }
 
@@ -947,6 +997,9 @@ func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 // s's task sets that state on s's walk before it calls, and every writer of an own state of the
 // issue sets it on s's issue (moveTask), so the derivation reads what the caller wrote.
 func (e *Engine) putScope(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.Issue, error) {
+	if err := besideMergeRefusal(*s, "the write of the issue"); err != nil {
+		return record.Issue{}, err
+	}
 	at, hold, stored, err := e.tasksStanding(ctx, tx, *s)
 	if err != nil {
 		return record.Issue{}, err
@@ -1086,6 +1139,9 @@ func waitingOwner(issue record.Issue, tasks []Walk) int {
 // (Walk.HoldOriginUnknown), on its row and on the walk. A run with no plan rows has no task row to
 // hold.
 func (e *Engine) holdTask(ctx context.Context, tx pgx.Tx, s *TaskScope, reason record.HoldReason) error {
+	if err := besideMergeRefusal(*s, "the hold"); err != nil {
+		return err
+	}
 	if !s.walk.Stored {
 		return nil
 	}

@@ -598,7 +598,10 @@ func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, runs *factRuns, run run
 // runOverByStanding is runOver's rule of now, run's issue as it stands: it stands in another
 // generation, or the task of run stands at another place on the walk of its run, read on the scope
 // of that task on stored, the plan of run's generation (scopeOrNoPlan), or its tree's root lingers
-// and run is no merge that can still land in that linger.
+// and run is no merge that can still land in that linger. A run of a step of a task that runs
+// again beside the task's merge (record.MergeRerunRun) may stand at a different place from its
+// task until the fact names its end (nameEnd). That place exception bypasses no generation or
+// tree-linger fence: only the run of the merge itself can remain open to let a merge land.
 func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRuns, run runAt, now record.Issue, stored *record.StoredPlan,
 	read issueReader) (bool, error) {
 	if now.Generation != run.generation {
@@ -609,7 +612,13 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 		return true, nil
 	}
 	if step, ok := standingStep(s); !ok || step.place != run.place {
-		return true, nil
+		besides, err := e.besideMergeRunStands(ctx, tx, s, run)
+		if err != nil {
+			return false, err
+		}
+		if _, named := runs.ends[run]; !besides || named {
+			return true, nil
+		}
 	}
 	root := &now
 	if now.Tree != now.Key {
@@ -621,7 +630,7 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	if root == nil || !root.Lingers() {
 		return false, nil
 	}
-	if !s.awaitsMerge() {
+	if run.place.Kind != record.PlaceMerge || !s.awaitsMerge() {
 		return true, nil
 	}
 	canLand, err := e.mergeCanLand(ctx, tx, runs, s.issue, *root)

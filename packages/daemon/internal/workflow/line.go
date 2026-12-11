@@ -438,6 +438,9 @@ func orderRank(p phase.Phase) int {
 // Every other actual move clears the old wait; an unchanged place and state keep it.
 // The issue's own state is derived from all its tasks.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, place record.TaskPlace, state record.TaskState) error {
+	if err := besideMergeRefusal(*s, "the move"); err != nil {
+		return err
+	}
 	issue, w := &s.issue, &s.walk
 	own := ownStateOf(to)
 	if !w.Stored {

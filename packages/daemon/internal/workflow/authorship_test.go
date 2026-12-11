@@ -261,6 +261,50 @@ func TestUnavailableJudgedHeadsStartFreshWithoutAnotherAuthorshipRead(t *testing
 	}
 }
 
+// A candidate that ran no implementation step of the tasks the judged change takes in is no author
+// whatever the heads: the screen of its runs decides before the heads are read, so with the judged
+// heads unavailable the candidate still starts, no read is queued, and its run keeps the not_author
+// decision (dispatch://INFRA-6539/comment/ad93994d-39ae-4fab-9b52-e4e47ba5f1ee: "It reads nothing
+// from GitHub when the step's claim ran no implementation step of the tasks the judged change takes
+// in"). An implemented candidate with unavailable heads is TestUnavailableJudgedHeadsStartFreshWithoutAnotherAuthorshipRead's.
+// One-site control in authorship.go (waitForAuthor):
+// old: if !at.ready && result.Verdict == record.AuthorshipReadNeeded {
+// new: if !at.ready {
+// The claim assertion fails with "a candidate with no implementation run was replaced while its heads were unavailable".
+func TestAnAttesterWithNoImplementationRunStartsWhileItsHeadsAreUnavailable(t *testing.T) {
+	t.Parallel()
+	f := authorGateFixture(t, false)
+	candidate := agentClaim(t, f.issue.Key, "tester")
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `update plan_tasks set passed_head = '' where issue = $1 and generation = 1 and task = 'a'`, f.issue.Key); err != nil {
+			return err
+		}
+		stored, err := f.engine.store.Plan(t.Context(), tx, f.issue.Key, 1)
+		if err != nil {
+			return err
+		}
+		if inputs, ready := stored.CompletionInputs("a", 2, nil); ready || len(inputs) != 0 {
+			t.Fatalf("the fixture supplied judged heads instead of unavailable inputs: %v, %t", inputs, ready)
+		}
+		return nil
+	})
+	startAuthorTestStep(t, f, nil)
+	if reads := authorReadsOf(t, f); len(reads) != 0 {
+		t.Fatalf("a candidate with no implementation run queued the authorship reads %+v", reads)
+	}
+	starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleTester, "a")
+	run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "a", claim.RoleTester)
+	if len(starts) != 1 || startClaim(t, f.issue.Key, starts[0]) != candidate || run.Claim != candidate {
+		t.Fatalf("a candidate with no implementation run was replaced while its heads were unavailable: starts %+v, run %+v", starts, run)
+	}
+	if run.Author == nil || run.Author.Verdict != record.AuthorshipNotAuthor || run.Author.Candidate != candidate || run.Author.Reason == "" {
+		t.Fatalf("the candidate's run did not keep its not_author decision: %+v", run.Author)
+	}
+	if task := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; task.StepWait != record.StepWaitNone || task.AuthorDecision != nil {
+		t.Fatalf("the candidate's start left its authorship wait or hand-off: %+v", task)
+	}
+}
+
 // One-site control in authorship.go:
 // old: Attempt: s.walk.JoinAttempt, Candidate: candidate, Fence: fence}
 // new: Attempt: s.walk.JoinAttempt, Candidate: candidate, Fence: "unchanging-fence"}
