@@ -206,8 +206,8 @@ func counter(o map[string]json.RawMessage, name string) (n float64, found bool, 
 // ExplainEnvelopeIn measures the actual prepared SQL and bindings on tx. mode is
 // force_custom_plan, force_generic_plan or auto. serialize is none, text or
 // binary. Five warmups distinguish warmed auto behavior from a fresh preparation;
-// they materialize the full payload, use the same prepared name, and are reported
-// separately. Warmups execute the statement, so use them only on read-only SQL.
+// they materialize the full payload on the same prepared name. Each warmup is
+// rolled back to a savepoint before the measured execution, including for DML.
 func ExplainEnvelopeIn(t testing.TB, ctx context.Context, tx pgx.Tx, statement Statement, mode, serialize string, warmups int) Envelope {
 	t.Helper()
 	if mode != "force_custom_plan" && mode != "force_generic_plan" && mode != "auto" {

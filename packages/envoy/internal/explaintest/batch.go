@@ -182,6 +182,12 @@ func explainExecutedEnvelope(t testing.TB, ctx context.Context, tx pgx.Tx, state
 		execute += "(" + strings.Join(literals, ", ") + ")"
 	}
 	for range warmups {
+		// Keep the prepared statement's execution history, but restore the
+		// rows before every execution. Repeating a conditional UPDATE without
+		// this would warm its first write and then measure a zero-row no-op.
+		if _, err := tx.Exec(ctx, "savepoint explaintest_warmup"); err != nil {
+			return nil, fmt.Errorf("begin prepared warmup savepoint: %w", err)
+		}
 		rows, err := tx.Query(ctx, execute)
 		if err != nil {
 			return nil, fmt.Errorf("warm the prepared statement under %s: %w", mode, err)
@@ -194,6 +200,12 @@ func explainExecutedEnvelope(t testing.TB, ctx context.Context, tx pgx.Tx, state
 		}
 		if err := rows.Err(); err != nil {
 			return nil, fmt.Errorf("warm the prepared statement under %s: %w", mode, err)
+		}
+		if _, err := tx.Exec(ctx, "rollback to savepoint explaintest_warmup"); err != nil {
+			return nil, fmt.Errorf("roll back the prepared warmup: %w", err)
+		}
+		if _, err := tx.Exec(ctx, "release savepoint explaintest_warmup"); err != nil {
+			return nil, fmt.Errorf("release the prepared warmup savepoint: %w", err)
 		}
 	}
 	rows, err := tx.Query(ctx, "explain ("+options+", format "+format+") "+execute)
