@@ -31,17 +31,6 @@ import (
 // session for that session alone, and a person, with the `person` scope, for any session. An ask's
 // thread is the ask's, so a comment in one is refused 409 ASK_THREAD, naming the ask its followers
 // route serves.
-//
-// Who follows a thread is read by GET /comments/{id}/followers, which both versions serve
-// (listCommentThreadFollowers): every session a person's later reply there reaches by the thread
-// itself, and, while the comment's issue has no route and no session claimant, every session the
-// issue's spec credits, which is the outbox's rule read through the same statements
-// (threadreach). The list names four ways to follow: explicit, writer, document and spec
-// (threadreach.HowExplicit, HowWriter, HowDocument, HowSpec). It does not model the rest of
-// delivery: for a person's comment on an issue a session claims, delivery skips a session the
-// thread's document alone credits (the outbox's takesClaimantRoute), which the list still names;
-// and the issue's claim holder, its route holder and a mentioned session are reached by their own
-// rules and are not listed.
 
 // PUT /api/v1/comments/{id}/followers/{session_id}
 func (s *server) followCommentThread(w http.ResponseWriter, r *http.Request) {
@@ -301,7 +290,7 @@ func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		writeThreadRootless(w, r, id)
 		return
 	}
-	followers, err := readCommentThreadFollowers(ctx, pool, id, root)
+	followers, err := readCommentThreadFollowers(ctx, pool, root)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -309,10 +298,12 @@ func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 	WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
 }
 
-// commentIssueReachQuery reads the issue the comment $1 is on, that issue's route and its session
-// claimant (threadreach.IssueSessionClaimantSQL): what threadreach.ReachesSpecCredits decides from,
-// as the outbox's batch read gives it a comment event's issue. A comment on a project document is
-// on no issue and has no row.
+// commentIssueReachQuery reads the issue the thread rooted at $1 is on, that issue's route and its
+// session claimant (threadreach.IssueSessionClaimantSQL): what threadreach.ReachesSpecCredits
+// decides from, as the outbox's batch read gives it a comment event's issue. Every comment of a
+// thread is on its root's issue, since a reply is held to its parent's owner (loadOwnedComment),
+// so the root answers for any comment of the thread. A thread on a project document is on no issue
+// and has no row.
 const commentIssueReachQuery = `
 	select i.key, i.route, ` + threadreach.IssueSessionClaimantSQL + `
 	from comments c
@@ -320,16 +311,16 @@ const commentIssueReachQuery = `
 	where c.id = $1
 `
 
-// readCommentThreadFollowers reads the followers of the thread rooted at root, of which commentID
-// is a comment: the rows of threadreach.RecipientsQuery in its order; then, where commentID's issue
-// has no route and no session claimant (commentIssueReachQuery, threadreach.ReachesSpecCredits),
-// the sessions the issue's spec credits that those rows do not name (specCredits); less the
-// sessions of threadreach.LeavesQuery, spec credits included, as the outbox leaves them out
-// (threadLeave); then the stored title of each (delivery.ResolveSessionTitles). Each session is
-// listed once, by the first way that names it. The thread's recipients, its leaves and its issue's
-// reach go in one batch; the spec's read follows it, since its issue and whether it runs at all are
-// the batch's answer. It answers an empty list, never nil, for a thread nobody follows.
-func readCommentThreadFollowers(ctx context.Context, q queryer, commentID, root string) ([]commentThreadFollower, error) {
+// readCommentThreadFollowers reads the followers of the thread rooted at root: the rows of
+// threadreach.RecipientsQuery in its order; then, where the thread's issue has no route and no
+// session claimant (commentIssueReachQuery, threadreach.ReachesSpecCredits), the sessions the
+// issue's spec credits that those rows do not name (specCredits); less the sessions of
+// threadreach.LeavesQuery, spec credits included, as the outbox leaves them out (threadLeave);
+// then the stored title of each (delivery.ResolveSessionTitles). Each session is listed once, by
+// the first way that names it. The thread's recipients, its leaves and its issue's reach go in one
+// batch, each read from root; the spec's read follows it, since its issue and whether it runs at
+// all are the batch's answer. It answers an empty list, never nil, for a thread nobody follows.
+func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]commentThreadFollower, error) {
 	followers := []commentThreadFollower{}
 	left := map[string]bool{}
 	var issueKey, claimant string
@@ -352,7 +343,7 @@ func readCommentThreadFollowers(ctx context.Context, q queryer, commentID, root 
 		})
 		return err
 	})
-	batch.Queue(commentIssueReachQuery, commentID).QueryRow(func(row pgx.Row) error {
+	batch.Queue(commentIssueReachQuery, root).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(&issueKey, &route, &claimant); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}

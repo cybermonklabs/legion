@@ -281,14 +281,7 @@ func TestTheThreadFollowersReadListsEachSessionTheThreadReachesToTheSharedToken(
 	t.Parallel()
 	f := newAnswersFixture(t)
 	const editor = "session-editor"
-	edited := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/artifacts/spec/edits", map[string]any{
-		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A line the editor wrote."}},
-		"summary": "The editor's line",
-		"actor":   claimActorBody(editor, "The editor"),
-	})
-	if edited.Code != http.StatusOK {
-		t.Fatalf("%s writes a version of %s's spec: status=%d body=%s", editor, f.issue, edited.Code, edited.Body.String())
-	}
+	f.credit(t, claimActorBody(editor, "The editor"))
 	root := f.comment(t, map[string]any{
 		"body": "Is this the spec we ship?", "anchor": map[string]any{"artifact": "spec", "quote": "The issue's spec."},
 	}, "alice")
@@ -385,20 +378,6 @@ func TestTheThreadFollowersReadRefusesAnAsksThreadAMissingCommentAndAProjectTheC
 // specSession is a session the spec tests credit through the fixture issue's spec alone.
 const specSession = "session-spec"
 
-// creditTitled writes a version of the fixture issue's spec as session, stamping title, so the
-// issue's spec credits session and the session's stored title is title.
-func (f *answersFixture) creditTitled(t *testing.T, session, title string) {
-	t.Helper()
-	response := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/artifacts/spec/edits", map[string]any{
-		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A line " + session + " wrote."}},
-		"summary": session + "'s line",
-		"actor":   claimActorBody(session, title),
-	})
-	if response.Code != http.StatusOK {
-		t.Fatalf("%s writes a version of %s's spec: status=%d body=%s", session, f.issue, response.Code, response.Body.String())
-	}
-}
-
 // requireThreadFollowers fails t unless both versions list exactly want as the followers of the
 // thread of commentID; when says at which step of the test.
 func (f *answersFixture) requireThreadFollowers(t *testing.T, commentID, when string, want []commentThreadFollower) {
@@ -417,7 +396,7 @@ func (f *answersFixture) requireThreadFollowers(t *testing.T, commentID, when st
 func TestTheThreadFollowersReadListsASessionOnlyTheIssuesSpecCreditsUntilItLeaves(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
-	f.creditTitled(t, specSession, "The spec writer")
+	f.credit(t, claimActorBody(specSession, "The spec writer"))
 	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
 	reply := f.comment(t, map[string]any{"body": "Friday?", "reply_to": root}, "bob")
 
@@ -436,7 +415,7 @@ func TestTheThreadFollowersReadListsASessionOnlyTheIssuesSpecCreditsUntilItLeave
 func TestTheThreadFollowersReadListsNoSpecSessionOnceASessionClaimsTheIssue(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
-	f.creditTitled(t, specSession, "The spec writer")
+	f.credit(t, claimActorBody(specSession, "The spec writer"))
 	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
 	f.requireThreadFollowers(t, root, "before the claim", []commentThreadFollower{
 		{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec},
@@ -463,7 +442,7 @@ func TestTheThreadFollowersReadListsNoSpecSessionOnceASessionClaimsTheIssue(t *t
 func TestTheThreadFollowersReadListsNoSpecSessionOnARoutedIssue(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
-	f.creditTitled(t, specSession, "The spec writer")
+	f.credit(t, claimActorBody(specSession, "The spec writer"))
 	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
 	f.requireThreadFollowers(t, root, "before the route", []commentThreadFollower{
 		{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec},
@@ -479,8 +458,8 @@ func TestTheThreadFollowersReadListsNoSpecSessionOnARoutedIssue(t *testing.T) {
 func TestTheThreadFollowersReadListsAWriterTheSpecAlsoCreditsOnceAsAWriter(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
-	f.creditTitled(t, answersSession, "The writer")
-	f.creditTitled(t, specSession, "The spec writer")
+	f.credit(t, claimActorBody(answersSession, "The writer"))
+	f.credit(t, claimActorBody(specSession, "The spec writer"))
 	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
 	replied := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{
 		"body": "Friday.", "reply_to": root, "actor": claimActorBody(answersSession, "The writer"),

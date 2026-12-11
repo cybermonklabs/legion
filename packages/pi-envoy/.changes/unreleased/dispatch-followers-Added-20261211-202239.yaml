@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The bundled `dispatch` command gets `dispatch followers --comment <id>`, which lists the sessions
+  a later reply in that comment's thread reaches, each with how it follows: `explicit`, `writer`,
+  `document` or, while the issue has no route and no session claimant, `spec`; and
+  `dispatch followers --issue <KEY>`, which lists the sessions subscribed to the issue. It writes
+  nothing to Dispatch, and needs a Dispatch that serves `GET /api/v1/comments/{id}/followers`.
+time: 2026-12-11T20:22:39Z
+custom:
+  Issue: dispatch-followers
