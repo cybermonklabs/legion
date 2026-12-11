@@ -396,7 +396,6 @@ func TestTheReadyOfAClaimOfAnotherProjectsIssueQueuesNoRolePublication(t *testin
 
 // The boot publishes role-holding live claims and recent retired claims whose trees remain shown.
 // A recent retired claim without an issue record is excluded; a lingering tree remains included.
-// See dispatch://INFRA-8885/spec#b-r-claim-reads and dispatch://INFRA-8885/artifact/verification-md#b-c-claim-index.
 func TestBootQueuesEveryRecentIssue(t *testing.T) {
 	t.Parallel()
 	r := newRoleHoldersRig(t)
