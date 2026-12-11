@@ -603,7 +603,7 @@ claude_startup=client_ready
 if [ "$control" = seedless ]; then
   claude_flags+=(--startup-stage transport-initialized)
   claude_transport_initialized() {
-    grep -q '"transportInitialized":true' "${client_out[claude]}" 2>/dev/null
+    grep -q '"transportInitialized":true' "${client_out[$1]}" 2>/dev/null
   }
   claude_startup=claude_transport_initialized
 fi

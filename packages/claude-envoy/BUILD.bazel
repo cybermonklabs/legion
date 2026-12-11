@@ -198,13 +198,19 @@ filegroup(
 # reach across the package (src/ imports hooks/ and codex/package.json), so the package's files
 # but its tests and build outputs, and the workspace packages they import.
 # //packages/pi-envoy:smoke_role_takeover spawns it as a `claude` process's channel.
-# //packages/pi-envoy:bun_test reads it during the retention regression's real smoke preflight.
 filegroup(
     name = "channel_server",
     srcs = _PACKAGE + [
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",
     ],
+    visibility = ["//packages/pi-envoy:__pkg__"],
+)
+
+# //packages/pi-envoy:bun_test's retention regression checks this entry file's readability in the
+# real smoke preflight, then exits at trap installation without running the server.
+exports_files(
+    ["bin/envoy-channel.ts"],
     visibility = ["//packages/pi-envoy:__pkg__"],
 )
 
