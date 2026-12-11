@@ -60,7 +60,7 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	ownerCall := model.arm("Prove the first message.", map[string]any{"op": "handoff_complete", "summary": "Implemented and pushed the change."}, true)
 	defer ownerCall.release()
 	message := "UNASSIGNED-COMPLETION-" + issue
-	testerCall := model.arm(message, map[string]any{"op": "handoff_complete", "summary": "Testing is complete."}, true)
+	testerCall := model.arm(message, map[string]any{"op": "handoff_complete", "summary": "Testing is complete.", "verdict": "pass"}, true)
 	defer testerCall.release()
 	implementer, tester := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester)
 	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Prove the first message."})
@@ -93,6 +93,10 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	if !found || future.Session == "" {
 		t.Fatal("the tester has no session")
 	}
+	beforeFacts := firstMessageCompletionFacts(t, r, issue)
+	if beforeFacts != 0 {
+		t.Fatalf("the fixture already has %d completion facts, want none", beforeFacts)
+	}
 	completion.writeRecord(future.Session, "test")
 	testerCall.release()
 	answer := testerCall.awaitResult(t, 3*time.Minute)
@@ -102,6 +106,9 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	if got := r.issue(issue).Phase; got != phase.Implementing {
 		t.Fatalf("future tester advanced %s to %s", issue, got)
 	}
+	if got := firstMessageCompletionFacts(t, r, issue); got != beforeFacts {
+		t.Fatalf("future tester changed completion facts from %d to %d; want no fact", beforeFacts, got)
+	}
 	completion.writeRecord(owner.Session, "implement")
 	ownerCall.release()
 	answer = ownerCall.awaitResult(t, 3*time.Minute)
@@ -109,4 +116,17 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 		t.Fatalf("the implementer's completion was refused: %s", answer.text)
 	}
 	r.await("the real implementer completion to open testing", 3*time.Minute, func() bool { return r.issue(issue).Phase == phase.Testing })
+	if got := firstMessageCompletionFacts(t, r, issue); got != beforeFacts+1 {
+		t.Fatalf("the implementer's accepted completion left %d facts, want %d", got, beforeFacts+1)
+	}
+}
+
+func firstMessageCompletionFacts(t *testing.T, r *rig, issue string) int {
+	t.Helper()
+	var count int
+	if err := r.st.Pool().QueryRow(testwait.Context(t),
+		"select count(*) from processed_events where source = 'api' and event_id like $1", "handoff:"+issue+":%").Scan(&count); err != nil {
+		t.Fatalf("read completion facts for %s: %v", issue, err)
+	}
+	return count
 }
