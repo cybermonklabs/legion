@@ -98,8 +98,11 @@
 # `not run at this head: <job> (reached by the tool, held back on a pull request; <queue_runs>)`.
 # Names come from `changes.outputs.held_names`, rendered from the called workflow's job names
 # and matrix values, also inside a mixed caller that succeeded. The job summary lists those lines
-# apart from the callers that ran and passed, and one notice annotation carries the same lines
-# onto the pull request's checks.
+# apart from the callers that ran and passed, and notice annotations carry the same lines onto
+# the pull request's checks, each notice as many whole lines as GitHub keeps of an annotation's
+# message, which it cuts at 4,096 characters. Actions keeps at most ten notices a step, so lines
+# that need more get nine notices and a tenth that counts the lines those nine leave out and
+# points to the job summary and the step's log, which list every line.
 # A run that held nothing back writes no summary and no notice.
 #
 # Run from anywhere:
@@ -259,11 +262,43 @@ if [ "${#not_run[@]}" -gt 0 ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "**Ran and passed at this head:** $passed_text"
   } >>"$GITHUB_STEP_SUMMARY"
 fi
-# The same jobs as one notice annotation (the header says why). One annotation for all of them:
-# Actions keeps at most ten notices a step. %0A is a workflow command's newline.
+# The same lines as notice annotations (the header says why), in order, each notice as many
+# whole lines as fit in 4,096 characters, the most of an annotation's message GitHub keeps; it
+# cuts the rest. %0A is a workflow command's newline and one character of the message, and no
+# %0A follows a notice's last line. Lines that fit in one notice get exactly one, under the bare
+# title, and more notices number theirs "(i of n)". Actions keeps at most ten notices a step, so
+# lines that need more than ten get nine notices and a tenth that counts the lines left out and
+# points to the job summary and this step's log, which list all of them. A line longer than
+# 4,096 characters gets a notice of its own, which GitHub cuts. `starts` holds the index in
+# not_run of each notice's first line.
 if [ "${#not_run[@]}" -gt 0 ]; then
-  notice=$(printf '%s%%0A' "${not_run[@]}")
-  echo "::notice title=ci-ok did not run every job the tool reached at this head::${notice%\%0A}"
+  title='ci-ok did not run every job the tool reached at this head'
+  messages=()
+  starts=()
+  length=0
+  for i in "${!not_run[@]}"; do
+    line=${not_run[i]}
+    if [ "${#messages[@]}" -gt 0 ] && [ $((length + 1 + ${#line})) -le 4096 ]; then
+      messages[-1]+="%0A$line"
+      length=$((length + 1 + ${#line}))
+    else
+      messages+=("$line")
+      starts+=("$i")
+      length=${#line}
+    fi
+  done
+  if [ "${#messages[@]}" -gt 10 ]; then
+    left_out="These notices leave out $((${#not_run[@]} - starts[9])) of the ${#not_run[@]} callers, jobs"
+    left_out+=" and legs not run at this head; the job summary and this step's log list every one of them."
+    messages=("${messages[@]:0:9}" "$left_out")
+  fi
+  if [ "${#messages[@]}" -eq 1 ]; then
+    echo "::notice title=$title::${messages[0]}"
+  else
+    for i in "${!messages[@]}"; do
+      echo "::notice title=$title ($((i + 1)) of ${#messages[@]})::${messages[i]}"
+    done
+  fi
 fi
 
 if [ "${#errors[@]}" -gt 0 ]; then
