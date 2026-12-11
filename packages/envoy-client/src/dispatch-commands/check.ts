@@ -681,7 +681,7 @@ export async function resolveOwnerArguments(
   // `dispatch followers --comment` names a thread, which Dispatch reads by the comment alone, so
   // the call has no issue to own it. LEGION_ISSUE must not fill an issue in here: beside the
   // comment it would make a call that names both, which the contract refuses.
-  if (tool === "dispatch_followers" && typeof args.comment === "string") {
+  if (tool === "dispatch_followers" && typeof args["comment"] === "string") {
     return { args, ref, owner: null };
   }
   // A retraction names one stored result by its id, and the server reads that result's issue for

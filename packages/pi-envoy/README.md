@@ -800,9 +800,15 @@ the thread's document or of the issue's spec. After it, a reply that mentions th
 reaches it, and the session's next comment in the thread rejoins it, as does
 `dispatch follow --comment <id>`. The session that holds the issue's claim keeps getting every
 reply until it releases the claim (`dispatch claim --release`), and a session the issue is routed
-to keeps getting them while the route names it. `dispatch followers --comment <id>` lists the
-sessions a thread's later replies reach that way, each with how it follows the thread (`writer`,
-`document` or `explicit`), and no longer lists one after its `dispatch unfollow --comment`;
+to keeps getting them while the route names it. `dispatch followers --comment <id>` lists each
+session that followed the thread with `dispatch follow --comment` (`explicit`), wrote a comment in
+it (`writer`), or is credited by the thread's document (`document`) or, while the issue has no
+route and no session claimant, by the issue's spec (`spec`), each once, under the first of these
+that names it. It does not list a session whose leave stands (`dispatch unfollow --comment`, and
+nothing written in the thread since). The claim holder, the route holder and a session a reply
+mentions are reached by their own rules and are not listed, and on an issue a session claims, a
+session the thread's document alone credits is still listed as `document`, though a person's
+comment does not reach it.
 `dispatch followers --issue <KEY>` lists the sessions subscribed to an issue.
 Whole-issue or whole-document subscription is the model's own `envoy_subscribe` of the topic a
 write result names (`notifications.dispatch.issue.<PROJECT>.<KEY>.>` or

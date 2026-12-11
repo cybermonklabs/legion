@@ -3479,9 +3479,11 @@ export class DispatchClient {
   }
 
   /** `GET /api/v1/comments/{id}/followers`: the sessions a person's later reply in the thread
-   *  `id` is in reaches by the thread itself, each with how it follows the thread and the newest
-   *  title it stamped, less each session whose leave of the thread stands. Any comment of the
-   *  thread names it, by its whole id; a comment in an ask's thread is refused `409 ASK_THREAD`. */
+   *  `id` is in reaches, as a writer, an explicit follower, a credit of the thread's document or,
+   *  while the comment's issue has no route and no session claimant, a credit of the issue's spec,
+   *  each with that way and the newest title it stamped, less each session whose leave of the
+   *  thread stands. Any comment of the thread names it, by its whole id; a comment in an ask's
+   *  thread is refused `409 ASK_THREAD`. */
   async listCommentThreadFollowers(id: string): Promise<CommentThreadFollowers> {
     return this.#json("GET", ["api", "v1", "comments", id, "followers"]);
   }

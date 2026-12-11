@@ -3,6 +3,7 @@ import type { CommentThreadFollower, Subscriber } from "@legion/contracts";
 import { type FakeDispatchFetch, fakeDispatchFetch } from "../../test/fake-dispatch";
 import { bearerCredential } from "../bearer";
 import { executeDispatchTool } from "../dispatch-execute";
+import { messageFor } from "../errors";
 
 // `dispatch followers`: with `--comment`, the sessions that follow the thread that comment is in,
 // as Dispatch's `GET /api/v1/comments/{id}/followers` lists them, one line each with how the
@@ -35,6 +36,14 @@ const writer: CommentThreadFollower = {
 
 /** A session that followed the thread with `dispatch follow --comment` and stamped no title. */
 const follower: CommentThreadFollower = { session_id: "ses-follower", title: "", how: "explicit" };
+
+/** A session the spec of the comment's issue credits, which Dispatch lists while that issue has no
+ *  route and no session claimant. */
+const specWriter: CommentThreadFollower = {
+  session_id: "ses-spec",
+  title: "Write the retry spec",
+  how: "spec",
+};
 
 /** A live session subscribed to LEG-1's topics, as Dispatch reads it from the listener. */
 const subscriber: Subscriber = {
@@ -113,6 +122,37 @@ describe("dispatch followers --comment", () => {
     const result = await runFollowers(dispatch, { comment: COMMENT });
 
     expect(result.text).toBe(`Thread of comment ${COMMENT}: 0 followers`);
+  });
+
+  test("a session the issue's spec credits prints spec as its how", async () => {
+    const dispatch = fakeDispatchFetch({
+      routes: { [THREAD_FOLLOWERS]: { followers: [writer, specWriter] } },
+    });
+
+    const result = await runFollowers(dispatch, { comment: COMMENT });
+
+    expect(result.text).toBe(
+      [
+        `Thread of comment ${COMMENT}: 2 followers`,
+        "ses-writer writer Implement the retry",
+        "ses-spec spec Write the retry spec",
+      ].join("\n")
+    );
+  });
+
+  test("a comment Dispatch does not hold prints Dispatch's own refusal, which names the id", async () => {
+    const dispatch = fakeDispatchFetch({
+      handler: () =>
+        Response.json(
+          { code: "COMMENT_NOT_FOUND", error: `no comment has the id ${COMMENT}` },
+          { status: 404 }
+        ),
+    });
+
+    const error = await runFollowers(dispatch, { comment: COMMENT }).catch((e: unknown) => e);
+
+    expect(requests(dispatch)).toEqual([`GET ${THREAD_FOLLOWERS}`]);
+    expect(messageFor(error)).toBe(`COMMENT_NOT_FOUND: no comment has the id ${COMMENT}`);
   });
 
   test.each([

@@ -239,15 +239,16 @@ export function unfollowCommand(context: CommandContext): Promise<DispatchToolRe
 }
 
 /**
- * `dispatch followers`: with `comment`, the sessions a person's later reply in the thread that
- * comment is in reaches by the thread itself, each with how it follows the thread; with `issue`,
- * the sessions whose Envoy subscriptions deliver the issue's events, each with the state the
- * listener holds for it. Each prints a summary line, then one line per session, the title last
+ * `dispatch followers`: with `comment`, the sessions Dispatch lists as reached by a person's later
+ * reply in the thread that comment is in, each with how (explicit, writer, document or spec); with
+ * `issue`, the sessions whose Envoy subscriptions deliver the issue's events, each with the state
+ * the listener holds for it. Each prints a summary line, then one line per session, the title last
  * since it can hold spaces and a field with no value as `-`. Any comment of the thread names it,
  * resolved to its whole id first (`threadCommentId`), so the line names the id the read used. The
- * contract refused a call that names both or neither, `resolveOwnerArguments` left a call by
- * comment without an issue, and `argumentProblems` refused a comment value that is no comment id
- * or comment reference.
+ * read's refusal of a comment it does not hold, `404 COMMENT_NOT_FOUND`, names that id itself, so
+ * it passes as it came. The contract refused a call that names both or neither,
+ * `resolveOwnerArguments` left a call by comment without an issue, and `argumentProblems` refused
+ * a comment value that is no comment id or comment reference.
  */
 export async function followersCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, input, issue } = context;
@@ -267,9 +268,7 @@ export async function followersCommand(context: CommandContext): Promise<Dispatc
     };
   }
   const id = await threadCommentId(input.tool, reference, client);
-  const { followers } = await client.listCommentThreadFollowers(id).catch((error: unknown) => {
-    throw refuseMissingPost(error, { kind: "comment", id });
-  });
+  const { followers } = await client.listCommentThreadFollowers(id);
   return {
     text: [
       `Thread of comment ${id}: ${followers.length} followers`,

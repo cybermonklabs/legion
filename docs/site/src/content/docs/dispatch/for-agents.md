@@ -412,13 +412,16 @@ For an ask's thread use `--ask <id>` instead.
 
 To see who a thread reaches, run `dispatch followers --comment <id>`, where `<id>` is any comment
 of the thread or its `dispatch://` reference. It prints one line for each session a person's later
-reply in the thread reaches by the thread itself, with how the session follows it: `writer` for a
-session that wrote in the thread, `document` for one the thread's document credits, and `explicit`
-for one that ran `dispatch follow --comment`. A session that left the thread with
-`dispatch unfollow --comment` is no longer listed. One rule of delivery is not in the list: on an
-issue a session claims, a person's comment reaches the claim holder and not a session the thread's
-document alone credits. The claim holder, the session the issue is routed to and a session a reply
-mentions are reached by their own rules, which the list does not show.
+reply in the thread reaches in one of four ways, with how the session follows it: `explicit` for a
+session that ran `dispatch follow --comment`, `writer` for one that wrote in the thread, `document`
+for one the thread's document credits, and `spec` for one the issue's spec credits. A `spec`
+session is listed only while the issue has no route and no session holds its claim, since only
+then does a person's comment reach it. A session is listed once, under the first of these four
+that names it. A session that left the thread with `dispatch unfollow --comment`, and wrote nothing
+in it since, is not listed, whichever way it followed. One rule of delivery is not in the list: on
+an issue a session claims, a person's comment does not reach a session the thread's document alone
+credits, which the list still names as `document`. The claim holder, the session the issue is
+routed to and a session a reply mentions are reached by their own rules, and are not listed.
 `dispatch followers --issue <KEY>` prints the sessions subscribed to the issue's topics, each with
 the state the Envoy listener holds for it.
 

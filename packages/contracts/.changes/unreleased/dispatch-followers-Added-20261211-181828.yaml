@@ -1,10 +1,14 @@
 kind: Added
 body: |-
   The `dispatch_followers` spec, `dispatch followers`: with `comment`, the sessions a person's
-  later reply in that comment's thread reaches by the thread itself, each with how it follows the
-  thread (`writer`, `document` or `explicit`); with `issue`, the sessions subscribed to the issue.
-  It takes exactly one of the two. Its Go entry follows `dispatch_unfollow`'s in the generated
-  catalogue.
+  later reply in that comment's thread reaches, each with how: `explicit` (followed with
+  `dispatch follow --comment`), `writer` (wrote a comment in the thread), `document` (the thread's
+  document credits it) or `spec` (the issue's spec credits it, listed only while the issue has no
+  route and no session claimant). A session is listed once, under the first of these that names
+  it, and not at all while its leave of the thread stands. The issue's claim holder, its route
+  holder and a session a reply mentions are reached by their own rules and are not listed. With
+  `issue`, the sessions subscribed to the issue. It takes exactly one of the two. Its Go entry
+  follows `dispatch_unfollow`'s in the generated catalogue.
 time: 2026-12-11T18:18:28Z
 custom:
   Issue: dispatch-followers
