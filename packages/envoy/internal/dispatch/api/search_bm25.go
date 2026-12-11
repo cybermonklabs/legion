@@ -99,7 +99,7 @@ func searchBM25ReadParams(window searchWindow) searchBM25Params {
 	if window == searchUntil {
 		p.until, p.seen = 7, 8
 	}
-	p.viewer = p.seen + 2
+	p.viewer = p.seen + 1
 	return p
 }
 
@@ -127,77 +127,40 @@ func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchB
 // projectless ask or comment. Missing and deleted items cannot consume a rank or count.
 // Each correlated probe ends in OFFSET 0 to hold it to the item-key lookup instead
 // of letting the planner turn it into a whole-table hashed scan.
+//
+// On 2026-12-11, EXPLAIN (ANALYZE, BUFFERS) measured 72f062dd5b4321994405ed8f590f9643c977e7df
+// with the then-uncommitted review fixes on a 701,617-row production-shaped copy, of which 301,928
+// rows matched "spec". PostgreSQL 18.6 had compression off and JIT off as the pool sets it.
+// It compared this filter with an indexed project-label filter (which cannot replace the
+// live-owner check). The warm execution-time ranges below are five runs, fastest first, in
+// milliseconds, owner filter / label filter:
+//
+//	                      one project                 two projects
+//	read "spec"           637.975–694.929 / 613.782–690.653   567.712–716.308 / 571.803–1057.018
+//	read "dispatch"       734.427–861.799 / 646.902–684.691   696.862–1154.921 / 641.233–663.952
+//	count "spec"           42.217–56.344 / 39.510–101.759      39.090–45.774 / 35.333–35.895
+//	count "dispatch"       46.446–60.451 / 40.713–45.197       44.295–47.635 / 38.312–46.331
+//
+// The count was run as its standalone capped subquery. These compare plans, not isolated probe
+// time; the read answered the same number of rows under each plan.
 func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
-	project := func(expr string) string {
-		return projects.of(expr) + " and " + searchPlanNeutral(access.ProjectClause(expr, viewer))
-	}
-	owned := func(expr, session string) string {
-		return projects.of(expr) + " and " + searchPlanNeutral(access.OwnedRowClause(expr, session, viewer))
-	}
 	return `(case s.kind
-	  when 'issue' then exists (select from issues i where i.key = s.id and ` + project("i.project_key") + ` offset 0)
+	  when 'issue' then exists (select from issues i where i.key = s.id and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)
 	  when 'document' then exists (select from artifacts a
 	    join projects p on p.key = a.project_key
 	    join document_search d on d.artifact_id = a.id
-	    join artifact_versions v on v.artifact_id = a.id and v.number = d.number
-	    where a.id = ` + store.CastableUUID("s.id") + ` and a.kind = 'doc' and ` + project("a.project_key") + ` offset 0)
+	    where a.id = ` + store.CastableUUID("s.id") + ` and a.kind = 'doc' and ` + projects.ofReadableBy("a.project_key", viewer) + ` offset 0)
 	  when 'comment' then exists (select from comments c
 	    left join issues i on i.key = c.issue_key
 	    left join artifacts a on a.id = c.artifact_id
-	    where c.id = ` + store.CastableUUID("s.id") + ` and c.deleted_at is null and ` + owned("coalesce(i.project_key, a.project_key)", "a.session_id") + ` offset 0)
+	    where c.id = ` + store.CastableUUID("s.id") + ` and c.deleted_at is null and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)
 	  when 'ask' then exists (select from asks k
 	    left join issues i on i.key = k.issue_key
 	    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-	    where k.id = ` + store.CastableUUID("s.id") + ` and ` + owned("coalesce(i.project_key, a.project_key)", "a.session_id") + ` offset 0)
+	    where k.id = ` + store.CastableUUID("s.id") + ` and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)
 	  when 'message' then exists (select from messages m join issues i on i.key = m.issue_key
-	    where m.id = ` + store.CastableUUID("s.id") + ` and m.deleted_at is null and ` + project("i.project_key") + ` offset 0)
+	    where m.id = ` + store.CastableUUID("s.id") + ` and m.deleted_at is null and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)
 	  else false end)`
-}
-
-// searchBM25PostStands keeps out the search_items row of a comment or a message a delete has
-// marked, for each of the two kinds kinds asks for (kinds is the set left out): the post's own
-// row, read by its primary key, must stand with no deleted_at. A delete clears the post's body and
-// stamps deleted_at in its own transaction and leaves the post's search_items row to the search
-// items worker, which rewrites it a tick after the delete commits, and the row stands after that
-// with the cleared body's empty vector. No search of the present answers or counts a deleted post
-// once its delete commits, as a search at a cut answers none (searchAsOfBoundedPosts).
-// The count and newest-list probes retain the planner shape measured below; the shared
-// owner filter also checks standing posts in every scan before its limit.
-//
-// A post whose row is gone, which the worker has not removed yet, is left out too, as the arms
-// leave it out. The probe asks whether the standing row's id is there (`is not null`), not
-// whether its deleted_at is missing (`is null`), for the planner's sake: Postgres has no
-// statistics of a subquery's value, and takes a test of it for null to hold for a small share of
-// rows and a test for not null for nearly every row. The count of the keyword and meaning
-// statements stops at searchTotalCap matches, so a probe asked as `is null` has the count's scan
-// estimated to keep few of its rows and so to read far before it stops. That estimate can put
-// the statement's custom plan past its generic plan, which a statement pgx prepares (it keeps
-// each one a connection runs) then runs from its sixth run on, and whose count reads the GIN
-// index for a negation whole. Asked as `is not null`, the probe leaves the estimate as it is
-// (TestTheDeletedPostProbeLeavesTheCountsEstimateAsItIs, which gives what the other form cost).
-//
-// The probe reads the post's row through the table's primary key. The index of deleted posts
-// (comments_deleted, messages_deleted), which the read at a cut probes, holds no heap fetch, but a
-// probe naming `deleted_at is not null` let the planner read that partial index whole instead of
-// by the id on a database holding few deleted posts
-// (TestEverySearchStatementReadsEachGrowingTableThroughAnIndex), and a read of the whole index for
-// each row grows with every post ever deleted. The probe is guarded by the row's kind, so a row of
-// another kind reads no post table, and it reads the post's id from the row's as a comment's and a
-// message's id is written there, a uuid's canonical spelling (store.CanonicalUUID).
-func searchBM25PostStands(kinds searchKinds) string {
-	var stands string
-	for _, post := range [...]struct {
-		kind  int
-		table string
-	}{{searchCommentKind, "comments"}, {searchMessageKind, "messages"}} {
-		if kinds&(1<<post.kind) != 0 {
-			continue
-		}
-		stands += `
-     and (s.kind <> ` + store.QuoteLiteral(searchIndexedKinds[post.kind]) + ` or (select post.id from ` + post.table + ` post
-            where post.id = ` + store.CanonicalUUID("s.id") + ` and post.deleted_at is null) is not null)`
-	}
-	return stands
 }
 
 // searchBM25KindFilter keeps the rows of the kinds a search asks for, and nothing where it asks
@@ -219,8 +182,8 @@ func searchBM25KindFilter(kinds searchKinds) string {
 }
 
 // searchBM25NameQuery is the parameter of the bm25 read that binds the query as a name reads it
-// (searchBM25ReadArguments, store.SearchNameWords): the one after the acting credential.
-func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(p.seen+1) }
+// (searchBM25ReadArguments, store.SearchNameWords): the one after the viewer.
+func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(p.seen+2) }
 
 // searchBM25ReadSQL is the bm25 read: the best matches of the words, after every narrowing the
 // search names and the reader's visibility, in two lists, the body list and the title list, each
@@ -436,7 +399,7 @@ func searchBM25EveryWordNames(nameQuery, column string) string {
 // each kind the search asks for (kinds is the set it leaves out), that kind's newest
 // contracts.SearchKindDepth items that meet the conditions and every narrowing of filters, newest
 // first and then by id, each kind one subquery of the read's union, none of them a post a delete
-// has marked (searchBM25PostStands). Each reads search_items_kind_written_at (store's
+// has marked (searchBM25OwnerFilter). Each reads search_items_kind_written_at (store's
 // searchIndexes), whose order within a kind is that order, and stops at its limit, so the
 // conditions and the reader's visibility are tested on the items the index answers until the
 // kind's depth is met, not on every item that meets the conditions.
@@ -448,10 +411,9 @@ func searchBM25NewestSQL(kinds searchKinds, filters string) string {
 		}
 		reads = append(reads, fmt.Sprintf(`(select %[1]s, s.kind, s.id, s.written_at, null::float8, null::float8
    from search_items s
-  where s.kind = %[2]s and numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[3]s%[5]s
+  where s.kind = %[2]s and numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[3]s
   order by s.written_at desc, s.id
-  limit %[4]d)`, store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(kind), filters, contracts.SearchKindDepth,
-			searchBM25PostStands(searchNoKind&^(1<<index))))
+  limit %[4]d)`, store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(kind), filters, contracts.SearchKindDepth))
 	}
 	return strings.Join(reads, "\nunion all\n")
 }
@@ -475,9 +437,8 @@ func searchBM25Top(p searchBM25Params) string {
 // item's own table for the columns every arm carries, each row in its candidate's list (body or
 // title), and the issue arm's second branch is the issues the query names by key, as
 // buildSearchKeywordLegs' is, which lead the page whatever their score (q.own_keys,
-// searchOwnKeyLead), at their place in the body list. Each arm rechecks the live
-// owner's access, including the named-key arm, because the read and page are
-// separate statements. A deleted or missing candidate drops out as well.
+// searchOwnKeyLead), at their place in the body list. The read and page share a repeatable-read
+// snapshot, so only the named-key arm, which bypasses the read, needs its own access test.
 func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := `
   select 'issue' as kind, b.list as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
@@ -486,7 +447,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
          false as own, b.r
     from keyword_top b join issues i on i.key = b.id, q
-   where b.kind = 'issue' and not (i.key = any(q.own_keys)) and ` + projects.ofReadable("i.project_key") + `
+   where b.kind = 'issue' and not (i.key = any(q.own_keys))
   union all
   select 'issue', ` + store.QuoteLiteral(searchListKeyword) + `, i.key, null::uuid, null::uuid, i.key, null::text,
          null::text, null::text[],
@@ -505,7 +466,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     join artifacts a on a.id = ` + store.CastableUUID("b.id") + `
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key
-   where b.kind = 'document' and a.kind = 'doc' and ` + projects.ofReadable("a.project_key")
+   where b.kind = 'document' and a.kind = 'doc'`
 	comment := `
   select 'comment' as kind, b.list, c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
          null::text, null::text[],
@@ -517,7 +478,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key
-   where b.kind = 'comment' and c.deleted_at is null and ` + projects.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id")
+   where b.kind = 'comment' and c.deleted_at is null`
 	ask := `
   select 'ask' as kind, b.list, k.issue_key, case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) else null::uuid end,
          coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `), k.id::text, ` + askBlockNodeSQL + `,
@@ -529,7 +490,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key
-   where b.kind = 'ask' and ` + projects.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id")
+   where b.kind = 'ask'`
 	message := `
   select 'message' as kind, b.list, m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
          null::text, null::text[],
@@ -538,7 +499,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     from keyword_top b
     join messages m on m.id = ` + store.CastableUUID("b.id") + `
     join issues i on i.key = m.issue_key
-   where b.kind = 'message' and m.deleted_at is null and ` + projects.ofReadable("i.project_key")
+   where b.kind = 'message' and m.deleted_at is null`
 	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
 }
 
@@ -601,7 +562,7 @@ func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM
 	matches := `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and s.search @@ ` + searchBM25AnyWord(words) + `
           or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and s.search @@ ` + must + `::tsquery)`
 	count := `(select count(*) from (select 1 from search_items s
-   where ` + matches + searchBM25Filters(projects, kinds, p) + searchBM25PostStands(kinds) + `
+   where ` + matches + searchBM25Filters(projects, kinds, p) + `
    limit ` + strconv.Itoa(searchTotalCap+1) + `) matched)`
 	unmatched := `(select count(*) from fused f
     where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + matches + `
@@ -782,8 +743,8 @@ type searchBM25Read struct {
 }
 
 // searchBM25ReadArguments is the bm25 read's arguments, in searchBM25ReadParams' order, with the
-// ranked words and the conditions of engine, then the ranked words as a name writes them
-// (store.SearchNameWords), and finally the viewer. One normalisation of a name and of the
+// ranked words and the conditions of engine, then the credential and viewer, and finally the
+// ranked words as a name writes them (store.SearchNameWords). One normalisation of a name and of the
 // query, in Go, makes `SRCH-1042`, `node.js` and a word apart from the next at an em space read alike
 // on both sides. They go over pgx's simple protocol, which writes each into the read's text as a
 // quoted literal, so the query pg_textsearch ranks by is a constant there (searchBM25ReadSQL says
@@ -800,7 +761,7 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine) [
 	if encoded, ok := credential.([]byte); ok {
 		credential = string(encoded)
 	}
-	return append(arguments, credential, store.SearchNameWords(engine.ranked), string(access.VisibilityArgument(parameters.viewer)))
+	return append(arguments, credential, string(access.VisibilityArgument(parameters.viewer)), store.SearchNameWords(engine.ranked))
 }
 
 // readBM25 runs the bm25 read for parameters in tx, the transaction its statement then runs in, so

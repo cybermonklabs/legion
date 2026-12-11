@@ -419,7 +419,7 @@ func embeddingSignals(entered chan<- struct{}) func(context.Context) ([][]float3
 
 // renameMessages takes messages away from the search's statements, so a keyword search of the
 // present fails with SQLSTATE 42P01 on this test's own database: its bm25 read names messages to
-// leave out deleted posts (searchBM25PostStands), and its keyword statement's message arm names it
+// leave out deleted posts (searchBM25OwnerFilter), and its keyword statement's message arm names it
 // too. It is a failure of a statement that is no bound and no cancel.
 func renameMessages(t *testing.T, database *store.Store) {
 	t.Helper()

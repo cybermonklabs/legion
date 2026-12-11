@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // planCorpusGrowingTables are the tables of the plan corpus that grow with the data: a statement
@@ -118,6 +119,7 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 type planCorpusStatement struct {
 	name, sql string
 	arguments []any
+	bm25Read  bool
 }
 
 // planCorpusStatements is every statement search, the related-item check and the cross-project
@@ -143,7 +145,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if present {
 			arguments = presentSearchArguments(t, context.Background(), f.database, parameters, arguments)
 		}
-		return planCorpusStatement{name, sql, arguments}
+		return planCorpusStatement{name: name, sql: sql, arguments: arguments}
 	}
 	one := func(p *searchParameters) { p.project = "OPEN" }
 	several := func(p *searchParameters) { p.projects = severalProjects }
@@ -155,6 +157,17 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		end := time.Now().UTC().Add(time.Hour)
 		p.projects, p.until = severalProjects, &end
 	}
+	bm25 := func(name, sql string, scope func(*searchParameters)) planCorpusStatement {
+		p := searchParameters{text: projectAccessWord, limit: searchDefaultLimit, who: who, viewer: viewer}
+		if scope != nil {
+			scope(&p)
+		}
+		engine, err := readSearchEngine(context.Background(), f.database.Pool, p.text)
+		if err != nil {
+			t.Fatalf("read the BM25 query: %v", err)
+		}
+		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25ReadArguments(p, engine), bm25Read: true}
+	}
 	whole := func(p *searchParameters) { p.status = "triage" }
 	related := func(name, sql, project string, meaning, excluding bool) planCorpusStatement {
 		arguments := []any{"'" + projectAccessWord + "'", project, suggestionSearchDepth, projectAccessWord, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK}
@@ -165,7 +178,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if excluding {
 			arguments = append(arguments, []string{"OPEN-1"})
 		}
-		return planCorpusStatement{name, sql, append(arguments, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))}
+		return planCorpusStatement{name: name, sql: sql, arguments: append(arguments, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))}
 	}
 	cut := func(sql string) string {
 		bound, err := asof.Bind(sql, asof.CutAt(versions.Cut))
@@ -175,7 +188,12 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		return bound
 	}
 	list := []planCorpusStatement{
+		bm25("bm25Read", statements.bm25Read, one),
+		bm25("bm25ReadSeveral", statements.bm25ReadSeveral, several),
+		bm25("bm25ReadUntil", statements.bm25ReadUntil, until),
+		bm25("bm25ReadSeveralUntil", statements.bm25ReadSeveralUntil, severalUntil),
 		search("keyword", statements.keyword, nil, false, true),
+		search("keywordOne", statements.keyword, one, false, true),
 		search("keywordSeveral", statements.keywordSeveral, several, false, true),
 		search("keywordUntil", statements.keywordUntil, until, false, true),
 		search("keywordSeveralUntil", statements.keywordSeveralUntil, severalUntil, false, true),
@@ -194,7 +212,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		related("relatedMeaningExcluding", relatedMeaningExcludingQuery, "", true, true),
 		related("relatedMeaningScopedExcluding", relatedMeaningScopedExcludingQuery, "OPEN", true, true),
 		related("relatedMeaningJoinedExcluding", relatedMeaningJoinedExcludingQuery, "OPEN", true, true),
-		{"relatedOtherProjects", relatedOtherProjectsSQL, relatedOtherProjectsArguments(queryVector(), "OPEN", identity, viewer)},
+		{name: "relatedOtherProjects", sql: relatedOtherProjectsSQL, arguments: relatedOtherProjectsArguments(queryVector(), "OPEN", identity, viewer)},
 	}
 	for _, ranked := range []bool{false, true} {
 		suffix, filter := "Whole", whole
@@ -221,6 +239,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 type planCorpusReads struct {
 	table   map[string]int
 	whole   map[string]int
+	unkeyed map[string]int
 	buffers int
 }
 
@@ -230,7 +249,10 @@ type planCorpusReads struct {
 func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string, statement planCorpusStatement, sql, mode string) planCorpusReads {
 	t.Helper()
 	ctx := context.Background()
-	types, literals := statementLiterals(t, connection, sql, statement.arguments)
+	var types, literals []string
+	if !statement.bm25Read {
+		types, literals = statementLiterals(t, connection, sql, statement.arguments)
+	}
 	tx, err := connection.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the read of %s: %v", name, err)
@@ -241,15 +263,22 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	if _, err := tx.Exec(ctx, "prepare plan_corpus_read("+strings.Join(types, ", ")+") as "+sql); err != nil {
-		t.Fatalf("prepare %s: %v", name, err)
-	}
-	// A prepared statement belongs to the connection, not the transaction: it is dropped before
-	// the rollback, so the next read prepares its own.
-	defer func() { _, _ = tx.Exec(ctx, "deallocate plan_corpus_read") }()
 	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) execute plan_corpus_read("+strings.Join(literals, ", ")+")").Scan(&raw); err != nil {
-		t.Fatalf("explain %s: %v", name, err)
+	if statement.bm25Read {
+		if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+			t.Fatalf("set BM25 read plan: %v", err)
+		}
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+sql, statement.arguments...).Scan(&raw); err != nil {
+			t.Fatalf("explain %s: %v", name, err)
+		}
+	} else {
+		if _, err := tx.Exec(ctx, "prepare plan_corpus_read("+strings.Join(types, ", ")+") as "+sql); err != nil {
+			t.Fatalf("prepare %s: %v", name, err)
+		}
+		defer func() { _, _ = tx.Exec(ctx, "deallocate plan_corpus_read") }()
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) execute plan_corpus_read("+strings.Join(literals, ", ")+")").Scan(&raw); err != nil {
+			t.Fatalf("explain %s: %v", name, err)
+		}
 	}
 	var plans []struct {
 		Plan planCorpusNode `json:"Plan"`
@@ -257,7 +286,7 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
 		t.Fatalf("decode the plan of %s: %v", name, err)
 	}
-	reads := planCorpusReads{table: map[string]int{}, whole: map[string]int{}, buffers: plans[0].Plan.SharedHit + plans[0].Plan.SharedRead}
+	reads := planCorpusReads{table: map[string]int{}, whole: map[string]int{}, unkeyed: map[string]int{}, buffers: plans[0].Plan.SharedHit + plans[0].Plan.SharedRead}
 	var walk func(node planCorpusNode)
 	walk = func(node planCorpusNode) {
 		own := node.SharedHit + node.SharedRead
@@ -271,6 +300,9 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 				if node.NodeType == "Seq Scan" {
 					reads.whole[table]++
 				}
+				if strings.HasPrefix(node.NodeType, "Index") && node.IndexCond == "" {
+					reads.unkeyed[table]++
+				}
 			}
 		}
 	}
@@ -283,21 +315,20 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 type planCorpusNode struct {
 	NodeType   string           `json:"Node Type"`
 	Relation   string           `json:"Relation Name"`
+	IndexCond  string           `json:"Index Cond"`
 	SharedHit  int              `json:"Shared Hit Blocks"`
 	SharedRead int              `json:"Shared Read Blocks"`
 	Plans      []planCorpusNode `json:"Plans"`
 }
 
-// TestTheProjectAccessTestsKeepEachStatementsPlan: on a corpus of a few thousand rows of each table
-// that grows with the data (seedPlanCorpus), each statement search, the related-item check and the
-// cross-project question read (planCorpusStatements) reads, in its natural generic plan and in its
-// natural custom plan, with no planner method turned off, what the same statement reads with each of
-// its access tests made true (searchAccessTestMarker), for a reader who may read every project: of
-// each growing table, and of the whole statement, no more than a quarter more shared buffers than
-// it, beside a margin of 64 for the tests' own reads. A plan may read a table another way than the
-// statement without the tests reads it, provided it does not read more of it. Written as a coalesce
-// or a case, an access test is priced as passing half the rows, which can make the planner trade
-// owner reads by primary key for whole reads of issues, artifacts and embeddings.
+// TestTheProjectAccessTestsKeepEachStatementsPlan compares the buffers each statement reads
+// with and without its access tests. Page statements use generic and custom plans; BM25 reads use
+// the simple protocol and the same scan settings as production. For a reader of every project,
+// each growing table and the whole statement may read at most a quarter more shared buffers than
+// without the tests, beside a margin of 64 for the tests' own reads. A plan may read a table
+// another way than the statement without the tests, provided it does not read more of it. Written
+// as a coalesce or a case, an access test is priced as passing half the rows, which can make the
+// planner trade owner reads by primary key for whole reads of issues, artifacts and embeddings.
 //
 // bob, who may not read VAULT, pays for nothing but the rows he may read: each statement reads, for
 // him, no more than a quarter more shared buffers, beside 64, than a reader of every project reads
@@ -346,19 +377,36 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			}
 			without := strings.ReplaceAll(statement.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
 			bob, readable := forBob[statement.name], narrowed[statement.name]
-			for _, mode := range []string{"generic", "custom"} {
+			modes := []string{"generic", "custom"}
+			if statement.bm25Read {
+				modes = []string{"custom"}
+			}
+			for _, mode := range modes {
 				with := readPlanCorpusStatement(t, connection, statement.name, statement, statement.sql, mode)
 				bare := readPlanCorpusStatement(t, connection, statement.name+" without its access tests", statement, without, mode)
+				if statement.name == "bm25Read" {
+					filter := searchBM25OwnerFilter(searchOneProject, searchParam(searchBM25ReadParams(searchSince).viewer))
+					if !strings.Contains(statement.sql, filter) {
+						t.Fatal("BM25 read has no owner filter for the plan control")
+					}
+					// Add an unindexed lookup inside the same owner filter both
+					// comparison statements use; the indexed-owner check must reject it.
+					brokenFilter := strings.Replace(filter, "i.key = s.id and ", `i.key = s.id and exists (select from issues plan_guard_control where plan_guard_control.title = s.text offset 0) and `, 1)
+					if brokenFilter == filter {
+						t.Fatal("owner filter has no issue-key lookup for the plan control")
+					}
+					mutated := strings.ReplaceAll(statement.sql, filter, brokenFilter)
+					control := readPlanCorpusStatement(t, connection, "BM25 read with an unindexed owner", statement, mutated, mode)
+					explaintest.RequireControlFails(t, "BM25 read with an unindexed owner", "the control",
+						"the indexed owner lookup check", nil, func(tb testing.TB) {
+							requireBM25OwnerIndexes(tb, statement.name, control)
+						})
+				}
 				restrictedReads := readPlanCorpusStatement(t, connection, statement.name+" for bob", bob, bob.sql, mode)
 				readableReads := readPlanCorpusStatement(t, connection, statement.name+" narrowed to bob's projects", readable, readable.sql, mode)
-				for _, table := range planCorpusGrowingTables {
-					if with.table[table] > bare.table[table]*5/4+64 {
-						t.Errorf("%s, %s plan: reads %d shared buffers of %s (%d scans of it whole), and %d (%d) without its access tests",
-							statement.name, mode, with.table[table], table, with.whole[table], bare.table[table], bare.whole[table])
-					}
-				}
-				if with.buffers > bare.buffers*5/4+64 {
-					t.Errorf("%s, %s plan: reads %d shared buffers, and %d without its access tests", statement.name, mode, with.buffers, bare.buffers)
+				requirePlanCorpusAccessBound(t, statement.name, mode, with, bare)
+				if statement.bm25Read {
+					requireBM25OwnerIndexes(t, statement.name, with)
 				}
 				if restrictedReads.buffers > readableReads.buffers*5/4+64 {
 					t.Errorf("%s, %s plan: reads %d shared buffers for bob, and %d for the reader of every project narrowed to bob's projects",
@@ -368,5 +416,31 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 					statement.name, mode, with.buffers, bare.buffers, restrictedReads.buffers, readableReads.buffers, with.whole, bare.whole)
 			}
 		})
+	}
+}
+
+// Each live owner probe must use its key rather than scan a growing table per candidate.
+func requireBM25OwnerIndexes(tb testing.TB, name string, reads planCorpusReads) {
+	tb.Helper()
+	for _, table := range []string{"issues", "artifacts", "document_search", "comments", "asks", "messages"} {
+		if reads.whole[table] != 0 {
+			tb.Errorf("%s reads %s with %d whole-table scans", name, table, reads.whole[table])
+		}
+		if reads.unkeyed[table] != 0 {
+			tb.Errorf("%s reads %s with %d index scans without an index condition", name, table, reads.unkeyed[table])
+		}
+	}
+}
+
+func requirePlanCorpusAccessBound(tb testing.TB, name, mode string, with, bare planCorpusReads) {
+	tb.Helper()
+	for _, table := range planCorpusGrowingTables {
+		if with.table[table] > bare.table[table]*5/4+64 {
+			tb.Errorf("%s, %s plan: reads %d shared buffers of %s (%d scans of it whole), and %d (%d) without its access tests",
+				name, mode, with.table[table], table, with.whole[table], bare.table[table], bare.whole[table])
+		}
+	}
+	if with.buffers > bare.buffers*5/4+64 {
+		tb.Errorf("%s, %s plan: reads %d shared buffers, and %d without its access tests", name, mode, with.buffers, bare.buffers)
 	}
 }

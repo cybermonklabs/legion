@@ -122,13 +122,20 @@ else
   printf 'PASS: a stopped dispatch-pg on the pinned image: started, not recreated\n'
 fi
 
-# An old stopped container on the same image may have been created before the launch flag was
-# required. It must not be started on the image's compression-on default.
+# A stopped container on the pinned image whose command lacks the compression-off flag
+# must not be started on the image's compression-on default.
 run_case FAKE_RUNNING=false FAKE_COMMAND='["postgres"]'
 if [ "$status" -eq 0 ] || grep -q '^start ' "$calls" || ! grep -q 'created without pg_textsearch.compress_segments=off' "$err"; then
   fail "a stopped dispatch-pg without the compression flag: refused without starting"
 else
   printf 'PASS: a stopped dispatch-pg without the compression flag is refused without starting\n'
+fi
+
+run_case FAKE_RUNNING=false FAKE_COMMAND='["postgres","prefix-pg_textsearch.compress_segments=off"]'
+if [ "$status" -eq 0 ] || grep -q '^start ' "$calls" || ! grep -q 'created without pg_textsearch.compress_segments=off' "$err"; then
+  fail "a stopped dispatch-pg with only a flag substring: refused without starting"
+else
+  printf 'PASS: a stopped dispatch-pg with only a flag substring is refused without starting\n'
 fi
 
 # A stopped dispatch-pg on the pinned image with both libraries and an extra one: start it,

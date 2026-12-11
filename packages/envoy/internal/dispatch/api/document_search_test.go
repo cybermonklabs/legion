@@ -381,15 +381,16 @@ func TestMainsDocumentArmSearchesNoDocumentSearchIndex(t *testing.T) {
 	}
 }
 
-func TestDocumentSearchPlanSeparatesIndependentSubplans(t *testing.T) {
+func TestDocumentSearchPlanTracksVersionSubplans(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		plan string
 		want int
 	}{
-		{"unrelated subplan", `{"Node Type":"Bitmap Heap Scan","Relation Name":"search_items","Recheck Cond":"search @@ q","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Index Scan","Relation Name":"artifact_versions"}]}`, 0},
-		{"unrelated initplan", `{"Node Type":"Bitmap Heap Scan","Relation Name":"search_items","Recheck Cond":"search @@ q","Plans":[{"Parent Relationship":"InitPlan","Node Type":"Index Scan","Relation Name":"artifact_versions"}]}`, 0},
+		{"parent reading subplan", `{"Node Type":"Result","Filter":"(SubPlan 1) @@ q","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Index Scan","Relation Name":"artifact_versions","Subplan Name":"SubPlan 1"}]}`, 1},
+		{"parent reading initplan", `{"Node Type":"Result","Filter":"$0 @@ q","Plans":[{"Parent Relationship":"InitPlan","Node Type":"Index Scan","Relation Name":"artifact_versions","Subplan Name":"InitPlan 1 (returns $0)"}]}`, 1},
+		{"other relation", `{"Node Type":"Bitmap Heap Scan","Relation Name":"search_items","Recheck Cond":"search @@ q","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Index Scan","Relation Name":"documents"}]}`, 0},
 		{"version scan inside subplan", `{"Node Type":"Seq Scan","Relation Name":"search_items","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Seq Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}]}`, 1},
 		{"version scan", `{"Node Type":"Seq Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}`, 1},
 		{"version join", `{"Node Type":"Nested Loop","Join Filter":"v.search @@ q","Plans":[{"Parent Relationship":"Inner","Node Type":"Index Scan","Relation Name":"artifact_versions"}]}`, 1},
@@ -467,14 +468,13 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 // plan assertions above; the question here is a different one - whether any read of one named
 // relation tests a tsquery - so it reads the conditions no index scan carries too.
 type documentSearchPlanNode struct {
-	NodeType           string                   `json:"Node Type"`
-	ParentRelationship string                   `json:"Parent Relationship"`
-	Relation           string                   `json:"Relation Name"`
-	IndexCond          string                   `json:"Index Cond"`
-	RecheckCond        string                   `json:"Recheck Cond"`
-	Filter             string                   `json:"Filter"`
-	JoinFilter         string                   `json:"Join Filter"`
-	Plans              []documentSearchPlanNode `json:"Plans"`
+	NodeType    string                   `json:"Node Type"`
+	Relation    string                   `json:"Relation Name"`
+	IndexCond   string                   `json:"Index Cond"`
+	RecheckCond string                   `json:"Recheck Cond"`
+	Filter      string                   `json:"Filter"`
+	JoinFilter  string                   `json:"Join Filter"`
+	Plans       []documentSearchPlanNode `json:"Plans"`
 }
 
 // artifactVersionsTestingATSQuery names every node of the plan that tests a tsquery (@@) over a
@@ -507,14 +507,13 @@ func artifactVersionsTestingATSQuery(t *testing.T, planJSON json.RawMessage) []s
 	return matched
 }
 
-// readsRelation reports whether node or its input tree reads relation. A subplan or initplan
-// is a separate query: a condition on the parent does not apply to the subplan's rows.
+// readsRelation reports whether node or its input tree reads relation.
 func readsRelation(node documentSearchPlanNode, relation string) bool {
 	if node.Relation == relation {
 		return true
 	}
 	for _, child := range node.Plans {
-		if child.ParentRelationship != "SubPlan" && child.ParentRelationship != "InitPlan" && readsRelation(child, relation) {
+		if readsRelation(child, relation) {
 			return true
 		}
 	}
