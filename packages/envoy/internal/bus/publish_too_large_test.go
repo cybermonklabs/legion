@@ -1,16 +1,19 @@
 package bus
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // NATS takes a message only whole, and two limits decide what whole can be: nats.go refuses a
@@ -90,7 +93,10 @@ func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
 // JSON is what counts, not the payload's length: a payload of '<', which the encoding writes as
 // six bytes each (\u003c), is refused though the payload alone is a quarter of the bound. A client
 // that has not connected yet knows no max payload and refuses nothing, leaving the publish to
-// answer for itself.
+// answer for itself. A cached limit left below the server's refuses nothing by itself: an envelope
+// within the server's limit is let through, and one past it is refused naming the server's limit,
+// under an ended ctx too, since a free lock answers the read of that limit within readWithin's
+// floor.
 func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})
@@ -98,6 +104,7 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
 	maxPayload := int(client.Conn.MaxPayload())
 	envelope := func(payload string) contracts.Envelope {
 		return contracts.Envelope{
@@ -129,7 +136,7 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 	escaped := envelope(strings.Repeat("<", maxPayload/4))
 
 	sentBefore := client.Conn.Stats().OutMsgs
-	if err := client.TooLargeToPublish(atBound); err != nil {
+	if err := client.TooLargeToPublish(ctx, atBound); err != nil {
 		t.Fatalf("an envelope of exactly the max payload, %d bytes, was refused: %v", maxPayload, err)
 	}
 	for _, refused := range []struct {
@@ -139,7 +146,7 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 		{"an envelope one byte past the max payload", pastBound},
 		{"a payload a quarter of the bound that encodes past it", escaped},
 	} {
-		err := client.TooLargeToPublish(refused.item)
+		err := client.TooLargeToPublish(ctx, refused.item)
 		if !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) {
 			t.Fatalf("%s: %v, want an ErrRefused naming ErrTooLarge", refused.name, err)
 		}
@@ -153,7 +160,7 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 	}
 
 	// The publish's own refusal of the same envelope, which nats.go makes, says the same.
-	checked := client.TooLargeToPublish(pastBound)
+	checked := client.TooLargeToPublish(ctx, pastBound)
 	if published := client.Publish(pastBound); published == nil || published.Error() != checked.Error() {
 		t.Fatalf("the publish of the envelope one byte past the bound answered %v, want the check's own refusal %q", published, checked)
 	}
@@ -178,10 +185,10 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 			t.Fatalf("UNKNOWN: the envelope one byte past the bound with its header encodes alone to %d bytes, past the max payload, %d", size, maxPayload)
 		}
 		sentBefore := client.Conn.Stats().OutMsgs
-		if err := client.TooLargeToPublish(atBound); err != nil {
+		if err := client.TooLargeToPublish(ctx, atBound); err != nil {
 			t.Fatalf("an envelope of exactly the max payload with its Nats-Msg-Id header was refused: %v", err)
 		}
-		checked := client.TooLargeToPublish(pastBound)
+		checked := client.TooLargeToPublish(ctx, pastBound)
 		says := fmt.Sprintf("an envelope of %d bytes against the server's max payload of %d bytes", maxPayload+1, maxPayload)
 		if !errors.Is(checked, ErrTooLarge) || !strings.Contains(fmt.Sprint(checked), says) {
 			t.Fatalf("an envelope past the max payload only with its Nats-Msg-Id header: %v, want an ErrTooLarge saying %q", checked, says)
@@ -200,8 +207,86 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 			t.Fatalf("connect in the background: %v", err)
 		}
 		t.Cleanup(unconnected.Close)
-		if err := unconnected.TooLargeToPublish(pastBound); err != nil {
+		if err := unconnected.TooLargeToPublish(ctx, pastBound); err != nil {
 			t.Fatalf("a client that knows no max payload refused an envelope of %d bytes: %v", maxPayload+1, err)
 		}
 	})
+
+	// The cached limit lags a reconnect or an INFO update, so a limit left at half the server's
+	// stands for one the client missed. connFlagMu is held through the row, so no connection
+	// callback moves the cache back while the row reads it.
+	t.Run("a cached limit below the server's", func(t *testing.T) {
+		client.connFlagMu.Lock()
+		defer client.connFlagMu.Unlock()
+		cached := client.maxPayload.Load()
+		if cached != int64(maxPayload) {
+			t.Fatalf("UNKNOWN: the cached limit is %d before the row, want the server's, %d", cached, maxPayload)
+		}
+		stale := cached / 2
+		client.maxPayload.Store(stale)
+		defer client.maxPayload.Store(cached)
+		sentBefore := client.Conn.Stats().OutMsgs
+		if err := client.TooLargeToPublish(ctx, atBound); err != nil {
+			t.Fatalf("an envelope of the server's max payload, %d bytes, past a cached limit of %d, was refused: %v", maxPayload, stale, err)
+		}
+		says := fmt.Sprintf("an envelope of %d bytes against the server's max payload of %d bytes", maxPayload+1, maxPayload)
+		ended, cancel := context.WithDeadline(testwait.Context(t), time.Unix(0, 0))
+		defer cancel()
+		for _, under := range []struct {
+			name string
+			ctx  context.Context
+		}{{"a live ctx", ctx}, {"a ctx that had ended", ended}} {
+			err := client.TooLargeToPublish(under.ctx, pastBound)
+			if !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) || !strings.Contains(fmt.Sprint(err), says) {
+				t.Fatalf("an envelope one byte past the server's max payload under %s, with a cached limit of %d: %v, want an ErrRefused naming ErrTooLarge saying %q", under.name, stale, err, says)
+			}
+		}
+		if sent := client.Conn.Stats().OutMsgs - sentBefore; sent != 0 {
+			t.Fatalf("the size checks sent %d messages, want none", sent)
+		}
+	})
+}
+
+// A cached limit an envelope is past refuses it only once a read of the connection's advertised
+// limit answers. While a write holds nats.go's connection lock, that read under an ended ctx gives
+// up at its floor (readWithin), and TooLargeToPublish refuses nothing, leaving the refusal to the
+// check before each send. The control: once the lock is free, the same envelope under the same
+// ended ctx is refused, naming the server's max payload.
+func TestTooLargeToPublishRefusesNothingWithoutAnAnsweredLimitRead(t *testing.T) {
+	// Not parallel: the control's read under an ended ctx has a wall-clock bound, ConnLockWait.
+	client, hold := heldHandshakeClient(t)
+	conn := client.Connection()
+	if client.ConnectedConn() != conn {
+		t.Fatal("UNKNOWN: the client reads no connected connection, or another than its own")
+	}
+	maxPayload := conn.MaxPayload()
+	if cached := client.maxPayload.Load(); cached != maxPayload {
+		t.Fatalf("UNKNOWN: the cached limit is %d, want the server's, %d", cached, maxPayload)
+	}
+	item := contracts.Envelope{
+		EventID:        "event",
+		Source:         "agent",
+		SourceEventID:  "source-event",
+		Topic:          "notifications.team.too-large",
+		DedupeKey:      "publish.too-large",
+		IssuedAt:       contracts.NowMillis(),
+		PayloadSummary: "a message past the max payload",
+		Payload:        strings.Repeat("p", int(maxPayload)),
+		TraceID:        "trace",
+	}
+	past, cancel := context.WithDeadline(testwait.Context(t), time.Unix(0, 0))
+	defer cancel()
+	release := hold.HoldWriteLockUnfrozen(t, conn)
+	held := testnats.Answers(t, "the early size check under a held lock", func() error {
+		return client.TooLargeToPublish(past, item)
+	})[0]
+	testnats.RequireLockHeld(t, conn)
+	release()
+	if held != nil {
+		t.Fatalf("the early size check without an answered limit read = %v, want no refusal", held)
+	}
+	says := fmt.Sprintf("against the server's max payload of %d bytes", maxPayload)
+	if err := client.TooLargeToPublish(past, item); !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) || !strings.Contains(fmt.Sprint(err), says) {
+		t.Fatalf("control: the early size check once the lock is free = %v, want an ErrRefused naming ErrTooLarge saying %q", err, says)
+	}
 }
