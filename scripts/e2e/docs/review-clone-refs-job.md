@@ -2,10 +2,13 @@
 
 - `review-clone-refs-job.sh`
 
-  a reviewer's own clone that lacks an ancestor of a ref it holds is made again and the next launch starts, and a reviewer's role-init whose setup fails leaves no process, run as one Kubernetes Job under gVisor on the worker image digest the caller names, under the rules of `docs/kubernetes.md`, "Running a workload in the cluster from a role", for the checks `c-reproduce` (a binary built at the head and one built at its merge base) and `c-production` (the image a deployment runs and the image of the release before the merge):
-  the Job builds `packages/daemon/internal/launcher/reviewclonereplay` at `--harness` with the image's `go`, and that one program drives every binary under test, each `--build` a commit whose `./cmd/legion` the Job builds and runs on the worker image (a `--build` at `--harness`'s commit is built in the harness's own checkout, so that commit is fetched once), each `--from-image` an image whose own `/opt/legion/bin/legion` runs in a container of that image, as [What it runs](#what-it-runs) says.
-  The Job writes its result, one JSON document, and its whole log to `<prefix>/<run>.json` and `<prefix>/<run>.log` under `--out`, with the pod's own credential, and the harness reads both back from there, since the worker deletes the Job's pods seconds after the Job ends;
-  it prints one `PASS` or `FAIL` line for each row of [The checks](#the-checks) and exits 0 only when every one holds.
+  a reviewer's own clone that lacks an ancestor of a ref it holds is made again and the next launch starts, and a reviewer's role-init whose setup fails leaves no process, run as one Kubernetes Job under gVisor on the worker image digest the caller names, under the rules of `docs/kubernetes.md`, "Running a workload in the cluster from a role", for the checks `c-reproduce` (a binary built at the head and one built at its control commit) and `c-production` (the image a deployment runs and the image of the release before the merge).
+  The control commit is the head's merge base with main, or, where that merge base already holds the recovery (merged on main as `bc21643635aea8182d74a5a5fdbd1a39f97dbb9f`), that merge's first parent, `2cae318321e38115c771c11f38968377239001f1`.
+  The Job builds `packages/daemon/internal/launcher/reviewclonereplay` at `--harness` with the image's `go`, and that one program drives every binary under test, each `--build` a commit whose `./cmd/legion` the Job builds and runs on the worker image (a `--build` at `--harness`'s commit is built in the harness's own checkout, so that commit is fetched once), each `--from-image` an image whose own `/opt/legion/bin/legion` runs in a container of that image, as [What it runs](#what-it-runs) says.
+  The Job writes its result, one JSON document, and its whole log to `<prefix>/<run>.json` and `<prefix>/<run>.log` under `--out`, with the pod's own credential, and the harness reads both back from there, since the worker deletes the Job's pods seconds after the Job ends.
+  Each read has a cap: 1 MiB for the result and for each object's metadata, and 4 MiB for the log.
+  An object read back from `--out` that ran past its cap ends the run with exit 2 and prints none of it.
+  Otherwise it prints one `PASS` or `FAIL` line for each row of [The checks](#the-checks) and exits 0 only when every one holds.
   `--fixed` names a `--build` or `--from-image` expected to hold the fix, by default the `--build` at `--harness`'s commit;
   every other binary is the negative control, and a run needs one of each.
   Needs a pod whose credential may create a Job on the cluster that takes it (`kubectl -n <namespace> auth can-i create jobs` answers `yes`, with `--kubeconfig` where that cluster is not the pod's own), `kubectl`, `curl` and `jq`, a Cloud Storage prefix both the Job's pod and this pod may write and read (`--out`), the worker image by digest (`--image`, from the `Worker Image` run's `Record digest` step), and the deployment's namespace, compute class, labels and annotations (`--namespace`, `--node-selector`, `--label`, `--annotation`), whose values are in that deployment's own declaration and in no file of this repository.
@@ -34,12 +37,12 @@ After each launch it kills each process the rule finds, by what the rule found a
 
 ## The command
 
-`c-reproduce`, from a checkout of the head, with the head's commit and its merge base with main:
+`c-reproduce`, from a checkout of the head, with the head's commit and its control commit: its merge base with main, or, where that merge base already holds the recovery (merged on main as `bc21643635aea8182d74a5a5fdbd1a39f97dbb9f`), that merge's first parent, `2cae318321e38115c771c11f38968377239001f1`:
 
 ```sh
 bash scripts/e2e/review-clone-refs-job.sh \
   --image <registry>/<worker image>@sha256:<digest> \
-  --harness <head> --build <merge base> --build <head> \
+  --harness <head> --build <control commit> --build <head> \
   --namespace <namespace> --kubeconfig <kubeconfig of the cluster that takes the Job> \
   --node-selector <key=value> --label <key=value> … --annotation <key=value> … \
   --out gs://<bucket>/<prefix>
