@@ -22,6 +22,9 @@ func TestUnknownLockLabelWarnsOnce(t *testing.T) {
 	if got := strings.Count(logs.String(), "metric label value refused"); got != 1 {
 		t.Fatalf("unknown lock produced %d warnings, want one: %s", got, logs.String())
 	}
+	if !strings.Contains(logs.String(), "not_a_lock") {
+		t.Fatalf("warning did not identify the refused value: %s", logs.String())
+	}
 	o.LockWaited("leader", time.Second, true)
 	requireSamples(t, r, `legion_lock_wait_seconds_total{lock="leader",project="TEST"} 1`)
 }

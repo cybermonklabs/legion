@@ -14,6 +14,10 @@ import (
 )
 
 func newDaemonMetrics(cfg config.Config) *metrics.Registry {
+	return metrics.New(cfg.Project, metrics.BuildInfo{Version: cfg.Release, Commit: cfg.Revision}, daemonMetricSets(cfg))
+}
+
+func daemonMetricSets(cfg config.Config) metrics.Sets {
 	sets := metrics.Sets{Routes: api.RoutePatterns(), FrameClasses: shimwire.FrameTypes(), GitHubCallers: githubCallers}
 	for _, kind := range record.OutboxKinds() {
 		sets.OutboxKinds = append(sets.OutboxKinds, string(kind))
@@ -30,7 +34,7 @@ func newDaemonMetrics(cfg config.Config) *metrics.Registry {
 	for _, app := range appauth.Roles {
 		sets.Apps = append(sets.Apps, string(app))
 	}
-	return metrics.New(cfg.Project, metrics.BuildInfo{Version: cfg.Release, Commit: cfg.Revision}, sets)
+	return sets
 }
 
 func backgroundMetrics(registry *metrics.Registry) context.Context {

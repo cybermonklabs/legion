@@ -274,6 +274,8 @@ type overrides struct {
 	// (supervision.halt), and "release" just before the hold is let go, last of all
 	// (projectHold.release). nil, in production, tells no one. A step waits for it to return.
 	holdStep func(step string)
+	// profilerListen replaces the profiler's loopback listener in tests.
+	profilerListen func(network, address string) (net.Listener, error)
 	// workflowTokens replaces the GitHub App token manager in a workflow integration test. The
 	// production daemon always mints through appauth.New.
 	workflowTokens appauth.Source
@@ -602,7 +604,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	defer hold.release(ctx)
-	_, stopProfiler := startConfiguredProfiler(ctx, cfg.ProfilerPort, cfg.WorkerStreamPort, log)
+	_, stopProfiler := startConfiguredProfiler(ctx, cfg.ProfilerPort, cfg.WorkerStreamPort, log, o.profilerListen)
 	defer stopProfiler()
 	plan.projectHold = hold
 	// The boot's budget for the steps after the open. The loops the boot starts take marks of their

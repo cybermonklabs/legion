@@ -2012,6 +2012,8 @@ The API request duration's `code` is the HTTP status class.
 Kubernetes requests keep `200`, `201`, `204`, `409`, `500` and `error`; GitHub requests keep `200`, `201`, `304`, `403`, `429` and `error`.
 Other request codes use `other`.
 The first four GitHub installation IDs observed in one daemon run keep their own labels; later IDs use `other`, and requests without an installation use `none`.
+Metrics keep at most eight role names, including built-in and configured roles; the daemon logs each additional dropped name.
+Rate gauges omit installations labelled `other`, while request counters still include them.
 
 The profiler listens only on `127.0.0.1`, on `profiler_port` (the API `port` plus 2 by default).
 An explicitly configured profiler port must be in the TCP port range and differ from the API and worker-stream ports.

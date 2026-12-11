@@ -73,3 +73,114 @@ type (
 	GitHubCaller    string
 	GitHubBucket    string
 )
+
+const (
+	SessionAgent    SessionSide = "agent"
+	SessionLauncher SessionSide = "launcher"
+)
+
+const (
+	OutboxDone   OutboxOutcome = "done"
+	OutboxRetry  OutboxOutcome = "retry"
+	OutboxGaveUp OutboxOutcome = "gave_up"
+)
+
+const (
+	OutboxDue         OutboxState = "due"
+	OutboxLeased      OutboxState = "leased"
+	OutboxBackoff     OutboxState = "backoff"
+	OutboxHeld        OutboxState = "held"
+	OutboxAwaitingPod OutboxState = "awaiting_pod"
+)
+
+const (
+	TurnEnded     TurnOutcome = "ended"
+	TurnRefused   TurnOutcome = "refused"
+	TurnPastBound TurnOutcome = "past_bound"
+)
+
+const (
+	WakeRan   WakeOutcome = "ran"
+	WakePaced WakeOutcome = "paced"
+	WakeHeld  WakeOutcome = "held"
+)
+
+const (
+	PodScheduled       PodStage = "scheduled"
+	PodInitialized     PodStage = "initialized"
+	PodContainersReady PodStage = "containers_ready"
+	PodLauncherHello   PodStage = "launcher_hello"
+)
+
+const (
+	BootPrompts   BootStage = "prompts"
+	BootStore     BootStage = "store"
+	BootConfig    BootStage = "config"
+	BootAppAuth   BootStage = "appauth"
+	BootIntake    BootStage = "intake"
+	BootLauncher  BootStage = "launcher"
+	BootAdmission BootStage = "admission"
+	BootOutbox    BootStage = "outbox"
+	BootAPI       BootStage = "api"
+)
+
+const (
+	PodStarted  PodOutcome = "started"
+	PodFailed   PodOutcome = "failed"
+	PodTimedOut PodOutcome = "timed_out"
+)
+
+const (
+	HolderWorking AdmissionHolder = "working"
+	HolderStopped AdmissionHolder = "stopped"
+	HolderPerson  AdmissionHolder = "person"
+	HolderIssue   AdmissionHolder = "issue"
+	HolderIdle    AdmissionHolder = "idle"
+)
+
+const (
+	WaitCap          AdmissionReason = "cap"
+	WaitWaits        AdmissionReason = "waits"
+	WaitHeldKey      AdmissionReason = "held_key"
+	WaitTreeCleanup  AdmissionReason = "tree_cleanup"
+	WaitNotResumable AdmissionReason = "not_resumable"
+	WaitSignal       AdmissionReason = "signal"
+	WaitTick         AdmissionReason = "tick"
+	WaitP0Bound      AdmissionReason = "p0_bound"
+	WaitRank         AdmissionReason = "rank"
+)
+
+const (
+	StrandedPhaseWorker  StrandedReason = "phase_worker"
+	StrandedAdmission    StrandedReason = "admission"
+	StrandedReleasedWake StrandedReason = "released_wake"
+	StrandedHeld         StrandedReason = "held"
+)
+
+const (
+	KubeGet    KubeVerb = "get"
+	KubeList   KubeVerb = "list"
+	KubeWatch  KubeVerb = "watch"
+	KubeCreate KubeVerb = "create"
+	KubeUpdate KubeVerb = "update"
+	KubePatch  KubeVerb = "patch"
+	KubeDelete KubeVerb = "delete"
+)
+
+const (
+	KubePods       KubeResource = "pods"
+	KubeSecrets    KubeResource = "secrets"
+	KubeSandboxes  KubeResource = "sandboxes"
+	KubeServices   KubeResource = "services"
+	KubePVCs       KubeResource = "persistentvolumeclaims"
+	KubeEvents     KubeResource = "events"
+	KubeConfigMaps KubeResource = "configmaps"
+	KubeNamespaces KubeResource = "namespaces"
+	KubeOther      KubeResource = "other"
+)
+
+const (
+	GitHubCore    GitHubBucket = "core"
+	GitHubGraphQL GitHubBucket = "graphql"
+	GitHubOther   GitHubBucket = "other"
+)

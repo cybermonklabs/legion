@@ -32,7 +32,10 @@ go_library(
 go_test(
     name = "metrics_test",
     srcs = [
+        "catalogue_bounds_test.go",
         "catalogue_test.go",
+        "fixed_labels_test.go",
+        "github_rate_test.go",
         "github_test.go",
         "inventory_test.go",
         "kube_test.go",

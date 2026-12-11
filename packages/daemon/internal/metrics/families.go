@@ -58,9 +58,9 @@ func Catalogue() []Family {
 	route := owned("route", "route", 65)
 	frame := owned("class", "frame", 44)
 	app := owned("app", "app", 3)
-	purpose := fixed("purpose", "launch", "release", "reconcile", "credential", "hello", "probe")
-	verb := fixed("verb", "get", "list", "watch", "create", "update", "patch", "delete")
-	resource := fixed("resource", "pods", "secrets", "sandboxes", "services", "persistentvolumeclaims", "events", "configmaps", "namespaces", "other")
+	purpose := fixed("purpose", string(KubeLaunch), string(KubeRelease), string(KubeReconcile), string(KubeCredential), string(KubeHello), string(KubeProbe))
+	verb := fixed("verb", string(KubeGet), string(KubeList), string(KubeWatch), string(KubeCreate), string(KubeUpdate), string(KubePatch), string(KubeDelete))
+	resource := fixed("resource", string(KubePods), string(KubeSecrets), string(KubeSandboxes), string(KubeServices), string(KubePVCs), string(KubeEvents), string(KubeConfigMaps), string(KubeNamespaces), string(KubeOther))
 	family := func(name string, k Kind, c Class, buckets []float64, labels ...Label) Family {
 		return Family{Name: "legion_" + name, Kind: k, Class: c, Help: "Daemon " + name + ".", Buckets: buckets, Labels: labels}
 	}
@@ -79,14 +79,14 @@ func Catalogue() []Family {
 		family("lock_takes_total", Counter, Eager, nil, lock),
 		family("lock_refusals_total", Counter, Eager, nil, lock),
 		family("outbox_oldest_eligible_seconds", Gauge, Event, nil, kind),
-		family("outbox_rows", Gauge, Event, nil, kind, fixed("state", "due", "leased", "backoff", "held", "awaiting_pod")),
-		family("outbox_effects_total", Counter, Eager, nil, kind, fixed("outcome", "done", "retry", "gave_up")),
+		family("outbox_rows", Gauge, Event, nil, kind, fixed("state", string(OutboxDue), string(OutboxLeased), string(OutboxBackoff), string(OutboxHeld), string(OutboxAwaitingPod))),
+		family("outbox_effects_total", Counter, Eager, nil, kind, fixed("outcome", string(OutboxDone), string(OutboxRetry), string(OutboxGaveUp))),
 		family("effect_goroutines", Gauge, Eager, nil),
 		family("live_claims", Gauge, Eager, nil, role, owned("state", "claim_state", 11)),
 		family("turns_active", Gauge, Eager, nil),
-		family("turns_total", Counter, Eager, nil, role, fixed("outcome", "ended", "refused", "past_bound")),
+		family("turns_total", Counter, Eager, nil, role, fixed("outcome", string(TurnEnded), string(TurnRefused), string(TurnPastBound))),
 		family("turn_seconds", Histogram, Eager, SlowBuckets, role),
-		family("wakes_total", Counter, Eager, nil, fixed("outcome", "ran", "paced", "held")),
+		family("wakes_total", Counter, Eager, nil, fixed("outcome", string(WakeRan), string(WakePaced), string(WakeHeld))),
 		family("claims_retired_total", Counter, Eager, nil),
 		family("supervisor_machines", Gauge, Eager, nil),
 		family("live_claim_plugin_contract_min", Gauge, Event, nil),
@@ -95,18 +95,18 @@ func Catalogue() []Family {
 		family("step_first_turn_seconds", Histogram, Eager, SlowBuckets, phase),
 		family("launch_seconds", Histogram, Eager, SlowBuckets, fixed("kind", string(StartCreate), string(StartStart))),
 		family("pod_first_registration_seconds", Histogram, Eager, SlowBuckets),
-		family("pod_start_stage_seconds", Histogram, Eager, SlowBuckets, fixed("stage", "scheduled", "initialized", "containers_ready", "launcher_hello")),
+		family("pod_start_stage_seconds", Histogram, Eager, SlowBuckets, fixed("stage", string(PodScheduled), string(PodInitialized), string(PodContainersReady), string(PodLauncherHello))),
 		family("role_start_seconds", Histogram, Eager, SlowBuckets, fixed("kind", string(StartCreate), string(StartStart))),
-		family("pod_starts_total", Counter, Eager, nil, fixed("outcome", "started", "failed", "timed_out")),
+		family("pod_starts_total", Counter, Eager, nil, fixed("outcome", string(PodStarted), string(PodFailed), string(PodTimedOut))),
 		family("pods", Gauge, Eager, nil, fixed("phase", "pending", "running", "succeeded", "failed", "unknown")),
-		family("boot_stage_seconds", Histogram, Eager, SlowBuckets, fixed("stage", "prompts", "store", "config", "appauth", "intake", "launcher", "admission", "outbox", "api")),
+		family("boot_stage_seconds", Histogram, Eager, SlowBuckets, fixed("stage", string(BootPrompts), string(BootStore), string(BootConfig), string(BootAppAuth), string(BootIntake), string(BootLauncher), string(BootAdmission), string(BootOutbox), string(BootAPI))),
 		family("merge_forwards_total", Counter, Eager, nil),
 		family("state_lag_seconds", Gauge, Event, nil),
-		family("admission_slots", Gauge, Event, nil, fixed("holder", "working", "stopped", "person", "issue", "idle")),
+		family("admission_slots", Gauge, Event, nil, fixed("holder", string(HolderWorking), string(HolderStopped), string(HolderPerson), string(HolderIssue), string(HolderIdle))),
 		family("admission_cap", Gauge, Event, nil),
-		family("admission_waiting", Gauge, Event, nil, fixed("reason", "cap", "waits", "held_key", "tree_cleanup", "not_resumable", "signal", "tick", "p0_bound", "rank")),
+		family("admission_waiting", Gauge, Event, nil, fixed("reason", string(WaitCap), string(WaitWaits), string(WaitHeldKey), string(WaitTreeCleanup), string(WaitNotResumable), string(WaitSignal), string(WaitTick), string(WaitP0Bound), string(WaitRank))),
 		family("admission_pass_seconds", Histogram, Eager, LatencyBuckets),
-		family("issues_stranded", Gauge, Event, nil, fixed("why", "phase_worker", "admission", "released_wake", "held"), phase),
+		family("issues_stranded", Gauge, Event, nil, fixed("why", string(StrandedPhaseWorker), string(StrandedAdmission), string(StrandedReleasedWake), string(StrandedHeld)), phase),
 		family("issues_merged_total", Counter, Eager, nil),
 		family("head_moves_total", Counter, Eager, nil, phase),
 		family("review_reasks_total", Counter, Eager, nil),
@@ -114,19 +114,19 @@ func Catalogue() []Family {
 		family("state_page_seconds", Histogram, Eager, HTTPBuckets),
 		family("http_request_seconds", Histogram, Event, HTTPBuckets, route, fixed("code", string(HTTPSuccess), string(HTTPRedirect), string(HTTPClientError), string(HTTPServerError))),
 		family("http_response_bytes", Histogram, Eager, ByteBuckets, route),
-		family("kube_requests_total", Counter, Event, nil, purpose, verb, fixed("trigger", "launch", "pod_change", "clock"), resource, fixed("code", "200", "201", "204", "409", "500", "error", "other")),
+		family("kube_requests_total", Counter, Event, nil, purpose, verb, fixed("trigger", string(KubeTriggerLaunch), string(KubeTriggerPodChange), string(KubeTriggerClock)), resource, fixed("code", "200", "201", "204", "409", "500", "error", "other")),
 		family("kube_request_duration_seconds", Histogram, Event, LatencyBuckets, purpose, verb, resource),
 		family("kube_rate_limiter_wait_seconds", Histogram, Eager, LatencyBuckets, fixed("limiter", "client"), purpose),
-		family("github_requests_total", Counter, Event, nil, owned("installation", "installation", 6), app, owned("caller", "caller", 11), fixed("bucket", "core", "graphql", "other"), fixed("code", "200", "201", "304", "403", "429", "error", "other")),
-		family("github_rate_used", Gauge, Event, nil, app, owned("installation", "installation", 6), fixed("bucket", "core", "graphql", "other")),
-		family("github_rate_limit", Gauge, Event, nil, app, owned("installation", "installation", 6), fixed("bucket", "core", "graphql", "other")),
+		family("github_requests_total", Counter, Event, nil, owned("installation", "installation", 6), app, owned("caller", "caller", 11), fixed("bucket", string(GitHubCore), string(GitHubGraphQL), string(GitHubOther)), fixed("code", "200", "201", "304", "403", "429", "error", "other")),
+		family("github_rate_used", Gauge, Event, nil, app, owned("installation", "installation", 6), fixed("bucket", string(GitHubCore), string(GitHubGraphQL), string(GitHubOther))),
+		family("github_rate_limit", Gauge, Event, nil, app, owned("installation", "installation", 6), fixed("bucket", string(GitHubCore), string(GitHubGraphQL), string(GitHubOther))),
 		family("github_content_writes_total", Counter, Eager, nil, app),
 		family("worker_stream_bytes_total", Counter, Eager, nil, frame, fixed("direction", string(StreamIn), string(StreamOut))),
 		family("worker_stream_connections", Gauge, Eager, nil, fixed("kind", string(StreamShim), string(StreamLauncher))),
 		family("worker_stream_reconnects_total", Counter, Eager, nil, fixed("kind", string(StreamShim), string(StreamLauncher))),
 		family("worker_stream_queue_frames", Gauge, Eager, nil),
 		family("worker_stream_dropped_frames_total", Counter, Eager, nil, frame),
-		family("session_connections", Gauge, Eager, nil, fixed("side", "agent", "launcher")),
+		family("session_connections", Gauge, Eager, nil, fixed("side", string(SessionAgent), string(SessionLauncher))),
 		family("build_info", Gauge, Eager, nil, owned("version", "version", 1), owned("commit", "commit", 1)),
 	}
 }

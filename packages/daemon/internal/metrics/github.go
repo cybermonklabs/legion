@@ -34,11 +34,11 @@ func (r *Registry) installationLabel(value Installation) string {
 	if _, ok := r.installations[value]; ok {
 		return string(value)
 	}
-	if len(r.installations) >= 4 {
+	if len(r.installations) >= r.installationLimit {
 		return "other"
 	}
 	if r.installations == nil {
-		r.installations = make(map[Installation]struct{}, 4)
+		r.installations = make(map[Installation]struct{}, r.installationLimit)
 	}
 	r.installations[value] = struct{}{}
 	return string(value)
@@ -75,6 +75,9 @@ func (r *Registry) GitHubRate(app GitHubApp, installation Installation, bucket G
 	}
 	if bucket != "core" && bucket != "graphql" {
 		bucket = "other"
+	}
+	if installationLabel == "other" {
+		return
 	}
 	r.families["legion_github_rate_used"].gauge.WithLabelValues(string(app), installationLabel, string(bucket)).Set(used)
 	r.families["legion_github_rate_limit"].gauge.WithLabelValues(string(app), installationLabel, string(bucket)).Set(limit)

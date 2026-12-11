@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Run with bash; all services and databases are private to this proof.
+# Needs: a loopback PostgreSQL server, prebuilt daemon and Dispatch binaries, NATS, and a prepared Oh My Pi profile with compatible Legion and Envoy plugins
 set +x
 set -euo pipefail
 umask 077
 root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
-work=$(mktemp -d "${TMPDIR:-/tmp}/legion-metrics-serving.XXXXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/legion-metrics-route.XXXXXXXX")
 evidence=$work
 mkdir -p "$work/logs" "$work/state" "$work/xdg"
 timeout_hook=

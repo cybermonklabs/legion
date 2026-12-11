@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -55,17 +54,30 @@ func TestProfilerStartsOnlyAfterProjectHold(t *testing.T) {
 
 func TestProfilerStopsBeforeProjectHoldRelease(t *testing.T) {
 	t.Parallel()
-	available, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := available.Addr().(*net.TCPAddr).Port
-	if err := available.Close(); err != nil {
-		t.Fatal(err)
-	}
 	cfg := testConfig(t)
-	cfg.ProfilerPort = port
+	profilerAddress := make(chan string, 1)
+	releaseResult := make(chan error, 1)
+	continueRelease := make(chan struct{})
+	defer close(continueRelease)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.profilerListen = func(network, _ string) (net.Listener, error) {
+		listener, err := net.Listen(network, "127.0.0.1:0")
+		if err == nil {
+			profilerAddress <- listener.Addr().String()
+		}
+		return listener, err
+	}
+	o.holdStep = func(step string) {
+		if step != "release" {
+			return
+		}
+		listener, err := net.Listen("tcp4", <-profilerAddress)
+		releaseResult <- err
+		if err == nil {
+			defer listener.Close()
+		}
+		<-continueRelease
+	}
 	listen := o.listen
 	listeners := make(chan net.Listener, 1)
 	o.listen = func(network, address string) (net.Listener, error) {
@@ -80,32 +92,12 @@ func TestProfilerStopsBeforeProjectHoldRelease(t *testing.T) {
 		t.Fatalf("first daemon = %v, want serving", err)
 	}
 	apiListener := testwait.Receive(t, "API listener", listeners)
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	control, err := net.DialTimeout("tcp4", addr, time.Second)
-	if err != nil {
-		t.Fatalf("profiler did not bind: %v", err)
-	}
-	if err := control.Close(); err != nil {
-		t.Fatal(err)
-	}
-	observer := databaseSession(t, cfg.PostgresDSN, "profiler hold observer")
-	contender := databaseSession(t, cfg.PostgresDSN, "profiler hold contender")
-	taken := awaitProjectKey(t, observer, contender, cfg.Project)
+	// The injected listener has bound before the API begins serving.
 	if err := apiListener.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := testwait.Receive(t, "project hold release", taken); err != nil {
-		t.Fatal(err)
-	}
-	conn, err := net.DialTimeout("tcp4", addr, time.Second)
-	if err == nil {
-		if err := conn.Close(); err != nil {
-			t.Error(err)
-		}
-		t.Fatal("the profiler still accepted connections after the project hold was released")
-	}
-	if !errors.Is(err, syscall.ECONNREFUSED) {
-		t.Fatalf("profiler dial after hold release = %v, want connection refused", err)
+	if err := testwait.Receive(t, "profiler port at project hold release", releaseResult); err != nil {
+		t.Fatalf("profiler port still held at project hold release: %v", err)
 	}
 }
 

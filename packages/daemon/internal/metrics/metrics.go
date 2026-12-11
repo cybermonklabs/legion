@@ -30,16 +30,17 @@ type vector struct {
 }
 
 type Registry struct {
-	registry       *prometheus.Registry
-	project        string
-	families       map[string]*vector
-	sets           Sets
-	build          BuildInfo
-	refused        sync.Map
-	installationMu sync.Mutex
-	installations  map[Installation]struct{}
-	pool           *poolCollector
-	pods           *podCollector
+	registry          *prometheus.Registry
+	project           string
+	families          map[string]*vector
+	sets              Sets
+	build             BuildInfo
+	refused           sync.Map
+	installationMu    sync.Mutex
+	installations     map[Installation]struct{}
+	installationLimit int
+	pool              *poolCollector
+	pods              *podCollector
 }
 
 type contextKey struct{}
@@ -82,7 +83,7 @@ func (r *Registry) validLabel(label Label, value string) bool {
 
 func (r *Registry) refuseLabel(name, value string) {
 	if _, loaded := r.refused.LoadOrStore(name+"\x00"+value, struct{}{}); !loaded {
-		slog.Warn("metric label value refused", "label", name)
+		slog.Warn("metric label value refused", "label", name, "value", value)
 	}
 }
 
@@ -116,14 +117,64 @@ func (s Sets) values(l Label, build BuildInfo) []string {
 	}
 }
 
+type catalogueLimits struct {
+	outbox, phase, role, route, frame, claimState, caller, app, installation int
+}
+
+func limitsOf(catalogue []Family) catalogueLimits {
+	var limits catalogueLimits
+	for _, family := range catalogue {
+		for _, label := range family.Labels {
+			var target *int
+			switch label.FromSet {
+			case "outbox":
+				target = &limits.outbox
+			case "phase":
+				target = &limits.phase
+			case "role":
+				target = &limits.role
+			case "route":
+				target = &limits.route
+			case "frame":
+				target = &limits.frame
+			case "claim_state":
+				target = &limits.claimState
+			case "caller":
+				target = &limits.caller
+			case "app":
+				target = &limits.app
+			case "installation":
+				target = &limits.installation
+			}
+			if target == nil {
+				continue
+			}
+			if label.Bound <= 0 || (*target != 0 && *target != label.Bound) {
+				panic("inconsistent owned metric label bounds")
+			}
+			*target = label.Bound
+		}
+	}
+	if limits.outbox == 0 || limits.phase == 0 || limits.role == 0 || limits.route == 0 ||
+		limits.frame == 0 || limits.claimState == 0 || limits.caller == 0 || limits.app == 0 || limits.installation < 2 {
+		panic("missing owned metric label bound")
+	}
+	return limits
+}
+
 func New(project string, build BuildInfo, sets Sets) *Registry {
+	return newRegistry(project, build, sets, Catalogue())
+}
+
+func newRegistry(project string, build BuildInfo, sets Sets, catalogue []Family) *Registry {
+	limits := limitsOf(catalogue)
 	if build.Version == "" {
 		build.Version = "dev"
 	}
 	if build.Commit == "" {
 		build.Commit = "unknown"
 	}
-	r := &Registry{registry: prometheus.NewRegistry(), project: project, families: make(map[string]*vector), sets: sets, build: build}
+	r := &Registry{registry: prometheus.NewRegistry(), project: project, families: make(map[string]*vector), sets: sets, build: build, installationLimit: limits.installation - 2}
 	if !r.validLabel(Label{Name: "project"}, project) {
 		panic("unsafe metrics project label")
 	}
@@ -151,18 +202,18 @@ func New(project string, build BuildInfo, sets Sets) *Registry {
 		}
 		return result
 	}
-	sets.OutboxKinds = clean("kind", sets.OutboxKinds, 44, "")
-	sets.Phases = clean("phase", sets.Phases, 14, "")
-	sets.Roles = clean("role", sets.Roles, 8, "")
-	sets.Routes = clean("route", sets.Routes, 65, "")
-	sets.FrameClasses = clean("class", sets.FrameClasses, 44, "raw")
-	sets.ClaimStates = clean("state", sets.ClaimStates, 11, "")
-	sets.GitHubCallers = clean("caller", sets.GitHubCallers, 11, "other")
-	sets.Apps = clean("app", sets.Apps, 3, "other")
+	sets.OutboxKinds = clean("kind", sets.OutboxKinds, limits.outbox, "")
+	sets.Phases = clean("phase", sets.Phases, limits.phase, "")
+	sets.Roles = clean("role", sets.Roles, limits.role, "")
+	sets.Routes = clean("route", sets.Routes, limits.route, "")
+	sets.FrameClasses = clean("class", sets.FrameClasses, limits.frame, "raw")
+	sets.ClaimStates = clean("state", sets.ClaimStates, limits.claimState, "")
+	sets.GitHubCallers = clean("caller", sets.GitHubCallers, limits.caller, "other")
+	sets.Apps = clean("app", sets.Apps, limits.app, "other")
 	r.sets = sets
 	reg := prometheus.WrapRegistererWith(prometheus.Labels{"project": project}, r.registry)
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
-	for _, family := range Catalogue() {
+	for _, family := range catalogue {
 		labels := make([]string, len(family.Labels))
 		for i, label := range family.Labels {
 			labels[i] = label.Name

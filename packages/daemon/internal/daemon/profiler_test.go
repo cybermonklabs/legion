@@ -20,7 +20,7 @@ func TestProfilerListensOnLoopbackOnly(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr, stop := startProfiler(ctx, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	addr, stop := startProfiler(ctx, 0, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 	if addr == "" {
 		t.Fatal("profiler did not start")
 	}
@@ -106,7 +106,7 @@ func TestProfilerBindFailureIsLogged(t *testing.T) {
 	}()
 	port := listener.Addr().(*net.TCPAddr).Port
 	var logs bytes.Buffer
-	addr, stop := startProfiler(context.Background(), port, slog.New(slog.NewTextHandler(&logs, nil)))
+	addr, stop := startProfiler(context.Background(), port, slog.New(slog.NewTextHandler(&logs, nil)), nil)
 	defer stop()
 	if addr != "" {
 		t.Fatalf("profiler started on occupied port: %s", addr)
@@ -119,7 +119,7 @@ func TestProfilerBindFailureIsLogged(t *testing.T) {
 func TestProfilerStopsOnContextCancellation(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
-	addr, stop := startProfiler(ctx, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	addr, stop := startProfiler(ctx, 0, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 	defer stop()
 	if addr == "" {
 		cancel()
@@ -157,7 +157,7 @@ func TestProfilerDoesNotUseDefaultMux(t *testing.T) {
 	if control.Code != http.StatusNoContent {
 		t.Fatal("default mux sentinel did not respond")
 	}
-	addr, stop := startProfiler(context.Background(), 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	addr, stop := startProfiler(context.Background(), 0, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 	defer stop()
 	if addr == "" {
 		t.Fatal("profiler did not start")
@@ -194,7 +194,7 @@ func TestDefaultProfilerConflictLogsOnce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
-			addr, stop := startConfiguredProfiler(context.Background(), tc.port, tc.worker, slog.New(slog.NewTextHandler(&logs, nil)))
+			addr, stop := startConfiguredProfiler(context.Background(), tc.port, tc.worker, slog.New(slog.NewTextHandler(&logs, nil)), nil)
 			defer stop()
 			if addr != "" {
 				t.Fatalf("profiler bound %q for invalid default", addr)

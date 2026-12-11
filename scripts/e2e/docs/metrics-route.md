@@ -1,6 +1,6 @@
 # Metrics serving proof
 
-`bash scripts/e2e/metrics-serving.sh` starts the daemon and Dispatch against two temporary databases and a NATS server of its own.
+`bash scripts/e2e/metrics-route.sh` starts the daemon and Dispatch against two temporary databases and a NATS server of its own.
 It publishes an issue, waits for the daemon to record that event, then checks the unauthenticated metrics response and the loopback-only profiler.
 The GitHub App service is a local stand-in; the daemon, its API, PostgreSQL and NATS are real.
 
@@ -20,7 +20,7 @@ Build the two binaries from the checkout, then run:
 ```sh
 (cd packages/daemon && go build -o "$LEGION_SMOKE_BIN" ./cmd/legion)
 (cd packages/envoy && go build -o "$LEGION_SMOKE_DISPATCH_BIN" ./cmd/dispatch)
-bash scripts/e2e/metrics-serving.sh
+bash scripts/e2e/metrics-route.sh
 ```
 
 The proof prints the family and sample counts and the non-loopback connection result.

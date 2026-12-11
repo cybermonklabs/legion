@@ -536,6 +536,7 @@ go_test(
         "message_wake_test.go",
         "metrics_build_info_test.go",
         "metrics_context_test.go",
+        "metrics_sets_test.go",
         "migration_awaiting_gate_test.go",
         "migration_gate_test.go",
         "migration_lifecycle_test.go",
