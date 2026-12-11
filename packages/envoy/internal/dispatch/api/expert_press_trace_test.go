@@ -58,12 +58,16 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// reads, lock waits and graph appends. The operations remain batched, so those statements increase
 	// these totals without adding client calls.
 	const timeoutBookkeepingStatements = 3
+	// Each batch that holds an advisory-lock registry take opens with one select clock_timestamp(),
+	// the server time advisorystore.Batch.Send times its takes from. It goes in the same batch, so it
+	// adds a statement and no client call. The answer and the comment post each send two such batches.
+	const registryClockStatements = 1
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":        11 + timeoutBookkeepingStatements,
 		"bearer-get-ask":        9 + timeoutBookkeepingStatements,
 		expertPressColdComments: 5,
-		"cookie-post-answer":    40 + 4*timeoutBookkeepingStatements,
-		"cookie-post-comment":   36 + 4*timeoutBookkeepingStatements,
+		"cookie-post-answer":    40 + 4*timeoutBookkeepingStatements + 2*registryClockStatements,
+		"cookie-post-comment":   36 + 4*timeoutBookkeepingStatements + 2*registryClockStatements,
 		expertPressSendName:     37 + 2*timeoutBookkeepingStatements,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
