@@ -2,10 +2,14 @@
 -- The issue scalar is exactly dispatch://<KEY>, not a block pointer or plain string.
 -- Document writing creates no execution assignment. Only a later writer release activates it.
 -- Every unrelated schema raise must defer still-staged elements to its version plus one.
--- This release also defers plan_role and check.ci_repo from 16 to 18; it activates neither.
--- Version 16 is reserved for a separate writer release; schema versions need not be contiguous.
+-- This release also defers plan_role and check.ci_repo from 17 to 18; it activates neither.
 --
--- This file follows 20261203111020_graph_supertags_ask_waits_on_person and preserves that flag.
+-- This file follows 20261210181500_graph_supertags_plan_task_size_skills_docs (schema 16) and
+-- requires it to be applied first. It writes on the eight supertags and check/ci_repo every
+-- field that file left there, ask's waits_on_person among them, and changes only the version
+-- of each supertag, from 16 to 17, and the creatable_since of plan_role and check/ci_repo, from
+-- 17 to 18. The issue attribute node follows plan_task/docs at position 9; size, skills and docs
+-- stay at positions 6, 7 and 8 as that file wrote them.
 --
 -- Bounded writes only: one new attribute node, literal tuples and primary-key updates to the
 -- whole attributes of eight type nodes and check/ci_repo. No existing application row is read.
@@ -24,7 +28,7 @@
 
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'plan_task/issue', 'attribute', 'project', 'live',
-        '{"kind":"issue","since":17,"creatable_since":18,"name":"issue","store_name":"issue","position":6}'::jsonb,
+        '{"kind":"issue","since":17,"creatable_since":18,"name":"issue","store_name":"issue","position":9}'::jsonb,
         now(), '{"kind":"system","id":"block-schema-plan-task-issue"}'::jsonb, 0);
 
 insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
@@ -36,14 +40,14 @@ values ('attribute','plan_task/issue','state','value','live',now(),'{"kind":"sys
        ('attribute','plan_task/issue','creatable_since','value','18',now(),'{"kind":"system","id":"block-schema-plan-task-issue"}'::jsonb,0,null,true),
        ('attribute','plan_task/issue','name','value','issue',now(),'{"kind":"system","id":"block-schema-plan-task-issue"}'::jsonb,0,null,true),
        ('attribute','plan_task/issue','store_name','value','issue',now(),'{"kind":"system","id":"block-schema-plan-task-issue"}'::jsonb,0,null,true),
-       ('attribute','plan_task/issue','position','value','6',now(),'{"kind":"system","id":"block-schema-plan-task-issue"}'::jsonb,0,null,true);
+       ('attribute','plan_task/issue','position','value','9',now(),'{"kind":"system","id":"block-schema-plan-task-issue"}'::jsonb,0,null,true);
 
 update graph_nodes
 set attributes = '{"block_type":true,"content":"block+","render":"host","version":17,"position":0}'::jsonb
 where kind = 'supertag' and id = 'callout';
 
 update graph_nodes
-set attributes = '{"block_type":true,"content":"paragraph+ bullet_list?","render":"host","waits_on_person":true,"version":17,"position":1}'::jsonb
+set attributes = '{"block_type":true,"content":"paragraph+ bullet_list?","render":"host","version":17,"position":1,"waits_on_person":true}'::jsonb
 where kind = 'supertag' and id = 'ask';
 
 update graph_nodes

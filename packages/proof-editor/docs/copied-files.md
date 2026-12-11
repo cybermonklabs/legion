@@ -300,7 +300,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `spanMarkPeek` answers a span's first character, `<`, so the writer does not write a nested span again to peek at it.
     `proofMarkHandler` writes an ask inside a Proof mark as the ask's words alone, without its span, as the fork's inline renderer writes it.
 
-81. The selection bar's frame read.
+82. The selection bar's frame read.
     `src/dispatch-action-bar.ts` imports `createFrameRead` from legion's own `./frame-read` and schedules one position read in the next animation frame instead of reading coordinates inside each `update`.
     The read takes the current view and range, skips a hidden or destroyed bar, a touch selection or an invalid range, and reuses no coordinates from earlier frames.
     `hideBar` and `destroy` cancel a pending read; the scroll and resize handlers keep their own reads.

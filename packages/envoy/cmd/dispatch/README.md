@@ -5965,16 +5965,16 @@ It moves `creatable_since` from 14 to 15 on `decision`, `reading` and `plan_role
 Migration `20261201193844` requires `20261201081635` to be applied first, for the order of the versions: it moves every block type from 14 to 15, the version `pmdoc/schema/blocks.json` declared at the time, writing on each type node the attributes `20261201081635` left on it but the values it moves, in the same bounded shape.
 It leaves the `creatable_since` of `decision`, `reading`, `decision`'s eight attributes and `ask`'s `shaped` at the 15 that `20261201081635` set, so from this release a build creates them: this release writes them.
 It moves `creatable_since` from 15 to 16 on `plan_role` and on `check`'s `ci_repo` attribute node, by the same rule: this release writes neither, so a build at version 15 creates none of them.
-Migration `20261210181500` requires `20261203111020` to be applied first, for the order of the versions: it moves every block type from 15 to 16, the version `pmdoc/schema/blocks.json` declares, writing on each type node the attributes `20261201193844` and `20261203111020` left on it, `ask`'s `waits_on_person` among them, but the values it moves, in the same bounded shape.
+Migration `20261210181500` requires `20261203111020` to be applied first, for the order of the versions: it moves every block type from 15 to 16, the version `pmdoc/schema/blocks.json` declared at the time, writing on each type node the attributes `20261201193844` and `20261203111020` left on it, `ask`'s `waits_on_person` among them, but the values it moves, in the same bounded shape.
 It adds `plan_task`'s optional `size` (`minutes`), `skills` and `docs` (both `string[]`) attribute nodes, each read and created from version 16: this release writes them.
 It moves `creatable_since` from 16 to 17 on `plan_role` and on `check`'s `ci_repo` attribute node, by the same rule: this release writes neither, so a build at version 16 creates none of them.
 `TestThePlanTaskBumpInstallsFromTheStore` runs it over a backfilled store of the release before, and the store it leaves must build the file's schema.
 
-Migration `20261208121500_graph_supertags_plan_task_issue` adds `plan_task.issue` as the scalar kind `issue`, read from schema 17 and created from 18.
+Migration `20261211210457_graph_supertags_plan_task_issue` requires `20261210181500` to be applied first, for the order of the versions: it moves every block type from 16 to 17, the version `pmdoc/schema/blocks.json` declares, writing on each type node the attributes `20261210181500` left on it, `ask`'s `waits_on_person` among them, but the values it moves, in the same bounded shape.
+It adds `plan_task.issue` as the scalar kind `issue`, read from schema 17 and created from 18, at position 9, after `docs`.
 Its only value form is canonical `dispatch://<KEY>`: no document, block, ask, tab, suffix or version pin.
 It may name a different child issue; document writing creates no execution assignment.
-Schema 16 is reserved by a separate writer release; schema versions need not be contiguous.
-This release activates neither `plan_role` nor `check.ci_repo`, and defers both to creation version 18.
+This release activates neither `plan_role` nor `check.ci_repo`, and defers both from creation version 17 to 18.
 Each later unrelated schema raise must defer every still-unactivated element, including `issue`, to that raise's version plus one.
 The canonical execution writers have a separate release and are not enabled by this document attribute.
 

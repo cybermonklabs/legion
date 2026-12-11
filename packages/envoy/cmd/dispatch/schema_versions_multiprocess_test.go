@@ -32,6 +32,10 @@ import (
 
 const taskMetadataWriter = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
 
+// taskIssueWriter is the writer of the type migration after taskMetadataWriter's, which adds
+// plan_task's issue at schema 17.
+const taskIssueWriter = `{"kind": "system", "id": "block-schema-plan-task-issue"}`
+
 // requireTreeSchemaVersions checks the versions this tree's own declarations name: the decision
 // group (decision, reading, their attributes and choices, and ask's shaped), read from 12 and
 // created from 15, and plan_task's size, skills and docs, read and created from 16. Elements this
@@ -104,6 +108,9 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 // but restores just the schema nodes to 15 before either server starts. That
 // models processes that have not installed a committed type migration yet;
 // neither process's boot reruns a migration already recorded in the ledger.
+// It removes what the issue migration wrote as well, since its attribute node,
+// read from 17, is one a store at 15 or 16 cannot hold: the install refuses an
+// element whose since is above the store's version.
 func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -112,11 +119,13 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, taskMetadataWriter); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `delete from graph_nodes where made_by = $1::jsonb`, taskMetadataWriter); err != nil {
-		t.Fatal(err)
+	for _, writer := range []string{taskIssueWriter, taskMetadataWriter} {
+		if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, writer); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `delete from graph_nodes where made_by = $1::jsonb`, writer); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, version := range []int{versionFifteenTypeMigration, askWaitsOnPersonMigration} {
 		text, err := store.MigrationText(version)
