@@ -527,9 +527,6 @@ func TestReplyBlocksAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testing.
 	}
 }
 
-// A private issue is no descendant another person reads at any depth, and neither is an issue
-// under it; its author reads them all. CORE-2, a child of CORE-1, holds the walk's first step to
-// that, and CORE-5, under the public CORE-4, holds every step below the first.
 func TestIssueDescendantsAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -555,7 +552,7 @@ func TestIssueDescendantsAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 		who  model.Actor
 		want []string
 	}{
-		{privateReader, []string{"CORE-4"}},
+		{privateReader, []string{"CORE-3", "CORE-4", "CORE-6"}},
 		{privateAuthor, []string{"CORE-2", "CORE-3", "CORE-4", "CORE-5", "CORE-6"}},
 	} {
 		got, err := IssueDescendants(ctx, tx, read.who, "CORE-1")
@@ -565,5 +562,17 @@ func TestIssueDescendantsAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 		if !reflect.DeepEqual(got, read.want) {
 			t.Errorf("the descendants of CORE-1 read as %s = %v; want %v", read.who.ID, got, read.want)
 		}
+	}
+	tree, err := IssueDescendantTree(ctx, tx, privateReader, "CORE-1")
+	if err != nil {
+		t.Fatalf("read descendant tree of CORE-1 as %s: %v", privateReader.ID, err)
+	}
+	wantTree := []IssueDescendantNode{
+		{Key: "CORE-3", VisibleParent: "CORE-1", Lifted: true},
+		{Key: "CORE-4", VisibleParent: "CORE-1", Lifted: false},
+		{Key: "CORE-6", VisibleParent: "CORE-4", Lifted: true},
+	}
+	if !reflect.DeepEqual(tree, wantTree) {
+		t.Errorf("descendant tree of CORE-1 read as %s = %+v; want %+v", privateReader.ID, tree, wantTree)
 	}
 }

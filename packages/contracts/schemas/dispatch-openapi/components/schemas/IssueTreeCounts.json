@@ -1,0 +1,22 @@
+{
+  "properties": {
+    "decisions": {
+      "type": "integer"
+    },
+    "plan": {
+      "type": "integer"
+    },
+    "spec": {
+      "type": "integer"
+    },
+    "verification": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "spec",
+    "verification",
+    "decisions"
+  ],
+  "type": "object"
+}

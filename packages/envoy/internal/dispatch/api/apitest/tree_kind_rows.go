@@ -167,9 +167,46 @@ func CheckTreeDescendantScope(t testing.TB, database TreeStore, send TreeSend, p
 		t.Fatalf("reserve the child %s for its author: %v", f.Child, err)
 	}
 	hidden := TreeJSON(t, send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?view=verification", nil, ""))
-	TreeSelection(t, hidden, "query", nil, []string{"issue:" + f.Issue, "block:" + f.SpecKey + "#r1"})
-	if err := TreeUnservedRequirementError(hidden, f.SpecKey+"#r1"); err != nil {
-		t.Error(err)
+	TreeSelection(t, hidden, "query", nil, []string{"issue:" + f.Issue, "issue:" + f.Grandchild, "block:" + f.SpecKey + "#r1", "block:" + f.Check})
+	for _, node := range hidden.Nodes {
+		if node.ID == f.Child {
+			t.Errorf("hidden intermediate child must not appear: %+v", node)
+		}
+		// Verification keeps an ancestor-only issue as detached context, with parent:null.
+		// The fixed scopes below assert the lifted issue's canonical parent on the wire.
+		if node.ID == f.Grandchild && (node.Role != "context" || node.Parent != nil) {
+			t.Errorf("Verification keeps its ancestor-only issue context shape: %+v", node)
+		}
+		if node.ID == f.SpecKey+"#r1" && (node.Checks == nil || *node.Checks != 1) {
+			t.Errorf("C01 lifted visible grandchild check still serves r1: %+v", node)
+		}
+		if node.ID == f.Check && (node.Issue != f.Grandchild || !node.ReadOnly || node.Parent == nil || node.Parent.ID != f.Grandchild || node.Parent.Issue != f.Grandchild) {
+			t.Errorf("T03 lifted grandchild check keeps canonical parent and owner: %+v", node)
+		}
+	}
+	for _, view := range []string{"conversation", "graph"} {
+		scope := TreeJSON(t, send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?view="+view, nil, ""))
+		foundIssue, foundCheck := false, false
+		for _, node := range scope.Nodes {
+			if node.ID == f.Child {
+				t.Errorf("%s leaks hidden intermediate issue: %+v", view, node)
+			}
+			if node.ID == f.Grandchild {
+				foundIssue = true
+				if node.Role != "query" || node.Parent == nil || node.Parent.Kind != "issue" || node.Parent.ID != f.Issue {
+					t.Errorf("%s visible grandchild must lift under root: %+v", view, node)
+				}
+			}
+			if node.ID == f.Check {
+				foundCheck = true
+				if node.Role != "query" || node.Issue != f.Grandchild || !node.ReadOnly || node.Parent == nil || node.Parent.ID != f.Grandchild || node.Parent.Issue != f.Grandchild {
+					t.Errorf("%s lifted grandchild check keeps canonical parent and owner: %+v", view, node)
+				}
+			}
+		}
+		if !foundIssue || !foundCheck {
+			t.Errorf("%s must keep visible grandchild and serving check below hidden intermediate: issue=%t check=%t", view, foundIssue, foundCheck)
+		}
 	}
 	return f
 }

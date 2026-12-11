@@ -19,7 +19,27 @@ const (
 )
 
 func validTreeView(view string) bool {
-	return view == "" || view == treeViewSpec || view == treeViewVerification || view == treeViewDecisions
+	return view == "" || view == treeViewSpec || view == treeViewVerification || view == treeViewDecisions || treeScope(view)
+}
+
+func treeScope(view string) bool {
+	return view == treeViewConversation || view == treeViewGraph
+}
+
+func (q treeQuery) wantsFrame() bool {
+	return treeScope(q.view) || q.frame
+}
+
+// Conversation has one kind set, interpreted by the same kind predicates as a kind filter.
+// An installed criterion joins it without declaring a block type the schema does not serve.
+var treeConversationKinds = []string{
+	graphstore.KindAsk, treeMemoType, "check", graphstore.KindComment, refs.DecisionSupertag,
+	treeFindingKind, graphstore.KindIssue, graphstore.KindLens, graphstore.KindMessage,
+	treeProseKind, refs.ReadingSupertag, "requirement", graphstore.KindRisk,
+}
+
+func (q treeQuery) selectsConversationKind(kind string) bool {
+	return slices.Contains(q.kinds, kind) || treeScope(q.view)
 }
 
 // treeSelectableKinds are the kinds a kind filter tells apart beside the schema's typed blocks, in
@@ -43,11 +63,9 @@ func validTreeKind(kind string) bool {
 	return kind != "" && kind != refs.BlockNodeKind && (pmdoc.IsTypedBlock(kind) || slices.Contains(treeSelectableKinds, kind))
 }
 
-// selectsStanding reports whether q's kinds select a standing node (treeStandingKinds). No other
-// read keeps one of readTreeStanding's candidates: no view selects one, and nothing but a
-// standing node stands under one. A kind filter comes with no view.
+// Standing candidates are loaded once for either fixed scope or an explicit standing kind.
 func (q *treeQuery) selectsStanding() bool {
-	return slices.ContainsFunc(q.kinds, func(kind string) bool { return slices.Contains(treeStandingKinds, kind) })
+	return treeScope(q.view) || slices.ContainsFunc(q.kinds, func(kind string) bool { return slices.Contains(treeStandingKinds, kind) })
 }
 
 func (q *treeQuery) selectQuery(values url.Values) error {
@@ -60,8 +78,19 @@ func (q *treeQuery) selectQuery(values url.Values) error {
 	if values.Has("view") {
 		q.view = values.Get("view")
 		if q.view == "" || !validTreeView(q.view) {
-			return errorf(apicode.InvalidQuery, "view must be spec, verification or decisions; plan is not served")
+			return errorf(apicode.InvalidQuery, "view must be conversation, graph, spec, verification or decisions; plan is not served")
 		}
+	}
+	if values.Has("frame") {
+		if q.view == "" || len(values["kind"]) != 0 {
+			return errorf(apicode.InvalidQuery, "frame requires view and no kind")
+		}
+		frame, ok := parseNumericBool(values.Get("frame"))
+		if !ok {
+			return errorf(apicode.InvalidQuery, "frame takes 1 or 0 (true or false)")
+		}
+		// A fixed scope always answers its frame, so only a filter view records one.
+		q.frame = frame && !treeScope(q.view)
 	}
 	if values.Has("v") {
 		if !values.Has("view") {
@@ -83,7 +112,7 @@ func (q *treeQuery) selectQuery(values url.Values) error {
 	return nil
 }
 
-func (b *issueTreeBuilder) selectsKind(target refs.Target, candidate *issueTreeCandidate) bool {
+func (b *issueTreeBuilder) selectsKind(target refs.Target, candidate *issueTreeCandidate, kinds []string) bool {
 	kind := candidate.node.Supertag
 	if _, _, finding := graphstore.ParseFindingID(target.ID); finding {
 		kind = treeFindingKind
@@ -96,16 +125,44 @@ func (b *issueTreeBuilder) selectsKind(target refs.Target, candidate *issueTreeC
 	} else {
 		kind = target.Kind
 	}
-	if !slices.Contains(b.selection.kinds, kind) {
+	if !slices.Contains(kinds, kind) && !(kind == "criterion" && pmdoc.IsTypedBlock(kind) && b.selection.view == treeViewConversation) {
 		return false
 	}
 	switch kind {
 	case treeMemoType:
-		return candidate.sibling.class == treeClassMemo && candidate.node.Issue == ""
+		return isOpeningMemo(target, candidate)
 	case graphstore.KindIssue:
 		return target != b.issue
 	}
 	return true
+}
+
+// isOpeningMemo reports whether candidate, standing for target, is the requested issue's memo: the
+// callout its spec opens with (treeClassMemo), never a descendant's.
+func isOpeningMemo(target refs.Target, candidate *issueTreeCandidate) bool {
+	return target.Kind == refs.BlockNodeKind && candidate.sibling.class == treeClassMemo && candidate.node.Issue == ""
+}
+
+// treeViewSelects is the membership rule shared by selection and visible main-kind totals.
+// A foreign block loaded only to place evidence remains context, not a descendant statement.
+func (b *issueTreeBuilder) treeViewSelects(view string, target refs.Target, candidate *issueTreeCandidate) bool {
+	own := candidate.node.Issue == ""
+	switch view {
+	case treeViewSpec:
+		return isOpeningMemo(target, candidate) || own && b.evidence.requirements[target]
+	case treeViewVerification:
+		return own && (b.evidence.checks[target] || b.evidence.results[target])
+	case treeViewDecisions:
+		return own && b.evidence.decisions[target]
+	case treeViewConversation:
+		if !own && target.Kind != graphstore.KindIssue && !b.evidence.foreignChecks[target] {
+			return false
+		}
+		return b.selectsKind(target, candidate, treeConversationKinds)
+	case treeViewGraph:
+		return own || target.Kind == graphstore.KindIssue || b.evidence.foreignChecks[target] || b.evidence.foreignTasks[target] || b.evidence.results[target]
+	}
+	return b.selectsKind(target, candidate, b.selection.kinds)
 }
 
 // selectTree keeps membership and compulsory context in the shared candidate set before comments
@@ -119,22 +176,24 @@ func (b *issueTreeBuilder) selectTree() error {
 	kept := map[refs.Target]string{}
 	for target, candidate := range b.nodes {
 		own := candidate.node.Issue == ""
-		selected := false
+		selected := b.treeViewSelects(q.view, target, candidate)
 		switch q.view {
 		case treeViewSpec:
-			selected = own && (target.Kind == refs.BlockNodeKind && candidate.sibling.class == treeClassMemo || b.evidence.requirements[target])
 			if b.evidence.specContext[target] {
 				kept[target] = treeRoleContext
 			}
 		case treeViewVerification:
-			selected = own && (b.evidence.checks[target] || b.evidence.results[target])
+			// Descendant checks remain context, the Verification view's existing answer.
 			if b.evidence.requirements[target] || b.evidence.served[target] || b.evidence.foreignChecks[target] || !own && b.evidence.results[target] {
 				kept[target] = treeRoleContext
 			}
-		case treeViewDecisions:
-			selected = own && b.evidence.decisions[target]
-		default:
-			selected = b.selectsKind(target, candidate)
+		}
+		if q.wantsFrame() && isOpeningMemo(target, candidate) {
+			candidate.node.Memo = true
+			if !selected {
+				b.evidence.memo[target] = true
+				kept[target] = treeRoleContext
+			}
 		}
 		if selected {
 			role := treeRoleTree
@@ -146,12 +205,15 @@ func (b *issueTreeBuilder) selectTree() error {
 	}
 	// Unselected visible ancestors retain their positions in the same preorder. A context
 	// imported by a relation does not import its own parent or relation context.
+	visited := map[refs.Target]bool{}
 	for target, role := range kept {
 		if role == treeRoleContext && !b.evidence.placed(target) {
 			continue
 		}
 		parent := b.nodes[target].parent
-		for range refs.IssueDepthCap {
+		clear(visited)
+		for !visited[parent] {
+			visited[parent] = true
 			candidate := b.nodes[parent]
 			if candidate == nil {
 				if above, hidden := b.above[parent]; hidden {
@@ -177,7 +239,7 @@ func (b *issueTreeBuilder) selectTree() error {
 	// Coverage context is not membership: selecting a check never selects its results.
 	// Existing requirement nodes become detached context only when this filter did not select
 	// them or need them as an ancestor. Verification's own requirements remain walk entries.
-	if len(q.kinds) != 0 {
+	if len(q.kinds) != 0 || treeScope(q.view) {
 		for target, role := range kept {
 			if role != treeRoleContext {
 				for _, requirement := range b.evidence.checkServes[target] {

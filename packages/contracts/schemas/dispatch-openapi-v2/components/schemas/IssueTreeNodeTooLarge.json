@@ -1,0 +1,35 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "bound": {
+      "type": "integer"
+    },
+    "code": {
+      "type": "string"
+    },
+    "cursor": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "encoded_bytes": {
+      "type": "integer"
+    },
+    "error": {
+      "type": "string"
+    },
+    "node": {
+      "$ref": "#/components/schemas/IssueTreeEnd"
+    }
+  },
+  "required": [
+    "code",
+    "error",
+    "node",
+    "encoded_bytes",
+    "bound",
+    "cursor"
+  ],
+  "type": "object"
+}

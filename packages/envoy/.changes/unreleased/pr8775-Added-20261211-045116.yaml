@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Serve `GET /api/v2/issues/{key}/tree` as the `/api/v2` successor to
+  `GET /api/v1/issues/{key}/tree` and add the `conversation` and `graph` fixed
+  scopes, the `memo` mark, `counts` filter totals, `frame=1` cold-filter frame
+  metadata, descendant serving `plan_task` candidates, and lifecycle `status`
+  on descendant issue rows.
+time: 2026-12-11T04:51:16Z
+custom:
+  Issue: pr8775

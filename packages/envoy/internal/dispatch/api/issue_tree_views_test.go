@@ -342,12 +342,12 @@ func TestTreeQueryKeysAreValidated(t *testing.T) {
 	send := treeTestSender(t, handler)
 	f := apitest.SeedTreeViewFixture(t, database.Pool, send, "QUERYKEYS")
 	for _, row := range apitest.TreeQueryErrors() {
-		t.Run(row.Name, func(t *testing.T) { apitest.CheckTreeQueryError(t, send, f.Issue, row) })
+		t.Run(row.Name, func(t *testing.T) { apitest.CheckTreeQueryError(t, send, "/api/v1", f.Issue, row) })
 	}
 	setTreePageNodes(t, served, 5)
 	cursor := apitest.TreeKindCursor(t, f, send)
 	for _, row := range apitest.TreeCursorQueryErrors(f, cursor) {
-		t.Run(row.Name, func(t *testing.T) { apitest.CheckTreeQueryError(t, send, f.Issue, row) })
+		t.Run(row.Name, func(t *testing.T) { apitest.CheckTreeQueryError(t, send, "/api/v1", f.Issue, row) })
 	}
 	t.Run("wrong-reader", func(t *testing.T) {
 		query := url.Values{"kind": {"check", "result"}, "cursor": {cursor}}
@@ -357,12 +357,46 @@ func TestTreeQueryKeysAreValidated(t *testing.T) {
 		}
 	})
 	t.Run("wrong-issue", func(t *testing.T) {
-		apitest.CheckTreeQueryError(t, send, f.Zero, apitest.TreeKindCursorError("wrong-issue", cursor))
+		apitest.CheckTreeQueryError(t, send, "/api/v1", f.Zero, apitest.TreeKindCursorError("wrong-issue", cursor))
 	})
 	t.Run("cursor-node-kind-is-not-filter", func(t *testing.T) {
 		apitest.CheckTreeKindCursor(t, cursor)
 	})
 	t.Run("changed-selected-source", func(t *testing.T) {
 		apitest.CheckTreeChangedSourceCursor(t, f, send, cursor)
+	})
+	t.Run("scopes-frame-and-v2-query", func(t *testing.T) {
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			for _, query := range []string{"view=conversation", "view=graph", "view=spec&frame=1", "view=spec&frame=0", "view=spec&frame=true", "view=verification&frame=1", "view=decisions&frame=1", "view=conversation&frame=1", "view=graph&frame=1"} {
+				apitest.TreeRequire(t, send, http.MethodGet, version+"/issues/"+f.Issue+"/tree?"+query, nil, "", http.StatusOK)
+			}
+			for _, row := range []apitest.TreeQueryError{
+				{Name: "frame-without-view", Query: "frame=1", Parameter: "frame"},
+				{Name: "frame-with-kind", Query: "kind=check&frame=1", Parameter: "frame"},
+				{Name: "frame-invalid", Query: "view=spec&frame=yes", Parameter: "frame"},
+				{Name: "frame-empty", Query: "view=spec&frame=", Parameter: "frame"},
+				{Name: "duplicate-frame", Query: "view=spec&frame=1&frame=1", Parameter: "frame"},
+				{Name: "unknown-view", Query: "view=plan", Parameter: "view"},
+				{Name: "historical-conversation", Query: "view=conversation&v=1", Parameter: "v"},
+				{Name: "historical-graph", Query: "view=graph&v=1", Parameter: "v"},
+			} {
+				apitest.CheckTreeQueryError(t, send, version, f.Issue, row)
+			}
+		}
+		for _, query := range []string{"version=1", "view=graph&undeclared=1"} {
+			answer := send(http.MethodGet, "/api/v2/issues/"+f.Issue+"/tree?"+query, nil, "")
+			if answer.Status != http.StatusBadRequest || !bytes.Contains(answer.Body, []byte(`"QUERY_KEY_UNKNOWN"`)) {
+				t.Errorf("/api/v2 %s: got %d %s, want 400 QUERY_KEY_UNKNOWN", query, answer.Status, answer.Body)
+			}
+		}
+		setTreePageNodes(t, served, 3)
+		framed := apitest.TreeJSON(t, send(http.MethodGet, "/api/v2/issues/"+f.Issue+"/tree?view=spec&frame=1", nil, ""))
+		if framed.Cursor == nil {
+			t.Fatal("framed spec fixture must page at cap 3")
+		}
+		mismatch := send(http.MethodGet, "/api/v2/issues/"+f.Issue+"/tree?"+url.Values{"view": {"spec"}, "cursor": {*framed.Cursor}}.Encode(), nil, "")
+		if mismatch.Status != http.StatusBadRequest || !bytes.Contains(mismatch.Body, []byte(`"INVALID_QUERY"`)) {
+			t.Errorf("frame cursor mismatch must refuse: %d %s", mismatch.Status, mismatch.Body)
+		}
 	})
 }

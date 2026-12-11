@@ -364,12 +364,10 @@ type servingCounts struct {
 // check deletes its row, so its requirement is uncovered again. A check or a plan task whose
 // block's node state is proposed is a question still open and serves nothing yet
 // (spec requirement r-proposed), so it is not counted; one at any other state is, and
-// one the store holds no row of reads live, as every read of a node answers one. Its state is read
-// for who in the same statement: from the store's row of the block (kind block, keyed by the row's
-// node_id), through the block kind's predicate over that row (refs.VisibleKindRow), with the
-// reader bound. So a block the predicate hides from who answers who no state and is counted as
-// live, and the count tells who nothing of the state of a node who may not see.
-//
+// one the store holds no row of reads live, as every read of a node answers one. Both its
+// visibility and its state are read for who in the same statement through the shared
+// servingBlockVisibleSQL fragment (refs.VisibleKind and refs.VisibleKindRow), so a serving block
+// who may not see is never counted in coverage, approval coverage or tree requirement counts.
 // That test is a scalar subquery and not a `not exists`, so it stays a probe of the row per
 // serving block, as the registry's own predicates are (refs.VisibleKind), rather than an anti-join
 // the planner weighs against every other join of the statement. The state it probes for is the
@@ -418,9 +416,9 @@ func queueServingBlockCounts(b *pgx.Batch, who model.Actor, specArtifactID strin
 	})
 }
 
-// servingBlockCountsQuery counts, for each requirement block $2 of the spec $1, the `check` and
-// `plan_task` blocks of the documents of the issues $3 that serve it and that are not proposed for
-// the reader $4 (queueServingBlockCounts).
+// servingBlockCountsQuery counts, for each requirement block $2 of the spec $1, the visible
+// `check` and `plan_task` blocks of the documents of the issues $3 that serve it and that are not
+// proposed for the reader $4 (queueServingBlockCounts).
 var servingBlockCountsQuery = `
 	select t.block_id, s.type, count(*)
 	from document_blocks t
@@ -429,14 +427,16 @@ var servingBlockCountsQuery = `
 	join artifacts a on a.id = r.artifact_id
 	where t.artifact_id = $1::uuid and t.block_id = any($2) and t.type = 'requirement'
 	  and r.kind = 'serves' and a.issue_key = any($3) and s.type in ('check', 'plan_task')
-	  and ` + notProposedServingSQL("$4") + `
+	  and ` + servingBlockVisibleSQL("$4") + `
 	group by t.block_id, s.type`
 
-// notProposedServingSQL is the condition that the serving block s, a document_blocks row, is not
-// proposed for the reader bound at param: a proposed check or plan task serves no requirement.
-// servingBlockCountsQuery counts by it, and the issue tree's descendant evidence finds owners by it.
-func notProposedServingSQL(param string) string {
-	return `not coalesce((
+// servingBlockVisibleSQL is the condition that the serving block s, a document_blocks row, is
+// visible to the reader bound at param and not proposed for that reader: a hidden or proposed
+// check or plan task serves no requirement. servingBlockCountsQuery counts by it, approvalCoverage
+// reads through it, and the issue tree's descendant evidence finds serving blocks by it.
+func servingBlockVisibleSQL(param string) string {
+	return refs.VisibleKind(refs.BlockNodeKind, "s.node_id", param) + `
+	  and not coalesce((
 	      select true from graph_nodes serving
 	      where serving.kind = '` + refs.StoredKindOf(refs.BlockNodeKind) + `' and serving.id = s.node_id
 	        and serving.state = '` + graphstore.StateProposed + `'

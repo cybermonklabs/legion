@@ -145,25 +145,27 @@ func TreeQueryErrors() []TreeQueryError {
 		{"v-without-view", "v=1", "v"}, {"empty-v-without-view", "v=", "v"},
 		{"empty-v", "view=spec&v=", "v"}, {"noninteger-v", "view=spec&v=no", "v"}, {"zero-v", "view=spec&v=0", "v"},
 		{"negative-v", "view=spec&v=-1", "v"}, {"overflow-v", "view=spec&v=2147483648", "v"},
-		{"historical-spec-unavailable", "view=spec&v=1", "v"}, {"historical-verification-unavailable", "view=verification&v=1", "v"}, {"historical-decisions-unavailable", "view=decisions&v=1", "v"},
+		{"historical-spec-unavailable", "view=spec&v=1", "v"}, {"historical-verification-unavailable", "view=verification&v=1", "v"}, {"historical-decisions-unavailable", "view=decisions&v=1", "v"}, {"historical-conversation-unavailable", "view=conversation&v=1", "v"}, {"historical-graph-unavailable", "view=graph&v=1", "v"},
 		{"empty-version-alias", "version=", "version"}, {"version-alias", "version=1", "version"}, {"version-with-view", "view=spec&version=1", "version"},
 		{"duplicate-view", "view=spec&view=spec", "view"}, {"duplicate-v", "view=spec&v=1&v=1", "v"},
 		{"duplicate-version", "version=1&version=1", "version"}, {"duplicate-cursor", "cursor=x&cursor=x", "cursor"},
 		{"duplicate-comment-window", "comments_before=x&comments_before=x", "comments_before"}, {"duplicate-session", "session=x&session=x", "session"},
 		{"malformed-cursor", "cursor=not-a-cursor", "cursor"}, {"empty-cursor", "cursor=", "cursor"},
 		{"malformed-comment-window", "comments_before=not-a-window", "comments_before"}, {"empty-comment-window", "comments_before=", "comments_before"},
+		{"frame-without-view", "frame=1", "frame"}, {"frame-empty-without-view", "frame=", "frame"}, {"frame-with-kind", "kind=check&frame=1", "frame"},
+		{"frame-empty-with-view", "view=spec&frame=", "frame"}, {"frame-invalid", "view=spec&frame=yes", "frame"}, {"duplicate-frame", "view=spec&frame=1&frame=1", "frame"},
 	}
 }
 
-func CheckTreeQueryError(t testing.TB, send TreeSend, issue string, row TreeQueryError) {
+func CheckTreeQueryError(t testing.TB, send TreeSend, version, issue string, row TreeQueryError) {
 	t.Helper()
-	answer := send(http.MethodGet, "/api/v1/issues/"+issue+"/tree?"+row.Query, nil, "")
+	answer := send(http.MethodGet, version+"/issues/"+issue+"/tree?"+row.Query, nil, "")
 	var refusal struct{ Code, Error string }
 	if err := json.Unmarshal(answer.Body, &refusal); err != nil {
-		t.Fatalf("T07 %s refusal JSON: %v: %s", row.Name, err, answer.Body)
+		t.Fatalf("T07 %s %s refusal JSON: %v: %s", version, row.Name, err, answer.Body)
 	}
 	if answer.Status != 400 || refusal.Code != "INVALID_QUERY" || !treeRefusalNames(refusal.Error, row.Parameter) {
-		t.Errorf("T07 %s: got %d %s, want INVALID_QUERY naming %s", row.Name, answer.Status, answer.Body, row.Parameter)
+		t.Errorf("T07 %s %s: got %d %s, want INVALID_QUERY naming %s", version, row.Name, answer.Status, answer.Body, row.Parameter)
 	}
 }
 
@@ -247,7 +249,7 @@ func CheckTreeKindCursor(t testing.TB, cursor string) {
 func CheckTreeChangedSourceCursor(t testing.TB, f TreeViewFixture, send TreeSend, cursor string) {
 	t.Helper()
 	TreeRequire(t, send, http.MethodPost, "/api/v1/artifacts/"+f.Verification+"/edits", map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Own check.", "with": "Own check changed."}}}, "", 200)
-	CheckTreeQueryError(t, send, f.Issue, TreeKindCursorError("changed-source", cursor))
+	CheckTreeQueryError(t, send, "/api/v1", f.Issue, TreeKindCursorError("changed-source", cursor))
 }
 
 // CheckTreeEquivalentKindCursors reads f's issue through send under kind=check&kind=result at a

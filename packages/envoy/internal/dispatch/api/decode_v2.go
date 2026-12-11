@@ -478,6 +478,9 @@ type queryField struct {
 	// listed row whole, which hold the page of a request that names one to includedPageMax
 	// (holdIncludedPage); empty for every other field.
 	renders []string
+	// numericBool is an explicitly declared compatibility encoding: bool:"numeric" also takes
+	// 1 and 0. Every unmarked boolean keeps its true/false-only contract.
+	numericBool bool
 }
 
 // v2QuerySchema is one query type's keys, sorted, and the type itself; a nil type is a row that
@@ -620,6 +623,12 @@ func compileQueryField(field reflect.StructField, tag string) (queryField, error
 	}
 	if compiled.enum != nil && compiled.scalar.Kind() != reflect.String {
 		return queryField{}, errors.New("an enum holds a string, and its values are no string")
+	}
+	if encoding, named := field.Tag.Lookup("bool"); named {
+		if encoding != "numeric" || compiled.scalar.Kind() != reflect.Bool {
+			return queryField{}, errors.New(`bool:"numeric" declares 1/0 compatibility on a boolean field alone`)
+		}
+		compiled.numericBool = true
 	}
 	for _, bound := range []struct {
 		tag  string
@@ -890,6 +899,12 @@ func (field queryField) parse(raw string, into reflect.Value) error {
 			return errorf(apicode.InvalidQuery, "%s takes %s; %q is none of them", field.key, strings.Join(field.enum, ", "), raw)
 		}
 		into.SetString(raw)
+	case into.Kind() == reflect.Bool && field.numericBool:
+		value, ok := parseNumericBool(raw)
+		if !ok {
+			return errorf(apicode.InvalidQuery, "%s takes 1, 0, true or false", field.key)
+		}
+		into.SetBool(value)
 	case into.Kind() == reflect.Bool:
 		switch raw {
 		case "true", "false":
@@ -905,6 +920,18 @@ func (field queryField) parse(raw string, into reflect.Value) error {
 		into.SetInt(number)
 	}
 	return nil
+}
+
+// parseNumericBool reads a boolean written 1 or true, 0 or false, and answers false for any other
+// text: what a bool:"numeric" query field and the tree read's frame take.
+func parseNumericBool(raw string) (value, ok bool) {
+	switch raw {
+	case "1", "true":
+		return true, true
+	case "0", "false":
+		return false, true
+	}
+	return false, false
 }
 
 // integerRange words the integers a field takes, for its refusal.

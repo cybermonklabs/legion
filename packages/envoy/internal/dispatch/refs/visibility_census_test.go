@@ -672,6 +672,10 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			_, err := IssueDescendants(ctx, recorder, who, "CORE-1")
 			return err
 		})
+		record("IssueDescendantTree", "IssueDescendantTree of CORE-1", func() error {
+			_, err := IssueDescendantTree(ctx, recorder, who, "CORE-1")
+			return err
+		})
 	})
 	family("LensCatalogue", func(recorder *recordingQueryer, record recordCall) {
 		record("LensCatalogue", "LensCatalogue", func() error {

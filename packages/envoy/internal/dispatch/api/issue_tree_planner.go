@@ -87,7 +87,7 @@ func (p *treePagePlanner) page() (treePageResult, error) {
 	p.minimumFits = map[int]bool{}
 	p.contextCounts = map[treeTailKey]int{}
 	read := model.IssueTreeRead{
-		Issue: walk.key, Documents: &walk.documents, View: asked.view, Kinds: asked.kinds,
+		Issue: walk.key, Documents: &walk.documents, View: asked.view, Kinds: asked.kinds, Counts: walk.counts,
 		Nodes: []model.IssueTreeNode{}, DocumentNodes: []model.IssueTreeDocumentNode{}, Tuples: []model.IssueTreeTuple{},
 	}
 	if walk.first && asked.cursor == nil {
@@ -249,7 +249,7 @@ func (p *treePagePlanner) cursorAt(index int, owing [][2]string) *string {
 	if index >= len(p.walk.nodes) {
 		return nil
 	}
-	cursor := treeCursor{Issue: p.walk.key, Source: p.source, Reader: p.asked.reader, Before: p.asked.beforeText(), Kind: p.walk.nodes[index].Kind, ID: p.walk.nodes[index].ID, Owed: owing, View: p.asked.view, Kinds: p.asked.kinds}
+	cursor := treeCursor{Issue: p.walk.key, Source: p.source, Reader: p.asked.reader, Before: p.asked.beforeText(), Kind: p.walk.nodes[index].Kind, ID: p.walk.nodes[index].ID, Owed: owing, View: p.asked.view, Kinds: p.asked.kinds, Frame: p.asked.frame}
 	if p.walk.window.floor != nil {
 		cursor.Floor, cursor.Ceiling = p.walk.window.floor.String(), p.walk.window.ceiling.String()
 	}

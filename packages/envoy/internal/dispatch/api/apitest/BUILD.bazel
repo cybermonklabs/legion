@@ -7,6 +7,7 @@ go_library(
         "role_file.go",
         "tree.go",
         "tree_kind_rows.go",
+        "tree_scopes.go",
         "tree_view_rows.go",
         "tree_views.go",
     ],

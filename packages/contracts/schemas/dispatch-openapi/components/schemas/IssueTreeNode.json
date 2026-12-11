@@ -63,6 +63,9 @@
         "string"
       ]
     },
+    "memo": {
+      "type": "boolean"
+    },
     "parent": {
       "anyOf": [
         {
@@ -107,6 +110,9 @@
         "settled",
         "overtaken"
       ],
+      "type": "string"
+    },
+    "status": {
       "type": "string"
     },
     "supertag": {

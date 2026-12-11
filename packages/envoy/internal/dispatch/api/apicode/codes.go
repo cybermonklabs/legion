@@ -928,15 +928,14 @@ var (
 	SettleNotPermitted   = v1Only("SETTLE_NOT_PERMITTED", http.StatusForbidden)
 	StateNotPermitted    = v1Only("STATE_NOT_PERMITTED", http.StatusForbidden)
 
-	// TreeNodeTooLarge refuses the page of GET /api/v1/issues/{key}/tree whose first node cannot
-	// stand on a page of its own within contracts.TreePageMaxBytes, with its tuples and the context
-	// it brings: the body names the node, its encoded size and the bound, and carries the cursor of
-	// the page after it. The route awaits its /api/v2 route (testdata/v1-awaiting-v2-routes.txt), so
-	// only /api/v1 answers it until that route lands.
-	TreeNodeTooLarge = v1Only("TREE_NODE_TOO_LARGE", http.StatusRequestEntityTooLarge)
-	// TreeNodeContextTooLarge refuses the page of GET /api/v1/issues/{key}/tree whose first node,
-	// with the context nodes it brings, holds more nodes than a page's node bound: the body names
-	// the node, the nodes it would hold and the bound in force, and carries the cursor of the page
-	// after it. Only /api/v1 answers it until the route's /api/v2 route lands, as TreeNodeTooLarge.
-	TreeNodeContextTooLarge = v1Only("TREE_NODE_CONTEXT_TOO_LARGE", http.StatusRequestEntityTooLarge)
+	// TreeNodeTooLarge refuses the page of GET /api/v1/issues/{key}/tree and GET
+	// /api/v2/issues/{key}/tree whose first node cannot stand on a page of its own within
+	// contracts.TreePageMaxBytes, with its tuples and the context it brings: the body names the
+	// node, its encoded size and the bound, and carries the cursor of the page after it.
+	TreeNodeTooLarge = both("TREE_NODE_TOO_LARGE", http.StatusRequestEntityTooLarge)
+	// TreeNodeContextTooLarge refuses the page of GET /api/v1/issues/{key}/tree and GET
+	// /api/v2/issues/{key}/tree whose first node, with the context nodes it brings, holds more
+	// nodes than a page's node bound: the body names the node, the nodes it would hold and the
+	// bound in force, and carries the cursor of the page after it.
+	TreeNodeContextTooLarge = both("TREE_NODE_CONTEXT_TOO_LARGE", http.StatusRequestEntityTooLarge)
 )

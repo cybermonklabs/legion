@@ -104,6 +104,7 @@ go_test(
         "graph_test.go",
         "heads_test.go",
         "held_document_plan_test.go",
+        "issue_descendants_test.go",
         "issues_test.go",
         "item_block_nodes_test.go",
         "item_blocks_test.go",

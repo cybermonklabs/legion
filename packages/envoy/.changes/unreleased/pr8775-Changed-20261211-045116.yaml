@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Existing issue tree and coverage reads walk descendant issues without a
+  read-depth cap, terminate on cycles, and reach visible descendants below
+  hidden intermediates without revealing the hidden issues. Tree nodes lift
+  under their nearest visible ancestor, and descendant issue nodes answer
+  `author: []` rather than the issue's author. Coverage, approval coverage and
+  tree requirement counts apply the same visibility and proposed-state rules
+  to their serving blocks, so hidden checks and plan tasks no longer raise
+  coverage totals.
+time: 2026-12-11T04:51:16Z
+custom:
+  Issue: pr8775

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Declare `GET /api/v2/issues/{key}/tree`, the `conversation` and `graph` tree
+  views, the `frame` query parameter, `IssueTreeRead.counts`,
+  `IssueTreeNode.memo`, and `IssueTreeNode.status` in the Dispatch OpenAPI
+  contracts.
+time: 2026-12-11T04:51:16Z
+custom:
+  Issue: pr8775

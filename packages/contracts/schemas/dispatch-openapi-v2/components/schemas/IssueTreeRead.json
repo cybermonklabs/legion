@@ -1,0 +1,88 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "comments_before": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "converted": {
+      "type": "boolean"
+    },
+    "counts": {
+      "$ref": "#/components/schemas/IssueTreeCounts"
+    },
+    "cursor": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "document_nodes": {
+      "items": {
+        "$ref": "#/components/schemas/IssueTreeDocumentNode"
+      },
+      "type": "array"
+    },
+    "documents": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueTreeDocuments"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "issue": {
+      "type": "string"
+    },
+    "kinds": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "nodes": {
+      "items": {
+        "$ref": "#/components/schemas/IssueTreeNode"
+      },
+      "type": "array"
+    },
+    "remaining": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "tuples": {
+      "items": {
+        "$ref": "#/components/schemas/IssueTreeTuple"
+      },
+      "type": "array"
+    },
+    "view": {
+      "enum": [
+        "conversation",
+        "graph",
+        "spec",
+        "verification",
+        "decisions"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "converted",
+    "documents",
+    "nodes",
+    "document_nodes",
+    "tuples",
+    "cursor",
+    "remaining",
+    "comments_before"
+  ],
+  "type": "object"
+}
