@@ -1198,12 +1198,25 @@ func TestARegionRestoreRestoresBeforeTheProvisioningApply(t *testing.T) {
 		}
 	}
 	emptyHub := func() {
-		for name := range js.StreamNames() {
+		ctx := testwait.Context(t)
+		streamNames := func() []string {
+			names := updater.StreamNames(ctx)
+			var streams []string
+			for name := range names.Name() {
+				streams = append(streams, name)
+			}
+			require.NoError(t, names.Err(), "list the hub's streams")
+			return streams
+		}
+		for _, name := range streamNames() {
 			require.NoError(t, js.DeleteStream(name), "delete %s", name)
 		}
-		for name := range js.StreamNames() {
-			require.FailNow(t, "the hub still holds "+name)
-		}
+		// Wait for the names listing to observe the acknowledged deletes.
+		left := testwait.Until(t, "the hub to hold no stream", func() ([]string, bool) {
+			names := streamNames()
+			return names, len(names) == 0
+		})
+		require.Empty(t, left, "the hub still holds streams")
 	}
 	_, err = reconcile.Apply(testwait.Context(t), js, updater, declared, reconcile.FixedNames)
 	require.NoError(t, err, "the lost region's provisioning apply")

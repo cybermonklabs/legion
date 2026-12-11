@@ -179,11 +179,12 @@ func renderedKeys(conf string) []string {
 // true (core.Authorization.StreamsOperatorMade), so a release that carries the narrowing changes no
 // hub whose input is unset. Unset or false, auth.conf's users are byte for byte those the same hub
 // renders without authCallout, as every hub rendered them before the narrowing existed, and
-// Dispatch's user keeps its stream creates; the VM hub, which has no such input, renders that text
-// too (TestTheHubsRenderTheCalloutBlock). True, every static user but the auth service's renders
-// natsgrant.ForCallout of its rules, and Dispatch's user holds no stream create. That holds
-// wherever the session listener is declared (clusteredListenerPlacements), and on a hub with no
-// session listener, which takes the input beside authCallout for its static users alone.
+// an explicit test-only topology user keeps its stream creates. The VM hub has no such input and
+// keeps the rules its users hold (TestTheHubsRenderTheCalloutBlock). True, every static user but the
+// auth service's renders natsgrant.ForCallout of its rules, and the topology user holds no stream
+// create. Dispatch holds no stream create in either mode. That holds wherever the session listener
+// is declared (clusteredListenerPlacements), and on a hub with no session listener, which takes the
+// input beside authCallout for its static users alone.
 //
 // Controls: core's renderedPublish narrowing whenever a callout is present; the unset and false
 // rows fail on the users' lines. The hub leaving the input out of its authorization
@@ -191,6 +192,8 @@ func renderedKeys(conf string) []string {
 // without a session listener whatever authCallout is; the hub with no listener fails on it.
 func TestAClusteredHubNarrowsItsStaticUsersOnlyWithStreamsOperatorMade(t *testing.T) {
 	t.Parallel()
+	_, writerKey := testnats.User(t)
+	writerGrant := natsgrant.Topology()
 	usersOf := func(t *testing.T, conf string) string {
 		t.Helper()
 		users, _, found := strings.Cut(conf, "\n  ]\n")
@@ -208,6 +211,12 @@ func TestAClusteredHubNarrowsItsStaticUsersOnlyWithStreamsOperatorMade(t *testin
 				t.Helper()
 				args := calloutClusteredHub()
 				placement.edit(args)
+				args.Users = append(args.Users, gcp.NATSUserArgs{
+					Name: "example-topology", NKey: writerKey, Permissions: &gcp.PermissionsArgs{
+						Publish:   nats.RulesArgs{Allow: writerGrant.Publish},
+						Subscribe: nats.RulesArgs{Allow: writerGrant.Subscribe},
+					},
+				})
 				if !callout {
 					args.AuthCallout = nil
 				}
@@ -221,8 +230,10 @@ func TestAClusteredHubNarrowsItsStaticUsersOnlyWithStreamsOperatorMade(t *testin
 				"streamsOperatorMade unset narrowed a static user beside the callout")
 			require.Equal(t, usersOf(t, unset), usersOf(t, authConf(t, true, pulumi.BoolRef(false))),
 				"streamsOperatorMade false narrowed a static user beside the callout")
-			require.True(t, slices.ContainsFunc(renderedPublish(t, unset, keyC).Allow, streamCreate),
-				"Dispatch's user holds no stream create with streamsOperatorMade unset, so the row proves nothing")
+			require.True(t, slices.ContainsFunc(renderedPublish(t, unset, writerKey).Allow, streamCreate),
+				"the test topology user holds no stream create with streamsOperatorMade unset, so the row proves nothing")
+			require.False(t, slices.ContainsFunc(renderedPublish(t, unset, keyC).Allow, streamCreate),
+				"Dispatch's user holds a stream create with streamsOperatorMade unset")
 
 			made := authConf(t, true, pulumi.BoolRef(true))
 			keys := renderedKeys(unset)
@@ -236,6 +247,8 @@ func TestAClusteredHubNarrowsItsStaticUsersOnlyWithStreamsOperatorMade(t *testin
 				}
 				require.Equal(t, want, renderedPublish(t, made, key), "the user of key %s with streamsOperatorMade true", key)
 			}
+			require.False(t, slices.ContainsFunc(renderedPublish(t, made, writerKey).Allow, streamCreate),
+				"the test topology user holds a stream create with streamsOperatorMade true")
 			require.False(t, slices.ContainsFunc(renderedPublish(t, made, keyC).Allow, streamCreate),
 				"Dispatch's user holds a stream create with streamsOperatorMade true")
 		})

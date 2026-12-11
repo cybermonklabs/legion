@@ -118,7 +118,7 @@ func liveListenerEnv(t *testing.T, port int, natsURL string, allowUnauthenticate
 // the stores the first one's apply made.
 func startLiveListener(t *testing.T, name, binary, natsURL string) (*cmdtest.Process, int) {
 	t.Helper()
-	testnats.Provisioned(t, natsURL, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	testnats.Provisioned(t, natsURL, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
 	return startReservedListener(t, name, binary, func(port int) []string {
 		return liveListenerEnv(t, port, natsURL, true)
 	})
@@ -367,7 +367,7 @@ func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.
 	_, natsURL := testnats.Start(t)
 	// No listener creates a bucket it copies, so the table is applied before the listener starts,
 	// as startLiveListener's is; without it the start waits and /healthz answers 503.
-	testnats.Provisioned(t, natsURL, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	testnats.Provisioned(t, natsURL, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "clustered-hub-listener")
 
