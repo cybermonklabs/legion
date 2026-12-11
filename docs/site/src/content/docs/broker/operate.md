@@ -1950,8 +1950,8 @@ Without `limit`, the complete visible list is a `200` answer with no `next_after
 A batch of 101 candidates is `409 PENDING_PAGING_REQUIRED`, with no `pending` member, even when at most 100 candidates are visible.
 The probe never counts or materializes the complete list.
 Each explicit-page or unmarked call runs one selection batch of at most 101 candidates and at most one set-oriented load.
-The selection budget is fewer than 370 shared hit plus read blocks; the loading budget is at most 21 blocks per distinct selected candidate, including hidden candidates.
-The complete call's budget is at most 2,490 shared blocks, including execution work reported outside the plan root and output serialization.
+The selection budget is fewer than 454 shared hit plus read blocks; the loading budget is at most 41 blocks per distinct selected candidate, including hidden candidates.
+The complete call's budget is at most 4,594 shared blocks, including execution work reported outside the plan root and output serialization.
 An empty selection runs no load.
 The broker approval page still reads the complete in-process list: 251 eligible records means 100 decision forms and exactly 151 unshown.
 Dispatch still relays the complete list.

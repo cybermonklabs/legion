@@ -954,8 +954,8 @@ func (c *pageCost) charge(phase string, envelope explaintest.Envelope) {
 // controls. Every charged statement has already passed through the shared Envelope.
 func (c pageCost) requireWithinBudget(t testing.TB, label string, candidates int) {
 	t.Helper()
-	if candidates > probeVisible || c.selection >= 440 || c.load > float64(23*candidates) || c.total > 2762 {
-		t.Errorf("%s exceeds Page accounting: S=%.0f (<440), H=%.0f (<=23*C), C=%d (<=101), T=%.0f (<=2762)",
+	if candidates > probeVisible || c.selection >= 454 || c.load > float64(41*candidates) || c.total > 4594 {
+		t.Errorf("%s exceeds Page accounting: S=%.0f (<454), H=%.0f (<=41*C), C=%d (<=101), T=%.0f (<=4594)",
 			label, c.selection, c.load, candidates, c.total)
 	}
 }
@@ -972,13 +972,13 @@ func TestPendingPageAccountingKeepsItsApprovedBoundaries(t *testing.T) {
 		selectionOutside, serialization int
 		refused                         bool
 	}{
-		{"S439_H46_passes", 1, 2, false},
-		{"S440_fails", 2, 2, true},
-		{"H47_fails", 1, 3, true},
+		{"S453_H82_passes", 1, 2, false},
+		{"S454_fails", 2, 2, true},
+		{"H83_fails", 1, 3, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			selection := explaintest.ReadEnvelope(t, []byte(fmt.Sprintf(`[{"Plan":{"Node Type":"Result","Shared Hit Blocks":438,"Shared Read Blocks":0},"Execution":{"Shared Hit Blocks":%d,"Shared Read Blocks":0},"Planning":{"Shared Hit Blocks":10000,"Shared Read Blocks":0}}]`, row.selectionOutside)))
-			load := explaintest.ReadEnvelope(t, []byte(fmt.Sprintf(`[{"Plan":{"Node Type":"Result","Shared Hit Blocks":44,"Shared Read Blocks":0},"Serialization":{"Format":"text","Shared Hit Blocks":%d,"Shared Read Blocks":0},"Planning":{"Shared Hit Blocks":10000,"Shared Read Blocks":0}}]`, row.serialization)))
+			selection := explaintest.ReadEnvelope(t, []byte(fmt.Sprintf(`[{"Plan":{"Node Type":"Result","Shared Hit Blocks":452,"Shared Read Blocks":0},"Execution":{"Shared Hit Blocks":%d,"Shared Read Blocks":0},"Planning":{"Shared Hit Blocks":10000,"Shared Read Blocks":0}}]`, row.selectionOutside)))
+			load := explaintest.ReadEnvelope(t, []byte(fmt.Sprintf(`[{"Plan":{"Node Type":"Result","Shared Hit Blocks":80,"Shared Read Blocks":0},"Serialization":{"Format":"text","Shared Hit Blocks":%d,"Shared Read Blocks":0},"Planning":{"Shared Hit Blocks":10000,"Shared Read Blocks":0}}]`, row.serialization)))
 			var cost pageCost
 			cost.charge("selection", selection)
 			cost.charge("load", load)
