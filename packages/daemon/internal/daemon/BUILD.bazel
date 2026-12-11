@@ -505,6 +505,7 @@ go_test(
         "look_names_its_check_live_test.go",
         "look_task_ends_test.go",
         "main_test.go",
+        "marked_start_delivery_wake_test.go",
         "memory_guard_test.go",
         "memory_test.go",
         "merge_forward_lock_test.go",

@@ -954,6 +954,12 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 // reads it (store.Store.TakeDeliveryWake): a cancel that held the mark has committed its start
 // before this read begins.
 //
+// A marked merger phase start is not an unconditional resume: it can finish without acting once
+// its entry is left, so it must not make this wake disappear. This wake still queues its normal
+// start. Before that start mutates the claim, the outbox waits for any marked start of the same
+// claim and generation to run, and for its marked first launch to finish. The wake stays queued
+// with no phase fence, so it can still resume the role if the marked start finishes without acting.
+//
 // A claim of another project's issue, which the operator's spawn makes under this daemon's token
 // and a project's pause stops as released, finds no record here, even where the database it shares
 // with that project's daemon holds that daemon's record of the issue: the daemon's store reads no
