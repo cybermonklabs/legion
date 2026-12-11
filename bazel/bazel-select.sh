@@ -570,8 +570,6 @@ def plan():
                               f"{head_bazel or 'in no file'} at the head, and bazel-diff would hash the base with "
                               "the base's Bazel, which is not the one setup-bazel verified")
         elif str(CI) in changed:
-            # The why names every workflow file the entries changed on a merge group, and ci.yaml
-            # alone on any other event.
             why = (f"this merge group changes {', '.join(changed)} under {WORKFLOWS}" if event == "merge_group"
                    else f"this change edits {CI}")
             record.update(mode="workflow", why=why)

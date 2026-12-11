@@ -666,7 +666,7 @@ run_select "$root" pull_request_review "$PULL_REQUEST" release-yaml
 check "plans the query" "$(is "$(plan_value mode)" query)"
 check "and starts no job whole" "$(is "$(jq '.whole | length' "$root.run/select/answer.json")" 0)"
 
-echo "case: workflow_dispatch of a branch, without every-job: the query, and the pull request's workflow rule"
+echo "case: workflow_dispatch of a branch, without every-job, with ci.yaml changed: the workflow mode, and every job whole"
 root=$(repo dispatch-branch)
 change "$root" .github/workflows/ci.yaml
 run_select "$root" workflow_dispatch '{"inputs": {"every-job": "false", "migration-base": "", "two-builds-previous": ""}, "ref": "refs/heads/x"}' go-leaf
