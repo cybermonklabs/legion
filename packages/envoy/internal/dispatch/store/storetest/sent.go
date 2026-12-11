@@ -299,10 +299,11 @@ func SentStoreWithMaxConns(maxConns int32) SentStoreOption {
 // sent: the pool's connections, and the lease and listener connections opened from its
 // configuration (store.Pool.Leases, store.Pool.Listener). It opens no encrypted connection, since
 // sent could not read one: a server that requires encryption refuses the connection, and the test
-// fails rather than reading nothing.
+// fails rather than reading nothing. The store ends the settings restore and the lock-holder
+// diagnosis of its migrations at t's give-up (withTestDeadline).
 func SentStore(t testing.TB, database *store.Store, sent *SentStatements, options ...SentStoreOption) *store.Store {
 	t.Helper()
-	return &store.Store{Pool: reopenedPool(t, database.Pool, func(config *pgxpool.Config) {
+	sending := &store.Store{Pool: reopenedPool(t, database.Pool, func(config *pgxpool.Config) {
 		for _, option := range options {
 			option(config)
 		}
@@ -322,6 +323,7 @@ func SentStore(t testing.TB, database *store.Store, sent *SentStatements, option
 			return newSendingConn(conn, sent), nil
 		}
 	})}
+	return withTestDeadline(t, sending)
 }
 
 // The codes of the packets a client may send before its startup packet, in place of the protocol
