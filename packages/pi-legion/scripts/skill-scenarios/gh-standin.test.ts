@@ -78,6 +78,7 @@ function runWith(routes: object[], fields: Record<string, unknown> = {}): string
 /** Runs a stand-in command and returns its answer and the call it recorded. */
 function runGh(run: string, command: string[]) {
   const result = spawnWithin({ ...SCRIPT_RUN, part: "gh-standin.ts" }, command, {
+    cwd: run,
     env: { ...process.env, SKILL_SCENARIO_RUN: run },
   });
   const calls = readFileSync(path.join(run, "calls.jsonl"), "utf8").trim().split("\n");
@@ -875,6 +876,28 @@ test("a body edit gives each object of a list answer that has a body the new bod
     '[{"id":1}]\n'
   );
 });
+
+for (const name of ["__proto__", "constructor"]) {
+  test(`an input file named ${name} is read and recorded as an own property`, () => {
+    const run = runs.sound;
+    const input = '{"body":"Kept","event":"COMMENT"}';
+    writeFileSync(path.join(run, name), input);
+    const answer = gh(
+      run,
+      [{ match: review, keep: "review", pull: 702, stdout: {} }],
+      "api",
+      "--method",
+      "POST",
+      "repos/example/widgets/pulls/702/reviews",
+      "--input",
+      name
+    );
+    expect(answer.code).toBe(0);
+    expect(JSON.parse(answer.stdout)).toMatchObject({ body: "Kept", state: "COMMENTED" });
+    expect(Object.hasOwn(answer.call.files, name)).toBe(true);
+    expect(answer.call.files[name]).toBe(input);
+  });
+}
 
 // Catches: a body edit that only a 404 route answers, such as a forward world's last route, kept
 // all the same, so the next read serves a body GitHub refused and the record carries it as kept.

@@ -425,7 +425,8 @@
       "slot": {
         "index": 0,
         "admittedAt": "2126-09-21T18:42:11Z",
-        "state": "working"
+        "state": "working",
+        "since": "2126-09-22T09:15:30Z"
       },
       "memoryGroup": "memory",
       "memoryDrawMode": "random",
@@ -1106,7 +1107,8 @@
       "slot": {
         "index": 5,
         "admittedAt": "2126-09-22T07:52:18Z",
-        "state": "working"
+        "state": "working",
+        "since": "2126-09-22T09:17:40Z"
       },
       "memoryGroup": "memory",
       "memoryDrawMode": "random",

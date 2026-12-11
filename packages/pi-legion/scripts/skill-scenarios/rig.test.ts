@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
   chmodSync,
@@ -30,10 +30,12 @@ import {
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { readPluginBinDirs } from "./controller-p0-world-check";
+import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import { SYSTEMCTL_USER_MANAGER } from "./rig-test-fixtures";
 import { RIG_WORLD, WORLD_PROJECT, worldIssueKey } from "./rig-world";
+import { sha256 } from "./scored-run-fixtures";
 import { RunRow } from "./scored-runs-contracts";
 import {
   JUDGE_IMAGE,
@@ -67,7 +69,11 @@ const withoutDocker = skipWithout("docker");
 // rig.sh's install_model_route, run with the checkout's real installers: the route a label's
 // profile reaches Anthropic by, picked by LEGION_E2E_MODEL_ROUTE.
 const root = path.resolve(import.meta.dir, "../../../..");
-const fn = scriptFunctions(path.join(import.meta.dir, "rig.sh"));
+/** The definition of the function `name`: rig.sh's, or owner-cases.sh's, which rig.sh sources. */
+const fn = scriptFunctions(
+  path.join(import.meta.dir, "rig.sh"),
+  path.join(import.meta.dir, "owner-cases.sh")
+);
 const assignment = scriptAssignments(path.join(import.meta.dir, "rig.sh"));
 
 function viewOf(text: string) {
@@ -168,11 +174,13 @@ const miseData =
  * directories for the processes it starts for the same reason, and base_env passes MISE_DATA_DIR
  * to every agent. A caller that names neither variable gets neither: the developer's own home
  * decides nothing here. A Bun process started under that HOME keeps no transpiler cache there
- * (`bunCacheOff`). */
+ * (`bunCacheOff`). Each owner-cases case a child reads is of the tests' case list
+ * (owner-cases-fixture.ts). */
 const childEnv = {
   ...bunCacheOff,
   PATH: callerPath,
   HOME: operatorHome,
+  SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_FIXTURE,
   ...(miseData === undefined ? {} : { MISE_DATA_DIR: miseData }),
   ...(process.env.XDG_CONFIG_HOME === undefined
     ? {}
@@ -2023,8 +2031,6 @@ const scenarios = import.meta.dir;
 const defs = (...names: string[]) => names.map((name) => fn(name)).join("\n");
 const storeRunDefs = () =>
   `${assignment("run_log_members")}\n${defs("run_logs_dir", "store_scored_run")}`;
-/** The sha256 of a file's bytes, in hex. */
-const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 /** An Oh My Pi release fakeRelease made: its file:// base, .omp-pin and archive digest. */
 interface FakeRelease {
   base: string;
@@ -2772,13 +2778,17 @@ const [, , , runs, , name] = process.argv;
 writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scored", run: name }) + "\n");
 `
     );
+    // The scenarios' table the rig reads each scored scenario's facts from (scored_scenario), and
+    // the grammar it reads a run's scenario with (run_scenario).
+    for (const file of ["scored-scenarios.ts", "run-names.ts"])
+      symlinkSync(path.join(scenarios, file), path.join(here, file));
     return here;
   }
   /** batch_scored_cell's cell of COUNT runs of root-B-claude under head, in WORK, launched through
    * the stand-ins in HERE. */
   const cell = (work: string, here: string, count: number, env: Record<string, string>) =>
     bash(
-      `${defs("fail", "note", "next_run", "map_run", "scored_count", "scored_rig_error", "score_scored_run", "scored_case_variable", "scored_attempt", "batch_scored_cell")}\n${storeRunDefs()}\nwork=$1 maps=$1/maps\nhere=$2\nstart=0\nscored_index=0\nbatch_scored_cell owner-walk head root-B-claude "$3"`,
+      `${defs("fail", "note", "next_run", "map_run", "run_rows", "scored_count", "run_scenario", "scored_scenario", "scored_rig_error", "score_scored_run", "scored_attempt", "batch_scored_cell")}\n${storeRunDefs()}\nwork=$1 maps=$1/maps\nhere=$2\nstart=0\nscored_index=0\nbatch_scored_cell owner-walk head root-B-claude "$3"`,
       [work, here, String(count)],
       { SKILL_SCENARIOS_WORK: work, ...env }
     );
@@ -2808,7 +2818,7 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     const work = freshDir("smoke-launch-failure");
     const name = "forward-only-retro-defect-head-1";
     const result = bash(
-      `${defs("fail", "note", "map_run", "scored_rig_error", "score_scored_run", "scored_case_variable", "scored_attempt")}
+      `${defs("fail", "note", "map_run", "scored_rig_error", "score_scored_run", "scored_scenario", "scored_attempt")}
 ${storeRunDefs()}
 work=$1 maps=$1/maps here=$2 start=0 scored_index=0
 scored_attempt forward-only head retro-defect 1`,
@@ -3296,9 +3306,12 @@ controller_session "$3" "$R/fixed"
       const attempt = bash(
         [
           "set -euo pipefail",
-          defs("map_run", "scored_rig_error", "scored_case_variable", "scored_attempt"),
+          defs("map_run", "scored_rig_error", "scored_attempt"),
           "work=$1 maps=$1/maps here=$2 start=0 scored_index=0",
           "score_scored_run() { :; }; store_scored_run() { :; }",
+          // The launcher is a planted rig.sh beside no scored-scenarios.ts: controller-p0's row of
+          // the scenarios' table (scored-scenarios.ts SCORED).
+          "scored_scenario() { case_var=SKILL_SCENARIOS_FAMILY gateway_429=no; }",
           'scored_attempt controller-p0 head claude "$3"',
         ].join("\n"),
         [work, launcher, String(n + 1)],
@@ -3416,7 +3429,7 @@ controller_session "$3" "$R/fixed"
               "controller_profile_plugin",
               "controller_plugin_inventory"
             ),
-            String.raw`
+            `
 work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps R=$1 bound=$3
 load_label "$2"
 mkdir -p "$R/cwd"
@@ -4017,7 +4030,7 @@ describe("scored-job.sh", () => {
     writeFileSync(
       path.join(here, "rig.sh"),
       String.raw`#!/usr/bin/env bash
-${defs("map_run", "run_logs_dir", "scored_case_variable")}
+${defs("fail", "map_run", "run_logs_dir", "scored_scenario")}
 work=$SKILL_SCENARIOS_WORK
 maps=$work/maps
 printf '%s\n' "$*" >>"$work/rig-calls"
@@ -4035,7 +4048,8 @@ batch-scored)
   printf 'case=%s model=%s route=%s provider=%s pg=%s nats=%s omp=%s plans=%s\n' "$SKILL_SCENARIOS_OWNER_WALK_CASE" "$SKILL_SCENARIOS_MODEL" \
     "$LEGION_E2E_MODEL_ROUTE" "$LEGION_E2E_MODEL_PROVIDER" "$SKILL_SCENARIOS_POSTGRES_URL" "$SKILL_SCENARIOS_NATS_URL" "$SKILL_SCENARIOS_OMP" "$SKILL_SCENARIOS_PLANS_ANSWER" >>"$work/rig-env"
   printf 'provider_model=%s provider_file=%s\n' "$LEGION_E2E_MODEL_PROVIDER_MODEL" "$LEGION_E2E_MODEL_PROVIDER_FILE" >>"$work/rig-env"
-  name=$2-$(printenv "$(scored_case_variable "$2")")-$4
+  scored_scenario "$2"
+  name=$2-$(printenv "$case_var")-$4
   scored=$(map_run "$name-1")
   failed=$(map_run "$name-2")
   log_dir=$(run_logs_dir "$failed")/logs
@@ -4062,6 +4076,7 @@ esac
       String.raw`#!/bin/sh
 case "$1 $2" in
 "install --frozen-lockfile") exit 0 ;;
+*"/scored-scenarios.ts "*) shift && exec '${process.execPath}' '${path.join(scenarios, "scored-scenarios.ts")}' "$@" ;;
 *"/owner-walk.ts cases") printf 'root-A-claude 3\nroot-B-claude 3\nchild-B-claude 3\nroot-D-claude 3\nroot-E-claude 3\nroot-B-gpt 3\n' ;;
 *"/score.ts path-check") echo called >>"$SKILL_SCENARIOS_WORK/path-check-calls"; echo "PATH OK d-planted" ;;
 *) echo "the planted bun has no answer to $*" >&2; exit 9 ;;
@@ -4225,7 +4240,7 @@ esac
    * `omp models --json` does not print, and whether its key is the profile's (`stand-in-key`).
    * It writes the rows before it reads the keys, so a key read that the 2-second budget of
    * `session_shutdown` cuts short leaves each row's key `unread`, never a row missing. */
-  const routeProbe = String.raw`import { writeFileSync } from "node:fs";
+  const routeProbe = `import { writeFileSync } from "node:fs";
 const out = process.env.ROUTE_PROBE_OUT;
 const provider = process.env.ROUTE_PROBE_PROVIDER;
 export default function routeProbe(pi) {

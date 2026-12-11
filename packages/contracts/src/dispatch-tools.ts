@@ -33,6 +33,8 @@ import {
   PATH_KEEPS_BYTES,
   PROJECT_KEY_PATTERN,
   SEARCH_KINDS,
+  SEARCH_OWN_WINDOW_COMMENT_WINDOWS,
+  SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS,
   SEARCH_QUERY_MAX,
   uploadTypeFrom,
 } from "./dispatch-tools-constants";
@@ -881,7 +883,8 @@ const ASK_BOUND_RULE =
 /**
  * Longest phase handoff body the Dispatch server accepts on
  * `POST /api/v1/issues/{key}/handoffs/{phase}`, in UTF-8 bytes: the text of one JSON object,
- * stored exactly as sent and read back byte for byte. Generated into Go as
+ * stored as sent with each CR LF and lone CR of its whitespace written as a line feed, and read
+ * back byte for byte as stored. Generated into Go as
  * `contracts.DispatchHandoffBodyMax`, which the server enforces as `413 CAP_EXCEEDED` naming it.
  */
 export const DISPATCH_HANDOFF_BODY_MAX = 262144;
@@ -3225,8 +3228,13 @@ export const dispatchToolSpecs = [
       `kind narrows the search to the kinds it names (${SEARCH_KINDS.join(", ")}), which are then ` +
       "the only kinds ranked, counted and paged; with no kind named every kind is searched. " +
       "Issues, asks and messages are also found by meaning; until comments and documents have " +
-      "vector indexes of their own, a live search finds them by keyword only, and a search at a " +
-      "past time (as_of) is unchanged. " +
+      "vector indexes of their own, a live search finds them by keyword only. It takes the matched " +
+      "comments and documents in keyword order, each kind apart, and, while a kind's windows fit in " +
+      `its window budget (${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS} document windows, ` +
+      `${SEARCH_OWN_WINDOW_COMMENT_WINDOWS} comment windows), ranks each with the meaning of ` +
+      "its own windows and names its best block; the first of a kind that does not fit, and every " +
+      "later one of the same kind, ranks on its words alone, so an oversized document stops no " +
+      "comment's ranking. A search at a past time (as_of) is unchanged. " +
       "A search Dispatch could not run now fails with SEARCH_BUSY (overloaded) or SEARCH_TIMEOUT " +
       "(past its time limit), sent once: run no search again and write no new wording of it, and go " +
       "on without it, since dispatch issue and dispatch ask check for related items on their own.",
@@ -3281,6 +3289,11 @@ export const dispatchToolSpecs = [
       "route, which the dashboard's new-issue dialog calls, lists none of them. " +
       "It searches by meaning and by the text's rarest words, and says how it searched; until " +
       "comments and documents have vector indexes of their own it finds them by their words only. " +
+      "It takes the matched comments and documents in keyword order, each kind apart, and, while a " +
+      `kind's windows fit in its window budget (${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS} document ` +
+      `windows, ${SEARCH_OWN_WINDOW_COMMENT_WINDOWS} comment windows), ranks each ` +
+      "with the meaning of its own windows; the first of a kind that does not fit, and every later one " +
+      "of the same kind, ranks on its words alone, so an oversized document stops no comment's ranking. " +
       "When meaning search cannot run it searches by keywords only and says why. When it could not " +
       "search at all it says why and names the dispatch search to run instead. exclude_issues " +
       "leaves each named issue's own items out of the results, at most 50 of them, so a draft " +
@@ -3738,7 +3751,8 @@ export const dispatchToolSpecs = [
     },
     description:
       "Record this session's handoff for one phase of an issue: the body, one JSON object, is " +
-      "stored on the issue exactly as sent, under this session, and read back byte for byte. Each " +
+      "stored on the issue as sent with each CR LF and lone CR of its whitespace written as a line " +
+      "feed, under this session, and read back byte for byte as stored. Each " +
       "write is the next version (1, 2, ...) of that phase's handoff; earlier versions stay. Write " +
       "the body to a file outside your workspace and pass it with --body-file (- reads stdin). A " +
       "closed issue refuses it with 409 ISSUE_CLOSED, and a body over " +
@@ -3754,7 +3768,7 @@ export const dispatchToolSpecs = [
       body: z
         .string({ min: 1 })
         .describe(
-          `The handoff: one JSON object, at most ${DISPATCH_HANDOFF_BODY_MAX} bytes, stored and read back exactly as sent.`
+          `The handoff: one JSON object, at most ${DISPATCH_HANDOFF_BODY_MAX} bytes, stored as sent with each CR LF and lone CR of its whitespace written as a line feed, and read back as stored.`
         ),
     }),
     validation: handoffValidation,
