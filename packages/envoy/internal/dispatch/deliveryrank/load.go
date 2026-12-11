@@ -139,8 +139,8 @@ func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable
 	return data, nil
 }
 
-// Each holds the rank of each key of a LoadEach: Ranked holds each key whose rank was read, and
-// Unread every other key with why its rank was not read. A key is in exactly one of them.
+// Each holds the rank of each key of a LoadEach or RankEach: Ranked holds each key whose rank was
+// read, and Unread every other key with why its rank was not read. A key is in exactly one of them.
 type Each struct {
 	Ranked map[string]Ranked
 	Unread map[string]Unread
@@ -273,14 +273,7 @@ func (data *Loaded) resolveRanks(ctx context.Context, tx pgx.Tx, keys []string, 
 	if err != nil {
 		return nil, nil, err
 	}
-	ranked := make(map[string]Ranked, len(keys))
-	for _, key := range keys {
-		// A failed resolve leaves visiting set only on inputs that reach the cycle, so a later key
-		// that reaches one of them fails too, and every other key resolves.
-		if input := inputs[key]; input.resolve() {
-			ranked[key] = Ranked{Own: input.base, Effective: input.effective}
-		}
-	}
+	ranked := resolveInputs(keys, inputs)
 	if data.explanation != nil {
 		data.explanation.inputs = inputs
 	}
@@ -365,13 +358,7 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 	if err := rows.Err(); err != nil {
 		return nil, readFailure(ctx, "read delivery rank inputs", err)
 	}
-	for dependent, prerequisites := range links {
-		for _, key := range prerequisites {
-			if prerequisite := inputs[key]; prerequisite.status != "done" {
-				prerequisite.lenders = append(prerequisite.lenders, inputs[dependent])
-			}
-		}
-	}
+	wireInputs(inputs, links)
 	return inputs, nil
 }
 
@@ -429,34 +416,4 @@ func readFailure(ctx context.Context, operation string, cause error) error {
 		return err
 	}
 	return errors.New(operation + ": database read failed")
-}
-
-type rankInput struct {
-	base      Base
-	status    string
-	lenders   []*rankInput // The unfinished issues blocked by this one.
-	effective Base
-	resolved  bool
-	visiting  bool // Reaching an issue still being resolved means there is a cycle.
-}
-
-// resolve sets the effective rank: the highest of the input's own rank and each lender's
-// effective rank, so a rank passes through every unfinished link of a chain.
-func (input *rankInput) resolve() bool {
-	if input.resolved {
-		return true
-	}
-	if input.visiting {
-		return false
-	}
-	input.visiting = true
-	effective := input.base
-	for _, lender := range input.lenders {
-		if !lender.resolve() {
-			return false
-		}
-		effective = Highest(effective, lender.effective)
-	}
-	input.effective, input.resolved, input.visiting = effective, true, false
-	return true
 }
