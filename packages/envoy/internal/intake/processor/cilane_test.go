@@ -276,14 +276,15 @@ func ciCaseBody(t testing.TB, c ciCase) []byte {
 func ciGUID(i int) string { return fmt.Sprintf("a1d2c3e4-0000-4000-8000-0000000c1a%02d", i) }
 
 // ciMessagesOf is each message of ENVOY_CI_EVENTS published for the delivery guid: under the
-// publication id of its dedupe key and its subject, or naming the GUID in its envelope.
+// publication id of its dedupe key alone or its token, or naming the GUID in its envelope.
 func ciMessagesOf(t testing.TB, rig *proctest.Rig, guid string) []*natsgo.RawStreamMsg {
 	t.Helper()
 	var found []*natsgo.RawStreamMsg
 	for _, msg := range rig.CIPublished(t) {
 		var item contracts.Envelope
 		require.NoError(t, json.Unmarshal(msg.Data, &item), "a message of %s is no envelope", bus.CIEventsStream)
-		if item.SourceEventID == guid || strings.HasPrefix(msg.Header.Get(natsgo.MsgIdHdr), "github."+guid+":") {
+		id := msg.Header.Get(natsgo.MsgIdHdr)
+		if item.SourceEventID == guid || id == "github."+guid || id == "github:token:"+bus.SenderToken(guid) {
 			found = append(found, msg)
 		}
 	}
@@ -304,7 +305,7 @@ func ciKindCounts(cases []ciCase) map[string]int64 {
 // pinned schema, one of an action no list names, one from a repository no list names, a check_run
 // and a workflow_run, each through the receiver. For each it reads exactly one publication of
 // ENVOY_CI_EVENTS, on notifications.ci.<owner>.<repo>.<kind> with the owner and the name made
-// subject tokens, under the publication id of the dedupe key and the subject, in the standard
+// subject tokens, under the dedupe key alone as its publication id, in the standard
 // Envelope of source github, source_event_id the GUID and dedupe_key github.<GUID>, whose payload,
 // a JSON string, the strict decoder of the contract's roster decodes and equals the case's golden
 // byte for byte: identifiers above 2^53 exact, each absent member absent, each null null, each
@@ -329,7 +330,7 @@ func TestTheProcessorPublishesTheCompactCILane(t *testing.T) {
 			msg := messages[0]
 			topic := bus.CISubjects + "." + contracts.SanitizeSubjectSegment(c.owner) + "." + contracts.SanitizeSubjectSegment(c.repo) + "." + c.event
 			require.Equal(t, topic, msg.Subject)
-			require.Equal(t, bus.ForwardMsgID("github."+guid, topic), msg.Header.Get(natsgo.MsgIdHdr))
+			require.Equal(t, "github."+guid, msg.Header.Get(natsgo.MsgIdHdr))
 			var item contracts.Envelope
 			require.NoError(t, json.Unmarshal(msg.Data, &item))
 			require.NoError(t, item.Validate())

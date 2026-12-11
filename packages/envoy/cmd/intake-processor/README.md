@@ -128,7 +128,11 @@ A rate limit writes `intake sweep rate-limited by GitHub` at WARN, with `method`
 For each GitHub delivery of `workflow_job`, `workflow_run` or `check_run`, of any action and from any repository, the processor publishes one compact CI observation to the stream `ENVOY_CI_EVENTS`, on `notifications.ci.<owner>.<repo>.<kind>` (`internal/intake/cilane`).
 `<owner>` and `<repo>` are each one subject token, made as the GitHub lane makes them (`contracts.SanitizeSubjectSegment`), and `<kind>` is the event.
 The envelope's source is `github`, its `source_event_id` the delivery's GUID and its `dedupe_key` `github.<GUID>`.
-Its payload holds `schema_version` 1, `kind`, `action`, `repo`, `repository_id`, `delivery_guid` and the one object of its kind, with the members `cilane` names and no other member of the body.
+The CI publication's message id is that dedupe key alone, with no topic, so a live delivery and its pending copies share one stored message within the CI stream's duplicate window.
+If the GUID has leading or trailing whitespace, contains CR or LF, or would make the full NATS header block exceed 65,535 bytes, the id is `github:token:<bus.SenderToken(GUID)>`, with no topic.
+The envelope keeps the raw GUID and dedupe key in either case.
+`ENVOY_NOTIFICATIONS` keeps the listener's topic-bearing publication ids.
+The CI envelope's payload holds `schema_version` 1, `kind`, `action`, `repo`, `repository_id`, `delivery_guid` and the one object of its kind, with the members `cilane` names and no other member of the body.
 No other program publishes on these subjects, and the processor does not make `ENVOY_CI_EVENTS`: each publish names it as the stream it expects.
 
 The lane fails on a full `ENVOY_CI_EVENTS`, on a publish the grant denies and on a publish nothing answered, and writes `intake ci lane failed` at ERROR, with `delivery` (the sender's id), `hook`, `kind` and `error`.

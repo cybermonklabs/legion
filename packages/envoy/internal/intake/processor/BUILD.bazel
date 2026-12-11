@@ -73,6 +73,7 @@ go_test(
         "cilane_failure_test.go",
         "cilane_gaps_test.go",
         "cilane_helpers_test.go",
+        "cilane_message_id_test.go",
         "cilane_reclaim_test.go",
         "cilane_test.go",
         "delete_test.go",

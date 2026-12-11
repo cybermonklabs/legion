@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/textproto"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 
@@ -29,8 +31,8 @@ var ErrCIStreamFull = errors.New("stream " + CIEventsStream + " is full")
 // PublishCIObservation publishes item, a CI-lane envelope, on its own topic to CIEventsStream and
 // returns the stream's acknowledgement. The publish expects that stream (nats.go's expected-stream
 // header), so a publish another stream would answer is refused rather than stored there, and its
-// message id is the envelope's dedupe key and its topic (ForwardMsgID), or the sender's token key
-// where that would not fit in a header (envelopeMsgID), as the GitHub lane's envelopes are keyed.
+// message id is the envelope's dedupe key alone. A GUID that nats.go would change in a header,
+// or whose whole header block would not fit, takes github:token:<SenderToken(GUID)> instead.
 // Its bound is PublishStoredAck's: publishBound for the acknowledgement, and during a reconnect up
 // to the connect wait more.
 //
@@ -44,11 +46,23 @@ func (c *Client) PublishCIObservation(ctx context.Context, item contracts.Envelo
 		return StoredAck{}, err
 	}
 	header := nats.Header{nats.ExpectedStreamHdr: []string{CIEventsStream}}
-	ack, err := c.publishStoredEnvelope(ctx, item.Topic, item, envelopeMsgID(item, header), header)
+	ack, err := c.publishStoredEnvelope(ctx, item.Topic, item, ciMessageID(item, header), header)
 	if err != nil {
 		return StoredAck{}, ciRefusal(err)
 	}
 	return ack, nil
+}
+
+// ciMessageID keeps one id for every copy of a delivery, with no topic: each delivery makes one
+// CI observation. The token form keeps GUIDs distinct where nats.go would trim whitespace or
+// replace a line break, or where the full header block would pass the server's limit.
+func ciMessageID(item contracts.Envelope, header nats.Header) string {
+	guid := item.SourceEventID
+	if guid == textproto.TrimString(guid) && !strings.ContainsAny(guid, "\r\n") &&
+		headerBlock(header, item.DedupeKey) <= maxHeaderBlock {
+		return item.DedupeKey
+	}
+	return githubSource + ":token:" + SenderToken(guid)
 }
 
 // ciRefusal names the server's answer to a CI-lane publish by its error code and never by its
@@ -56,17 +70,22 @@ func (c *Client) PublishCIObservation(ctx context.Context, item contracts.Envelo
 // nats-server v2.15.1 answers a publish only when the stream holds its message, byte or per-subject
 // limit or its store is closed, server/stream.go's processJetStreamMsg, with the store's own text
 // as its description) is ErrCIStreamFull, and one above the stream's largest
-// (jsStreamMessageExceedsMaximum) ErrTooLarge. Any other error is returned as it is.
+// (jsStreamMessageExceedsMaximum) ErrTooLarge. An unanswered earlier send stays ambiguous
+// (ErrUnacknowledged), but the notification stream's ErrStreamFull does not apply to this stream.
+// Any other error is returned as it is.
 func ciRefusal(err error) error {
 	var apiErr *nats.APIError
 	if !errors.As(err, &apiErr) {
 		return err
 	}
+	var named error
 	switch apiErr.ErrorCode {
 	case jsStreamStoreFailed:
-		return fmt.Errorf("%w: %w", ErrCIStreamFull, apiErr)
+		named = ErrCIStreamFull
 	case jsStreamMessageExceedsMaximum:
-		return fmt.Errorf("%w: %w", ErrTooLarge, apiErr)
+		named = ErrTooLarge
+	default:
+		return err
 	}
-	return err
+	return unacknowledged(fmt.Errorf("%w: %w", named, apiErr), errors.Is(err, ErrUnacknowledged))
 }

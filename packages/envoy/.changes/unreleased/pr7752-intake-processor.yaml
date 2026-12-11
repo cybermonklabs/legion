@@ -7,7 +7,10 @@ body: |-
   delivery whose envelope NATS refuses for good in `envoy_intake_held`, and reclaims the bodies no
   delivery names. It publishes the CI lane: one compact observation of each `workflow_job`,
   `workflow_run` and `check_run` delivery on `notifications.ci.<owner>.<repo>.<kind>` in
-  `ENVOY_CI_EVENTS`, with pending copies while the lane fails and each lost publication counted in
+  `ENVOY_CI_EVENTS`, under `github.<GUID>` alone, with no topic, or `github:token:<token>` when
+  whitespace, a line break or the full NATS header limit requires the sender's token. The envelope
+  keeps the raw GUID and dedupe key, and `ENVOY_NOTIFICATIONS` keeps its topic-bearing ids.
+  Pending copies share the live delivery's CI id, and each lost publication is counted in
   `envoy_intake_ci_gaps_total`. Once Dispatch hands its three CI loops over (`DISPATCH_CI_LOOPS`),
   it runs the CI reconcile of the repositories Dispatch covers, the answers to the CI store's
   verify and read requests, and the sweep of its App's webhook, each GitHub call through a Cipher

@@ -699,12 +699,7 @@ func (w *world) compare(want modelState) error {
 				return fmt.Errorf("ENVOY_NOTIFICATIONS holds %d copies of %s's envelope on %s, the model %d of its envelopes", published[id], name, d.topics[i], m.notified)
 			}
 		}
-		publications := 0
-		for id, n := range ci {
-			if strings.HasPrefix(id, string(delivery.GitHub)+"."+d.id+":") {
-				publications += n
-			}
-		}
+		publications := ci[string(delivery.GitHub)+"."+d.id]
 		if publications > 1 || (publications == 1) != m.ci {
 			return fmt.Errorf("ENVOY_CI_EVENTS holds %d publications of %s, the model's ci %t", publications, name, m.ci)
 		}
