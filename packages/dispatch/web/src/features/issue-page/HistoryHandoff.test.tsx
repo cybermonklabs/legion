@@ -6,12 +6,13 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
 import { api } from "../../api/client";
-import type { DisplayTree, HandoffSummary, IssueDetails } from "../../api/types";
+import type { DisplayTree, HandoffBodies, HandoffSummary, IssueDetails } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import capturedBodies from "./fixtures/handoff-bodies.json";
 import { useHandoffFold } from "./HistoryHandoff";
@@ -474,14 +475,17 @@ function HistoryWithHandoff(): ReactNode {
 
 /** Draws `HistoryWithHandoff`, every read but the bodies' answered, and returns what restores
  *  the reads and unmounts it. */
-function drawHistoryWithHandoff(): () => void {
+function drawHistoryWithHandoff(
+  handoffs: HandoffSummary[] = [LISTED],
+  box?: HTMLElement
+): () => void {
   const reads = [
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
-    spyOn(api, "listHandoffs").mockResolvedValue([LISTED]),
+    spyOn(api, "listHandoffs").mockResolvedValue(handoffs),
   ];
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -492,7 +496,8 @@ function drawHistoryWithHandoff(): () => void {
       <QueryClientProvider client={queryClient}>
         <HistoryWithHandoff />
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    box === undefined ? undefined : { container: box }
   );
   return () => {
     unmount();
@@ -501,11 +506,9 @@ function drawHistoryWithHandoff(): () => void {
   };
 }
 
-async function handoffEntry(): Promise<HTMLElement> {
+async function handoffEntry(id = LISTED.id): Promise<HTMLElement> {
   return waitFor(() => {
-    const found = document.querySelector<HTMLElement>(
-      `[data-history-entry="handoff:${LISTED.id}"]`
-    );
+    const found = document.querySelector<HTMLElement>(`[data-history-entry="handoff:${id}"]`);
     if (found === null) throw new Error("the history draws no entry of the handoff");
     return found;
   });
@@ -564,4 +567,121 @@ test("H7: a failed read draws the failure line with Retry, and the phase, versio
     near.restore();
     bodies.mockRestore();
   }
+});
+
+test("layout eligibility sends the waiting ids together, preserves a non-square root's observer band, and retains edge-touching and unmeasurable entries", async () => {
+  await onFakeClock(async () => {
+    const near = installIntersectionObserver();
+    const first = Promise.withResolvers<HandoffBodies>();
+    const second = Promise.withResolvers<HandoffBodies>();
+    const bodies = spyOn(api, "getHandoffBodies")
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockImplementation(() => new Promise(() => {}));
+    const listed = Array.from({ length: 7 }, (_, index) => ({
+      ...LISTED,
+      created_at: `2026-11-19T11:30:0${7 - index}Z`,
+      id: `h${index + 1}`,
+    }));
+    const box = document.createElement("div");
+    box.style.overflowY = "auto";
+    document.body.append(box);
+    // A wide root's observer margin is resolved against its width, not its height. h6 is
+    // therefore still in the observer's band even beyond the one-screen request filter.
+    const rootRect = spyOn(box, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 100, 1_200, 400)
+    );
+    const deferred = { height: 100, top: 1_200, width: 100 };
+    const layout = [
+      { height: 100, top: 100, width: 100 },
+      { height: 100, top: 600, width: 100 },
+      { height: 100, top: 900, width: 100 },
+      { height: 100, top: -400, width: 100 },
+      { height: 0, top: 0, width: 0 },
+      deferred,
+      { height: 100, top: 600, width: 100 },
+    ];
+    const measures: (() => void)[] = [];
+    let restore: (() => void) | undefined;
+    try {
+      restore = drawHistoryWithHandoff(listed, box);
+      await handoffEntry("h7");
+      const places = listed.map(({ id }, index) => {
+        const entry = box.querySelector<HTMLElement>(`[data-history-entry="handoff:${id}"]`);
+        if (entry === null) throw new Error(`the history draws no entry of ${id}`);
+        const place = within(entry).getByRole("button", {
+          name: CONTROL_LABELS.hide_fields,
+        }).parentElement;
+        const position = layout[index];
+        if (place === null || position === undefined) throw new Error(`no place for ${id}`);
+        expect(near.observed(), `the band does not watch ${id}`).toContain(place);
+        const rect = spyOn(place, "getBoundingClientRect").mockImplementation(
+          () => new DOMRect(0, position.top, position.width, position.height)
+        );
+        measures.push(() => rect.mockRestore());
+        return place;
+      });
+      await act(async () => {
+        for (const [index, place] of places.entries()) {
+          if (index < 6) near.show(place);
+          else near.hide(place);
+        }
+        await settle();
+      });
+      expect(bodies.mock.calls).toEqual([[KEY, ["h1", "h2", "h3", "h4", "h5", "h6"]]]);
+      const body = JSON.stringify({ filesChanged: [] });
+      await act(async () => {
+        first.resolve({
+          bodies: [{ body, id: "h1" }],
+          left: ["h2", "h3", "h4", "h5", "h6"],
+        });
+        await settle();
+      });
+      await tick(0);
+      expect(
+        box.querySelector('[data-history-entry="handoff:h1"] [data-handoff-field]')
+      ).not.toBeNull();
+      await tick(1_900);
+      expect(
+        bodies,
+        "waiting ids were requested before the drawn answer's 2 s wait"
+      ).toHaveBeenCalledTimes(1);
+      await tick(200);
+      // h7 measures near, but the observer has not admitted it. Layout must not add it and
+      // dispatch its own request ahead of h2-h5; both edge contacts and the 0x0 entry remain.
+      expect(bodies.mock.calls).toEqual([
+        [KEY, ["h1", "h2", "h3", "h4", "h5", "h6"]],
+        [KEY, ["h2", "h3", "h4", "h5"]],
+      ]);
+      await act(async () => {
+        second.resolve({
+          bodies: ["h2", "h3", "h4", "h5"].map((id) => ({ body, id })),
+          left: [],
+        });
+        await settle();
+      });
+      await tick(2_100);
+      expect(bodies, "the layout-disqualified h6 was requested while far").toHaveBeenCalledTimes(2);
+
+      // No observer report accompanies this layout change. The earlier exclusion must not
+      // delete h6's waiting work or membership, or this wheel cannot request it.
+      deferred.top = 600;
+      await act(async () => {
+        box.dispatchEvent(new Event("wheel"));
+        await settle();
+      });
+      expect(bodies.mock.calls).toEqual([
+        [KEY, ["h1", "h2", "h3", "h4", "h5", "h6"]],
+        [KEY, ["h2", "h3", "h4", "h5"]],
+        [KEY, ["h6"]],
+      ]);
+    } finally {
+      restore?.();
+      for (const restoreMeasure of measures) restoreMeasure();
+      rootRect.mockRestore();
+      near.restore();
+      bodies.mockRestore();
+      box.remove();
+    }
+  });
 });

@@ -199,9 +199,9 @@ type ImageProbe struct {
 	// Oh My Pi resume in a pod of this image carries --resume-in-cwd, so the session runs in its
 	// launch directory rather than the directory it was saved in, and an Oh My Pi without the flag
 	// stops at it: the probe passes only an image whose OK line says its Oh My Pi takes the flag
-	// (bootprobe.ResumeInCWDFlag). A pod this daemon makes runs this image alone, so the pod's
-	// record of its maker at or above the entry that added the requirement is what a later launch
-	// reads the flag from (Contracts.BelowResumeInCWD).
+	// (bootprobe.ResumeInCWDFlag). A pod this daemon makes runs this image alone, so the
+	// requirement keeps the Oh My Pi of every pod it makes able to take the flag, which a later
+	// launch reads from the pod's record of its maker (Contracts.BelowResumeInCWD).
 	RequireResumeInCWD bool
 	// Resources are the probe container's requirements, as the daemon hands them: the probe's own
 	// fixed reservation (internal/daemon/kubernetes.go, probeReservation), its cpu and memory the

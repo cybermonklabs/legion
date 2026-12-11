@@ -183,6 +183,11 @@ The script compiles the launcher test binary on the hosted runner and runs these
 
 - `TestAReviewerFirstOnANewVolumeReachesItsLaunchCommitGitWithNoScratch`
 
+- `TestAReviewerRoleInitWhosePreparationFailsEndsItsProcessesBeforeItReturns`
+
+The failed-preparation test checks that no child remains when role-init returns its setup error, including a child that ignores SIGTERM, in PID-namespace and microVM modes.
+It also checks cleanup when the shim cannot start.
+
 Each must print its own `--- PASS` line, checked with `lib/go-tests-passed.sh`.
 A namespace skip does not count.
 No new job, namespace exception or privilege is added, and these tests must not run in a Legion development pod or a builds Job.

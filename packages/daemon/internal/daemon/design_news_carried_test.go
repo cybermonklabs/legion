@@ -90,7 +90,7 @@ func (r *newsPathRig) restartDaemon() {
 	if !ok {
 		r.t.Fatalf("the rig's claim store is %T, want the daemon's", r.sup.deps.Store)
 	}
-	stored, err := st.Claims(r.ctx)
+	stored, err := st.EveryClaimOfProject(r.ctx, "legion")
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}

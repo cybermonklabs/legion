@@ -309,8 +309,8 @@ var probeReservation = config.Reservation{CPU: "500m", CPURequest: "500m", Memor
 // The flag is required wherever the deployment runs a role on Oh My Pi (config.Backends), whichever
 // roles those are, since every Oh My Pi resume carries it. The architect runs on Oh My Pi alone
 // (runtime.Backends), so every deployment requires it today; a pod this daemon makes runs the image
-// this probe passed, which is what lets a later launch read the flag from the pod's record of its
-// maker (sandbox.Contracts.BelowResumeInCWD).
+// this probe passed, so its record of its maker stays at or above the resume threshold
+// (sandboxContracts, sandbox.Contracts.BelowResumeInCWD) with an Oh My Pi that takes the flag.
 func imageProbe(cfg config.Config, references promptrefs.Names) (sandbox.ImageProbe, error) {
 	resources, err := requirements("the image probe's reservation", probeReservation)
 	if err != nil {
@@ -460,6 +460,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		IssuePodsActPercentSet:  k.MemoryGuard.IssuePodsActPercentSet,
 		ControllerMemoryGuard:   launcherMemoryGuard(k.MemoryGuard.ControllerPod),
 		LeakCheckSetting:        cfg.LeakCheck,
+		PrepushRepositories:     cfg.PrepushRepositories,
 		GitHubSessionRESTBudget: cfg.GitHubSessionRESTBudget,
 		Contracts:               sandboxContracts(),
 		BootTimeout:             cfg.WorkerBootTimeout,

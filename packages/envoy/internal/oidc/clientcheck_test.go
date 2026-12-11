@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -39,7 +40,7 @@ func TestCheckClientReadsTheIssuersAnswerAboutTheClient(t *testing.T) {
 		{"the client id with the wrong secret", checkClientID, "not-the-secret", ClientCheckRejected, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			check, err := CheckClient(ctx, issuer.URL(), c.clientID, c.secret)
+			check, err := CheckClient(ctx, issuer.URL(), c.clientID, c.secret, WithWaitArm(testwait.BoundArm(t)))
 			if check != c.want || (err != nil) != c.wantErr {
 				t.Fatalf("CheckClient = (%q, %v), want %q with an error: %t", check, err, c.want, c.wantErr)
 			}
@@ -54,7 +55,7 @@ func TestCheckClientReadsTheIssuersAnswerAboutTheClient(t *testing.T) {
 			http.Error(w, "no", http.StatusInternalServerError)
 		}))
 		defer down.Close()
-		check, err := CheckClient(ctx, down.URL, checkClientID, checkClientSecret)
+		check, err := CheckClient(ctx, down.URL, checkClientID, checkClientSecret, WithWaitArm(testwait.BoundArm(t)))
 		if check != ClientCheckIssuerUnreachable || err == nil {
 			t.Fatalf("CheckClient against an issuer that answers no discovery document = (%q, %v), want %q and an error",
 				check, err, ClientCheckIssuerUnreachable)
@@ -66,20 +67,28 @@ func TestCheckClientReadsTheIssuersAnswerAboutTheClient(t *testing.T) {
 		// must not invent one.
 		issuer.FailToken(http.StatusInternalServerError, "temporarily_unavailable")
 		defer issuer.FailToken(0, "")
-		check, err := CheckClient(ctx, issuer.URL(), checkClientID, checkClientSecret)
+		before := len(issuer.TokenRequests())
+		check, err := CheckClient(ctx, issuer.URL(), checkClientID, checkClientSecret, WithWaitArm(testwait.BoundArm(t)))
 		if check != ClientCheckIssuerUnreachable || err == nil {
 			t.Fatalf("CheckClient against a token endpoint answering 500 = (%q, %v), want %q and an error",
 				check, err, ClientCheckIssuerUnreachable)
+		}
+		if got := len(issuer.TokenRequests()); got <= before {
+			t.Fatal("the client check never reached the failing token endpoint")
 		}
 	})
 
 	t.Run("a token endpoint that answers nothing", func(t *testing.T) {
 		issuer.DropToken()
 		defer issuer.FailToken(0, "")
-		check, err := CheckClient(ctx, issuer.URL(), checkClientID, checkClientSecret)
+		before := len(issuer.TokenRequests())
+		check, err := CheckClient(ctx, issuer.URL(), checkClientID, checkClientSecret, WithWaitArm(testwait.BoundArm(t)))
 		if check != ClientCheckIssuerUnreachable || err == nil {
 			t.Fatalf("CheckClient against a token endpoint that drops the connection = (%q, %v), want %q and an error",
 				check, err, ClientCheckIssuerUnreachable)
+		}
+		if got := len(issuer.TokenRequests()); got <= before {
+			t.Fatal("the client check never reached the token endpoint that drops the connection")
 		}
 	})
 }
@@ -117,7 +126,7 @@ func TestCheckClientReadsTheOAuthErrorOnlyFromARefusal(t *testing.T) {
 		t.Run(fmt.Sprintf("%d %s", c.status, c.code), func(t *testing.T) {
 			issuer.FailToken(c.status, c.code)
 			t.Cleanup(func() { issuer.FailToken(0, "") })
-			check, err := CheckClient(context.Background(), issuer.URL(), checkClientID, checkClientSecret)
+			check, err := CheckClient(context.Background(), issuer.URL(), checkClientID, checkClientSecret, WithWaitArm(testwait.BoundArm(t)))
 			if check != c.want || (err == nil) != (c.want == ClientCheckReady) {
 				t.Fatalf("CheckClient against a token endpoint answering %d %s = (%q, %v), want %q with an error: %t",
 					c.status, c.code, check, err, c.want, c.want != ClientCheckReady)
@@ -161,7 +170,7 @@ func TestCheckClientReadsARefusalByItsStatusAlone(t *testing.T) {
 		t.Run(fmt.Sprintf("%d %s", c.status, c.code), func(t *testing.T) {
 			issuer.FailToken(c.status, c.code)
 			t.Cleanup(func() { issuer.FailToken(0, "") })
-			check, err := CheckClient(context.Background(), issuer.URL(), checkClientID, checkClientSecret)
+			check, err := CheckClient(context.Background(), issuer.URL(), checkClientID, checkClientSecret, WithWaitArm(testwait.BoundArm(t)))
 			if check != c.want || err == nil || !strings.Contains(err.Error(), strconv.Itoa(c.status)) {
 				t.Fatalf("CheckClient against a token endpoint answering %d %q = (%q, %v), want %q with an error naming the status",
 					c.status, c.code, check, err, c.want)
@@ -198,7 +207,7 @@ func TestCheckClientIsOneTokenRequest(t *testing.T) {
 			if c.methods != nil {
 				issuer.AdvertiseTokenAuthMethods(c.methods...)
 			}
-			if check, err := CheckClient(context.Background(), issuer.URL(), checkClientID, c.secret); check != c.want {
+			if check, err := CheckClient(context.Background(), issuer.URL(), checkClientID, c.secret, WithWaitArm(testwait.BoundArm(t))); check != c.want {
 				t.Fatalf("CheckClient = (%q, %v), want %q", check, err, c.want)
 			}
 			if got := issuer.TokenRequests(); !slices.Equal(got, []string{c.sent}) {
@@ -215,7 +224,7 @@ func TestCheckClientSpendsNoCodeOfItsOwnIssuer(t *testing.T) {
 	key := issuer.PublishKey(t, "signing-key")
 	redirectURL := "https://broker.example/signin/callback"
 	issuer.EnableCodeFlow(key, checkClientID, checkClientSecret, redirectURL)
-	flow := NewCodeFlow(issuer.URL(), checkClientID, checkClientSecret, "")
+	flow := NewCodeFlow(issuer.URL(), checkClientID, checkClientSecret, "", WithWaitArm(testwait.BoundArm(t)))
 	ctx := context.Background()
 	signIn := OnlineSignIn{State: "state", Nonce: "nonce", Verifier: "verifier-verifier-verifier-verifier-ve"}
 	authURL, err := flow.OnlineAuthURL(ctx, redirectURL, signIn)
@@ -228,7 +237,7 @@ func TestCheckClientSpendsNoCodeOfItsOwnIssuer(t *testing.T) {
 		t.Fatal("the issuer issued no code")
 	}
 
-	if check, err := CheckClient(ctx, issuer.URL(), checkClientID, checkClientSecret); check != ClientCheckReady || err != nil {
+	if check, err := CheckClient(ctx, issuer.URL(), checkClientID, checkClientSecret, WithWaitArm(testwait.BoundArm(t))); check != ClientCheckReady || err != nil {
 		t.Fatalf("CheckClient = (%q, %v), want ready", check, err)
 	}
 	if _, err := flow.OnlineExchange(ctx, redirectURL, code, signIn); err != nil {

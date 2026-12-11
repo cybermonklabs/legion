@@ -292,12 +292,21 @@ function threadsReadOf(rows: readonly MyReplyRow[]): MyRepliesResponse {
  *  the asks'. Every other replies read - an owner's unread set - answers at once with nothing. */
 export function holdThreadsRead(): {
   land: (rows: readonly MyReplyRow[]) => Promise<void>;
+  refuse: (error: Error) => Promise<void>;
+  nextRead: () => {
+    requested: Promise<void>;
+    land: (rows: readonly MyReplyRow[]) => Promise<void>;
+  };
   restore: () => void;
 } {
-  const held = Promise.withResolvers<MyRepliesResponse>();
-  const read = spyOn(api, "listMyReplies").mockImplementation((page) =>
-    page.state === "inbox" ? held.promise : Promise.resolve(threadsReadOf([]))
-  );
+  let held = Promise.withResolvers<MyRepliesResponse>();
+  let handled = held.promise.catch(() => undefined);
+  let requested = Promise.withResolvers<void>();
+  const read = spyOn(api, "listMyReplies").mockImplementation((page) => {
+    if (page.state !== "inbox") return Promise.resolve(threadsReadOf([]));
+    requested.resolve();
+    return held.promise;
+  });
   return {
     land: async (rows) => {
       await act(async () => {
@@ -306,5 +315,27 @@ export function holdThreadsRead(): {
       });
     },
     restore: () => read.mockRestore(),
+    refuse: async (error) => {
+      await act(async () => {
+        held.reject(error);
+        await handled;
+      });
+    },
+    nextRead: () => {
+      held = Promise.withResolvers<MyRepliesResponse>();
+      handled = held.promise.catch(() => undefined);
+      requested = Promise.withResolvers<void>();
+      const response = held;
+      return {
+        requested: requested.promise,
+        // Keep this response addressable after another read is armed, including after a cancel.
+        land: async (rows) => {
+          await act(async () => {
+            response.resolve(threadsReadOf(rows));
+            await response.promise;
+          });
+        },
+      };
+    },
   };
 }

@@ -37,7 +37,7 @@ you read it and your handoff on the Dispatch issue (`dispatch handoff-read`), th
 One write is the exception: the forward merge the daemon asks of the implementer in a merge-forward message, which the implementer makes in the workspace while another role holds the phase and pushes with no handoff and no completion, while a planner, tester or reviewer holding the phase is told in the same moment to stop writing the workspace, and so is each one that starts in a phase before that merge lands.
 Your next assignment arrives in this same session and names its phase.
 Only an explicit stop ends your role, each a decision about the issue:
-your issue closing, which the merge does (where the project opens a production check, the tester is handed it first), and, for a child, also the `done` of the architect above it;
+your issue closing, which its last merge does (where the project opens a production check, the tester is handed it first), and, for a child, also the `done` of the architect above it;
 your issue moved to `backlog`, `icebox` or `triage` (for a child, by a person or by the architect above it), or its tree's root leaving the workflow, which stops every worker of the tree; or an operator suspending you.
 Of these, only an operator's stop ends your role in a retro after your issue's close.
 A release of your issue's pod is no such stop: it ends your process and keeps your role, your phase and your session (below).
@@ -61,7 +61,7 @@ So read a release as a pause of the machine, not as news about your issue: nothi
 These waits wake you.
 The daemon wakes you with a task, a notice, a phase start, a news task (below), a backward move, a merge-forward message, a production-check look or a slot resume.
 A message published to your role topic wakes you, and so does an Envoy direct message or a person's answer, comment or message that Dispatch routes to your session.
-A CI settlement that the daemon records for the head of your issue's pull request wakes you while your phase is open.
+A CI settlement that the daemon records for the head of a pull request of your issue wakes you while your phase is open.
 A message published on a topic you subscribed to with `envoy_subscribe` can wake you sooner where the Envoy listener reports such messages.
 A wait that raises none of those events wakes you only at the backstop, 60 minutes after the release at the default of `runtime.kubernetes.idle_release`, and only while your phase is open.
 Such a wait is a deploy run or a Kubernetes Job you can only check by polling.
@@ -252,7 +252,7 @@ GitHub normally moves the pull request head to the pushed commit.
 The repository's workflow triggers (each workflow's `on:` key) determine what starts its checks.
 If GitHub does not update the pull request head, the pull request names an older commit than the branch.
 So, once the branch has an open pull request
-— the number your task's `Pull request:` line names, or the one `gh pr list --repo <the issue's repository> --head legion/<issue> --state open --json number,isCrossRepository --jq 'map(select(.isCrossRepository == false)) | .[0].number'` prints when your task names none, since `--head` also lists a fork's pull request on a branch of that name, which is never the issue's
+— the one your task's `Pull request:` line names first, as owner/name#number, the number after its `#`, or the one `gh pr list --repo <the issue's repository> --head legion/<issue> --state open --json number,isCrossRepository --jq 'map(select(.isCrossRepository == false)) | .[0].number'` prints when your task names none of its own, since `--head` also lists a fork's pull request on a branch of that name, which is never the issue's
 — read the head GitHub gives it with `gh pr view <n> --repo <the issue's repository> --json headRefOid --jq .headRefOid` about ten seconds after your push, again about ten seconds later, and a last time about thirty seconds after that, with a read that gives the pushed commit ending the step there and only the last read deciding a mismatch, and compare each answer with the commit you pushed, which `jj -R "$LEGION_WORKSPACE" log -r legion/<issue>@origin --no-graph -T commit_id` prints in the 40 characters `headRefOid` answers in.
 GitHub usually moves the head within a second or two, so a first difference is no fault.
 This read is of the pull request's own head and of no check, so the wait it makes is not a wait on CI.
@@ -269,7 +269,7 @@ that message has you push, let your subagents and background jobs finish or stop
 The merger pushes only a merge of the base forward, and makes this read after that push as any role does;
 the results at the new head are the implementer's, and the tester's where the task has a tester step, to record, so it asks them as its part says, and it merges nothing until the pull request names its commit.
 
-A file-backed phase (planning, implementing, testing, reviewing) ends with a handoff record on the Dispatch issue, under the phase's word (`plan`, `implement`, `test` or `review`).
+To complete a file-backed phase (planning, implementing, testing, reviewing), write a handoff record on the Dispatch issue, under the phase's word (`plan`, `implement`, `test` or `review`).
 Pass its body on standard input, never as a file in the workspace, which jj snapshots into the working-copy commit, and never with the `write` tool to a path that starts with `$`, since that tool expands no variable and makes a directory of that name in the workspace.
 The body is a JSON object of `head` and, where you have one, `note`, and of no other key but those your role part adds:
 the record already carries the issue, the phase, the version, the writer and the time, so the body repeats none of them.
@@ -284,11 +284,17 @@ The implementer's implementing completion is refused when its record names no he
 The daemon reads the record back from Dispatch and refuses `HANDOFF_RECORD_REQUIRED` (the completion names no record), `HANDOFF_RECORD_NOT_FOUND` (Dispatch has no such record), `DISPATCH_READ_FAILED` (Dispatch did not answer:
 complete again once it does), `HANDOFF_RECORD_MISMATCH` (the record is another issue's, another phase's or another version), `HANDOFF_SESSION_MISMATCH` (a session other than your claim's wrote the record;
 a record carried from before handoffs moved to the Dispatch issue is under the daemon's own session, so write your own handoff from your session with `dispatch handoff-write`, in the shape your role part gives, then complete), `HANDOFF_NOT_NEW` (the record is the one you named for your previous phase:
-write this phase's handoff before completing), and the implementer's completion of implementing with no open pull request on the issue branch, or with the open one at another head than its commit (`HANDOFF_NO_PULL_REQUEST`:
-open the pull request and complete again at the same commit;
-for one at another head, which the refusal names beside your commit:
+write this phase's handoff before completing), and the implementer's completion of implementing with no open or eligible merged pull request of its own, or with the open one at another head than its commit (`HANDOFF_NO_PULL_REQUEST`).
+
+For a next change after a retained predecessor merge, with no own PR and only an external record corrected, follow `skill://legion-worker/references/next-change-with-no-pull-request.md`.
+Send the architect the exact changed record, its version and evidence, then stop.
+Create no empty commit or PR and claim no completion.
+For repository work with no own pull request, open a new one and complete there.
+A change's own PR already merged before `merging` keeps ordinary task steps.
+For an open pull request at another head, which the refusal names beside your commit:
 when that head holds your commit, stand on it, `jj -R "$LEGION_WORKSPACE" git fetch` then `jj -R "$LEGION_WORKSPACE" new legion/<issue>@origin`, record the handoff again with `head` set to it and complete again;
-when your commit is newer, GitHub did not move the pull request onto your push, so carry it with an empty commit of your own as the carry step above says, push it, record the handoff at that new `@-` and complete there).
+when your commit is newer, GitHub did not move the pull request onto your push, so carry it with an empty commit of your own as the carry step above says, push it, record the handoff at that new `@-` and complete there.
+
 A refusal moves nothing.
 The daemon keeps a refusal its workflow writes under that call's key, other than one of the plan's rating, so the same call again is answered `HANDOFF_ALREADY_RECORDED`;
 a call corrected to name a new handoff record, or in retro and merging, which write none, a new commit, is a new key and is applied.

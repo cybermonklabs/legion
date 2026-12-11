@@ -132,11 +132,11 @@ A `COMMENT`, a review the daemon set aside, a person's review and a review whose
 The issue's first round names `none`, and so does the first round after a new generation clears the issue's phase rows.
 Read from it as your role text says; a round whose task names `none` reads the whole change.
 
-The round's order: read CI as above; write your handoff and record it with `dispatch handoff-write`; submit the review of the head, by SHA; complete.
-The `legion` tool's `read_record` for your issue shows that head:
-`pullRequest.head` is the commit the pull request stands on, and a review that names an older head reviews code the pull request no longer has.
-Your review ends the round whether or not your completion has come:
-a `REQUEST_CHANGES` at once, and an approval once GitHub reports the approved head one the issue may advance on;
+The round's order: read CI as above; write your handoff and record it with `dispatch handoff-write`; submit the review of each head your task's `Pull request:` line names for your round, by SHA; complete.
+The `legion` tool's `read_record` for your issue shows each head:
+`pullRequests` lists each pull request of the issue with its `repo`, its `number` and its `head`, the commit it stands on, and a review that names an older head reviews code that pull request no longer has.
+Your reviews end the round whether or not your completion has come:
+a `REQUEST_CHANGES` on any of them at once, and the approvals once GitHub reports each approved head one the issue may advance on;
 a completion that comes after it is recorded on the round it ended, so complete all the same.
 The daemon reads no CI verdict for any of that;
 a head GitHub holds blocked, on a check or a review the repository itself requires, leaves the issue in `reviewing` until GitHub's own merge state for it comes clean, and the daemon's next read of that state moves it.

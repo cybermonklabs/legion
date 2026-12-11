@@ -3739,11 +3739,10 @@ const DaemonAPIFirstFloor = 293
 // `DisallowUnknownFields`), so an unsent `intake-gave-up` notice row is refused at every attempt
 // and logged `outbox row failed` each time; and it applies or drops a message with an open failure
 // without telling the table, so after a roll forward the sweep would give up as passed a message
-// that applied. The way back is the migration header's last paragraph (`migrations.WayBack`), the
-// same text `docs/kubernetes.md` carries under "Rolling back the release that gives up on intake
-// messages": with the daemon stopped, delete the project's unsent `intake-gave-up` controller
-// notices and its open failures, each statement naming the project. The given-up records and the
-// three tables stay, which the older binary never reads and a roll forward finds in place.
+// that applied. The way back is the migration header's last paragraph (`migrations.WayBack`):
+// with the daemon stopped, delete the project's unsent `intake-gave-up` controller notices and its
+// open failures, each statement naming the project. The given-up records and the three tables
+// stay, which the older binary never reads and a roll forward finds in place.
 // (This entry took 195 when main declared 193, read on 2026-11-20 at 8a9540682d, and the open
 // pull requests read that day declared 194 and 196 to 199. The forward merge of 2026-11-20 that
 // brought in 6a85d7237c brought main's 199 (#4495, INFRA-4605's entry above). A reading of every

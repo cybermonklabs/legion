@@ -343,6 +343,7 @@ namespace_tests=(
   TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace
   TestTheReviewersLaunchCommitGitRunsInTheRolesOwnUserNamespace
   TestAReviewerFirstOnANewVolumeReachesItsLaunchCommitGitWithNoScratch
+  TestAReviewerRoleInitWhosePreparationFailsEndsItsProcessesBeforeItReturns
 )
 namespace_pattern=$(IFS='|'; echo "${namespace_tests[*]}")
 if ! in_pod env TMPDIR="$namespace_dir" XDG_CACHE_HOME="$namespace_dir/cache" GITHUB_ACTIONS=true \
@@ -488,7 +489,7 @@ hand_to_driver "$resume_dir/missing-commit-absent.done" observed
 pass
 
 begin pod-unsupported-route
-# A second issue pod, made by a runtime whose contract is one below the review-shared-workspace
+# A second issue pod, made by a runtime whose contract is one below the task-branch-adoption
 # entry, is resumed by a restarted runtime with the daemon's own contracts configured on the same
 # image under another reference. Each reviewer launch runs real-omp.sh as an Oh My Pi that lacks
 # --resume-in-cwd. The Resume of a session recorded in the launch directory, and of one recorded
@@ -496,7 +497,7 @@ begin pod-unsupported-route
 # the workspace, with no resume and no --resume-in-cwd.
 unsupported_evidence=$pod_evidence/unsupported-route
 mkdir -p "$unsupported_evidence"
-await_driver_file "$resume_dir/unsupported-pod" 'the issue pod a runtime below the review-shared-workspace entry made'
+await_driver_file "$resume_dir/unsupported-pod" 'the issue pod a runtime below the task-branch-adoption entry made'
 cp "$resume_dir/unsupported-pod" "$unsupported_evidence/driver-pod"
 read -r where_unsupported _ <"$resume_dir/unsupported-pod"
 pod_unsupported=${where_unsupported#*/}

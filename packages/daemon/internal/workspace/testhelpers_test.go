@@ -75,3 +75,27 @@ func fetchRequest(t *testing.T) FetchRequest {
 func isSharedCloneStep(argv []string) bool {
 	return commandWith(argv, "jj", "git", "clone") || commandWith(argv, "jj", "git", "init", "--colocate")
 }
+
+var literalRootCases = []struct{ name, root, sibling string }{
+	{"unmatched bracket", "r[case", ""},
+	{"backslash character", `r\case`, ""},
+	{"bracket beside sibling", "r[x]", "rx"},
+	{"backslash beside sibling", `r\case`, "rcase"},
+	{"ordinary", "root", ""},
+}
+
+func literalRootDirs(t *testing.T, root, sibling string) (string, string) {
+	t.Helper()
+	parent := t.TempDir()
+	root = filepath.Join(parent, root)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if sibling != "" {
+		sibling = filepath.Join(parent, sibling)
+		if err := os.MkdirAll(sibling, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root, sibling
+}

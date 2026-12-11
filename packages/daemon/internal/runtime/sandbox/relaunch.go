@@ -1062,7 +1062,7 @@ func (r *Runtime) resumeDirectoryUnknown(l launch, s *sandbox, pod *corev1.Pod) 
 	if recorded {
 		record = fmt.Sprintf("records its maker's contract as %q", raw)
 	}
-	return fmt.Errorf("launch %s: pod %s runs image %s, not the configured %s, and %s, below %d, the first contract whose pods' Oh My Pi takes --resume-in-cwd, so the launch resumes no session there: %w",
+	return fmt.Errorf("launch %s: pod %s runs image %s, not the configured %s, and %s, below %d, the first contract whose pods' Oh My Pi is known to take --resume-in-cwd, so the launch resumes no session there: %w",
 		l.spec.Claim, pod.UID, image, r.image, record, r.contracts.ResumeInCWD, runtime.ErrResumeDirectoryUnknown)
 }
 
@@ -1881,8 +1881,9 @@ func (r *Runtime) waitedOut(ctx context.Context, s *sandbox) string {
 // command instead (launcherCommand). The Secret also carries the role's GitHub
 // credential, its gh bundle (gitHubBundles): each directory of that role's own bundle as its
 // hosts.yml and config.yml (GitHubHostsKey, GitHubConfigKey), the bundle's configured renames
-// (GitHubPairsKey, empty where the project has none that resolve) and the default owner
-// (GitHubDefaultKey), which its container projects at GHConfigDir.
+// (GitHubPairsKey, empty where the project has none that resolve), the deployment's trusted list
+// (PrepushRepositoriesKey, empty where it trusts none) and the default owner (GitHubDefaultKey),
+// which its container projects at GHConfigDir.
 //
 // The Secret holds the role's own directories, where the pod projects only the ones every role
 // holds (l.gitHubDirs, gitHubBundles): a key outside that projection is written and never read,
@@ -1903,9 +1904,10 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 		}
 		bundle := bundles[role]
 		data := map[string][]byte{
-			LauncherTokenFile: []byte(token),
-			GitHubDefaultKey:  []byte(bundle.Default),
-			GitHubPairsKey:    []byte(ghconfig.RenderPairs(bundle.Pairs)),
+			LauncherTokenFile:      []byte(token),
+			GitHubDefaultKey:       []byte(bundle.Default),
+			GitHubPairsKey:         []byte(ghconfig.RenderPairs(bundle.Pairs)),
+			PrepushRepositoriesKey: []byte(r.prepushRepositories),
 		}
 		for _, dir := range bundle.DirNames() {
 			rendered := bundle.Dirs[dir]
@@ -1983,7 +1985,7 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 	var launching claim.Agent
 	if slices.ContainsFunc(l.roles, func(role claim.Role) bool { return role != claim.RoleController }) {
 		var err error
-		holders, err = r.slotHolders(ctx)
+		holders, err = r.slotHolders(ctx, []string{l.spec.Issue})
 		if err != nil {
 			r.log.Warn("sandbox runtime: a pod's build cannot read the stored claims; its other slots hold their own names' Apps until their launches",
 				"sandbox", l.name, "err", err)

@@ -228,7 +228,7 @@ function expectOutage(error: Error | null): void {
   expect(isFinalRefusal(error)).toBe(false);
   expect((error as BrokerTradeFailedError).retryAfterMs).toBe(5_000);
   for (const words of [
-    `could not check a scripted ${SUBJECT_TOKEN_TYPE_PERSON}, because its issuer's key set could not be read`,
+    `could not check a scripted ${SUBJECT_TOKEN_TYPE_PERSON}, because its issuer's discovery document or key set could not be read`,
     "HTTP 503 temporarily_unavailable",
     "; tried for ",
   ]) {

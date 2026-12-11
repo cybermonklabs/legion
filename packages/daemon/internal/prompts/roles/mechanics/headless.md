@@ -34,7 +34,8 @@ that role's turn ends, the role is told why, and it starts again in its own sess
 A command that fills the memory faster than the guard can stop it still ends every role's turn.
 A whole module's test run (`go test ./...`), a whole Postgres-backed package, a browser suite run whole, and `make -j` or `lake build` are CI's work on the pull request;
 what a role runs in the pod is what `skill://legion-worker/references/tools.md` names.
-Every other heavy run goes where your deployment's instructions say, and instructions that name no such route are a gap you report to the architect that owns your issue.
+Every other heavy run of cybermonklabs/legion goes to the deployment repository's `legion/remote-test/legion-remote-test.sh`, at a pushed commit (its guide is beside it).
+Every other heavy run of another repository goes where your deployment's instructions say, and instructions that name no such route are a gap you report to the architect that owns your issue.
 Each subagent you start runs its commands in this pod, so put these facts in its context.
 
 ## GitHub operations
