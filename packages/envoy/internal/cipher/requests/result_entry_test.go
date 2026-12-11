@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 // resultEntryDigest stands for the results entry a broker grants under and serves (cmd/cipherd's
@@ -106,7 +107,7 @@ func TestAResultGrantOfAnotherEntryIsNotLive(t *testing.T) {
 	withResultGrants(m, tokens)
 	ownHeld, own := resultGrant(t, m, "97", time.Now().Add(15*time.Minute))
 	otherHeld, other := resultGrant(t, m, "98", time.Now().Add(15*time.Minute))
-	if _, err := m.Store.Pool.Exec(t.Context(), `update result_grants set entry_digest = $1 where id = $2`, anotherEntryDigest, other.ID); err != nil {
+	if _, err := storetest.AdminPool(t, m.Store.Pool).Exec(t.Context(), `update result_grants set entry_digest = $1 where id = $2`, anotherEntryDigest, other.ID); err != nil {
 		t.Fatal(err)
 	}
 	refused := func(what, held string, grant oauthstore.MintedGrant) {

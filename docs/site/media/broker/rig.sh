@@ -40,6 +40,8 @@
 # setpriv, which give the helper its hostname; nothing else from the machine: no credential, private
 # hostname or production service.
 set -euo pipefail
+# Never trace administrator or generated LOGIN capabilities.
+{ set +x; } 2>/dev/null
 
 # Nothing but DATABASE_URL decides where this run's SQL and seed go: libpq's psql also follows
 # PGHOSTADDR (which replaces the URL's host), PGHOST and PGSERVICE, and the e2e harness's seed
@@ -105,7 +107,7 @@ for tool in go bun python3 psql curl openssl sudo unshare setpriv; do
 done
 sudo -n true 2>/dev/null || { echo "rig: the agent machine's helper needs passwordless sudo" >&2; exit 1; }
 
-work="$(mktemp -d /tmp/legion-docs-broker.XXXXXX)"
+work="$(mktemp -d "${TMPDIR:-/tmp}/legion-docs-broker.XXXXXX")"
 evidence=$work
 timeout_hook=
 note() { printf 'rig: %s\n' "$*" >&2; }
@@ -127,6 +129,7 @@ mkdir -p "$work/logs" "$work/bin" "$work/agent"
 
 broker_pid='' issuer_pid='' fake_envoy_pid='' fake_github_pid='' dispatch_pid='' helper_pid='' dispatch_keeper_pid=''
 broker_database='' admin_url='' dispatch_port='' fake_envoy_port='' fake_github_port=''
+cipher_roles_dir=''
 cleanup() {
   local status=$? pid
   # A run that died before it read the helper's pid file (below) reads it here. The helper wrote
@@ -146,6 +149,12 @@ cleanup() {
     stop_pid "$pid"
   done
   stop_pid "$dispatch_keeper_pid"
+  if [ -n "$cipher_roles_dir" ] && [ -f "$cipher_roles_dir/capabilities/cleanup.sql" ]; then
+    pg_url_run "$broker_database_url" psql -X -q -v ON_ERROR_STOP=1 \
+      -f "$cipher_roles_dir/capabilities/cleanup.sql" >/dev/null 2>&1 ||
+      note "could not remove this run's broker database LOGINs"
+  fi
+  [ -z "$cipher_roles_dir" ] || rm -rf -- "$cipher_roles_dir"
   if [ -n "$broker_database" ]; then
     PGOPTIONS="-c client_min_messages=warning" pg_url_run "$admin_url" psql -q \
       -c "drop database if exists ${broker_database} with (force)" >/dev/null 2>&1 || true
@@ -163,15 +172,30 @@ note "building the broker, dev-oidc-issuer, agent-secrets and agent-secrets-help
   CGO_ENABLED=0 go build -o "$work/bin/agent-secrets-helper" ./cmd/cipher-helper)
 
 # --- The broker's database, beside DATABASE_URL's, named for this run (as dev-broker.sh names
-# its own), so a database another run or anyone else made is never the one dropped. -------------
+# its own), so a database another run or anyone else made is never the one dropped. It comes from
+# template0: an extension the server's template1 carries would refuse the roles bootstrap's fresh
+# public schema. ---------------------------------------------------------------------------------
 url_base="${DATABASE_URL%%\?*}"
 url_query="${DATABASE_URL#"$url_base"}"
 admin_url="${url_base%/*}/postgres${url_query}"
 run_database="docs_broker_$(printf '%s' "${work##*.}" | tr '[:upper:]' '[:lower:]')"
 broker_database_url="${url_base%/*}/${run_database}${url_query}"
 PGOPTIONS="-c client_min_messages=warning" pg_url_run "$admin_url" psql -v ON_ERROR_STOP=1 -q \
-  -c "create database ${run_database}"
+  -c "create database ${run_database} template template0"
 broker_database=$run_database
+
+# Bootstrap is not part of the removable migrate block: an omitted migrate must
+# still exercise serving on a prepared, empty database. The helper publishes capabilities only on
+# success, and cleanup above runs its cleanup.sql whenever that file is there.
+cipher_roles_dir="$(mktemp -d "$work/cipher-roles.XXXXXX")"
+mkdir -m 700 "$cipher_roles_dir/capabilities"
+(umask 077; "$work/bin/broker" database-rights >"$cipher_roles_dir/rights.json")
+CIPHER_FIXTURE_ADMIN_URL="$broker_database_url" \
+  bash "$root/packages/envoy/scripts/bootstrap-cipher-roles-fixture.sh" \
+    --admin-dsn-env CIPHER_FIXTURE_ADMIN_URL --inventory "$cipher_roles_dir/rights.json" \
+    --out "$cipher_roles_dir/capabilities" >"$work/logs/bootstrap.log" 2>&1
+migration_database_url="$(cat "$cipher_roles_dir/capabilities/migration-url")"
+serving_database_url="$(cat "$cipher_roles_dir/capabilities/serving-url")"
 
 # --- The broker, on a made-up secret of the operator's at the human tier, so the operator approves
 # every request for it, and a grant lasts until its session ends. --------------------------------
@@ -212,9 +236,16 @@ issuer_url="$(sed -n 's/.*issuer listening url=\([^ ]*\).*/\1/p' "$work/logs/iss
 keep_port dispatch_keeper dispatch_port
 dispatch_url="http://127.0.0.1:${dispatch_port}"
 
+note "migrating the broker database"
+if ! (exec_with_env PATH="$PATH" BROKER_DATABASE_URL="$migration_database_url" \
+  -- "$work/bin/broker" migrate) >"$work/logs/migrate.log" 2>&1; then
+  fail "broker migration failed; no broker started (see $work/logs/migrate.log)"
+fi
+
 note "starting the broker"
 start_process broker exec_with_env PATH="$PATH" \
-  BROKER_DATABASE_URL="$broker_database_url" \
+  BROKER_DATABASE_URL="$serving_database_url" \
+  BROKER_DATABASE_SERVING_ROLE=cipher_serving \
   BROKER_LISTEN_ADDR=127.0.0.1:0 \
   BROKER_PUBLIC_URL=http://127.0.0.1:0 \
   BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0 \

@@ -2,10 +2,10 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 )
 
 // LockSession takes the transaction lock of one session, until tx ends: the session name name
@@ -31,11 +31,7 @@ import (
 // no session's key is spelled as another's; two sessions whose hashes collide only wait for each
 // other.
 func LockSession(ctx context.Context, tx pgx.Tx, name, carry string) error {
-	key, err := json.Marshal([]string{"session", name, carry})
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, string(key)); err != nil {
+	if err := advisory.Xact(ctx, tx, advisory.Session(name, carry)); err != nil {
 		return fmt.Errorf("lock the session: %w", err)
 	}
 	return nil

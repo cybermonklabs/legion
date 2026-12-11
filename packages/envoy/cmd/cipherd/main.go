@@ -238,9 +238,9 @@ func main() {
 	// And the NATS writer hold's switch, in the same breath: BROKER_NATS_HOLD_READ on without the
 	// operator who writes the hold row, or without the keys it is signed by, would have the auth
 	// service refuse every client of the hub for good, so it refuses this start instead, before
-	// anything is migrated. A start with the switch on and no row is no refusal.
+	// anything reads the database. A start with the switch on and no row is no refusal.
 	fatal(refuseHoldReadWithoutOperator(cfg))
-	// The profiles, read here beside the port-0 refusal: before the database is migrated, before
+	// The profiles, read here beside the port-0 refusal: before the database is opened, before
 	// the socket is bound and before anything reaches for AWS, so a pod given a file it cannot
 	// read or cannot serve refuses to start instead of running without the profiles its operator
 	// believes are in force. The file is read once; a change to it rolls the pods. The file's own
@@ -294,7 +294,7 @@ func main() {
 	// refuse a boot - a file that is not a certificate, a key that is not that certificate's, a
 	// chain that reaches no root, or a certificate that could sign no trusted leaf for a bound
 	// host would leave every such handshake failing for every command, found out one command at
-	// a time - so it is read before the database is migrated, before the socket is bound and
+	// a time - so it is read before the database is opened, before the socket is bound and
 	// before anything reaches for AWS. nil for a deployment with no airlock, which binds no proxy
 	// port. What a release hands the command is the authority's roots (ReleaseRoots), encoded from
 	// the certificates this process signs under rather than read out of a file again, so a file
@@ -362,8 +362,13 @@ func main() {
 	// connections sign in with RDS IAM tokens minted from it.
 	st, err := openStore(ctx, cfg)
 	fatal(err)
-	fatal(st.Migrate(ctx))
-	// The schema those migrations created their tables in, by which the NATS writer hold's routes
+	fatal(st.CheckServingAuthority(ctx))
+	versions, err := st.CheckVersions(ctx)
+	fatal(err)
+	fatal(store.CheckServingVersions(versions))
+	workPool, err := st.WorkPool(ctx)
+	fatal(err)
+	// The schema the explicit migrations created their tables in, by which the NATS writer hold's routes
 	// and the auth service's read of the hold row name the hold's tables.
 	holdSchema, err := migratedSchema(ctx, st)
 	fatal(err)
@@ -396,6 +401,11 @@ func main() {
 	// reads are counted with every read after them; broker_unservable_secrets, which reads the
 	// live policy, is registered on it once that first load has answered (LoadPolicy).
 	registry := metrics.New()
+	registerDatabasePools(registry, st.Pool, workPool)
+	// The audit export's two series on that registry, and with BROKER_AUDIT_EXPORT_BUCKET set the
+	// exporter itself, on the work pool and the signal's context, each row's projection from the
+	// store (startAuditExport).
+	fatal(startAuditExport(ctx, cfg, registry, workPool, st))
 	// The broker's two clients of the Dispatch at BROKER_PROJECT_ACCESS_URL, both nil when it is
 	// unset. Project access is read by the token exchange, every enrollment and secret request, an
 	// approval, a release and every airlock connection, so one cache of Dispatch's answers serves
@@ -514,7 +524,7 @@ func main() {
 	// the real bound address before anything checks a request's audience against it. Every
 	// audience-consuming construct below (enr.Chain included) is built after this point, so none
 	// ever sees the stale placeholder. refusePortZeroPublicURLInProduction (the dev-vs-production
-	// gate) already refused this above, right after config.Load — before st.Migrate, any AWS
+	// gate) already refused this above, right after config.Load — before the version check, any AWS
 	// call, and the boot's bind — so reaching here means it's safe to apply.
 	if publicURLPortZero(cfg.PublicURL) {
 		cfg.PublicURL = "http://" + listener.Addr().String()
@@ -776,6 +786,9 @@ func main() {
 		// The NATS writer hold's routes, which admit the operator entry alone, with the auth
 		// service's own verifier of its token, and store only what one of its keys signed.
 		NATSHold: holdRoutes(cfg, st, holdSchema, cfg.NATS.Services, natsTokens, holdFloor),
+		// The grant-log page bound's refusals and the pages it builds now, on the one registry.
+		GrantLogPages:     api.NewGrantLogPageSeries(registry),
+		GrantLogPageBound: cfg.AuditTestGrantLogPageBound,
 	}
 	// A pod whose proxy holds no intermediate it may sign with is not ready: it would fail every
 	// bound host's handshake.
@@ -1073,26 +1086,31 @@ func fatal(err error) {
 	}
 }
 
-// openStore opens the broker's database as cfg says, signing each new connection in with the
-// minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
-// configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and the end-sessions, versions and revoke-dispatch-signins subcommands must not. All four
-// open the store here, so each subcommand reaches the same database and signs in to it the same
-// way as the server.
+// openStore opens the broker's data connection with databaseOptions' sign-in hooks.
+// Serving and data-writing commands check its authority before use. Versions keeps
+// its separate read-only check and startup options. Migration-class commands use
+// store.OpenPreparedMigrations with the same options instead.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
-	mint, err := databaseSignIn(ctx, cfg)
+	opts, err := databaseOptions(ctx, cfg)
 	if err != nil {
 		return nil, err
-	}
-	var opts []store.Option
-	if mint != nil {
-		opts = append(opts, store.WithTokenMinter(mint))
 	}
 	st, err := store.Open(ctx, cfg.DatabaseURL, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("open the database: %w", err)
 	}
 	return st, nil
+}
+
+// databaseOptions is the store options every database connection of the broker signs in with:
+// the RDS IAM token minter databaseSignIn answers for an IAM-form BROKER_DATABASE_URL, and none
+// for any other URL.
+func databaseOptions(ctx context.Context, cfg config.Config) ([]store.Option, error) {
+	mint, err := databaseSignIn(ctx, cfg)
+	if err != nil || mint == nil {
+		return nil, err
+	}
+	return []store.Option{store.WithTokenMinter(mint)}, nil
 }
 
 // databaseSignIn is the minter of cfg's database: for an IAM-form BROKER_DATABASE_URL, the RDS IAM
@@ -1170,10 +1188,9 @@ func publicURLPortZero(publicURL string) bool {
 // cipher_test_time_unit sets it true (test_time_unit.go), and only tests make that build.
 var testTimeUnitAllowed = false
 
-// refuseTestTimeUnitInOrdinaryBuild refuses BROKER_TEST_SECOND and
-// BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL in every ordinary build, on a development store outside a
-// cluster too, so no deployment and no local stack a person runs takes either of them. main runs it
-// beside refuseAirlockTestSettingsInProduction, before the database opens or a socket binds.
+// refuseTestTimeUnitInOrdinaryBuild refuses the time unit, project-access failure TTL and audit
+// page-bound test inputs in every ordinary build, on a development store outside a cluster too.
+// main runs it beside refuseAirlockTestSettingsInProduction before database access or listening.
 func refuseTestTimeUnitInOrdinaryBuild(cfg config.Config, allowed bool) error {
 	if allowed {
 		return nil
@@ -1183,6 +1200,9 @@ func refuseTestTimeUnitInOrdinaryBuild(cfg config.Config, allowed bool) error {
 	}
 	if cfg.ProjectAccessTestFailureTTL != 0 {
 		return errors.New("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL is for tests alone and is refused by this build; take it out")
+	}
+	if cfg.AuditTestGrantLogPageBound != 0 {
+		return errors.New("BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND is for tests alone and is refused by this build; take it out")
 	}
 	return nil
 }
@@ -1219,17 +1239,10 @@ func newServingClock(cfg config.Config, enr *enroll.Service, onReplicas func(int
 	}
 }
 
-// refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
-// the eleven BROKER_AIRLOCK_TEST_* ones, the result grant's one, the time unit's one, project
-// access's one, the proxy chain's three and the judge's one, unless the store is a development
-// store and so this is a local run, as the port-0 refusal above does and for the same reason: each
-// points the broker at a stand-in, lets it dial an address no production proxy may dial, shortens
-// a grant, time unit or failure cache below what production gives it, moves its clock, or turns
-// off a check the proxy or the judge is made of. One reaching a real deployment must fail loudly
-// at boot rather than quietly serve a broker that is not the one the operator configured. The
-// refusal names the variable it found, since an operator reads which of its settings it has to
-// take out. Extracted from main so a test can drive it directly instead of through fatal, which
-// calls os.Exit.
+// refuseAirlockTestSettingsInProduction refuses the broker's local test inputs unless the store
+// is a development store. These inputs select stand-ins, change test clocks or bounds, or remove
+// checks. The refusal names the setting and precedes database access. Tests also call it directly
+// without main's fatal exit.
 func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.Backend) error {
 	if store.Development() {
 		return nil
@@ -1256,6 +1269,8 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile != ""},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", cfg.ProxyTestRenewalMargin != nil},
 		{"BROKER_JUDGE_TEST_SKIP_CHECKS", cfg.JudgeTestSkipChecks},
+		{config.AuditTestGCSURLSetting, cfg.AuditTestGCSURL != ""},
+		{"BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND", cfg.AuditTestGrantLogPageBound != 0},
 	} {
 		if setting.set {
 			return fmt.Errorf("%s is for the broker's local stack alone and is set on a production start (BROKER_SECRETS_STORE=%s is no development store); take it out", setting.name, store.Name())
@@ -2011,9 +2026,6 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, st *store.St
 	}
 }
 
-// endSessionsCommand and versionsCommand are two of the four subcommands the broker takes in
-// place of serving; the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand) and
-// `profiles check` (profilesCommand, profilescheck.go).
 const (
 	endSessionsCommand = "end-sessions"
 	versionsCommand    = "versions"
@@ -2022,10 +2034,15 @@ const (
 // runSubcommand runs the subcommand args name and answers its exit code. It is every argument
 // this binary takes: an unknown name, a missing or malformed argument to a name it knows, is
 // refused with 2 and a usage line, never a fall-through to serving. A removed subcommand is
-// refused the same way, naming the one that replaced it. There are five names, so a switch still
-// reads as one thing (cmd/dispatch/subcommands.go keeps a table for its eleven).
+// refused the same way, naming the one that replaced it.
 func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
+	case databaseRightsCommand:
+		if len(args) != 1 {
+			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", databaseRightsCommand)
+			return 2
+		}
+		return databaseRights(stdout, stderr)
 	case endSessionsCommand:
 		if len(args) != 2 || strings.TrimSpace(args[1]) == "" {
 			fmt.Fprintf(stderr, "broker: usage: broker %s <login>, one login and nothing else\n", endSessionsCommand)
@@ -2044,19 +2061,43 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return 2
 		}
 		return revokeDispatchSignIns(ctx, stdout, stderr)
+	case migrateCommand:
+		if len(args) != 1 {
+			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", migrateCommand)
+			return 2
+		}
+		return migrate(ctx, stdout, stderr)
+	case auditGenerationCommand:
+		if len(args) != 3 || args[1] != auditGenerationRotateCommand {
+			fmt.Fprintf(stderr, "broker: usage: broker %s, one UUID and nothing else\n", auditGenerationRotateForm)
+			return exitRotationUsage
+		}
+		return auditGenerationRotate(ctx, args[2], stdout, stderr)
+	case auditFactsCommand:
+		if len(args) != 2 || args[1] != auditFactsBackfillCommand {
+			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument after it\n", auditFactsBackfillForm)
+			return exitBackfillUsage
+		}
+		return auditFactsBackfill(ctx, stdout, stderr)
 	case profilesCommand:
 		if len(args) < 2 || args[1] != profilesCheckCommand {
 			fmt.Fprintln(stderr, profilesCheckUsage)
 			return 2
 		}
 		return runProfilesCheck(args[2:], stdout, stderr)
+	case auditExportCommand:
+		if len(args) < 2 || args[1] != auditExportVerifyCommand {
+			fmt.Fprintf(stderr, "broker: usage: broker %s\n", auditExportVerifyForm)
+			return exitArchiveUsage
+		}
+		return auditExportVerify(ctx, args[2:], os.Getenv, stdout, stderr)
 	case removedAirlockCheckCommand:
 		fmt.Fprintf(stderr, "broker: %s is removed: the airlock's rules are the kinds of the profiles file now; check that file with broker %s\n",
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, migrateCommand, databaseRightsCommand, auditGenerationRotateForm, auditFactsBackfillForm, auditExportVerifyName, profilesCheckForm)
 	return 2
 }
 
@@ -2069,11 +2110,11 @@ func logEdgeListening(addr string, cfg *config.Config) {
 }
 
 // versions prints what broker_schema_migrations records of each version against the migrations
-// this image embeds, and what this image's next boot would do with each row (store.CheckVersions):
+// this image embeds, and what this image's migrate command would do with each row (store.CheckVersions):
 // the check to take, read-only, before an image with a different set rolls out. It reads the same
 // configuration the server does and signs in to the database the same way, the RDS IAM token
 // minter included (openStore), binds no listener and migrates nothing. It exits 0 when every
-// recorded version has a file of this image and the next boot refuses none, 1 when one has no file,
+// recorded version has a file of this image and its migrate refuses none, 1 when one has no file,
 // a row would be refused or the table records nothing, and 2 when the check could not be taken.
 func versions(ctx context.Context, stdout, stderr io.Writer) int {
 	cfg, err := config.Load(os.Getenv)
@@ -2128,6 +2169,10 @@ func endSessions(ctx context.Context, login string, stdout, stderr io.Writer) in
 		return 1
 	}
 	defer st.Close()
+	if err := st.CheckServingAuthority(ctx); err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", endSessionsCommand, err)
+		return 1
+	}
 	ended, err := st.DeleteBrowserSessionsForLogin(ctx, login)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", endSessionsCommand, err)

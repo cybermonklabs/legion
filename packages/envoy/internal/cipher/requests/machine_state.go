@@ -35,7 +35,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -49,6 +48,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -1170,7 +1171,7 @@ const BrokerMovedDetail = "the broker moved: the request was signed for another 
 // cannot drift; nothing writes it.
 var brokerMovedEnd = store.RequestEnd{
 	State: "cancelled", Actor: "broker", DecidedBy: new("broker"), Detail: BrokerMovedDetail,
-	AuditDetail: map[string]any{"reason": BrokerMovedDetail},
+	AuditReason: BrokerMovedDetail,
 }
 
 // endSignedForAnotherBroker ends in tx each pending request of enrollmentID for one of sorted
@@ -1500,7 +1501,7 @@ type newRequest struct {
 	unexplained bool
 	// projectMissing are the names denied because their project tag names a key Dispatch holds
 	// no project for: the session reads them as project-not-named, and the audit row and the
-	// grant-log line name them apart for the broker's operator (auditDetail).
+	// grant-log line name them apart for the broker's operator (createdDetail).
 	projectMissing []string
 	// requester is the session as the policy saw it when this very request was decided
 	// (Machine.requester), so the request.created audit row names the person and the service the
@@ -1549,24 +1550,17 @@ func (r newRequest) decisionDetail() string {
 	return strings.Join(parts, "; ")
 }
 
-// auditDetail is the request.created audit row's detail: the request's state, the names it asked
+// createdDetail is the request.created audit row's detail: the request's state, the names it asked
 // for, and who asked — person for the operator whose session it is, service for the one its pod
 // or machine proved (newRequest.requester, the very requester the request was decided under). A
 // key whose value is empty is left out rather than written as "", since the grant-log route reads
 // service off this row and a request no service made should answer nothing there rather than an
 // empty service name.
-func (r newRequest) auditDetail() auditDetail {
-	detail := auditDetail{"state": r.state, "secrets": r.names()}
-	if r.requester.Operator != "" {
-		detail["person"] = r.requester.Operator
+func (r newRequest) createdDetail() audit.RequestCreatedDetail {
+	return audit.RequestCreatedDetail{
+		State: r.state, Secrets: r.names(), Person: r.requester.Operator, Service: r.requester.Service,
+		ProjectMissing: r.projectMissing,
 	}
-	if r.requester.Service != "" {
-		detail["service"] = r.requester.Service
-	}
-	if len(r.projectMissing) > 0 {
-		detail["project_missing"] = r.projectMissing
-	}
-	return detail
 }
 
 // createdRequestLogEvent is the request.created audit row insertRequest wrote for this request,
@@ -1592,7 +1586,7 @@ func (r newRequest) createdRequestLogEvent(enr enrollmentRow) store.GrantLogEven
 	}
 	ev.Reason = r.reason
 	ev.Detail = r.decisionDetail()
-	ev.Raw = rawJSON(r.auditDetail())
+	ev.Raw = rawJSON(r.createdDetail())
 	return ev
 }
 
@@ -1621,7 +1615,9 @@ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest) er
 			return err
 		}
 	}
-	return audit(ctx, tx, "request.created", r.enrollmentID, r.id, nil, "session:"+r.enrollmentID, r.auditDetail())
+	return store.AppendAudit(ctx, tx, audit.RequestCreated{
+		EnrollmentID: r.enrollmentID, RequestID: r.id, Actor: "session:" + r.enrollmentID, Detail: r.createdDetail(),
+	})
 }
 
 // createPending writes, in Create's transaction, a pending request and its credential-request
@@ -1652,11 +1648,7 @@ func (m *Machine) createPending(ctx context.Context, tx pgx.Tx, enr enrollmentRo
 // would create a second card for the same approver and secret.
 func lockPendingNames(ctx context.Context, tx pgx.Tx, enrollmentID string, sorted []string) error {
 	for _, name := range sorted {
-		key, err := json.Marshal([]string{enrollmentID, name})
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, string(key)); err != nil {
+		if err := advisory.Xact(ctx, tx, advisory.PendingNames(enrollmentID, name)); err != nil {
 			return fmt.Errorf("lock pending requests: %w", err)
 		}
 	}
@@ -2059,12 +2051,10 @@ func (m *Machine) ApplyPageDecision(ctx context.Context, recordID string, approv
 //
 // judged is the judge's verdict, written as one request.judged audit row inside the approval's
 // own transaction, so a grant and the record of why it exists commit together or not at all
-// (D11). It is a map[string]any rather than this package's own auditDetail because the judge
-// that calls this lives outside the package and must be able to name the type; the two types
-// are one. The row written from it carries one key the judge does not write: applied, set from
+// (D11). The row written from it carries two keys the judge does not write: applied, set from
 // what this transaction did with the approval rather than from what the judge asked for, since
-// an approval can commit and grant nothing (decider.judgedRow). The caller's own map is left
-// as it was.
+// an approval can commit and grant nothing, and verdict, what the request became
+// (decider.judgedRow).
 //
 // This is the judge's one approval. A record its keys' judge tags do not let it decide is refused
 // with record.ErrNotJudgeable and nothing is written; a record a person decided first, or one
@@ -2072,8 +2062,8 @@ func (m *Machine) ApplyPageDecision(ctx context.Context, recordID string, approv
 // ErrJudgeHoldEnded, which are the ordinary answers for a judge that lost the race and no fault
 // of its (D10). Each of those writes nothing, and the judge records its reasoning with LogJudged,
 // which hands a request it holds to its person, or with DenyJudged, which refuses it.
-func (m *Machine) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any) (Decision, error) {
-	return m.applyDecision(ctx, recordID, true, byJudge(modelID, auditDetail(judged)))
+func (m *Machine) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged audit.Judged) (Decision, error) {
+	return m.applyDecision(ctx, recordID, true, byJudge(modelID, judged))
 }
 
 // JudgeHold is how long the model judge holds a request it decides, from the moment the request
@@ -2104,8 +2094,8 @@ var ErrRequestersGroupUnread = errors.New("who may ask for it names a Google gro
 // decision detail — what the judge found, and that this request will not be granted — since no
 // person is asked about it. judged is the judge's verdict, written as the request.judged row in
 // the same transaction, as ApplyJudgeDecision writes it beside an approval.
-func (m *Machine) DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why string) (Decision, error) {
-	who := byJudge(modelID, auditDetail(judged))
+func (m *Machine) DenyJudged(ctx context.Context, recordID, modelID string, judged audit.Judged, why string) (Decision, error) {
+	who := byJudge(modelID, judged)
 	who.refusal = why
 	return m.applyDecision(ctx, recordID, false, who)
 }
@@ -2187,9 +2177,8 @@ func (m *Machine) applyDecision(ctx context.Context, recordID string, approve bo
 }
 
 // judgedKind is the audit kind of the model judge's own verdict on a record: what it was asked,
-// what it answered and why, as the judge wrote it. It is free text in the audit table, as every
-// request.* kind is, and is spelled here alone.
-const judgedKind = "request.judged"
+// what it answered and why, as the judge wrote it.
+const judgedKind = string(audit.KindRequestJudged)
 
 // LogJudged writes the model judge's verdict on recordID alone — one request.judged audit row, in
 // a transaction of its own, against the request the record names and the enrollment that request
@@ -2221,19 +2210,18 @@ const judgedKind = "request.judged"
 // request to its person. Every other row is written as given (JudgedWritten), with no read: an
 // approval the state machine refused before its COMMIT certainly wrote nothing. It answers what it
 // did with the row and, for a row it wrote, the verdict it wrote (JudgedLog).
-func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judged map[string]any) (JudgedLog, error) {
-	detail := judgedDetail(judged)
+func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judged audit.Judged) (JudgedLog, error) {
 	wrote := JudgedWritten
 	tx, err := m.Store.Pool.Begin(ctx)
 	if err != nil {
 		return JudgedLog{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if applied, ok := detail["applied"].(string); ok && applied == AppliedUnknown {
+	if judged.Applied == audit.AppliedUnknown {
 		landed, err := m.approvalLanded(ctx, tx, recordID)
 		switch {
 		case err != nil:
-			detail["applied_unknown"] = record.Sanitize(err.Error(), record.MaxReasonRunes)
+			judged.AppliedUnknown = new(record.Sanitize(err.Error(), record.MaxReasonRunes))
 			wrote = JudgedAppliedUnknown
 			// A read the database ended (lock_timeout) leaves tx as it was, but one whose
 			// connection was lost (the network, a backend a failover ended) leaves tx with
@@ -2251,7 +2239,7 @@ func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judge
 		case landed:
 			return JudgedLog{Write: JudgedAlreadyApplied}, nil
 		default:
-			detail["applied"] = false
+			judged.Applied = audit.AppliedFalse
 		}
 	}
 	// The enrollment is the one the request hangs off now, never the one the record froze, as
@@ -2284,9 +2272,9 @@ func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judge
 	case state == "pending":
 		verdict = JudgedHandedOver
 	}
-	detail["verdict"] = verdict
+	judged.Verdict = verdict
 	actor := record.JudgeActor(modelID)
-	if err := audit(ctx, tx, judgedKind, enr.ID, requestID, nil, actor, detail); err != nil {
+	if err := store.AppendAudit(ctx, tx, audit.RequestJudged{EnrollmentID: enr.ID, RequestID: requestID, Actor: actor, Judged: judged}); err != nil {
 		return JudgedLog{}, err
 	}
 	// The hand-over: a verdict that decides nothing ends the judge's hold in the transaction
@@ -2302,7 +2290,7 @@ func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judge
 	if err := tx.Commit(ctx); err != nil {
 		return JudgedLog{}, err
 	}
-	m.logGrantRow(judgedKind, actor, enr, requestID, "", rawJSON(detail))
+	m.logGrantRow(judgedKind, actor, enr, requestID, "", rawJSON(judged))
 	return JudgedLog{Write: wrote, Verdict: verdict}, nil
 }
 
@@ -2380,8 +2368,9 @@ const (
 	JudgedAppliedUnknown JudgedWrite = "applied-unknown"
 )
 
-// AppliedUnknown is the applied of a request.judged row whose approval may or may not have
+// AppliedUnknown is the verdict of a request.judged row whose approval may or may not have
 // applied: the approval's answer was lost, and so was the read of whether its own row is there.
+// It is the word that row's applied says too (audit.AppliedUnknown).
 const AppliedUnknown = "unknown"
 
 // The verdict of a request.judged row: what became of the request, never what a model answered.
@@ -2397,19 +2386,6 @@ const (
 	JudgedNotPending = "not pending"
 )
 
-// judgedDetail is a caller's verdict as the audit row holds it: a copy of what the caller gave,
-// and never nil. Never nil because audit.detail is NOT NULL and a nil map is a null parameter,
-// so a judge that recorded no reasoning records the empty object the column defaults to and
-// the approval it just made is not lost to a constraint. A copy because the row a transaction
-// writes is the transaction's to finish — decider.judgedRow sets applied on it from what that
-// transaction did — and the map a caller passed is still the caller's, held across the retries
-// applyDecision may make. The one spare slot is that applied.
-func judgedDetail(judged map[string]any) auditDetail {
-	row := make(auditDetail, len(judged)+1)
-	maps.Copy(row, judged)
-	return row
-}
-
 // decider is who is deciding a record in one applyDecisionAttempt: a person, named by the login
 // their signed-in session proved and carrying that session, or the model judge, named by the id
 // of the model that decided and carrying the verdict it wrote. Exactly one of the two is ever
@@ -2422,8 +2398,8 @@ type decider struct {
 	session store.BrowserSessionRef
 	modelID string
 	// judged is the judge's verdict, written as the request.judged audit row inside the
-	// decision's own transaction (D11); nil for a person, who writes no such row.
-	judged auditDetail
+	// decision's own transaction (D11); the zero value for a person, who writes no such row.
+	judged audit.Judged
 	// refusal is why the judge refused a request it holds (DenyJudged), written as the
 	// denial's detail for its agent to read; empty for every other decision.
 	refusal string
@@ -2439,7 +2415,7 @@ func bySession(session store.BrowserSessionRef) decider {
 // byJudge is the decider of a decision the model judge made: the id of the model and the verdict
 // it wrote. No login is ever recorded for it — the judge is no person, and the person who would
 // otherwise have decided is named nowhere in what it writes.
-func byJudge(modelID string, judged auditDetail) decider {
+func byJudge(modelID string, judged audit.Judged) decider {
 	return decider{modelID: modelID, judged: judged}
 }
 
@@ -2453,16 +2429,16 @@ func byJudge(modelID string, judged auditDetail) decider {
 // the requesting enrollment may have gone, which is recorded approved and then denied. Both
 // commit, both leave the row beside them, and in both the judge granted nothing — so applied is
 // read off what the transaction did and never off what the judge asked for. The row it builds
-// is a copy (judgedDetail), so neither the judge's own map nor an earlier attempt's answer is
-// what the next attempt writes.
-func (d decider) judgedRow(next string) auditDetail {
-	row := judgedDetail(d.judged)
-	row["applied"] = next == "granted"
+// is a copy of the judge's verdict, so neither the judge's own value nor an earlier attempt's
+// answer is what the next attempt writes.
+func (d decider) judgedRow(next string) audit.Judged {
+	row := d.judged
+	row.Applied = audit.AppliedIf(next == "granted")
 	// The verdict is what the request became, never what the judge asked for: an approval that
 	// granted nothing is the request's refusal, and the row says refused.
-	row["verdict"] = JudgedRefused
+	row.Verdict = JudgedRefused
 	if next == "granted" {
-		row["verdict"] = JudgedGranted
+		row.Verdict = JudgedGranted
 	}
 	return row
 }
@@ -2900,13 +2876,14 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 			return Decision{}, false, err
 		}
 	}
-	rowDetail := auditDetail{"detail": detail, "record_id": recordID}
-	if err := audit(ctx, tx, "request."+next, enr.ID, requestID, nullable(grantID), by, rowDetail); err != nil {
-		return Decision{}, false, err
+	decision := audit.RequestDecided{
+		Kind: audit.Kind("request." + next), EnrollmentID: enr.ID, RequestID: requestID, GrantID: grantID, Actor: by,
+		Detail: audit.RequestDecisionDetail{Detail: detail, RecordID: recordID},
 	}
+	events := []audit.Event{decision}
 	// judged is the row the judge's verdict goes in as, built once here and logged below from
-	// the same object, so the line and the row cannot say different things.
-	var judged auditDetail
+	// the same value, so the line and the row cannot say different things.
+	var judged audit.Judged
 	if who.isJudge() {
 		// D11: the judge's verdict goes in beside the decision, inside the decision's own
 		// transaction, so the grant and the record of why it exists are written together or not
@@ -2915,9 +2892,10 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		// became. Its applied, though, is what the request became: next, and nothing the judge
 		// wrote (decider.judgedRow).
 		judged = who.judgedRow(next)
-		if err := audit(ctx, tx, judgedKind, enr.ID, requestID, nullable(grantID), who.actor(), judged); err != nil {
-			return Decision{}, false, err
-		}
+		events = append(events, audit.RequestJudged{EnrollmentID: enr.ID, RequestID: requestID, GrantID: grantID, Actor: who.actor(), Judged: judged})
+	}
+	if err := store.AppendAudit(ctx, tx, events...); err != nil {
+		return Decision{}, false, err
 	}
 	if m.testHoldCommit != nil {
 		if err := m.testHoldCommit(tx.Conn().PgConn().PID()); err != nil {
@@ -2950,7 +2928,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if rowLifetime != nil {
 		ev.LifetimeSeconds = *rowLifetime
 	}
-	ev.Reason, ev.Detail, ev.Raw = obj.Reason, detail, rawJSON(rowDetail)
+	ev.Reason, ev.Detail, ev.Raw = obj.Reason, detail, rawJSON(decision.Detail)
 	store.LogGrantEvent(m.logger(), ev)
 	if who.isJudge() {
 		m.logGrantRow(judgedKind, who.actor(), enr, requestID, grantID, rawJSON(judged))
@@ -3221,13 +3199,14 @@ func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string)
 	if tag.RowsAffected() == 0 {
 		return nil
 	}
-	if err := audit(ctx, tx, "grant.revoked", owner, requestID, &grantID, actor, auditDetail{}); err != nil {
+	revoked := audit.GrantEnded{Kind: audit.KindGrantRevoked, EnrollmentID: owner, RequestID: requestID, GrantID: grantID, Actor: actor}
+	if err := store.AppendAudit(ctx, tx, revoked); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	m.logGrantRow("grant.revoked", actor, enrollmentRow{ID: owner}, requestID, grantID, rawJSON(auditDetail{}))
+	m.logGrantRow(string(revoked.Kind), actor, enrollmentRow{ID: owner}, requestID, grantID, rawJSON(revoked.Detail))
 	return nil
 }
 
@@ -3310,14 +3289,6 @@ func (m *Machine) unmappedPersonPod(enr enrollmentRow) bool {
 	return mapped == "" || mapped != record.CanonicalLogin(*enr.Operator)
 }
 
-// auditDetail is an audit row's non-secret detail object; audit writes it as JSON.
-type auditDetail map[string]any
-
-func audit(ctx context.Context, tx pgx.Tx, kind, enrollmentID, requestID string, grantID *string, actor string, detail auditDetail) error {
-	_, err := tx.Exec(ctx, `insert into audit (kind, enrollment_id, request_id, grant_id, actor, detail) values ($1,$2,$3,$4,$5,$6)`, kind, enrollmentID, requestID, grantID, actor, detail)
-	return err
-}
-
 // grantLogEvent is one audit row this package has just committed, as the grant-log line
 // store.LogGrantEvent writes for it. The caller fills in what its own transaction already had in
 // hand and nothing else: the enrollment's identity and person come from enr, and the caller adds
@@ -3368,34 +3339,31 @@ func (m *Machine) logGrantRow(kind, actor string, enr enrollmentRow, requestID, 
 // line: the transition that statement wrote, who it recorded as deciding it (nobody, for an
 // expiry the broker made) and the detail it gave the request, which is also what the route reads
 // back off the request row. It takes the very store.RequestEnd its caller handed that statement,
-// so the line and the row it stands for cannot drift. Its Raw is the audit row's detail as the
-// statement wrote it: end.AuditDetail, and {}, the column's default, when that is nil, never null.
+// so the line and the row it stands for cannot drift. Its Raw is the audit row's detail as
+// store.EndPendingRequests appended it (store.RequestEnd.Audit): the reason end gives, or {}.
 // Cancel, expirePending, denyUndecidable and Create's end of a request signed for another broker
 // address (brokerMovedEnd, whose detail names its reason) all end requests through it.
 func endedRequestLogEvent(end store.RequestEnd, enrollmentID, requestID string) store.GrantLogEvent {
-	ev := grantLogEvent("request."+end.State, end.Actor, enrollmentRow{ID: enrollmentID})
+	row := end.Audit(store.EndedRequest{ID: requestID, EnrollmentID: enrollmentID})
+	ev := grantLogEvent(string(row.Kind), end.Actor, enrollmentRow{ID: enrollmentID})
 	ev.RequestID, ev.State, ev.DecidedBy, ev.Detail = requestID, end.State, deref(end.DecidedBy), end.Detail
-	detail := auditDetail(end.AuditDetail)
-	if detail == nil {
-		detail = auditDetail{}
-	}
-	ev.Raw = rawJSON(detail)
+	ev.Raw = rawJSON(row.Detail)
 	return ev
 }
 
-// endedGrant is one grant withhold ended beside the revoke that triggered it, read back from the
-// grant.revoked audit row withhold wrote for it, so RevokeByApprover logs that row without
-// reading the table again.
+// endedGrant is one grant withhold ended beside the revoke that triggered it, as withhold's write
+// answers it, with the detail of the grant.revoked row withhold appends for it, so
+// RevokeByApprover logs that row without reading the table again.
 type endedGrant struct {
-	GrantID   string          `json:"grant"`
-	RequestID string          `json:"request"`
-	Detail    json.RawMessage `json:"detail"`
+	GrantID   string               `json:"grant"`
+	RequestID string               `json:"request"`
+	Detail    audit.GrantEndDetail `json:"detail"`
 }
 
-// rawJSON is an audit row's detail as the row holds it, for a grant-log line's Raw. A detail this
-// package builds is strings and string slices, which always marshal; an object that somehow does
-// not is left out of the line rather than failing the call that already committed.
-func rawJSON(detail auditDetail) json.RawMessage {
+// rawJSON is an audit row's detail as the row holds it, for a grant-log line's Raw. Every detail
+// this package logs is one of package audit's, which always marshal; one that somehow does not is
+// left out of the line rather than failing the call that already committed.
+func rawJSON(detail any) json.RawMessage {
 	raw, err := json.Marshal(detail)
 	if err != nil {
 		return nil

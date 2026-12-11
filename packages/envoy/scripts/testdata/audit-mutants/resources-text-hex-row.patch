@@ -1,0 +1,63 @@
+# check: c-reader-resources
+# must fail: native-piece-bound
+# must pass: rss-delta
+--- a/packages/envoy/internal/cipher/store/audit_projection.go
++++ b/packages/envoy/internal/cipher/store/audit_projection.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"context"
+ 	"encoding/binary"
++	"encoding/hex"
+ 	"errors"
+ 	"fmt"
+ 	"io"
+@@ -50,7 +51,7 @@
+ 	// byte, length word, column count and every column's length word and value. A payload piece
+ 	// of audit.MaxProjectionPayloadBytes fits it in binary with room to spare; in text, as hex, it
+ 	// would not.
+-	maxAuditProjectionRowBytes = 512 << 10
++	maxAuditProjectionRowBytes = 1 << 20
+ 	// auditProjectionSegments is how many segments projection v1 has, audit.SegmentXactID through
+ 	// audit.SegmentFacts, each a count in the header row.
+ 	auditProjectionSegments = int(audit.SegmentFacts) + 1
+@@ -617,7 +618,13 @@
+ // the operation's native cancellation before the rest of the answer is drained.
+ func (f *projectionFill) fetchRaw(sql string, each func(int, [][]byte) error) (n int, err error) {
+ 	f.sent++
+-	rows, err := f.tx.Query(f.statements, sql, pgx.QueryExecModeDescribeExec, pgx.QueryResultFormats{pgx.BinaryFormatCode})
++	// Fault: the payload column arrives as text/hex bytea, about twice its bytes on the wire.
++	formats := make(pgx.QueryResultFormats, auditProjectionColumns)
++	for i := range formats {
++		formats[i] = pgx.BinaryFormatCode
++	}
++	formats[13] = pgx.TextFormatCode
++	rows, err := f.tx.Query(f.statements, sql, pgx.QueryExecModeDescribeExec, formats)
+ 	if err != nil {
+ 		return 0, err
+ 	}
+@@ -636,7 +643,7 @@
+ 				return 0, fmt.Errorf("store: the projection cursor answers %d columns, want %d", len(fields), auditProjectionColumns)
+ 			}
+ 			for i, field := range fields {
+-				if field.DataTypeOID != auditProjectionColumnTypes[i] || field.Format != pgx.BinaryFormatCode {
++				if field.DataTypeOID != auditProjectionColumnTypes[i] || field.Format != formats[i] {
+ 					return 0, fmt.Errorf("store: the projection cursor's column %d is type %d in format %d, want type %d in binary", i, field.DataTypeOID, field.Format, auditProjectionColumnTypes[i])
+ 				}
+ 			}
+@@ -645,6 +652,16 @@
+ 		if size := encodedDataRowBytes(raw); size > maxAuditProjectionRowBytes {
+ 			return 0, fmt.Errorf("store: a projection native row encodes in %d bytes, over the %d-byte bound", size, maxAuditProjectionRowBytes)
+ 		}
++		if raw[13] != nil {
++			if len(raw[13]) < 2 || string(raw[13][:2]) != `\x` {
++				return 0, errors.New("store: a text bytea payload without its \\x prefix")
++			}
++			decoded := make([]byte, (len(raw[13])-2)/2)
++			if _, err := hex.Decode(decoded, raw[13][2:]); err != nil {
++				return 0, err
++			}
++			raw[13] = decoded
++		}
+ 		if err := each(n, raw); err != nil {
+ 			return 0, err
+ 		}

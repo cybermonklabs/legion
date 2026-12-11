@@ -336,13 +336,14 @@ cat >"$start_dir/broker" <<EOF
 #!/usr/bin/env bash
 tr '\0' ' ' </proc/\$\$/cmdline >"$start_dir/broker-cmdline"
 tr '\0' '\n' </proc/\$\$/environ | sed 's/=.*//' | sort >"$start_dir/broker-environ"
+printf '%s\n' "\${BROKER_DATABASE_SERVING_ROLE:-}" >"$start_dir/broker-serving-role"
 echo "fake broker: fatal: \$BROKER_PROFILES_FILE is refused" >&2
 exit 1
 EOF
 chmod +x "$start_dir/bin/env" "$start_dir/broker"
-# The stand-in's environment is exactly these three; the real env starts it, not the recording one.
+# The stand-in carries the serving declaration with its S capability; replicas must inherit both.
 "$real_env" -i PATH="$start_dir/bin:/usr/bin:/bin" BROKER_DATABASE_URL='postgres://broker:not-a-secret@127.0.0.1:5999/db' \
-  STAND_IN=1 sleep 60 &
+  BROKER_DATABASE_SERVING_ROLE=cipher_serving STAND_IN=1 sleep 60 &
 stand_in=$!
 # broker_env reads the stand-in's environment once it is sleep's, not env's before it execs sleep;
 # a stand-in that is not sleep by the end of the wait ends the test, naming what it is.
@@ -375,9 +376,11 @@ passed=false
   ! grep -qs not-a-secret "$start_dir/argv" && passed=true
 check "$passed"
 output="$(cat "$start_dir/broker-environ" 2>/dev/null || true)"
-want_environ="$(printf '%s\n' BROKER_AIRLOCK_LISTEN_ADDR BROKER_DATABASE_URL BROKER_LISTEN_ADDR BROKER_METRICS_LISTEN_ADDR BROKER_PROFILES_FILE BROKER_PUBLIC_URL PATH STAND_IN | sort)"
+want_environ="$(printf '%s\n' BROKER_AIRLOCK_LISTEN_ADDR BROKER_DATABASE_SERVING_ROLE BROKER_DATABASE_URL BROKER_LISTEN_ADDR BROKER_METRICS_LISTEN_ADDR BROKER_PROFILES_FILE BROKER_PUBLIC_URL PATH STAND_IN | sort)"
 label="k8's broker start gives the broker exactly the stack broker's environment and its overrides"
 check test "$output" = "$want_environ"
+label="k8's extra broker inherits the literal serving-role declaration"
+check test "$(cat "$start_dir/broker-serving-role")" = cipher_serving
 
 # --- k6's az wrapper, read out of airlock-check.sh and run on its own, on a box whose az on PATH
 # is a version manager's shim: a script that takes its own directory out of PATH and execs the az

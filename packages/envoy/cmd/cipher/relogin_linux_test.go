@@ -415,7 +415,7 @@ func holdLoginStatus(t *testing.T, upstream string) *statusHold {
 // which the broker answers 401 LAUNCHER_INVALID, and requires that the helper cleared it.
 func refuseTheHeldCredential(t *testing.T, rig *ciphertest.Rig, srv *helper.Server, sock string) {
 	t.Helper()
-	if _, err := rig.Store.Pool.Exec(testwait.Context(t),
+	if _, err := rig.Admin.Exec(testwait.Context(t),
 		`update launcher_credentials set expires_at = now() - interval '1 minute' where expires_at > now()`); err != nil {
 		t.Fatalf("expire the launcher credential: %v", err)
 	}

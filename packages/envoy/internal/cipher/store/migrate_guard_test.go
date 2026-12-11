@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net/url"
 	"strconv"
@@ -23,12 +24,26 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/migrationid"
 )
 
-// The broker's set is numbered 1 to N with none missing; pgmigratetest.CheckNumberedOneToN says
-// why.
-func TestMigrationSetIsNumberedOneToN(t *testing.T) {
-	if err := pgmigratetest.CheckNumberedOneToN(migrationFiles, "migrations"); err != nil {
+// Only synthetic sets and explicitly pinned historical setups use this seam.
+// The exported embedded-set runner always applies the current-policy guard.
+func (s *Store) migrateAll(ctx context.Context, fsys fs.FS) error {
+	return s.migrate(ctx, fsys, nil)
+}
+
+// Cipher's numbered series is closed; new files take real UTC timestamp ids.
+func TestMigrationSetTakesNumbersThenTimestamps(t *testing.T) {
+	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := make(map[int]string, len(migrations))
+	for _, migration := range migrations {
+		versions[migration.Version] = migration.Name
+	}
+	if err := migrationid.Check(versions); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -54,19 +69,23 @@ func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 // (pgmigratetest.CheckFirstLocksAgainstLocks).
 func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlocks(t *testing.T) {
 	ctx := context.Background()
-	s := emptySchemaStore(t)
+	s := preparedMigrationStore(t).store
+	// The lock census applies SQL directly, so initialize the runner-owned version table before
+	// it reaches the rights migration, which requires the complete application object set.
 	conn, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close(context.Background()) })
+	if _, err := s.migrateTransactionalOn(ctx, s.locking.ForRun(), conn, nil, nil); err != nil {
+		t.Fatalf("prepare the version table for the migration lock census: %v", err)
+	}
 	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// The broker's runner applies its whole set in one transaction, so a set it accepted with two
-// files numbered 2 would apply the first, pass over the second as already applied, and commit.
+// The explicit runner must reject duplicate versions before it creates any table.
 func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
@@ -76,7 +95,7 @@ func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.
 		"migrations/0002_third.up.sql":  {Data: []byte("create table guard_third (id integer)")},
 	}
 
-	err := s.migrate(ctx, set)
+	err := s.migrateAll(ctx, set)
 	left := existingTables(t, s, "guard_first", "guard_second", "guard_third", "broker_schema_migrations")
 	if err == nil {
 		t.Errorf("migrate accepted two migrations numbered 2 and reported success; the tables it left: %v", left)
@@ -92,28 +111,33 @@ func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.
 	}
 }
 
-// The broker's runner applies its whole set in one transaction, so it refuses a set that holds a
-// non-transactional file before it applies anything, and before it parses that file's statement
-// (migrate loads with pgmigrate.LoadBuilt). The refusal must be the runner's own, which starts
-// "migrations refused, none applied": Locking.Exec refuses such a file too, but only at its turn,
-// after the files before it have run in the transaction, and the rollback then leaves no table
-// either, so the tables alone do not tell the two apart.
-func TestMigrateRefusesNonTransactionalFilesBeforeApplyingAnything(t *testing.T) {
+// Serving refuses the first pending non-transactional file without applying it
+// or a later file. Only the explicit runner completes the fixture.
+func TestServingRefusesNonTransactionalAndLaterPendingMigrations(t *testing.T) {
 	s := emptySchemaStore(t)
 	set := fstest.MapFS{
-		"migrations/0001_first.up.sql": {Data: []byte("create table guard_first (id integer)")},
-		"migrations/0002_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists guard_index on guard_first (id)")},
+		"migrations/0001_first.up.sql":           {Data: []byte("create table guard_first (id integer)")},
+		"migrations/20261201000000_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists guard_index on guard_first (id)")},
+		"migrations/20261202000000_later.up.sql": {Data: []byte("create table guard_later (id integer)")},
 	}
-	err := s.migrate(context.Background(), set)
-	if err == nil || !strings.Contains(err.Error(), "0002_index.up.sql is non-transactional") {
-		t.Fatalf("migrate = %v, want explicit unsupported-mode refusal", err)
+	if err := s.migrateAll(context.Background(), fstest.MapFS{"migrations/0001_first.up.sql": set["migrations/0001_first.up.sql"]}); err != nil {
+		t.Fatalf("explicit fixture prefix: %v", err)
 	}
-	const refused = "migrations refused, none applied"
-	if !strings.HasPrefix(err.Error(), refused) {
-		t.Errorf("migrate = %v, want the runner's own refusal before it applies anything, which starts %q", err, refused)
+	if err := checkServingSet(t, s, set); err == nil || !strings.Contains(err.Error(), "missing required migration 20261201000000 (20261201000000_index.up.sql)") {
+		t.Fatalf("serving gate = %v, want the first pending concurrent migration", err)
 	}
-	if left := existingTables(t, s, "guard_first", "broker_schema_migrations"); len(left) != 0 {
-		t.Fatalf("refused set applied %v", left)
+	if left := existingTables(t, s, "guard_first", "guard_index", "guard_later"); len(left) != 1 || left[0] != "guard_first" {
+		t.Fatalf("serving left %v, want only the explicitly prepared transactional prefix", left)
+	}
+	var count int
+	if err := s.Pool.QueryRow(context.Background(), "select count(*) from broker_schema_migrations").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("serving recorded %d migrations (%v), want only the explicit prefix", count, err)
+	}
+	if err := s.migrateAll(context.Background(), set); err != nil {
+		t.Fatalf("explicit runner completes the set: %v", err)
+	}
+	if err := checkServingSet(t, s, set); err != nil {
+		t.Fatalf("serving after explicit migration: %v", err)
 	}
 }
 
@@ -148,7 +172,7 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	}
 
 	bounded := testwait.Context(t)
-	err = s.migrate(bounded, set)
+	err = s.migrateAll(bounded, set)
 	if bounded.Err() != nil {
 		t.Fatalf("migrate waited for the held lock until the shared wait's own bound cancelled it (%v): nothing bounds a migration's lock wait", err)
 	}
@@ -185,13 +209,13 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 //
 //   - on a table an earlier runner created, the ALTER TABLE that adds the identity columns, in the
 //     runner's first transaction, under ACCESS EXCLUSIVE. That transaction is tried again on a
-//     timeout (Locking.RetryVersionTableLockTimeouts), so a holder that stays fails the boot
+//     timeout (Locking.RetryVersionTableLockTimeouts), so a holder that stays fails the run
 //     once the Locking's RetryBudget has run out, here after three waits, and one
-//     that ends after the first, as a pg_dump does, lets the boot go on and apply its migration;
+//     that ends after the first, as a pg_dump does, lets the run go on and apply its migration;
 //   - on a table this runner created, the read of every recorded row, in its second transaction,
 //     under ACCESS SHARE, which is not tried again: that transaction applies every migration.
 //
-// A boot that gives up fails with a lock-timeout error (SQLSTATE 55P03) rather than wait for as
+// A run that gives up fails with a lock-timeout error (SQLSTATE 55P03) rather than wait for as
 // long as the holder lives, and the error does not read as a refusal of the recorded rows.
 //
 // Each row's Store migrates under a Locking of its own. Its Timeout is a lock_timeout that
@@ -229,7 +253,7 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 		// testwait's pace of 10 ms, and that read must land inside the wait, since no row names the
 		// holder once Postgres has cancelled the statement: 500 ms gives the poll about fifty
 		// readings, where 100 ms would give about ten.
-		"this runner's table":                        {table: "create table broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now(), " + pgmigrate.IdentityColumns + ")", timeout: 500 * time.Millisecond},
+		"this runner's table":                        {table: "create table broker_schema_migrations (version bigint primary key, applied_at timestamptz not null default now(), " + pgmigrate.IdentityColumns + ")", timeout: 500 * time.Millisecond},
 		"a holder that ends after the first attempt": {table: earlier, timeout: 100 * time.Millisecond, release: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -288,7 +312,7 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 
 			bounded := testwait.Context(t)
 			migrated := make(chan error, 1)
-			go func() { migrated <- s.migrate(bounded, set) }()
+			go func() { migrated <- s.migrateAll(bounded, set) }()
 			if tc.release {
 				first := awaitWARN(1)
 				if !strings.Contains(first, pinned) {
@@ -406,7 +430,7 @@ func TestTheBrokersMigrationsRunUnderProductionsLockTimeout(t *testing.T) {
 	set := fstest.MapFS{
 		"migrations/0001_lock_timeout_probe.up.sql": {Data: []byte("create table lock_timeout_probe as select current_setting('lock_timeout') as pinned")},
 	}
-	if err := s.migrate(ctx, set); err != nil {
+	if err := s.migrateAll(ctx, set); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	var pinned string
@@ -489,7 +513,7 @@ func TestAGuardRowsLockWaitHoldsUpNoOtherBrokersMigration(t *testing.T) {
 
 // A broker run's step on broker_schema_migrations spends the run's retry budget only in its
 // attempts that time out and the pauses between them, a pause that wakes past the end of the
-// budget ends that step with its last error, so migrate begins no migration transaction, and the
+// budget ends that step with its last error, so migrateAll begins no migration transaction, and the
 // migration transaction, which no retry begins, is cut at what is left of the budget when it
 // begins (pgmigrate.Locking.BeforeStep).
 //
@@ -498,32 +522,32 @@ func TestAGuardRowsLockWaitHoldsUpNoOtherBrokersMigration(t *testing.T) {
 // lock_timeout. The test moves the Store's fake clock past the pause of 2 s after the first
 // attempt, ends the holder once the second attempt has timed out too, and wakes the pause of 4 s
 // after it a second late, as a pause on the wall clock wakes after its moment. The pauses then
-// spent 7 s of the budget of 6 s, past its end, so the step makes no third attempt: migrate
-// returns its second attempt's lock timeout (SQLSTATE 55P03), after 2 attempts, and the next start
+// spent 7 s of the budget of 6 s, past its end, so the step makes no third attempt: migrateAll
+// returns its second attempt's lock timeout (SQLSTATE 55P03), after 2 attempts, and the next run
 // applies the migrations. The table still lacks the identity columns the ALTER adds, the set's
 // table does not exist, and broker_schema_migrations records nothing.
 //
 // In the second row a holder takes the broker's migration lock (holdMigrationLock), which the step
 // waits for without bound; once the step waits behind it, the test moves the fake clock ten
 // minutes on and ends the holder, and the step commits on its first attempt. That attempt spent
-// none of the budget, however long it waited, so the migration transaction runs: migrate returns
+// none of the budget, however long it waited, so the migration transaction runs: migrateAll returns
 // nil and both tables exist. A budget that counted the time since the run began fails that row.
 //
 // The third row begins as the second, and a reader holds ACCESS SHARE on a table pre, which the
 // set's one migration alters. The migration's ALTER, under a lock_timeout of 5 s, waits behind
 // the reader; once it does, the test moves the fake clock a second on, which fires the lock
 // watch's next reading, waits for that reading to return (the watch arms its next tick only
-// then), and ends the reader, and the ALTER applies: migrate returns nil and pre has its new
+// then), and ends the reader, and the ALTER applies: migrateAll returns nil and pre has its new
 // column. The migration transaction's cut is what is left of the budget when it begins, 6 s after
 // the ten minutes, so the watch leaves the wait alone.
 //
 // Controls: let the retry start one more attempt after a pause that woke past the end of the
 // budget, and the first row fails: the third attempt, the holder gone, adds the identity columns
-// and commits, and the migration transaction then runs, so migrate returns nil and the set's
-// table exists. Remove the BeforeStep call from migrate, and the third row fails: the transaction
-// then runs under the cut of the version-table step's attempt, ten minutes behind, and the
-// watch's reading cancels the ALTER's wait, so migrate returns the *pgmigrate.LockTimeoutError of
-// that cut.
+// and commits, and the migration transaction then runs, so migrateAll returns nil and the set's
+// table exists. Remove the BeforeStep call from migrateTransactionalOn, and the third row fails:
+// the transaction then runs under the cut of the version-table step's attempt, ten minutes behind,
+// and the watch's reading cancels the ALTER's wait, so migrateAll returns the
+// *pgmigrate.LockTimeoutError of that cut.
 func TestMigrateBeginsNoMigrationTransactionAfterAPausePastTheRunsBudget(t *testing.T) {
 	const budget = 6 * time.Second
 	set := fstest.MapFS{"migrations/0001_past_budget.up.sql": {Data: []byte("create table past_budget (id integer)")}}
@@ -549,7 +573,7 @@ func TestMigrateBeginsNoMigrationTransactionAfterAPausePastTheRunsBudget(t *test
 			t.Fatalf("hold the version table: %v", err)
 		}
 		done := make(chan error, 1)
-		go func() { done <- s.migrate(testwait.Context(t), set) }()
+		go func() { done <- s.migrateAll(testwait.Context(t), set) }()
 		// The pause the runner arms on the fake after each timed-out attempt is its one timer
 		// there before the migration transaction.
 		start := fake.Now()
@@ -592,7 +616,7 @@ func TestMigrateBeginsNoMigrationTransactionAfterAPausePastTheRunsBudget(t *test
 		held, holderPID := holdMigrationLock(t, s.Pool.Config().ConnConfig)
 		defer held.Rollback(ctx)
 		done := make(chan error, 1)
-		go func() { done <- s.migrate(ctx, set) }()
+		go func() { done <- s.migrateAll(ctx, set) }()
 		testwait.Until(t, "the version-table step to wait behind the holder", func() (bool, bool) {
 			select {
 			case err := <-done:
@@ -641,7 +665,7 @@ func TestMigrateBeginsNoMigrationTransactionAfterAPausePastTheRunsBudget(t *test
 		defer held.Rollback(ctx)
 		alter := fstest.MapFS{"migrations/0001_pre_c.up.sql": {Data: []byte("alter table pre add column c integer")}}
 		done := make(chan error, 1)
-		go func() { done <- s.migrate(ctx, alter) }()
+		go func() { done <- s.migrateAll(ctx, alter) }()
 		// waitsBehind waits until a backend waits behind pid's: the version-table step behind the
 		// migration lock's holder, then the migration's ALTER behind the reader.
 		waitsBehind := func(what string, pid uint32) {
@@ -730,19 +754,18 @@ type schemaMigration struct {
 	// schema is the schema it migrates, and the application_name of its connections, by which
 	// pg_stat_activity tells them from every other test's.
 	schema string
-	// done receives what Migrate returned.
+	// done receives what MigrateAll returned.
 	done chan error
 }
 
-// migrateAFreshSchema creates a fresh schema in databaseURL's database, opens a store whose
-// search_path is that schema, and starts its Migrate in a goroutine. The store is closed when t
-// ends; the close waits for the migration to return. The store's URL is databaseURL with its
-// search_path and application_name pairs set (testdb.DatabaseURL), every other pair kept byte for
-// byte.
+// migrateAFreshSchema creates a fresh administrator-owned schema in databaseURL's database and
+// runs a synthetic migration set there. The set needs the same database-wide migration lock
+// but contains no application rights migration. The administrator-only Store closes when t
+// ends; its URL keeps every unrelated query pair.
 func migrateAFreshSchema(t *testing.T, databaseURL string) schemaMigration {
 	t.Helper()
 	schema := "broker_fresh_migration_" + randomSuffix(t)
-	adminExec(t, databaseURL, "create schema "+schema)
+	adminExec(t, databaseURL, "create schema "+pgx.Identifier{schema}.Sanitize())
 	parsed, err := url.Parse(databaseURL)
 	if err != nil {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
@@ -756,7 +779,10 @@ func migrateAFreshSchema(t *testing.T, databaseURL string) schemaMigration {
 	}
 	t.Cleanup(s.Close)
 	migration := schemaMigration{databaseURL: databaseURL, schema: schema, done: make(chan error, 1)}
-	go func() { migration.done <- s.Migrate(context.Background()) }()
+	set := fstest.MapFS{
+		"migrations/0001_probe.up.sql": {Data: []byte("create table migration_lock_probe (id integer)")},
+	}
+	go func() { migration.done <- s.migrateAll(context.Background(), set) }()
 	return migration
 }
 
@@ -816,7 +842,7 @@ func (m schemaMigration) reading(t *testing.T, holderPID uint32) func() (migrati
 func TestMigrateReleasesTheVersionTablesAlterLockBeforeItsMigrations(t *testing.T) {
 	for name, table := range map[string]string{
 		"an earlier runner's table":    "create table broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now())",
-		"control: this runner's table": "create table broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now(), " + pgmigrate.IdentityColumns + ")",
+		"control: this runner's table": "create table broker_schema_migrations (version bigint primary key, applied_at timestamptz not null default now(), " + pgmigrate.IdentityColumns + ")",
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -826,7 +852,7 @@ func TestMigrateReleasesTheVersionTablesAlterLockBeforeItsMigrations(t *testing.
 			}
 			set := fstest.MapFS{"migrations/0001_lock_probe.up.sql": {Data: []byte(
 				"create table lock_probe as select count(*) as held from pg_locks where relation = 'broker_schema_migrations'::regclass and mode = 'AccessExclusiveLock' and granted")}}
-			if err := s.migrate(ctx, set); err != nil {
+			if err := s.migrateAll(ctx, set); err != nil {
 				t.Fatalf("migrate: %v", err)
 			}
 			var held int
@@ -864,7 +890,7 @@ func TestMigrateResetsTheSessionSettingsAMigrationLeftOnItsConnection(t *testing
 		"migrations/0001_schema.up.sql": {Data: []byte("create schema " + schema)},
 		"migrations/0002_leak.up.sql":   {Data: []byte("set statement_timeout = '77s'; set search_path = " + leaked)},
 	}
-	if err := s.migrate(ctx, set); err != nil {
+	if err := s.migrateAll(ctx, set); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	const read = "select current_setting('statement_timeout'), current_setting('search_path')"
@@ -925,35 +951,23 @@ func TestMigrateResetsTheSessionSettingsAMigrationLeftOnItsConnection(t *testing
 	}
 }
 
-// emptySchemaStore opens a store on a schema created empty in a database of the test's own on the
-// BROKER_TEST_DATABASE_URL server (testdb.DatabaseOn, which drops the database when t ends), with
-// params, extra connection parameters as raw query pairs, key=value (e.g. "pool_max_conns=4"),
-// each replacing any pair of its key the server's URL holds. A test that migrates a set of its own
-// needs an empty schema: a broker test's database, a copy of the migrated template
-// (storetest.URL), already records the broker's real versions, which would pass over the test
-// set's numbers as applied. The schema is the URL's search_path, a connection option, as
-// storetest.URL sets it for every broker test. The database is the test's own because migrate
-// holds the broker's migration lock (lockAndPin's pg_advisory_xact_lock(8330001)) to the end of
-// each of its transactions, and an advisory lock's key is database-wide: in a database other tests
-// migrated in, a row that makes migrate wait out a lock timeout would hold every other migration
-// there behind it for that long (TestAGuardRowsLockWaitHoldsUpNoOtherBrokersMigration).
+// emptySchemaStore opens an administrator Store on an empty schema in a database of the test's
+// own. It is for synthetic runner sets and historical numbered SQL, which do not run the rights
+// migration; shipped-set tests use preparedMigrationStore instead. The schema is made through a
+// separate administrator connection before the Store opens. Params are raw query pairs, and the
+// startup search_path survives the runner's session resets. Each database is separate because a
+// migration's advisory lock is database-wide.
 func emptySchemaStore(t *testing.T, params ...string) *Store {
 	t.Helper()
 	const schema = "broker_migrate_test"
 	databaseURL := testdb.DatabaseOn(t, testServerURL(t), "", "broker_migrate_test", append([]string{"search_path=" + schema}, params...)...)
 	ctx := context.Background()
+	adminExec(t, databaseURL, "create schema "+pgx.Identifier{schema}.Sanitize())
 	s, err := Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open the test schema: %v", err)
 	}
-	t.Cleanup(s.Pool.Close)
-	// Postgres takes a search_path naming a schema that does not exist yet, and finds the schema
-	// once it is made, so the schema is made over the store's own pool. A connection of its own
-	// (adminExec) would send params' pool settings, such as pool_max_conns, which only a pool reads,
-	// to the server as settings, and the server refuses them.
-	if _, err := s.Pool.Exec(ctx, "create schema "+schema); err != nil {
-		t.Fatalf("create schema %s: %v", schema, err)
-	}
+	t.Cleanup(s.Close)
 	return s
 }
 
@@ -968,10 +982,16 @@ func randomSuffix(t *testing.T) string {
 	return hex.EncodeToString(suffix[:])
 }
 
+// adminExec runs fixture setup through an explicit administrator URL. Parse pool configuration
+// first so pgxpool-only URL parameters are not sent to PostgreSQL as session settings.
 func adminExec(t *testing.T, databaseURL, statement string) {
 	t.Helper()
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, databaseURL)
+	config, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		t.Fatal("the administrator URL does not parse")
+	}
+	conn, err := pgx.ConnectConfig(ctx, config.ConnConfig)
 	if err != nil {
 		t.Fatalf("connect to the test's database: %v", err)
 	}

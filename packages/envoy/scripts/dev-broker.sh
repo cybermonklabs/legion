@@ -98,8 +98,11 @@
 # it, and sets DEV_BROKER_GITHUB_PERMISSIONS: what the App's installations hold, as one or more
 # space-separated <owner>=<permission>:<level>[,<permission>:<level>...], which the stands take as
 # --installation-permissions. DEV_BROKER_BROKER_BIN names a broker binary this script starts in
-# place of building one, which is how a check's control swaps the broker. A binary from before the
-# namespaces list reads no file that declares it (its profiles check refuses the member), so the
+# place of building one, which is how a check's control swaps the broker. That binary prepares
+# and migrates this run's database (its database-rights and migrate commands, below), so a
+# control's broker is a build of the current source with the older profile behavior put back,
+# never a binary built before those commands. A broker with that older behavior reads
+# no file that declares the namespaces list (its profiles check refuses the member), so the
 # control that swaps one in sets DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 as well: with it, set to
 # any non-empty value, the profiles file is written without the namespaces list and without
 # github.demo.app, the profile of the App's own token.
@@ -215,13 +218,15 @@
 # below is served, since they are the memory store's. Unset, the stack is the memory one above.
 # One set without the other is a usage error (exit 2).
 #
-# Needs bash, go, curl and jq, and a Postgres server. With DEV_BROKER_POSTGRES_URL it reaches
-# that server through psql, which is given the URL without its password and the password in
-# PGPASSWORD (scripts/lib/pg-url.sh), and without it, it starts the dispatch-pg container through
-# dev-postgres.sh, which needs Docker. It builds the memory secrets file and the profiles file
+# Needs bash, go, curl, jq, python3, psql and a Postgres server. Bootstrap uses host psql on
+# both database paths, with the password in PGPASSWORD (scripts/lib/pg-url.sh). Without
+# DEV_BROKER_POSTGRES_URL it starts the dispatch-pg container through dev-postgres.sh,
+# which needs Docker. It builds the memory secrets file and the profiles file
 # with jq -n and reads the stand's report and the broker's JSON log with jq, so a box without jq
 # fails once Postgres is up and the six builds have run.
 set -euo pipefail
+# Connection capabilities must never appear in inherited shell tracing.
+{ set +x; } 2>/dev/null
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -413,7 +418,9 @@ API_FRONT_PID=""
 # Set once this run's own create database succeeded: a run whose create failed (the name taken by
 # another run) must never drop that other run's database.
 CREATED_DB=false
+CIPHER_ROLES_DIR=""
 cleanup() {
+  trap '' HUP INT TERM PIPE
   # The broker first, then the fronts before its API and its proxy, the issuer whose keys it
   # reads and the stand-in GitHub it mints at.
   local pid
@@ -423,6 +430,12 @@ cleanup() {
       wait "$pid" 2>/dev/null || true
     fi
   done
+  if [ -n "$CIPHER_ROLES_DIR" ] && [ -f "$CIPHER_ROLES_DIR/capabilities/cleanup.sql" ]; then
+    pg_url_run "$POSTGRES_URL" psql -X -q -v ON_ERROR_STOP=1 \
+      -f "$CIPHER_ROLES_DIR/capabilities/cleanup.sql" >/dev/null 2>&1 ||
+      echo "dev-broker: could not remove this instance's database LOGINs" >&2
+  fi
+  [ -z "$CIPHER_ROLES_DIR" ] || rm -rf -- "$CIPHER_ROLES_DIR"
   if [ "$CREATED_DB" = true ]; then
     # Best-effort: cleanup runs on every exit path and must never itself fail, even if the server
     # is already gone or the drop fails for some other reason. It says which way the drop went, so
@@ -436,6 +449,8 @@ cleanup() {
   echo "dev-broker: workdir kept at $WORK_DIR (rm -rf it once its helper has stopped)" >&2
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 echo "dev-broker: workdir $WORK_DIR" >&2
 
@@ -461,8 +476,10 @@ if [ -z "${DEV_BROKER_POSTGRES_URL:-}" ]; then
   fi
 fi
 
-# --- Create this instance's own isolated database (never the shared "dispatch" database). ---
-admin_psql -c "create database ${DB_NAME};"
+# --- Create this instance's own isolated database (never the shared "dispatch" database), from
+# template0: an extension the server's template1 carries would refuse the roles bootstrap's fresh
+# public schema. ---
+admin_psql -c "create database ${DB_NAME} template template0;"
 CREATED_DB=true
 echo "dev-broker: created isolated database $DB_NAME" >&2
 
@@ -498,6 +515,19 @@ if [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
 else
   echo "dev-broker: built all six into $BIN_DIR" >&2
 fi
+
+# Prepare distinct migration and serving LOGINs for this newly created database.
+# The helper publishes capabilities only on success, and cleanup above runs its cleanup.sql
+# whenever that file is there; none belongs in retained logs.
+CIPHER_ROLES_DIR="$(mktemp -d "$WORK_DIR/cipher-roles.XXXXXX")"
+mkdir -m 700 "$CIPHER_ROLES_DIR/capabilities"
+(umask 077; "$BROKER_BIN" database-rights >"$CIPHER_ROLES_DIR/rights.json")
+CIPHER_FIXTURE_ADMIN_URL="$POSTGRES_URL" \
+  bash "$SCRIPT_DIR/bootstrap-cipher-roles-fixture.sh" \
+    --admin-dsn-env CIPHER_FIXTURE_ADMIN_URL --inventory "$CIPHER_ROLES_DIR/rights.json" \
+    --out "$CIPHER_ROLES_DIR/capabilities" >"$WORK_DIR/bootstrap.log" 2>&1
+MIGRATION_DATABASE_URL="$(cat "$CIPHER_ROLES_DIR/capabilities/migration-url")"
+SERVING_DATABASE_URL="$(cat "$CIPHER_ROLES_DIR/capabilities/serving-url")"
 
 # await <what> <seconds> <log file> <grep -E pattern> [pid to watch]
 # Waits for a line one process logs, and fails the run the moment that process dies instead of
@@ -772,6 +802,15 @@ fi
 # group (Ctrl-C, or a kill of the group) reaches the broker and tee together,
 # and a tee that died first would leave the broker writing its shutdown into a closed pipe and
 # dying of SIGPIPE before it drained. tee ends once the broker exits and closes the pipe. ---
+# Serving only checks the schema. Run this selected binary's migration command first, keeping
+# the database URL in its environment and diagnostics in this run's work directory.
+echo "dev-broker: migrating the broker database..." >&2
+if ! BROKER_DATABASE_URL="$MIGRATION_DATABASE_URL" \
+  "$BROKER_BIN" migrate >"$WORK_DIR/migrate.log" 2>&1; then
+  echo "dev-broker: migration failed; no broker started (see $WORK_DIR/migrate.log)" >&2
+  exit 1
+fi
+
 echo "dev-broker: starting broker..." >&2
 : >"$BROKER_LOG"
 # BROKER_MACHINE_LOGIN_URL is a placeholder: no Dispatch runs here, and devrelay stands in for it
@@ -780,7 +819,8 @@ echo "dev-broker: starting broker..." >&2
 # (the header): its port, the front's URL, the stands' authority, which it signs with and trusts
 # upstream, and the github-tls stand's address; KUBERNETES_SERVICE_HOST is empty so a run in a pod
 # starts it as the local process it is.
-BROKER_DATABASE_URL="$POSTGRES_URL" \
+BROKER_DATABASE_URL="$SERVING_DATABASE_URL" \
+BROKER_DATABASE_SERVING_ROLE=cipher_serving \
 BROKER_PUBLIC_URL="$PUBLIC_URL" \
 BROKER_MACHINE_LOGIN_URL="http://127.0.0.1/credentials/machine" \
 BROKER_SECRETS_STORE="$SECRETS_STORE" \

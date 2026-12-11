@@ -50,7 +50,7 @@ func sha256Hex(text string) string {
 // capability the broker minted and holds. A reader of the log tells from the line alone which of
 // the five paths carried the call.
 //
-// The named revert: drop the way from callFields, and every row fails.
+// The named revert: drop the way from the call line (audit.AirlockCall.Attrs), and every row fails.
 func TestTheCallLineNamesTheWay(t *testing.T) {
 	for _, row := range []struct {
 		way string

@@ -1,5 +1,13 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { delimiter, join } from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
@@ -228,57 +236,202 @@ test.each(corpus.refused)("the shared corpus: refuses $url, naming $fault", ({ u
   );
 });
 
-test.skipIf(process.platform !== "linux")(
-  "run-broker.sh execs its broker with the database URL in its environment and in no process's arguments",
-  () => {
-    const e2e = join(import.meta.dir, "..");
-    const work = join(standIn, "broker-work");
-    mkdirSync(join(work, "bin"), { recursive: true });
-    // A stand-in broker that writes its own arguments and the database URL it was given, and an
-    // env first on PATH that records its arguments before it runs, as env would carry settings.
-    writeFileSync(
-      join(work, "broker"),
-      [
-        "#!/bin/sh",
-        `tr '\\0' ' ' </proc/$$/cmdline >${shellQuote(join(work, "cmdline"))}`,
-        `printf '%s' "$BROKER_DATABASE_URL" >${shellQuote(join(work, "database-url"))}`,
-        "",
-      ].join("\n"),
-      { mode: 0o755 }
-    );
-    const real = realTools.env;
-    if (real === null) throw new Error("this host has no env on PATH that is no mise shim");
-    writeFileSync(
-      join(work, "bin", "env"),
-      `#!/bin/sh\nprintf '%s\\n' "$*" >>${shellQuote(join(work, "env-args"))}\nexec ${shellQuote(real)} "$@"\n`,
-      { mode: 0o755 }
-    );
-    const url = "postgres://tester:not-a-secret%40broker@127.0.0.1:5999/dispatch_broker";
-    const run = Bun.spawnSync(
-      [
-        "bash",
-        "-c",
-        `eval "$(sed -n '/^exec_broker() {$/,/^}$/p' ${shellQuote(join(e2e, "run-broker.sh"))})"\nexec_broker`,
-      ],
-      {
+for (const migration of [
+  {
+    name: "successful migrate and serving",
+    migrateExit: 0,
+    serveExit: 0,
+    signal: "",
+    exit: 0,
+    calls: ["migrate", "serve"],
+  },
+  {
+    name: "failed migration",
+    migrateExit: 19,
+    serveExit: 0,
+    signal: "",
+    exit: 19,
+    calls: ["migrate"],
+  },
+  {
+    name: "serving child failure",
+    migrateExit: 0,
+    serveExit: 27,
+    signal: "",
+    exit: 27,
+    calls: ["migrate", "serve"],
+  },
+  {
+    name: "SIGTERM forwarded to the serving child",
+    migrateExit: 0,
+    serveExit: 42,
+    signal: "TERM",
+    exit: 42,
+    calls: ["migrate", "serve"],
+  },
+  {
+    name: "SIGHUP forwarded to the serving child",
+    migrateExit: 0,
+    serveExit: 43,
+    signal: "HUP",
+    exit: 43,
+    calls: ["migrate", "serve"],
+  },
+]) {
+  test.skipIf(process.platform !== "linux")(
+    `run-broker.sh separates M and S and cleans private LOGIN capabilities after ${migration.name}`,
+    () => {
+      const e2e = join(import.meta.dir, "..");
+      const envoy = join(e2e, "../../envoy");
+      const work = join(standIn, `broker-work-${migration.exit}`);
+      const tree = join(work, "tree");
+      const launcher = join(tree, "packages/dispatch/e2e/run-broker.sh");
+      const module = join(tree, "packages/envoy");
+      const binaries = join(module, "out/dispatch-e2e-broker");
+      const privateTmp = join(work, "private");
+      mkdirSync(join(work, "bin"), { recursive: true });
+      mkdirSync(join(tree, "packages/dispatch/e2e"), { recursive: true });
+      mkdirSync(join(module, "scripts/lib"), { recursive: true });
+      mkdirSync(join(module, "internal/cipher/store"), { recursive: true });
+      mkdirSync(binaries, { recursive: true });
+      mkdirSync(privateTmp);
+      cpSync(join(e2e, "run-broker.sh"), launcher);
+      cpSync(join(envoy, "scripts/lib/pg-url.sh"), join(module, "scripts/lib/pg-url.sh"));
+      cpSync(
+        join(envoy, "scripts/bootstrap-cipher-roles-fixture.sh"),
+        join(module, "scripts/bootstrap-cipher-roles-fixture.sh")
+      );
+      for (const file of [
+        "roles_generate.py",
+        "roles_policy.json",
+        "roles_objects.sql",
+        "roles_catalog.sql",
+        "roles_migration.sql",
+        "migrations",
+      ]) {
+        cpSync(
+          join(envoy, "internal/cipher/store", file),
+          join(module, "internal/cipher/store", file),
+          { recursive: true }
+        );
+      }
+      const recordPath = (name: string): string => shellQuote(join(work, name));
+      writeFileSync(
+        join(binaries, "broker"),
+        [
+          "#!/usr/bin/env bash",
+          `tr '\\0' ' ' </proc/$$/cmdline >>${recordPath("cmdline")}`,
+          `if [[ "\${1:-}" == database-rights ]]; then`,
+          `  exec python3 -B -c 'import runpy,sys; r=runpy.run_path(sys.argv[1]); sys.stdout.write(r["canonical"](r["inventory"]()))' ${shellQuote(join(module, "internal/cipher/store/roles_generate.py"))}`,
+          "fi",
+          `for capabilities in "$TMPDIR"/dispatch-e2e-cipher-roles.*/capabilities; do`,
+          `  [[ "$(stat -c %a "\${capabilities%/*}")" == 700 && "$(stat -c %a "$capabilities")" == 700 ]] || exit 31`,
+          "  for file in migration-url serving-url cleanup.sql; do",
+          `    [[ "$(stat -c %a "$capabilities/$file")" == 600 ]] || exit 32`,
+          "  done",
+          "done",
+          `printf '%s\\n' "\${1:-serve}" >>${recordPath("calls")}`,
+          `printf '%s\\n' "\${1:-serve}" >>${recordPath("lifecycle")}`,
+          `if [[ "\${1:-}" == migrate ]]; then`,
+          `  [[ "$BROKER_DATABASE_URL" == *://cipher_fixture_migrate_* && -z "\${BROKER_DATABASE_SERVING_ROLE:-}" ]] || exit 33`,
+          `  [[ "$BROKER_DATABASE_URL" == "$(cat "$capabilities/migration-url")" ]] || exit 34`,
+          `  printf '%s\\n' "\${BROKER_DATABASE_URL#*@}" >${recordPath("migration-location")}`,
+          `  cp "$capabilities/cleanup.sql" ${recordPath("expected-cleanup")}`,
+          `  exit ${migration.migrateExit}`,
+          "fi",
+          `[[ "$#" == 0 && "$BROKER_DATABASE_URL" == *://cipher_fixture_serving_* && "$BROKER_DATABASE_SERVING_ROLE" == cipher_serving ]] || exit 35`,
+          `[[ "$BROKER_DATABASE_URL" == "$(cat "$capabilities/serving-url")" && "\${BROKER_DATABASE_URL#*@}" == "$(cat ${recordPath("migration-location")})" ]] || exit 36`,
+          ...(migration.signal === ""
+            ? []
+            : [
+                `trap ${shellQuote(`printf stopped >${recordPath("child-stopped")}; exit ${migration.serveExit}`)} ${migration.signal}`,
+                `kill -s ${migration.signal} "$PPID"`,
+                "while :; do sleep 0.1; done",
+              ]),
+          `exit ${migration.serveExit}`,
+          "",
+        ].join("\n"),
+        { mode: 0o755 }
+      );
+      for (const name of ["dev-oidc-issuer", "requestseed"]) {
+        writeFileSync(join(binaries, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      }
+      writeFileSync(join(work, "bin/curl"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      // Use the real bootstrap helper against a psql protocol stand-in. No SQL
+      // executes, but the helper still generates the distinct LOGINs and files.
+      writeFileSync(
+        join(work, "bin/psql"),
+        [
+          "#!/usr/bin/env bash",
+          `printf '%s\\n' "$*" >>${recordPath("psql-args")}`,
+          `printf '%s\\n' "\${PGPASSWORD-unset}" >>${recordPath("psql-passwords")}`,
+          `[[ -z "\${PGHOSTADDR:-}" ]] || exit 37`,
+          `if [[ "$*" == *ECHO=none* ]]; then`,
+          `  database="\${1%%\\?*}"; database="\${database##*/}"`,
+          "  while IFS= read -r line; do",
+          `    case "$line" in '\\echo '*) printf '{"database":"%s"}\\n%s\\n' "$database" "\${line#* }" ;; esac`,
+          "  done",
+          `elif [[ "\${*: -2:1}" == -f ]]; then`,
+          `  cat "\${@: -1}" >${recordPath("cleanup")}`,
+          `  printf 'cleanup\\n' >>${recordPath("lifecycle")}`,
+          "fi",
+          "",
+        ].join("\n"),
+        { mode: 0o755 }
+      );
+      for (const tool of ["env", "python3"] as const) {
+        const real = realTools[tool];
+        if (real === null) throw new Error(`this host has no real ${tool}`);
+        writeFileSync(
+          join(work, "bin", tool),
+          `#!/bin/sh\nprintf '%s\\n' "${tool} $*" >>${recordPath("argv")}\nexec ${shellQuote(real)} "$@"\n`,
+          { mode: 0o755 }
+        );
+      }
+      const run = Bun.spawnSync(["bash", launcher, "broker"], {
         env: {
           PATH: `${join(work, "bin")}${delimiter}${process.env.PATH ?? ""}`,
-          broker_database_url: url,
-          work,
+          DATABASE_URL:
+            "postgres://tester:not-a-secret%40broker@127.0.0.1:5999/dispatch?sslmode=disable",
+          DISPATCH_E2E_BROKER_BIN_DIR: binaries,
+          DEV_OIDC_ISSUER_PORT: "9025",
+          PGHOSTADDR: "192.0.2.1",
+          TMPDIR: privateTmp,
         },
+      });
+      expect(run.exitCode, run.stderr.toString()).toBe(migration.exit);
+      expect(readFileSync(join(work, "calls"), "utf8").trimEnd().split("\n")).toEqual(
+        migration.calls
+      );
+      expect(readFileSync(join(work, "lifecycle"), "utf8").trimEnd().split("\n")).toEqual([
+        ...migration.calls,
+        "cleanup",
+      ]);
+      expect(readFileSync(join(work, "cleanup"), "utf8")).toBe(
+        readFileSync(join(work, "expected-cleanup"), "utf8")
+      );
+      expect(readdirSync(privateTmp)).toEqual([]);
+      if (migration.signal !== "") {
+        expect(readFileSync(join(work, "child-stopped"), "utf8")).toBe("stopped");
       }
-    );
-    expect(run.stderr.toString()).toBe("");
-    const envArgs = existsSync(join(work, "env-args"))
-      ? readFileSync(join(work, "env-args"), "utf8")
-      : "";
-    expect({
-      envArgs: envArgs.includes("not-a-secret"),
-      cmdline: readFileSync(join(work, "cmdline"), "utf8").includes("not-a-secret"),
-      databaseUrl: readFileSync(join(work, "database-url"), "utf8"),
-    }).toEqual({ envArgs: false, cmdline: false, databaseUrl: url });
-  }
-);
+      expect(
+        readFileSync(join(work, "psql-passwords"), "utf8")
+          .trimEnd()
+          .split("\n")
+          .every((password) => password === "not-a-secret@broker")
+      ).toBe(true);
+      expect(run.stdout.toString() + run.stderr.toString()).not.toMatch(
+        /cipher_fixture_(?:migrate|serving)_[a-f0-9]+:[^@]+@/
+      );
+      for (const file of ["argv", "cmdline", "psql-args"]) {
+        const text = readFileSync(join(work, file), "utf8");
+        expect(text.includes("not-a-secret")).toBe(false);
+        expect(text).not.toMatch(/cipher_fixture_(?:migrate|serving)_[a-f0-9]+:[^@]+@/);
+      }
+      expect(run.stdout.toString() + run.stderr.toString()).not.toContain("not-a-secret");
+    }
+  );
+}
 
 /** Each sign-in run-server.sh starts its server for: the settings a run gives it, and the sign-in
  *  secrets the server gets from them, each a canary of its own (e2e/run-server.sh's

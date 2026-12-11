@@ -47,8 +47,10 @@ everything the broker depends on, and its generated configuration reference list
 with its default.
 
 `envoy-broker` with no argument serves.
-It takes four subcommands in place of serving; one of them, `envoy-broker versions`, is in the
-operate page's "A migration recorded under another file".
+Serving, `versions` and `end-sessions` require `BROKER_DATABASE_SERVING_ROLE=cipher_serving`.
+This declaration selects no database role and grants no privilege; the database checks enforce the serving rights.
+It takes the subcommands below in place of serving; one of them, `envoy-broker versions`, is in
+the operate page's "A migration recorded under another file".
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
 page and prints how many it ended;
 it reads the same configuration, binds no listener and applies no migration.
@@ -58,6 +60,277 @@ sign-in issued, and prints how many it revoked: step 3 of rolling `BROKER_DISPAT
 the operate page's "What to run".
 It reads no broker setting but `BROKER_DATABASE_URL`, signs in to the database as the broker does,
 binds no listener and applies no migration.
+`envoy-broker migrate` applies every pending database migration, in version order, and fills
+the identity of each version row that records no name.
+It reads only `BROKER_DATABASE_URL` and its existing database sign-in inputs, binds no listener,
+and reads no serving settings.
+Exit codes are 0 for success (including nothing pending), 1 for connection or migration failure,
+and 2 for usage or configuration errors.
+SIGINT and SIGTERM cancel the run.
+
+### Database authority
+
+`BROKER_DATABASE_URL` selects the authenticated LOGIN, not the object owner.
+Deployment prepares two fixed NOLOGIN roles: `cipher_migrate` owns Cipher objects, while `cipher_serving` holds only the inventory's data rights.
+An administrator retains database and schema ownership and prepares their ACL boundary.
+The migration LOGIN can SET ROLE to `cipher_migrate` without inheriting it.
+It also needs the inventory's `database.migration` rights directly: PostgreSQL checks CONNECT as the LOGIN before applying a startup role.
+This login binding grants no additional database right beyond the canonical policy.
+
+`migrate` first opens a LOGIN-only read-only preflight, ignoring incoming URL or `PGOPTIONS` role selectors.
+It checks both fixed roles' attributes and memberships, permitted SET ROLE, every existing application object's owner (including migration history), and the administrator-prepared schema/database ACLs.
+An empty prepared application schema is valid.
+Missing prerequisites fail with `cipher migration bootstrap required:` and the role, right or qualified object, before DDL, grants, defaults or version writes.
+The command does not create roles, transfer ownership or repair the prepared boundary.
+
+After preflight, `store.OpenPreparedMigrations` opens dedicated execution connections with `cipher_migrate` selected at connection startup.
+That fixed selector overrides conflicting incoming role options for migration only.
+It survives runner pinning, session resets, lock-watch redials and version recording.
+These execution connections never supply serving requests, LISTEN or background work.
+The existing password/passfile and per-connection RDS token hooks remain in use.
+
+Serving opens its data Store, checks authority, then reads and judges the recorded migration subset before opening its work pool, any listener or performing any serving write.
+`end-sessions` and `revoke-dispatch-signins` run that same authority check immediately after opening their data Store and before writes.
+The check uses both `session_user` and `current_user`, SET/INHERIT paths, usable inherited or transitive ADMIN recovery, and the implicit database-owner role.
+It refuses reachable administrator attributes, migration/provider/builtin bypass roles, ownership, schema/database CREATE or recoverable grant options, and delegated `session_replication_role` bypass.
+Inert no-option memberships and authentication-only `rds_iam` membership are not authority by themselves.
+An unbound Cipher schema, PostgreSQL older than 16 or a failed inspection refuses the command.
+When migration history is absent, the authority check binds only the current `public` or `broker_test` schema and still inspects every unsafe authority before the missing-migration gate refuses serving.
+A present wrong-kind history object, an unsupported schema or a catalog error never takes that fallback.
+
+`versions` keeps its existing read-only transaction and incoming `PGOPTIONS`; it neither selects the migration role nor runs the serving authority check.
+`profiles check` and `database-rights` open no database.
+The staged prepare-to-activate order, including the no-DDL compatible release and the candidate migration before the coordinated image/LOGIN switch, is in `docs/site/src/content/docs/broker/operate.md`, "Database authority and rollout".
+
+
+### Offline database-rights inventory
+
+`envoy-broker database-rights` writes canonical `cipher-database-rights/1` JSON to stdout.
+It reads only embedded policy and migration files: no broker configuration, URL, credentials, database connection or network.
+It accepts no arguments; success exits 0, an output failure exits 1, and misuse exits 2.
+
+```sh
+env -i PATH="$PATH" ./envoy-broker database-rights > "$TMPDIR/cipher-rights.json"
+sha256sum "$TMPDIR/cipher-rights.json"
+```
+
+The document has lexicographically ordered JSON keys, deterministic object/privilege arrays and exactly one final newline.
+`migration_set_digest` is `store.MigrationsDigest`: SHA-256 over each embedded migration's path, NUL, decimal byte length, NUL and contents, in path order.
+The output hash and the exact source commit belong in the preparation reader's source record, not a second grant registry.
+
+`objects` names every current application root by identity, kind, owner and exact rights.
+`transient_objects` names old numbered roots with explicit creation and removal versions.
+The safety census evaluates the recorded-version set, not its maximum.
+Indexes, TOAST and automatic row/array types require catalog-verified parent dependencies.
+The collector also returns operators, operator classes/families, collations, conversions, text-search objects, statistics and casts.
+Every actual application object must match the current candidate's policy.
+Missing future roots are allowed before pending creations, but the terminal check requires the complete expected set.
+
+`partitioned_audit` declares the other complete application form: the same audit rights on a range-partitioned parent and every real partition.
+The census follows `pg_inherits`, not partition names, including history, months, the default and later-created partitions.
+The parent and partitions remain `cipher_migrate`-owned, with only audit's existing serving and compatibility `SELECT`/`INSERT` rights and no PUBLIC or column grants.
+Every relation must carry the exact enabled statement and row refusal triggers.
+The complete form also requires exactly the four declared conversion/maintenance helpers: `partition_audit_by_month(date)`, `create_audit_month_partition(date)`, `copy_audit_privileges(regclass,regclass)` and `protect_audit_relation(regclass)`.
+Their definitions are pinned, they are SECURITY INVOKER and migration-owned, and serving, compatibility and PUBLIC receive no EXECUTE.
+A partial conversion, helper-only mixture, detached or unrelated partition, wrong owner, widened ACL or missing, disabled or changed refusal trigger fails the prepared opening and locked census.
+
+`internal/cipher/store/testdata/audit_partition_by_month.sql` remains a future-conversion test fixture, not a production migration.
+Runtime fixtures apply it through the prepared migration LOGIN selecting `cipher_migrate`; writers and readers retain restricted serving connections.
+Separate converter tests deliberately plant foreign ownership or PUBLIC grants to prove exact copying.
+Those noncanonical converter catalogs are not valid prepared broker databases.
+Scoped historical grant snapshots require partition helpers only when their scope includes audit and the complete partitioned form is actually present.
+
+`named_exclusions` lists exact trusted `btree_gist` identities.
+Each requires its actual extension dependency, a trusted installed version and safe ownership.
+Unknown extension members still fail.
+Scoped historical grants preserve excluded objects' raw ACLs, including extension type USAGE.
+They never grant serving a Cipher type right.
+
+`database`, `schema`, `roles`, `defaults` and helper contracts state the other boundaries.
+The only permitted SECURITY DEFINER routine is the exact generation helper.
+The projection helper is STABLE and SECURITY INVOKER over its arguments.
+The canonical schema is `public`, with only the validated `broker_test` fixture binding.
+An administrator keeps schema/database ownership and removes PUBLIC rights.
+Migration receives schema USAGE/CREATE and database CONNECT/CREATE, never the CREATEDB role attribute.
+Serving receives schema USAGE and database CONNECT only.
+Future table, sequence, type and function defaults grant nothing to serving or PUBLIC.
+The creating transaction supplies each object's exact grants before it commits.
+
+The sole grant source is `internal/cipher/store/roles_policy.json`.
+The Go renderer, Python emitter, shared catalog SQL and preparation fixture consume it.
+Generate a snapshot with `python3 packages/envoy/internal/cipher/store/roles_generate.py --write-migration --migration-name <UTC>_<slug>.up.sql`.
+Use `--objects <comma-separated-roots>` for scoped grants and `--append-scoped` for a creating transaction.
+The emitter preserves a published file's identity through explicit `replaces` declarations.
+Recorded replacements are accepted, never replayed.
+A new forward-repair migration supplies missing grants for an already-recorded old body.
+The migration-set digest is absent from SQL to avoid a self-reference.
+
+`compatible_images` records released deployed/rollback images and source commits.
+Its empty list and unresolved compatibility status are not released-image proof.
+The development-only preparation fixture is documented in `packages/envoy/scripts/README.md`.
+
+`envoy-broker audit-generation rotate <fresh-uuid>` makes that UUID the active source generation
+of the audit table, sealing the one active before it.
+A database move or restore runs it on the destination after copying data and before writers or exporters resume.
+It reads only database configuration, applies no migration and uses the migration LOGIN.
+In one READ COMMITTED transaction with a five-second lock timeout, it locks `audit` in SHARE ROW EXCLUSIVE mode.
+It then locks the registry, generation and export progress, and commits the rotation atomically.
+A READ COMMITTED writer queued behind it sees the new generation.
+An older REPEATABLE READ or SERIALIZABLE snapshot fails with SQLSTATE 40001 instead of appending into the sealed generation.
+The command never chooses a UUID.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | The UUID is active, from this rotation or an identical earlier rotation. Prints a JSON receipt with result, generation and predecessor. |
+| 1 | A pre-commit database or authentication failure changed nothing. |
+| 2 | Usage or configuration error. |
+| 3 | The lock timeout changed nothing. Keep the destination stopped and retry the same UUID. |
+| 4 | The UUID identifies the initial or a sealed generation. Nothing changed. |
+| 5 | The commit outcome is unknown. Keep the destination stopped and retry the same UUID. |
+
+Every nonzero exit writes its reason to standard error.
+Keep the destination stopped after a nonzero exit.
+
+`envoy-broker audit-export verify --bucket <bucket> --index <batch-index-key> --row-id <audit-id>`
+verifies one archived record.
+Use `--all-rows` instead of `--row-id` to verify every record in the batch index.
+It checks index and record identity, metadata, framing, sizes, SHA-256 and complete JSON under the recorded projection version.
+For fragmented rows it reads the manifest and every fragment in order.
+It uses Cloud Storage Application Default Credentials and GET requests only.
+It opens no database or listener.
+`BROKER_AUDIT_TEST_GCS_URL` selects a stand-in only with a development store.
+Output contains one metadata-only JSON receipt per verified row, then `PASS`, `FAIL` or `UNKNOWN` with a count or fixed reason.
+It never prints row content, caller text or a credential.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Every selected row verified. |
+| 1 | A storage, credential, read or unsupported-codec failure leaves the result UNKNOWN. |
+| 2 | Usage error or a stand-in under a production store. Nothing was read. |
+| 3 | A required index, fragment, manifest or row id is missing. |
+| 4 | Content, digest, length, framing or JSON is corrupt. |
+| 5 | A reconstructed identity differs from its index or manifest. |
+
+With `BROKER_AUDIT_EXPORT_BUCKET` set, serving exports committed audit rows at startup and every 60 seconds.
+It uses the work pool and reports export-enabled and lag metrics.
+Without the setting it reports disabled, emits no lag series and makes no storage request.
+Ordinary runs use one READ COMMITTED READ ONLY transaction and a NO SCROLL span cursor for up to 1,000 rows.
+They end at a row boundary after 2 seconds.
+A decoded row above 256 KiB uses separate READ ONLY transactions and SCROLL cursors for bounded fills.
+Every fill ends before a storage request.
+An invalid active-generation cursor stops only that generation and retains its full lag.
+A sealed generation can drain after restoration even when its old cursor row is absent.
+
+### Migration execution
+
+New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDHHMMSS` id;
+the numbered files, whose series closed at `0058_token_issuer.up.sql` (recorded once in
+`migrationid`), keep their ids, names and identities.
+The runner widens `broker_schema_migrations.version` to `bigint` in the short, boot-compatible
+version-table transaction, without changing applied history.
+Serving runs no migration and no DDL, and takes no migration lock.
+Before it binds any listener, it reads every embedded migration's recorded state in one
+read-only transaction that it rolls back (`Store.CheckVersions`), and judges it
+(`store.CheckServingVersions`).
+It refuses to start, exiting 1 before it listens, while an embedded migration is missing, naming
+the first missing id in migration order, an interior hole included, or while a recorded identity
+or applied text is incompatible with this build's file.
+So an empty database is refused, never initialized.
+It accepts versions that no embedded file has and rows that record no name, and writes neither:
+the next `migrate` fills those names.
+`envoy-broker migrate` applies every pending migration, transactional and non-transactional, so
+run it before rolling out a release that brings migrations.
+The explicit command uses `pgmigrate.ExecNonTransactional` for concurrent indexes on an idle,
+dedicated connection; across the build it does not hold the migration key `8330001`, which a
+serving boot of an earlier release takes.
+A failed build records no version; a retry removes its own invalid index before rebuilding it.
+Explicit commands serialize before any version-table write on the canonical advisory registry's
+`MigrationRunner()` session class, `hashtextextended('cipher-migration-runner:', 0)`.
+Each attempt uses nonblocking `TryHold`, then waits on the runner's context-aware clock outside
+PostgreSQL: a waiting command keeps no statement, transaction, snapshot or advisory waiter open.
+The holder keeps the class through every concurrent build and version record, then explicitly
+unlocks before resetting its dedicated connection.
+An ambiguous acquisition or failed unlock discards that backend instead of returning it to the pool.
+The eight deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;
+the storetest template still uses blocking `Hold` on the server's `postgres` database.
+
+`envoy-broker migrate` applies the audit expansion (`20261206180444_audit_expansion`) in one
+transaction: each new audit row records its frozen facts (`facts`, the grant log's join at the moment the
+row is appended; NULL on a row an older broker wrote), its transaction (`xact_id`) and its source
+generation, and `at` is read only after the row's transaction holds its id.
+It adds the generation registry, each generation's export progress and the append-only
+`audit_facts_backfill`, and rewrites, updates and deletes no audit row.
+Its three indexes, (`at`, `id`), (`source_generation`, `xact_id`, `id`) and the partial
+(`source_generation`, `id`) of rows with no `xact_id`, are concurrent builds that `migrate`
+applies.
+
+Serving also opens one Store-owned work pool, capped at four connections, alongside its request
+pool and dedicated LISTEN connection.
+Grant-log reads use only the work pool; saturation or connection failure never borrows request
+capacity.
+Both pools keep the configured connection hooks and the 30-second idle-in-transaction default,
+which a database-URL `idle_in_transaction_session_timeout` overrides.
+The existing metrics endpoint exposes `broker_db_pool_max_connections{pool="request|work"}`
+from the actual pool configurations.
+
+`envoy-broker audit-facts backfill` freezes into `audit_facts_backfill` the facts of every audit
+row whose own `facts` is SQL NULL, the row an older broker wrote, in every source generation:
+the rows the previous release appends after the expansion, which hold a transaction id, are
+among them, and a row whose `facts` holds the empty object or anything else is not.
+It takes no argument, reads only `BROKER_DATABASE_URL` and its existing database sign-in inputs,
+binds no listener and applies no migration.
+It validates the prepared migration LOGIN, selects `cipher_migrate` on its dedicated execution
+connections, and runs on that Store's work pool.
+It first refuses a database whose `broker_schema_migrations` does not record this build's
+migrations, with none pending.
+Each batch is one REPEATABLE READ transaction with a five-second `lock_timeout`.
+It reads a page of at most 1,000 audit rows of every generation, in `id` order and then
+`source_generation`, the order of the `id` index every form of the table keeps, and takes the
+page's rows whose facts are missing; it stops early once their facts reach 8 MiB of JSON, the row
+that reaches that bound included.
+It freezes each row's facts from the grant log's join in the batch's snapshot, as the writer does
+when it appends, redacted of the credentials of a known shape, with the row's own `at` and with
+`frozen_at` the batch's transaction time.
+These are facts read when the batch runs, not the facts the row would have held when it was
+written.
+It inserts them with `ON CONFLICT DO NOTHING`, so a row another pass froze first keeps its facts
+and its `frozen_at`; where that pass committed after the batch's snapshot, the batch fails with
+SQLSTATE 40001 instead.
+A row that names an enrollment or a request with no row stops the pass, naming it.
+A batch that fails before COMMIT rolls back completely.
+Earlier committed batches stay, and the next pass skips their winners.
+If the COMMIT reply is lost, the whole batch may have committed but is not counted.
+That pass fails, and a later invocation safely observes its winners.
+After its walk the pass counts, in a fresh snapshot, the rows of every generation whose facts are
+still missing, and walks again until a count finds none, so a row whose transaction took a lower
+id and committed behind the walk is not left out.
+That completion holds for the count's snapshot: a broker that still writes no facts adds such
+rows again.
+It changes no audit row, signed request or record, and the export's projection v1 reads no
+backfilled facts, so no archived object and no retry of one changes.
+SIGINT and SIGTERM cancel the statement it runs, on the server too, and end the process.
+
+Standard output holds one JSON line, the pass's receipt:
+`{"complete":…,"inserted":…,"remaining":…,"checked_at":…,"source_generation":…,"schema_digest":…,"session_user":…,"current_user":…}`.
+`inserted` counts the rows the pass's committed batches inserted, never a row another pass froze
+first.
+`remaining`, `checked_at` (UTC) and `source_generation` come from the final count;
+`source_generation` is the generation active then, and the count covers every generation.
+A pass that ends on no count leaves out `remaining` and `source_generation`, and its
+`checked_at` is the time it stopped.
+`schema_digest` is the digest of the migration set the pass checked, and `session_user` and
+`current_user` are the login it signed in as and the role it ran as; each is left out where the
+pass did not read it.
+
+| Exit | Meaning | Standard output |
+| --- | --- | --- |
+| 0 | The final count found no row whose facts are missing | the receipt, `complete` true and `remaining` 0 |
+| 1 | The pass failed or was cancelled, configuration or schema is unsupported, or the database refused sign-in or a required right (SQLSTATE 42501 for a denied insert) | the receipt, `complete` false |
+| 2 | Invalid arguments | none |
+
+Every nonzero exit writes one line to standard error naming the reason.
+Neither the receipt nor that line holds a URL, a credential, caller text or facts.
+
 `envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]`
 reads a profiles file with the broker's own code and exits 1, naming the kind or the profile and
 the field, or the parse position, when the broker would not serve that file: its parser holds the

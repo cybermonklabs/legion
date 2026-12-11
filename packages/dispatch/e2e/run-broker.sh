@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Database capabilities must never appear in inherited shell tracing.
+{ set +x; } 2>/dev/null
 # The REAL secrets broker e2e/broker-approval.e2e.ts approves requests on, and the issuer it trusts,
 # as two harness listeners (e2e/harness-listeners.ts):
 #
@@ -161,9 +163,8 @@ else
 fi
 
 cd "$e2e_dir/../../envoy"
-# Built first and exec'd, as run-server.sh does its server, so the pid Playwright started is the
-# listener's. One build of the three binaries per checkout, under a lock, so the two listeners
-# starting at once build them once: the second waits, and Go rewrites nothing that did not change.
+# Build the three binaries once per checkout under a lock. Issuer mode execs its
+# listener; broker mode supervises its child so LOGIN cleanup runs after it exits.
 # out/ is ignored, so nothing built here is tracked. The work directory is made whether or not
 # this run builds: the memory secrets file below is written in it, and with the binaries handed
 # over it is the only thing this script still writes there.
@@ -197,8 +198,46 @@ broker_database_url="${broker_server}/${broker_database}${BASH_REMATCH[4]}"
 # ARGS...: that psql on DATABASE_URL's database, its password in PGPASSWORD alone.
 psql_without_hostaddr() { env -u PGHOSTADDR psql "$@"; }
 broker_psql() { pg_url_run "$DATABASE_URL" psql_without_hostaddr -X -q -v ON_ERROR_STOP=1 "$@"; }
+
+# These files belong to this invocation, not the binary directory shared by stacks. The helper
+# publishes capabilities only on success, and cleanup_broker runs its cleanup.sql whenever that
+# file is there.
+cipher_roles_dir=""
+broker_child=""
+cleanup_broker() {
+  local status=$?
+  trap - EXIT
+  trap '' HUP INT TERM PIPE
+  if [ -n "$broker_child" ]; then
+    kill -TERM "$broker_child" 2>/dev/null || true
+    wait "$broker_child" 2>/dev/null || true
+  fi
+  if [ -n "$cipher_roles_dir" ] && [ -f "$cipher_roles_dir/capabilities/cleanup.sql" ]; then
+    pg_url_run "$broker_database_url" psql_without_hostaddr -X -q -v ON_ERROR_STOP=1 \
+      -f "$cipher_roles_dir/capabilities/cleanup.sql" >/dev/null 2>&1 ||
+      echo "run-broker.sh: could not remove this invocation's database LOGINs" >&2
+  fi
+  [ -z "$cipher_roles_dir" ] || rm -rf -- "$cipher_roles_dir"
+  exit "$status"
+}
+trap cleanup_broker EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# From template0: an extension the server's template1 carries would refuse the roles bootstrap's
+# fresh public schema.
 broker_psql -c "drop database if exists \"$broker_database\" with (force)" \
-  -c "create database \"$broker_database\""
+  -c "create database \"$broker_database\" template template0"
+
+cipher_roles_dir="$(mktemp -d "${TMPDIR:-/tmp}/dispatch-e2e-cipher-roles.XXXXXX")"
+mkdir -m 700 "$cipher_roles_dir/capabilities"
+(umask 077; "$work/broker" database-rights >"$cipher_roles_dir/rights.json")
+CIPHER_FIXTURE_ADMIN_URL="$broker_database_url" \
+  env -u PGHOSTADDR bash "$e2e_dir/../../envoy/scripts/bootstrap-cipher-roles-fixture.sh" \
+    --admin-dsn-env CIPHER_FIXTURE_ADMIN_URL --inventory "$cipher_roles_dir/rights.json" \
+    --out "$cipher_roles_dir/capabilities"
+migration_database_url="$(cat "$cipher_roles_dir/capabilities/migration-url")"
+serving_database_url="$(cat "$cipher_roles_dir/capabilities/serving-url")"
 
 # The memory store: a human-tier secret each of the suite's people owns, which a pod's
 # request waits on that person to approve, and a shared one anyone signed in may approve.
@@ -250,17 +289,54 @@ curl -sf -o /dev/null "$issuer_url/.well-known/openid-configuration" || {
 # Playwright, and no home directory. BROKER_DRAIN_SECONDS=0 stops it at once, with no load
 # balancer to drain from. BROKER_MACHINE_LOGIN_URL is the harness Dispatch's machine-login page.
 # BROKER_METRICS_LISTEN_ADDR is a port the kernel picks, since each stack of the harness runs a
-# broker of its own and nothing here scrapes it. The settings reach the broker through this
-# shell's environment, which it execs into (exec_broker), and through no process's arguments: the
-# database URL keeps DATABASE_URL's password, and env's arguments would carry it.
+# broker of its own and nothing here scrapes it. Settings reach the child through its
+# environment, never through a process's arguments. The supervising shell reaps it
+# before removing its LOGINs; the harness retains the database for fixture inspection.
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
     BROKER_*) unset "$name" ;;
   esac
 done
+
+# A signal may interrupt wait before its child exits. Forward it and keep waiting
+# until the child has been reaped, returning the child's own final exit status.
+broker_wait_interrupted=false
+broker_pending_signal=""
+broker_stop_status=0
+forward_broker_signal() {
+  broker_wait_interrupted=true
+  broker_pending_signal="$1"
+  case "$1" in
+    HUP) broker_stop_status=129 ;;
+    INT) broker_stop_status=130 ;;
+    TERM) broker_stop_status=143 ;;
+  esac
+  [ -z "$broker_child" ] || kill -s "$1" "$broker_child" 2>/dev/null || true
+}
+wait_broker_child() {
+  local status
+  [ -z "$broker_pending_signal" ] || forward_broker_signal "$broker_pending_signal"
+  while :; do
+    broker_wait_interrupted=false
+    status=0
+    wait "$broker_child" || status=$?
+    [ "$broker_wait_interrupted" = true ] || break
+  done
+  broker_child=""
+  return "$status"
+}
 exec_broker() {
-  export BROKER_DATABASE_URL="$broker_database_url" \
+  trap 'forward_broker_signal HUP' HUP
+  trap 'forward_broker_signal INT' INT
+  trap 'forward_broker_signal TERM' TERM
+  BROKER_DATABASE_URL="$migration_database_url" "$work/broker" migrate &
+  broker_child=$!
+  wait_broker_child || return $?
+  [ "$broker_stop_status" = 0 ] || return "$broker_stop_status"
+  # End broker migration
+  export BROKER_DATABASE_URL="$serving_database_url" \
+    BROKER_DATABASE_SERVING_ROLE=cipher_serving \
     BROKER_LISTEN_ADDR="127.0.0.1:$broker_port" \
     BROKER_PUBLIC_URL="http://127.0.0.1:$broker_port" \
     BROKER_METRICS_LISTEN_ADDR="127.0.0.1:0" \
@@ -282,6 +358,8 @@ exec_broker() {
     XDG_CACHE_HOME=/nonexistent \
     XDG_CONFIG_HOME=/nonexistent \
     XDG_DATA_HOME=/nonexistent
-  exec "$work/broker"
+  "$work/broker" &
+  broker_child=$!
+  wait_broker_child
 }
 exec_broker

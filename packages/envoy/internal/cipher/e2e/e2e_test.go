@@ -674,7 +674,7 @@ func TestEndToEnd(t *testing.T) {
 		requestID, _ := ts.createPending(t, sessionKey, enrollmentID, "e2e forged-grant target", "GITHUB_TOKEN")
 
 		forgedGrantID := uuid.NewString()
-		if _, err := ts.Store.Pool.Exec(context.Background(),
+		if _, err := storetest.AdminPool(t, ts.Store.Pool).Exec(context.Background(),
 			`insert into grants (id, request_id, enrollment_id, approver, expires_at) values ($1,$2,$3,$4, now() + interval '1 hour')`,
 			forgedGrantID, requestID, enrollmentID, testApprover); err != nil {
 			t.Fatalf("insert forged grants row: %v", err)

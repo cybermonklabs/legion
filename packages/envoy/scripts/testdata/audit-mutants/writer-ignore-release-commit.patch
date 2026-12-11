@@ -1,0 +1,12 @@
+# check: c-one-writer
+# must fail: release-no-value-session
+# must fail: release-no-value-airlock
+# must pass: source-one-writer
+# must pass: decision-atomic
+--- a/packages/envoy/internal/cipher/requests/release.go
++++ b/packages/envoy/internal/cipher/requests/release.go
+@@ -491,3 +491,3 @@
+ 	if err := tx.Commit(ctx); err != nil {
+-		return err
++		_ = err
+ 	}

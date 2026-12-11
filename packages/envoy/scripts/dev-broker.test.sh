@@ -68,6 +68,7 @@
 # database comes only once the server answers over TCP, never on the answer of the first start's
 # setup server, which listens on the Unix socket alone.
 set -euo pipefail
+unset BROKER_DATABASE_SERVING_ROLE
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 readonly project_root
@@ -78,6 +79,9 @@ temporary_dir="$(mktemp -d)"
 readonly temporary_dir
 readonly fake_bin_dir="${temporary_dir}/bin"
 mkdir -p "$fake_bin_dir"
+# The broker stand-in emits the real canonical offline inventory; only psql is
+# simulated during bootstrap, so the real helper still owns capability creation.
+export CIPHER_TEST_ROLES_GENERATOR="$project_root/packages/envoy/internal/cipher/store/roles_generate.py"
 
 declare -a instance_pid=()
 cleanup() {
@@ -157,6 +161,21 @@ if [[ -n "${PGPASSWORD+set}" ]]; then
 else
   printf 'PGPASSWORD unset\n'
 fi >>"${DEV_BROKER_TEST_PSQL_PASSWORD_FILE:-/dev/null}"
+if [[ "$*" == *"ECHO=none"* ]]; then
+  database="${1%%\?*}"
+  database="${database##*/}"
+  while IFS= read -r line; do
+    case "$line" in
+      '\echo '*)
+        printf '{"database":"%s"}\n%s\n' "$database" "${line#* }"
+        ;;
+    esac
+  done
+  exit 0
+fi
+if [[ "${*: -2:1}" == -f && "${*: -1}" == */cleanup.sql ]]; then
+  cat "${@: -1}" >>"${DEV_BROKER_TEST_DOCKER_CALL_FILE}.cleanup"
+fi
 if [[ -n "${DEV_BROKER_TEST_CREATE_FAILS:-}" && "$*" == *"create database"* ]]; then
   echo 'ERROR:  database already exists' >&2
   exit 1
@@ -344,9 +363,33 @@ STANDS
   */cipherd)
     cat >"$out" <<'BROKER'
 #!/usr/bin/env bash
+if [[ "${1:-}" == database-rights && $# -eq 1 ]]; then
+  exec python3 -B -c 'import runpy,sys; r=runpy.run_path(sys.argv[1]); sys.stdout.write(r["canonical"](r["inventory"]()))' "$CIPHER_TEST_ROLES_GENERATOR"
+fi
+database="${BROKER_DATABASE_URL:?}"
+database="${database%%\?*}"
+database="${database##*/}"
+calls="${DEV_BROKER_TEST_DOCKER_CALL_FILE:?}.broker"
+marker="${0}.migrated-${database}"
+if [[ $# -eq 1 && "$1" == migrate ]]; then
+  [[ "$BROKER_DATABASE_URL" == *://cipher_fixture_migrate_* ]] || exit 21
+  [[ -z "${BROKER_DATABASE_SERVING_ROLE:-}" ]] || exit 22
+  printf 'migrate %s\n' "$database" >>"$calls"
+  [[ -z "${DEV_BROKER_TEST_MIGRATE_FAILS:-}" ]] || exit 19
+  printf '%s' "${BROKER_DATABASE_URL#*@}" >"$marker"
+  printf 'migrated %s\n' "$database" >>"$calls"
+  exit 0
+fi
 if [[ $# -ne 0 ]]; then
   echo "fake broker: unexpected arguments: $*" >&2
   exit 2
+fi
+printf 'serve %s\n' "$database" >>"$calls"
+if [[ ! -f "$marker" || "$(<"$marker")" != "${BROKER_DATABASE_URL#*@}" ||
+  "$BROKER_DATABASE_URL" != *://cipher_fixture_serving_* ||
+  "${BROKER_DATABASE_SERVING_ROLE:-}" != cipher_serving ]]; then
+  echo "fake broker: serving requires its migrated database, a distinct S LOGIN and cipher_serving" >&2
+  exit 1
 fi
 echo "fake broker: issuer=${BROKER_K8S_OIDC_ISSUER:-} callers=${BROKER_API_ACCOUNTS:-} exchange=${BROKER_EXCHANGE_ACCOUNTS:-} read-exchange=${BROKER_EXCHANGE_READ_ACCOUNTS:-} service-logins=${BROKER_SERVICE_LOGINS:-} services=${BROKER_SERVICES:-} pod-registrars=${BROKER_POD_REGISTRARS:-} github=${BROKER_AIRLOCK_TEST_GITHUB_API_BASE:-}" >&2
 echo "fake broker jobs: job-accounts=${BROKER_EXCHANGE_JOB_ACCOUNTS:-} job-workflows=${BROKER_EXCHANGE_JOB_WORKFLOWS:-} github-issuer=${BROKER_EXCHANGE_GITHUB_ISSUER:-} github-audience=${BROKER_EXCHANGE_GITHUB_AUDIENCE:-}" >&2
@@ -506,6 +549,8 @@ run_instance() {
   : >"${docker_call_file}.passwords"
   : >"$curl_call_file"
   : >"${docker_call_file}.go"
+  : >"${docker_call_file}.broker"
+  : >"${docker_call_file}.cleanup"
   # KUBERNETES_SERVICE_HOST is set as Kubernetes sets it in every container of a pod, which the
   # broker, a local process with a proxy, must not inherit.
   PATH="${fake_bin_dir}:${PATH}" DEV_BROKER_POSTGRES_URL="$postgres_url" TMPDIR="$temporary_dir" \
@@ -589,6 +634,18 @@ exported() {
   rig_banner_value "$1" "${DEV_BROKER_BANNER[@]}" "$2"
 }
 
+# The same binary migrates and serves one database through distinct prepared LOGINs.
+# Its marker checks the non-credential URL bytes; this row checks invocation order.
+assert_migration_order() {
+  local calls="$1" database="$2" expected
+  printf -v expected 'migrate %s\nmigrated %s\nserve %s' "$database" "$database" "$database"
+  if [[ "$(<"${calls}.broker")" != "$expected" ]]; then
+    cat "${calls}.broker" >&2
+    echo "FAIL: dev-broker migrate-before-serve: want one successful migration before serving" >&2
+    exit 1
+  fi
+}
+
 # Sets the global "db"/"port" variables to the database and port this instance used; exits the
 # whole test on any assertion failure.
 db=""
@@ -668,12 +725,30 @@ assert_instance_isolated() {
   local workdir signin_file
   # Every field after the second, so a TMPDIR with a space in its name is read whole.
   workdir="$(grep -o 'dev-broker: workdir .*' "$log_file" | head -n1 | cut -d' ' -f3- || true)"
+  local role_dirs=("$workdir"/cipher-roles.*) capabilities migration_login serving_login file
+  [[ ${#role_dirs[@]} -eq 1 && -d "${role_dirs[0]}" ]] || {
+    echo "FAIL: $label has no single private role directory" >&2; exit 1;
+  }
+  capabilities="${role_dirs[0]}/capabilities"
+  [[ "$(stat -c %a "${role_dirs[0]}")" == 700 && "$(stat -c %a "$capabilities")" == 700 ]] || exit 1
+  for file in migration-url serving-url cleanup.sql; do
+    [[ "$(stat -c %a "$capabilities/$file")" == 600 ]] || exit 1
+  done
+  migration_login="$(<"$capabilities/migration-url")"
+  migration_login="${migration_login#*://}"; migration_login="${migration_login%%:*}"
+  serving_login="$(<"$capabilities/serving-url")"
+  serving_login="${serving_login#*://}"; serving_login="${serving_login%%:*}"
+  [[ "$migration_login" == cipher_fixture_migrate_* && "$serving_login" == cipher_fixture_serving_* &&
+    "$migration_login" != "$serving_login" ]] || exit 1
+  cp "$capabilities/cleanup.sql" "${docker_call_file}.expected-cleanup"
   if ! grep -qF "fake broker: store=memory prefix=example/agent-secrets/ key-arn= key-name= memory-secrets=${workdir}/memory-secrets.json" "$log_file"; then
     cat "$log_file" >&2
     echo "FAIL: $label's broker is not started on the memory store over its own file" >&2
     exit 1
   fi
   printf 'PASS: %s starts its broker on the memory store over its own file\n' "$label"
+  assert_migration_order "$docker_call_file" "$db"
+  printf 'PASS: dev-broker migrate-before-serve (%s): M migrates before S serves with cipher_serving and private capability files\n' "$label"
   # Its broker trusts the issuer this instance started, lists the dev account as the caller
   # "dispatch" and the listener account as the caller "listener" (introspection alone), the
   # worker account at the exchange and the reader account as the exchange's read entry, and the
@@ -978,6 +1053,16 @@ assert_instance_isolated() {
     exit 1
   fi
   printf 'PASS: %s stops the proxy'"'"'s front on exit\n' "$label"
+  local cleanup_line drop_line
+  cleanup_line="$(grep -nF -- " -f $capabilities/cleanup.sql" "$docker_call_file" | cut -d: -f1)"
+  drop_line="$(grep -nF -- "-c drop database if exists ${db};" "$docker_call_file" | cut -d: -f1)"
+  if [[ -e "${role_dirs[0]}" || -z "$cleanup_line" || -z "$drop_line" ]] ||
+    ((cleanup_line >= drop_line)) ||
+    ! cmp -s "${docker_call_file}.expected-cleanup" "${docker_call_file}.cleanup"; then
+    echo "FAIL: $label did not execute its LOGIN cleanup as A before dropping the database and remove capabilities" >&2
+    exit 1
+  fi
+  printf 'PASS: %s executes its LOGIN cleanup before dropping the database and removes capability files despite retaining logs\n' "$label"
 
   if ! grep -qxF "${drop_prefix} -c drop database if exists ${db};" "$docker_call_file"; then
     cat "$docker_call_file" >&2
@@ -1021,8 +1106,8 @@ fi
 printf 'PASS: two concurrent instances of dev-broker.sh bind two different ports (%s, %s)\n' "$port1" "$port2"
 
 # --- A password DEV_BROKER_POSTGRES_URL carries, here in its query string, reaches psql in
-# PGPASSWORD alone: each of the run's three psql calls (create, the current_database() check,
-# drop) names the server without it, and the fake psql was given it in PGPASSWORD each time. No
+# PGPASSWORD alone: every psql call (creation, bootstrap, cleanup and database drop)
+# names the server without it, and the fake psql was given it in PGPASSWORD each time. No
 # argument of any call the run made, docker, psql or curl, holds it in either spelling, and no line
 # the run printed does: the banner names the database without it. ---
 password_url='postgres://tester@127.0.0.1:5999/postgres?sslmode=disable&password=not-a-secret%40canary'
@@ -1032,15 +1117,16 @@ if ! wait_for_ready "$log1"; then
   echo "FAIL: a DEV_BROKER_POSTGRES_URL run with a password in its query string never reached ready" >&2
   exit 1
 fi
+assert_migration_order "$docker_calls1" "$(created_database "$docker_calls1")"
 kill -TERM "${instance_pid[1]}"
 wait "${instance_pid[1]}" 2>/dev/null || true
 instance_pid[1]=""
 psql_calls="$(grep -c '^psql ' "$docker_calls1" || true)"
 bare_calls="$(grep -c '^psql postgres://tester@127\.0\.0\.1:5999/[a-z0-9_]*?sslmode=disable -' "$docker_calls1" || true)"
 password_calls="$(grep -cxF 'PGPASSWORD=not-a-secret@canary' "${docker_calls1}.passwords" || true)"
-if [[ "$psql_calls" -ne 3 || "$bare_calls" -ne 3 || "$password_calls" -ne 3 ]] || grep -q 'not-a-secret' "$docker_calls1" "$curl_calls1"; then
+if [[ "$psql_calls" -lt 3 || "$bare_calls" -ne "$psql_calls" || "$password_calls" -ne "$psql_calls" ]] || grep -q 'not-a-secret' "$docker_calls1" "$curl_calls1"; then
   cat "$docker_calls1" "${docker_calls1}.passwords" "$curl_calls1" >&2
-  echo "FAIL: a DEV_BROKER_POSTGRES_URL password must reach each psql call in PGPASSWORD alone, and no argument of any call (${psql_calls} psql calls, ${bare_calls} naming the server without it, ${password_calls} given it in PGPASSWORD; want 3 of each)" >&2
+  echo "FAIL: a DEV_BROKER_POSTGRES_URL password must reach every psql call in PGPASSWORD alone, and no argument (${psql_calls} calls, ${bare_calls} password-free URLs, ${password_calls} passwords; all counts must match)" >&2
   exit 1
 fi
 printf 'PASS: a DEV_BROKER_POSTGRES_URL password reaches each of the run'"'"'s psql calls in PGPASSWORD alone, and no argument of any call\n'
@@ -1050,6 +1136,19 @@ if grep -q 'not-a-secret' "$log1"; then
   exit 1
 fi
 printf 'PASS: a DEV_BROKER_POSTGRES_URL run prints no line holding the password its URL'"'"'s query string carries\n'
+
+DEV_BROKER_TEST_MIGRATE_FAILS=1 run_instance 1 "$log1" "$docker_calls1" "$curl_calls1" "$password_url"
+wait_for_exit 1
+failed_migration_db="$(created_database "$docker_calls1")"
+if [[ "$exited_status" -eq 0 || -z "$failed_migration_db" || -s "$curl_calls1" ]] \
+  || [[ "$(<"${docker_calls1}.broker")" != "migrate $failed_migration_db" ]] \
+  || ! grep -qF "drop database if exists ${failed_migration_db};" "$docker_calls1" \
+  || grep -q 'not-a-secret' "$log1" "${docker_calls1}.broker"; then
+  cat "${docker_calls1}.broker" >&2
+  echo "FAIL: dev-broker migration-failure-starts-none: want failure, no serving or health check, no password printed and its database dropped" >&2
+  exit 1
+fi
+printf 'PASS: dev-broker migration-failure-starts-none: a failed migration starts no broker, runs no health check and drops its database without printing its password\n'
 
 # --- The same two concurrent instances against a Postgres server named by
 # DEV_BROKER_POSTGRES_URL, through the fake psql: each creates, points its broker at, checks and
@@ -1262,6 +1361,20 @@ printf 'PASS: DEV_BROKER_PROXIED_GITHUB_IP serves the proxied GitHub on that add
 override_broker="${temporary_dir}/override-broker"
 cat >"$override_broker" <<'OVERRIDE'
 #!/usr/bin/env bash
+if [[ "${1:-}" == database-rights && $# -eq 1 ]]; then
+  exec python3 -B -c 'import runpy,sys; r=runpy.run_path(sys.argv[1]); sys.stdout.write(r["canonical"](r["inventory"]()))' "$CIPHER_TEST_ROLES_GENERATOR"
+fi
+if [[ $# -eq 1 && "$1" == migrate ]]; then
+  [[ "$BROKER_DATABASE_URL" == *://cipher_fixture_migrate_* ]] || exit 21
+  printf '%s' "${BROKER_DATABASE_URL#*@}" >"${0}.migrated"
+  echo "override broker: migrated" >&2
+  exit 0
+fi
+if [[ $# -ne 0 || ! -f "${0}.migrated" || "$(<"${0}.migrated")" != "${BROKER_DATABASE_URL#*@}" ||
+  "$BROKER_DATABASE_URL" != *://cipher_fixture_serving_* || "${BROKER_DATABASE_SERVING_ROLE:-}" != cipher_serving ]]; then
+  echo "override broker: not migrated as M before serving as S with cipher_serving" >&2
+  exit 1
+fi
 echo "override broker: started with profiles=${BROKER_PROFILES_FILE:-}" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:%s"}\n' "$$" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"airlock proxy listening","addr":"127.0.0.1:1%s"}\n' "$$" >&2

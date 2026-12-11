@@ -20,12 +20,14 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
@@ -511,13 +513,12 @@ func (m *Machine) values(ctx context.Context, grantID, enrollmentID string, call
 			return Release{}, err
 		}
 	}
-	// A release with no command, every release from a client from before the field among them,
-	// collects and parses nothing for a redaction it would not make.
-	command := []string{}
-	if len(call.Command) > 0 {
-		command = loggedCommand(call.Command, handedOut(read, release.Airlock))
+	// The release's redactor reads every value the release handed out, so its row and its line
+	// hold none of them in the reason of the grant's request, the call's reason or the command.
+	use := grantUse{
+		names: releasedNames(read), redact: audit.NewRedactor(handedOut(read, release.Airlock)),
+		command: call.Command, callReason: callReasonOf(call.Reason, checked.reason),
 	}
-	use := grantUse{names: releasedNames(read), command: command, callReason: callReasonOf(call.Reason, checked.reason)}
 	if err := m.auditGrantUsed(ctx, grantID, checked, use); err != nil {
 		// The row is what says the values left the broker, and a release whose row failed hands
 		// nothing over, so what it minted is given back.
@@ -778,8 +779,11 @@ func (m *Machine) endGrant(ctx context.Context, grantID string, reason error) er
 	if err != nil {
 		return err
 	}
-	rowDetail := auditDetail{"reason": reason.Error()}
-	if err := audit(ctx, tx, "grant.revoked", enrollmentID, requestID, &grantID, GrantEndedActor, rowDetail); err != nil {
+	ended := audit.GrantEnded{
+		Kind: audit.KindGrantRevoked, EnrollmentID: enrollmentID, RequestID: requestID, GrantID: grantID, Actor: GrantEndedActor,
+		Detail: audit.GrantEndDetail{Reason: new(reason.Error())},
+	}
+	if err := store.AppendAudit(ctx, tx, ended); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -788,7 +792,7 @@ func (m *Machine) endGrant(ctx context.Context, grantID string, reason error) er
 	// The grant's own release path reads no enrollment row here, so the line names the
 	// enrollment and nothing else of the session; the route's read fills the rest in
 	// (grantLogEvent).
-	m.logGrantRow("grant.revoked", GrantEndedActor, enrollmentRow{ID: enrollmentID}, requestID, grantID, rawJSON(rowDetail))
+	m.logGrantRow(string(ended.Kind), GrantEndedActor, enrollmentRow{ID: enrollmentID}, requestID, grantID, rawJSON(ended.Detail))
 	return reason
 }
 

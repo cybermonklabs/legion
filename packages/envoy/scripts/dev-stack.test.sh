@@ -7,6 +7,7 @@
 # Dispatch, env or python3 argument reveals a password or bearer token.
 #
 # The stand-ins report the startup lines the driver needs without opening network sockets.
+# Migration ordering and refusal are covered by fresh-broker-check.sh with real processes.
 set -euo pipefail
 # Give the stack a process group of its own so a failed cleanup can stop its descendants.
 set -m
@@ -20,6 +21,7 @@ temporary_dir="$(mktemp -d "${TMPDIR:-/tmp}/dev-stack-test.XXXXXX")"
 readonly temporary_dir
 readonly fake_bin_dir="${temporary_dir}/bin"
 mkdir -p "$fake_bin_dir"
+export CIPHER_TEST_ROLES_GENERATOR="$project_root/packages/envoy/internal/cipher/store/roles_generate.py"
 
 # The Postgres server the credential run is told to use. Nothing connects to it: the fake psql
 # answers every call.
@@ -55,6 +57,16 @@ printf 'psql %s\n' "$*" >>"${DEV_STACK_TEST_PSQL_CALL_FILE:?}"
 # The password psql was handed in its environment, a line a call: dev-stack.sh keeps it out of
 # psql's arguments (server_psql), which the line above records.
 printf '%s\n' "${PGPASSWORD-}" >>"${DEV_STACK_TEST_PSQL_CALL_FILE}.pgpassword"
+if [[ "$*" == *"ECHO=none"* ]]; then
+  database="${1%%\?*}"; database="${database##*/}"
+  while IFS= read -r line; do
+    case "$line" in '\echo '*) printf '{"database":"%s"}\n%s\n' "$database" "${line#* }" ;; esac
+  done
+  exit 0
+fi
+if [[ "${*: -2:1}" == -f && "${*: -1}" == */cleanup.sql ]]; then
+  cat "${@: -1}" >>"${DEV_STACK_TEST_PSQL_CALL_FILE}.cleanup"
+fi
 if [[ "$*" == *"select current_database()"* ]]; then
   url=$1 query=""
   [[ "$url" == *\?* ]] && query=${url#*\?}
@@ -115,6 +127,7 @@ printf 'python3 %s\n' "$*" >>"$DEV_STACK_TEST_ARGV_FILE"
 script="${1:-}"
 case "$script" in
   */held-port.py) shift ;;
+  - | -B) exec "$real_python3" "$@" ;;
   *)
     echo "fake python3: unexpected script $script" >&2
     exit 2
@@ -270,6 +283,21 @@ ISSUER
     cipherd)
       cat >"$target" <<'BROKER'
 #!/usr/bin/env bash
+if [[ "${1:-}" == database-rights && $# -eq 1 ]]; then
+  exec python3 -B -c 'import runpy,sys; r=runpy.run_path(sys.argv[1]); sys.stdout.write(r["canonical"](r["inventory"]()))' "$CIPHER_TEST_ROLES_GENERATOR"
+fi
+marker="${0}.migrated"
+if [[ $# -eq 1 && "$1" == migrate ]]; then
+  [[ "$BROKER_DATABASE_URL" == *://cipher_fixture_migrate_* && -z "${BROKER_DATABASE_SERVING_ROLE:-}" ]] || exit 21
+  printf '%s' "${BROKER_DATABASE_URL#*@}" >"$marker"
+  exit 0
+fi
+[[ $# -eq 0 ]] || exit 2
+[[ "$BROKER_DATABASE_URL" == *://cipher_fixture_serving_* &&
+  "${BROKER_DATABASE_SERVING_ROLE:-}" == cipher_serving &&
+  "$BROKER_DATABASE_URL" == *pool_max_conns=10 ]] || exit 22
+serving_location="${BROKER_DATABASE_URL#*@}"
+[[ -s "$marker" && "$(<"$marker")" == "${serving_location%[?&]pool_max_conns=10}" ]] || exit 23
 echo "fake broker: environ=$(tr '\0' '\n' </proc/$$/environ | sed 's/=.*//' | sort | tr '\n' ' ')" >&2
 echo "fake broker: cmdline=$(tr '\0' ' ' </proc/$$/cmdline)" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:%s"}\n' "$$" >&2
@@ -351,6 +379,7 @@ run_instance() {
   : >"$log_file"
   : >"$psql_call_file"
   : >"${psql_call_file}.pgpassword"
+  : >"${psql_call_file}.cleanup"
   env --default-signal=INT -u LEGION_TEST_PG_DSN -u DATABASE_URL \
     PATH="${fake_bin_dir}:${PATH}" TMPDIR="$temporary_dir" \
     DEV_STACK_TEST_PSQL_CALL_FILE="$psql_call_file" \
@@ -376,7 +405,7 @@ wait_for_exit() {
     sleep 0.1
   done
   if kill -0 "$pid" 2>/dev/null; then
-    left_running="$(pgrep -a -g "$pid" | cut -c1-200 || true)"
+    left_running="$(pgrep -g "$pid" || true)"
     kill -TERM -"$pid" 2>/dev/null || true
     for _ in $(seq 1 100); do
       kill -0 -"$pid" 2>/dev/null || break
@@ -409,7 +438,6 @@ exported() {
 assert_instance_ready() {
   local label="$1" log_file="$2" psql_call_file="$3" exported_value
   if ! wait_for_ready "$log_file"; then
-    cat "$log_file" >&2
     fail "$label never reached ready"
   fi
   work_dir="$(work_dir_of "$log_file")"
@@ -441,9 +469,9 @@ assert_instance_ready() {
   # No psql call holds the server's password in its arguments, where `ps -ww` shows it; each was
   # handed it in PGPASSWORD alone.
   ! grep -qF 's3cret' "$psql_call_file" ||
-    fail "$label handed psql the server's password in its arguments: $(grep -F 's3cret' "$psql_call_file" | head -n 1)"
+    fail "$label handed psql the server's password in its arguments"
   [[ "$(sort -u "${psql_call_file}.pgpassword")" == "s3cret" ]] ||
-    fail "$label did not hand every psql call the server's password in PGPASSWORD: $(sort -u "${psql_call_file}.pgpassword" | tr '\n' ' ')"
+    fail "$label did not hand every psql call the server's password in PGPASSWORD"
   # The issuer records the mode of the code-flow client's secret while it starts.
   grep -qE '^fake issuer: code-flow [^ :]+:600:' "${work_dir}/logs/dev-oidc-issuer.log" ||
     fail "$label did not serve the code-flow client with a 0600 secret: $(grep 'fake issuer: code-flow' "${work_dir}/logs/dev-oidc-issuer.log")"
@@ -457,6 +485,15 @@ DEV_STACK_TEST_ARGV_FILE="$argv1" run_instance "$log1" "$psql_calls1"
 
 assert_instance_ready 'instance 1' "$log1" "$psql_calls1"
 work_dir1="$work_dir"
+role_dirs=("$work_dir1"/cipher-roles.*)
+[[ ${#role_dirs[@]} -eq 1 && -d "${role_dirs[0]}" ]] || fail "no private capability directory"
+capabilities="${role_dirs[0]}/capabilities"
+[[ "$(stat -c %a "${role_dirs[0]}")" == 700 && "$(stat -c %a "$capabilities")" == 700 ]] ||
+  fail "role directories are not private"
+for file in migration-url serving-url cleanup.sql; do
+  [[ "$(stat -c %a "$capabilities/$file")" == 600 ]] || fail "$file is not private"
+done
+cp "$capabilities/cleanup.sql" "${temporary_dir}/expected-cleanup"
 # The broker, the listener and Dispatch are started with exactly the settings env -i gave
 # them, and neither the database URL, whose password is s3cret, nor the listener's bearer token
 # (the banner's ENVOY_TOKEN) is in any process's arguments: not the broker's, the listener's or
@@ -464,7 +501,7 @@ work_dir1="$work_dir"
 # the run started along the way (the fakes of both record theirs), where env -i put every
 # setting.
 declare -A want_environ=(
-  [broker]="BROKER_ACCESS_TOKEN_SECONDS BROKER_API_ACCOUNTS BROKER_DATABASE_URL BROKER_DISPATCH_SIGNIN BROKER_DRAIN_SECONDS BROKER_EXCHANGE_ACCOUNTS BROKER_EXCHANGE_K8S_AUDIENCE BROKER_GOOGLE_OIDC_AUDIENCE BROKER_GOOGLE_OIDC_ISSUER BROKER_K8S_OIDC_AUDIENCE BROKER_K8S_OIDC_ISSUER BROKER_LISTEN_ADDR BROKER_MACHINE_LOGIN_URL BROKER_MEMORY_SECRETS_FILE BROKER_METRICS_LISTEN_ADDR BROKER_POD_REGISTRARS BROKER_PUBLIC_URL BROKER_SECRETS_PREFIX BROKER_SECRETS_STORE BROKER_SERVICE_LOGINS BROKER_SIGNIN_CLIENT_ID BROKER_SIGNIN_CLIENT_SECRET_FILE BROKER_SIGNIN_DEVICE_AUDIENCE BROKER_SIGNIN_DOMAIN BROKER_SIGNIN_ISSUER BROKER_VM_EXCHANGE_ACCOUNTS BROKER_VM_SERVICES PATH "
+  [broker]="BROKER_ACCESS_TOKEN_SECONDS BROKER_API_ACCOUNTS BROKER_DATABASE_SERVING_ROLE BROKER_DATABASE_URL BROKER_DISPATCH_SIGNIN BROKER_DRAIN_SECONDS BROKER_EXCHANGE_ACCOUNTS BROKER_EXCHANGE_K8S_AUDIENCE BROKER_GOOGLE_OIDC_AUDIENCE BROKER_GOOGLE_OIDC_ISSUER BROKER_K8S_OIDC_AUDIENCE BROKER_K8S_OIDC_ISSUER BROKER_LISTEN_ADDR BROKER_MACHINE_LOGIN_URL BROKER_MEMORY_SECRETS_FILE BROKER_METRICS_LISTEN_ADDR BROKER_POD_REGISTRARS BROKER_PUBLIC_URL BROKER_SECRETS_PREFIX BROKER_SECRETS_STORE BROKER_SERVICE_LOGINS BROKER_SIGNIN_CLIENT_ID BROKER_SIGNIN_CLIENT_SECRET_FILE BROKER_SIGNIN_DEVICE_AUDIENCE BROKER_SIGNIN_DOMAIN BROKER_SIGNIN_ISSUER BROKER_VM_EXCHANGE_ACCOUNTS BROKER_VM_SERVICES PATH "
   [listener]="ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE ENVOY_AGENT_SECRETS_URL ENVOY_API_TOKEN ENVOY_DISPATCH_PRINCIPAL ENVOY_HOST_BRIDGE ENVOY_LISTEN_FD ENVOY_LISTEN_HOST ENVOY_MACHINE_ID ENVOY_OIDC_AUDIENCE ENVOY_OIDC_ISSUER ENVOY_PUBLIC_URL NATS_URLS PATH "
   [dispatch]="DATABASE_URL DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE DISPATCH_AGENT_SECRETS_URL DISPATCH_AGENT_TOKEN DISPATCH_DEV_SIGNIN DISPATCH_IDENTITY DISPATCH_INSECURE_COOKIE DISPATCH_LISTEN_FD DISPATCH_LISTEN_HOST DISPATCH_SERVER_URL DISPATCH_WEB_DIST ENVOY_ACCOUNT_TOKEN_FILE ENVOY_TOKEN ENVOY_URL HOME NATS_URLS PATH XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME "
 )
@@ -476,18 +513,26 @@ for server in broker listener dispatch; do
     fail "instance 1 started its ${server} with the environment '${got}', not exactly '${want_environ[$server]}'"
   cmdline="$(sed -n "s/^fake ${server}: cmdline=//p" "${work_dir1}/logs/${server}.log" | head -n1 || true)"
   [[ -n "$cmdline" && "$cmdline" != *s3cret* && "$cmdline" != *"$listener_token"* ]] ||
-    fail "instance 1's ${server} read no arguments of its own, or holds the database URL's password or the listener's token in them: '${cmdline}'"
+    fail "instance 1's ${server} read no arguments of its own, or holds the database URL's password or the listener's token in them"
 done
 [[ -s "$argv1" ]] || fail "instance 1 recorded no argument list of its env or python3, so the check reads nothing"
-if grep -n s3cret "$argv1" >&2; then
-  fail "instance 1 handed the database URL's password to a process's arguments (above, from its fake env and python3)"
+if grep -qF s3cret "$argv1"; then
+  fail "instance 1 handed the database URL's password to a process's arguments"
 fi
 if grep -qF -- "$listener_token" "$argv1"; then
-  fail "instance 1 handed the listener's bearer token to a process's arguments: $(grep -F -- "$listener_token" "$argv1" | cut -c1-80 | head -n 1)"
+  fail "instance 1 handed the listener's bearer token to a process's arguments"
 fi
 printf 'PASS: instance 1 started its broker, listener and Dispatch with exactly the settings env -i gave them, and neither the database URL'"'"'s password nor the listener'"'"'s token in any process'"'"'s arguments\n'
 
 kill -TERM "$instance_pid"
 wait_for_exit
+[[ ! -e "${role_dirs[0]}" ]] || fail "private capability directory survived stop"
+cmp -s "${temporary_dir}/expected-cleanup" "${psql_calls1}.cleanup" ||
+  fail "the stack did not execute its LOGIN cleanup as A"
+cleanup_line="$(grep -nF -- " -f $capabilities/cleanup.sql" "$psql_calls1" | cut -d: -f1)"
+drop_line="$(grep -n 'drop database if exists dev_stack_broker_' "$psql_calls1" | cut -d: -f1)"
+[[ -n "$cleanup_line" && -n "$drop_line" ]] && ((cleanup_line < drop_line)) ||
+  fail "LOGIN cleanup did not precede the broker database drop"
+printf 'PASS: M migrates before S serves with cipher_serving and a pool cap; LOGIN cleanup precedes database drop and removes private files\n'
 
 printf 'ALL PASS: dev-stack.test.sh\n'

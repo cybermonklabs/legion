@@ -156,6 +156,8 @@
 # python3, and docker under --project-access, and nothing else from the machine: no credential,
 # no private hostname, no production service.
 set -euo pipefail
+# Generated database capabilities must not reach inherited shell tracing.
+{ set +x; } 2>/dev/null
 
 # refuse_old_bash MAJOR MINOR VERSION: exits 2, in one line naming the bash this script needs and
 # VERSION, where MAJOR.MINOR is older than 5.1. The wait at the end (`wait -n -p`, which names the
@@ -545,9 +547,8 @@ BROKER_DB="dev_stack_broker_${RUN_SUFFIX}"
 DISPATCH_DB="dev_stack_dispatch_${RUN_SUFFIX}"
 BROKER_DATABASE_URL="${POSTGRES_SERVER}/${BROKER_DB}${POSTGRES_QUERY}"
 DISPATCH_DATABASE_URL="${POSTGRES_SERVER}/${DISPATCH_DB}${POSTGRES_QUERY}"
-# The listener's machine id, every broker's database URL, and what --callout adds are
-# scripts/lib/callout-stack.sh's. It names paths in the work directory and reads the URLs above,
-# so it is sourced here, on every run.
+# The listener's machine id and what --callout adds are scripts/lib/callout-stack.sh's.
+# It names paths in the work directory, so it is sourced here on every run.
 # shellcheck source-path=SCRIPTDIR source=lib/callout-stack.sh
 . "$SCRIPT_DIR/lib/callout-stack.sh"
 
@@ -569,6 +570,7 @@ DISPATCH_PID=""
 # taken by another run) must never drop that other run's database.
 BROKER_DB_CREATED=false
 DISPATCH_DB_CREATED=false
+CIPHER_ROLES_DIR=""
 
 # running_child PID: whether PID is a process this shell started that is still there, the one test
 # each stop below makes before every signal it sends. Bash must still count it as running (jobs
@@ -689,6 +691,12 @@ cleanup() {
   if [ -n "${AIRLOCK_STANDS_CONTAINER:-}" ]; then
     airlock_stands_stop
   fi
+  if [ -n "$CIPHER_ROLES_DIR" ] && [ -f "$CIPHER_ROLES_DIR/capabilities/cleanup.sql" ]; then
+    server_psql "$BROKER_DATABASE_URL" -X -q -v ON_ERROR_STOP=1 \
+      -f "$CIPHER_ROLES_DIR/capabilities/cleanup.sql" >/dev/null 2>&1 ||
+      echo "dev-stack: could not remove this run's broker database LOGINs" >&2
+  fi
+  [ -z "$CIPHER_ROLES_DIR" ] || rm -rf -- "$CIPHER_ROLES_DIR"
   # Best-effort: cleanup runs on every exit path and must never itself fail, even if the server is
   # already gone or a drop fails for some other reason.
   if [ "$BROKER_DB_CREATED" = true ]; then
@@ -721,8 +729,9 @@ trap 'RESTARTS="$RESTARTS listener"' USR2
 echo "dev-stack: workdir $WORK_DIR" >&2
 
 # --- The two databases, created before anything is started so a server that refuses them costs
-# no process. ---
-admin_psql -c "create database ${BROKER_DB};"
+# no process. The broker's comes from template0: an extension the server's template1 carries
+# would refuse the roles bootstrap's fresh public schema. ---
+admin_psql -c "create database ${BROKER_DB} template template0;"
 BROKER_DB_CREATED=true
 admin_psql -c "create database ${DISPATCH_DB};"
 DISPATCH_DB_CREATED=true
@@ -772,6 +781,23 @@ if [ -n "$DISPATCH_BIN_OPTION" ]; then
   echo "dev-stack: running $DISPATCH_BIN_OPTION as Dispatch" >&2
   cp "$DISPATCH_BIN_OPTION" "$BIN_DIR/dispatch"
 fi
+
+# Only the broker database gets prepared LOGINs. Dispatch and fixture SQL retain A.
+# Keep libpq-only URLs for bootstrap/cleanup and add pgx's pool cap only for serving.
+# The helper publishes capabilities only on success, and cleanup above runs its cleanup.sql
+# whenever that file is there.
+CIPHER_ROLES_DIR="$(mktemp -d "$WORK_DIR/cipher-roles.XXXXXX")"
+mkdir -m 700 "$CIPHER_ROLES_DIR/capabilities"
+(umask 077; "$BIN_DIR/broker" database-rights >"$CIPHER_ROLES_DIR/rights.json")
+CIPHER_FIXTURE_ADMIN_URL="$BROKER_DATABASE_URL" \
+  bash "$SCRIPT_DIR/bootstrap-cipher-roles-fixture.sh" \
+    --admin-dsn-env CIPHER_FIXTURE_ADMIN_URL --inventory "$CIPHER_ROLES_DIR/rights.json" \
+    --out "$CIPHER_ROLES_DIR/capabilities" >"$LOG_DIR/broker-bootstrap.log" 2>&1
+BROKER_MIGRATION_DATABASE_URL="$(cat "$CIPHER_ROLES_DIR/capabilities/migration-url")"
+BROKER_SERVING_DATABASE_URL="$(cat "$CIPHER_ROLES_DIR/capabilities/serving-url")"
+broker_pool_separator="?"
+[[ "$BROKER_SERVING_DATABASE_URL" != *\?* ]] || broker_pool_separator="&"
+BROKER_POOL_DATABASE_URL="${BROKER_SERVING_DATABASE_URL}${broker_pool_separator}pool_max_conns=10"
 
 # --- Each process's readiness is read from its own log, or from its answer at the port it reported
 # there, never from a port this script chose: await runs one reader until it prints a value, and
@@ -961,10 +987,22 @@ start_with_only() {
 }
 # start_broker starts one broker logging to $1 and sets started_pid: every broker of a run, as
 # every replica of one deployment, is the same binary and settings on the same database.
+BROKER_DATABASE_MIGRATED=false
 start_broker() {
+  # --broker-bin has already selected this executable. Migrate once as M before
+  # any replica starts as S, with neither capability in a process's arguments.
+  if [ "$BROKER_DATABASE_MIGRATED" != true ]; then
+    if ! (exec_with_env PATH="$PATH" BROKER_DATABASE_URL="$BROKER_MIGRATION_DATABASE_URL" \
+      -- "$BIN_DIR/broker" migrate) >"$LOG_DIR/broker-migrate.log" 2>&1; then
+      echo "dev-stack: migration failed; no broker started (see $LOG_DIR/broker-migrate.log)" >&2
+      return 1
+    fi
+    BROKER_DATABASE_MIGRATED=true
+  fi
   : >"$1"
   start_with_only "$1" PATH="$PATH" \
     BROKER_DATABASE_URL="$BROKER_POOL_DATABASE_URL" \
+    BROKER_DATABASE_SERVING_ROLE=cipher_serving \
     BROKER_ACCESS_TOKEN_SECONDS="${BROKER_ACCESS_TOKEN_SECONDS:-900}" \
     BROKER_LISTEN_ADDR="127.0.0.1:0" \
     BROKER_PUBLIC_URL="http://127.0.0.1:0" \
@@ -1154,10 +1192,8 @@ echo "dev-stack: dispatch $DISPATCH_URL" >&2
 # (?format=full, Metadata-Flavor: Google), so GCE_METADATA_HOST pointed at it drives the real
 # reader, the real client and the real broker.
 #
-# dev-stack.sh starts no process for it: scripts/dev-stack.test.sh drives this driver with a
-# fake python3 that runs held-port.py and refuses every other script, and this stand-in is not
-# part of the stack anyway — it stands in for the machine the stack runs on. The banner below
-# prints the three lines that start it. ---
+# dev-stack.sh starts no process for it: it stands in for the machine the stack runs on,
+# rather than a service of the stack. The banner below prints the three lines that start it.
 cat >"$METADATA_SCRIPT" <<PY
 #!/usr/bin/env python3
 """A stand-in for the Compute Engine metadata server, for dev-stack.sh (which wrote this file).

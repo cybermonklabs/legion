@@ -1,0 +1,24 @@
+# check: c-reader-resources
+# must fail: one-selection-per-row
+--- a/packages/envoy/internal/cipher/store/audit_projection.go
++++ b/packages/envoy/internal/cipher/store/audit_projection.go
+@@ -234,6 +234,19 @@
+ 		if done {
+ 			return n, true, nil
+ 		}
++		// Fault: end and reselect at each early pure Window return, not at the caller-fill boundary.
++		if n < len(dst) {
++			if _, err := f.tx.Exec(f.statements, "close "+auditProjectionCursor); err != nil {
++				return 0, false, err
++			}
++			if err := f.tx.Commit(f.statements); err != nil {
++				return 0, false, err
++			}
++			f.position = -1
++			if err := f.open(); err != nil {
++				return 0, false, err
++			}
++		}
+ 	}
+ 	return n, false, nil
+ }

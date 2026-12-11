@@ -70,6 +70,7 @@ func runWithASignInSecretFile(m *testing.M) int {
 func validEnv() map[string]string {
 	return map[string]string{
 		"BROKER_DATABASE_URL":              "postgres://x",
+		"BROKER_DATABASE_SERVING_ROLE":     "cipher_serving",
 		"BROKER_PUBLIC_URL":                "https://secrets.internal.example",
 		"BROKER_MACHINE_LOGIN_URL":         "https://dispatch.internal.example/credentials/machine",
 		"BROKER_SECRETS_PREFIX":            "example/agent-secrets/",
@@ -87,6 +88,54 @@ func TestLoadRequiresDatabaseURL(t *testing.T) {
 	_, err := Load(env(e))
 	if err == nil || !strings.Contains(err.Error(), "BROKER_DATABASE_URL") {
 		t.Fatalf("expected BROKER_DATABASE_URL refusal, got %v", err)
+	}
+}
+
+func TestLoadRequiresTheExactDatabaseServingRole(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		value string
+		set   bool
+	}{
+		{name: "missing"},
+		{name: "empty", set: true},
+		{name: "migration role", value: "cipher_migrate", set: true},
+		{name: "login role", value: "broker", set: true},
+		{name: "padded role", value: " cipher_serving ", set: true},
+		{name: "uppercase role", value: "CIPHER_SERVING", set: true},
+		{name: "whitespace", value: " \t", set: true},
+		{name: "serving role", value: "cipher_serving", set: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			e := validEnv()
+			delete(e, "BROKER_DATABASE_SERVING_ROLE")
+			if row.set {
+				e["BROKER_DATABASE_SERVING_ROLE"] = row.value
+			}
+			cfg, err := Load(env(e))
+			if row.value != "cipher_serving" {
+				if err == nil || !strings.Contains(err.Error(), "BROKER_DATABASE_SERVING_ROLE") {
+					t.Fatalf("Load with serving role %q (set %t) = %v, want a refusal naming BROKER_DATABASE_SERVING_ROLE", row.value, row.set, err)
+				}
+				return
+			}
+			if err != nil || cfg.DatabaseServingRole != "cipher_serving" {
+				t.Fatalf("Load with cipher_serving = (%q, %v), want the exact serving role", cfg.DatabaseServingRole, err)
+			}
+		})
+	}
+}
+
+func TestLoadDatabaseDoesNotReadTheServingRole(t *testing.T) {
+	const databaseURL = "postgres://x"
+	cfg, err := LoadDatabase(func(name string) string {
+		if name != "BROKER_DATABASE_URL" {
+			t.Fatalf("LoadDatabase read %s, want only BROKER_DATABASE_URL", name)
+		}
+		return databaseURL
+	})
+	if err != nil || cfg.DatabaseURL != databaseURL || cfg.DatabaseServingRole != "" {
+		t.Fatalf("LoadDatabase without BROKER_DATABASE_SERVING_ROLE = (database %q, serving role %q, %v), want the database alone", cfg.DatabaseURL, cfg.DatabaseServingRole, err)
 	}
 }
 
@@ -589,6 +638,40 @@ func TestLoadReadsTheProjectAccessTestFailureTTL(t *testing.T) {
 		e["BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL"] = val
 		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL") || !strings.Contains(err.Error(), "KUBERNETES_SERVICE_HOST") {
 			t.Errorf("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=%q in cluster: err = %v, want refusal naming both variables", val, err)
+		}
+	}
+}
+
+func TestLoadReadsTheAuditTestGrantLogPageBound(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{"", 0},
+		{"1", 1},
+		{"2", 2},
+		{"3", 3},
+	} {
+		e := validEnv()
+		e["BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND"] = tc.raw
+		cfg, err := Load(env(e))
+		if err != nil || cfg.AuditTestGrantLogPageBound != tc.want {
+			t.Errorf("bound %q: got (%d, %v), want (%d, nil)", tc.raw, cfg.AuditTestGrantLogPageBound, err, tc.want)
+		}
+	}
+	for _, raw := range []string{" ", "\t", " 3 ", "three", "1.5", "0", "-1", "4"} {
+		e := validEnv()
+		e["BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND"] = raw
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND") || !strings.Contains(err.Error(), "between 1 and 3") {
+			t.Errorf("bound %q: want the named integer-range refusal, got %v", raw, err)
+		}
+	}
+	for _, raw := range []string{"1", "3"} {
+		e := validEnv()
+		e["BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND"] = raw
+		e["KUBERNETES_SERVICE_HOST"] = "192.0.2.1"
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND") || !strings.Contains(err.Error(), "KUBERNETES_SERVICE_HOST") {
+			t.Errorf("bound %q in Kubernetes: want the named cluster refusal, got %v", raw, err)
 		}
 	}
 }
@@ -4222,6 +4305,49 @@ func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 		_, err := Load(env(e))
 		if err == nil || !strings.Contains(err.Error(), c.setting) || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s = %q: err = %v; want a refusal naming it and %q", c.setting, c.value, err, c.want)
+		}
+	}
+}
+
+// TestLoadReadsTheAuditArchiveSettings pins the audit archive's two settings: unset, there is no
+// bucket and no stand-in; set, the bucket is read trimmed and the stand-in's URL without the
+// slash it ends in. A value the exporter could not act on refuses the start naming the setting:
+// a gs:// URL or an uppercase name for the bucket, a stand-in that is no http(s) server root, and
+// a stand-in with no bucket to write to.
+func TestLoadReadsTheAuditArchiveSettings(t *testing.T) {
+	cfg, err := Load(env(validEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AuditExportBucket != "" || cfg.AuditTestGCSURL != "" {
+		t.Fatalf("with neither set the archive settings read %q and %q; want both empty", cfg.AuditExportBucket, cfg.AuditTestGCSURL)
+	}
+	e := validEnv()
+	e["BROKER_AUDIT_EXPORT_BUCKET"] = " example-audit.archive_1 "
+	e["BROKER_AUDIT_TEST_GCS_URL"] = "http://127.0.0.1:18090/"
+	if cfg, err = Load(env(e)); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AuditExportBucket != "example-audit.archive_1" || cfg.AuditTestGCSURL != "http://127.0.0.1:18090" {
+		t.Errorf("the archive settings read %q and %q; want the bucket trimmed and the server without its slash", cfg.AuditExportBucket, cfg.AuditTestGCSURL)
+	}
+	for _, c := range []struct{ bucket, url, setting, want string }{
+		{"gs://example-audit", "", "BROKER_AUDIT_EXPORT_BUCKET", "must be a Cloud Storage bucket name"},
+		{"Example-Audit", "", "BROKER_AUDIT_EXPORT_BUCKET", "must be a Cloud Storage bucket name"},
+		{"ab", "", "BROKER_AUDIT_EXPORT_BUCKET", "must be a Cloud Storage bucket name"},
+		{"example-audit", "127.0.0.1:18090", "BROKER_AUDIT_TEST_GCS_URL", "must be an absolute http(s) URL"},
+		{"example-audit", "http://127.0.0.1:18090/storage/v1/", "BROKER_AUDIT_TEST_GCS_URL", "must name a server alone"},
+		{"example-audit", "http://127.0.0.1:18090?x=1", "BROKER_AUDIT_TEST_GCS_URL", "must name a server alone"},
+		{"example-audit", "http://127.0.0.1:18090?", "BROKER_AUDIT_TEST_GCS_URL", "must name a server alone"},
+		{"example-audit", "http://127.0.0.1:18090#", "BROKER_AUDIT_TEST_GCS_URL", "must name a server alone"},
+		{"", "http://127.0.0.1:18090", "BROKER_AUDIT_TEST_GCS_URL", "BROKER_AUDIT_EXPORT_BUCKET is unset"},
+	} {
+		e := validEnv()
+		e["BROKER_AUDIT_EXPORT_BUCKET"] = c.bucket
+		e["BROKER_AUDIT_TEST_GCS_URL"] = c.url
+		_, err := Load(env(e))
+		if err == nil || !strings.Contains(err.Error(), c.setting) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("bucket %q, stand-in %q: err = %v; want a refusal naming %s and %q", c.bucket, c.url, err, c.setting, c.want)
 		}
 	}
 }

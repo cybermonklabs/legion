@@ -35,6 +35,7 @@ BROKER_LISTEN_ADDR=0.0.0.0:13380
 BROKER_PUBLIC_URL=https://secrets.internal.example
 BROKER_MACHINE_LOGIN_URL=https://dispatch.internal.example/credentials/machine
 BROKER_DATABASE_URL='postgres://broker:<password>@db.internal.example:5432/broker'
+BROKER_DATABASE_SERVING_ROLE=cipher_serving
 BROKER_K8S_OIDC_ISSUER=first=https://<first cluster's issuer>,second=https://<second cluster's issuer>
 BROKER_K8S_OIDC_AUDIENCE=legion-broker
 BROKER_API_ACCOUNTS=dispatch=system:serviceaccount:example-ns:example-dispatch=first
@@ -250,6 +251,33 @@ name does not carry is answered `403 ACCOUNT_LACKS_POWER`, naming the caller and
 entry naming a caller the broker does not know refuses the start, naming that name and the names
 it knows, so a typo cannot quietly produce a caller that reaches nothing.
 
+Each broker process currently builds at most one `GET /v1/grant-log` page at a time.
+This bound of 1 is a measurement candidate, not an adopted production value.
+A page takes its place before it reads the audit table on the store's work pool, and keeps it
+until its answer is written, so pages always leave at least one of the work pool's four
+connections to the audit exporter's fills and runs, and the bound also bounds the memory of the
+pages being encoded and written. A page that finds every place taken waits up to 2 seconds for
+one. If none frees, the page is refused `429 RATE_LIMITED` with the same body and the same
+`Retry-After` as a listed caller whose address has spent its request bucket, so a caller retries
+the two alike. A page whose caller goes away while it waits is answered `503 REQUEST_ENDED` and
+counted `cancelled`, as every request whose caller went away is.
+The bound and wait are source constants: `GrantLogPageBound` and `GrantLogPageWait` in
+`packages/envoy/internal/cipher/api/handlers_grantlog.go`. No deployment setting changes them.
+A new value requires a measurement on the code it ships with.
+The measurement uses continuous pages at the admitted rate across a period that holds one 8-MiB audit row.
+The exporter must still deliver within two minutes and end each source transaction within ten seconds.
+The allowed maximum remains three, below the work pool's four connections.
+Each pod keeps its own bound, so candidate 1 permits up to N pages building across N pods.
+Only separate capacity tests use `BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND=3`, through a `cipher_test_time_unit` build.
+That input permits integer values 1 through 3 on a development store outside Kubernetes.
+Unset or empty, it preserves the compiled defaults.
+Whitespace-only, noninteger, zero, negative and above-3 values are refused.
+Ordinary builds refuse every nonempty override, including 1.
+A nonempty `KUBERNETES_SERVICE_HOST` and every nondevelopment store independently refuse it before database access.
+It is not a deployment knob and changes neither the wait nor the work pool.
+`cipher_grant_log_pages_building` and `cipher_grant_log_pages_refused_total` ([Metrics](#metrics))
+read the pages building and the pages refused.
+
 An **edge listener**, an Envoy listener that serves the sessions of named projects to agents
 outside the deployment's network, calls one route with the same kind of identity token, and the
 broker knows it by its `BROKER_NATS_SERVICES` entry of kind `edge-listener`, not by
@@ -400,8 +428,11 @@ owner group moves that power from the secret's tags to the group.
 
 The broker refuses to start, naming the variable, when one is missing, malformed or out of range,
 and also while a variable it no longer reads is still set. `BROKER_DATABASE_URL` is the only
-database variable: a password goes in the URL itself, URL-escaped, and on Amazon RDS the broker
-needs none ([Signing in to RDS by IAM token](#signing-in-to-rds-by-iam-token)).
+database connection variable: a password goes in the URL itself, URL-escaped, and on Amazon RDS the
+broker needs none ([Signing in to RDS by IAM token](#signing-in-to-rds-by-iam-token)).
+Serving, `versions`, and `end-sessions` also require the literal declaration
+`BROKER_DATABASE_SERVING_ROLE=cipher_serving`; database-only commands (`migrate`,
+`revoke-dispatch-signins`, `audit-facts backfill`, `audit-generation rotate`) do not.
 A URL holding an `@` after its user name and password is refused by the variable's name alone,
 since Postgres would read the rest of a password as the host, the database or a query and print it:
 write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as
@@ -1658,22 +1689,34 @@ of the Workspace or out of `BROKER_SIGNIN_DOMAIN` first.
 
 ### Running a subcommand
 
-The broker takes four subcommands, `end-sessions`, `versions` ([A migration recorded under
-another file](#a-migration-recorded-under-another-file)), `revoke-dispatch-signins` (step 3 of
-rolling `BROKER_DISPATCH_SIGNIN` back, above) and `profiles check`, which reads the
-file `BROKER_PROFILES_FILE` names and needs no setting; the removed `airlock-check` is refused
-naming `profiles check`, anything else is refused with a usage line, and `envoy-broker` with no
-argument serves. The first three read the broker's database, sign in to it as the server does,
-and bind no listener. `end-sessions` and `versions` read the broker's settings, so either runs in
-any one-off process of the image that has what the serving broker has, all three items below.
-`revoke-dispatch-signins` reads no broker setting but `BROKER_DATABASE_URL`, so it needs the first
-item alone, signing in by RDS IAM token or by password as that item says:
+The broker accepts these subcommands instead of serving:
+
+- `end-sessions <login>` and `revoke-dispatch-signins` perform operator writes under restricted serving authority.
+- `versions` checks migration history with a non-owner, read-only session.
+- `migrate` applies pending migrations, including concurrent indexes, under the separate migration LOGIN.
+- `audit-generation rotate <fresh-uuid>` fences writers and rotates a destination's generation before writers resume.
+- `audit-facts backfill` freezes historical facts under migration authority.
+- `database-rights` prints the offline rights policy.
+- `audit-export verify --bucket <bucket> --index <batch-index-key> (--row-id <audit-id> | --all-rows)` verifies archived records.
+- `profiles check` validates the file named on its command line.
+
+Serving applies no migrations.
+Every subcommand binds no listener.
+The last three open no database.
+Archive verification uses Cloud Storage Application Default Credentials and GET requests only.
+Its development stand-in requires `BROKER_AUDIT_TEST_GCS_URL` and a development `BROKER_SECRETS_STORE`.
+`packages/envoy/cmd/cipherd/README.md` describes each audit command's output and exit codes.
+The removed `airlock-check` names `profiles check` in its refusal.
+An unknown command exits with usage, and no arguments starts serving.
+
+`end-sessions` and `versions` load serving configuration and need all four items below.
+The other database commands need only the first item and their stated LOGIN authority:
 
 - a route to the broker's database, such as any proxy the broker's pods reach it through, and the
-  serving broker's `BROKER_DATABASE_URL`, with whatever else it signs in to the database with:
-  where that URL is an RDS IAM one, the AWS identity the broker mints its tokens from, through the
-  AWS SDK's default credential chain; where it signs in by password and the URL holds none, the
-  password from `PGPASSWORD` or a passfile;
+  command's `BROKER_DATABASE_URL`, with whatever else it signs in to the database with:
+  where that URL is an RDS IAM one, the AWS identity permitted to mint tokens for that LOGIN,
+  through the AWS SDK's default credential chain; where it signs in by password and the URL holds
+  none, the password from `PGPASSWORD` or a passfile;
 - `BROKER_PUBLIC_URL` and the secret store's settings, as the serving broker has them
   (`BROKER_SECRETS_STORE`, `BROKER_SECRETS_PREFIX` and that store's key setting), which every
   process of the image that reads the broker's settings requires;
@@ -1682,15 +1725,162 @@ item alone, signing in by RDS IAM token or by password as that item says:
   four of the sign-in client, `BROKER_SIGNIN_SESSION_SECONDS` and `BROKER_SIGNIN_DEVICE_AUDIENCE`,
   and the judge's six (`BROKER_JUDGE_MODEL_URL`, `BROKER_JUDGE_MODEL`,
   `BROKER_JUDGE_MODEL_PROTOCOL`, `BROKER_JUDGE_MODEL_AUDIENCE`, `BROKER_JUDGE_DISPATCH_URL` and
-  `BROKER_JUDGE_DISPATCH_TOKEN_FILE`), since a broker that signs no one in runs no judge.
+  `BROKER_JUDGE_DISPATCH_TOKEN_FILE`), since a broker that signs no one in runs no judge;
+- `BROKER_DATABASE_SERVING_ROLE=cipher_serving`, the required declaration of the serving role boundary.
+  It grants no database privilege and selects no database role.
 
 Take those from wherever your deployment keeps them, and run the subcommand wherever it lets you
 run a one-off process of the image: an exec into a broker pod,
 `kubectl -n <namespace> exec <broker pod> -- envoy-broker end-sessions ada@example.com`, or a
-one-off pod, job or container of the image with those settings in its environment. `end-sessions`
-writes through that login, and `revoke-dispatch-signins` through the broker itself; `versions`
-writes nothing. Run `end-sessions` and `revoke-dispatch-signins` with the image that serves now,
-and `versions` with the image you mean to roll out.
+one-off pod, job or container of the image with those settings in its environment.
+`end-sessions` and `revoke-dispatch-signins` write under restricted serving rights and run the
+same authority check as serving before their first write; `migrate` changes the schema through
+the prepared migration role; `versions` writes nothing.
+Run both operator writes with the image that serves now, and `versions` and `migrate` with the
+image you mean to roll out, before you roll it out.
+
+`envoy-broker migrate` applies, in version order, every migration of its image that the database
+does not record, the non-transactional index builds among them, and fills the identity of each
+row that records no name ([A migration recorded under another
+file](#a-migration-recorded-under-another-file)). It takes no argument. It prints
+`migrate: all migrations applied` and exits 0 when it is done, also when nothing was pending. It
+exits 1 when it cannot reach the database or a migration fails or is refused, and 2 on a usage or
+configuration error, such as an argument or a `BROKER_DATABASE_URL` it cannot read; each error
+goes to standard error. SIGINT and SIGTERM cancel the run: an index build it cut short records no
+version, and the next run removes that build's invalid index and builds it again. Two runs at
+once take turns: the second logs
+`broker: another explicit migration runner holds the session class; waiting` and waits with no
+statement, transaction or lock wait open on the database. Run it before the rollout of each
+release that brings migrations, while the previous release still serves: a serving broker applies
+none ([What it depends on](#what-it-depends-on)).
+
+### Database authority and rollout
+
+`BROKER_DATABASE_URL` selects an authenticated LOGIN, not an application object owner.
+Every command that loads full broker configuration (serving, `versions`, and `end-sessions`) also
+requires the literal environment variable `BROKER_DATABASE_SERVING_ROLE=cipher_serving` and refuses
+to start naming the variable when it is absent or set to any other value.
+The declaration grants no database privilege; it prevents automatic image-pin updates from rolling
+a guard-bearing serving build onto a deployment whose activation has not yet switched to the
+restricted serving LOGIN.
+Database-only commands (`migrate`, `revoke-dispatch-signins`, `audit-facts backfill`, and
+`audit-generation rotate`) read `BROKER_DATABASE_URL` alone and do not require
+`BROKER_DATABASE_SERVING_ROLE`.
+Deployment prepares the fixed NOLOGIN roles `cipher_migrate` and `cipher_serving`.
+An administrator keeps database and schema ownership and prepares their ACL boundary.
+`cipher_migrate` owns every Cipher object, migration history included, and alone has ordinary
+schema CREATE.
+`cipher_serving` has only the policy's required table, sequence and function rights, never
+ownership or a path to migration or administrator authority.
+Serving has audit INSERT and SELECT only.
+PUBLIC has no Cipher object rights, and future objects have restrictive defaults: each creating
+migration must grant its exact new-object rights explicitly.
+
+| Command | Database authority and effect |
+| --- | --- |
+| No arguments | Restricted serving LOGIN. Open the data Store, check serving authority, then read and judge every embedded migration in a read-only transaction before work pools, listeners or serving writes. No migration, DDL or migration lock. |
+| `end-sessions <login>` | Restricted serving LOGIN, with the same authority check before its data write. |
+| `revoke-dispatch-signins` | Restricted serving LOGIN, with the same authority check before its data writes and audit records. |
+| `versions` | Configured non-owner LOGIN with serving-granted SELECT. Retains its read-only transaction and incoming `PGOPTIONS`; never selects the migration role or adds a serving-authority gate. |
+| `audit-generation rotate` | Migration LOGIN. Fences writers and rotates the source generation without schema migration. |
+| `audit-facts backfill` | Migration LOGIN. Freezes historical facts in bounded transactions. |
+| `audit-export verify` | Database-offline archive verification with storage GET requests only. |
+| `migrate` | Read-only LOGIN preflight, then migration-only connections selecting `cipher_migrate` at connection startup for every execution and version record. |
+| `database-rights` | Offline embedded policy output; no broker settings, URL, credentials, database connection or network. |
+| `profiles check` | Database-offline file validation; no broker configuration load, database or listener. |
+| Removed or unknown command | Usage refusal, exit 2, with no database open or listener. |
+
+The migration LOGIN can SET ROLE to `cipher_migrate` without inheriting it.
+It also receives the policy's `database.migration` rights directly: PostgreSQL checks CONNECT
+as the authenticated LOGIN before applying a startup role.
+`migrate` first opens a plain-LOGIN read-only preflight, ignoring incoming URL or `PGOPTIONS`
+role selectors.
+It checks both fixed roles' attributes and memberships, permitted SET ROLE, every existing
+application object's owner and the prepared database/schema ACLs.
+An empty prepared schema is valid.
+Missing prerequisites fail with `cipher migration bootstrap required:` and the role, right or
+qualified object, before any DDL, grant, default-privilege change or applied-version write.
+The command never creates fixed roles, transfers old ownership or repairs bootstrap ACLs.
+After preflight, its fixed startup selector overrides conflicting incoming role options only
+on the dedicated migration pool and survives pinning, session resets and lock-watch redials.
+The password/passfile and per-connection RDS token-minter hooks remain in use.
+
+Serving and both operator writes refuse reachable object ownership, schema/database CREATE,
+grant-option or ADMIN recovery, administrator/provider bypass membership or attributes, and
+delegated `session_replication_role` authority.
+The inspection follows both `session_user` and `current_user`, SET and INHERIT paths, and the
+implicit database-owner role.
+A refusal starts with `cipher serving authority refused:` and names the unsafe right and object
+or role; it occurs before any listener or write.
+PostgreSQL older than 16, an unbound schema or a failed inspection also refuses the command.
+When migration history is absent, serving may bind only its current `public` or `broker_test`
+schema and must still pass every authority check before the missing-migration gate refuses it.
+A present wrong-kind history object, an unsupported schema or a failed catalog query never
+takes that fallback.
+An authentication-only `rds_iam` membership is not schema authority.
+Do not fix a refusal by granting ownership, `cloudsqlsuperuser`, `rds_superuser` or migration
+membership to serving.
+
+Preparation and activation are separate deployment steps:
+
+1. Deploy a compatible released broker that runs no DDL at serving boot, and establish explicit
+   migrate-before-rollout ordering before ownership changes.
+   Record the exact deployed and rollback image digests and source commits and prove their
+   required operations; a source rebuild is not released-image compatibility evidence.
+2. Prepare the distinct old, migration and serving LOGINs and fixed roles, transfer application
+   ownership, and restrict the old LOGIN without changing its running image or URL.
+   Preserve every required old-login DML, sequence and function right on existing and intervening
+   future objects through `cipher_serving`.
+   Record the prepared catalog and effective-rights readback.
+3. Keep every guard-bearing serving image held until the authorized activation.
+   Automatic image-pin checks refuse the guard-bearing build until activation renders the literal
+   `BROKER_DATABASE_SERVING_ROLE=cipher_serving` declaration.
+   Activation uses the exact released candidate and its offline inventory, prepared readback,
+   real-process proof and the applied versions-gate database move.
+   It runs that candidate's rights migration under the prepared migration LOGIN before changing
+   the serving image, restricted serving URL and `BROKER_DATABASE_SERVING_ROLE=cipher_serving`
+   declaration together.
+   A failed migration stops the apply before the serving switch; the compatible old image and
+   restricted old LOGIN remain usable.
+   Activation does not wait for the guarded broker to be serving before this switch.
+4. Verify health, authenticated operations, command mappings and complete catalog/effective
+   rights after activation.
+   Roll back only to the recorded compatible no-DDL image, using the retained restricted old
+   LOGIN on the migrated schema.
+   Remove obsolete privileged workload URLs and impersonation paths only after their final
+   reader stops; no later identity apply may restore privileged membership to restricted logins.
+
+### Offline database-rights contract
+
+Run `envoy-broker database-rights` from the exact candidate image or source revision:
+
+```sh
+env -i PATH="$PATH" ./envoy-broker database-rights > "$TMPDIR/cipher-rights.json"
+sha256sum "$TMPDIR/cipher-rights.json"
+```
+
+It accepts no argument and emits canonical `cipher-database-rights/1` JSON, with ordered keys,
+deterministic object/privilege arrays and exactly one final newline.
+Success exits 0, an output failure exits 1 and misuse exits 2.
+`migration_set_digest` is SHA-256 over each embedded migration's path, NUL, decimal byte length,
+NUL and contents, in path order.
+Record the exact source commit, command, migration digest and output SHA-256 beside generated
+preparation artifacts; those artifacts are readers of this policy, never a second grant list.
+
+The document names schema-qualified application objects, required owners, exact serving,
+retained-old-login compatibility and migration rights, sequence/function rights, permitted
+SECURITY DEFINER calls, database/schema rights, default ACL rules and named system/extension
+exclusions.
+Unknown objects and mismatched format, source, migration digest or output hash fail closed.
+The sole policy is `internal/cipher/store/roles_policy.json`; the command, generated rights
+migration and development preparation fixture consume it.
+The canonical schema is `public`; internal tests permit only its validated `broker_test` binding,
+with no command-line substitution flag.
+`compatible_images` records immutable image digests and source commits.
+Its currently empty list and unresolved `compatibility_status` are not compatible-release proof.
+The full field contract is in `packages/envoy/cmd/cipherd/README.md`; the development-only
+`prepare-cipher-roles-fixture.sh` interface is in `packages/envoy/scripts/README.md`.
+That fixture is not a production bootstrap or an activation authorization.
 
 ### A broker that signs nobody in
 
@@ -1808,7 +1998,7 @@ to start while the removed `BROKER_DATABASE_PASSWORD` is set or the URL names it
 
 | Dependency | What the broker needs from it |
 | --- | --- |
-| Postgres | A database the broker owns (`BROKER_DATABASE_URL`). The broker applies its own migrations at startup; they only move forward, so never run an older broker against a database a newer one has migrated. Each process also holds one connection outside its pool, for as long as it runs, to hear what the other processes reread ([Running more than one pod](#running-more-than-one-pod)). On Amazon RDS it can sign in by IAM token instead of a password ([Signing in to RDS by IAM token](#signing-in-to-rds-by-iam-token)). |
+| Postgres | An administrator-owned database with distinct prepared serving and migration LOGINs selected by `BROKER_DATABASE_URL` ([Database authority and rollout](#database-authority-and-rollout)). Serving owns no Cipher object and first checks its effective authority. It then runs no migration or DDL and takes no migration lock. `envoy-broker migrate` applies migrations with the migration LOGIN: run the candidate before its rollout while the compatible previous release still serves. Before any listener or serving write, serving reads and judges the recorded embedded migration subset in a read-only transaction. A missing or incompatible embedded migration exits 1 with `broker: fatal`, so an empty database is refused, never initialized. Extra database versions and nameless rows are accepted without writes ([A migration recorded under another file](#a-migration-recorded-under-another-file)). Migrations move only forward; roll back only to a recorded compatible image. Each serving process has its listener connection, held for as long as it runs to hear what the other processes reread, plus a work pool of up to four connections and, when the NATS auth service runs with `BROKER_NATS_HOLD_READ=true`, the hold read's pool. All are outside `pool_max_conns` ([Running more than one pod](#running-more-than-one-pod) gives the count). RDS IAM authentication remains available separately for each LOGIN ([Signing in to RDS by IAM token](#signing-in-to-rds-by-iam-token)). |
 | Rolling back | Once any secret carries `type`, never roll the broker back past the first release that reads it, the first whose `GET /v1/settings` answers `secret_type_tag: true`: that release is the rollback floor. Every broker from legion-envoy-v16.0.0 to the release before the floor reads only the old `kind` tag, and serves a secret that carries `type` alone as a stored secret, releasing its stored GitHub App key or refresh token to every grant as its value. The `mint-service-account: type-secret` tag `agent-secrets secret` writes beside every type does not stop such a broker: only the brokers from legion-envoy-v13.19.0 to the release before v16.0.0 read it, and refuse the secret as `mint-target-malformed`, while every broker from v16.0.0 to the release before the floor ignores it and one older than legion-envoy-v13.19.0 reads no such tag. A rolling deploy to the floor leaves the same hole while a pod of an earlier release still serves, so write no type until every pod runs the floor or later. To go back past the floor anyway, first disable every type secret's versions. |
 | Rolling back past the project tags | Never roll back past the release that reads `dispatch-project` and `project-channels` while any secret carries either tag without its rollback guard ([Rolling back past the project tags](#rolling-back-past-the-project-tags)). |
 | The secret store | The agent secrets: every secret whose name starts with `BROKER_SECRETS_PREFIX`, carrying `owner` and `tier` (AWS tags, or Secret Manager annotations), encrypted with the agent-secrets key, and holding a current value. A `type` tag makes the broker mint a release from that value. [Concepts](/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret) describes the tags, the name each secret is asked for by, and how often the broker rereads them. `BROKER_SECRETS_STORE` names which store, and the two rows below say what each needs. |
@@ -2648,6 +2838,12 @@ The table names each line by its `message`, then its fields as `field=<value>`, 
 severity it is written at (WARN is written `WARNING`). These are the lines worth searching on; an
 alert reads a metric where one holds the condition ([What to alert on](#what-to-alert-on)).
 
+The shared record redactor covers `reason`, `call_reason` and `command` in release rows and lines.
+It removes known credential shapes and the release values covered by the command-redaction rules below.
+Grant-log answers and lines also redact known credential shapes from reasons, decision detail and raw event detail.
+They apply this redaction to legacy projections without changing stored rows or signed authority data.
+Legacy projections cannot recover release values that the database no longer holds.
+
 | Log line | Meaning |
 | --- | --- |
 | `broker stop budget drain=<drain> shutdown=60s total=<their sum>` | The first line of the run, before the database or the secret store is reached for: the whole budget a stop spends, `BROKER_DRAIN_SECONDS` and the 60 seconds in-flight requests get after it. `total` is what a deployment's `terminationGracePeriodSeconds` has to cover, and with the defaults the line reads `drain=5s shutdown=60s total=65s` ([Running more than one pod](#running-more-than-one-pod)). |
@@ -2668,7 +2864,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `oidc: discover the issuer; retrying in the background, and what needs it answers 503 meanwhile issuer=<issuer URL> error=…` | At ERROR, at most once a minute for each issuer: the background read of a cluster's issuer failed. The broker tries again with a wait that doubles from 1 second to 30 seconds, and reads the issuer at most once in 5 seconds. Check the broker's route to that issuer. |
 | `broker: kubernetes issuer cannot be read name=<name> url=<issuer URL> error=…` | At WARN: the broker answered a token of an issuer it had read `503 ISSUER_UNAVAILABLE` with `Retry-After`, because the token names a key that the broker does not hold and the issuer's key set cannot be read. `error` names the key set it could not read. The broker writes this line once, not once for each token, until the issuer can be read again. Check the broker's route to that issuer. |
 | `broker: kubernetes issuer can be read again name=<name> url=<issuer URL>` | At INFO, once for each issuer that could not be read, as the startup's `read=false` line or the line above said, when it can be read again: a token of it verifies, the token exchange reads a key of it, or the background read of an issuer the startup could not read succeeds, whichever comes first. From then the broker checks that issuer's tokens. |
-| `broker listening addr=<host:port>` | Startup finished: configuration, migrations and the first read of the namespace all succeeded, and every port is bound: the API's, at this address; the airlock's proxy port, where the deployment has one (`airlock proxy listening addr=<host:port>`, just after); the edge, where the deployment has one (the line below); and the metrics port. |
+| `broker listening addr=<host:port>` | Startup finished: configuration, the read-only check of the migrations the database records ([What it depends on](#what-it-depends-on)) and the first read of the namespace all succeeded, and every port is bound: the API's, at this address; the airlock's proxy port, where the deployment has one (`airlock proxy listening addr=<host:port>`, just after); the edge, where the deployment has one (the line below); and the metrics port. |
 | `proxy certificate authority source=pool pool=<pool> renew_before=<duration> release_roots=<n>` / `proxy certificate authority source=mounted release_roots=<n>` | At INFO, at startup, on a broker with the airlock: where the proxy's certificate authority comes from, the pool `BROKER_PROXY_CA_POOL` names or the mounted pair, how long before its intermediate's end a pod on a pool asks for the next (2 days, unless the local stack's `BROKER_PROXY_TEST_RENEWAL_MARGIN` says otherwise), and how many roots of `BROKER_PROXY_RELEASE_ROOTS_FILE` each release carries beside the chain's own. |
 | `proxy intermediate serial=<hex> names=<names> not_before=<time> not_after=<time> self_signed=<bool>` | At INFO, once for each certificate the proxy signs with: the mounted one at startup, and each intermediate a pod on a pool takes, the first and each renewal. `names` are its name constraints, the names it may sign a leaf for and the names under them, space-separated, and empty for a certificate that has none. The pool also lists each intermediate it issued, by this serial. |
 | `proxy intermediate renewal serial=<hex> at=<time>` | At INFO, on a pod on a pool, right after each `proxy intermediate` line of an intermediate it takes: the moment it will ask for the next, while it holds the intermediate of this serial. That is `renew_before` before that intermediate's end (2 days), or 5 minutes after the pod took it where that is later. `at` is in UTC, RFC 3339, with a fraction of a second where the moment has one. |
@@ -2677,7 +2873,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker metrics listening addr=<host:port>` | After `broker listening`, after `airlock proxy listening` where the deployment has an airlock, and after `broker edge listening` where it has an edge: the metrics port is bound at this address ([Metrics](#metrics)). A pod that cannot bind it does not start, and logs `broker: fatal` naming the address. |
 | `session account pairs state=on pairs=<pairs>` / `session account pairs state=off detail=…` | At INFO, at startup, after `broker metrics listening` and before the broker serves its first request: `state=on` names each pair `BROKER_SESSION_ACCOUNT_PAIRS` gives, as `<account>=<account>` in the setting's order, joined by one space, and `state=off` says the setting is unset, so an account is refused a session name another account holds. |
 | `session handovers state=on sessions=<sessions>` / `session handovers state=off detail=…` | At INFO, at startup, beside `session account pairs` and before the broker serves its first request. `state=on` lists the session names from `BROKER_SESSION_HANDOVERS` in declaration order, joined by one space. With no declarations, `state=off` has `detail="BROKER_SESSION_HANDOVERS declares no handover. Fixed-name and account-pair rules are unchanged"`. |
-| `broker: fatal error=…` | Startup refused; the error names the variable or dependency. The process exits 1. |
+| `broker: fatal error=…` | Startup refused; the error names the variable or dependency, or a migration the database lacks (`missing required migration <id> (<file>): run envoy-broker migrate before serving`) or records incompatibly (`serving refused incompatible migrations: …`). The process exits 1. |
 | `agent secret policy refused name=<secret's name in the store> reason=<reason> owner=<owner tag> first_load=<true or false>` | At ERROR, when a secret becomes one the broker refuses to serve, and when it is refused for another reason than before, with `was=<the reason before>`: one line at the change, not one for each read of the store. A pod's first load writes one for each secret it refuses, each with `first_load=true`. A load or a reread that finds a secret refused for the reason it had writes nothing, and `broker_unservable_secrets` ([Metrics](#metrics)) holds every secret refused now. `name` is the secret's whole name in the store, such as `production/agent-secrets/deel-api-key`, or `profile:<NAME>` for a profile of the profiles file that the broker refuses against its source. `owner` is its owner tag (a profile's is its source's), and empty for `owner-tag-missing` and `owner-tag-malformed`. A refusal of the profiles file's ends with `detail=<what fails>`: the source and its own reason, the account or scope a block names that the source does not, the looser tier, requester or `maxGrant`. Reasons include `owner-tag-missing`, `owner-tag-malformed` (among others, a `group:` owner whose address is no lowercase email), `tier-tag-missing`, `tier-tag-malformed`, `name-malformed` (a store id that gives no name, or an uppercase name with `BROKER_UPPERCASE_NAMES=off`), `name-kind-mismatch` (a dotted secret whose first label is not the kind its `proxy` tag names, or a dotted profile whose first label is not the kind its source's `proxy` tag or its own `proxy` string names), `namespace-owner-mismatch` (a secret or profile in an undeclared namespace whose owner is a person whose email's local part is not that namespace), `namespace-undeclared` (the same, with an owner that is no person: `shared`, a service or a `group:` owner), `name-is-access-word` (a stored secret or a file profile whose dotted name has `github` as its first label, three or more labels and one of the five access words as its last), `service-owner-human-tier`, `not-on-agent-secrets-key`, `no-current-value`, `type-unknown`, `github-owners-missing`, `github-owners-malformed`, `requesters-malformed` (a `requesters` list holding a comma, naming nobody, carrying an email with a capital letter, holding a `group:` entry whose address is no lowercase email, or naming a service the deployment does not register), `type-human-tier` (an `anthropic-federation` secret that is not human tier), `max-grant-required` (an `admin` secret, or a `google-service-account` or `anthropic-federation` one, with no `max-grant` or one longer than an hour), `requesters-not-owner` (a `google-service-account` or `anthropic-federation` secret whose `requesters` do not name its owner once, a person or a group, and no other person or group, or that lists a service it may not: any service at agent tier, and any service at all on a secret `BROKER_SERVICE_ACCOUNT_SECRETS` binds to a `dev-<name>` account), `admin-malformed` (an `admin` tag set to anything but `true`), `admin-tier` (an `admin` secret that is not human tier), `admin-requesters` (an `admin` secret with no `requesters` list), `scopes-malformed` (a `scopes` list holding a comma, naming no scope, naming one twice, or holding an entry that is no scope name, a whole `https://www.googleapis.com/auth/…` URL among them), `scopes-type` (a `scopes` tag on a secret that is not a `google-service-account` one), `project-tag-misspelled` (a tag key that differs from `dispatch-project` or `project-channels` only in case or in its separators, such as `Dispatch-Project`, `dispatch_project` or `PROJECT-CHANNELS`, which the broker would otherwise read as no project tag at all), `project-malformed` (a `dispatch-project` tag that is not one Dispatch project key), `project-unchecked` (a `dispatch-project` tag on a broker with no `BROKER_PROJECT_ACCESS_URL`), `project-channels-malformed` (a `project-channels` tag set to anything but `slack`), `max-grant-malformed`, `default-grant-malformed` and `value-malformed` (a `github-app`, `github-installations`, `google-login`, `google-service-account`, `azure-login` or `anthropic-federation` secret whose stored value that type's minter could not mint from, among them a `github-installations` value of a `shapeVersion` other than 1 or of none: [the value read](#the-value-read)); of the airlock's kinds, `proxy-kind-unknown` (a `proxy` tag that names no kind of the profiles file; the detail names the tag's value), `proxy-way-not-in-kind` (the way the secret's type takes, `swap`, `mint`, `sign` or `exchange`, is not one of its kind's `ways`; the detail names both), `proxy-max-grant-above-kind` (a secret of a kind with a `max_grant` that sets no `max-grant`, or one above the kind's; the detail names both), `proxy-kind-conflict` (a profile whose `proxy` string names another kind than its source's `proxy` tag), `proxy-narrowed-malformed` (a `proxy-narrowed` tag set to anything but `true`), `proxy-narrowed-profiles` (a secret tagged `proxy-narrowed=true` that no profile names, whose one profile has no `allow`, or that more than one profile names; the secret and each such profile are refused); and, of the profiles file, `profile-source-missing` (the profile's source is no secret the broker serves: absent, refused, waiting for its value, or itself a profile), `profile-name-taken` (the profile's name is a stored secret's other than its source, and that stored secret carries no `superseded-by` tag whose value is exactly the profile's source; that stored secret is refused by its own name too. With such a tag the profile is served by the name and the stored secret is not), `profile-block-mismatch` (a `github` or `google` block that does not fit the source's type, `github-owners` or `scopes`, a `github` or `google` block behind a kind whose `ways` hold no `mint`, a `github.value` of `app` on a source that is no `github-app` secret, or a `github-app` or `github-installations` source's profile with no `github` block), `profile-looser` (agent tier on a human-tier source, a requester the source's `requesters` does not name, or a `maxGrant` above the source's `max-grant`), `profile-source-not-proxied` (a profile whose source is a stored token, a `google-login`, an `azure-login` or an `anthropic-federation` secret with no `proxy` tag and no `proxy` string; the source is refused by its own name too. A profile whose `github.value` is `app` and that is behind no kind is refused the same, and its source is not, since only the proxy puts the App's JSON Web Token into a call), `profile-allow-not-narrowed` (a profile with an `allow` of its own whose source carries no `proxy-narrowed=true` tag), `profile-allow-outside-kind` (a row of a profile's `allow` that no row of its kind's `allow` covers; the detail names the row), `profile-allow-host` (a row of a profile's `allow` naming a host its kind does not bind), `github-app-by-name` (a `github-app` secret that no profile names and that has no access words, which the broker refuses by its own name, or a file profile named as a dotted App's own name) and `github-installations-no-profile` (the same of a `github-installations` secret). A dotted App that serves its access words is refused by its own name only when someone asks for it: the request answers `PROFILE_REFUSED` with `github-app-by-name`, and the broker writes no `agent secret policy refused` line for it and counts it in no `broker_unservable_secrets` series. A profile is held to the tag rules on its own tags over its source's, so a profile of an `admin` source can be refused `admin-tier`, and an agent-tier profile of an `anthropic-federation` source `type-human-tier`. Every secret behind a kind whose `max_grant` is set needs a `max-grant` tag no longer than it, or it is refused `proxy-max-grant-above-kind`: before a deployment adds a `max_grant` to a kind, it gives each secret of that kind such a tag (`agent-secrets secret retag NAME --max-grant <duration>`). |
 | `broker: profiles applied served=<count> refused=<count> file_digest=<SHA-256 of the file>` | At INFO, once for each broker process, at its first load: how many of the profiles file's entries the broker serves and how many it refuses, each refused one beside it as an `agent secret policy refused` line named `profile:<NAME>`, and the SHA-256 of the file it read (empty when `BROKER_PROFILES_FILE` names none). A pod that wrote it read its profiles; one that did not has not loaded its policy. |
 | `broker: answered the github_app field of an earlier agent-secrets at=<request or release> name=<stored secret> profile=<profile served> request=… state=… grant=… enrollment=… kind=… person=… service=… claimed_service=… owner=… repositories=[…] read_only=<true or false>` | At INFO, once for each request and each release that answered the `github_app` field of an `agent-secrets` of a release before `--target` ([Earlier clients' github_app field](#earlier-clients-github_app-field)). A release line names the grant and no request or state. `service` is the service the requester asked as, which the policy decided under, and `claimed_service` the service its launcher's login claims; the two differ for a pod a login enrolled under a `BROKER_SERVICE_ENROLLERS` pair, and `service` is empty where the account proves no service. When none has been written for long enough that no released client still runs, set `BROKER_GITHUB_APP_FIELD=off`. |
@@ -3271,10 +3467,13 @@ own listing.
 | `broker_mint_attempts_total` | counter | `type`, `outcome`, `attempt` | Each attempt of each call a minter makes to GitHub or Google ([the mint retry](#the-mint-retry)). `type` is the secret's type. `outcome` is `ok`, `upstream` (an answer of 500 or above, a `408`, no answer, an answer it could not use, or no answer before the caller's deadline, such as the broker's bound on the request, [Request bounds](#request-bounds)), `rate_limited`, `refused` (a `4xx` that is no `408` and no rate limit) or `cancelled` (the caller went away). `attempt` is `1`, `2` or `3`. |
 | `broker_unservable_secrets` | gauge | `secret`, `reason`, `owner` | One series of value 1 for each secret the broker refuses to serve now. `secret` is the secret's whole name in the store, or `profile:<NAME>` for a refused profile, as the `agent secret policy refused` line names it, `reason` is that line's reason, and `owner` its owner tag, empty for `owner-tag-missing` and `owner-tag-malformed`. A secret that becomes servable, or leaves the store, is gone from the next scrape, and a reread of a name nobody created adds no series. Nor does a secret waiting for its value in the ten minutes after its creation (`agent secret policy waiting for a value`), which is no refusal, nor a source served only through its profiles. |
 | `broker_policy_store_reads_total` | counter | `read` | Each call the policy makes to the secret store, a failed one too: `list` for a load of the whole namespace, `describe` for one secret's reread, and `value` for one type secret's value ([the value read](#the-value-read)). It is how to see that this pod read the store: the broker logs no line for a load, or for a reread asked of this pod, whose secrets it serves. A reread another pod fanned out to this one writes `broker: reread a secret a peer fanned out` once it has run, whatever it found ([Health and logs](#health-and-logs)), and counts as a `describe` here as the pod's own rereads do. On Secret Manager each of them spends the project's read quota. A `list` is one `ListSecrets` for each page and one `GetSecretVersion` for each secret, and a `describe` is one `GetSecret` and one `GetSecretVersion`. A `value` is one `GetSecret`, or none when this pod read that secret in the 30 seconds before, and then the `AccessSecretVersion` that reads the value, which counts against Secret Manager's separate access quota. |
+| `broker_db_pool_max_connections` | gauge | `pool` | The most connections each of the broker's database pools may hold, read once at startup. `pool="request"` is the pool requests run on, which `pool_max_conns` in `BROKER_DATABASE_URL` sizes, and `pool="work"` is the work pool, four. The listener's connection and the hold read's pool are in neither ([Running more than one pod](#running-more-than-one-pod)). |
 | `broker_nats_callout_decisions_total` | counter | `kind`, `outcome`, `reason` | Each NATS connection the auth service answered, where the broker runs it. `kind` is the credential the connection presented: `session`, `service` or `none`. `outcome` is `admitted` or `refused`, and `reason` is a refusal's one fixed word (empty when admitted), such as `waiting_bound` for one refused at once because the replica already held 1024 requests waiting for a decision, or `hold_unknown` for a client other than the operator refused while the NATS writer hold's row cannot be read (`BROKER_NATS_HOLD_READ` true only). |
 | `broker_nats_callout_seconds` | histogram | | How long the auth service took to answer one connection, from the request reaching the replica. Its buckets straddle the decision's 1.5-second budget and the two seconds the hub waits for an answer. |
 | `broker_nats_callout_dropped_total` | counter | `reason` | Each authorization request the auth service answered not at all; the hub refuses that client at its own timeout. `reason` is `past_bounds` (the replica already held 1024 requests waiting and 1024 being refused), `hub_gave_up` (the hub had stopped waiting for the answer, read from the hub's own clock, so no skew between the broker's clock and the hub's counts here), `unopened` (not sealed to the service's curve key), `not_a_request`, or `pending_limit` (dropped by the NATS client on arrival, past the subscription's pending limits). The count moves every second whether or not the log takes writes. The broker logs the first drop in a minute, at WARN, `natscallout: dropped authorization requests unanswered` with each reason's count since the last such line and each reason's first drop (`<reason>_first`); a replica that stops logs what it counted since its last line. |
 | `broker_nats_callout_hold_unknown` | gauge | | 1 while the auth service's last reading of the NATS writer hold's row was unknown: no row, a row no key of `BROKER_NATS_HOLD_SIGNING_KEYS` signed, a gen below the one this replica already read, a phase outside `released`, `prepare` and `held`, or a failed read. Every client but the operator is then refused `hold_unknown`, so it alerts. 0 otherwise, and 0 on a broker whose `BROKER_NATS_HOLD_READ` is false, which reads no row. |
+| `cipher_grant_log_pages_building` | gauge | | The `GET /v1/grant-log` pages this pod builds now: 0 to its effective bound, currently candidate 1, or 3 in the separate guarded capacity tests. A page holds its place from before its read until its answer is written ([What to run](#what-to-run)). A page waiting for a place holds none and is not counted. |
+| `cipher_grant_log_pages_refused_total` | counter | | Each `GET /v1/grant-log` page refused `429 RATE_LIMITED` because every place of the pod's effective page bound stayed taken through the page's 2-second wait. `broker_answers_total` counts the same answer `rate_limited`. A page whose caller went away while it waited is not counted here: `broker_answers_total` counts it `cancelled`. |
 
 Each pod counts its own answers, attempts and reads, from zero at its start.
 [Run the broker locally](/legion/broker/guides/run-locally/#read-the-log-and-the-metrics) shows a
@@ -3356,13 +3555,17 @@ address answers on the pod alone), every five seconds with three failures before
 the `/livez` of `envoy-dispatch` and `envoy-listener`, which answer `204` reading nothing, this one
 reads the service's own heartbeat, which a decision that never ends stops.
 
-**One more Postgres connection per pod, on a session-mode path.** The fan-out below listens on a
+**More Postgres connections per pod, and a session-mode path.** The fan-out below listens on a
 connection of its own, held for as long as the process runs and outside whatever `pool_max_conns`
-sizes, since a `LISTEN` ends when a pooled connection is recycled. Count one extra connection per
-pod against the database's connection limit, and give the broker a session-mode path to Postgres:
-a transaction pooler (pgbouncer in transaction mode, RDS Proxy) hands each transaction whichever
-backend is free and carries no long-lived `LISTEN`. A pod that cannot hold the connection still
-boots and still serves; its listener redials for as long as it runs.
+sizes, since a `LISTEN` ends when a pooled connection is recycled. Each serving pod also opens a
+work pool of up to four connections, and, when the NATS auth service runs with
+`BROKER_NATS_HOLD_READ=true`, the hold read's pool of `BROKER_NATS_HOLD_POOL_SIZE` (default 2),
+neither of which `pool_max_conns` sizes. Count up to five connections per pod beyond
+`pool_max_conns`, and the hold read's on top, against the database's
+connection limit, and give the broker a session-mode path to Postgres: a transaction pooler
+(pgbouncer in transaction mode, RDS Proxy) hands each transaction whichever backend is free and
+carries no long-lived `LISTEN`. A pod that cannot hold the listener's connection still boots and
+still serves; its listener redials for as long as it runs.
 
 **A reread that reaches every pod, draining ones included.** `POST /v1/secrets/{name}/reread`
 rereads the secret on the pod the load balancer picked and then, once that pod has put the tags it
@@ -3423,14 +3626,14 @@ four.
 
 **A roll serves two generations of the broker on one database, so a schema change that one of
 them cannot read is staged over two releases.** The per-pod machine login is the current one.
-This release's migration adds the two indexes it needs and drops none, so the pods still running
-the previous image go on serving every token login and every machine token exchange through the
-index they resolve their own statement against; nothing has to be ordered or held, and a roll of
-this release is an ordinary roll. The release after it drops that index, and the per-pod login —
+This release's migration adds the two indexes it needs and drops none, so after `envoy-broker
+migrate` applies it, the pods still running the previous image go on serving every token login and
+every machine token exchange through the index they resolve their own statement against before the
+new image rolls. The release after it drops that index, and the per-pod login —
 a launcher credential for each pod of a ServiceAccount rather than one for the account — begins
 there. Each broker reads which of the two schemas it is on at every token login, so an image
 from either release serves either schema: a roll forward and a roll back both work, and a pod of
-this release goes on serving while the next release's pod migrates the database beneath it.
+this release goes on serving while `envoy-broker migrate` migrates the database for the next release.
 
 **Before you roll a broker, read the lease refusal.** A broker whose `BROKER_LEASE_SECONDS` is
 too short for its `BROKER_SWEEP_SECONDS` exits at boot instead of serving, and that rule is
@@ -3754,52 +3957,72 @@ the broker cannot take back a value it released.
 
 ## A migration recorded under another file
 
-The broker records each migration it applies in `broker_schema_migrations`: its version, the
-name and sha256 of the file the version first shipped with (the file itself, or for one that
-declares `-- replaces:` lines, the one its first line names), and the sha256 of the text it
-applied. At every start, before it applies anything, it compares each recorded version with the
-file of that version in its own image:
+`envoy-broker migrate` records each migration it applies in `broker_schema_migrations`: its
+version, the name and sha256 of the file the version first shipped with (the file itself, or for
+one that declares `-- replaces:` lines, the one its first line names), and the sha256 of the text
+it applied. Before it applies anything, `envoy-broker migrate` compares each recorded version with
+the file of that version in its own image, and so does every serving start, before it binds any
+port:
 
-- A version recorded with no name, as every one a broker before this check wrote, takes the
-  identity the broker records of the file, and the broker logs
+- A version recorded with no name, as every one a broker before this check wrote, is never
+  refused. `envoy-broker migrate` records the identity of the file in its row, and logs
   `pgmigrate: recorded the identity of a migration applied before the runners recorded identities`
-  for each. It is never refused. The first start of the release that brings the check writes one
-  such line for each migration, and refuses none.
+  for each. A serving start accepts the row and writes nothing to it.
 - A version recorded under a name and sha256 that is neither the file's own nor one its
-  `-- replaces: <name> sha256:<hex>` lines name stops the start.
+  `-- replaces: <name> sha256:<hex>` lines name stops `envoy-broker migrate` and the start.
 - A version whose applied text is neither the file's own text nor one its replaces lines name
-  stops the start too: the database ran an edit of the file this image does not hold, such as
+  stops them too: the database ran an edit of the file this image does not hold, such as
   another branch's.
 - A version no file of the image has is left as it is, as an image rolled back finds them.
 - Any other version passes and is left as it is, so a pod of the release that recorded it still
   starts beside this one and after a rollback.
 
-A start that stops applies nothing, logs `broker: fatal` and exits 1. On a database a broker
-before this check created, the start first adds the identity columns in a transaction of its own,
-and that catalog change stands even when the rows are then refused: the columns are nullable and
-the release before ignores them.
-
-The refusal names the version, what the database records and what the image's file is:
+A serving start also stops when a file of its image has a version the table does not record,
+whether that version is below a recorded one or above every recorded one. It names the first such
+file in version order, and the command that applies it:
 
 ```text
-migrations refused, none applied: version 32 is recorded as 0032_another_branch.up.sql sha256:<recorded>, and this build's file of version 32 is 0032_oauth_pod_sessions_binding.up.sql sha256:<file>: if this database ran another branch's or an earlier commit's migration, or an edited schema migration, reset it (drop it, create it empty and let the server migrate it); if the edit is intended (a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's header says and its tests show; otherwise a database that ran an edited schema migration is reset instead), add this line to 0032_oauth_pod_sessions_binding.up.sql, after the replaces lines it has (its first replaces line names the identity version 32 first shipped with): -- replaces: 0032_another_branch.up.sql sha256:<recorded>
+missing required migration 39 (0039_pod_session_registrars.up.sql): run envoy-broker migrate before serving
 ```
 
+A version table that does not exist, or that records nothing, stops the start at the image's first
+file: a serving start creates no table and migrates no database, an empty one included.
+
+A serving start that stops binds no port, writes nothing, logs `broker: fatal` and exits 1, and a
+run of `envoy-broker migrate` that stops applies nothing and exits 1. On a prepared database a broker
+before this check created, `envoy-broker migrate` first adds the identity columns in a
+transaction of its own, and that catalog change stands even when the rows are then refused: the
+columns are nullable and the release before ignores them. A serving start adds no column: it
+reads each row of such a table as one that records no name.
+Migration bootstrap refusals occur before even that version-table change.
+
+The refusal names the version, what the database records and what the image's file is.
+`envoy-broker migrate` prints it after `migrate: migrations refused, none applied:`, and a
+serving start's `broker: fatal` line carries it after `serving refused incompatible migrations:`:
+
+```text
+migrate: migrations refused, none applied: version 32 is recorded as 0032_another_branch.up.sql sha256:<recorded>, and this build's file of version 32 is 0032_oauth_pod_sessions_binding.up.sql sha256:<file>: if this database ran another branch's or an earlier commit's migration, or an edited schema migration, reset it (drop it, create it empty and let the server migrate it); if the edit is intended (a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's header says and its tests show; otherwise a database that ran an edited schema migration is reset instead), add this line to 0032_oauth_pod_sessions_binding.up.sql, after the replaces lines it has (its first replaces line names the identity version 32 first shipped with): -- replaces: 0032_another_branch.up.sql sha256:<recorded>
+```
+
+The words are those of the runner the broker shares with Dispatch, whose server migrates at boot:
+for the broker, "let the server migrate it" means to prepare the fixed roles and ownership, then run
+`envoy-broker migrate` with the migration LOGIN on the empty database before a broker serves it.
 A refusal of the applied text says so instead (`the text applied under it has sha256 …`), and
-offers the lines that would accept that text. A lock timeout, or a failed read or write of the
-table, reads `read or record what broker_schema_migrations records, none applied: …`, and is no
-reason to reset anything.
+offers the lines that would accept that text. In `envoy-broker migrate`, a lock timeout, or a failed
+read or write of the table, reads `read or record what broker_schema_migrations records, none applied:
+…`, and is no reason to reset anything.
 
 What you do depends on how the database came to hold another file:
 
 - **It ran another branch's or an earlier commit's migration, or an edit of one** (a development,
   test or preview database): its schema is not the one this image's files make. Reset it: drop
-  the database, create it empty, and start the broker, which migrates it from the first file.
+  the database, create it empty, and run `envoy-broker migrate`, which migrates it from the first
+  file, before the broker serves it.
   This includes a fresh preview or development database that a newer image created and an older
   image then starts on: the older image refuses it, and you reset it. It includes too a
-  development or preview database whose rows recorded no name when a branch's image first started
-  on it under this check, where that branch edits a migration in place and its file does not yet
-  declare the main branch's identity of it in a replaces line: that start recorded the branch's
+  development or preview database whose rows recorded no name when a branch's image first migrated
+  it under this check, where that branch edits a migration in place and its file does not yet
+  declare the main branch's identity of it in a replaces line: that run recorded the branch's
   own identity, not the main branch's, and the main branch's image refuses it. A branch whose
   edited file already declares the main branch's identity, as the pre-merge check requires,
   records that identity, and the main branch's image starts on it. Never reset the production
@@ -3807,49 +4030,56 @@ What you do depends on how the database came to hold another file:
 - **The file was edited or renamed on purpose**, and the database already holds the schema it
   means: add the line the refusal names, alone on a line of its own and outside every quoted
   string or function body, to the file, after the replaces lines it has, and ship it. The next
-  start accepts the row as it is. The first replaces line names the identity the version first
-  shipped with; a later edit of the same file keeps every replaces line it has, in their order,
-  and adds one after them naming the edit before it, its file name and checksum. The line names a
-  file of the same version and 64 lower-case hex digits; a line that begins `-- replaces:` and is
-  written any other way, or that sits inside a quoted string or a function body, stops every start,
-  naming the file and the line. A pull request that edits a migration main already holds without
-  such lines, or whose lines do not begin with main's file's lines, in their order, then the one
-  naming main's file itself, fails CI's `envoy-go-build` job before it merges.
+  `envoy-broker migrate` and the next start accept the row as it is. The first replaces line
+  names the identity the version first shipped with; a later edit of the same file keeps every
+  replaces line it has, in their order, and adds one after them naming the edit before it, its
+  file name and checksum. The line names a file of the same version and 64 lower-case hex digits;
+  a line that begins `-- replaces:` and is written any other way, or that sits inside a quoted
+  string or a function body, stops every start and every `envoy-broker migrate`, naming the file
+  and the line. A pull request that edits a migration main already holds without such lines, or
+  whose lines do not begin with main's file's lines, in their order, then the one naming main's
+  file itself, fails CI's `envoy-go-build` job before it merges.
 
 An image cannot accept a text it has never seen, so it refuses a database whose migration a later
 image applied from an edited text: one that an image with the edit created from empty, and a
 production database rolled back by hand to an image it never ran, one older than the image that
 first applied a migration it holds. Roll back only to an image the database ran, as a Deployment
 rollout undo to the revision that was serving does. An image starts on a database a later image
-only filled, and an edited text a database ran before this check is not detected: the first start
-records its own file.
+only filled, and an edited text a database ran before this check is not detected: the first
+`envoy-broker migrate` of an image with the check records its own file.
 
-A start fills the rows that record no name as it judges them. `envoy-broker versions` makes the
-same judgment without changing the database, against the files of the image it runs: it reads the
-broker's settings, signs in to the database with the broker's login, and reads the version table
-in a read-only transaction. Run the image you are about to roll out, before you roll it out, in a
+`envoy-broker migrate` fills the rows that record no name as it judges them, and a serving start
+leaves them unfilled. `envoy-broker versions` makes the judgment of `envoy-broker migrate`
+without changing the database, against the files of the image it runs: it reads the broker's
+settings, signs in to the database with the broker's login, and reads the version table in a
+read-only transaction. Run the image you are about to roll out, before you roll it out, in a
 one-off process of that image with the serving broker's settings
 ([Running a subcommand](#running-a-subcommand)). An exec into a broker pod,
 `kubectl -n <namespace> exec <broker pod> -- envoy-broker versions`, judges the image already
 serving.
 
-It prints what the next start would do with each version, and exits 1 when a version would be
-refused or has no file in that release, or when the table records nothing, which it prints as
-`NOTHING CHECKED`: a check of the wrong database must not read as a clean one.
+It prints what that image's `envoy-broker migrate` would do with each version (its lines call
+that run "the next boot", in the words of the runner the broker shares with Dispatch), and exits 1
+when a version would be refused or has no file in that release, or when the table records
+nothing, which it prints as `NOTHING CHECKED`: a check of the wrong database must not read as a
+clean one. A serving start of that image accepts a version with no file. `versions` exits 0 while
+migrations of its image are still pending, and lists them: a serving start of that image refuses
+the database until `envoy-broker migrate` has applied them.
 
 ## The audit record
 
 Requests, records, decisions and the audit trail live in the broker's Postgres database
-([Concepts](/legion/broker/concepts/#the-audit-record) explains them). The `audit` table is only
-appended to (migration `0054_audit_append_only`): the database refuses every `UPDATE`, `DELETE`
-and `TRUNCATE` of it with SQLSTATE `23514` from every role that neither owns the table nor is a
-superuser, and from the owner, the broker's own login, while the trigger stands. The trigger
-stops row changes, not the table's owner or a superuser: either can still change or remove rows
-by DDL (disable or drop the trigger, rewrite a column with `ALTER TABLE … ALTER COLUMN … TYPE …
-USING`, rename or drop the table), and a superuser can skip the trigger with
-`session_replication_role = replica`. No code of the broker does any of these. Every member of
-the owner's role holds the same powers, so a deployment that grants the broker's login to another
-login gives that login them too. To read the latest events:
+([Concepts](/legion/broker/concepts/#the-audit-record) explains them).
+Serving has only INSERT and SELECT on `audit`: UPDATE, DELETE, TRUNCATE, ALTER TABLE, DROP TRIGGER
+and DISABLE TRIGGER fail with SQLSTATE `42501`.
+The append-only trigger remains an independent boundary: with administrative privileges that
+reach the trigger, row UPDATE, DELETE and TRUNCATE fail with SQLSTATE `23514` while it stands.
+`cipher_migrate`, not the serving LOGIN, owns the table and trigger function.
+The owner or an administrator can still change the schema, and a superuser can bypass triggers
+with `session_replication_role=replica`; therefore serving has no membership or recovery path to
+those authorities, and its startup check refuses one.
+No serving code changes or disables the trigger.
+To read the latest events:
 
 ```sql
 select at, kind, actor, enrollment_id, request_id, grant_id, detail

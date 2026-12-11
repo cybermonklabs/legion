@@ -1,0 +1,32 @@
+# check: bootstrap
+# must fail: census-placement
+# must pass: bootstrap-refusals
+# must pass: fixed-role-validation
+# must pass: prepared-migrate
+# must pass: storetest-bootstrap
+# must pass: fresh-bootstrap-smoke
+# must pass: dev-launcher
+# must pass: history-repair
+# must pass: mark-composition
+# Direct CheckDatabaseRights remains unchanged; remove only production wiring.
+--- a/packages/envoy/internal/cipher/store/roles_bootstrap.go
++++ b/packages/envoy/internal/cipher/store/roles_bootstrap.go
+@@ -128,11 +128,4 @@
+ 	}
+-	guard := rightsGuard{policy}
+ 	if err := checkRightsBoundary(ctx, tx, schema, policy, false); err != nil {
+ 		return err
+-	}
+-	if err := guard.check(ctx, tx, schema, false); err != nil {
+-		if errors.Is(err, ErrMigrationBootstrap) {
+-			return err
+-		}
+-		return migrationBootstrapError("%s", err)
+ 	}
+--- a/packages/envoy/internal/cipher/store/store.go
++++ b/packages/envoy/internal/cipher/store/store.go
+@@ -256,3 +256,3 @@
+ 	}
+-	return s.migrate(ctx, migrationFiles, &rightsGuard{policy})
++	return s.migrate(ctx, migrationFiles, nil)
+ }

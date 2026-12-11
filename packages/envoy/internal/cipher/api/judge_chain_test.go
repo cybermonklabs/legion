@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 // judgedSeconds is the seconds DEEL_API_KEY's judge tag on this server gives the model judge: well
@@ -51,7 +52,7 @@ func grantOfJudgedRecord(t *testing.T, ts *testServer, enrollmentID string, sess
 	}
 	ts.decide(t, testApprover, *created.RecordID, true)
 
-	if _, err := ts.Store.Pool.Exec(t.Context(),
+	if _, err := storetest.AdminPool(t, ts.Store.Pool).Exec(t.Context(),
 		`update credential_request_events set actor=$1, login=null where record_id=$2 and event='approved'`,
 		record.JudgeActor(judgedModel), *created.RecordID); err != nil {
 		t.Fatalf("rewrite the decision as the judge's: %v", err)

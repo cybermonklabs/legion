@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -499,7 +500,7 @@ func TestTheJudgesRefusalReadsNothingOfDispatch(t *testing.T) {
 			m, req := held(t, c.reason)
 			dispatch := answerFrom(t, m, dispatchRows(publicTeam))
 			dispatch.SetDown(c.down)
-			dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, why)
+			dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "deny"}, why)
 			if err != nil || dec.State != "denied" {
 				t.Fatalf("DenyJudged = %+v, %v; want the request denied", dec, err)
 			}
@@ -511,7 +512,7 @@ func TestTheJudgesRefusalReadsNothingOfDispatch(t *testing.T) {
 	t.Run("the judge's grant of a private project's request (control)", func(t *testing.T) {
 		m, req := held(t, "PRIV-12: rotate the deploy key")
 		answerFrom(t, m, dispatchRows(publicTeam))
-		dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+		dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"})
 		if !errors.Is(err, record.ErrNotApprover) {
 			t.Fatalf("ApplyJudgeDecision = %+v, %v; want record.ErrNotApprover", dec, err)
 		}

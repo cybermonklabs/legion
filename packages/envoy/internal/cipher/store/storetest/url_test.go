@@ -44,17 +44,15 @@ func TestATemplateServerURLThatDoesNotParseIsNeverPrinted(t *testing.T) {
 // DatabaseURLEnv. The lock its first row holds is the one every broker test binary on a shared
 // server takes to build its template, so on the DatabaseURLEnv server that row would hold up every
 // other binary's build while it held the lock, and another binary's build would hold up this
-// test's builders. Each builder connects as a login of its own (newLogin), whose template is not on
-// the server, so it reaches the lock: a builder finding its template there would return before it
-// took the lock (template), and a login's template is there once a builder of that login has run,
-// so the second of two rows that shared a login would find it.
+// test's builders. Each builder connects as an administrator LOGIN of its own
+// (newBootstrapLogin). Both builders take the same server-wide lock.
 func TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	server := ownServer(t)
 	builder := func(t *testing.T) (string, string) {
 		t.Helper()
-		login := newLogin(t, server, "broker_lock_test")
+		login := newBootstrapLogin(t, server, "broker_lock_test")
 		app, err := testdb.NewDatabaseName("broker_lock_test")
 		if err != nil {
 			t.Fatal(err)
@@ -134,7 +132,8 @@ func TestEachURLIsAMigratedDatabaseOfItsOwn(t *testing.T) {
 	}
 	var first string
 	t.Run("first", func(t *testing.T) {
-		conn := connect(t, URL(t))
+		dsn := URL(t)
+		conn := connect(t, dsn)
 		var recorded int
 		if err := conn.QueryRow(ctx, "select count(*) from broker_schema_migrations").Scan(&recorded); err != nil {
 			t.Fatalf("read the copy's applied migrations: %v", err)
@@ -145,7 +144,7 @@ func TestEachURLIsAMigratedDatabaseOfItsOwn(t *testing.T) {
 		if err := conn.QueryRow(ctx, "select current_database()").Scan(&first); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := conn.Exec(ctx, "create table storetest_probe (x int)"); err != nil {
+		if _, err := connect(t, AdminURL(t, dsn)).Exec(ctx, "create table storetest_probe (x int)"); err != nil {
 			t.Fatal(err)
 		}
 		other := connect(t, URL(t))

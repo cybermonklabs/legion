@@ -33,6 +33,17 @@ import (
 // and mounts a real broker that answers its public healthz route.
 func TestNewRigConnectsAndServesHealthz(t *testing.T) {
 	rig := NewRig(t)
+	var servingDatabase, servingLogin, adminDatabase, adminLogin string
+	if err := rig.Store.Pool.QueryRow(t.Context(), `select current_database(), current_user`).Scan(&servingDatabase, &servingLogin); err != nil {
+		t.Fatalf("read the serving connection's identity: %v", err)
+	}
+	if err := rig.Admin.QueryRow(t.Context(), `select current_database(), current_user`).Scan(&adminDatabase, &adminLogin); err != nil {
+		t.Fatalf("read the administrator connection's identity: %v", err)
+	}
+	if servingDatabase != adminDatabase || servingLogin == adminLogin {
+		t.Fatalf("serving uses %s as %s and administrator uses %s as %s; want separate logins on one database",
+			servingDatabase, servingLogin, adminDatabase, adminLogin)
+	}
 	status, body := rig.Req(t, http.MethodGet, "/healthz", nil, nil)
 	if status != http.StatusOK {
 		t.Fatalf("GET /healthz = %d, want 200: %s", status, body)

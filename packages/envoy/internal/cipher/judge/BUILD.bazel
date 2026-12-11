@@ -12,6 +12,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/internal/cipher/audit",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/record",
@@ -32,12 +33,14 @@ go_test(
         "model_order_test.go",
         "model_token_test.go",
         "private_project_test.go",
+        "requests_interface_test.go",
         "spec_test.go",
         "standin_test.go",
     ],
     embed = [":judge"],
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/internal/cipher/audit",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
         "//packages/envoy/internal/cipher/projectaccess",

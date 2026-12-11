@@ -1,6 +1,7 @@
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import {
   closeSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -317,7 +318,7 @@ export function useCIResultsStackDirectory(): string {
   return temporaryDirectory("ci-results-stack", { removeInBackground: true });
 }
 
-// The broker migrates a database of its own as it boots, after a cold build of four commands.
+// Each broker checks the explicitly migrated database before it binds its ports.
 const BROKER_READY: ReadyBudget = { timeoutMs: 120_000, tailLines: 20 };
 // dev-proxy-stands binds its sockets and writes its report before anything else.
 const FRONT_READY: ReadyBudget = { timeoutMs: 30_000, tailLines: 20 };
@@ -446,21 +447,75 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
   databaseUrl.pathname = `/${database}`;
   let brokerDatabase: SQL | undefined;
   let issuer: Subprocess | undefined;
+  let migration: Subprocess | undefined;
+  let preparation: Subprocess | undefined;
+  let rolesDirectory: string | undefined;
   const fronts: Subprocess[] = [];
   const brokers: Subprocess[] = [];
   let dispatch: DispatchStack | undefined;
   let created = false;
   const stop = async (): Promise<void> => {
-    // Dispatch reads the brokers through the API front, and the brokers read the issuer and the
-    // stand-in.
-    await dispatch?.stop();
-    for (const broker of brokers) await stopProcess(broker, "SIGTERM");
-    for (const front of fronts) await stopProcess(front, "SIGTERM");
-    if (issuer !== undefined) await stopProcess(issuer, "SIGTERM");
-    await github.stop();
-    await brokerDatabase?.close();
-    if (created) await admin.unsafe(`drop database if exists ${database} with (force)`);
-    await admin.close();
+    // Each stage runs even when an earlier one threw, so a failed stop never skips the LOGIN
+    // cleanup, the capability files' removal or the drop; the first failure is thrown at the end.
+    const stages: (() => unknown)[] = [
+      // Stop every database user before removing this fixture's unique LOGINs.
+      () => dispatch?.stop(),
+      ...brokers.map((broker) => () => stopProcess(broker, "SIGTERM")),
+      async () => {
+        if (migration !== undefined) await stopProcess(migration, "SIGTERM");
+      },
+      async () => {
+        if (preparation !== undefined) await stopProcess(preparation, "SIGTERM");
+      },
+      ...fronts.map((front) => () => stopProcess(front, "SIGTERM")),
+      async () => {
+        if (issuer !== undefined) await stopProcess(issuer, "SIGTERM");
+      },
+      () => github.stop(),
+      () => brokerDatabase?.close(),
+      async () => {
+        // The bootstrap leaves cleanup.sql only where its LOGINs were committed.
+        if (rolesDirectory === undefined) return;
+        const cleanupSql = path.join(rolesDirectory, "capabilities/cleanup.sql");
+        if (!existsSync(cleanupSql)) return;
+        const cleanup = spawnLogged(
+          [
+            "bash",
+            "-c",
+            '. "$1"; pg_url_run "$CIPHER_FIXTURE_ADMIN_URL" psql -X -q -v ON_ERROR_STOP=1 -f "$2"',
+            "cipher-fixture-cleanup",
+            path.join(ENVOY_MODULE, "scripts/lib/pg-url.sh"),
+            cleanupSql,
+          ],
+          { PATH: SHELL_PATH, CIPHER_FIXTURE_ADMIN_URL: databaseUrl.toString() },
+          path.join(work, "database-cleanup.log")
+        );
+        if ((await cleanup.exited) !== 0) {
+          throw new Error("CI results database LOGIN cleanup failed (see database-cleanup.log)");
+        }
+      },
+      // Capability files are not retained with diagnostic logs, even on SQL failure.
+      () => {
+        if (rolesDirectory !== undefined) rmSync(rolesDirectory, { recursive: true, force: true });
+      },
+      async () => {
+        if (created) await admin.unsafe(`drop database if exists ${database} with (force)`);
+      },
+      () => admin.close(),
+    ];
+    let failed = false;
+    let failure: unknown;
+    for (const stage of stages) {
+      try {
+        await stage();
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          failure = error;
+        }
+      }
+    }
+    if (failed) throw failure;
   };
   try {
     const bin = path.join(work, "bin");
@@ -544,8 +599,45 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     const proxyFront = await startFront("proxy");
     const brokerUrl = `http://${apiFront.address}`;
 
-    await admin.unsafe(`create database ${database} strategy file_copy`);
+    // From template0: an extension the server's template1 carries would refuse the roles
+    // bootstrap's fresh public schema.
+    await admin.unsafe(`create database ${database} template template0 strategy file_copy`);
     created = true;
+
+    // Offline inventory and administrator preparation survive omit-migrate controls.
+    rolesDirectory = mkdtempSync(path.join(work, "cipher-roles-"));
+    const capabilities = path.join(rolesDirectory, "capabilities");
+    mkdirSync(capabilities, { mode: 0o700 });
+    const inventory = path.join(rolesDirectory, "rights.json");
+    writeFileSync(inventory, "", { mode: 0o600 });
+    preparation = spawnLogged(
+      [path.join(bin, "cipherd"), "database-rights"],
+      { PATH: SHELL_PATH },
+      path.join(work, "database-rights.log"),
+      inventory
+    );
+    if ((await preparation.exited) !== 0) {
+      throw new Error("CI results database-rights failed (see database-rights.log)");
+    }
+    preparation = spawnLogged(
+      [
+        "bash",
+        path.join(ENVOY_MODULE, "scripts/bootstrap-cipher-roles-fixture.sh"),
+        "--admin-dsn-env",
+        "CIPHER_FIXTURE_ADMIN_URL",
+        "--inventory",
+        inventory,
+        "--out",
+        capabilities,
+      ],
+      { PATH: SHELL_PATH, CIPHER_FIXTURE_ADMIN_URL: databaseUrl.toString() },
+      path.join(work, "database-bootstrap.log")
+    );
+    if ((await preparation.exited) !== 0) {
+      throw new Error("CI results database bootstrap failed (see database-bootstrap.log)");
+    }
+    const migrationUrl = readFileSync(path.join(capabilities, "migration-url"), "utf8").trimEnd();
+    const servingUrl = readFileSync(path.join(capabilities, "serving-url"), "utf8").trimEnd();
 
     // Dispatch first, on a port of its own: each broker's private destination is that port.
     const dispatchWork = path.join(work, "dispatch");
@@ -598,7 +690,8 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     const brokerEnv: Record<string, string> = {
       PATH: SHELL_PATH,
       HOME: work,
-      BROKER_DATABASE_URL: databaseUrl.toString(),
+      BROKER_DATABASE_URL: servingUrl,
+      BROKER_DATABASE_SERVING_ROLE: "cipher_serving",
       BROKER_LISTEN_ADDR: "127.0.0.1:0",
       BROKER_PUBLIC_URL: brokerUrl,
       BROKER_METRICS_LISTEN_ADDR: "127.0.0.1:0",
@@ -630,6 +723,18 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         ? {}
         : { BROKER_RESULT_GRANT_TEST_SECONDS: String(options.grantSeconds) }),
     };
+    migration = spawnLogged(
+      [path.join(bin, "cipherd"), "migrate"],
+      { PATH: SHELL_PATH, HOME: work, BROKER_DATABASE_URL: migrationUrl },
+      path.join(work, "migrate.log")
+    );
+    const migrationExit = await migration.exited;
+    if (migrationExit !== 0) {
+      // Database diagnostics can quote credentials. Keep them in the log, not in the error.
+      throw new Error(
+        `CI results broker migration exited ${migrationExit}; no broker started (see migrate.log)`
+      );
+    }
     const brokerLogs: string[] = [];
     for (let n = 1; n <= BROKER_COUNT; n++) {
       const log = path.join(work, `broker${n}.log`);

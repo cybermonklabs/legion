@@ -1,0 +1,39 @@
+# check: c-reader-resources
+# must fail: no-source-during-output
+--- a/packages/envoy/internal/cipher/store/audit_projection.go
++++ b/packages/envoy/internal/cipher/store/audit_projection.go
+@@ -192,6 +192,13 @@
+ 	if err := ctx.Err(); err != nil {
+ 		return 0, false, err
+ 	}
++	// Fault: the previous fill's portal and transaction stay open across the caller's output.
++	if held := resourceHeldFill[p]; held != nil {
++		delete(resourceHeldFill, p)
++		if err := held.end(ctx, true); err != nil {
++			return 0, false, err
++		}
++	}
+ 	pool, err := p.store.WorkPool(ctx)
+ 	if err != nil {
+ 		return 0, false, err
+@@ -211,6 +218,10 @@
+ 			err = fmt.Errorf("%w: %w", err, cause)
+ 		}
+ 	}
++	if err == nil && !done {
++		resourceHeldFill[p] = f
++		return n, false, nil
++	}
+ 	endErr := f.end(ctx, err == nil)
+ 	p.statements += f.sent
+ 	if endErr != nil {
+@@ -222,6 +233,9 @@
+ 	return n, done, nil
+ }
+ 
++// resourceHeldFill is the fault's open fill for each projection.
++var resourceHeldFill = map[*AuditProjection]*projectionFill{}
++
+ // read opens the source operation and makes the fill's pure Window calls.
+ func (p *AuditProjection) read(ctx context.Context, f *projectionFill, dst []byte) (int, bool, error) {
+ 	if err := f.open(); err != nil {

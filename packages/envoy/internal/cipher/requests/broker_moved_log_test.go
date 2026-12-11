@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -271,11 +272,12 @@ func TestACreateWhoseCommitFailsLogsNoEnd(t *testing.T) {
 				}
 				moveSession(t, m, earlier, enr)
 			}
-			if _, err := m.Store.Pool.Exec(ctx, `create function refuse_the_commit() returns trigger language plpgsql as
+			admin := storetest.AdminPool(t, m.Store.Pool)
+			if _, err := admin.Exec(ctx, `create function refuse_the_commit() returns trigger language plpgsql as
 				$$ begin raise exception 'the test refuses this commit'; end $$`); err != nil {
 				t.Fatalf("create the refusing function: %v", err)
 			}
-			if _, err := m.Store.Pool.Exec(ctx, `create constraint trigger refuse_the_commit after insert on audit
+			if _, err := admin.Exec(ctx, `create constraint trigger refuse_the_commit after insert on audit
 				deferrable initially deferred for each row when (new.kind = 'request.cancelled')
 				execute function refuse_the_commit()`); err != nil {
 				t.Fatalf("create the deferred trigger: %v", err)

@@ -351,7 +351,7 @@ func (s *Server) exchangeToken(w http.ResponseWriter, info connInfo, r *http.Req
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(document)
-	s.log.Info(callMessage, s.callFields(answerOf(w).ID(), info.callFor(chosen), r, http.StatusOK, "")...)
+	s.logCall(callMessage, s.airlockCall(answerOf(w).ID(), info.callFor(chosen), r, http.StatusOK, ""))
 }
 
 // azureAccess is the real access token behind an azure-access slot: the one this pod holds for

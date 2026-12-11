@@ -1,0 +1,11 @@
+{
+  "command": [
+    "bash",
+    "-c",
+    "printf 5 > /proc/self/clear_refs; status=$?; printf \"reset=%s\\n\" \"$status\"; exit \"$status\""
+  ],
+  "at": "2026-12-07T00:16:41Z",
+  "exit": 1,
+  "sha256": "85deafebfdefc48923484f2b574be9a0622b3a3b652c54d4b65b4a6e3be7f9a8",
+  "file": "resources-clear-refs-gvisor.txt"
+}

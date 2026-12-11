@@ -196,13 +196,14 @@ func (h *heldRig) passThirtySeconds() {
 // takes reads and no writes: the gate cannot keep the next held answer Dispatch gives it.
 func (h *heldRig) refuseStandingWrites(t *testing.T) {
 	t.Helper()
+	admin := storetest.AdminPool(t, h.store.Pool)
 	for _, statement := range []string{
 		`create function refuse_person_standing_writes() returns trigger language plpgsql as $$
 			begin raise exception 'this row refuses every write to person_standing'; end $$`,
 		`create trigger person_standing_refused before insert or update on person_standing
 			for each row execute function refuse_person_standing_writes()`,
 	} {
-		if _, err := h.store.Pool.Exec(context.Background(), statement); err != nil {
+		if _, err := admin.Exec(context.Background(), statement); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -1,0 +1,15 @@
+# check: bootstrap
+# must fail: history-repair
+# must pass: bootstrap-refusals
+# must pass: fixed-role-validation
+# must pass: prepared-migrate
+# must pass: storetest-bootstrap
+# must pass: fresh-bootstrap-smoke
+# must pass: dev-launcher
+# must pass: mark-composition
+# must pass: census-placement
+--- a/packages/envoy/internal/cipher/store/migrations/20261208034000_database_rights.up.sql
++++ b/packages/envoy/internal/cipher/store/migrations/20261208034000_database_rights.up.sql
+@@ -1,2 +1,1 @@
+--- replaces: 20261208034000_database_rights.up.sql sha256:a874aa41e0556f770d2e2abc71a29d5e9454bf8a79d2813005977d7685c7a62a
+ -- Generated from roles_policy.json by roles_generate.py. Do not edit this snapshot.

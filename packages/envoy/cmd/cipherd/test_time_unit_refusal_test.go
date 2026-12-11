@@ -172,7 +172,7 @@ func brokerRefusesTheTestTimeUnit(t *testing.T, binary string) {
 // store over the store's own settings (refusalStoreEnv), and holds each start to its refusal
 // (assertBrokerRefusesRows). A registry that holds no store, or a store refusalStoreEnv gives no
 // settings, fails t.
-func brokerRefusesOnEveryStore(t *testing.T, binary, subtestPrefix string, rowsFor func(secretstore.Backend) []brokerRefusalRow) {
+func brokerRefusesOnEveryStore(t *testing.T, binary, subtestPrefix string, rowsFor func(secretstore.Backend) []brokerRefusalRow, observers ...func(brokerRefusalObservation)) {
 	t.Helper()
 	stores := backends.All()
 	if len(stores) == 0 {
@@ -186,7 +186,7 @@ func brokerRefusesOnEveryStore(t *testing.T, binary, subtestPrefix string, rowsF
 		rows := rowsFor(b)
 		t.Run(subtestPrefix+b.ID(), func(t *testing.T) {
 			t.Parallel()
-			assertBrokerRefusesRows(t, binary, b.Name(), storeEnv, rows)
+			assertBrokerRefusesRows(t, binary, b.Name(), storeEnv, rows, observers...)
 		})
 	}
 }
@@ -194,7 +194,7 @@ func brokerRefusesOnEveryStore(t *testing.T, binary, subtestPrefix string, rowsF
 // assertBrokerRefusesRows runs each row of rows against binary on storeName, failing t unless the
 // broker exits non-zero before reaching for its database or logging "broker listening", with output
 // naming every string in row.want.
-func assertBrokerRefusesRows(t *testing.T, binary, storeName string, storeEnv func(*testing.T) []string, rows []brokerRefusalRow) {
+func assertBrokerRefusesRows(t *testing.T, binary, storeName string, storeEnv func(*testing.T) []string, rows []brokerRefusalRow, observers ...func(brokerRefusalObservation)) {
 	t.Helper()
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -207,6 +207,7 @@ func assertBrokerRefusesRows(t *testing.T, binary, storeName string, storeEnv fu
 				"BROKER_SECRETS_STORE=" + storeName,
 				"BROKER_TEST_SECOND=",
 				"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=",
+				"BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND=",
 				"BROKER_PROJECT_ACCESS_URL=",
 				"BROKER_PROJECT_ACCESS_TOKEN_FILE=",
 				"KUBERNETES_SERVICE_HOST=",
@@ -224,11 +225,19 @@ func assertBrokerRefusesRows(t *testing.T, binary, storeName string, storeEnv fu
 			}
 			// main logs how it signs in to its database just before it opens it, and
 			// names a failure to open it "open the database": a refusal is before both.
-			if len(recordsWith(out, "database sign-in", nil)) != 0 || strings.Contains(out, "open the database") {
+			reachedDB := len(recordsWith(out, "database sign-in", nil)) != 0 || strings.Contains(out, "open the database")
+			listening := strings.Contains(out, "broker listening")
+			if reachedDB {
 				wrong = append(wrong, "it reached for its database, which the refusal must come before")
 			}
-			if strings.Contains(out, "broker listening") {
+			if listening {
 				wrong = append(wrong, `it logged "broker listening"`)
+			}
+			for _, observe := range observers {
+				observe(brokerRefusalObservation{
+					Row: row.name, Exit: exit, Refused: len(wrong) == 0,
+					Database: reachedDB, Listening: listening,
+				})
 			}
 			if len(wrong) > 0 {
 				t.Errorf("the broker on %s with %q exited %d, and %s; want a non-zero exit before it reaches for its database, its output naming each of %q. Its output:\n%s",
@@ -236,6 +245,16 @@ func assertBrokerRefusesRows(t *testing.T, binary, storeName string, storeEnv fu
 			}
 		})
 	}
+}
+
+// brokerRefusalObservation keeps causal startup evidence without the process's raw output.
+// A missing expected guard with no acceptance/database observation is an unrelated failure.
+type brokerRefusalObservation struct {
+	Row       string
+	Exit      int
+	Refused   bool
+	Database  bool
+	Listening bool
 }
 
 // startRefusedBroker starts binary in refusedBrokerEnv(t, env), as runRefusedBroker does, and
