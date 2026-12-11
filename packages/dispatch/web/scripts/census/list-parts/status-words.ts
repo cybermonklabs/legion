@@ -1,7 +1,7 @@
 /** Status-word positions: each source of a part's words must stand where the rules accept it,
  *  and a hit names where a source stands otherwise. */
 import ts from "typescript";
-import { type ModuleIdentity, named, type Origin } from "./module-identity";
+import { type ModuleIdentity, named, type Origin, symbolAt } from "./module-identity";
 import type { FaultSink } from "./reporting";
 import { fieldOf, intrinsic, normal, primitive, reference, unwrapped, walk } from "./syntax";
 import type { Part, Signal } from "./table";
@@ -179,20 +179,10 @@ export function statusWordRules({
   add,
 }: StatusWordContext): StatusWordRules {
   const symbols = new Map<ts.Identifier, ts.Symbol | undefined>();
-  /** The symbol `name` stands for: for a shorthand property (`{label}`), the variable it reads,
-   *  never the property; for the local name of an `export {name}` that names no module, the
-   *  local it exports, never the export. Looked up once per identifier. */
+  /** The symbol a name stands for (`symbolAt`), looked up once per identifier. */
   const symbolOf = (name: ts.Identifier): ts.Symbol | undefined => {
     if (symbols.has(name)) return symbols.get(name);
-    const parent = name.parent;
-    const found =
-      ts.isShorthandPropertyAssignment(parent) && parent.name === name
-        ? checker.getShorthandAssignmentValueSymbol(parent)
-        : ts.isExportSpecifier(parent) &&
-            !parent.parent.parent.moduleSpecifier &&
-            (parent.propertyName ?? parent.name) === name
-          ? checker.getExportSpecifierLocalTargetSymbol(parent)
-          : checker.getSymbolAtLocation(name);
+    const found = symbolAt(checker, name);
     symbols.set(name, found);
     return found;
   };
@@ -247,6 +237,10 @@ export function statusWordRules({
       ? declaration
       : undefined;
   };
+  /** Whether a value is the global `undefined`: the name where it resolves to no declaration, so
+   *  that no binding of the file shadows it. A primitive value, as a literal is (`primitive`). */
+  const globalUndefined = (value: ts.Node): boolean =>
+    ts.isIdentifier(value) && value.text === "undefined" && declarationOf(value) === undefined;
   /** The `const` simple name whose whole initializer `value` is, if it is one. */
   const constHolding = (value: ts.Node): ts.Identifier | undefined => {
     const declaration = value.parent;
@@ -296,33 +290,13 @@ export function statusWordRules({
         return true;
     return false;
   };
-  /** The name of the import an `export {name}` hands on, where the clause names no module, does
-   *  not rename and names an import (named, default or namespace): the clause reads as that
-   *  import does. A local the clause names is already a reference of the local (`symbolOf`). */
-  const exportedImport = (name: ts.Identifier): ts.Identifier | undefined => {
-    const specifier = name.parent;
-    if (
-      !ts.isExportSpecifier(specifier) ||
-      specifier.propertyName ||
-      specifier.parent.parent.moduleSpecifier
-    )
-      return undefined;
-    const declaration = checker.getExportSpecifierLocalTargetSymbol(specifier)?.declarations?.[0];
-    return declaration &&
-      (ts.isImportSpecifier(declaration) ||
-        ts.isImportClause(declaration) ||
-        ts.isNamespaceImport(declaration))
-      ? declaration.name
-      : undefined;
-  };
   /** The positions of one part's words (`positions`), and the words of a hit. */
   const positions = (words: Signal[], part: string) => {
     /** Whether a node is a source of the words: a reference, outside imports, type queries
      *  (`inTypeQuery`) and the names declarations give, that resolves to one of the words'
-     *  functions; an `export {name}` of an import resolves as the import does (`exportedImport`).
-     *  A field read is the reference, not its name. */
+     *  functions; the local name of an `export {name}` that names no module resolves as the
+     *  local it exports (`symbolAt`). A field read is the reference, not its name. */
     const wordSource = (node: ts.Node): boolean => {
-      let read = node;
       if (ts.isIdentifier(node)) {
         const parent = node.parent;
         if (
@@ -340,10 +314,9 @@ export function statusWordRules({
           inTypeQuery(node)
         )
           return false;
-        read = exportedImport(node) ?? node;
       } else if (!ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node))
         return false;
-      const binding = origin(read);
+      const binding = origin(node);
       return binding !== undefined && named(words, binding);
     };
     /** Whether `node` is the whole value of an attribute or spread attribute, or a whole child,
@@ -357,13 +330,14 @@ export function statusWordRules({
       return child !== undefined && canonical(child.openingElement.tagName, part);
     };
     /** Whether a value handed at an element cannot be a function of the file: a primitive
-     *  literal, a template, the result of an arithmetic or `+` operator or a verdict, a JSX
-     *  value, a call of one of the words' functions (a string), or a `const` name whose value is
-     *  such. */
+     *  literal or the global `undefined`, a template, the result of an arithmetic or `+`
+     *  operator or a verdict, a JSX value, a call of one of the words' functions (a string), or
+     *  a `const` name whose value is such. */
     const plain = (node: ts.Expression, seen = new Set<ts.Node>()): boolean => {
       const inner = unwrapped(node);
       if (
         primitive(inner) ||
+        globalUndefined(inner) ||
         ts.isTemplateExpression(inner) ||
         verdict(inner) ||
         ts.isJsxElement(inner) ||
@@ -399,16 +373,16 @@ export function statusWordRules({
     };
     const resolvedConsts = new Map<ts.VariableDeclaration, boolean>();
     /** Whether a value handed at an element is one this rule resolves locally, which holds no
-     *  function and no object: a primitive literal, a template whose parts are such values, the
-     *  result of an arithmetic operator, a comparison, `in` or `instanceof`, a call of one of the
-     *  words' functions (a string), or a `const` name whose value is such. Each `const` is read
-     *  once and its answer kept (`resolvedConsts`), so a name read twice resolves both times; a
-     *  name met again while its own initializer is read is a cycle, which resolves nothing. Every
-     *  answer is the conjunction of its parts, so one that met a cycle is false wherever it is
-     *  asked. */
+     *  function and no object: a primitive literal or the global `undefined`, a template whose
+     *  parts are such values, the result of an arithmetic operator, a comparison, `in` or
+     *  `instanceof`, a call of one of the words' functions (a string), or a `const` name whose
+     *  value is such. Each `const` is read once and its answer kept (`resolvedConsts`), so a name
+     *  read twice resolves both times; a name met again while its own initializer is read is a
+     *  cycle, which resolves nothing. Every answer is the conjunction of its parts, so one that
+     *  met a cycle is false wherever it is asked. */
     const resolved = (node: ts.Expression): boolean => {
       const inner = unwrapped(node);
-      if (primitive(inner)) return true;
+      if (primitive(inner) || globalUndefined(inner)) return true;
       if (ts.isTemplateExpression(inner))
         return inner.templateSpans.every((span) => resolved(span.expression));
       if (ts.isBinaryExpression(inner))

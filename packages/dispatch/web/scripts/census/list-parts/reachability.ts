@@ -2,13 +2,16 @@
 import type ts from "typescript";
 import type { CensusHit } from "../census";
 import { importsOf } from "../imports";
-import { moduleKey, resolved } from "./module-identity";
+import { moduleKey, resolved, runtimeRequire } from "./module-identity";
 import type { Table } from "./table";
 
 export interface ReachabilityContext {
   table: Table;
   sources: Map<string, ts.SourceFile>;
   owner: Map<string, string>;
+  /** The checker of the program `sources` makes, which tells the runtime's `require` from a
+   *  binding of the file named so (`runtimeRequire`). */
+  checker: ts.TypeChecker;
 }
 export interface ImportReachability {
   allViewFiles: Set<string>;
@@ -30,6 +33,7 @@ export function importReachability({
   table,
   sources,
   owner,
+  checker,
 }: ReachabilityContext): ImportReachability {
   const viewFiles = new Map(
     table.views.map((view) => {
@@ -47,11 +51,13 @@ export function importReachability({
   for (const [file, source] of sources)
     edges.set(file, [
       ...new Set(
-        importsOf(source, false).flatMap(({ specifier }) => {
-          const key = resolved(file, specifier);
-          const target = byModule.get(key) ?? byModule.get(`${key}/index`);
-          return target ? [target] : [];
-        })
+        importsOf(source, false, (callee) => runtimeRequire(checker, callee)).flatMap(
+          ({ specifier }) => {
+            const key = resolved(file, specifier);
+            const target = byModule.get(key) ?? byModule.get(`${key}/index`);
+            return target ? [target] : [];
+          }
+        )
       ),
     ]);
   /** Breadth-first chains do not walk through arbitrary feature helpers. */

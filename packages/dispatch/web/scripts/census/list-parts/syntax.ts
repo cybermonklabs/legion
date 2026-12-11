@@ -106,7 +106,8 @@ function returned(fn: ts.FunctionLikeDeclaration): ts.Expression[] {
   return found;
 }
 /** Whether a value is a primitive literal: a string, a template with no substitution, a number, a
- *  boolean, null or undefined. */
+ *  boolean or null. The name `undefined` is none: a declaration of the file can shadow it, so a
+ *  reader that holds the checker judges it by its binding. */
 function primitive(node: ts.Node): boolean {
   const inner = unwrapped(node);
   return (
@@ -114,8 +115,7 @@ function primitive(node: ts.Node): boolean {
     ts.isNumericLiteral(inner) ||
     inner.kind === ts.SyntaxKind.TrueKeyword ||
     inner.kind === ts.SyntaxKind.FalseKeyword ||
-    inner.kind === ts.SyntaxKind.NullKeyword ||
-    (ts.isIdentifier(inner) && inner.text === "undefined")
+    inner.kind === ts.SyntaxKind.NullKeyword
   );
 }
 function literalPieces(node: ts.Node | undefined): string {

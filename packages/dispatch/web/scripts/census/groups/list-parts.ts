@@ -3,7 +3,12 @@
  *  second-definition refuses a part name outside its files (and a retired name anywhere).
  *  duplicate-definition refuses a name declared in two canonical files; missing-part refuses
  *  missing files or required declarations. outside-the-set resolves raw drawing bindings to
- *  their source modules, including aliases, namespaces, re-exports, require and import().
+ *  their source modules, including aliases, namespaces, re-exports, require and import(). It
+ *  reads a name by its lexical binding, not its spelling: a `require(...)` loads a module, for a
+ *  binding it resolves and for the imports by which a view or member reaches a part alike, only
+ *  where `require` has no declaration outside a declaration file and `declare`, so a call of a
+ *  function, variable, parameter or import of the file named `require` loads none, and the local
+ *  name of an `export {name}` that names no module stands for the local it exports.
  *  It also refuses private urgency maps, claim.actor drawings, intrinsic time elements, private
  *  labels-array JSX maps, CappedGroup name="labels", data-header-label definitions and feature
  *  chip-shape props. Canonical labels composition and measurement selectors are not drawings.
@@ -11,9 +16,9 @@
  *  source of that part's words must stand in an accepted position. A source is a reference,
  *  outside imports, type queries (`typeof name.field` and a query's type arguments included) and
  *  the names declarations give, that resolves to one of the words' functions: each call of one,
- *  and each such function not called. An `export {name}` that hands on an imported words
- *  function is such a reference. A field read off a source is that source, not a second one.
- *  Every other source is one outside-the-set hit on its own
+ *  and each such function not called. The local name of an `export {name}` that names no module
+ *  is such a reference where the local it exports resolves to one. A field read off a source is
+ *  that source, not a second one. Every other source is one outside-the-set hit on its own
  *  line. A call of a source is judged where its value stands, a source not called where the
  *  reference stands, each up to parentheses. The accepted positions, and why each hands no
  *  words on:
@@ -60,6 +65,8 @@
  *  Positions 1, 4 and 5 hold only for a tag whose binding passes through no `let` or `var`,
  *  nor a binding element of one: such a name can be written again, so its element may draw
  *  something else.
+ *  In 4 and 5 the name `undefined` is a literal only where it resolves to no declaration, as the
+ *  global does: a binding of the file named `undefined` is read as any other name.
  *  A hit names where its source stands. From the source the climb passes parentheses, `as`,
  *  `satisfies` and non-null, template and concatenation pieces, conditional and logical
  *  branches, transparent fragments, and the elements, spreads and property values of object and
@@ -138,7 +145,7 @@ const group: CensusGroup = {
       table.parts.flatMap((part) => part.files.map((file) => [moduleKey(file), part.part] as const))
     );
     const identity = moduleIdentity({ sources, canonical: new Set(owner.keys()) });
-    const reachability = importReachability({ table, sources, owner });
+    const reachability = importReachability({ table, sources, owner, checker: identity.checker });
     const hits: CensusHit[] = [];
     const faults: Fault[] = [];
     const add: FaultSink = (fault) => {

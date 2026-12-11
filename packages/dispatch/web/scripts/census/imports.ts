@@ -8,7 +8,8 @@
  *  literal, and, in a JavaScript file, where tsc reads JSDoc as types, each JSDoc `@import` tag
  *  and JSDoc type `import("x")`. A JSDoc `@import` of a TypeScript file is no import, so its JSDoc
  *  is not parsed at all. An `.mdx` file is read through its ESM alone (`mdxEsm`). `importsOf`
- *  reads the same forms from a tree its caller has parsed already.
+ *  reads the same forms from a tree its caller has parsed already; a caller that holds a checker
+ *  can have it take a `require(...)` call only where its callee is the runtime's.
  *
  *  `writtenImports` is the text pass: module code a file hands `bun -e`, `node -e` or
  *  `Bun.spawn` in a string imports through no syntax a parser sees, so it reads every specifier
@@ -132,8 +133,13 @@ export function parsedImports(path: string, text: string): WrittenImport[] {
 
 /** Every module specifier `source` names through a syntax TypeScript parses, in the order they
  *  are written. In a JavaScript file (`javaScript`), where tsc reads JSDoc as types, it also reads
- *  the JSDoc the parser attached. */
-export function importsOf(source: ts.SourceFile, javaScript: boolean): WrittenImport[] {
+ *  the JSDoc the parser attached. A call is a `require(...)` where `isRequire` holds for its
+ *  callee, by default a callee spelled `require`. */
+export function importsOf(
+  source: ts.SourceFile,
+  javaScript: boolean,
+  isRequire: (callee: ts.Identifier) => boolean = (callee) => callee.text === "require"
+): WrittenImport[] {
   const found: WrittenImport[] = [];
   const add = (literal: ts.Node | undefined, form: string): void => {
     if (literal === undefined || !ts.isStringLiteralLike(literal)) return;
@@ -156,7 +162,7 @@ export function importsOf(source: ts.SourceFile, javaScript: boolean): WrittenIm
     } else if (ts.isCallExpression(node)) {
       if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
         add(node.arguments[0], "import()");
-      } else if (ts.isIdentifier(node.expression) && node.expression.text === "require") {
+      } else if (ts.isIdentifier(node.expression) && isRequire(node.expression)) {
         add(node.arguments[0], "require()");
       }
     } else if (ts.isJSDocImportTag(node)) {

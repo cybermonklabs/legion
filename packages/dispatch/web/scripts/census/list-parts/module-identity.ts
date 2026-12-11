@@ -17,7 +17,7 @@ export interface ModuleIdentity {
   origin(input: ts.Node | undefined, seen?: Set<ts.Node>): Origin | undefined;
 }
 
-export { moduleKey, named, resolved };
+export { moduleKey, named, resolved, runtimeRequire, symbolAt };
 
 /** Whether `binding` is a name one of `signals` lists ("*" lists every name of its module). */
 function named(signals: Signal[], binding: Origin): boolean {
@@ -46,6 +46,43 @@ function writable(declaration: ts.VariableDeclaration): boolean {
 /** `found`, marked mutable where the chain to it passed a variable the file can write again. */
 function carried(found: Origin | undefined, mutable: boolean | undefined): Origin | undefined {
   return found && mutable ? { ...found, mutable: true } : found;
+}
+/** The symbol a name stands for: for a shorthand property (`{label}`), the variable it reads,
+ *  never the property; for the local name of an `export {name}` that names no module, the local
+ *  it exports, never the export. */
+function symbolAt(checker: ts.TypeChecker, name: ts.Identifier): ts.Symbol | undefined {
+  const parent = name.parent;
+  return ts.isShorthandPropertyAssignment(parent) && parent.name === name
+    ? checker.getShorthandAssignmentValueSymbol(parent)
+    : ts.isExportSpecifier(parent) &&
+        !parent.parent.parent.moduleSpecifier &&
+        (parent.propertyName ?? parent.name) === name
+      ? checker.getExportSpecifierLocalTargetSymbol(parent)
+      : checker.getSymbolAtLocation(name);
+}
+/** Whether a declaration is ambient: in a declaration file, or under a `declare` modifier. */
+function ambient(declaration: ts.Declaration): boolean {
+  return (
+    declaration.getSourceFile().isDeclarationFile ||
+    ts.findAncestor(
+      declaration,
+      (node) =>
+        ts.canHaveModifiers(node) &&
+        ts
+          .getModifiers(node)
+          ?.some((modifier) => modifier.kind === ts.SyntaxKind.DeclareKeyword) === true
+    ) !== undefined
+  );
+}
+/** Whether a callee is the runtime's `require`: spelled `require`, and resolving to no
+ *  declaration of the program's code (none, or only ones in a declaration file or under
+ *  `declare`), as the runtime's does. A function, variable, parameter or import of the file named
+ *  `require` is none, so a call of it loads no module. */
+function runtimeRequire(checker: ts.TypeChecker, callee: ts.Identifier): boolean {
+  return (
+    callee.text === "require" &&
+    !checker.getSymbolAtLocation(callee)?.declarations?.some((declaration) => !ambient(declaration))
+  );
 }
 /** Resolve syntax bindings, not local spellings. The checker supplies lexical identity (so a
  *  shadowed parameter is not its file's import); this reader follows only written module paths. */
@@ -139,20 +176,17 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
         ? carried(imported(owner.module, name, seen), owner.mutable)
         : owner;
     }
+    // `import()` loads a module, and so does a call of the runtime's `require`.
     if (
       ts.isCallExpression(input) &&
       (input.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(input.expression) && input.expression.text === "require"))
+        (ts.isIdentifier(input.expression) && runtimeRequire(checker, input.expression)))
     ) {
       const specifier = literal(input.arguments[0]);
       return specifier ? { module: moduleOf(input, specifier), name: "*" } : undefined;
     }
     if (!ts.isIdentifier(input)) return undefined;
-    const symbol =
-      ts.isShorthandPropertyAssignment(input.parent) && input.parent.name === input
-        ? checker.getShorthandAssignmentValueSymbol(input.parent)
-        : checker.getSymbolAtLocation(input);
-    const declaration = symbol?.declarations?.[0];
+    const declaration = symbolAt(checker, input)?.declarations?.[0];
     if (!declaration) return undefined;
     if (ts.isImportSpecifier(declaration)) {
       const statement = declaration.parent.parent.parent;

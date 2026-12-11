@@ -3494,6 +3494,44 @@ for (const [name, barrel] of [
     rowLimit("short")
   );
 
+// A view takes a part through `require(...)` only where `require` is the runtime's; a function of
+// the file named `require` loads nothing, so the view still misses the part.
+for (const [name, declaration, refused] of [
+  ["a view that takes its part through the real require passes", "", false],
+  [
+    "a view whose only take of a part is a shadowed require misses it",
+    "function require(_path: string) { return {}; } ",
+    true,
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      const board = "features/project/IssueBoard.tsx";
+      const taken =
+        'import { IssueCard } from "../../components/list/IssueCard";\nvoid IssueCard;\n';
+      expect(built.files[board]).toContain(taken);
+      built.files[board] = built.files[board].replace(
+        taken,
+        `${declaration}require("../../components/list/IssueCard");\n`
+      );
+      const result = await census(treeOf(built));
+      if (refused) {
+        expect(result.code, result.output).toBe(1);
+        expect(result.hits, result.output).toEqual([
+          expect.stringMatching(
+            /^hit features\/project\/IssueBoard\.tsx, [^:]+: view-misses-part issue-card: view board$/
+          ),
+        ]);
+      } else {
+        expect(result.hits, result.output).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      }
+    },
+    rowLimit("short")
+  );
+
 for (const [name, change, expected] of [
   [
     "duplicate-definition",
