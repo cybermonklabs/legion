@@ -187,8 +187,8 @@ func Listener(machineID string) Permissions {
 }
 
 // ListenerHost is the grant of a listener's own NATS user, one no session shares, as machine
-// machineID: the listener's set (Listener), with the session consumers' calls, then a subscribe to
-// every notification topic (bus.NotificationTopicPrefix) that nothing now uses.
+// machineID. It takes Listener's set, which already includes the session consumers' calls, then
+// adds a subscribe to every notification topic (bus.NotificationTopicPrefix) that nothing now uses.
 // It existed for the opt-in that had a listener hold a core subscription on
 // notifications.> for the sessions it served, and that opt-in went with the listener's push to a
 // session's serving port, so this set grants the listener's set and the one subscribe nothing
