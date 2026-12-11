@@ -8,11 +8,11 @@
 # must pass: dev-launcher
 # must pass: history-repair
 # must pass: census-placement
-# Restore whole-schema completeness inside the frozen pre-mark repair snapshot.
+# Restore whole-schema completeness inside the frozen pre-mark initial-rights snapshot.
 # The current candidate policy knows the later mark; this historical writer does not.
---- a/packages/envoy/internal/cipher/store/migrations/20261211084614_database_rights_repair.up.sql
-+++ b/packages/envoy/internal/cipher/store/migrations/20261211084614_database_rights_repair.up.sql
-@@ -136,2 +136,12 @@
+--- a/packages/envoy/internal/cipher/store/migrations/20261208034000_database_rights.up.sql
++++ b/packages/envoy/internal/cipher/store/migrations/20261208034000_database_rights.up.sql
+@@ -137,2 +137,12 @@
  ) catalog(catalog_object);
 +  for actual in select value from jsonb_array_elements(catalog_snapshot) loop
 +    if actual->>'parent'='' and actual->>'extension'='' and not exists (

@@ -380,7 +380,7 @@ func (g *rightsGuard) check(ctx context.Context, db rightsQuerier, schema string
 		}
 		_, deployment := metadata[key]
 		if !ok && !deployment {
-			if object.Owner != g.policy.MigrationRole {
+			if object.Kind != "cast" && object.Owner != g.policy.MigrationRole {
 				return migrationBootstrapError("%s owner must be %s (found %s)", object.Identity, g.policy.MigrationRole, object.Owner)
 			}
 			return fmt.Errorf("cipher rights: unknown application %s %s", object.Kind, object.Identity)

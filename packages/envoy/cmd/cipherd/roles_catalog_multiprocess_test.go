@@ -19,6 +19,7 @@ type roleACL struct {
 
 type roleObject struct {
 	Identity        string          `json:"identity"`
+	CatalogIdentity string          `json:"catalog_identity"`
 	Name            string          `json:"name"`
 	Kind            string          `json:"kind"`
 	Arguments       string          `json:"arguments"`
@@ -553,15 +554,12 @@ func roleNamedExclusion(policy roleInventory, kind, identity, extension string) 
 	if kind == "array_type" {
 		kind = "type"
 	}
-	compact := func(s string) string { return strings.ReplaceAll(strings.ReplaceAll(s, "pg_catalog.", ""), " ", "") }
 	for _, exclusion := range policy.NamedExclusions {
 		if exclusion.Extension != extension || exclusion.Kind != kind {
 			continue
 		}
-		for _, name := range exclusion.Identities {
-			if compact(name) == compact(identity) {
-				return true
-			}
+		if slices.Contains(exclusion.Identities, identity) {
+			return true
 		}
 	}
 	return false
@@ -571,12 +569,20 @@ func roleNamedExtension(policy roleInventory, catalog roleCatalog, object roleOb
 	if object.Kind == "array_type" {
 		for _, parent := range catalog.Objects {
 			if parent.Identity == object.Parent && parent.Extension != "" {
-				return parent.ExtensionSafe && !parent.SecurityDefiner && roleNamedExclusion(policy, "type", parent.Identity+"[]", parent.Extension) && len(object.RawACL) == 0
+				id := object.CatalogIdentity
+				if id == "" {
+					id = parent.Identity + "[]"
+				}
+				return parent.ExtensionSafe && !parent.SecurityDefiner && roleNamedExclusion(policy, "type", id, parent.Extension) && len(object.RawACL) == 0
 			}
 		}
 	}
 	if object.Extension != "" {
-		return object.ExtensionSafe && !object.SecurityDefiner && roleNamedExclusion(policy, object.Kind, object.Identity, object.Extension)
+		id := object.CatalogIdentity
+		if id == "" {
+			id = object.Identity
+		}
+		return object.ExtensionSafe && !object.SecurityDefiner && roleNamedExclusion(policy, object.Kind, id, object.Extension)
 	}
 	return false
 }
