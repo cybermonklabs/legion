@@ -424,6 +424,7 @@ const GRAPH_NODE_KINDS: Readonly<Record<GraphNodeKind, true>> = {
   message_block: true,
   page: true,
   person: true,
+  result: true,
   risk: true,
   role: true,
   session: true,
