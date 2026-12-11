@@ -3659,6 +3659,72 @@ for (const [name, exported, refused] of [
     rowLimit("short")
   );
 
+// A helper's returns carry status words wherever a words source in them stands outside the
+// accepted positions, as the same source written in the view itself hits; a helper that only
+// compares status words returns none.
+for (const [name, body, refused] of [
+  [
+    "status words a helper returns through a method call on them, drawn privately by a view, fail",
+    "return statusLabel(status as never).trim();",
+    true,
+  ],
+  [
+    "status words a helper returns through a formatter call, drawn privately by a view, fail",
+    "return shout(statusLabel(status as never));",
+    true,
+  ],
+  [
+    "status words a helper returns through String(), drawn privately by a view, fail",
+    "return String(statusLabel(status as never));",
+    true,
+  ],
+  [
+    "status words a helper returns through an array join, drawn privately by a view, fail",
+    'return [statusLabel(status as never)].join(", ");',
+    true,
+  ],
+  [
+    "status words a helper returns through a let, drawn privately by a view, fail",
+    "let shown = statusLabel(status as never); return shown;",
+    true,
+  ],
+  [
+    "plain words a helper returns after comparing status words, drawn by a view, pass",
+    'return statusLabel(status as never) === "Done" ? "closed" : "open";',
+    false,
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      const board = "features/project/IssueBoard.tsx";
+      built.table.inventory = [{ file: board, parts: ["status"] }];
+      built.files["features/project/words.ts"] =
+        'import { statusLabel } from "./board-model";\n' +
+        "const shout = (text: string) => text.toUpperCase();\n" +
+        `export function words(status: string) { ${body} }\n`;
+      const others = viewOf(built.table, "board").expected.filter((part) => part !== "status");
+      built.files[board] =
+        imports(built.table, board, others) +
+        'import { StatusPill } from "../../components/list/status";\nimport { words as label } from "./words";\n' +
+        "export const ColumnHead = ({ column }) => <header><StatusPill>{column.status}</StatusPill><span>{label(column.status)}</span></header>;\n";
+      const result = await census(treeOf(built));
+      if (refused) {
+        expect(result.code, result.output).toBe(1);
+        expect(result.hits, result.output).toEqual([
+          expect.stringMatching(
+            /^hit features\/project\/IssueBoard\.tsx:\d+: outside-the-set status: status words drawn in <span>$/
+          ),
+        ]);
+      } else {
+        expect(result.hits, result.output).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      }
+    },
+    rowLimit("short")
+  );
+
 // A view takes a part through `require(...)` only where `require` is the runtime's; a function of
 // the file named `require` loads nothing, so the view still misses the part.
 for (const [name, declaration, refused] of [
