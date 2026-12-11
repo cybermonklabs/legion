@@ -71,7 +71,6 @@ jobs:
         -//packages/envoy/scripts:database_skips_test
         -//packages/envoy/scripts:dispatch_first_rollout_build
         -//packages/envoy/scripts:dispatch_previous_build
-        -//packages/envoy/scripts:e2e_local_test
         -//packages/envoy/scripts:e2e_refill
         -//packages/envoy/scripts:forced_order_daemon_test
         -//packages/envoy/scripts:forced_order_daemon_v2_15_3_test
@@ -85,7 +84,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:

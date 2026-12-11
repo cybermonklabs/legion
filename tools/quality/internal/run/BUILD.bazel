@@ -21,6 +21,7 @@ go_test(
     srcs = [
         "env_test.go",
         "run_test.go",
+        "testmain_test.go",
     ],
     embed = [":run"],
     deps = [

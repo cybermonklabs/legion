@@ -7,6 +7,8 @@ bun_install: the node_modules of the whole workspace, from `bun install --frozen
   file: tarball a manifest installs, and patches/.
 """
 
+load("//bazel:ci_tools.bzl", "ci_tools_row")
+
 # rctx.os.arch spells a machine as the JVM does; Bun's assets and the rows of
 # .github/ci-tools.yaml spell it as Bun does.
 _BUN_ARCH = {
@@ -16,38 +18,13 @@ _BUN_ARCH = {
     "x86_64": "x64",
 }
 
-def _tool_row(text, name):
-    """The fields of the row `name` under tools: in .github/ci-tools.yaml, as strings.
-
-    The rows are flat `key: value` lines under `  - name: <name>`, which a line reader reads;
-    Starlark has no YAML reader, and a row of another shape fails the fetch below by name.
-    """
-    fields = None
-    for line in text.splitlines():
-        if line.startswith("  - name: "):
-            if fields != None:
-                break
-            if line[len("  - name: "):].strip() == name:
-                fields = {}
-            continue
-        if fields == None:
-            continue
-        if line and not line.startswith(" "):
-            break
-        stripped = line.strip()
-        if not line.startswith("    ") or stripped.startswith("#") or ":" not in stripped:
-            continue
-        key, _, value = stripped.partition(":")
-        fields[key.strip()] = value.strip().strip("\"")
-    return fields
-
 def _bun_toolchain_impl(rctx):
     version = rctx.read(rctx.attr.version_file).strip()
     arch = _BUN_ARCH.get(rctx.os.arch)
     if rctx.os.name != "linux" or not arch:
         fail("bun_toolchain: no Bun row of .github/ci-tools.yaml is for %s on %s" % (rctx.os.name, rctx.os.arch))
     name = "bun-linux-" + arch
-    row = _tool_row(rctx.read(rctx.attr.ci_tools), name)
+    row = ci_tools_row(rctx.read(rctx.attr.ci_tools), name)
     if not row or not row.get("digest") or not row.get("npm_package") or not row.get("npm_member"):
         fail("bun_toolchain: .github/ci-tools.yaml has no row %s with a digest, an npm_package and an npm_member" % name)
     if row.get("version") != version:

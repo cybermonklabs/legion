@@ -76,6 +76,7 @@ go_test(
         "removals_links_test.go",
         "reviewclone_test.go",
         "reviewgit_test.go",
+        "reviewmissing_test.go",
         "sharedclone_test.go",
         "stalelock_test.go",
         "start_at_branch_test.go",
@@ -89,7 +90,7 @@ go_test(
         "work_test.go",
         "workspace_test.go",
     ],
-    data = [
+    data = glob(["testdata/**"]) + [
         "//packages/daemon:docker/git",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
     ],
