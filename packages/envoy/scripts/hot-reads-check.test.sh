@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -21,11 +22,13 @@ MERGE = "a" * 40
 SOURCE = "b" * 40
 failures = 0
 cases = 0
+case_label = ""
 
 
 def check(label, function):
-    global failures, cases
+    global failures, cases, case_label
     cases += 1
+    case_label = label
     try:
         function()
         print("PASS: " + label, flush=True)
@@ -67,6 +70,31 @@ ENV = dict(os.environ, PATH=str(WORK / "tools") + ":" + os.environ["PATH"], TMPD
            BROKER_DATABASE_URL="synthetic-not-live", ENVOY_TEST_GO_OVERLAY="synthetic-not-live")
 
 
+def retain_reports(mode, expected, capture, result):
+    outputs = os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR")
+    if not outputs:
+        return
+    # Bazel keeps hot-reads-check/case-N/{invocation.json,report.json}, including
+    # all's nested reports. Copy only synthetic structured reports, never the
+    # capture tree, environment, configuration, credentials or raw child output.
+    destination = Path(outputs) / "hot-reads-check" / capture.name
+    try:
+        destination.mkdir(parents=True, exist_ok=True)
+        reports = sorted(capture.rglob("report.json"))
+        for source in reports:
+            target = destination / source.relative_to(capture)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+        write_json(destination / "invocation.json",
+                   dict(case=cases, label=case_label, mode=mode, command=result.args,
+                        exit_code=result.returncode, expected_exit_code=expected,
+                        report="present" if capture / "report.json" in reports else "absent"))
+    except OSError as error:
+        # Retention must not replace the existing case assertions or their verdict.
+        print(f"hot-reads-check.test: cannot retain {capture.name} reports ({type(error).__name__})",
+              file=sys.stderr, flush=True)
+
+
 def invoke(mode, expected, data=None, extra=(), detail=None, env=None):
     capture = WORK / ("case-" + str(cases))
     capture.mkdir(exist_ok=True)
@@ -76,6 +104,7 @@ def invoke(mode, expected, data=None, extra=(), detail=None, env=None):
     if mode == "production":
         args += ["--merge", MERGE]
     result = subprocess.run(args + list(extra), env=env or ENV, text=True, capture_output=True)
+    retain_reports(mode, expected, capture, result)
     assert result.returncode == expected, f"exit {result.returncode}, want {expected}: {result.stdout} {result.stderr}"
     report = json.loads((capture / "report.json").read_text())
     assert report["verdict"] == {0: "PASS", 1: "FAIL", 2: "UNKNOWN", 3: "UNKNOWN"}[expected], report
