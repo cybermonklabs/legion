@@ -90,6 +90,7 @@ go_test(
         "export_test.go",
         "fault_test.go",
         "fold_test.go",
+        "held_record_validation_test.go",
         "helpers_test.go",
         "materialization_test.go",
         "memory_proof_helper_safety_test.go",

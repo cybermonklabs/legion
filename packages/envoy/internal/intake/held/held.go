@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/intake/bodies"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -138,7 +139,8 @@ type Store struct {
 // OpenOption configures a held store before any reader starts.
 type OpenOption func(*Store)
 
-// WithLogger sets the logger used when a reader skips an invalid held-record token.
+// WithLogger sets the logger for a reader's ERROR lines: a skipped key whose
+// held-record token is invalid, and a refused corrupt held record.
 func WithLogger(logger *slog.Logger) OpenOption {
 	return func(s *Store) {
 		if logger != nil {
@@ -213,9 +215,83 @@ func (s *Store) remember(r storedRecord) {
 	s.mu.Unlock()
 }
 
-func matchesRecordIdentity(d delivery.Delivery, key string) bool {
+// checkRecord accepts only metadata the processor's writer stores for a
+// delivery the receiver's Delivery.Message accepts: key's receipt identity, an
+// attempt subject token, a received time, and an inline body of its size or a
+// bodyless object named for the identity, digest and attempt. It validates no
+// payload content; payload decoding remains the replay path's job.
+func checkRecord(d delivery.Delivery, key string) error {
 	receipt, err := delivery.NewIdentity(d.Route, d.SenderID, d.Digest)
-	return err == nil && Key(receipt) == key
+	if err != nil {
+		return fmt.Errorf("record identity is invalid: %w", err)
+	}
+	// Key(receipt) is <route>.<token>, and no route holds a dot. Compare the
+	// parts in place rather than build the key on every leader read.
+	if route, token, ok := strings.Cut(key, "."); !ok || route != string(receipt.Route()) || token != receipt.Token() {
+		return errors.New("record identity does not match its key")
+	}
+	if !attemptToken(d.Attempt) {
+		return errors.New("record attempt is not a subject token of 1 to 22 bytes")
+	}
+	if d.Received.IsZero() {
+		return errors.New("record has no received time")
+	}
+	if d.Object == "" {
+		if d.Size != int64(len(d.Body)) || d.Size > delivery.InlineLimit {
+			return errors.New("record inline size does not match its body")
+		}
+		return nil
+	}
+	if d.Size <= delivery.InlineLimit || len(d.Body) != 0 {
+		return errors.New("record object must be bodyless and larger than the inline limit")
+	}
+	// With the key matched, delivery.ObjectName(receipt, d.Attempt) is
+	// key + "." + d.Digest + "." + d.Attempt. Compare those parts in place
+	// rather than allocate the name on every leader read.
+	o, k, n := d.Object, len(key), len(key)+1+len(d.Digest)
+	if len(o) != n+1+len(d.Attempt) || o[:k] != key || o[k] != '.' || o[k+1:n] != d.Digest || o[n] != '.' || o[n+1:] != d.Attempt {
+		return errors.New("record object does not match its identity, digest and attempt")
+	}
+	return nil
+}
+
+// attemptToken is the attempt rule of delivery.Delivery's check, which the
+// receiver's package keeps unexported: 1 to bodies.MaxAttemptID bytes of
+// printable ASCII but for the subject separator and the wildcards.
+func attemptToken(s string) bool {
+	if s == "" || len(s) > bodies.MaxAttemptID {
+		return false
+	}
+	for i := range len(s) {
+		if c := s[i]; c <= ' ' || c >= 0x7f || c == '.' || c == '*' || c == '>' {
+			return false
+		}
+	}
+	return true
+}
+
+// decodeRecord decodes key's stored value and accepts it only when checkRecord
+// does. Each caller adds its own logging and error context.
+func decodeRecord(key string, data []byte) (Record, error) {
+	r, err := decode(data)
+	if err != nil {
+		return Record{}, err
+	}
+	if err := checkRecord(r.Delivery, key); err != nil {
+		return Record{}, err
+	}
+	return r, nil
+}
+
+// readRecord is decodeRecord for the store's readers. A corrupt record is an
+// error logged at ERROR, never absence: it stays in KV and authorizes nothing.
+func (s *Store) readRecord(key string, data []byte) (Record, error) {
+	r, err := decodeRecord(key, data)
+	if err != nil {
+		s.logger.Error("intake held record invalid", "key", key, "error", err)
+		return Record{}, fmt.Errorf("intake held: record %s: %w", key, err)
+	}
+	return r, nil
 }
 
 // Hold waits for Create's answer. A refused Create of a live key is an existing
@@ -256,12 +332,9 @@ func (s *Store) read(ctx context.Context, key string) (storedRecord, error) {
 	if err != nil {
 		return storedRecord{}, err
 	}
-	r, err := decode(entry.Value())
+	r, err := s.readRecord(key, entry.Value())
 	if err != nil {
-		return storedRecord{}, fmt.Errorf("intake held: decode %s: %w", key, err)
-	}
-	if !matchesRecordIdentity(r.Delivery, key) {
-		return storedRecord{}, fmt.Errorf("intake held: record identity does not match %s", key)
+		return storedRecord{}, err
 	}
 	if s.afterDecode != nil {
 		s.afterDecode(uint64(len(entry.Value())), materializedBytes(r))

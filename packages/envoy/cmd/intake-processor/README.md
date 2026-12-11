@@ -104,6 +104,10 @@ Each route has one due-ordered start dispatcher, eight publication workers and a
 Incoming deliveries and held retries use separate per-route materialization admission bounds (`internal/intake/admission`), selective JSON decoding (`internal/intake/selective`), and streamed CI-lane projection (`internal/intake/cilane`) without retaining whole generic JSON trees.
 A claimed record waiting at admission or for its leader read stays not started for waiting, lag and late reporting until publication begins, and releasing the materialization slot after mapping lets all eight route workers publish concurrently.
 Every attempt rereads the complete record from the KV leader, validates its key with the shared route-aware receipt identity, and honors a removed record or a postponed next try.
+All held readers, including reclaim and calibration, require a matching receipt identity and lowercase SHA-256 digest, a printable ASCII attempt subject token of 1–22 bytes, and a nonzero received time.
+Inline size must match the body length and stay within the existing inline limit; an object record must be bodyless, above that limit, and name the object derived from its identity, digest and attempt.
+A processor reader returns a corrupt record as an error and logs `intake held record invalid` at ERROR; the record remains in KV and never authorizes a retry deletion or object reclaim.
+These checks validate metadata, not JSON content: structurally valid Slack non-object or malformed JSON bodies still take the failed-retry path.
 The revision from that read, captured before publication, fences the retry update or delete.
 A failed compare-and-swap keeps the successor and does not delete its object.
 An ended lease joins its reads, refreshers and workers before releasing claims.
@@ -117,8 +121,10 @@ This does not establish a full-process memory-fit claim.
 It counts actual slot/heap capacities, the fixed shard directory, epochs, claims, locks, wake channels, timer and gauge registrations, allocator rounding and old storage during growth.
 Page terms include raw response bytes, name strings, sorting storage and its growth, and the retained last subject.
 The page decoder streams subject names instead of retaining a second `Subjects` map; that map term is zero.
-The lower population denominator comes from shortest permitted required gob fields, including an empty-sender Slack receipt and a bodyless object-backed record, not a corpus mean or a 36-byte-id assumption.
-The floor is derived from gob's descriptor/value framing with minimum-width integers, so process-global gob type registrations cannot inflate the denominator.
+The population denominator counts only mandatory value bytes: 85 for inline records (5-byte route, 1-byte attempt, 15-byte received time and 64-byte digest), including empty-sender Slack receipts.
+A bodyless object adds its shortest 105-byte object name and four encoded size bytes, giving a 194-byte floor.
+Gob can match trimmed or renamed wire structs by field name, so the derivation conservatively omits all descriptors and framing as well as KV keys, headers and stream-message overhead.
+These loose lower bounds do not depend on corpus means, sender lengths or process-global gob type registrations, and prove no memory fit.
 The fixed running-pool term includes channel buffers, closures, contexts and timers once; runtime stacks, client/cache and non-heap accounting must still be combined with measured decode peaks and compiled-processor cgroup readings for the resident proof.
 No resource default, accepted body size, receiver rule or durable key changes here.
 
@@ -510,6 +516,7 @@ Each run writes `intake processor started` once its metrics port listens, with `
 |`intake route stopped: held bucket full`|WARN|`store`, `route`, `unacknowledged_bound`|
 |`intake held try`|INFO|`delivery`, `route`, `reason`, `tries`|
 |`intake held body absent`|ERROR|`delivery`, `route`, `object`|
+|`intake held record invalid`|ERROR, at each processor read of a corrupt held record ("Held retries and index calibration")|`key`, `error`|
 |`held retry late`|ERROR, for a held backlog past a minute|`route`, `lag_seconds`, `waiting`|
 |`intake reclaim failed`|WARN|`error`|
 |`intake fault fired after settlement publish before mark`|ERROR|`repository`, `sha`|

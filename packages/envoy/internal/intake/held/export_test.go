@@ -33,6 +33,7 @@ func ProofIndexEntries(store *Store) int {
 	return store.index.live
 }
 func ProofAfterDecode(store *Store, fn func(uint64, uint64)) { store.afterDecode = fn }
+func ProofCheckRecord(r Record, key string) error            { return checkRecord(r.Delivery, key) }
 func ProofMarkRefreshed(timer *Timer, now time.Time) {
 	timer.lastScan = [2]time.Time{now, now}
 	timer.wasLeased = true
@@ -72,12 +73,9 @@ func ProofWarm(ctx context.Context, kv bus.KeyValue, pauses ...func(uint64, uint
 			if err != nil {
 				return err
 			}
-			r, err := decode(entry.Value())
+			r, err := decodeRecord(key, entry.Value())
 			if err != nil {
-				return err
-			}
-			if !matchesRecordIdentity(r.Delivery, key) {
-				return fmt.Errorf("baseline record identity differs from %s", key)
+				return fmt.Errorf("baseline record %s: %w", key, err)
 			}
 			if len(pauses) != 0 {
 				pauses[0](uint64(len(entry.Value())), materializedBytes(r))

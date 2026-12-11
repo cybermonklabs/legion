@@ -1,8 +1,12 @@
 package held
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/gob"
 	"encoding/hex"
+	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -38,52 +42,131 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 			}
 		}
 	})
-	t.Run("required fields bound inline and bodyless object records", func(t *testing.T) {
-		inline, object := MinimumEncodedRecordBytes()
-		for _, row := range []struct {
-			route  delivery.Route
-			sender string
-		}{
-			{delivery.GitHub, "a"},
-			{delivery.Slack, "a"},
-			{delivery.Slack, ""},
-		} {
-			for _, objectBacked := range []bool{false, true} {
-				var body []byte
-				if objectBacked {
-					body = make([]byte, delivery.InlineLimit+1)
-				}
-				sum := sha256.Sum256(body)
-				d := delivery.Delivery{Route: row.route, Attempt: "a", SenderID: row.sender,
-					Received: time.Date(1, 1, 1, 0, 0, 0, 1, time.UTC),
-					Digest:   hex.EncodeToString(sum[:]), Size: int64(len(body)), Body: body}
-				receipt, err := delivery.NewIdentity(d.Route, d.SenderID, d.Digest)
+}
+
+// Gob matches struct fields by name, not the writer's type name or complete
+// field list. The wire value holds only the fields this minimal record sets.
+func trimmedHeldWire(r Record) any {
+	value := reflect.ValueOf(r.Delivery)
+	var fields []reflect.StructField
+	for _, name := range []string{"Route", "Attempt", "SenderID", "Received", "Digest", "Size", "Object"} {
+		field := value.FieldByName(name)
+		if !field.IsZero() {
+			fields = append(fields, reflect.StructField{Name: name, Type: field.Type()})
+		}
+	}
+	d := reflect.New(reflect.StructOf(fields)).Elem()
+	for _, field := range fields {
+		d.FieldByName(field.Name).Set(value.FieldByName(field.Name))
+	}
+	wire := reflect.New(reflect.StructOf([]reflect.StructField{{Name: "Delivery", Type: d.Type()}})).Elem()
+	wire.Field(0).Set(d)
+	return wire.Interface()
+}
+
+func trimmedHeldRecord(t *testing.T, r Record) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	if err := gob.NewEncoder(&b).Encode(trimmedHeldWire(r)); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// encodeTwice writes v twice on one gob.Encoder. The first write is a whole
+// stream, as a fresh encoder writes it: v's type descriptors and its value.
+// The second sends no descriptor again, so its length is v's value message alone.
+func encodeTwice(t *testing.T, v any) (stream []byte, value int) {
+	t.Helper()
+	var b bytes.Buffer
+	enc := gob.NewEncoder(&b)
+	if err := enc.Encode(v); err != nil {
+		t.Fatal(err)
+	}
+	n := b.Len()
+	if err := enc.Encode(v); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()[:n:n], b.Len() - n
+}
+
+// smallestHeldRecord is the shortest delivery the receiver's writer accepts
+// (Delivery.Message), as Hold stores it: an object-backed delivery carries a
+// real body above the inline limit until Message accepts it, then keeps only
+// its object's metadata.
+func smallestHeldRecord(t *testing.T, route delivery.Route, sender string, object bool) (Record, delivery.Identity) {
+	t.Helper()
+	var body []byte
+	if object {
+		body = make([]byte, delivery.InlineLimit+1)
+	}
+	sum := sha256.Sum256(body)
+	d := delivery.Delivery{Route: route, SenderID: sender, Attempt: "a",
+		Received: time.Date(1, 1, 1, 0, 0, 0, 1, time.UTC), Digest: hex.EncodeToString(sum[:]),
+		Size: int64(len(body)), Body: body}
+	identity, err := delivery.NewIdentity(d.Route, d.SenderID, d.Digest)
+	if err != nil {
+		t.Fatalf("shortest receipt identity is invalid: %v", err)
+	}
+	if object {
+		d.Object = delivery.ObjectName(identity, d.Attempt)
+	}
+	if _, err := d.Message(); err != nil {
+		t.Fatalf("shortest receipt is invalid: %v", err)
+	}
+	if object {
+		d.Body = nil // Hold stores an object's metadata, not its body.
+	}
+	return Record{Delivery: d}, identity
+}
+
+func TestMinimumEncodedRecordBytesCoversTrimmedRecords(t *testing.T) {
+	t.Parallel()
+	inline, object := MinimumEncodedRecordBytes()
+	for _, row := range []struct {
+		route  delivery.Route
+		sender string
+	}{
+		{delivery.GitHub, "a"},
+		{delivery.Slack, "a"},
+		{delivery.Slack, ""},
+	} {
+		for _, objectBacked := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/sender=%q/object=%t", row.route, row.sender, objectBacked), func(t *testing.T) {
+				r, identity := smallestHeldRecord(t, row.route, row.sender, objectBacked)
+				full, err := encode(r)
 				if err != nil {
-					t.Fatalf("shortest receipt identity is invalid: %v", err)
+					t.Fatal(err)
 				}
 				floor := inline
 				if objectBacked {
 					floor = object
-					d.Object = delivery.ObjectName(receipt, d.Attempt)
 				}
-				if _, err := d.Message(); err != nil {
-					t.Fatalf("shortest receipt is invalid: %v", err)
+				for name, wire := range map[string]any{"writer": r, "trimmed": trimmedHeldWire(r)} {
+					stream, value := encodeTwice(t, wire)
+					if name == "writer" && !bytes.Equal(stream, full) {
+						t.Fatal("the writer's first gob write is not the stream encode stores")
+					}
+					decoded, err := decodeRecord(Key(identity), stream)
+					if err != nil {
+						t.Fatalf("%s minimal record refused: %v", name, err)
+					}
+					if !reflect.DeepEqual(decoded, r) {
+						t.Fatalf("%s lost required fields: %+v", name, decoded)
+					}
+					// Descriptors can be most of a short stream. Only the value
+					// message shows a floor that counts more than the record holds.
+					if floor == 0 || floor > uint64(value) || floor > uint64(len(stream)) {
+						t.Errorf("%s floor %d exceeds its %d-byte value message or %d-byte stream", name, floor, value, len(stream))
+					}
+					t.Logf("%s: stream=%d value=%d floor=%d", name, len(stream), value, floor)
 				}
-				if objectBacked {
-					d.Body = nil
-				} // Hold stores metadata, not the object body.
-				data, err := encode(Record{Delivery: d})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if floor == 0 || floor > uint64(len(data)) {
-					t.Errorf("%s sender=%q object=%t: required-field floor %d exceeds encoded record of %d bytes", row.route, row.sender, objectBacked, floor, len(data))
-				}
-			}
+			})
 		}
-		const bucketBytes = 2500 << 20
-		if want := uint64(bucketBytes) / min(inline, object); MaximumHeldPopulation(bucketBytes) != want {
-			t.Fatal("the population bound does not use the smaller required-field floor")
-		}
-	})
+	}
+	const bucketBytes = 2500 << 20
+	if want := uint64(bucketBytes) / min(inline, object); MaximumHeldPopulation(bucketBytes) != want {
+		t.Fatal("the population bound does not use the smaller required-field floor")
+	}
+	t.Logf("inline floor=%d object floor=%d maximum population=%d", inline, object, MaximumHeldPopulation(bucketBytes))
 }

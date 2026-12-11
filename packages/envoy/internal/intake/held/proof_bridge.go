@@ -70,12 +70,9 @@ func (ProofBridge) Warm(ctx context.Context, kv bus.KeyValue) error {
 			if err != nil {
 				return err
 			}
-			r, err := decode(entry.Value())
+			r, err := decodeRecord(key, entry.Value())
 			if err != nil {
-				return err
-			}
-			if !matchesRecordIdentity(r.Delivery, key) {
-				return fmt.Errorf("baseline record identity differs from %s", key)
+				return fmt.Errorf("baseline record %s: %w", key, err)
 			}
 			runtime.KeepAlive(entry)
 			runtime.KeepAlive(r)

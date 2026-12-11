@@ -54,6 +54,11 @@ body: |-
   Held-key readers, compact key recovery and object reclaim share the route-aware token
   validator, treating absent valid Slack body-token held keys as ordinary absence while keeping
   corrupt or identity-mismatched held records as errors that never authorize deletion.
+  All held-record readers validate attempt IDs, received times and inline/object metadata as
+  well as receipt identity before use; corrupt records remain errors, retained in KV, and cannot
+  authorize retry deletion or object reclaim. The population bound counts only mandatory gob
+  value bytes, covering trimmed wire structs and empty-sender Slack receipts without assuming
+  the writer's complete descriptors or a sampled encoded size.
   The processor image builds from its complete source closure. CI keeps its formatting and
   binary-packaging steps, and checks the settlement example against the daemon's decoder.
 custom:

@@ -15,6 +15,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/intake/bodies",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/lease",
         "//packages/envoy/internal/metrics",
@@ -37,6 +38,7 @@ go_test(
         "index_time_test.go",
         "main_test.go",
         "memory_test.go",
+        "record_validation_test.go",
         "stale_not_found_test.go",
         "state_table_test.go",
     ],

@@ -2,7 +2,6 @@ package held
 
 import (
 	"context"
-	"reflect"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -250,59 +249,32 @@ func materializedBytes(r Record) uint64 {
 	return n + allocationRound(uint64(unsafe.Sizeof(Record{})), true)
 }
 
-// MinimumEncodedRecordBytes derives a conservative gob wire floor, independently
-// of the encoder's process-global type IDs. Measuring an encoded example is not
-// a floor: earlier registrations can make its IDs and message lengths wider.
+// MinimumEncodedRecordBytes counts only mandatory value bytes accepted by
+// checkRecord, not an encoder example or the writer's full struct descriptors.
+// Gob matches fields by name: wire structs may omit unused fields, have other
+// names, or share a recursive descriptor. No descriptor bytes are charged.
 //
-// Each descriptor includes its type/field names and mandatory framing. Charging
-// every integer and frame length only one byte deliberately understates user
-// type IDs. The value has the shortest route, a one-byte attempt, an empty
-// Slack sender, a digest and a 15-byte received time. Empty inline bodies are permitted by storage;
-// reason, hook, event, tries and NextTry may be omitted. This is a lower bound,
-// not a claim that a processor would hold that otherwise malformed delivery.
-// A bodyless object record additionally needs its size and complete object name.
-// KV keys, headers and stream-message overhead are omitted conservatively.
+// Both forms require the shortest route ("slack", 5 bytes), a one-byte attempt,
+// a received time (time.Time.UnmarshalBinary accepts at least 15 bytes), and a
+// 64-byte lowercase-hex digest. Empty inline bodies and empty Slack senders are
+// valid, so neither contributes bytes. This gives 5 + 1 + 15 + 64 = 85.
+//
+// A bodyless object additionally requires its complete ObjectName (at least
+// 5 + 1 + 32 + 1 + 64 + 1 + 1 = 105 bytes) and Size > InlineLimit. Gob's signed
+// integer maps that smallest size to 2*(InlineLimit+1): three magnitude bytes
+// and one length byte. The object floor is therefore 85 + 105 + 4 = 194.
+//
+// All descriptor, field-delta, string/byte-length, value-type, terminator and
+// message framing bytes are omitted conservatively, as are KV keys, headers
+// and stream-message overhead. These deliberately loose floors cover trimmed
+// and renamed wire types independently of process-global type IDs; they prove
+// no resident-memory fit and impose no new input or storage limit.
 func MinimumEncodedRecordBytes() (inline, object uint64) {
-	descriptors := minimumGobStruct(reflect.TypeFor[Record]()) +
-		minimumGobStruct(reflect.TypeFor[delivery.Delivery]()) +
-		uint64(len("Time")+11) // external GobEncoder descriptor and framing
-	stringField := func(n uint64) uint64 { return 1 + gobUintBytes(n) + n }
-	const timeBytes = 15
-	inline = descriptors +
-		3 + // value frame, type ID, and Record.Delivery field delta
-		stringField(uint64(len(delivery.Slack))) +
-		stringField(1) + // Attempt
-		stringField(timeBytes) + // Received
-		stringField(64) + // Digest
-		2 // Delivery and Record terminators
+	const receivedBytes = 15
+	inline = uint64(len(delivery.Slack) + 1 + receivedBytes + 64)
 	const objectNameBytes = uint64(len(delivery.Slack) + 1 + 32 + 1 + 64 + 1 + 1)
-	object = inline +
-		1 + gobUintBytes(2*(delivery.InlineLimit+1)) + // signed Size field
-		stringField(objectNameBytes)
-	return inline, object
-}
-
-// A struct descriptor's fixed framing takes at least 13 bytes plus its name.
-// Each field contributes its name, two field deltas, two encoded values (name
-// length and type ID), and a terminator. Longer integers only increase the wire.
-func minimumGobStruct(typ reflect.Type) uint64 {
-	n := uint64(len(typ.Name()) + 13)
-	for i := range typ.NumField() {
-		n += uint64(len(typ.Field(i).Name) + 5)
-	}
-	return n
-}
-
-func gobUintBytes(n uint64) uint64 {
-	if n <= 0x7f {
-		return 1
-	}
-	size := uint64(1)
-	for n != 0 {
-		size++
-		n >>= 8
-	}
-	return size
+	const sizeBytes = 4
+	return inline, inline + objectNameBytes + sizeBytes
 }
 
 // MaximumHeldPopulation uses only required gob fields and the existing byte

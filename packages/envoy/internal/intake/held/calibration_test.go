@@ -446,8 +446,8 @@ func measureFailedScanChurn(ctx context.Context, client *bus.Client, store *held
 			if err != nil {
 				return read, err
 			}
-			var r held.Record
-			if err := gob.NewDecoder(bytes.NewReader(answer.Record)).Decode(&r); err != nil {
+			r, err := decodeGeneratedHeldRecord(answer.Record)
+			if err != nil {
 				return read, err
 			}
 			written, err := store.Hold(ctx, r.Delivery, r.Reason)
@@ -500,8 +500,8 @@ func proveDurableRecovery(ctx context.Context, client *bus.Client, store *held.S
 	if err != nil {
 		return err
 	}
-	var r held.Record
-	if err := gob.NewDecoder(bytes.NewReader(answer.Record)).Decode(&r); err != nil {
+	r, err := decodeGeneratedHeldRecord(answer.Record)
+	if err != nil {
 		return err
 	}
 	cancelled, cancel := context.WithCancel(ctx)
@@ -526,4 +526,40 @@ func proveDurableRecovery(ctx context.Context, client *bus.Client, store *held.S
 		return errors.New("discarding a failed scan lost durable retry fields")
 	}
 	return nil
+}
+
+func TestGeneratedHeldRecordsUseStructuralValidation(t *testing.T) {
+	t.Parallel()
+	for _, shape := range []string{"minimal", "inline", "object", "long-sender"} {
+		r := generatedHeldRecord(shape, 0, 0)
+		var data bytes.Buffer
+		if err := gob.NewEncoder(&data).Encode(r); err != nil {
+			t.Fatal(err)
+		}
+		got, err := decodeGeneratedHeldRecord(data.Bytes())
+		if err != nil || !reflect.DeepEqual(got, r) {
+			t.Fatalf("%s generated record refused or changed: %v", shape, err)
+		}
+	}
+	r := generatedHeldRecord("minimal", 0, 1)
+	r.Delivery.Attempt, r.Delivery.Received = "", time.Time{}
+	var data bytes.Buffer
+	if err := gob.NewEncoder(&data).Encode(r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeGeneratedHeldRecord(data.Bytes()); err == nil {
+		t.Fatal("generator reader accepted structurally incomplete held metadata")
+	}
+}
+
+func decodeGeneratedHeldRecord(data []byte) (held.Record, error) {
+	var r held.Record
+	if err := gob.NewDecoder(bytes.NewReader(data)).Decode(&r); err != nil {
+		return r, err
+	}
+	identity, err := delivery.NewIdentity(r.Delivery.Route, r.Delivery.SenderID, r.Delivery.Digest)
+	if err != nil {
+		return r, err
+	}
+	return r, held.ProofCheckRecord(r, held.Key(identity))
 }
