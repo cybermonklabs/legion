@@ -20,6 +20,8 @@
 # pinned go install), builds Dispatch and the e2e test driver, and runs the four checks.
 # AGENTS_EVIDENCE_DIR defaults to a fresh directory under TMPDIR and is kept and printed;
 # it holds the transcript, broker, daemon and Dispatch logs, and driver output.
+# AGENTS_CHECKS=one-key-two-roles (comma-separated exact names) runs only the checks it names,
+# in the order above; unset or empty runs all four. A run that selects checks proves only those.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

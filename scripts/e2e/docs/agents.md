@@ -27,8 +27,11 @@ It uses [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-p
 | `one-key-two-roles` | The plan `implementer:a tester:a reviewer` relaunches the implementer's claim as tester, resuming its session file and id, then as implementer for retro; the first two records name one agent and session, and the third another. |
 | `control-no-key-on-step-2` | The plan `implementer:a tester reviewer` launches a separate tester in its own session; the implementer's claim is launched once up to step 2. |
 
-All four walks run `dispatch steps --issue <KEY>` as the person who set up the project, with their real personal token, and compare the printed first-run agents to the records.
+Each walk runs `dispatch steps --issue <KEY>` as the person who set up the project, with their real personal token, and compares the printed first-run agents to the records.
 The driver uses the package's fake GitHub REST API, placeholder App tokens, `noticeListener` and fake runtime panes.
 It proves neither real pod slots nor model conversations.
 `AGENTS_EVIDENCE_DIR` defaults to a fresh directory under `TMPDIR`, kept and printed, and holds the transcript, NATS, daemon and Dispatch logs, and driver output.
+`AGENTS_CHECKS` selects checks by exact name, as a comma-separated list such as `AGENTS_CHECKS=one-key-two-roles`; unset or empty, it selects all four.
+The selected checks run in the table's order, each on the issue it walks in a full run, and a run that selects checks proves only those checks.
+A name that is no check fails the run before any check runs, on a line that starts `FAIL check selection:`.
 A successful script prints `agents e2e: PASS in <n>s` and exits 0.

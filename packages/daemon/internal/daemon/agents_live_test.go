@@ -6,6 +6,8 @@ package daemon
 
 import (
 	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,14 +15,62 @@ import (
 
 func TestAgentsLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsLive).
-	l := newOwnerStepsLive(t, "scripts/e2e/agents.sh", 4)
-	twice, second, keyed, control := l.issues[0].key, l.issues[1].key, l.issues[2].key, l.issues[3].key
-	l.note("Dispatch %s (database of its own), project %s mapped to %s, issues %s and %s; daemon at dispatch_url %s",
-		l.dispatch.base, l.cfg.Project, liveRepo, twice, second, l.cfg.DispatchURL)
-	l.check("role-two-times", func() { l.on(twice); l.roleTwiceRead() })
-	l.check("second-agent", func() { l.on(second); l.secondAgentRead() })
-	l.check("one-key-two-roles", func() { l.on(keyed); l.oneKeyRead(oneKeyPlan, true) })
-	l.check("control-no-key-on-step-2", func() { l.on(control); l.oneKeyRead(oneKeyControlPlan, false) })
+	// The checks in the order a run runs them. The rig makes one issue for each, and check i walks
+	// issue i whichever checks AGENTS_CHECKS selects.
+	checks := []struct {
+		name string
+		read func(*ownerStepsLive)
+	}{
+		{"role-two-times", (*ownerStepsLive).roleTwiceRead},
+		{"second-agent", (*ownerStepsLive).secondAgentRead},
+		{"one-key-two-roles", func(l *ownerStepsLive) { l.oneKeyRead(oneKeyPlan, true) }},
+		{"control-no-key-on-step-2", func(l *ownerStepsLive) { l.oneKeyRead(oneKeyControlPlan, false) }},
+	}
+	names := make([]string, len(checks))
+	for i, c := range checks {
+		names[i] = c.name
+	}
+	selected := agentsChecksSelected(t, names)
+	l := newOwnerStepsLive(t, "scripts/e2e/agents.sh", len(checks))
+	keys := make([]string, len(checks))
+	for i := range checks {
+		keys[i] = l.issues[i].key
+	}
+	l.note("Dispatch %s (database of its own), project %s mapped to %s, issues %s; daemon at dispatch_url %s",
+		l.dispatch.base, l.cfg.Project, liveRepo, strings.Join(keys, ", "), l.cfg.DispatchURL)
+	if len(selected) < len(checks) {
+		l.note("AGENTS_CHECKS=%q runs %s alone; this run proves no other check", os.Getenv("AGENTS_CHECKS"), strings.Join(selected, ", "))
+	}
+	for i, c := range checks {
+		if slices.Contains(selected, c.name) {
+			l.check(c.name, func() { l.on(keys[i]); c.read(l) })
+		}
+	}
+}
+
+// agentsChecksSelected is the names, TestAgentsLive's checks in the order a run runs them, that
+// AGENTS_CHECKS selects: all of them where it is unset or empty, else each one a pick of its
+// comma-separated list, trimmed, names exactly, in names' order whatever the list's. A pick that
+// names no check fails the test before the rig starts, on a line `FAIL check selection: ...` that
+// names the pick and every check, printed as check prints its FAIL lines. The package's TestMain
+// guard (fixtureenv.Guard) takes out only LEGION_*, GIT_*, JJ_*, GH_*, GITHUB_*, SSH and
+// session-store names, so the process holds the operator's value here, before fixtureenv.Live, as
+// it does after.
+func agentsChecksSelected(t *testing.T, names []string) []string {
+	t.Helper()
+	filter := os.Getenv("AGENTS_CHECKS")
+	if filter == "" {
+		return names
+	}
+	picks := strings.Split(filter, ",")
+	for i, pick := range picks {
+		picks[i] = strings.TrimSpace(pick)
+		if !slices.Contains(names, picks[i]) {
+			fmt.Printf("FAIL check selection: AGENTS_CHECKS picks %q, which names no check; the checks are %s\n", picks[i], strings.Join(names, ", "))
+			t.FailNow()
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return !slices.Contains(picks, name) })
 }
 
 func (l *ownerStepsLive) oneKeyRead(steps []string, keyed bool) {
