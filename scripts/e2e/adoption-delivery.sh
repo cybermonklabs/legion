@@ -32,10 +32,10 @@
 # check that fails prints `FAIL <name> at <assertion>` instead and the next check still runs, and
 # the run ends non-zero.
 #
-# The whole job of the three-check run, before `adopt-owner-only`, took 4 min 15 s measured on a
-# GitHub-hosted runner, the driver 36.48 s of it; its row in .github/e2e-scripts.json gives it 25
-# minutes. The driver waits out nothing of the provider-error ladder: the one 30 s rung the third
-# check arms is what the tester's task must not wait for. Six panes each start Oh My Pi once, and
+# The whole job of the four-check run took 7 min 41 s measured on a GitHub-hosted runner, the proof
+# 117 s of it; its row in .github/e2e-scripts.json gives it 25 minutes. The driver waits out
+# nothing of the provider-error ladder: the one 30 s rung the third check arms is what the
+# tester's task must not wait for. Six panes each start Oh My Pi once, and
 # the tester's pane starts only once the third check has the implementer in a turn; the fourth
 # check boots the daemon twice more with every pane still running.
 #

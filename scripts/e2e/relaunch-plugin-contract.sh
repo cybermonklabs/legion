@@ -36,8 +36,8 @@
 #                                 the older contract: a new session, nothing installed
 #   operator-resume               older-contract relaunched by the operator's suspend and resume
 #
-# MEASURED-DURATION: the whole job and the driver on a GitHub-hosted runner, measured at the head
-# that first passed; its row in .github/e2e-scripts.json gives it 50 minutes.
+# The whole job took 7 min 57 s measured on a GitHub-hosted runner, the proof 163 s of it; its row
+# in .github/e2e-scripts.json gives it 50 minutes.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk, bash, tar, bun (after
 # `bun install --frozen-lockfile` at the checkout's root), node, /usr/bin/flock and python3; a
