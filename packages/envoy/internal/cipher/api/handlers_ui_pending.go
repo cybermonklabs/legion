@@ -109,6 +109,14 @@ func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
 		writeInternal(w, "list pending requests", err)
 		return
 	}
+	writeJSON(w, http.StatusOK, pendingResponse{Pending: PendingEntries(rows, s.approveURL), NextAfter: next})
+}
+
+// PendingEntries is GET /v1/pending's form of rows, the entries its answer carries in the same
+// order. Each agent-secret row carries approveURL of its record as approve_url, and an approveURL
+// that answers "" leaves approve_url out, as a broker that serves no approval page does
+// (server.approveURL); a machine login never carries one.
+func PendingEntries(rows []requests.PendingSummary, approveURL func(recordID string) string) []wire.PendingEntry {
 	entries := make([]wire.PendingEntry, len(rows))
 	for i, row := range rows {
 		entries[i] = wire.PendingEntry{
@@ -117,10 +125,10 @@ func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
 			DispatchScopes: row.DispatchScopes, Reason: row.Reason,
 		}
 		if row.Kind == record.KindAgentSecret {
-			entries[i].ApproveURL = s.approveURL(row.RecordID)
+			entries[i].ApproveURL = approveURL(row.RecordID)
 		}
 	}
-	writeJSON(w, http.StatusOK, pendingResponse{Pending: entries, NextAfter: next})
+	return entries
 }
 
 // pendingStates reads GET /v1/pending's repeatable ?state= values into the states the list holds,

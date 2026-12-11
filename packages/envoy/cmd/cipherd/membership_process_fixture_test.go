@@ -4,13 +4,16 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -18,12 +21,14 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/groups"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxy"
@@ -36,6 +41,9 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testcheckout"
+	"golang.org/x/net/http/httpproxy"
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
 )
 
 func membershipConnect(t *testing.T, dsn string) *pgx.Conn {
@@ -235,6 +243,10 @@ func membershipStopBroker(t *testing.T, p *brokerProcess) {
 		t.Fatal("UNKNOWN: serving process did not stop cleanly")
 	}
 }
+
+// membershipOracleMachine is the in-process complete reader of a membership scenario's database:
+// brokerOracleMachine over the environment membershipBrokerEnv gives that scenario's broker.
+// The reader serves until t ends, and t's cleanup releases it then.
 func membershipOracleMachine(t *testing.T, f approvalFixture, dsn, public string) *requests.Machine {
 	t.Helper()
 	values := map[string]string{}
@@ -242,56 +254,167 @@ func membershipOracleMachine(t *testing.T, f approvalFixture, dsn, public string
 		name, value, _ := strings.Cut(entry, "=")
 		values[name] = value
 	}
-	cfg, err := config.Load(func(name string) string { return values[name] })
+	m, _, _ := brokerOracleMachine(t, values, dsn)
+	return m
+}
+
+// brokerOracleMachine builds in this process the request machine that a broker started with env
+// serves on the database at dsn, and returns it with the config it loaded, so that a driver can
+// compare the broker's pages with the machine's complete PendingForApprover list. Its project-access
+// client keeps nothing (projectaccess.Client.Keep): a keeper writes each answer it fetches into the
+// database, and an oracle only reads the database under measurement.
+//
+// It also returns the function that releases what the machine holds: it cancels the machine's
+// serving context, then closes the secret store and the database store that the context's work
+// reads through. Calls after the first do nothing. t's cleanup calls the same function, so a build
+// that fails part way releases what it had opened, and a caller that retires the machine before t
+// ends calls it then.
+func brokerOracleMachine(t *testing.T, env map[string]string, dsn string) (*requests.Machine, config.Config, func()) {
+	t.Helper()
+	serving, stopServing := context.WithCancel(t.Context())
+	var (
+		st           *store.Store
+		closeSecrets func() error
+	)
+	closeOracle := sync.OnceFunc(func() {
+		stopServing()
+		if closeSecrets != nil {
+			_ = closeSecrets()
+		}
+		if st != nil {
+			st.Close()
+		}
+	})
+	t.Cleanup(closeOracle)
+	cfg, err := config.Load(func(name string) string { return env[name] })
 	if err != nil {
-		t.Fatalf("load membership oracle config: %v", err)
+		t.Fatalf("load oracle config: %v", err)
 	}
 	storeBackend, err := backends.Lookup(cfg.Secrets.Store())
 	if err != nil {
-		t.Fatalf("lookup membership oracle secret store: %v", err)
+		t.Fatalf("lookup oracle secret store: %v", err)
 	}
 	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg))
 	if err != nil {
-		t.Fatalf("read membership oracle profiles: %v", err)
+		t.Fatalf("read oracle profiles: %v", err)
 	}
-	st, err := store.Open(t.Context(), dsn)
+	st, err = store.Open(t.Context(), dsn)
 	if err != nil {
-		t.Fatalf("open membership oracle store: %v", err)
+		t.Fatalf("open oracle store: %v", err)
 	}
-	t.Cleanup(st.Close)
 	opened, err := storeBackend.OpenStore(t.Context(), cfg.Secrets)
 	if err != nil {
-		t.Fatalf("open membership oracle secret store: %v", err)
+		t.Fatalf("open oracle secret store: %v", err)
 	}
-	if opened.Close != nil {
-		t.Cleanup(func() { _ = opened.Close() })
-	}
+	closeSecrets = opened.Close
 	registry := metrics.New()
 	projectClient, _ := projectAccessClients(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile, cfg.ProjectAccessTestFailureTTL)
 	var projectAccess projectaccess.Access
 	if projectClient != nil {
-		projectClient.Keep(st, slog.Default(), registry)
 		projectAccess = projectClient
 	}
-	groupReader := newGroupReader(cfg, "", &secrets.OwnGoogleCredential{})
+	groupReader := brokerOracleGroups(t, cfg, env)
 	loader := policyLoader(cfg, opened.Store, profiles, registry, groupReader)
 	loader.ProjectChecks = projectAccess != nil
-	serving, stopServing := context.WithCancel(t.Context())
-	t.Cleanup(stopServing)
 	identities, err := identityboot.Open(serving, cfg.Identity, issuerKeys)
 	if err != nil {
-		t.Fatalf("open membership oracle identities: %v", err)
+		t.Fatalf("open oracle identities: %v", err)
 	}
 	current, err := loadFirstPolicy(serving, loader, groupReader, registry, firstGroupReadsWait)
 	if err != nil {
-		t.Fatalf("load membership oracle policy: %v", err)
+		t.Fatalf("load oracle policy: %v", err)
 	}
 	// Pass a non-nil empty authority matching a broker with no airlock (ReleaseRoots == "").
 	ca := proxy.NewPoolAuthority(proxy.AuthorityOptions{})
 	m := newRequestMachine(cfg, st, current, opened.Store, nil, ca, secrets.NewRetry(registry), judgeDispatch(cfg), groupReader)
 	m.Projects, m.Exchange, m.Subjects = projectAccess, identities.Registry.Policy(), identities.Registry
 	m.Issuers = identities.Issuers
-	return m
+	return m, cfg, closeOracle
+}
+
+// brokerOracleProcessEnv names what Go's standard library and Google's default credentials read
+// of a process's own environment on the group reader's calls: the proxy (httpproxy.FromEnvironment),
+// the TLS roots (crypto/x509 on Linux) and the credentials file (google.FindDefaultCredentials).
+// A broker process reads them from the environment it was started with, which this process does
+// not share.
+var brokerOracleProcessEnv = []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "REQUEST_METHOD", "SSL_CERT_FILE", "SSL_CERT_DIR", "GOOGLE_APPLICATION_CREDENTIALS"}
+
+// brokerOracleGroups is the group reader of a broker started with env (newGroupReader). When env
+// sets none of brokerOracleProcessEnv, it is newGroupReader's own reader, on this process's
+// environment. Otherwise the Directory read and the token mint go through brokerOracleTransport,
+// and the credential the mint uses is the file that env's GOOGLE_APPLICATION_CREDENTIALS names,
+// loaded as google.FindDefaultCredentials loads it, with its token calls on that transport too.
+func brokerOracleGroups(t *testing.T, cfg config.Config, env map[string]string) *groups.Reader {
+	t.Helper()
+	if !slices.ContainsFunc(brokerOracleProcessEnv, func(name string) bool { return env[name] != "" }) {
+		return newGroupReader(cfg, "", &secrets.OwnGoogleCredential{})
+	}
+	client := &http.Client{Transport: brokerOracleTransport(t, env)}
+	var own oauth2.TokenSource = &secrets.OwnGoogleCredential{}
+	if file := env["GOOGLE_APPLICATION_CREDENTIALS"]; file != "" {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read oracle credentials file: %v", err)
+		}
+		credentials, err := google.CredentialsFromJSONWithParams(context.WithValue(context.Background(), oauth2.HTTPClient, client), data, google.CredentialsParams{Scopes: []string{secrets.GoogleCloudPlatformScope}})
+		if err != nil {
+			t.Fatalf("load oracle credentials: %v", err)
+		}
+		own = credentials.TokenSource
+	}
+	reader := newGroupReader(cfg, "", own)
+	reader.HTTP = client
+	// The mint's own client keeps the 30-second bound groups.NewTokenSource gives it when none is set.
+	reader.Source = groups.NewTokenSource(groups.TokenOptions{Account: cfg.DirectoryAccount, HTTP: &http.Client{Transport: client.Transport, Timeout: 30 * time.Second}, Default: own})
+	return reader
+}
+
+// brokerOracleTransport is http.DefaultTransport as it behaves in a process whose environment is
+// env: it uses the proxy that httpproxy.FromEnvironment reads from env, and the roots that
+// crypto/x509 loads on Linux from env's SSL_CERT_FILE and the directories in its SSL_CERT_DIR, or
+// the system's roots when env sets neither. A process that sets only one of them reads the system
+// default for the other, which this does not reproduce, so it refuses that env.
+func brokerOracleTransport(t *testing.T, env map[string]string) *http.Transport {
+	t.Helper()
+	proxyFor := (&httpproxy.Config{
+		HTTPProxy:  cmp.Or(env["HTTP_PROXY"], env["http_proxy"]),
+		HTTPSProxy: cmp.Or(env["HTTPS_PROXY"], env["https_proxy"]),
+		NoProxy:    cmp.Or(env["NO_PROXY"], env["no_proxy"]),
+		CGI:        env["REQUEST_METHOD"] != "",
+	}).ProxyFunc()
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = func(r *http.Request) (*url.URL, error) { return proxyFor(r.URL) }
+	file, dirs := env["SSL_CERT_FILE"], env["SSL_CERT_DIR"]
+	if file == "" && dirs == "" {
+		return transport
+	}
+	if file == "" || dirs == "" {
+		t.Fatal("oracle environment sets only one of SSL_CERT_FILE and SSL_CERT_DIR")
+	}
+	roots := x509.NewCertPool()
+	if data, err := os.ReadFile(file); err == nil {
+		roots.AppendCertsFromPEM(data)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read oracle SSL_CERT_FILE: %v", err)
+	}
+	// SSL_CERT_DIR is a colon-separated list, as OpenSSL reads it; crypto/x509 reads every file
+	// of each directory and skips a directory that does not exist.
+	for _, dir := range strings.Split(dirs, ":") {
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("read oracle SSL_CERT_DIR: %v", err)
+		}
+		for _, entry := range entries {
+			if data, err := os.ReadFile(filepath.Join(dir, entry.Name())); err == nil {
+				roots.AppendCertsFromPEM(data)
+			}
+		}
+	}
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots}
+	return transport
 }
 
 // The one-times SQL is the hotReadFixtureOn population: a million grants and

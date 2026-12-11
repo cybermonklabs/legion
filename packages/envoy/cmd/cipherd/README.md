@@ -183,6 +183,7 @@ The default corpus retains one million grants, at least 10,000 enrollments, 602 
 The same run grows irrelevant history and other-approver records tenfold without changing selected identities or keys.
 `PAGE_ACCOUNTING_SCALE=smoke` uses smaller history and body fixtures and reports `SMOKE_PASS`, never a full result.
 The 1,000-hidden-record traversal remains in smoke mode.
+Each traversal is compared with the in-process `Machine.PendingForApprover` complete reader on the same database, in the route's own entry form (`api.PendingEntries`), because the broker refuses an unmarked list over 100 candidates.
 Each HTTP page has its own completed nonce-bounded `pgrelay.StartCapture` window.
 The driver replays the captured SQL and losslessly decoded bindings through the shared `explaintest.ExplainEnvelopeIn` helper with TEXT serialization.
 Forced custom, forced generic, fresh default and warmed default plans are retained separately, before explicit vacuum and after it.

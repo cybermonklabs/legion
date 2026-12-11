@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
@@ -229,18 +231,33 @@ type pageAccountingSuite struct {
 	visibilityActive                                                                atomic.Bool
 	visibilityOpen                                                                  atomic.Bool
 	visibilityChecks                                                                atomic.Int64
+	// complete is the in-process complete reader of the measured broker (completeReader), built
+	// from completeEnv, closeComplete releases it, and approveURL is the approve_url that broker
+	// gives a record.
+	complete      *requests.Machine
+	completeEnv   map[string]string
+	closeComplete func()
+	approveURL    func(recordID string) string
 }
 
-func (s *pageAccountingSuite) start(t *testing.T, dsn string) {
+// pageAccountingDSN is dsn with application_name set to name, the name that pg_stat_activity
+// shows for each of its connections.
+func pageAccountingDSN(t *testing.T, dsn, name string) string {
 	t.Helper()
 	parsed, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal("invalid owned broker database URL")
 	}
 	q := parsed.Query()
-	q.Set("application_name", "page-accounting-reader")
+	q.Set("application_name", name)
 	parsed.RawQuery = q.Encode()
-	dsn = parsed.String()
+	return parsed.String()
+}
+
+// brokerEnv is the environment start gives the measured broker over pendingEnv: the stack
+// broker's own, with dsn as its database, and this suite's listeners, public URL, secrets,
+// profiles, project access and sweep interval.
+func (s *pageAccountingSuite) brokerEnv(dsn string) map[string]string {
 	env := map[string]string{}
 	for k, v := range s.stack.brokerEnv {
 		env[k] = v
@@ -248,6 +265,12 @@ func (s *pageAccountingSuite) start(t *testing.T, dsn string) {
 	for k, v := range map[string]string{"BROKER_DATABASE_URL": dsn, "BROKER_LISTEN_ADDR": "127.0.0.1:0", "BROKER_METRICS_LISTEN_ADDR": "127.0.0.1:0", "BROKER_PUBLIC_URL": s.public, "BROKER_MEMORY_SECRETS_FILE": s.secrets, "BROKER_PROFILES_FILE": s.profiles, "BROKER_PROJECT_ACCESS_URL": s.accessURL, "BROKER_PROJECT_ACCESS_TOKEN_FILE": s.accessToken, "BROKER_SWEEP_SECONDS": "86400"} {
 		env[k] = v
 	}
+	return env
+}
+
+func (s *pageAccountingSuite) start(t *testing.T, dsn string) {
+	t.Helper()
+	env := s.brokerEnv(pageAccountingDSN(t, dsn, "page-accounting-reader"))
 	cmd := exec.Command(filepath.Join(s.inputs, "bin/broker"))
 	cmd.Env = pendingEnv(t)
 	for k, v := range env {
@@ -274,6 +297,39 @@ func (s *pageAccountingSuite) start(t *testing.T, dsn string) {
 	s.stack.front.mu.Lock()
 	s.stack.front.head = s.base
 	s.stack.front.mu.Unlock()
+	s.completeReader(t, env)
+}
+
+// completeReader makes s.complete the in-process complete reader (brokerOracleMachine) of a broker
+// started with env. The reader takes env as it is, except that it reads s.dsn, the database that
+// env's URL reaches (through s.relay when start was given the relay's URL), over a direct
+// connection named page-accounting-oracle; the visibility stand counts only the open transactions
+// of page-accounting-reader. Its audience, public URL and approval page are env's, so a record
+// that the broker verifies verifies for it, and its approveURL is the broker's (server.approveURL):
+// the public URL's page of the record when sign-in is on (the only case where the broker builds
+// that page), and "" otherwise. A start whose env equals the last one keeps the reader; a changed
+// env (writers' fixture, boundaries' clock) releases the old reader before building a new one. The
+// reader's cleanup belongs to t, so start must get the test's own t.
+func (s *pageAccountingSuite) completeReader(t *testing.T, env map[string]string) {
+	t.Helper()
+	dsn := pageAccountingDSN(t, s.dsn, "page-accounting-oracle")
+	env = maps.Clone(env)
+	env["BROKER_DATABASE_URL"] = dsn
+	if s.complete != nil && maps.Equal(env, s.completeEnv) {
+		return
+	}
+	if s.closeComplete != nil {
+		s.closeComplete()
+		s.complete, s.completeEnv, s.closeComplete = nil, nil, nil
+	}
+	m, cfg, closeComplete := brokerOracleMachine(t, env, dsn)
+	s.complete, s.completeEnv, s.closeComplete = m, env, closeComplete
+	s.approveURL = func(recordID string) string {
+		if cfg.SignInOff {
+			return ""
+		}
+		return cfg.PublicURL + "/approve/" + recordID
+	}
 }
 func (s *pageAccountingSuite) stop(t *testing.T) {
 	t.Helper()
