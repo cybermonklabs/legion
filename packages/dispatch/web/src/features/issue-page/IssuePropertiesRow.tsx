@@ -85,10 +85,17 @@ export function IssuePropertiesRow({
       // extends past the title's 30 px line, and under any coarse pointer, where its 44 px
       // press square extends farther. The title and its sticky band keep their own height;
       // this line clears the whole target without changing either control's press behavior.
+      // At 760 px and below this line holds the pull request alone, under the title (the
+      // design's 11.1, "Order"), and leaves 4 px under the link, not 8. The 12 px above the
+      // link cannot shrink, since Edit title's press square reaches 11 px past the title, so
+      // the room under the link gives way: at 390 px the 12 px, the link's two 20 px lines with
+      // 8 px between them, the 4 px and the 1 px rule make 65 px, inside the 68 px the design
+      // leaves for the pull request there (`PULL_REQUEST_AT_390`, `e2e/issue-page-p.ts`). From
+      // 761 px up the line keeps 8 px under it.
       className={`flex min-w-0 flex-wrap items-center gap-y-2 text-sm leading-5 empty:hidden ${
         part === "state"
           ? "mt-3 gap-x-3 pb-2 layout-md:gap-x-2"
-          : `gap-x-2 border-b pt-3 pb-2 layout-md:pt-1 [@media(any-pointer:coarse)]:pt-3 @min-[761px]/frame:gap-x-3 ${frameRailOffset} ${framePageInset} ${pageLineBorder}`
+          : `gap-x-2 border-b pt-3 pb-1 layout-md:pt-1 [@media(any-pointer:coarse)]:pt-3 @min-[761px]/frame:gap-x-3 @min-[761px]/frame:pb-2 ${frameRailOffset} ${framePageInset} ${pageLineBorder}`
       } ${pageMutedText}`}
       data-issue-header-inset={part === "state" ? undefined : "properties"}
       data-testid={part === "pull" ? "issue-pull-line" : "issue-state-actions"}

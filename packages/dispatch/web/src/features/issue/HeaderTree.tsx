@@ -35,8 +35,11 @@ export function HeaderTree({ issue }: { issue: IssueDetails }): ReactNode {
       className={`flex min-w-0 flex-1 items-center gap-x-2 text-xs leading-4 md:basis-64 ${textMutedOnSurface}`}
       data-header-tree=""
     >
+      {/* `!` keeps the project's link hidden below 768 px under a finger too: the touch floor in
+          `styles.css` sets every link's display outside any cascade layer, which outranks a
+          layered `max-md:hidden`. The "›" after it is no link, so the floor leaves it hidden. */}
       <Link
-        className={`shrink-0 hover:underline max-md:hidden ${linkHoverText}`}
+        className={`shrink-0 hover:underline max-md:hidden! ${linkHoverText}`}
         to={buildProjectPath({ kind: "project", project: issue.project })}
       >
         {issue.project}

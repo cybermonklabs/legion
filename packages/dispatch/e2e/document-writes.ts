@@ -3,8 +3,9 @@
  *  route opens a document (`e2e/layout-sockets.ts`). It reads no file, so a layout row that
  *  imports it reads nothing the stubbed layer does not ship. */
 import { changesOnlyDerived, Y } from "@legion/proof-editor/sync-wire";
-import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
+import { createDecoder, readVarUint } from "lib0/decoding";
 
+import { SYNC_STEP_2, SYNC_UPDATE, syncMessage } from "./document-frames";
 /** The methods that write (`WRITE_METHODS` in `web/src/api/client.ts`). */
 export const WRITE_METHODS: Record<string, true> = {
   DELETE: true,
@@ -18,25 +19,6 @@ const textEncoder = new TextEncoder();
 /** The bytes of a frame a document socket carried: a text frame's UTF-8, a binary frame's copied. */
 export function bytesOf(message: string | Buffer): Uint8Array {
   return new Uint8Array(typeof message === "string" ? textEncoder.encode(message) : message);
-}
-
-/** Hocuspocus's message type for a Yjs sync message, and y-protocols' sync subtypes. */
-const SYNC_MESSAGE = 0;
-const SYNC_STEP_2 = 1;
-const SYNC_UPDATE = 2;
-
-/** The sync message a document frame carries - its document, its y-protocols subtype and its
- *  update or state vector - or `undefined` for a frame of another message type (awareness,
- *  authentication). A frame is `<document name><message type><payload>` (Hocuspocus's framing, as
- *  `e2e/acceptance/socket-scope.ts` writes it). */
-function syncMessage(
-  frame: Uint8Array
-): { document: string; subtype: number; payload: Uint8Array } | undefined {
-  const decoder = createDecoder(frame);
-  const document = readVarString(decoder);
-  if (readVarUint(decoder) !== SYNC_MESSAGE) return undefined;
-  const subtype = readVarUint(decoder);
-  return { document, payload: readVarUint8Array(decoder), subtype };
 }
 
 /** Applies to `shadow` the document state a frame the server sent carries: its sync reply and

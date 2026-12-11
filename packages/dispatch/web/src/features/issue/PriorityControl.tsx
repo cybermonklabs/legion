@@ -65,8 +65,8 @@ export function PriorityControl({
   /** Whether the `design` control draws the chevron that says it opens a list
    *  (`PriorityEditor`): a settled ask card's head draws none. */
   chevron?: boolean;
-  /** Whether an unset priority draws its bars alone below `layout-md` (`PriorityEditor`): the
-   *  ask card's head is one line there. */
+  /** Whether the `design` control stands in a head of one line below `layout-md`, the ask card's
+   *  (`PriorityEditor`): there an unset priority draws its bars alone and no chevron is drawn. */
   compact?: boolean;
   disabled?: boolean;
   issueKey: string;
@@ -140,11 +140,11 @@ export function PriorityEditor({
   write,
 }: {
   /** Whether the `design` control draws its chevron: a settled ask card's head draws none, since
-   *  the card asks nothing more there. */
+   *  the card asks nothing more there, and today's header draws none on a closed issue, whose
+   *  priority is a value to read. */
   chevron?: boolean;
-  /** Whether an unset priority draws its bars alone below `layout-md` (the width of the frame
-   *  the card stands in on the new issue page, the window's elsewhere): the ask card's head
-   *  holds one 36 px line there, and the word would take a second (c-fixes row 1 at 390 px). */
+  /** Whether the `design` control hides its unset-priority words and chevron below `layout-md`
+   *  (the width of the frame the card stands in on the new issue page, the window's elsewhere). */
   compact?: boolean;
   disabled?: boolean;
   issueKey: string;
@@ -246,7 +246,7 @@ export function PriorityEditor({
               {priority === null ? "No priority" : label}
               {/* The chevron the status beside it draws: this is a list the reader opens, and
                   on an open issue it said so by nothing at all (the design's Part 2, 11.1
-                  row 4 and Part 5, 22.6 fault 7; the triage's item 56). A closed issue's
+                  row 4 and Part 5, 22.8 fault 7; the triage's item 56). A closed issue's
                   priority is a value to read, as its status is, and draws none. */}
               {disabled ? null : <ChevronDownIcon />}
             </span>
@@ -282,7 +282,7 @@ export function PriorityEditor({
 
 /** What the design variant's trigger draws: P0's mark as the owning page names it
  *  (`urgentMark`) and P1 to P3 the bars, the priority or "No priority", and the chevron where the
- *  control still asks (`chevron`). */
+ *  control still asks (`chevron`), only from 768 px up in a compact head (`compact`). */
 function DesignPriorityFace({
   chevron,
   compact,
@@ -319,14 +319,15 @@ function DesignPriorityFace({
       ) : (
         <span {...page?.authorText}>{label}</span>
       )}
-      {/* The chevron says the control opens a list. Below `layout-md` the card's head is
-          one 36 px line, which this chevron took past its room: the head stood on two
-          rows and the strip's issue lost its width (row 69). So the card keeps it from
-          `layout-md` up, and the header's own priority draws it at every width, which is
-          where the round read it missing (the design's Part 5, 22.8 fault 7, left open
-          for the card at 390 px; the triage's item 56). A settled card draws none
-          (`chevron`). */}
-      {chevron ? <ChevronDownIcon className="hidden layout-md:block" /> : null}
+      {/* The chevron says the control opens a list. The card's head (`compact`) keeps it only from
+          `layout-md` up: below that width the head is one 36 px line, which this chevron took past
+          its room, so the head stood on two rows and the strip's issue lost its width
+          (row 69). The header's own priority is not compact and draws it at every width,
+          beside the status's (the design's Part 5, 22.8 fault 7, left open for the card at
+          390 px; the triage's item 56). A settled card draws none (`chevron`). */}
+      {chevron ? (
+        <ChevronDownIcon className={compact ? "hidden layout-md:block" : undefined} />
+      ) : null}
     </span>
   );
 }

@@ -521,7 +521,7 @@ For the before-fix sidebar source `76564d209d98f13c5fba8c01b60f0544b383893d`, ap
 That overlay supplies markers and plain rail-inclusive P/B hosts only; it leaves the source's caps, inset classes, viewport queries, fixed Contents widths and text cut unchanged.
 Record all required route/case HAR, scene and socket companions before treating a failing browser assertion as baseline evidence.
 The rows draw the app's font stacks in faces committed under `e2e/fonts/` (each directory holds its licence), the faces CI resolves for them: the root's `Inter` in DejaVu Sans, Tailwind's `--font-mono` and `--font-sans` in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and diagrams' `JetBrains Mono` in DejaVu Sans Mono.
-A reading fails if any pinned face does not load.
+A reading fails if a face its page draws does not load, if the sheet that declares them never reached the page, or if the root's `Inter` text is not drawn in DejaVu Sans; it loads no face its page does not draw.
 The rows run in `en-US` and UTC, so a run on any machine measures the text CI measures.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed case and requires the instrument to report the former and not the latter.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at 360 and 1280 px, and each issue tab whole inside its list and viewport.
