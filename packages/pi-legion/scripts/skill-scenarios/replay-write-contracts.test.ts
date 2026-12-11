@@ -27,7 +27,7 @@ import { parsedText } from "./replay-document-reads";
 import { type HeldDocument, RunMemory } from "./replay-memory";
 import { hex, isJson, type Json, tokenOf } from "./replay-values";
 import { ReplayWrites } from "./replay-writes";
-import type { ParserDeclarations } from "./scored-runs-contracts";
+import type { ApprovalPath, ParserDeclarations } from "./scored-runs-contracts";
 import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 import { Refused, refusal } from "./write-route";
 
@@ -86,7 +86,7 @@ function reads(fields: Json = {}, extra: readonly CapturedRead[] = []): Captured
 /** The marks a write that reaches Dispatch's spec-writer check carries: spec-writer where `build`
  *  declares that check (refuseSpecWriter), none where it declares none, as this repository's
  *  Dispatch does. */
-function specWriterMark(build: DispatchBlocks = parser): string[] {
+function specWriterMark(build: DispatchBlocks = parser): ApprovalPath[] {
   return build.declares.specWriter ? ["spec-writer"] : [];
 }
 
