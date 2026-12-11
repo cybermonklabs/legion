@@ -42,7 +42,8 @@ attestations: write, cannot run in the job that ran the Dockerfile.
 worker_image_release waits for worker_image_attest because it names the image only once that
 attestation verifies ("What names the worker image on the legion release", below).
 
-Every job condition downstream of a skippable job takes one shape: `always() &&
+Except for worker_image_release's kept-image case, every job condition downstream of a
+skippable job takes one shape: `always() &&
 needs.<job>.result == 'success' && …` before it reads that job's outputs. GitHub gives an `if:`
 that calls no status function an implicit `success()`, false whenever any job upstream through
 `needs`, at any distance, was skipped (actions/runner#491), so a condition reading a build's
@@ -51,6 +52,9 @@ that is what skipped legion's publish job in the first run on the build/publish 
 38822866387) while legion_build had cut a version. `always()` turns that gating off, so each such
 condition tests the result of every job whose outputs it reads, else a skipped or failed job is
 read through its empty outputs. check-release-credentials.sh rule 5 pins it.
+worker_image_release admits a `skipped` worker_image_attest call only together with worker_image's `kept=true`.
+A failed or cancelled attest-only call is still refused, even with `kept=true`.
+The release job still verifies the digest under the consumers' policy before tagging or naming it.
 
 ## Why a run a newer one replaces loses nothing
 
