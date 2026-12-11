@@ -255,6 +255,17 @@
       "jj": true
     },
     {
+      "script": "review-head-relaunch.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "REVIEW_HEAD_RELAUNCH_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/review-head-relaunch.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch and the daemon itself as review-range.sh does, and it reaches no outside service; a measured run in an issue pod took 97 seconds with a warm Go build cache",
+      "jj": true
+    },
+    {
       "script": "role-prompt-rule.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -466,6 +477,19 @@
       "head_worker_image": true
     },
     {
+      "script": "shared-review-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["tmux"],
+      "bun": false,
+      "omp": true,
+      "evidence_variable": "SHARED_REVIEW_EVIDENCE_DIR",
+      "timeout_minutes": 90,
+      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, git, python3, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, with tmux and the Oh My Pi .omp-pin names, which the job installs and names to the script as LEGION_OMP_PATH, as bash scripts/e2e/shared-review-kind.sh. Its real tmux and gVisor issue-pod reviewers exercise ordinary writable tools, configured external diff, Python build/test/pdb and detached worktrees with one shared verifier. The tmux arm runs all four intended-diagnostic controls, and the existing kind pod runs the named launcher namespace regressions with actual PASS required. Both arms then resume reviewer sessions recorded outside the issue workspace with a real Oh My Pi and no model request, the tmux panes on the pinned build and the issue pod on the worker image's own, each beside a negative control without --resume-in-cwd, and a second issue pod shows once that a pod which cannot show its Oh My Pi takes the option gets no resume and a fresh agent in the workspace. It installs kind v0.33.0 by sha256 and makes its own cluster on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot (autogke-disallow-privilege refuses its privileged node container). It is dispatch_only for shared-clone-kind.sh's reason: e2e.yaml's head-worker-image job waits on worker-image.yaml at the branch head, and the proof requires that head's worker image by digest and records its source label and actual pod imageID; a label run checks out a merge commit for which no image is built",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
       "script": "cache-remake-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -506,6 +530,10 @@
     }
   ],
   "elsewhere": [
+    {
+      "script": "admission-pass-load.sh",
+      "needs": "what its Job (scripts/e2e/admission-pass-load.yaml) gives it, one pod of 8 CPUs and 32 GiB in the build farm's builds namespace: PostgreSQL 18's server programs with pg_stat_statements, psql, tmux, jj, git, Go, tar and jq, and gcloud where LOAD_OUT_URL is set"
+    },
     {
       "script": "approved-version-news.sh",
       "needs": "the pinned Oh My Pi every pane of its part two runs (LEGION_OMP_PATH, an executable, which .github/actions/install-omp installs on a GitHub-hosted runner), the model gateway ANTHROPIC_BASE_URL names and a key for it: its key file (APPROVED_VERSION_NEWS_MODEL_KEY_FILE, by default /var/run/model-gateway-key/key), or, where that file holds no key, the pod's own Google identity token for the audience APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE names (the audience the cluster model gateway takes a pod's identity token for), which curl mints from the GKE metadata server in a pod the gateway takes it from, such as a Job of the cluster's builds namespace that carries the deployment's gateway label (<deployment domain>/model-gateway=true), a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, tar, awk, python3 and bun with this repository's node_modules, for part two's base arm and for part one's negative control (`--control`) a commit of this repository's own history to take the base from with `git archive` (the parent of the first commit that adds a news mark to the prompts, or, for the control alone, the commit `--base-commit` names), which a shallow CI checkout carries none of, and the wall clock of both parts: part one about two minutes, and the twelve runs of real sessions that part two's driver plans for a full run, each bounded at eight minutes; APPROVED_VERSION_NEWS_STEP, APPROVED_VERSION_NEWS_ARM and APPROVED_VERSION_NEWS_RUNS pick a partial run, a measurement whose last line reads MEASURED, never PASS"
@@ -553,6 +581,10 @@
     {
       "script": "hook-prompt-two-builds.sh",
       "needs": "a commit of this repository's own history to build the earlier daemon from, which it takes with `git archive` from `--base-commit`: a CI checkout is shallow and carries none but its own head, and the commit this proof needs is the daemon release before hook prompts wait for their role, legion-v23.21.0, which no job can pick for it. It is the proof that the daemon that keeps a hook prompt's row waiting ships before the listener that refuses to keep a role publish naming no source session: the earlier daemon's own test loses a released role's hook prompts against this checkout's listener and delivers them against its own. The property this checkout's daemon holds is covered in CI by the Go tests of internal/daemon that run the same test against this checkout's listener (idle_release_just_released_test.go, hook_prompt_undelivered_test.go); the script is run by hand from a full checkout with go, git, tar and docker and a loopback PostgreSQL (LEGION_TEST_PG_DSN)"
+    },
+    {
+      "script": "dispatch-github-verified.sh",
+      "needs": "the two commits production serves, Dispatch's and the GitHub webhook listener's (--dispatch-commit and --listener-commit), which only the after-merge check that reads production can give it. It runs from a clone of this repository whose origin is https://github.com/cybermonklabs/legion, at a merged commit of main, in a container of the CI browser image that dispatch-browser.yaml's shard job pins, as a user other than root, with go and the Bun .bun-version pins on PATH; it builds both commits itself and starts a PostgreSQL 18 and a file store of its own (scripts/e2e/docs/dispatch-github-verified.md)"
     },
     {
       "script": "dispatch-live-stop.sh",
