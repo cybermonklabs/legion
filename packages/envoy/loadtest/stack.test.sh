@@ -13,7 +13,9 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 # Each case has its own root. Source the real commands and replace only their external effects.
 rig() {
-  export LOADTEST_ROOT=$work/$1 LOADTEST_GOMAXPROCS=2
+  # LOADTEST_PG_BINDIR keeps every PostgreSQL tool a case fakes inside the case's root, never the
+  # native installation stack.sh selects by default (common.sh, pg_bindir).
+  export LOADTEST_ROOT=$work/$1 LOADTEST_GOMAXPROCS=2 LOADTEST_PG_BINDIR=$work/$1/pgbin
   unset LOADTEST_DISPATCH_ENV LOADTEST_PG_DIRECT LOADTEST_ENVOY_RTT LOADTEST_SERVER_CPUS LOADTEST_DIE_FILE
   # shellcheck source=loadtest/stack.sh
   source "$here/stack.sh"
@@ -216,9 +218,11 @@ case_record_readers() (
 #!/usr/bin/env bash
 if [ "$1" = build-info ]; then echo 'checkout false'; fi
 BASH
-  printf '#!/usr/bin/env bash\necho "postgres (PostgreSQL) 16.2"\n' >"$PGBIN/postgres"
+  # main's replay commands require every PostgreSQL tool they run to be major 18 (common.sh).
+  printf '#!/usr/bin/env bash\necho "postgres (PostgreSQL) 18.6"\n' >"$PGBIN/postgres"
   cat >"$PGBIN/pg_dump" <<'BASH'
 #!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then echo 'pg_dump (PostgreSQL) 18.6'; exit 0; fi
 printf 'dump\n' >"${*: -1}"
 BASH
   chmod +x -- "$ROOT/lib/stack.sh" "$PGBIN/postgres" "$PGBIN/pg_dump"
