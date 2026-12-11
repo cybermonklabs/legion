@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
 # keep
 ALONE = [
-    "TestAClaimLeftByAnotherProcessIsTakenWhenItLapses",
     "TestAWriteIsEmbeddedOnItsNotification",
     "TestReserveTokensSharesItsBudgetAcrossConnections",
     "TestScanPassReturnsWhenThePendingRowsFallDue",
@@ -90,6 +89,9 @@ go_test(
         "testdata/main_route_coverage_statement.sql",
         "testdata/head_coverage_query.sql",
     ],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/benchtime",
@@ -125,18 +127,26 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    tags = ["exclusive"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused. These
+    # tags replace the ones it would take from embedqueue_test, so they name external again.
+    tags = [
+        "exclusive",
+        "external",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
+        "testdata/head_coverage_query.sql",
         "testdata/main_coverage_query.sql",
         "testdata/main_route_coverage_settings.sql",
         "testdata/main_route_coverage_statement.sql",
     ],
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/upkeep:__pkg__",
     ],
 )

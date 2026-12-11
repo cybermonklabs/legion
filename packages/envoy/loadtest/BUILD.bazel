@@ -367,12 +367,14 @@ filegroup(
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): one run at a time for run-step.sh
-# and run-series.sh (fakes go and uv; no stack).
+# and run-series.sh, and the comparison Job's slot runner, jobs/compare-replay.sh (fakes go and
+# uv; no stack).
 # keep
 harness_test(
     name = "run_step_test",
     src = "run-step.test.sh",
     data = [
+        "jobs/compare-replay.sh",
         "restart-step.sh",
         "run-series.sh",
         "run-step.sh",

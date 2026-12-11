@@ -36,6 +36,9 @@ go_test(
         "//packages/envoy/scripts:excerpt-writes.sh",  # keep
     ],
     embed = [":processes"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
