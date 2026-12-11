@@ -478,6 +478,13 @@ func requireThroughClaimsLive(t *testing.T, key string, statement *pgplan.Statem
 		})
 		if key == "internal/record Postgres.RecentClaimIssues 1" {
 			t.Logf("%s, %s plan at the caller's page cost:\n%s", key, measured.Form, pgplan.Outline(t, measured.Plan))
+			indexed := slices.ContainsFunc(pgplan.IndexScans(t, measured.Plan, "claim_retired_writes"), func(scan pgplan.Node) bool {
+				return scan.Index == "claim_retired_writes_written_at" && scan.HasIndexCond && strings.Contains(scan.IndexCond, "written_at")
+			})
+			if sequential := pgplan.SeqScans(t, measured.Plan, "claim_retired_writes"); !indexed || len(sequential) != 0 {
+				t.Errorf("%s, %s plan: retired writes use the time index %t and scan sequentially %d times:\n%s",
+					key, measured.Form, indexed, len(sequential), pgplan.Outline(t, measured.Plan))
+			}
 		}
 		if sequential := pgplan.SeqScans(t, measured.Plan, "claims"); !throughLive || len(sequential) > 0 {
 			t.Errorf("%s, %s plan on the first seed: reads claims through %s %t and scans claims sequentially %d times:\n%s",
@@ -540,7 +547,7 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 	ctx := context.Background()
 	dsn, seeding, counts := seededBeforeClaimsReads(t, measuredSpreadSeed)
 	seed := spreadSeed{counts: counts}
-	migrateThrough(t, seeding, shownClaimsVersion)
+	migrateThrough(t, seeding, retiredRecencyVersion)
 	vacuumMeasuredClaims(t, seeding)
 	if err := seeding.pool.QueryRow(ctx, `select pg_relation_size('claims') / current_setting('block_size')::bigint,
 			count(distinct (ctid::text::point)[0]), count(distinct (ctid::text::point)[0]) filter (where not retired),
@@ -648,7 +655,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		t.Fatal(err)
 	}
 	began := time.Now()
-	migrateThrough(t, migrating, shownClaimsVersion)
+	migrateThrough(t, migrating, retiredRecencyVersion)
 	took := time.Since(began)
 	vacuumMeasuredClaims(t, migrating)
 	migratedPages := claimsPages(t, migrating)
@@ -857,9 +864,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			if !explicit {
 				args = sent[0].Args[:min(parameters(mainTexts[0]), len(sent[0].Args))]
 			}
-			if pair.now == "internal/record Postgres.RecentClaimIssues 1" {
-				args = []any{sent[0].Args[1], sent[0].Args[3], sent[0].Args[4], sent[0].Args[5]}
-			}
 			if err := Transact(ctx, mainStore.pool, func(ctx context.Context, tx pgx.Tx) error {
 				rows, err := tx.Query(ctx, mainTexts[0], args...)
 				if err != nil {
@@ -973,6 +977,14 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			}
 		}
 	}()
+
+	table.WriteString("\nThe retired-timestamp trigger's server time over 100 individually rolled-back updates of each claim state, measured with EXPLAIN ANALYZE on the ten-times seed (milliseconds):\n\n")
+	table.WriteString("| Claim | Trigger median | Trigger p95 | Whole update median | Whole update p95 |\n")
+	table.WriteString("| --- | ---: | ---: | ---: | ---: |\n")
+	for _, cost := range measureRetiredTimestampTrigger(t, ctx, migrated) {
+		fmt.Fprintf(&table, "| %s | %.3f | %.3f | %.3f | %.3f |\n", cost.state,
+			cost.triggerMedian, cost.triggerP95, cost.executionMedian, cost.executionP95)
+	}
 
 	spread := measureSpreadSeed(t)
 	fmt.Fprintf(&table, "\nThe second seed holds %d claims, %d of them live, inserted so that four or five retired claims stand between two live ones: "+

@@ -306,6 +306,8 @@ type overrides struct {
 	// whether it logged or not (reportStranded); nil, in production, is nothing. The report runs
 	// beside the API, so a test that asserts on its line waits for this rather than for /healthz.
 	strandedReported func()
+	// strandedReportContext tags the advisory report's context for tests; nil leaves it unchanged.
+	strandedReportContext func(context.Context) context.Context
 	// beforeServingLatched runs once the goroutine that serves the API has begun and before the
 	// daemon's readiness latch is set (serve, servingLatch), on a context that ends when serving
 	// does, so a hook that waits never outlives the daemon's stop; nil, in production, is nothing.
@@ -1848,7 +1850,8 @@ type plan struct {
 	// enrolls no pod.
 	secretsLogin *cipher.Client
 	// strandedReported is overrides.strandedReported; nil runs nothing.
-	strandedReported func()
+	strandedReported      func()
+	strandedReportContext func(context.Context) context.Context
 	// beforeServingLatched is overrides.beforeServingLatched; nil runs nothing.
 	beforeServingLatched func(ctx context.Context)
 	// checkLaunch is overrides.checkLaunch; nil wraps the store with nothing, so every launch
@@ -2079,8 +2082,9 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, controllerRetry: controllerRetry, stopBudget: stop,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
-		beforeServingLatched: o.beforeServingLatched,
-		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
+		strandedReportContext: o.strandedReportContext,
+		beforeServingLatched:  o.beforeServingLatched,
+		pluginRelaunchable:    pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
@@ -4066,6 +4070,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		// transaction refuses nothing but itself a second connection.
 		report, cancel := context.WithTimeout(store.ForConcurrentWorker(serving), strandedReportTimeout)
 		defer cancel()
+		if p.strandedReportContext != nil {
+			report = p.strandedReportContext(report)
+		}
 		reportStranded(report, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, p.project, cfg.Gates.Steps(), p.clock.Now, s.log)
 		if p.strandedReported != nil {
 			p.strandedReported()

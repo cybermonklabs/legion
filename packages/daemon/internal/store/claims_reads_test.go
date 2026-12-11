@@ -26,17 +26,16 @@ import (
 const claimsReadsVersion = 20261205105245
 const shownClaimsVersion = 20261211045931
 
-// beforeClaimsReads builds a database with every embedded migration except claims_reads and the
-// later shown-claims indexes, each applied in version order and recorded as it ran. Those it records include
-// the migrations whose versions are above claims_reads', such as
+// beforeClaimsReads builds a database with every embedded migration except claims_reads and this
+// change's later shown-claims and retired-recency migrations, each applied in version order. It
+// includes the other migrations whose versions are above claims_reads', such as
 // 20261205154717_claim_starting_since, which adds the claims.starting_since that upsertClaim
 // writes and internal/record's Postgres.HolderClaims reads. A migration's version is the time its
 // file was written, not the time it merged, so a database can record versions above one it has
 // not run, and Migrate applies each version a database has not recorded, wherever that version
 // stands in the order (Store.migrate): on such a database it applies claims_reads after them. A
 // database migrated only through the versions below claims_reads' would lack those migrations.
-// A test applies claims_reads with migrateThrough(t, st, claimsReadsVersion), which finds every
-// version below it recorded and runs claims_reads alone.
+// Tests apply the excluded migrations with migrateThrough in their version order.
 func beforeClaimsReads(t *testing.T) (string, *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -54,7 +53,7 @@ func beforeClaimsReads(t *testing.T) (string, *Store) {
 		t.Fatalf("no embedded migration has the version %d", claimsReadsVersion)
 	}
 	for _, migration := range all {
-		if migration.Version == claimsReadsVersion || migration.Version == shownClaimsVersion {
+		if migration.Version == claimsReadsVersion || migration.Version == shownClaimsVersion || migration.Version == retiredRecencyVersion {
 			continue
 		}
 		if _, err := st.apply(ctx, migration); err != nil {
@@ -174,7 +173,7 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newPlanFixture(t, pgplan.ProjectFixture, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		select distinct tree, tree, 'LEGION', tree, 'implementing', 0, 'in_progress', tree, 0 from claims where project = 'legion';
+		select distinct issue, tree, 'LEGION', issue, 'implementing', 0, 'in_progress', issue, 0 from claims where project = 'legion';
 		analyze issues`)
 	var all []claim.Token
 	after, pages := claim.Token(""), 0
@@ -191,7 +190,10 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 		}
 		pgplan.Require(t, "a page", statements[0], "claims", scans(
 			pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: pgplan.ProjectLegion},
-			pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: pgplan.ProjectLegion}))
+			pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: pgplan.ProjectLegion},
+			pgplan.Scan{Index: "claims_issue_lifecycle", Key: []string{"issue", "project"}, Rows: pgplan.ProjectLegion},
+			pgplan.Scan{Index: "claims_issue", Key: []string{"issue", "project"}, Rows: pgplan.ProjectLegion},
+			pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: pgplan.ProjectLegion}))
 		all = append(all, tokensOf(page)...)
 		if !more {
 			break

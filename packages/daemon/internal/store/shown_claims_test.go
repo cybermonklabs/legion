@@ -13,6 +13,7 @@ import (
 // A whole answer includes live claims and retired claims only while their tree is
 // open or lingers. A linger ending at the snapshot's time has already ended.
 func TestShownClaimsKeepsOnlyOpenAndLingeringTrees(t *testing.T) {
+	t.Parallel()
 	const seed = `
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
  ('LEGION-1', 'LEGION-1', 'legion', 'open', 'implementing', 0, 'in_progress', '1', 0, null),

@@ -5629,36 +5629,30 @@ func SessionHeld(ctx context.Context, tx pgx.Tx, project string, token claim.Tok
 	return held == len(distinct), nil
 }
 
-// RecentClaimIssues finds the shown claims' issues whose role is held or changed recently.
+// RecentClaimIssues finds the issues whose claim holds its role or changed recently.
 // The issue-prefix range also includes claims held under another project token.
-func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since, now time.Time) ([]string, error) {
-	project, err := claim.ProjectToken(dispatchProject)
-	if err != nil {
+func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since, _ time.Time) ([]string, error) {
+	if _, err := claim.ProjectToken(dispatchProject); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, `with roots as materialized (select distinct key from (`+storetext.ShownRoots+`) selected_roots),
-			live_issues as materialized (
+	rows, err := tx.Query(ctx, `with live_issues as materialized (
 				select c.issue from claims c
-				where not c.retired and strpos(c.issue, '-') > 0 and c.issue collate "C" >= ($2 || '-') collate "C"
-					and c.issue collate "C" < ($2 || '.') collate "C"
-					and (c.updated_at >= $4 or (c.state, c.suspended_by) in (select * from unnest($5::text[], $6::text[])))
+				where not c.retired and strpos(c.issue, '-') > 0 and c.issue collate "C" >= ($1 || '-') collate "C"
+					and c.issue collate "C" < ($1 || '.') collate "C"
+					and (c.updated_at >= $2 or (c.state, c.suspended_by) in (select * from unnest($3::text[], $4::text[])))
 				order by c.issue collate "C"
+			), recent_tokens as materialized (
+				select token from claim_retired_writes where written_at >= $2 order by written_at
 			)
 			select distinct issue from (
 				select issue from live_issues
 				union all
-				select c.issue from roots cross join lateral (
-					select key from issues where tree = roots.key and project = $2 offset 0
-				) i cross join lateral (
-					select issue, updated_at from claims where issue collate "C" = i.key collate "C"
-						and strpos(issue, '-') > 0 and retired offset 0
-				) c where starts_with(c.issue, $2 || '-') and c.updated_at >= $4
-				union all
-				select c.issue from tree_lifecycles l cross join lateral (
-					select issue, updated_at from claims where tree = l.tree and retired offset 0
-				) c where l.project = $1 and l.authority = 'operator' and l.cleanup_confirmed_at is null
-					and starts_with(c.issue, $2 || '-') and c.updated_at >= $4
-			) shown order by issue`, project, dispatchProject, now, since, roleHoldingStates, roleHoldingSources)
+				select c.issue from recent_tokens r cross join lateral (
+					select issue from claims where token = r.token and retired
+						and issue collate "C" >= ($1 || '-') collate "C"
+						and issue collate "C" < ($1 || '.') collate "C" and starts_with(issue, $1 || '-') offset 0
+				) c
+			) recent order by issue`, dispatchProject, since, roleHoldingStates, roleHoldingSources)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues of %s with a recent claim: %w", dispatchProject, err)
 	}

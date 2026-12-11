@@ -17,6 +17,7 @@ import (
 )
 
 func TestTheStateReadsRetiredClaimsOfOpenAndLingeringTreesOnly(t *testing.T) {
+	t.Parallel()
 	r := newObservedRig(t)
 	ctx := context.Background()
 	now := time.Now().UTC()

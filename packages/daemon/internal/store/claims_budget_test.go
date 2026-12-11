@@ -3,6 +3,7 @@ package store
 import "testing"
 
 func TestMeasuredBlockPinsRejectOneMoreBlock(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, key          string
 		main, growth, want int64
@@ -30,6 +31,7 @@ func TestMeasuredBlockPinsRejectOneMoreBlock(t *testing.T) {
 }
 
 func TestSpreadBlockPinsRejectOneMoreBlock(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, key   string
 		alone, want int64

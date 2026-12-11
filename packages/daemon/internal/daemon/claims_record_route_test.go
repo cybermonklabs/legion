@@ -104,6 +104,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 }
 
 func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	r := newObservedRig(t)
 	if _, err := r.pool.Exec(ctx, `insert into issues

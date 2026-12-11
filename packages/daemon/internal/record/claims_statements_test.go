@@ -183,7 +183,7 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 		}),
 		recordOne("internal/record Postgres.RecentClaimIssues 1",
 			scansOf(pgplan.Scan{Index: "claims_issue_lifecycle", Rows: pgplan.FixtureLegion},
-				pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: pgplan.FixtureLegion}), func(ctx context.Context, tx pgx.Tx) error {
+				pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: pgplan.FixtureLegion}), func(ctx context.Context, tx pgx.Tx) error {
 				_, err := s.RecentClaimIssues(ctx, tx, "LEGION", since, time.Now().UTC())
 				return err
 			}),
@@ -236,6 +236,7 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 // across two claim projects: an issue of this project whose only qualifying claim was made under
 // another project's token (an operator's spawn) is among them.
 func TestRecentClaimIssuesKeepsMainsAnswerInOneStatement(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
@@ -267,9 +268,9 @@ func TestRecentClaimIssuesKeepsMainsAnswerInOneStatement(t *testing.T) {
 	}
 }
 
-// The recent-issue read keeps foreign-token live claims and lingering retired
-// claims, but not retired claims whose tree has ended.
-func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
+// The recent-issue read keeps foreign-token claims and recent retired claims even after their tree ends.
+func TestRecentClaimIssuesKeepsRecentlyEndedClaims(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
@@ -290,7 +291,9 @@ func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
 		('open-retired', 'legion', 'LEGION-9005', 'LEGION-9005', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now()),
 		('slotted-retired', 'legion', 'LEGION-9006', 'LEGION-9006', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now()),
 		('carried-retired', 'legion', 'LEGION-9001', 'LEGION-9007', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now()),
-		('operator-retired', 'legion', 'LEGION-9008', 'LEGION-9008', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now());
+		('operator-retired', 'legion', 'LEGION-9008', 'LEGION-9008', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now()),
+		('foreign-retired-no-issue', 'other', 'LEGION-9010', 'LEGION-9010', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now()),
+		('foreign-retired-old', 'other', 'LEGION-9011', 'LEGION-9011', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now() - interval '2 days');
 		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
 		('LEGION-9001', 'LEGION-9001', 'LEGION', 'ended', 'done', 0, 'done', '1', 0, now() - interval '1 hour'),
 		('LEGION-9002', 'LEGION-9002', 'LEGION', 'lingering', 'done', 0, 'done', '2', 0, now() + interval '1 hour'),
@@ -303,7 +306,7 @@ func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
 		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		select 'LEGION-'||n, 'LEGION-'||n, 'LEGION', 'closed', 'done', 0, 'done', n::text, 0
 		from generate_series(20000,24999) n;
-		analyze claims; analyze issues`); err != nil {
+		analyze claims; analyze issues; analyze claim_retired_writes`); err != nil {
 		t.Fatal(err)
 	}
 	meter := pgplan.New(t, "claims")
@@ -317,6 +320,8 @@ func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
 	if len(statements) != 1 || len(statements[0].Measured) != 2 {
 		t.Fatalf("RecentClaimIssues sent %d claims statements, want one with two plans", len(statements))
 	}
+	pgplan.Require(t, "retired claim recency", statements[0], "claim_retired_writes",
+		scansOf(pgplan.Scan{Index: "claim_retired_writes_written_at", Range: "written_at", Rows: 10}))
 	for _, measured := range statements[0].Measured {
 		for _, relation := range []string{"claims", "issues"} {
 			if scans := pgplan.SeqScans(t, measured.Plan, relation); len(scans) != 0 {
@@ -328,22 +333,22 @@ func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
 			t.Errorf("%s plan has no claims index scan", measured.Form)
 		}
 		for _, scan := range claimScans {
-			if scan.Index != "claims_issue_lifecycle" && scan.Index != "claims_issue" && scan.Index != "claims_tree" {
+			if scan.Index != "claims_issue_lifecycle" && scan.Index != "claims_pkey" {
 				t.Errorf("%s plan reads claims through %s", measured.Form, scan.Index)
 			}
 		}
 		if measured.RowsRead > 10 || measured.HeapRowsFetched > 10 {
-			t.Errorf("%s plan read %d claims and fetched %d heap rows, want at most 10 for the eight matching claims",
+			t.Errorf("%s plan read %d claims and fetched %d heap rows, want at most 10 for the ten matching claims",
 				measured.Form, measured.RowsRead, measured.HeapRowsFetched)
 		}
 	}
-	for _, key := range []string{"LEGION-9000", "LEGION-9002", "LEGION-9004", "LEGION-9005", "LEGION-9006", "LEGION-9007", "LEGION-9008"} {
+	for _, key := range []string{"LEGION-9000", "LEGION-9001", "LEGION-9002", "LEGION-9003", "LEGION-9004", "LEGION-9005", "LEGION-9006", "LEGION-9007", "LEGION-9008", "LEGION-9010"} {
 		if !slices.Contains(issues, key) {
 			t.Errorf("RecentClaimIssues omitted %s: %v", key, issues)
 		}
 	}
-	if slices.Contains(issues, "LEGION-9001") {
-		t.Errorf("RecentClaimIssues included the ended tree: %v", issues)
+	if slices.Contains(issues, "LEGION-9011") {
+		t.Errorf("RecentClaimIssues included an old foreign-token claim: %v", issues)
 	}
 }
 

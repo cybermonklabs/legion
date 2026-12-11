@@ -11,6 +11,7 @@ import (
 )
 
 func TestRecordedNamesOmitsEndedTrees(t *testing.T) {
+	t.Parallel()
 	f := newPlanFixture(t, `
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
  ('LEGION-301', 'LEGION-301', 'LEGION', 'open', 'implementing', 0, 'in_progress', '1', 0, null),
