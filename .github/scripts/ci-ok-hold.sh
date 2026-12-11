@@ -27,7 +27,7 @@
 #   * the queue's branch is at the group's base: the group is the front, and the queue takes the
 #     entry out on this verdict;
 #   * the group's branch is gone or names another commit: the queue no longer holds this group,
-#     so nothing can be built on it and the verdict decides nothing. cancel-started of a rebuilt
+#     so nothing can be built on it and the verdict decides nothing. The cancel step of a rebuilt
 #     group's run usually force-cancels this run first (merge-group-cancels.sh), which skips this
 #     step and every later one;
 #   * GitHub refused the read at every attempt gh-read.sh made, or answered no tip for the

@@ -76,6 +76,13 @@
 # selector failed, and ci-ok refuses a skip, failure or cancellation of either admitted job.
 # Both specialized alone dispatches exclude the images, and ci-ok accepts those policy skips.
 #
+# It holds the cancel step of changes, the one step whose run: calls cancel-started-act.sh, to a
+# merge group's run: its `if:`, read by runs() in the context the step starts in, is true on a
+# merge group and false on a pull request, a pull request review, a scheduled run and every
+# dispatch, with no inputs and with each input set; and the evaluation of changes runs no GitHub
+# call, since the step has no id and the evaluator runs only a step with one. CI_YAML names another
+# copy of ci.yaml for these rows alone.
+#
 # Run from anywhere: .github/scripts/ci-router-outputs.test.sh
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
@@ -695,6 +702,71 @@ got=$("$script_dir/ci_router_outputs.py" "$ci" --event schedule \
   --step-env "Answer which jobs and units run, and on which targets")
 check "on a scheduled run: the plan ran and every Bazel step was skipped" \
   "$(is "$got" '{"OUTCOMES": "plan=success setup=skipped affected=skipped"}')"
+
+# cancel_runs <workflow> <argument>...: `runs` when the cancel step of changes, the one step whose
+# run: calls cancel-started-act.sh, runs on that run, `skipped` when it does not. The step's `if:`
+# is read by runs(), ci_router_outputs.py's one reader of a condition, in the context the step
+# starts in: main() builds the run's context for those arguments as the command does, and
+# run_steps() hands each step of changes, in order, the context it starts in and whether it ran.
+# The step names the run's token and ref name, which the evaluator does not model, so --step-env
+# cannot read it, and step_runs above cannot either.
+cancel_runs() {
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$@" <<'PY'
+import contextlib, io, re, sys
+sys.path.insert(0, sys.argv[1])
+import ci_router_outputs as router
+started = []
+read_steps = router.run_steps
+def run_steps(*args):
+    started[:] = read_steps(*args)
+    return started
+router.run_steps = run_steps
+sys.argv = ["ci_router_outputs.py", *sys.argv[2:]]
+with contextlib.redirect_stdout(io.StringIO()):
+    status = router.main()
+ran = [ran for step, _, ran in started if re.search(r"cancel-started-act[.]sh", str(step.get("run") or ""))]
+if status != 0 or len(ran) != 1:
+    print(f"refused: the evaluator exited {status} and read {len(ran)} cancel steps")
+else:
+    print("runs" if ran[0] else "skipped")
+PY
+}
+cancel_ci=${CI_YAML:-$ci}
+echo "case: the cancel step of changes runs on a merge group's run alone"
+check "it runs on a merge group" "$(is "$(cancel_runs "$cancel_ci" --event merge_group)" runs)"
+check "it is skipped on a pull request" "$(is "$(cancel_runs "$cancel_ci" --event pull_request)" skipped)"
+check "it is skipped on a scheduled run" "$(is "$(cancel_runs "$cancel_ci" --event schedule)" skipped)"
+check "it is skipped on a pull request review" "$(is "$(cancel_runs "$cancel_ci" --event pull_request_review)" skipped)"
+# Each workflow_dispatch input this file declares is set in one row or another; the scope and
+# event steps refuse every pair of them that no dispatch may name together.
+for dispatch in "--ref refs/heads/main" "--ref refs/heads/feature" \
+  "--ref refs/heads/feature --input every-job=true --input migration-base=$new --input round-trips=sample-alone" \
+  '--ref refs/heads/feature --input as-pull-request-labels=["lane:envoy_go"]' \
+  "--ref refs/tags/v1 --input two-builds-previous=$old" \
+  "--ref refs/heads/feature --input formal-models-deep=true --input formal-models-models=raft"; do
+  # shellcheck disable=SC2086 # $dispatch is the argument list, split on purpose, with no glob
+  check "it is skipped on a dispatch with $dispatch" \
+    "$(is "$(set -f; cancel_runs "$cancel_ci" --event workflow_dispatch $dispatch)" skipped)"
+done
+
+echo "case: evaluating changes makes no GitHub call: the cancel step has no id, so the evaluator never runs it"
+mkdir "$work/cancel-bin"
+cat > "$work/cancel-bin/gh" <<GH
+#!/usr/bin/env bash
+echo "gh \$*" >> "$work/cancel-gh.calls"
+exit 1
+GH
+chmod +x "$work/cancel-bin/gh"
+: > "$work/cancel-gh.calls"
+status=0
+PATH="$work/cancel-bin:$PATH" "$script_dir/ci_router_outputs.py" "$cancel_ci" --event merge_group > /dev/null || status=$?
+check "the evaluator reads every output of a merge group" "$(is "$status" 0)"
+check "a stand-in gh first on PATH records no call" "$(is "$(cat "$work/cancel-gh.calls")" "")"
+check "the cancel step has no id" "$(python3 -c '
+import re, sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["changes"]["steps"]
+cancel = [step for step in steps if re.search(r"cancel-started-act[.]sh", str(step.get("run") or ""))]
+print("true" if len(cancel) == 1 and "id" not in cancel[0] else "false")' "$cancel_ci")"
 
 # A dispatch that names two-builds-previous runs the two-build job alone
 # (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone):
@@ -1676,4 +1748,4 @@ done
 image_verdict merge_group "$(outputs_json "$ci" "$(raw_outputs --event merge_group --verdicts false)")" skipped dispatch-browser-pr
 check "ci-ok accepts its non-PR event skip" "$(is "$verdict_status" 0)"
 
-summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"
+summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel step of changes runs on a merge group alone and the evaluation of changes calls nothing, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"

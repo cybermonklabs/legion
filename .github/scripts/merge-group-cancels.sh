@@ -5,12 +5,12 @@
 # script makes no GitHub call, and reads every fact from its environment, so a test drives it from
 # fixtures with no network. It has two modes, one per act.
 #
-# The started mode, RUN_ID and HEAD_BRANCH set, for ci.yaml's cancel-started job. What there is
-# to cancel: the queue builds a newer group for a pull request when it rebuilds after a change
-# below it, and the older group then tests a tree that will not land while its ci.yaml
-# merge-group run, which nothing cancels, runs to the end. That runner time is what the act takes
-# back. A group that can no longer merge because the group below it failed is the queue's own to
-# rebuild, and
+# The started mode, RUN_ID and HEAD_BRANCH set, for the cancel step of ci.yaml's changes job.
+# What there is to cancel: the queue builds a newer group for a pull request when it rebuilds
+# after a change below it, and the older group then tests a tree that will not land while its
+# ci.yaml merge-group run, which nothing cancels, runs to the end. That runner time is what the
+# act takes back. A group that can no longer merge because the group below it failed is the
+# queue's own to rebuild, and
 # .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top says so.
 #
 # The removal mode, REMOVED_REF set, for .github/workflows/merge-group-removed.yaml, which runs

@@ -49,9 +49,9 @@ CACHE_WORKFLOW = ".github/workflows/ci-caches.yaml"
 # a cache on a push: docs-pages.yaml saves go-docs from the build job it shares with the docs job.
 CACHE_WORKFLOWS = (CACHE_WORKFLOW, ".github/workflows/ci-caches-changes.yaml")
 REPO = Path.cwd().resolve()
-# The job of WORKFLOW that says which jobs a run selects, which every job but pr-title,
-# private-names and cancel-started needs, and which makes it the router: a ci.yaml without it (a
-# test's fixture of another rule) is held to none of ROUTER_RULES.
+# The job of WORKFLOW that says which jobs a run selects, which every job but pr-title and
+# private-names needs, and which makes it the router: a ci.yaml without it (a test's fixture of
+# another rule) is held to none of ROUTER_RULES.
 ROUTER_JOB = "changes"
 
 
@@ -482,8 +482,8 @@ def check_push_conditions(documents: dict, problems: list) -> None:
 # succeeded and hands the attempt that job's outputs again, so an `if:` testing only
 # `needs.changes.outputs.<x>` runs the job in full on an attempt the group has no use for, and
 # its report step posts a ci-ok on the dead group's head. A job that runs on merge_group alone
-# (`cancel-started` and `worker-image`) needs only the attempt half, so each job is asked for one
-# term and never for both.
+# (`worker-image`) needs only the attempt half, so each job is asked for one term and never for
+# both.
 #
 # A job named for a required check (REQUIRED_CHECKS) is asked for neither, and refused one,
 # because a skip is no safe outcome for it: a job an `if:` holds back is skipped, and a skipped
@@ -2544,10 +2544,9 @@ def reconcile_condition(limited: str) -> str:
     return f"${{{{ always() && !({limited}) && !({HOLD_TERM}) }}}}"
 
 
-# ci.yaml's env entry naming the jobs outside ci-ok's accounting: the job that exists to stop a
-# doomed merge-group run, VERDICT_JOB, which reports no verdict to itself, every other
-# REQUIRED_CHECKS job, whose own check run the queue reads, and the jobs a pull request alone runs
-# that no merge group waits for (changelog-fragments).
+# ci.yaml's env entry naming the jobs outside ci-ok's accounting: VERDICT_JOB, which reports no
+# verdict to itself, every other REQUIRED_CHECKS job, whose own check run the queue reads, and
+# the jobs a pull request alone runs that no merge group waits for (changelog-fragments).
 EXEMPT_LIST = "CI_OK_EXEMPT"
 
 
