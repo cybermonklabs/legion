@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,6 +56,23 @@ func TestStepClockMeasuresNextStartAndFirstTurn(t *testing.T) {
 	}
 }
 
+type startObservationStore struct {
+	supervise.Store
+	row      int64
+	registry *metrics.Registry
+	seen     atomic.Bool
+	recorded atomic.Bool
+}
+
+func (s *startObservationStore) PutClaim(ctx context.Context, c supervise.Claim) error {
+	if c.LastStartRow == s.row && s.seen.CompareAndSwap(false, true) {
+		response := httptest.NewRecorder()
+		s.registry.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/metrics", nil))
+		s.recorded.Store(strings.Contains(response.Body.String(), "\n"+`legion_step_next_start_seconds_count{phase="planning",project="TEST"} 1`+"\n"))
+	}
+	return s.Store.PutClaim(ctx, c)
+}
+
 func TestStepClockFollowsOutboxStartAndFirstTurn(t *testing.T) {
 	rig := newOneStartRig(t)
 	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{Phases: []string{string(phase.Planning)}})
@@ -64,8 +82,13 @@ func TestStepClockFollowsOutboxStartAndFirstTurn(t *testing.T) {
 	at := rig.sup.deps.Clock.Now().Add(-time.Second)
 	clock.ended(rig.issue.Key, claim.RoleImplementer, phase.Planning, at)
 	start := theOneStartRow(t, rig.pool, rig.issue.Key)
+	observed := &startObservationStore{Store: rig.sup.deps.Store, row: start.row.ID, registry: reg}
+	rig.sup.deps.Store = observed
 	if err := rig.runner.execute(context.Background(), start.row); err != nil {
 		t.Fatal(err)
+	}
+	if !observed.seen.Load() || !observed.recorded.Load() {
+		t.Fatal("the start request was not measured before its claim write")
 	}
 	machine, ok := rig.sup.Machine(rig.token)
 	if !ok {

@@ -4222,15 +4222,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				ID: id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch,
 				StartAt: startAt}
 		}
+		// StartedBy can send a held task before returning, so record the request first.
+		if r.supervisor.stepClock != nil {
+			r.supervisor.stepClock.started(issue.Key, payload.Role, r.now())
+		}
 		// The claim remembers the newest start run against it, so a stop written before this one
 		// is finished rather than acted on however late it arrives (see "suspend" below). A claim
 		// this row created has no older stop to fence, and recording it here rather than only for
 		// a claim that already existed keeps one rule instead of a special case.
 		if err := machine.StartedBy(ctx, row.ID, task); err != nil {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
-		}
-		if r.supervisor.stepClock != nil {
-			r.supervisor.stepClock.started(issue.Key, payload.Role, r.now())
 		}
 		// A start whose wake carried an Envoy message marks its claim before it asks for the
 		// launch, so that launch waits in the pacing's message queue (dispatch://INFRA-5682 R1).
