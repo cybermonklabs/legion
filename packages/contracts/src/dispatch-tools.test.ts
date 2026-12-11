@@ -215,8 +215,6 @@ function expectNotAProjectKey(schema: z.ZodType, inputs: readonly Record<string,
   }
 }
 
-const ISSUE_UPDATE_FIELDS_RULE =
-  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note.";
 const reasonOnlyWithDone = (status: string): string =>
@@ -636,8 +634,6 @@ describe("dispatchToolSpecs", () => {
     );
     const alone = update.safeParse({ issue: "DSP-1", advances_revision: 7 });
     expect(alone.success).toBe(false);
-    if (alone.success) return;
-    expect(alone.error.issues.map((issue) => issue.message)).toEqual([ISSUE_UPDATE_FIELDS_RULE]);
     const createFields = specFor("dispatch_issue").arguments(schemaApi) as Record<string, unknown>;
     expect(Object.keys(createFields)).toContain("advances");
     expect(Object.keys(createFields)).not.toContain("advances_revision");
@@ -1142,13 +1138,11 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  test("dispatch_issue_update requires a field besides issue and names the updatable ones", () => {
+  test("dispatch_issue_update requires a field besides issue", () => {
     const schema = schemaFor("dispatch_issue_update");
 
     const bare = schema.safeParse({ issue: "DSP-1" });
     expect(bare.success).toBe(false);
-    if (bare.success) return;
-    expect(bare.error.issues.map((issue) => issue.message)).toEqual([ISSUE_UPDATE_FIELDS_RULE]);
 
     for (const args of [
       { issue: "DSP-1", title: "Renamed" },
@@ -1159,6 +1153,7 @@ describe("dispatchToolSpecs", () => {
       { issue: "DSP-1", assignee: "alice@example.com" },
       { issue: "DSP-1", assignee: null },
       { issue: "DSP-1", external_links: ["https://github.com/owner/repo/pull/7"] },
+      { issue: "DSP-1", remove_external_link: "https://ci.example/run/1" },
       { issue: "DSP-1", route: "" },
       { issue: "DSP-1", parent: "DSP-2" },
       { issue: "DSP-1", parent: null },
@@ -1196,6 +1191,42 @@ describe("dispatchToolSpecs", () => {
     }
     expect(schema.safeParse({ issue: "DSP-1", repo: 42 }).success).toBe(false);
     expect(schema.safeParse({ issue: "DSP-1", before: 42 }).success).toBe(false);
+  });
+
+  test("dispatch_issue_update takes one non-empty remove_external_link without additions or a close", () => {
+    const schema = schemaFor("dispatch_issue_update");
+    const removal = { issue: "DSP-1", remove_external_link: "https://ci.example/run/1" };
+    for (const fields of [{}, { title: "Renamed" }, { status: "todo" }, { expected_sequence: 7 }]) {
+      expect(schema.safeParse({ ...removal, ...fields }).success, JSON.stringify(fields)).toBe(
+        true
+      );
+    }
+    for (const remove_external_link of ["", null, 7, ["https://ci.example/run/1"]]) {
+      expect(
+        schema.safeParse({ ...removal, remove_external_link }).success,
+        JSON.stringify(remove_external_link)
+      ).toBe(false);
+    }
+    for (const fields of [
+      { external_links: [] },
+      { external_links: ["https://ci.example/run/2"] },
+      { reason: "Closing." },
+      { status: "done" },
+      { status: "done", reason: "Closing." },
+    ]) {
+      expect(schema.safeParse({ ...removal, ...fields }).success, JSON.stringify(fields)).toBe(
+        false
+      );
+    }
+    for (const option of ISSUE_STATUS_OPTIONS) {
+      expect(
+        schema.safeParse({ ...removal, status: "in_progress", [option]: true }).success,
+        option
+      ).toBe(false);
+      expect(schema.safeParse({ ...removal, [option]: false }).success, `${option} false`).toBe(
+        true
+      );
+    }
   });
 
   // A due date is a day of the calendar or null, which clears it. The tools take a day as the

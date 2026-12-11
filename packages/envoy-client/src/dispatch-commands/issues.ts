@@ -84,6 +84,29 @@ function componentsChange(input: IssueComponentsInput, after: IssueComponents): 
   }
 }
 
+/** The issue's links without `url`, each other link object kept whole and in its place. A URL the
+ *  issue does not link is refused before any write. */
+function linksWithout<Link extends { readonly url: string }>(
+  issueKey: string,
+  links: readonly Link[],
+  url: string
+): Link[] {
+  if (!links.some((link) => link.url === url)) {
+    throw new Error(`${url} is not linked from ${issueKey}. Nothing was sent.`);
+  }
+  return links.filter((link) => link.url !== url);
+}
+
+/** The last_seq of the read a link removal computes its remaining set from, which fences the
+ *  removal's PATCH when the caller gave no sequence. A read without a valid one is refused before
+ *  any write, so a removal is never sent unfenced. */
+function removalFence(issueKey: string, before: IssueDetails): number {
+  if (Number.isSafeInteger(before.last_seq) && before.last_seq >= 1) return before.last_seq;
+  throw new Error(
+    `Dispatch read ${issueKey} without a valid last_seq. Nothing was sent. Upgrade the server or use ${fieldFlag("dispatch_issue_update", "expected_sequence")} from your own read.`
+  );
+}
+
 const architectureComponentsAction =
   'Review the `dispatch` skill, "Architecture components", to attach it to the parts it changes or mark it as non-architectural with a reason.';
 
@@ -278,11 +301,12 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const advancesRevision = optionalNumber(args, "advances_revision");
   // The sequence is the caller's own read of the issue, never this command's: the read below comes
   // after the caller decided, so a write fenced on it would still replace a blocked_by list another
-  // session changed in between.
+  // session changed in between. A link removal is the exception (`fence` below).
   const expectedSequence = optionalNumber(args, "expected_sequence");
   const requestedLinks = Array.isArray(args.external_links)
     ? [...new Set(args.external_links as string[])]
     : undefined;
+  const removeExternalLink = optionalString(args, "remove_external_link");
   // The schema refused an option beside any field but status, reason and expected_sequence,
   // include_children beside unlink_children, and include_children with done.
   const options = issueStatusOptionsOf(args);
@@ -294,6 +318,19 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   }
   if (advances !== undefined) refuseServerWithoutAdvances(before);
   if (dueDate !== undefined) refuseServerWithoutDueDate(before);
+  const existingLinks = before.external_links ?? [];
+  // A removal writes the set this read holds less one URL, so the PATCH is fenced on this read's
+  // last_seq unless the caller gave a sequence: a write another session makes in between is
+  // refused 409 ISSUE_CHANGED rather than undone. The schema keeps it from external_links and a
+  // close, whose reason would move the sequence first.
+  const remainingLinks =
+    removeExternalLink === undefined
+      ? undefined
+      : linksWithout(issueKey, existingLinks, removeExternalLink);
+  const fence =
+    removeExternalLink === undefined
+      ? expectedSequence
+      : (expectedSequence ?? removalFence(issueKey, before));
   // The command replaces the issue's own set. The revision it carries is the caller's alone: a
   // revision says which read the whole set answers, and only a read the caller saw can be that
   // read. The revision of this command's own read would let the set retract a relation another
@@ -351,7 +388,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   // An explicit empty list (only `--clear-external-links` sends one) is a genuine clear: it
   // replaces the set with nothing rather than merging in zero new links, which would just
   // re-send the issue's current links unchanged.
-  const existingLinks = before.external_links ?? [];
   const linked = existingLinks.map((link) => link.url);
   const newLinks = requestedLinks?.filter((url) => !linked.includes(url)) ?? [];
   const sentLinks =
@@ -391,8 +427,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       // clears the day on JSON null and refuses a blank one (400 DUE_DATE_INPUT).
       ...(dueDate === undefined ? {} : { due_date: dueDate === "" ? null : dueDate }),
       ...(sentLinks === undefined ? {} : { external_links: sentLinks }),
+      ...(remainingLinks === undefined ? {} : { external_links: remainingLinks }),
       ...(rank === undefined ? {} : { rank }),
-      ...defined("expected_sequence", expectedSequence),
+      ...defined("expected_sequence", fence),
       actor,
     });
   } catch (error) {
@@ -474,6 +511,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
               ? `already linked ${requestedLinks.join(", ")} ${linkCount}`
               : `linked ${newLinks.join(", ")} ${linkCount}`,
         ]),
+    ...(removeExternalLink === undefined ? [] : [`unlinked ${removeExternalLink} ${linkCount}`]),
     ...(route === undefined
       ? []
       : [after.route === null ? "route cleared" : `route ${after.route}`]),
