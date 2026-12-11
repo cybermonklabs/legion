@@ -178,7 +178,9 @@ func OpenServer(ctx context.Context, databaseURL string, opts ...OpenOption) (*S
 	return openWith(ctx, databaseURL, opts, newTransactionWatch(nil, longtx.CoverageInterval))
 }
 
-// openWith is Open with opts applied, followed by watch where it is not nil.
+// openWith is Open with opts applied: each pool PoolSizes names at production's size, or at the
+// size WithPoolBudget's budget scales it to, and idle retirement applied before the shared pool is
+// created when WithMaxConnIdleTime sets it, followed by watch where it is not nil.
 func openWith(ctx context.Context, databaseURL string, opts []OpenOption, watch *transactionWatch) (*Store, error) {
 	var options openOptions
 	for _, opt := range opts {
@@ -197,13 +199,7 @@ func openWith(ctx context.Context, databaseURL string, opts []OpenOption, watch 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return openStore(ctx, databaseURL, sizes, options.maxConnIdleTime, watch)
-}
-
-// openStore is the store on databaseURL with each pool PoolSizes names at sizes and, when
-// maxConnIdleTime is positive, idle retirement applied before the shared pool is created,
-// followed by watch where it is not nil.
-func openStore(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration, watch *transactionWatch) (*Store, error) {
+	maxConnIdleTime := options.maxConnIdleTime
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}

@@ -77,7 +77,7 @@ func openWatched(t *testing.T, databaseURL string, capture bool) (*Store, *watch
 		text = io.MultiWriter(log.text, capturedWriter{})
 	}
 	logger := slog.New(slog.NewMultiHandler(slog.NewTextHandler(text, nil), log.records))
-	store, err := openStore(context.Background(), databaseURL, productionPoolSizes, 0, newTransactionWatch(logger, 0))
+	store, err := openWith(context.Background(), databaseURL, nil, newTransactionWatch(logger, 0))
 	if err != nil {
 		t.Fatalf("open a watched store: %v", err)
 	}
