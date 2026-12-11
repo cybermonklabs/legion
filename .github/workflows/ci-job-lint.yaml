@@ -541,7 +541,7 @@ jobs:
       # bound of its own, so the wait for the lock is bounded by the job's. The entry fails when
       # either failed, and the inventory cases run after a failed Gazelle diff. It is named by the
       # inventory harness's path, as the pool's harness entries are, so the pool's record of it
-      # reads as that harness's verdict (.github/scripts/go_cpu_record.py#POOL_GROUP).
+      # reads as that harness's verdict (`.github/scripts/go_cpu_record.py#POOL_GROUP`).
       # The inventory's bound: six of the cases took 202 s in a pod of two shared CPUs (17, 14, 2,
       # 26, 35 and 108 s), once each case asks Bazel a few whole-graph queries in place of one a
       # pattern, a job, a unit or an input, and the other two 38 s (every-test-target-in-a-unit)
