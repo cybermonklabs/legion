@@ -70,6 +70,7 @@ function validSettings(dir: string): string {
       bucket: "example",
       labelDomain: "example.org",
       managerKubeconfig: "/example",
+      workerKubeconfig: "/worker-config",
       nodeSelector: { "cloud.google.com/compute-class": "spot" },
       owner: "owner",
       project: "infra",
@@ -749,10 +750,10 @@ test("the client downloads the step's artifacts to its output directory", () => 
     `#!/bin/bash
 case "$*" in
   *--dry-run=server*) printf kueue.x-k8s.io/multikueue;;
-  *"config get-contexts"*) echo gke_project_region_worker-a;;
+  *"config get-contexts"*) [ "$KUBECONFIG" = /worker-config ] || exit 1; echo gke_project_region_worker-a;;
   *"get workload"*) printf '{"status":{"clusterName":"worker-a"}}';;
-  *"get pods"*) if [ -n "\${POD_ONCE:-}" ]; then if [ -e "$POD_ONCE" ]; then echo '{"items":[]}'; else touch "$POD_ONCE"; cat "$FIXTURE/pods.json"; fi; else cat "$FIXTURE/pods.json"; fi;;
-  *"get events"*) cat "$FIXTURE/events.json";;
+  *"get pods"*) [ "$KUBECONFIG" = /worker-config ] || exit 1; if [ -n "\${POD_ONCE:-}" ]; then if [ -e "$POD_ONCE" ]; then echo '{"items":[]}'; else touch "$POD_ONCE"; cat "$FIXTURE/pods.json"; fi; else cat "$FIXTURE/pods.json"; fi;;
+  *"get events"*) [ "$KUBECONFIG" = /worker-config ] || exit 1; cat "$FIXTURE/events.json";;
   *"get job"*) if [ "\${JOB_FAILED:-0}" = 1 ]; then state=Failed; else state=Complete; fi; printf '{"metadata":{"uid":"job-uid"},"spec":{"template":{"metadata":{"annotations":{"kueue.x-k8s.io/workload":"work"}}}},"status":{"failed":2,"conditions":[{"type":"%s","status":"True"}]}}' "$state";;
   *) printf job;;
 esac
