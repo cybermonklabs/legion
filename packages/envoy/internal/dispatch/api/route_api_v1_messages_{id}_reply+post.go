@@ -8,14 +8,15 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodPost,
-	Pattern:     "/api/v1/messages/{id}/reply",
-	Auth:        authBearer,
-	Description: "The targeted session's reply to a delivery; the session names itself in actor. For an attempt sent for a route to a role (role:<name>), the role's live holder may reply too, as the Envoy listener names it; for one sent to a session (session:<id>), so may a session the listener names as having replaced the attempt's session, which it handed that session's unread messages. A listener that does not answer is 503 ENVOY_UNAVAILABLE, and a failed read of the attempt is 500, never a refusal. Once the attempt is answered, ?follow_up=true posts other text as the session's follow-up, threaded under its first reply; with follow_up=false or absent, or with text the session already posted there, nothing is posted and the stored message comes back marked duplicate. Any other follow_up is 400 MESSAGE_INPUT. A body with ?follow_up=true and no command_outcome that names attempt 1, where attempt 1 is one a Stop withdrew or another session's attempt it may not answer, is answered on one of the session's later attempts of the message, where it has one: the one it accepted that no Stop withdrew, else its latest that no Stop withdrew, else its latest. Every other reply is answered on the attempt it names. A body or an error on an attempt a Stop withdrew first posts nothing, stores no command outcome and answers 200 the attempt. A reply, never a follow-up, names one block of message {id} in in_reply_to_block. " + replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
-	Handler:     (*server).replyMessage,
-	Successor:   successorIs(http.MethodPost, "/messages/{id}/replies"),
-	WriteClass:  scopeSession,
-	ID:          &idRoute{Kind: "message", NotFound: apicode.MessageNotFound},
+	Method:  http.MethodPost,
+	Pattern: "/api/v1/messages/{id}/reply",
+	Auth:    authBearer,
+	Description: "Reply to a message delivery or report a delivery error. A failed read of the attempt is 500. Once the attempt is answered, ?follow_up=true posts other text as the session's follow-up, threaded under its first reply; with follow_up=false or absent, or with text the session already posted there, nothing is posted and the stored message comes back marked duplicate. Any other follow_up is 400 MESSAGE_INPUT. A body with ?follow_up=true and no command_outcome that names attempt 1, where attempt 1 is one a Stop withdrew or another session's attempt it may not answer, is answered on one of the session's later attempts of the message, where it has one: the one it accepted that no Stop withdrew, else its latest that no Stop withdrew, else its latest. Every other reply is answered on the attempt it names. A dispatch message --in-reply-to built before the CLI chose the session's own attempt names attempt 1 with follow_up, whatever attempt the session received, and a plugin's second answer to attempt 1 also carries follow_up: nothing in the request tells them apart, so both are answered this way. The CLI now names its session's own attempt, chosen by the same rule from its read of the message, and attempt 1 only where that read finds none. A person's retry after a Stop opens the later attempt, to the same session or to the one the message's route now reaches. A reply to attempt 1 from the role's live holder, or from a session that replaced attempt 1's session, is answered on attempt 1 where no Stop withdrew it. A body or an error on an attempt a Stop withdrew first posts nothing, stores no command outcome and answers 200 the attempt. A reply, never a follow-up, names one block of message {id} in in_reply_to_block. " +
+		replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE") + "\n\n" + deliveryCallbackDescription,
+	Handler:    (*server).replyMessage,
+	Successor:  successorIs(http.MethodPost, "/messages/{id}/replies"),
+	WriteClass: scopeSession,
+	ID:         &idRoute{Kind: "message", NotFound: apicode.MessageNotFound},
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: replyRead{}, Request: messageReplyInput{}, Params: messageReplyQuery{},
 		// An attempt already answered is answered the stored reply, 200, marked duplicate

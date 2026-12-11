@@ -653,7 +653,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// trigger), and the tick's pass indexes it. A tick first runs through whatever the drives
 		// before left owed, so the one that is read indexes this document alone.
 		Name: "docs/block_index.go#indexOwedDocument", Database: r.database,
-		Sites: []string{"docs/block_index.go#indexOwedDocument", "refs/blocks.go#Queue"},
+		Sites: []string{"docs/block_index.go#indexStoredVersion", "refs/blocks.go#Queue"},
 		Ready: func(t *testing.T) {
 			if _, err := r.documents.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil {
 				t.Fatalf("run the block-index tick over what the drives before left owed: %v", err)

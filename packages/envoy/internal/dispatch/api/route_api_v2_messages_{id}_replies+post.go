@@ -28,7 +28,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"follow_up=true and no command_outcome that names attempt 1, where attempt 1 is one a Stop withdrew or " +
 			"another session's attempt it may not answer, is answered on one of the session's later attempts of the " +
 			"message, where it has one: the one it accepted that no Stop withdrew, else its latest that no Stop " +
-			"withdrew, else its latest. Every other reply is answered on the attempt it names. A body or an error on " +
+			"withdrew, else its latest. Every other reply is answered on the attempt it names. A dispatch message " +
+			"--in-reply-to built before the CLI chose the session's own attempt names attempt 1 with follow_up, " +
+			"whatever attempt the session received, and a plugin's second answer to attempt 1 also carries " +
+			"follow_up: nothing in the request tells them apart, so both are answered this way. The CLI now names " +
+			"its session's own attempt, chosen by the same rule from its read of the message, and attempt 1 only " +
+			"where that read finds none. A person's retry after a Stop opens the later attempt, to the same " +
+			"session or to the one the message's route now reaches. A reply to attempt 1 from the role's live " +
+			"holder, or from a session that replaced attempt 1's session, is answered on attempt 1 where no Stop " +
+			"withdrew it. A body or an error on " +
 			"an attempt a Stop withdrew first posts nothing, stores no command outcome and answers 200 the attempt. " +
 			"404 MESSAGE_NOT_FOUND " +
 			"for an id no message has, or an attempt of 1 or more it does not have; an attempt below 1 is 403 " +

@@ -800,7 +800,7 @@ describe("renderInbound dispatch events", () => {
             ended = { at: performance.now() - started, error };
           }
         );
-        await turnsUntil(() => ended !== undefined, "the reply to end at its named minute", {
+        await turnsUntil("the reply to end at its named minute", () => ended !== undefined, {
           each: () => jest.advanceTimersByTime(1_000),
         });
         await reply;
