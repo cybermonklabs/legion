@@ -39,9 +39,10 @@ It uses the existing harness tree listing rather than running a second `git ls-t
 It uses Bun's TypeScript or TSX import scanner for static imports, re-exports, side-effect imports and literal dynamic imports.
 Package imports are not followed.
 A relative specifier resolves to the path itself, then `.ts`, `.tsx`, `.js`, `.mjs` or `/index.ts`.
-The check includes literal relative testdata reads through `readFileSync` or `new URL(..., import.meta.url)`, and every overlaid corpus document and fixture table.
+The check includes each code file the harness runs by a literal relative `new URL(..., import.meta.url)`, ending in `.ts`, `.tsx`, `.js`, `.mjs`, `.sh` or `.py`, literal relative testdata reads through `readFileSync` or such a URL, and every overlaid corpus document and fixture table.
+A URL that names a directory, a data file outside testdata or a template literal's path is not followed.
 It compares each closure file's bytes with the harness commit's file and writes the sorted paths to `harness-closure.txt`.
-An unresolved import or literal relative testdata URL, a missing harness file, a missing reconstructed file or any byte difference fails the step and stops before `install`.
+An unresolved import or followed URL, a missing harness file, a missing reconstructed file or any byte difference fails the step and stops before `install`.
 A file outside the overlay set that differs is named with the reason `differs from the harness commit and is not in the overlay list`.
 Success prints the closure's size and confirms that every file of the witness specs' import closure is the harness commit's.
 The step also runs when both commits select the checkout, so `--allow-dirty` does not hide a changed closure file.

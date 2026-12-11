@@ -94,6 +94,54 @@ test("an unresolved literal relative testdata URL fails like an unresolved impor
   });
 });
 
+test("a script a closure file names by URL is walked, so its changed import outside the overlay fails", () => {
+  const script = "packages/dispatch/e2e/witness/script.ts";
+  const shared = "packages/dispatch/e2e/shared.ts";
+  const harness = {
+    [entry]: 'import "./witness/main";',
+    [helper]: 'spawn("bun", [fileURLToPath(new URL("./script.ts", import.meta.url))]);',
+    [script]: 'import "../shared";',
+    [shared]: "export const n = 1;",
+  };
+  const result = checkTrees({ ...harness, [shared]: "export const n = 2;" }, harness);
+  expect(result.closure).toEqual([entry, helper, script, shared].sort());
+  expect(result.failures).toEqual([
+    `${shared}: differs from the harness commit and is not in the overlay list`,
+  ]);
+});
+
+test("a shell or Python script named by URL is compared unscanned, and an unresolved code URL fails", () => {
+  const shell = "packages/dispatch/e2e/run.sh";
+  const python = "packages/dispatch/e2e/keep.py";
+  const result = checkTrees({
+    [entry]: [
+      'new URL("./run.sh", import.meta.url);',
+      'new URL("./keep.py", import.meta.url);',
+      'new URL("./missing.ts", import.meta.url);',
+    ].join("\n"),
+    [shell]: 'import "./not-scanned";',
+    [python]: 'import "./not-scanned";',
+  });
+  expect(result).toEqual({
+    closure: [entry, shell, python].sort(),
+    failures: [`${entry}: cannot resolve relative import ./missing.ts`],
+  });
+});
+
+test("a URL naming a directory, data outside testdata or a template literal's path is not followed", () => {
+  const result = checkTrees({
+    [entry]: [
+      'new URL("..", import.meta.url);',
+      'new URL("../../envoy", import.meta.url);',
+      'new URL("../../../../", import.meta.url);',
+      'new URL("../../envoy/internal/dispatch/pmdoc/schema/blocks.json", import.meta.url);',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: the scanned code's template literal
+      "new URL(`./${name}.ts`, import.meta.url);",
+    ].join("\n"),
+  });
+  expect(result).toEqual({ closure: [entry], failures: [] });
+});
+
 test("a source file missing from the closure still exposes its harness dependencies", () => {
   const source = { [entry]: 'import "./witness/main";' };
   const result = checkTrees(source, { ...source, [helper]: 'import "./missing-child";' });

@@ -67,14 +67,17 @@ export function witnessClosure(
     for (const { path } of scanner.scanImports(code)) {
       if (path.startsWith(".")) follow(file, path);
     }
-    // Literal testdata URLs and reads are data dependencies, not requests to a server.
+    // A literal relative URL is a dependency when it names a code file the harness runs or a
+    // testdata file it reads; a directory, other data and a template literal's path are not.
     for (const match of code.matchAll(
       /new\s+URL\(\s*(["'])([^"']+)\1\s*,\s*import\.meta\.url\s*\)/g
     )) {
       const specifier = match[2];
       if (!specifier.startsWith(".")) continue;
       const path = relative(src, resolve(src, dirname(file), specifier));
-      if (path.includes("/testdata/")) follow(file, specifier);
+      if (path.includes("/testdata/") || /\.(?:tsx?|m?js|sh|py)$/.test(path)) {
+        follow(file, specifier);
+      }
     }
     for (const match of code.matchAll(/readFileSync\(\s*(["'])(\.[^"']+)\1/g)) {
       if (match[2].includes("/testdata/")) follow(file, match[2]);

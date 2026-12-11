@@ -7,12 +7,16 @@ It returns sorted `closure` paths and `failures`, with no Git commands or output
 The entry points are every overlay path matching `packages/dispatch/e2e/concurrent-witness*.e2e.ts` or `packages/dispatch/e2e/__tests__/witness-*.test.ts`, and every overlay path containing `/testdata/`.
 Bun's TypeScript or TSX scanner follows relative imports, re-exports, side-effect imports and literal dynamic imports, never package imports.
 A relative specifier resolves to the path itself, then `.ts`, `.tsx`, `.js`, `.mjs` or `/index.ts`, preferring a file in the source tree and then a path in the harness list.
-Literal relative testdata URLs through `new URL(..., import.meta.url)` and `readFileSync` reads use the same resolution and unresolved-import failure.
-Non-testdata URLs are not followed.
+A literal relative `new URL(..., import.meta.url)` is followed when its path names a code file the harness runs, ending in `.ts`, `.tsx`, `.js`, `.mjs`, `.sh` or `.py`, or when its path contains `/testdata/`.
+A literal relative `readFileSync` read is followed when its path contains `/testdata/`.
+Both resolve as an import does, and an unresolved one fails as an unresolved import does.
+A reached TypeScript or JavaScript file is scanned for its own imports and URLs, and a reached shell or Python script is compared alone.
+A URL is not followed when it names a directory or a data file outside testdata, such as `pmdoc/schema/blocks.json`, which the harness reads from the source tree on purpose.
+Nor is a URL whose path is a template literal, such as `./${name}`, since that path cannot be resolved without running the code.
 
 Every reached file must exist in the harness and match its bytes in the reconstructed source.
 A missing source file is still scanned from its harness bytes so its dependencies are checked too.
-An unresolved import or testdata URL, a missing file in either tree or a byte difference fails the closure.
+An unresolved import or followed URL, a missing file in either tree or a byte difference fails the closure.
 The harness list comes from the driver's existing `harness-files.txt`, not a second tree listing.
 
 ```bash
@@ -27,6 +31,6 @@ Missing CLI inputs exit `2` with usage.
 The module needs only Bun and its built-in Node APIs, so the check runs before dependency installation.
 
 `witness-closure.test.ts` checks temporary source and harness trees through the reader, without running Git against the repository.
-It covers overlay-derived entries, import and data dependencies, cycles, differing and missing files, unresolved imports, unresolved literal testdata URLs and scanning a missing source file's harness dependencies.
+It covers overlay-derived entries, import and data dependencies, code files named by URL, shell and Python scripts compared without a scan, unfollowed directory, data and template-literal URLs, cycles, differing and missing files, unresolved imports, unresolved literal testdata and code-file URLs and scanning a missing source file's harness dependencies.
 The library's Bun test and typecheck targets include both files by glob, and the test imports the module directly.
 The `.gitattributes` rules classify the module and test as TypeScript and this document as Markdown.
