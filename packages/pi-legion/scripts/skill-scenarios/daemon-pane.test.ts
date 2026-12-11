@@ -360,11 +360,8 @@ test.skipIf(skip)(
   600_000
 );
 
-// The production-check key existed before its instruction producer. Keep config unchanged and
-// remove only the producer and its append from the selected specs.go, then compare the rig's
-// actual addressing with that daemon's ordinary addressing, models and root design gate.
 test.skipIf(skip)(
-  "does not invent a production-check instruction when the config key predates its producer",
+  "does not invent a production-check instruction when its config key exists without a producer",
   () => {
     const specs = "internal/daemon/specs.go";
     const legacy = path.join(rig, "specs-without-production-check.go");

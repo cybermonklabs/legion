@@ -165,13 +165,11 @@
 # output (panes/) and each run's session transcripts (transcripts/). Nothing reaches github.com or
 # a deployed Dispatch.
 #
-# The base is the immutable historical fixture e3152081a4c3281085bb0dfc6aeb6055c985dd54
-# (news_base). It stays fixed as main moves and preserves the input used by the published proof,
-# so it differs from the head by main's later changes as well. The driver compiles there, and its
+# The base is the immutable historical fixture news_base resolves. It stays fixed so
+# a change to main cannot move the control input. The driver compiles there, and its
 # registeredStep refuses nothing A2 needs, since A2 registers its spec alone. Each tree's root
 # names its repository as its own. The base's Dispatch accepts it too, so the driver sets no
-# project default. The plan's own control runs used 2a6ff6c03269dc9377bf60f8f06e6682df55419e,
-# the base before the forward merges.
+# project default.
 # Part two's base arm takes the fixture's role prompt files (`git archive <base>
 # packages/daemon/internal/prompts/{roles,go}`), which its driver writes over the snapshot the
 # daemon takes at boot. The driver checks nonempty launched prompts and harness-planted markers,

@@ -46,8 +46,8 @@ export function goInDaemonModule(
     const replace = Object.fromEntries(
       Object.entries(files).map(([name, file]) => [path.join(module, name), file])
     );
-    // The config key predates the instruction producer. Read the selected source, including an
-    // explicit overlay, so a checkout without the producer needs no reference to its symbol.
+    // A checkout without the producer must compile without referring to its symbol,
+    // including when an explicit overlay selects that checkout's source.
     const specs = "internal/daemon/specs.go";
     const source = readFileSync(files[specs] ?? path.join(module, specs), "utf8");
     const adapter = path.join(scratch, "production-check.go");
