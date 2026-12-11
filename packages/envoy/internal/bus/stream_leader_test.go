@@ -43,18 +43,13 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitStatistics(t)
-	conn := testnats.Connect(t, cluster.Servers[0].URL())
-	t.Cleanup(conn.Close)
+	conn, js := setUpJetStream(t, cluster.Servers[0].URL())
 	// The row holds two bounds apart. Each send of the start's create step waits
 	// createdBucketSendWait, 2 s, and the start sends the create again when one ends unanswered:
 	// WithResentWriteWait sets that wait, and resentWriteWait hands it to each send as the send's own
 	// context (nats.Context), in place of js's wait. The put through the handle the start returned
 	// takes no context, so nats.go bounds it by js's wait, which ends at the test's give-up
-	// (testnats.MaxWait): the put needs an answer.
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
+	// (setUpJetStream): the put needs an answer.
 	const bucket = "envoy_create_test"
 	created, err := EnsureKeyValue(WithResentWriteWait(t.Context(), createdBucketSendWait), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
@@ -468,7 +463,7 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 	}
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
 	early := &earlyAnswerJetStream{JetStreamContext: js, wait: wait, creates: creates}
-	if _, err := ensureStreamWithConfig(wait, slog.Default(), early, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t, wait), slog.Default(), early, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start whose create's first answer was lost: %v", err)
 	}
 	if !hasLeader(t, wait, js, Stream) {
@@ -551,7 +546,7 @@ func TestAStartWhoseCreateIsAnsweredWithNoLeaderReadsTheStreamUntilItHasOne(t *t
 	t.Parallel()
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
 	script := &scriptedCreate{}
-	if _, err := ensureStreamWithConfig(forgedWait(t), slog.Default(), script, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t, forgedWait(t)), slog.Default(), script, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start whose create was answered with no leader: %v", err)
 	}
 	script.mu.Lock()

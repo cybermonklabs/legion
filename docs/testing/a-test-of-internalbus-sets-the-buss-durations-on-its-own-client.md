@@ -61,6 +61,18 @@ It also ends a pull's stall wait that is pending on the pull fake.
 With no deadline armed, it moves nothing.
 Under `-timeout 0`, `answered` sets none of these options, so the client keeps the bus's waits, guard and acknowledgement clock, and the real pull clock.
 
+Setup starts follow the same rule as the call under test.
+`setUpJetStream` returns a connection owned by a client built with `answered`, with no credential but what the URL carries.
+`EnsureKeyValue` and `SetKeyValueMaxAge` find that client through `clientOwning` and use its guard, not a guard carried by their context.
+The setup client's read limits stay on the real clock, and its guard uses the test's give-up span.
+`clockedJetStream` instead gives its client the fake the row owns and moves.
+A test that builds a `Client` struct itself copies the start guard as well as the request wait from `parseConnectOptions(answered(t))`.
+For a direct `ensureStreamWithConfig` call, `answeredStart` puts the give-up span on its context with `withStartGuard`, keeping the context's clock and deadline.
+A direct `keepStream` pass takes a context ending at the test's give-up (`testwait.Context`); `keepStream` itself arms no start guard.
+A context shared by a direct start and keeper pass carries both that deadline and `answeredStart`'s guard.
+Under `-timeout 0`, `answeredStart` leaves the bus's own guard in place.
+A row that tests a bound itself keeps that bound, and a row that owns a fake keeps its clock.
+
 `WithCoreSendAnswerWait` sets only one client's subscription-confirmation flush wait in `sendCore`, in place of `coreSendAnswerWait`'s two seconds.
 Zero or less keeps two seconds.
 It changes no other flush, request or publish-window bound.

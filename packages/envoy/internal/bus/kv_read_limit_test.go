@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,6 +33,17 @@ func countedReads(ctx context.Context) context.Context {
 	return context.WithValue(ctx, firstReadLimitKey{}, wait)
 }
 
+// answeredStart gives a direct stream start the test's give-up span as its hang guard, as
+// answered does for a client's starts. It keeps ctx's clock and deadline, including a fake the
+// row moves. Under -timeout 0 it leaves the bus's own guard in place.
+func answeredStart(t *testing.T, ctx context.Context) context.Context {
+	t.Helper()
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		return withStartGuard(ctx, time.Until(end))
+	}
+	return ctx
+}
+
 // clockedJetStream is a connection to url, a client's whose own timers run on fake (WithClock),
 // with no credential but what url carries, and a JetStream context on it whose requests wait until
 // the test's own waits give up (untilGiveUp): the row needs each of them answered, so no such wait
@@ -51,15 +63,19 @@ func clockedJetStream(t *testing.T, url string, fake *clocktest.Fake) (*nats.Con
 	return client.Conn, js
 }
 
-// setUpJetStream is a connection to url that no client owns, with no credential but what url
-// carries, so a start on it arms its read limits and its hang guard on the wall clock, and a
-// JetStream context on it whose requests wait until the test's own waits give up (untilGiveUp): the
-// row creates its bucket through it and needs that create answered, so no such wait may end first
-// on a loaded machine. The connection closes when the test ends.
+// setUpJetStream is a connection to url's comma-separated servers owned by a client with answered's
+// waits and start guard, with no credential but what url carries. Its read limits run on the wall
+// clock, and its guard and JetStream requests take the test's give-up span: the row needs its create
+// or raise answered, so no such wait may end first on a loaded machine. Under -timeout 0 the client
+// keeps the bus's own guard. The client closes when the test ends.
 func setUpJetStream(t *testing.T, url string) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
-	conn := testnats.Connect(t, url)
-	t.Cleanup(conn.Close)
+	client, err := Connect(strings.Split(url, ","), answered(t, WithName(t.Name()), WithEnvironment(testnats.SeedOnly("")))...)
+	if err != nil {
+		t.Fatalf("connect the set-up client: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	conn := client.Connection()
 	js, err := conn.JetStream(nats.MaxWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the set-up JetStream on %s: %v", url, err)

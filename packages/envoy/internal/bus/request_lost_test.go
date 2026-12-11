@@ -362,11 +362,7 @@ func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) 
 		bucket = "envoy_read_beside_held_handshake"
 		key    = "ses_read_beside"
 	)
-	conn := testnats.Connect(t, testnats.URL(t))
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
+	conn, js := setUpJetStream(t, testnats.URL(t))
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
 	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {

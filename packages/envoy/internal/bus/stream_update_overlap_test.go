@@ -153,11 +153,11 @@ func TestALostUpdateIsNotSentAgainOntoANewerBuildsStream(t *testing.T) {
 		run  func(t *testing.T, js nats.JetStreamContext, cfg *nats.StreamConfig) error
 	}{
 		{"a start", func(t *testing.T, js nats.JetStreamContext, cfg *nats.StreamConfig) error {
-			_, err := ensureStreamWithConfig(countedReads(t.Context()), slog.Default(), js, cfg, capsAnUnsetStream, atStart)
+			_, err := ensureStreamWithConfig(answeredStart(t, countedReads(t.Context())), slog.Default(), js, cfg, capsAnUnsetStream, atStart)
 			return err
 		}},
 		{"a keeper pass", func(t *testing.T, js nats.JetStreamContext, cfg *nats.StreamConfig) error {
-			restored, err := keepStream(countedReads(t.Context()), slog.Default(), js, cfg, capsAnUnsetStream)
+			restored, err := keepStream(answeredStart(t, countedReads(testwait.Context(t))), slog.Default(), js, cfg, capsAnUnsetStream)
 			if len(restored) != 0 {
 				t.Errorf("the keeper reported %v restored, want nothing: it wrote nothing that landed", restored)
 			}
@@ -168,7 +168,7 @@ func TestALostUpdateIsNotSentAgainOntoANewerBuildsStream(t *testing.T) {
 			t.Parallel()
 			js := streamTestJetStream(t)
 			own := parseConnectOptions([]ConnectOption(nil)).streamConfig()
-			if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &own, capsAnUnsetStream, atStart); err != nil {
+			if _, err := ensureStreamWithConfig(answeredStart(t, t.Context()), slog.Default(), js, &own, capsAnUnsetStream, atStart); err != nil {
 				t.Fatalf("this build creates the stream: %v", err)
 			}
 			// A byte limit the stream lacks, so this build's start and keeper each have an update to
