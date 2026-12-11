@@ -53,8 +53,19 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 			t.Errorf("%s: %s %s answered %d with Link %q, want %q", test.what, test.method, test.target, response.Code, got, successorLinkOf(test.want))
 		}
 	}
-	if v2 := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key, nil, "alice"); v2.Code != http.StatusOK || v2.Header().Values("Link") != nil {
-		t.Errorf("GET /api/v2/issues/%s answered %d with Link %q, want 200 and no Link", key, v2.Code, v2.Header().Values("Link"))
+	v2 := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key, nil, "alice")
+	if v2.Code != http.StatusOK {
+		t.Errorf("GET /api/v2/issues/%s answered %d, want 200", key, v2.Code)
+	}
+	for _, link := range v2.Header().Values("Link") {
+		if strings.Contains(link, successorRel) {
+			t.Errorf("GET /api/v2/issues/%s has a successor-version Link %q, want none", key, link)
+		}
+	}
+	for _, header := range []string{"Deprecation", "Sunset"} {
+		if got := v2.Header().Values(header); len(got) != 0 {
+			t.Errorf("GET /api/v2/issues/%s has %s %q, want none", key, header, got)
+		}
 	}
 }
 
@@ -200,10 +211,10 @@ func TestTheV1StreamFlushesThroughItsSuccessorLink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
-	if _, err := rig.server.appendGoingEvent(ctx, run.ID, going.Text("Everybody.")); err != nil {
+	if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, going.Text("Everybody.")); err != nil {
 		t.Fatalf("append a frame: %v", err)
 	}
-	if _, err := rig.server.endGoingRun(ctx, run.ID, going.End(1, 0)); err != nil {
+	if _, err := endGoingRun(ctx, rig.database.Pool, run.ID, going.End(1, 0)); err != nil {
 		t.Fatalf("end the run: %v", err)
 	}
 

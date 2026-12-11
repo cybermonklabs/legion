@@ -1,4 +1,5 @@
 import type { DispatchWritingBoxRow } from "@legion/contracts";
+import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -35,6 +36,7 @@ import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
+import { textareaListKey } from "./textarea-list-tab";
 
 /** Default colours on the issue page inside `NoTooltips`. The picker keeps its own colours. */
 const ON_PAGE = {
@@ -52,10 +54,21 @@ const ON_PAGE = {
  *  line, as the prototype's `#ctext` does. */
 const LOOK_LINE_MAX = 150;
 
-/** Fits a box drawn in a host's look to what it holds, up to `LOOK_LINE_MAX`. */
-function fitLookLine(node: HTMLTextAreaElement): void {
+/** Fits a box drawn in a host's look, returning its natural minimum height. Once it is back at
+ *  that minimum, text that still fits needs no height write or second layout. A taller box must
+ *  be reset before reading `scrollHeight`, since that reading is never less than its own height. */
+function fitLookLine(node: HTMLTextAreaElement, minimumHeight = 0): number {
+  if (
+    minimumHeight > 0 &&
+    Number.parseFloat(node.style.height) <= minimumHeight &&
+    node.scrollHeight <= minimumHeight
+  ) {
+    return minimumHeight;
+  }
   node.style.height = "auto";
+  const minimum = node.clientHeight;
   node.style.height = `${Math.min(LOOK_LINE_MAX, node.scrollHeight)}px`;
+  return minimum;
 }
 
 /** One edit of the field: the text now, and the edit the browser named, which a host following
@@ -91,6 +104,7 @@ export interface MentionFieldHandle {
  */
 export function MentionField({
   askAnswer = false,
+  askingBack = false,
   body,
   className,
   describedBy,
@@ -126,6 +140,10 @@ export function MentionField({
    *  find the selected ask's box by that attribute and move the focus into it
    *  (`features/inbox/Inbox.tsx`). */
   readonly askAnswer?: boolean;
+  /** Whether an ask's answer box (`askAnswer`) holds a question back rather than an answer,
+   *  written as `data-asking-back`: the Inbox's Escape and the card's own find a box asking back
+   *  by it (`inbox/ask-card-keys.ts`'s `ASKING_BACK_SELECTOR`). */
+  readonly askingBack?: boolean;
   readonly body: string;
   /** What this host's layout asks of the box itself, after the field's own classes: a height
    *  the host holds it to, or the text size its surface writes in. */
@@ -230,6 +248,9 @@ export function MentionField({
   /** The reader is in this box. A picker over a box nobody is writing in has nothing to pick
    *  for, and would read the seeded text of every other box on the page as a trigger. */
   const [focused, setFocused] = useState(false);
+  // The inline fit already reads its height on input. Give that fit to the list below it so a
+  // wrap re-places the active row, while typing at the same height does no placement work.
+  const [inlineHeight, setInlineHeight] = useState(0);
   /** The edit the browser named, read from its own `beforeinput`: its type and the range it
    *  replaces, which a host following block spans maps them through (`followEdit`). */
   const pendingTextEdit = useRef<{ inputType: string; range: TextEditRange } | undefined>(
@@ -293,17 +314,21 @@ export function MentionField({
     onChange({ body: value, inputType: pending?.inputType, range: pending?.range });
     setCaret(selectionStart ?? value.length);
   };
-  /** The keys an open picker owns, on a listener of the field's own. React's handlers run when
-   *  the event reaches the root, by which time it has passed every host between - the Inbox's
-   *  window-bound hotkeys, an ask option's Enter, a card's or a dialog's Escape - so stopping it
-   *  there would stop nothing: only a listener on the field itself is in front of them. It is
-   *  written on every render and read through a ref, so it sees the picker as it stands without
-   *  being bound again. */
+  /** The keys an open picker owns, and the list keys (`textareaListKey`) while the picker is
+   *  closed, on a listener of the field's own. React's handlers run when the event reaches the
+   *  root, by which time it has passed every host between - the Inbox's window-bound hotkeys, an
+   *  ask option's Enter, a card's or a dialog's Escape - so stopping it there would stop nothing:
+   *  only a listener on the field itself is in front of them. It is written on every render and
+   *  read through a ref, so it sees the picker as it stands without being bound again. */
   const pickerKey = useRef<(event: globalThis.KeyboardEvent) => void>(() => {});
   pickerKey.current = (event) => {
     // A composition's keys are the input method's: it confirms, cancels or moves in its word.
     if (inputMethodKey(event)) return;
-    if (!pickerNow.current.open) return;
+    if (!pickerNow.current.open) {
+      const node = element.current;
+      if (node !== null) textareaListKey(event, node);
+      return;
+    }
     // A modified Enter is not the picker's: Ctrl/Cmd+Enter is the host's submit and Shift+Enter
     // the reader's newline, picker or no picker.
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey))
@@ -336,37 +361,40 @@ export function MentionField({
     node.addEventListener("beforeinput", recordEdit);
     node.addEventListener("keydown", pickerKeyDown);
     return () => {
+      cancelListTabExit(node);
       node.removeEventListener("beforeinput", recordEdit);
       node.removeEventListener("keydown", pickerKeyDown);
       element.current = null;
     };
   }, []);
 
-  // A box in a host's look grows with what is typed and shrinks back once a send or a discard
-  // empties it, so it is measured whenever the draft changes, the host's own writes included,
-  // rather than on the reader's input alone; past `LOOK_LINE_MAX` it scrolls inside itself.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the body is the trigger; the box is read as it stands
-  useLayoutEffect(() => {
-    const node = element.current;
-    if (look === undefined || node === null) return;
-    fitLookLine(node);
-  }, [body, look]);
   // A fit holds for the width it was measured at: on a phone the issue page's line gives the box
   // its whole width while it holds the focus and shares it with Send once the focus leaves, so a
   // draft fitted while focused takes more lines after. The box is fitted again whenever its width
   // changes; the fit's own change of height leaves the width as it is, so it does not loop.
+  const lookLineMinimum = useRef(0);
   useLayoutEffect(() => {
+    lookLineMinimum.current = 0;
     const node = element.current;
     if (look === undefined || node === null || typeof ResizeObserver === "undefined") return;
     let width = node.clientWidth;
     const widths = new ResizeObserver(() => {
       if (node.clientWidth === width) return;
       width = node.clientWidth;
-      fitLookLine(node);
+      lookLineMinimum.current = fitLookLine(node);
     });
     widths.observe(node);
     return () => widths.disconnect();
   }, [look]);
+
+  // A box in a host's look grows with what is typed and shrinks on deletion or a send, including
+  // the host's own writes. A width or look change discards the previous minimum above.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the body is the trigger; the box is read as it stands
+  useLayoutEffect(() => {
+    const node = element.current;
+    if (look === undefined || node === null) return;
+    lookLineMinimum.current = fitLookLine(node, lookLineMinimum.current);
+  }, [body, look]);
 
   return (
     <>
@@ -399,8 +427,11 @@ export function MentionField({
           onInput={
             inline && look === undefined
               ? (event: SyntheticEvent<HTMLTextAreaElement>) => {
-                  event.currentTarget.style.height = "auto";
-                  event.currentTarget.style.height = `${event.currentTarget.scrollHeight}px`;
+                  const node = event.currentTarget;
+                  node.style.height = "auto";
+                  const height = node.scrollHeight;
+                  node.style.height = `${height}px`;
+                  setInlineHeight(height);
                 }
               : undefined
           }
@@ -428,7 +459,7 @@ export function MentionField({
           ref={bodyFieldRef}
           rows={rows}
           value={body}
-          {...(askAnswer ? { "data-ask-answer": "" } : {})}
+          {...(askAnswer ? { "data-ask-answer": "", "data-asking-back": askingBack } : {})}
         />
       </label>
       {parties.length === 0 ? null : (
@@ -451,7 +482,15 @@ export function MentionField({
         </ul>
       )}
       {look === undefined ? (
-        <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
+        // The list follows the field and its target chips in the page's flow, so a change of the
+        // fitted height or of the chips moves it. Targets are addresses, which hold no space.
+        <RefPickerList
+          id={listboxId}
+          layoutAbove={`${inlineHeight} ${parties.join(" ")}`}
+          onTake={takePick}
+          picker={picker}
+          words={pickerWords}
+        />
       ) : open ? (
         // The host's line is one row of its own controls, so the open list takes a row of its own
         // at the line's end, which the host's line wraps to. A flex item is no narrower than its

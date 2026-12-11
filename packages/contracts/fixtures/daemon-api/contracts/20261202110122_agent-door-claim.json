@@ -1,0 +1,43 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/agents/resume",
+      "addFieldPaths": [
+        "claim"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/agents/retry",
+      "addFieldPaths": [
+        "claim"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/agents/stop",
+      "addFieldPaths": [
+        "claim"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/agents/suspend",
+      "addFieldPaths": [
+        "claim"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/claims/compact",
+      "addFieldPaths": [
+        "claim"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/claims/fresh-session",
+      "addFieldPaths": [
+        "claim"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

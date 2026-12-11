@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# edited-migrations-base picks the base the edited-migrations check compares a run's tree with
-# (.github/workflows/ci-job-envoy-go-build.yaml), fetches it into the checkout, and prints its sha.
-# The pmdoc differential takes the base output of that check. actions/checkout leaves the tree
-# one commit deep, and both checks read the base's files with git, so fetch it before they run.
+# edited-migrations-base picks the base the edited-migrations check, migration lint and pmdoc
+# differential compare a run's tree with (.github/workflows/ci-job-envoy-go-build.yaml, the step
+# with id migration-base), fetches it into the checkout, and prints its sha, which that step writes
+# as its base output for all three checks. actions/checkout leaves the tree one commit deep, and
+# each check reads the base with git, so fetch it before they run.
 # ci.yaml's changes job runs it too, on a pull request, on the approval-time run of a large pull
 # request (pull_request_review), on a merge group and on a dispatch of a branch that selects by
-# its diff, and hands the base it prints to the filter generation as CI_FILTERS_BASE
+# its diff, and hands the base it prints to bazel/bazel-select.sh plan as BASE, the commit
+# bazel/affected.sh compares the head with
 # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The text-checks job runs it
 # too (.github/workflows/ci-job-text-checks.yaml, the step "Point origin/main at the commit this
 # run's tree lands onto"), for tools/moves/registry's TestRegistryMoves. On a merge group the

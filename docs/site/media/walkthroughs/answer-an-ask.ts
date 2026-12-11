@@ -43,8 +43,6 @@ interface Seeded extends DispatchWorkspace {
   readonly webhooks: string;
 }
 
-/** The e2e workspace, plus an issue of alice's whose spec the Planner (a live agent session)
- *  writes its two decision blocks into, as an agent's document edit does. */
 async function seed(): Promise<Seeded> {
   const workspace = await seedDispatchWorkspace();
   const api = await dispatchApi();
@@ -149,11 +147,18 @@ const answerAnAsk: Walkthrough<Seeded> = {
         await pointTo(page, note);
         await note.click();
         await note.pressSequentially(NOTE, { delay: 40 });
-        // The line starts as the typing ends; the pointer reaches Ask back as it is named, and
-        // Answer as the line ends. The next line names Answer as it is clicked.
+        // The line starts as the typing ends; the pointer opens the card's other actions and
+        // reaches their Ask back as it is named, the menu closes, and the pointer reaches Answer
+        // as the line ends. The next line names Answer as it is clicked.
         cue("ask-back");
-        await pointTo(page, card.getByRole("button", { exact: true, name: "Ask back" }));
+        const more = card.getByRole("button", { exact: true, name: "More actions" });
+        await pointTo(page, more);
+        await more.click();
+        const menu = page.locator("[data-ask-menu]");
+        await pointTo(page, menu.getByRole("menuitem", { exact: true, name: "Ask back" }));
         await linger(page, 1.25);
+        await page.keyboard.press("Escape");
+        await expect(menu).toHaveCount(0);
         const answer = card.getByRole("button", { exact: true, name: "Answer" });
         await pointTo(page, answer);
         cue("answer");
@@ -187,7 +192,6 @@ const answerAnAsk: Walkthrough<Seeded> = {
         { at: "who", text: "and who answered." },
       ],
       open: async (page, seeded) => {
-        // The click the Inbox section ended on, and the spec it opens, loaded.
         await page.goto("/");
         await openInDocument(page).click();
         await page.waitForURL(new RegExp(`/issues/${seeded.webhooks}`));

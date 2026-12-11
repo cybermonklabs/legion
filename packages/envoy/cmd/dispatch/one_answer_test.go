@@ -244,7 +244,7 @@ func storedAskBlock(t *testing.T, markdown, blockID string) *pmdoc.Node {
 	}
 	var found *pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); node.Type == "ask" && id == blockID {
+		if node.Type == "ask" && node.ID() == blockID {
 			found = node
 		}
 		return found == nil
@@ -397,7 +397,7 @@ func requireNoAnswerOnBlock(t *testing.T, what string, number int, markdown, blo
 	t.Helper()
 	block := storedAskBlock(t, markdown, blockID)
 	for _, name := range answerWordAttributes {
-		if value, held := block.Attrs[name]; held {
+		if value, held := block.Attrs.Block[name]; held {
 			t.Errorf("%s: the version %d holds %s=%s on the block %s, want no answer and no selection", what, number, name, mustJSON(t, value), blockID)
 		}
 	}
@@ -498,7 +498,7 @@ func requireAnswerHeldOnce(t *testing.T, ctx context.Context, p *dispatchProcess
 		if opener := blockOpener(before, open); !strings.Contains(opener, ` state="open"`) {
 			t.Errorf("%s: before the answer the block %s opens %q, want the state=\"open\" the base release wrote", what, open, opener)
 		}
-		if state, held := storedAskBlock(t, after, open).Attrs["state"]; held {
+		if state, held := storedAskBlock(t, after, open).Attrs.Block["state"]; held {
 			t.Errorf("%s: the version %d the answer wrote holds state=%s on the open ask block %s, want none (R5's first write on this build)",
 				what, afterNumber, mustJSON(t, state), open)
 		}
@@ -899,10 +899,10 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 	}
 	editAsBrowser(t, current, c.spec, "Probe the forgery?", func(tree *pmdoc.Node) error {
 		for _, node := range tree.Children {
-			if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); node.Type == "ask" && id == "probe" {
+			if node.Type == "ask" && node.ID() == "probe" {
 				node.Children[0].Children = nil
 				for name, value := range claims {
-					node.Attrs[name] = value
+					node.Attrs.Block[name] = value
 				}
 				return nil
 			}
@@ -942,7 +942,7 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 	}
 	stored := storedAskBlock(t, probeMarkdown, "probe")
 	for _, name := range answerAttributes {
-		value, held := stored.Attrs[name]
+		value, held := stored.Attrs.Block[name]
 		switch {
 		case !held:
 		case mustJSON(t, value) == mustJSON(t, claims[name]):
@@ -952,7 +952,7 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 			t.Errorf("%s: the stored version %d holds %s=%s on the block probe, whose node holds no answer", c.what, probeNumber, name, mustJSON(t, value))
 		}
 	}
-	if state, held := stored.Attrs["state"]; held && state != probeHeld[graphstore.TupleAnswerState].ToID {
+	if state, held := stored.Attrs.Block["state"]; held && state != probeHeld[graphstore.TupleAnswerState].ToID {
 		t.Errorf("%s: the stored version %d holds state=%s on the block probe, want its node's %q or none", c.what, probeNumber, mustJSON(t, state), probeHeld[graphstore.TupleAnswerState].ToID)
 	}
 	t.Logf("%s: settlement wrote version %d over the browser's block, which opens %q", c.what, probeNumber, blockOpener(probeMarkdown, "probe"))
@@ -974,7 +974,7 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 		number, markdown := latestMarkdown(t, current, c.spec)
 		what := c.what + ": " + closing.what
 		requireOnlyChange(t, what, beforeNumber, before, number, markdown, closing.block, "state")
-		state := storedAskBlock(t, markdown, closing.block).Attrs["state"]
+		state := storedAskBlock(t, markdown, closing.block).Attrs.Block["state"]
 		if nodeState := askNodeHolds(t, ctx, database, closing.ask)[graphstore.TupleAnswerState].ToID; nodeState == "" || nodeState == asks.StateOpen || state != nodeState {
 			t.Errorf("%s: the version %d holds state=%s on the block %s, want the state its node holds, %q, which is not open", what, number, mustJSON(t, state), closing.block, nodeState)
 		}
@@ -1157,7 +1157,7 @@ func requireCloseAndReopen(t *testing.T, ctx context.Context, p *dispatchProcess
 		number, markdown := latestMarkdown(t, p, document.id)
 		what := c.what + ": the close's version of " + document.what
 		requireOnlyChange(t, what, document.number, document.markdown, number, markdown, document.block, "state")
-		if before, after := storedAskBlock(t, document.markdown, document.block).Attrs["state"], storedAskBlock(t, markdown, document.block).Attrs["state"]; before != nil || after != asks.StateResolved {
+		if before, after := storedAskBlock(t, document.markdown, document.block).Attrs.Block["state"], storedAskBlock(t, markdown, document.block).Attrs.Block["state"]; before != nil || after != asks.StateResolved {
 			t.Errorf("%s: the block %s holds state=%s in version %d and state=%s in version %d, want none and %q",
 				what, document.block, mustJSON(t, before), document.number, mustJSON(t, after), number, asks.StateResolved)
 		}
@@ -1180,7 +1180,7 @@ func requireCloseAndReopen(t *testing.T, ctx context.Context, p *dispatchProcess
 		number, markdown := latestMarkdown(t, p, document.id)
 		what := c.what + ": the reopen's version of " + document.what
 		requireOnlyChange(t, what, document.number, document.markdown, number, markdown, document.block, "state")
-		if state, held := storedAskBlock(t, markdown, document.block).Attrs["state"]; held {
+		if state, held := storedAskBlock(t, markdown, document.block).Attrs.Block["state"]; held {
 			t.Errorf("%s: the block %s holds state=%s in version %d, want none, its ask open again", what, document.block, mustJSON(t, state), number)
 		}
 		document.number, document.markdown = number, markdown

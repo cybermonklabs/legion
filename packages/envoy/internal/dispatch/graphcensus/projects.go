@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The project of every node, which a read limited to a project depends on. Each object a project
@@ -209,11 +210,11 @@ const (
 // for a comment and a block already (projections), so the project census reads them for these
 // alone. A kind added to objectKinds is read every way from that one list.
 var orphanKindList = func() string {
-	quoted := make([]string, len(objectKinds))
+	kinds := make([]string, len(objectKinds))
 	for index, kind := range objectKinds {
-		quoted[index] = "'" + kind.kind + "'"
+		kinds[index] = kind.kind
 	}
-	return strings.Join(quoted, ", ")
+	return store.QuoteLiterals(kinds)
 }()
 
 // ownLiveStatement is, for the node of a document row a removal can take away, whether the newest
@@ -332,7 +333,7 @@ func (r ProjectKindReport) Findings() int64 {
 // project or between other parties than the row's, how many nodes of an orphan kind not gone no row
 // stands behind, and how many rows have an address past the store's bound, in one statement over
 // q, which the store census runs in its snapshot.
-func ProjectCensus(ctx context.Context, q graphstore.Queryer) ([]ProjectKindReport, error) {
+func ProjectCensus(ctx context.Context, q store.Queryer) ([]ProjectKindReport, error) {
 	rows, err := q.Query(ctx, scopedRowsSQL+classedRows+`
 		select kind, count(*) filter (where is_row),
 		       count(*) filter (where class = '`+classMissing+`'),
@@ -392,7 +393,7 @@ func writeProjectCensus(w io.Writer, kinds []ProjectKindReport) {
 // then states gone (orphanedCure); and none for a node that names another project or
 // other parties than its row, since the backfill walks no node naming either and only a person can
 // tell which of the two is wrong (differsCure).
-func ProjectComplete(ctx context.Context, q graphstore.Queryer) ([]string, error) {
+func ProjectComplete(ctx context.Context, q store.Queryer) ([]string, error) {
 	return projectIncomplete(ctx, q, nil)
 }
 
@@ -410,7 +411,7 @@ const (
 // projectIncomplete is ProjectComplete's read, of at most limit lines in its order when limit is
 // not nil: the store census prints only its first lines (reportedDifferences), and a database an
 // earlier release left without nodes holds every row of it.
-func projectIncomplete(ctx context.Context, q graphstore.Queryer, limit *int) ([]string, error) {
+func projectIncomplete(ctx context.Context, q store.Queryer, limit *int) ([]string, error) {
 	rows, err := q.Query(ctx, scopedRowsSQL+classedRows+`
 		select kind, id, class, refused
 		from classed

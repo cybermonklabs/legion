@@ -39,8 +39,8 @@ func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
 			pool := seedConflictIssue(t, tc.phase, status, settledGreen("ci"))
 			var reads []string
 			applyRefusingNothing(t, pool, readingEngine(&reads), basePushOntoMain)
-			if !reflect.DeepEqual(reads, []string{key}) {
-				t.Errorf("base push in %s queued reads for %v, want [%s]", tc.phase, reads, key)
+			if !reflect.DeepEqual(reads, []string{"sjawhar/legion#42"}) {
+				t.Errorf("base push in %s queued reads for %v, want [sjawhar/legion#42]", tc.phase, reads)
 			}
 			rules := &record.BaseRules{Required: []string{"ci"}}
 			applyRefusingNothing(t, pool, readsAfter(0), conflictingRead(rules))
@@ -84,7 +84,7 @@ func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
 	t.Run("a merge request already covers the conflict", func(t *testing.T) {
 		pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
 		confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
-		askedOnce(t, pool, phase.Implementing, "in_progress", record.ConflictCheckNotGreen, "")
+		askedOnce(t, pool, phase.Implementing, "in_progress", record.ConflictCheckNotGreen, "", "ci")
 		assertRoleMessages(t, pool, key, nil)
 	})
 	t.Run("a held tester is told on the tester topic", func(t *testing.T) {

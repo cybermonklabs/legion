@@ -8,7 +8,7 @@
  * called which.
  */
 
-import { expect, test } from "bun:test"
+import { expect, jest, test } from "bun:test"
 import { join } from "node:path"
 import {
   AGENT_STREAM_LIMITS,
@@ -21,6 +21,7 @@ import {
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import {
   type ModAppendOrigin,
+  type ModCallArguments,
   type ModCallName,
   type ModCallResults,
   type ModCommandInfo,
@@ -33,6 +34,7 @@ import {
   CLAUDE_EFFORT_LEVELS,
   CLAUDE_THINKING_HIDDEN,
   type ClaudeAgentStream,
+  type ClaudeRowIdentity,
   claudeAgentStreamCommands,
   createClaudeAgentStream,
 } from "../src/agent-stream-claude"
@@ -71,6 +73,7 @@ interface HarnessOptions {
   readonly runsCommandRow?: (row: string) => boolean
   readonly runsUnreadPrompt?: (row: string) => boolean
   readonly appendedRow?: (row: string) => boolean
+  readonly noteRow?: (row: ClaudeRowIdentity) => void
 }
 
 /** A publisher a viewer is already watching, with a clock the test moves itself: a real one would
@@ -87,6 +90,7 @@ function harness(options: HarnessOptions = {}): Harness {
     isPane: options.isPane === true,
     now,
     publisher,
+    ...(options.noteRow === undefined ? {} : { noteRow: options.noteRow }),
     ...(options.appendedRow === undefined ? {} : { appendedRow: options.appendedRow }),
     ...(options.runsCommandRow === undefined ? {} : { runsCommandRow: options.runsCommandRow }),
     ...(options.runsUnreadPrompt === undefined
@@ -292,7 +296,9 @@ test("two prompts stamped in one millisecond keep separate slots", () => {
 })
 
 test("a person's message shows as their own, and the prompt pointing at a row it left shows nothing", () => {
+  const annotations: ClaudeRowIdentity[] = []
   const live = harness({
+    noteRow: (row) => void annotations.push(row),
     // The session claims the row of the prompt it submitted at the row that turn never read
     // (`../src/mod-session`, `runsUnreadPrompt`), which is how this view knows the row from a
     // person's own prompt.
@@ -322,6 +328,10 @@ test("a person's message shows as their own, and the prompt pointing at a row it
   // Tagged with the Dispatch message it is, so the page shows it once rather than beside the
   // copy Dispatch stored.
   expect(kept[0]?.dispatchMessageId).toBe("msg-7")
+  expect(annotations).toMatchObject([
+    { uuid: "row-sent", visible: true },
+    { uuid: "row-nudge", visible: false },
+  ])
 })
 
 // An Envoy card reaches the conversation in one of two shapes, and the view draws each of them
@@ -696,6 +706,96 @@ test("a command typed at the terminal shows although its origin is the run's own
   ])
 })
 
+test.each(["ordinary", "recovered"] as const)(
+  "a %s command hides its early or late echo without hiding terminal commands",
+  async (kind) => {
+    for (const early of [true, false]) {
+      const finishing = Promise.withResolvers<ModCallResults["composer.run"]>()
+      const requested = Promise.withResolvers<string>()
+      const resultRead = Promise.withResolvers<void>()
+      const answers: Partial<{ [N in ModCallName]: ModCallResults[N] }> = {
+        "command.run": { stopped: true },
+        "composer.prepare": {},
+        "composer.ready": { ready: true },
+        "composer.finish": { kind: "command" },
+      }
+      const session = modSession({
+        link: {
+          connected: () => true,
+          request: <N extends ModCallName>(
+            call: N,
+            args: ModCallArguments[N],
+          ): Promise<ModCallResults[N]> => {
+            if (call === "composer.run" || (call === "command.run" && kind === "ordinary")) {
+              const owned = args as ModCallArguments["composer.run"]
+              requested.resolve(owned.token)
+              return finishing.promise as unknown as Promise<ModCallResults[N]>
+            }
+            const answer = answers[call]
+            return answer === undefined
+              ? Promise.reject(new Error(`no answer for ${call}`))
+              : Promise.resolve(answer)
+          },
+        },
+        warn: () => undefined,
+        pane: {
+          verify: async () => undefined,
+          key: async (_, { ready, current, beforeWrite }) => {
+            if (!(await ready()) || !current()) return false
+            beforeWrite()
+            return true
+          },
+        },
+      })
+      const live = harness({ runsCommandRow: (row) => session.runsCommandRow(row) })
+      const feed = (event: ModEvent): void => {
+        session.observe(event)
+        live.feed(event)
+      }
+      const output = (): void => {
+        feed(commandEcho("usage", "", "row-recovered-usage"))
+        feed(commandStdout("Total cost:            $0.0993", "row-recovered-stdout"))
+      }
+
+      feed(commandEcho("help", "", "row-terminal-before"))
+      const printed = session.runCommand("cost", "", "/cost")
+      try {
+        const token = await requested.promise
+        jest.useFakeTimers()
+        jest.advanceTimersByTime(3_001)
+        feed(commandEcho("config", "", "row-terminal-panel"))
+        if (early) {
+          feed({ kind: "command-complete", token })
+          output()
+        }
+        finishing.resolve({
+          get text() {
+            resultRead.resolve()
+            return ""
+          },
+        })
+        if (!early) {
+          await resultRead.promise
+          feed({ kind: "command-complete", token })
+          output()
+        }
+        expect(await printed).toBe("Total cost:            $0.0993")
+        feed(commandEcho("config", "", "row-terminal-after"))
+
+        expect(session.runsCommandRow("row-recovered-usage")).toBe(true)
+        expect(messages(live.replay()).map((message) => [message.role, textOf(message)])).toEqual([
+          ["user", "/help"],
+          ["user", "/config"],
+          ["user", "/config"],
+        ])
+      } finally {
+        jest.useRealTimers()
+        finishing.resolve({})
+      }
+    }
+  },
+)
+
 // A run whose `$.command.run` has not been answered has written no row of its own yet, so a row
 // that arrives while it waits belongs to whoever typed it. Measured on live Claude Code 2.1.310
 // (INFRA-1026): a Dispatch `/cost` asked at 08:09:56.390 opened a dialog at the terminal and
@@ -1007,7 +1107,8 @@ test("a thinking block with text publishes the text", () => {
 
 test("a real 2.1.310 turn replays as the prompt, three steps and two tool results", async () => {
   const recorded = await fixture("claude-2.1.310-turn")
-  const live = harness()
+  const annotations: ClaudeRowIdentity[] = []
+  const live = harness({ noteRow: (row) => void annotations.push(row) })
   for (const event of recorded.events) {
     live.feed(event)
     live.tick(1)
@@ -1015,14 +1116,20 @@ test("a real 2.1.310 turn replays as the prompt, three steps and two tool result
   const replay = live.replay()
   const kept = messages(replay)
 
-  // The prompt, then one assistant message per step of the turn. The three `response` rows the
-  // session also appended added nothing.
+  // The prompt, then one assistant message per step. Each response block annotates the
+  // step that was streaming when it arrived, without publishing a separate message.
   expect(kept.map((message) => message.role)).toEqual([
     "user",
     "assistant",
     "assistant",
     "assistant",
   ])
+  const steps = annotations.flatMap(({ stepId }) => (stepId === undefined ? [] : [`a:${stepId}`]))
+  const [, first, second, third] = kept
+  if (first === undefined || second === undefined || third === undefined) {
+    throw new Error("Expected three assistant steps")
+  }
+  expect(steps).toEqual([first.id, first.id, second.id, third.id, third.id])
   expect(textOf(kept[0] as AgentStreamMessage)).toContain("is 391 prime?")
   expect(textOf(kept[3] as AgentStreamMessage)).toBe(
     "No, 391 is not prime, because it equals 17 × 23.",

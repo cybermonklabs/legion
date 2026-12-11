@@ -400,6 +400,7 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
     const was = owed.current;
     owed.current = null;
     was?.unwatch();
+    if (was?.kind === "drawing") was.abandon?.();
     pending.current?.();
     pending.current = null;
     forgetLeaving();
@@ -529,6 +530,30 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
     },
     [owe]
   );
+  /** A named target can be loaded but undrawn. Ask its window to draw it, and keep that request
+   *  cancellable until the same landing still owns the focus after the foot's pass. */
+  const drawTarget = useCallback(
+    (live: MarkedList, to: LandingTarget): void => {
+      let abandon: (() => void) | undefined;
+      waitDrawn(live, { abandon: () => abandon?.(), kind: "drawing", to });
+      const place = owed.current;
+      abandon = to.draw?.((target) => {
+        afterFootPass(() => {
+          if (owed.current !== place) return;
+          const current = latest.current;
+          const moved = focusMovedOn(current, owedFocus.current);
+          settle();
+          if (moved) return;
+          footPassNow();
+          current.fit?.();
+          if (landMarkedControl(target, current.bar(), current.head?.() ?? null)) {
+            refitAfterLand(current, target);
+          }
+        });
+      });
+    },
+    [settle, waitDrawn]
+  );
   /** Has a windowed table draw its listed, undrawn row `id` and land on its mark once drawn
    *  (`waitDrawn`). Answers whether the list gave `drawRow`. */
   const drawLast = useCallback(
@@ -558,7 +583,7 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
             refitAfterLand(live, target);
           }
         } else {
-          waitDrawn(live, { kind: "drawing", to });
+          drawTarget(live, to);
         }
         return;
       }
@@ -582,7 +607,7 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
       if (listed && drawLast(live, last)) return;
       focusListStop(live.list());
     },
-    [drawLast, waitDrawn]
+    [drawLast, drawTarget]
   );
   /** Makes the owed landing once the foot's pass has given the list its room back: the place, or
    *  the named target the page has now drawn, unless the page has moved the focus on since to a
@@ -708,13 +733,13 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
   const owePlace = useCallback(
     (live: MarkedList, last: string | null, actRow: Element | null, to?: LandingTarget) => {
       if (!anyLeaving(live) && to !== undefined && to() === null) {
-        waitDrawn(live, { kind: "drawing", to });
+        drawTarget(live, to);
         return;
       }
       owe({ actRow, kind: "place", last, to });
       parkOrLand(live, last, to);
     },
-    [owe, parkOrLand, waitDrawn]
+    [drawTarget, owe, parkOrLand]
   );
   // Where the reader's act left the focus, once it has been answered: in a row the list names as
   // leaving, or on the body because the control that held it (`from`) went with its row, the
@@ -775,9 +800,11 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
   };
 }
 
-/** The target a page's press hands the reader on to (`MarkedPlace`'s `land`): its element while
- *  the page draws it, else null. */
-export type LandingTarget = () => HTMLElement | null;
+/** The target a page's press hands the reader on to: its element while drawn, else null.
+ *  A windowed list also supplies a cancellable drawing request for a loaded, undrawn target. */
+export type LandingTarget = (() => HTMLElement | null) & {
+  draw?: (land: (target: HTMLElement) => void) => () => void;
+};
 
 /** What a landing of the hand-off owes (`useLastMarkedPlace`): its own landing on the place the row
  *  the reader marked last chooses, or on the target the page named (`to`), with the row a reader's
@@ -792,7 +819,7 @@ type OwedFor =
       readonly last: string | null;
       readonly to?: LandingTarget;
     }
-  | { readonly kind: "drawing"; readonly to: LandingTarget }
+  | { readonly abandon?: () => void; readonly kind: "drawing"; readonly to: LandingTarget }
   | { readonly abandon: () => void; readonly id: string; readonly kind: "own" };
 
 /** An owed landing, with what ends its watch on the reader's acts. */
@@ -962,6 +989,18 @@ function park(list: MarkedList, last: string | null, to?: LandingTarget): void {
     return;
   }
   focusNoScroll(mark);
+}
+
+/** Lands a mark whole between the list's head and its own bar's covering edges. A bar beside the
+ *  mark covers nothing. A window that draws the mark later uses the same rule as an already drawn
+ *  mark's hand-off. */
+export function landMarkedControl(
+  mark: HTMLElement,
+  bar: Element | null,
+  head: Element | null = null
+): boolean {
+  const foot = barAtFoot(bar);
+  return landNearest(mark, head, undefined, foot === null ? bar : null, foot);
 }
 
 /** Runs the foot's own pass early after a landing's scroll, fits the list's box again and checks

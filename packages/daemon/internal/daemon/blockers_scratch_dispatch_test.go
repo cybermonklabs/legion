@@ -422,13 +422,20 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	t.Logf("release_children of %s and %s out of backlog answered %s", stalled, ready, answer)
 	want = api.WaveReleaseResponse{
-		Released: []string{stalled, ready}, Started: []string{ready},
+		Released: []string{stalled, ready}, Started: []string{},
 		Held: []api.HeldChild{{Issue: stalled, BlockedBy: []string{blocked}}},
 	}
-	if !reflect.DeepEqual(released, want) {
-		t.Fatalf("release_children answered %s; want %s held on %s and %s started, both by the release's own writes", answer, stalled, blocked, ready)
+	// Started reports the snapshot at the end of the request. The rank reader may
+	// finish before that snapshot or after it; the held child must never be started.
+	if slices.Equal(released.Started, []string{ready}) {
+		want.Started = []string{ready}
 	}
-	state, body = settled(t, d, "read "+stalled+" and "+ready+" as the release recorded them", func(api.State) bool { return true })
+	if !reflect.DeepEqual(released, want) {
+		t.Fatalf("release_children answered %s; want both released, %s held on %s, and at most %s started", answer, stalled, blocked, ready)
+	}
+	state, body = settled(t, d, "start the ready child after release and the rank read", func(s api.State) bool {
+		return s.Issues[ready].Phase != "" && s.Issues[ready].Phase != phase.Admitted
+	})
 	t.Logf("the state once the release of %s and %s answered:\n%s", stalled, ready, body)
 	if waits, ok := blockedOn(state, stalled); state.Issues[stalled].Phase != phase.Admitted || !ok || !slices.Equal(waits, []string{blocked}) {
 		t.Fatalf("Legion took %s, answered held on %s, to %s with admission.blocked = %v; want it held at %s waiting on %s, "+
@@ -1027,8 +1034,11 @@ func blockersGitHub(t *testing.T) string {
 }
 
 // scratchDispatchClient is the test's own client of the scratch Dispatch server; the daemon has
-// its own.
-var scratchDispatchClient = &http.Client{Timeout: 10 * time.Second}
+// its own. It sets no span of its own: each request waits for its reply under replyContext. Its
+// transport is its own, since another test's httptest.Server.Close closes the idle connections
+// of http.DefaultTransport under a request about to reuse one
+// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
+var scratchDispatchClient = &http.Client{Transport: &http.Transport{}}
 
 // dispatchCall sends one request to the scratch Dispatch server as the person `smoke` — the
 // trusted identity header the harness starts the server with — and decodes its answer into `into`
@@ -1043,7 +1053,9 @@ func dispatchCall(t *testing.T, baseURL, method, path string, body, into any) {
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	request, err := http.NewRequest(method, baseURL+path, reader)
+	ctx, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, method, baseURL+path, reader)
 	if err != nil {
 		t.Fatalf("build %s %s: %v", method, path, err)
 	}

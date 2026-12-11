@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"bytes"
 	"html"
 	"strings"
 	"unicode/utf8"
@@ -20,10 +19,10 @@ func decodeMarkdownText(value []byte) string {
 
 // decodeMarkdown is decodeMarkdownText's text of value, and where withOffsets the offset in value
 // each of its offsets, and its end, begins at, -1 inside what one escape or character reference
-// decodes to; the offsets are nil where value holds no backslash and no `&`, so that each is its
-// own.
+// decodes to; the offsets are nil where value holds no backslash and no `&` (nothingToDecode), so
+// that each is its own.
 func decodeMarkdown(value []byte, withOffsets bool) (string, []int32) {
-	if !bytes.ContainsAny(value, "\\&") {
+	if nothingToDecode(value) {
 		return string(value), nil
 	}
 	var decoded strings.Builder
@@ -59,6 +58,17 @@ func decodeMarkdown(value []byte, withOffsets bool) (string, []int32) {
 		offsets = append(offsets, int32(len(value)))
 	}
 	return decoded.String(), offsets
+}
+
+// nothingToDecode reports whether value holds no backslash and no `&`, which is all that opens a
+// backslash escape or a character reference, so decodeMarkdown keeps it as written.
+func nothingToDecode[T string | []byte](value T) bool {
+	for index := range len(value) {
+		if char := value[index]; char == '\\' || char == '&' {
+			return false
+		}
+	}
+	return true
 }
 
 // characterReferenceAt reports whether the `&` at offset at opens a character reference the

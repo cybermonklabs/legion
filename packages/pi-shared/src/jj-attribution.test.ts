@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { LEGION_ROLES } from "@legion/contracts";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { memoryRoot } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { jjBinary } from "@legion/test-fixtures/version-control-tools";
 import { LONGEST_TIMER_MS, settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import {
   exportJjSessionAttribution,
@@ -19,10 +21,13 @@ import {
 const ROOT_TRANSCRIPT =
   "/sessions/-legion-default/2026-08-30T03-47-40-329Z_01a050c7-b4a9-7000-a539-240e20271441.jsonl";
 const ROOT_ID = "01a050c7-b4a9-7000-a539-240e20271441";
-/** Another session's id, for a commit that already carries that session's pair. */
+/** Another session's id, for a commit that already carries that session's line or pair. */
 const OTHER_ID = ROOT_ID.replace("b4a9", "dead");
-/** The real jj on PATH, if any, and whether this run is on GitHub Actions (`GITHUB_ACTIONS`, not
- * `CI`, which agent harnesses on the devbox export), as `ompNatsGuard` reads them. */
+/** The duplicate template's test for a source holding a `Legion-Role` line, whatever its value. */
+const HOLDS_ROLE_LINE = 'trailers.any(|t| t.key() == "Legion-Role")';
+/** The jj on PATH, if any, and whether this run is on GitHub Actions (`GITHUB_ACTIONS`, not
+ * `CI`, which agent harnesses on the devbox export), as `ompNatsGuard` reads them. The cases that
+ * run jj run the binary that one runs (`jjBinary`), never a wrapper. */
 const JJ = Bun.which("jj");
 const ON_ACTIONS = process.env.GITHUB_ACTIONS === "true";
 
@@ -83,8 +88,8 @@ describe("exportJjSessionAttribution", () => {
     return at < 0 ? [text, undefined] : [text.slice(0, at), text.slice(at)];
   }
   /** Checks that the overlay under `dir` gives the session line alone: each of the three templates
-   * holds the session line, the `commit_trailers` line holds nothing more, no line names
-   * `Legion-Role` or `Dispatch`, and there is no scope. */
+   * holds the session line, the `commit_trailers` line holds nothing more, no template writes a
+   * `Legion-Role:` line, no line names `Dispatch`, and there is no scope. */
   async function expectSessionLineAlone(dir: string): Promise<void> {
     const [unscoped, scope] = await overlayTables(dir);
     expect(scope).toBeUndefined();
@@ -94,7 +99,7 @@ describe("exportJjSessionAttribution", () => {
     expect(lines).toContain(
       `    if(!trailers.any(|t| t.key() == "Omp-Session" && t.value() == "${ROOT_ID}"), "Omp-Session: ${ROOT_ID}\\n"),`
     );
-    expect(unscoped).not.toContain("Legion-Role");
+    expect(unscoped).not.toContain("Legion-Role:");
     expect(unscoped).not.toContain("Dispatch");
   }
   /** A real directory named `name`, as its real path, under a scratch directory the afterEach
@@ -145,7 +150,7 @@ describe("exportJjSessionAttribution", () => {
         "duplicate_description = '''",
         "concat(",
         "  description,",
-        "  if(description, concat(",
+        `  if(description && ${HOLDS_ROLE_LINE}, concat(`,
         `    if(!trailers, "\\n"),`,
         `    if(!trailers.any(|t| t.key() == "Omp-Session" && t.value() == "${ROOT_ID}"), "Omp-Session: ${ROOT_ID}\\n"),`,
         `    if(!trailers.any(|t| t.key() == "Legion-Role" && t.value() == "tester"), "Legion-Role: tester\\n"),`,
@@ -154,6 +159,50 @@ describe("exportJjSessionAttribution", () => {
         "'''",
         "",
       ].join("\n")
+    );
+  });
+
+  // The writer checks a caller's email again, as it checks the role: the value reaches a jj string
+  // inside a TOML `'''` literal, so a value that could break either is no identity, and the
+  // trailer test alone decides.
+  it.each([
+    ["absent", undefined],
+    ["empty", ""],
+    ["holding a double quote", 'pane"x@example.invalid'],
+    ["holding a backslash", "pane\\x@example.invalid"],
+    ["holding a single quote", "pane'x@example.invalid"],
+    ["holding a space", "pane x@example.invalid"],
+    ["holding a newline", "pane@example.invalid\nx"],
+    ["holding a DEL", "pane\u007f@example.invalid"],
+    ["holding no @", "pane.example.invalid"],
+  ])(
+    "writes no author clause into the duplicate template for an email %s",
+    async (_name, email) => {
+      const dir = await stateDir();
+      await exportJjSessionAttribution(ROOT_ID, dir, {
+        role: "tester",
+        ...(email === undefined ? {} : { email }),
+        env: {},
+        resolveBase: async () => "/u/base.toml",
+      });
+      const text = await overlayText(dir);
+      expect(text.split("\n")).toContain(`  if(description && ${HOLDS_ROLE_LINE}, concat(`);
+      expect(text).not.toContain("author.email()");
+    }
+  );
+
+  // The daemon's identity of a role, as `GitIdentity.Env` sets it in every pane's JJ_EMAIL.
+  it("compares a duplicate's author with the pane's email", async () => {
+    const dir = await stateDir();
+    const email = "1+legion-implementer[bot]@users.noreply.github.com";
+    await exportJjSessionAttribution(ROOT_ID, dir, {
+      role: "tester",
+      email,
+      env: {},
+      resolveBase: async () => "/u/base.toml",
+    });
+    expect((await overlayText(dir)).split("\n")).toContain(
+      `  if(description && (${HOLDS_ROLE_LINE} || author.email() == "${email}"), concat(`
     );
   });
 
@@ -487,7 +536,7 @@ describe("exportJjSessionAttribution", () => {
   /** The jj commands the templates row below runs. The row checks the commands it ran (`ran`)
    *  against this count. A command added past the count fails the row naming that command. A
    *  command lost fails the count check at the row's end. */
-  const TEMPLATE_ROW_JJ_COMMANDS = 34;
+  const TEMPLATE_ROW_JJ_COMMANDS = 64;
   /** Runs real jj in `cwd` under `env` and returns its standard output. `ran` counts the
    *  commands. A command past `limit` or one that exits with a nonzero code throws, naming it. */
   function countedJj(jj: string, env: NodeJS.ProcessEnv, limit: number) {
@@ -532,28 +581,38 @@ describe("exportJjSessionAttribution", () => {
     "the overlay's three templates give each jj command the running pair",
     async () => {
       if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (install-jj installs one)");
-      const root = await stateDir("jj-attribution-jj-");
+      // On the memory root (`memoryRoot`): the repository below leaves about 230 entries, which
+      // the afterEach removes under Bun's 5 s for a hook, and on a dev box's shared disk at a load
+      // near 1,500 that removal timed out.
+      const root = await mkdtemp(path.join(memoryRoot(), "jj-attribution-jj-"));
+      dirs.push(root);
       // A base chain and a home of the test's own, so no jj or git configuration of the host
-      // reaches the repository, and the identity jj needs comes from JJ_USER and JJ_EMAIL.
+      // reaches the repository, and the identity jj needs comes from JJ_USER and JJ_EMAIL. The
+      // writer gets that JJ_EMAIL as the pane's own identity, as `paneAttributionOptions` passes it.
       const base = path.join(root, "base.toml");
       await Bun.write(base, 'ui.color = "never"\n');
+      const email = "attribution-test@example.invalid";
       const env: NodeJS.ProcessEnv = {
         PATH: process.env.PATH ?? "",
         HOME: root,
         XDG_CONFIG_HOME: path.join(root, "config"),
         JJ_USER: "Attribution Test",
-        JJ_EMAIL: "attribution-test@example.invalid",
+        JJ_EMAIL: email,
       };
       const state = path.join(root, "state");
       const chain = await exportJjSessionAttribution(ROOT_ID, state, {
         role: "tester",
+        email,
         env,
         resolveBase: async () => base,
       });
       expect(chain).toBe(`${base}:${path.join(state, `omp-attribution-${ROOT_ID}.toml`)}`);
       const repo = path.join(root, "repo");
       await mkdir(repo);
-      const counted = countedJj(JJ, env, TEMPLATE_ROW_JJ_COMMANDS);
+      // The binary itself, not the first `jj` on PATH: a wrapper there may change what jj does,
+      // as the dotfiles jj shim drops the commit trailers in a repository under a temporary root.
+      const binary = await jjBinary(root);
+      const counted = countedJj(binary, env, TEMPLATE_ROW_JJ_COMMANDS);
       const jj = (...args: string[]): Promise<string> => counted.run(repo, ...args);
       const description = (revision: string) =>
         jj("log", "--no-graph", "-r", revision, "-T", "description");
@@ -576,14 +635,22 @@ describe("exportJjSessionAttribution", () => {
       );
 
       // Each source is made with no trailer template, so its description is the one given, and
-      // its duplicate is the one commit the duplicate adds.
+      // its duplicate is the one commit the duplicate adds. A source given an `author` is the
+      // commit of a person outside Legion, as a contributor's pull request commit or a person's
+      // commit from main is. jj alone keeps a duplicate's author, which the overlay cannot change,
+      // so the row reads each duplicate's description alone. One that takes no pair shows its
+      // source's author is not the pane's own identity, `email`.
       const changes = async () =>
         (await jj("log", "--no-graph", "-r", "all()", "-T", 'change_id ++ "\\n"'))
           .split("\n")
           .filter(Boolean);
-      const duplicateOf = async (message: string | undefined): Promise<string> => {
+      const duplicateOf = async (message: string | undefined, author?: string): Promise<string> => {
         const given = message === undefined ? [] : ["-m", message];
-        await jj("new", "--config", 'templates.commit_trailers=""', ...given, "root()");
+        const by =
+          author === undefined
+            ? []
+            : ["--config", 'user.name="Outside Author"', "--config", `user.email="${author}"`];
+        await jj("new", ...by, "--config", 'templates.commit_trailers=""', ...given, "root()");
         expect(await description("@")).toBe(message === undefined ? "" : `${message}\n`);
         const before = new Set(await changes());
         await jj("duplicate", "@");
@@ -593,7 +660,9 @@ describe("exportJjSessionAttribution", () => {
         return await description(duplicate);
       };
       const other = `Omp-Session: ${OTHER_ID}\nLegion-Role: implementer\n`;
-      expect(await duplicateOf("no trailer")).toBe(`no trailer\n\n${pair}`);
+      // This source's author is the pane's own identity (JJ_EMAIL, given to the writer as `email`)
+      // and it holds no line of a pair, so it takes the pair through the author test alone.
+      expect(await duplicateOf("own, no trailer")).toBe(`own, no trailer\n\n${pair}`);
       expect(await duplicateOf(`another pair\n\n${other.trimEnd()}`)).toBe(
         `another pair\n\n${other}${pair}`
       );
@@ -601,6 +670,22 @@ describe("exportJjSessionAttribution", () => {
         `the running pair\n\n${pair}`
       );
       expect(await duplicateOf(undefined)).toBe("");
+      // A commit of a person outside Legion that holds no Legion-Role line, a session line alone
+      // included, keeps its description whole, so the push, which sets the author of a commit from
+      // its first Legion-Role line, keeps its author too (packages/daemon/cmd/legion/jj.go). One
+      // that holds a Legion-Role line is Legion's whatever its role, and takes the running pair
+      // after it.
+      const outside = "outside@example.invalid";
+      expect(await duplicateOf("outside, no trailer", outside)).toBe("outside, no trailer\n");
+      const signedOff = `outside, signed off\n\nSigned-off-by: Outside Author <${outside}>`;
+      expect(await duplicateOf(signedOff, outside)).toBe(`${signedOff}\n`);
+      const sessionLine = `outside, a session line\n\nOmp-Session: ${OTHER_ID}`;
+      expect(await duplicateOf(sessionLine, outside)).toBe(`${sessionLine}\n`);
+      const roleLine = "outside, a role line\n\nLegion-Role: implementer";
+      expect(await duplicateOf(roleLine, outside)).toBe(`${roleLine}\n${pair}`);
+      expect(await duplicateOf(`outside, another pair\n\n${other.trimEnd()}`, outside)).toBe(
+        `outside, another pair\n\n${other}${pair}`
+      );
       // A command lost from the row fails this check. One added past the count failed at its call.
       expect(counted.ran()).toBe(TEMPLATE_ROW_JJ_COMMANDS);
     }
@@ -621,14 +706,15 @@ describe("exportJjSessionAttribution", () => {
     "the issue key is in a commit of each working copy of the issue's clone",
     async () => {
       if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (install-jj installs one)");
-      const root = await stateDir("jj-attribution-copies-");
+      const root = await mkdtemp(path.join(memoryRoot(), "jj-attribution-copies-"));
+      dirs.push(root);
       // The pane's JJ_CONFIG is the suite's own jj configuration, the base the overlay layers on.
       const env: NodeJS.ProcessEnv = {
         PATH: process.env.PATH ?? "",
         ...versionControlEnvironment(path.join(root, "home")),
       };
       const base = env.JJ_CONFIG;
-      const { run: jj, ran } = countedJj(JJ, env, COPIES_ROW_JJ_COMMANDS);
+      const { run: jj, ran } = countedJj(await jjBinary(root), env, COPIES_ROW_JJ_COMMANDS);
 
       // The issue's clone, the issue's working copy and a task's beside it, both jj workspaces of
       // that clone, another issue's working copy of that clone, as the tmux runtime's shared clone
@@ -686,6 +772,34 @@ describe("exportJjSessionAttribution", () => {
 describe("paneAttributionOptions", () => {
   it.each([...LEGION_ROLES, "controller"])("passes LEGION_ROLE=%s on as the role", (role) => {
     expect(paneAttributionOptions({ LEGION_ROLE: role })).toEqual({ role });
+  });
+
+  // The daemon's identity of a role, as `GitIdentity.Env` sets it in every pane.
+  it("passes a usable JJ_EMAIL on as the email", () => {
+    const email = "1+legion-implementer[bot]@users.noreply.github.com";
+    expect(paneAttributionOptions({ JJ_EMAIL: email, LEGION_ROLE: "tester" })).toEqual({
+      role: "tester",
+      email,
+    });
+    // Only the local part refuses an `@`: one after the first is the domain's.
+    expect(paneAttributionOptions({ JJ_EMAIL: "a@b@c" })).toEqual({ email: "a@b@c" });
+  });
+
+  it.each([
+    ["absent", undefined],
+    ["empty", ""],
+    ["holding a double quote", 'pane"x@example.invalid'],
+  ])("passes no email on for a JJ_EMAIL %s", (_name, email) => {
+    expect(
+      paneAttributionOptions(email === undefined ? {} : { JJ_EMAIL: email })
+    ).not.toHaveProperty("email");
+  });
+
+  it('refuses a JJ_EMAIL of 50,000 `!@` and a `"` in under a second', () => {
+    const started = performance.now();
+    const options = paneAttributionOptions({ JJ_EMAIL: `${"!@".repeat(50_000)}"` });
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(options).not.toHaveProperty("email");
   });
 });
 

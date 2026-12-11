@@ -29,6 +29,7 @@ import {
   recordDeploy,
   retractCheckResult,
 } from "./api";
+import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
 import { HEAD_SHA, PROJECT, STRAY_SHA, seedLandedMerge } from "./issue-layout-seed-support";
@@ -67,7 +68,6 @@ import {
   refuseBlocksRead,
   STATEMENT_B_WORDS,
   seedLinkedChecks,
-  tabWalk,
   verificationBody,
   verificationCard,
   verificationCardBoxes,
@@ -397,6 +397,7 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         `the line does not open the earlier result in place at ${width} px`
       ).toBe(2);
       await folded.click();
+      await page.mouse.move(0, 0);
       await expect
         .poll(async () => (await drawnChecksNow()).find((check) => check.id === twice)?.results, {
           message: `a second press on the line does not fold the earlier result at ${width} px`,
@@ -483,6 +484,7 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         rowBody(failing),
         `the pointer over check 2's words opened its facts at ${width} px`
       ).toHaveCount(0);
+      await page.mouse.move(0, 0);
 
       // Nothing the body draws is told apart by colour alone: with the colours forced, each
       // state's word and shape in the cards is still painted where a reader sees it.
@@ -660,16 +662,17 @@ test("the Verification view draws a check's links, its agent's role and a child'
         6 * 24 + 1
       );
       const link = statementA.locator(`[data-verification-check-words] a[href="${RUNBOOK}"]`);
-      const tabTo = tabWalk(page, 20);
+      const walk = tabWalk(page, 20);
       if (width === 1440) {
         await verificationChip(page, "all").focus();
-        await tabTo(
+        await walk(
           more,
           `Tab from the chip All does not reach statement A's "more" at ${width} px`
         );
         await page.keyboard.press("Enter");
       } else {
         await more.click();
+        await page.mouse.move(0, 0);
       }
       await expect(more, `"more" does not open statement A at ${width} px`).toHaveText(
         CONTROL_LABELS.read_less
@@ -689,7 +692,7 @@ test("the Verification view draws a check's links, its agent's role and a child'
         `two pieces of text are drawn over each other with statement A opened at ${width} px`
       ).toEqual([]);
       if (width === 1440) {
-        await tabTo(
+        await walk(
           link,
           `Tab from statement A's "more" does not reach the link in the check's words at ${width} px`
         );
@@ -866,12 +869,12 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
     ).toEqual([]);
 
     // Tab alone, at most 40 presses, reaches each control in reading order, and Enter works it.
-    const tabTo = tabWalk(page, 40);
+    const walk = tabWalk(page, 40);
     expect(
-      await tabTo(verificationChip(page, "all"), "Tab does not reach the chip All"),
+      await walk(verificationChip(page, "all"), "Tab does not reach the chip All"),
       "the first Tab after t k reaches another control than the chip All"
     ).toBe(1);
-    await tabTo(verificationChip(page, "not_met"), "Tab does not reach the chip Not met");
+    await walk(verificationChip(page, "not_met"), "Tab does not reach the chip Not met");
     await page.keyboard.press("Enter");
     await expect
       .poll(async () => (await verificationCards(page)).map((card) => card.id), {
@@ -885,7 +888,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       })
       .toBe(statements.length);
     const check1 = verificationCheck(page, checkOf(1));
-    await tabTo(
+    await walk(
       check1.locator("[data-verification-check-words]"),
       "Tab does not reach check 1's words"
     );
@@ -893,7 +896,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       rowBody(check1).first(),
       "the focus on check 1's words does not open its facts"
     ).toBeVisible();
-    await tabTo(
+    await walk(
       rowBody(check1)
         .getByRole("button", { exact: true, name: CONTROL_LABELS.copy_command })
         .first(),
@@ -905,7 +908,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
         message: "Enter on the copy control does not put check 1's whole command on the clipboard",
       })
       .toBe(command);
-    await tabTo(
+    await walk(
       check1.locator("[data-verification-earlier]"),
       "Tab does not reach check 1's line of earlier results"
     );
@@ -971,6 +974,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       "false"
     );
     await rowWords(verificationCard(page, nodeOf(3))).click();
+    await page.mouse.move(0, 0);
     await expect(
       check3,
       "a click on statement 3's words does not open check 3's facts"
@@ -1514,11 +1518,10 @@ async function liveAnswer(seeded: LiveCheckSeed) {
 
 // A check of production run after the merge is decided by the current deploy of the program it
 // names, as the server reads it (`readsTheLiveDeploy`, `liveResultStands`), and never by a pass
-// at its basis: the page once drew such a check Passed where the results route answered that it
-// could not tell (dispatch://INFRA-5610). A pass at the merge reads Cannot tell with no deploy of
-// `dispatch`, and again once a deploy of it at another commit is recorded, against which the
-// server counts the pass for nothing. The server's answer is read before each load, so each load
-// reads the page's reading of that answer, and not a read that had not yet placed the merge.
+// at its basis. A pass at the merge reads Cannot tell with no deploy of `dispatch`, and again
+// once a deploy of it at another commit is recorded, against which the server counts the pass
+// for nothing. The server's answer is read before each load, so each load reads the page's reading
+// of that answer, and not a read that had not yet placed the merge.
 // SLOW(>=2s): an issue with a merged pull request, a check and a pass seeded and waited for in the
 // coverage and results reads, then the view loaded twice, around a recorded deploy.
 test("the Verification view reads a production check after the merge by the deploy of its program", async ({

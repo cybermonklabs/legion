@@ -55,6 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The session names this test's arms move from box to box, one per arm, so no arm's rows are
@@ -102,7 +103,7 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 		"BROKER_SIGNIN_ISSUER="+cluster.URL())})
 	requireHealthy(t, broker.Addr)
 
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	db := connectToBroker(t, databaseURL)
 
 	// Each subtest reads and writes through a rig of its own, holding that subtest's t: a
@@ -369,7 +370,7 @@ func TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant(t *testing.T)
 		broker.AwaitRecord(t, "session account pairs", nil)
 		base := "http://" + broker.Addr
 		m := moving{broker: broker,
-			rig:  carryRig{t: t, ctx: context.Background(), addr: broker.Addr, base: base, db: connectToBroker(t, databaseURL), signIn: issuer},
+			rig:  carryRig{t: t, ctx: testwait.Context(t), addr: broker.Addr, base: base, db: connectToBroker(t, databaseURL), signIn: issuer},
 			pods: podBroker{t: t, base: base, issuer: issuer, key: podKey, audience: podAudience}}
 		m.launcher = m.pods.logIn(service, loginAccount)
 		m.old, m.grant = m.rig.pairedGrant(m.pods, m.launcher, oldPod)
@@ -387,6 +388,7 @@ func TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant(t *testing.T)
 		if holder, _ := sessionHolder(t, m.rig.db, pairedSession); holder != oldPrincipal {
 			t.Fatalf("after the refusal the name %s is held by %q, want the old account %q still", pairedSession, holder, oldPrincipal)
 		}
+		awaitLogCaughtUp(t, m.broker)
 		if takes := recordsWith(m.broker.Log(), enrollmentTookName, nil); len(takes) != 0 {
 			t.Fatalf("the broker logged %v, want no take: its refusal took nothing", takes)
 		}
@@ -578,12 +580,12 @@ func (r carryRig) endSession(launcherKey *ecdsa.PrivateKey, credentialID string,
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodDelete, r.base+path, nil)
+	request, err := http.NewRequestWithContext(testwait.Context(r.t), http.MethodDelete, r.base+path, nil)
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	request.Header.Set("Proof", signed)
-	response, err := http.DefaultClient.Do(request)
+	response, err := brokerHTTP.Do(request)
 	if err != nil {
 		r.t.Fatalf("DELETE %s: %v", path, err)
 	}
@@ -662,7 +664,7 @@ func sessionHolder(t *testing.T, conn *pgx.Conn, session string) (string, bool) 
 	t.Helper()
 	var principal string
 	var fixed bool
-	if err := conn.QueryRow(context.Background(), `select principal, expires_at = 'infinity' from oauth_session_bindings
+	if err := conn.QueryRow(testwait.Context(t), `select principal, expires_at = 'infinity' from oauth_session_bindings
 		where session = $1`, session).Scan(&principal, &fixed); err != nil {
 		t.Fatalf("read the claim on %s: %v", session, err)
 	}

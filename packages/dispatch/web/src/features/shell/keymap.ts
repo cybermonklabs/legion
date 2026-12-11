@@ -27,7 +27,12 @@ export type KeymapScope =
   | "issue"
   | "document"
   | "agents"
-  | "agent-live";
+  | "agent-live"
+  | "answers"
+  /** The ask card's own keys: pushed above the page's scope while a card, or the Inbox row
+   *  whose card the reading pane shows, is in hand, so `1`–`9`, Enter and the card's letters
+   *  act on the card before the page's keys do (`features/inbox/ask-card-keys.ts`). */
+  | "ask";
 
 /** What running a binding does to the reader: moves their place or their focus - a focus, a
  *  tab, a dialog or palette that takes the focus, another page - or moves neither. */
@@ -63,6 +68,11 @@ export interface KeyBinding {
    *  only some of them says which in its `when`: the document's `$mod+Alt+m` runs only while its
    *  editor has focus and a selection, never from a comment composer or any other field. */
   inEditable?: boolean;
+  /** Acts only where no other binding of its scope takes the press: the last step of one key's
+   *  chain, as a dialog's Escape-to-close stands beneath the Escapes of what the dialog holds
+   *  (the Inbox drawer's way back to a row, a card's way out of Ask back). So it is never one of
+   *  two bindings acting at once (`conflicts`). */
+  fallback?: boolean;
   /** Whether `⌘K` offers this binding as an action. The default is `true` for a binding with one
    *  key or none that is not `inEditable`, and `false` otherwise. A row presses only its first
    *  key, and a binding with several keys may pick what it does by the key pressed (the arrows,
@@ -83,6 +93,16 @@ export interface KeyBindingDescription {
   scope: KeymapScope;
 }
 
+/** Two bindings of one scope that one key press can fire at once (`Keymap.conflicts`): the
+ *  registry runs the one registered first, so the other is dead while both apply. */
+export interface KeyConflict {
+  /** The key sequence both match, as the first binding spells it. */
+  keys: string;
+  first: string;
+  second: string;
+  scope: KeymapScope;
+}
+
 /** A binding the palette offers as a row: its label, the keys that also run it, and the run. */
 export interface KeymapAction {
   id: string;
@@ -98,6 +118,30 @@ const IS_MAC = navigator.userAgent.includes("Mac");
 export const MOD_KEY_LABEL = IS_MAC ? "⌘" : "Ctrl";
 /** How `Alt` is shown to the reader: the Option glyph on a Mac, `Alt` elsewhere. */
 export const ALT_KEY_LABEL = IS_MAC ? "⌥" : "Alt";
+
+const KEY_GLYPHS: Record<string, string> = {
+  Alt: ALT_KEY_LABEL,
+  ArrowDown: "↓",
+  ArrowLeft: "←",
+  ArrowRight: "→",
+  ArrowUp: "↑",
+  Escape: "Esc",
+};
+
+/** Each step of a chord as shown to the reader (`$mod+k` → `⌘+k`, `g g` → `["g", "g"]`): how a
+ *  binding's keys are formatted in `?`, the palette, and wherever a page names them. */
+export function keyTokens(keys: string): string[] {
+  return keys
+    .trim()
+    .split(/\s+/)
+    .map((combo) =>
+      combo
+        .split("+")
+        .map((part) => (part === "$mod" ? MOD_KEY_LABEL : (KEY_GLYPHS[part] ?? part)))
+        .join("+")
+    );
+}
+
 const CHORD_TIMEOUT_MS = 1000;
 
 interface KeyCombo {
@@ -123,6 +167,8 @@ interface Registration {
   binding: KeyBinding;
   chords: readonly (readonly KeyCombo[])[];
   scope: KeymapScope;
+  /** Each of `chords` as text (`chordText`), which the prefix index files the binding under. */
+  texts: readonly { prefixes: readonly string[]; whole: string }[];
 }
 
 const MODIFIER_KEYS: Record<string, true> = {
@@ -215,16 +261,19 @@ function holdsMeta(combo: KeyCombo, isMac: boolean): boolean {
   return combo.meta || (combo.mod && isMac);
 }
 
+/** A press as text: whether it holds Alt, Shift, Ctrl and Cmd on the platform (`holdsControl`,
+ *  `holdsMeta`), each as `1` or `0`, then its lower-cased key. The flags take a fixed four
+ *  characters, so two presses have one text exactly when they are one key press (`sameCombo`). */
+function pressText(combo: KeyCombo, isMac: boolean): string {
+  const held = [combo.alt, combo.shift, holdsControl(combo, isMac), holdsMeta(combo, isMac)];
+  return `${held.map(Number).join("")}${combo.key.toLowerCase()}`;
+}
+
 /** Whether two combos are one key press on the platform, as `matchesCombo` reads a press: on a
- *  Mac `$mod+k` is `Meta+k` and not `Control+k`, and elsewhere the other way round. */
+ *  Mac `$mod+k` is `Meta+k` and not `Control+k`, and elsewhere the other way round. It compares
+ *  their texts (`pressText`): the same key, whatever its case, with the same modifiers held. */
 function sameCombo(a: KeyCombo, b: KeyCombo, isMac: boolean): boolean {
-  return (
-    a.key.toLowerCase() === b.key.toLowerCase() &&
-    a.alt === b.alt &&
-    a.shift === b.shift &&
-    holdsControl(a, isMac) === holdsControl(b, isMac) &&
-    holdsMeta(a, isMac) === holdsMeta(b, isMac)
-  );
+  return pressText(a, isMac) === pressText(b, isMac);
 }
 
 /** Whether the presses of `shorter` begin `longer` (`g` begins `g i`) on the platform. */
@@ -237,6 +286,22 @@ function isStrictPrefix(
     shorter.length < longer.length &&
     shorter.every((combo, index) => sameCombo(combo, longer[index] as KeyCombo, isMac))
   );
+}
+
+/** A chord as text, so that two chords are one key sequence on the platform exactly when their
+ *  texts are equal: the text of each press (`pressText`), joined by a space, which no key name
+ *  holds since `register` splits a chord's keys on spaces. `prefixes` are the texts of the
+ *  chord's first presses short of the whole (`g` of `g i`). */
+function chordText(
+  chord: readonly KeyCombo[],
+  isMac: boolean
+): { prefixes: string[]; whole: string } {
+  const presses = chord.map((combo) => pressText(combo, isMac));
+  const prefixes: string[] = [];
+  for (let length = 1; length < presses.length; length += 1) {
+    prefixes.push(presses.slice(0, length).join(" "));
+  }
+  return { prefixes, whole: presses.join(" ") };
 }
 
 /** The attribute every open panel's element carries (`AnchoredPanel` writes it): what tells the
@@ -379,6 +444,12 @@ export interface Keymap {
    *  mounted twice registers its bindings twice (an issue's hidden Spec beside another of its
    *  documents), and they are one row, enabled when either instance's `when()` holds. */
   describe(): KeyBindingDescription[];
+  /** Every pair of bindings of one scope whose `when()` holds now, that a press on the focused
+   *  control fires (only `inEditable` ones in a text field), and whose keys one press matches
+   *  alike (`$mod+k` and `Control+k` among them); a `fallback` binding is in none. No page should
+   *  ever hold one: the registry would run the first and the second would act on nothing. A test
+   *  reads it with a page mounted and the focus where a reader puts it. */
+  conflicts(): KeyConflict[];
   /** What the binding a key press would run does to the reader (`KeyBinding.effect`), `moves
    *  nothing` for the first key of a chord the registry would hold, and `undefined` for a key it
    *  would leave to the browser. It runs nothing and moves no chord on, so a watch listening on
@@ -404,6 +475,11 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
   const strict = options.strict ?? false;
 
   const registrations: Registration[] = [];
+  // The registered bindings by their chords' texts (`Registration.texts`), which
+  // `checkPrefixConflicts` reads: `byChord` holds each registration under the whole text of each
+  // of its chords, and `byPrefix` under each of their prefixes.
+  const byChord = new Map<string, Set<Registration>>();
+  const byPrefix = new Map<string, Set<Registration>>();
   const scopes: KeymapScope[] = [];
   const listeners = new Set<() => void>();
   let pending: KeyPress[] = [];
@@ -435,25 +511,53 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     console.error(message);
   };
 
+  /** Where the index files `registration`, read alike to file it and to take it out. */
+  const entriesOf = (registration: Registration) =>
+    registration.texts.flatMap(({ prefixes, whole }) => [
+      { map: byChord, text: whole },
+      ...prefixes.map((text) => ({ map: byPrefix, text })),
+    ]);
+
+  /** Reports each pair of chords where one is a strict prefix of the other: a chord of a binding
+   *  of `incoming`, and one of each other binding, registered or incoming, in the order a compare
+   *  of every pair meets them. It compares a candidate only with the registered bindings the
+   *  index finds for its chords, so a register call costs what can conflict with it, not every
+   *  registered binding, since an ask card registers some 20 bindings with the same keys on every
+   *  card. */
   const checkPrefixConflicts = (incoming: readonly Registration[]) => {
-    const existing = [...registrations, ...incoming];
-    for (const candidate of incoming) {
-      for (const other of existing) {
-        if (other === candidate) {
-          continue;
-        }
-        for (const chord of candidate.chords) {
-          for (const otherChord of other.chords) {
-            if (
-              isStrictPrefix(chord, otherChord, isMac) ||
-              isStrictPrefix(otherChord, chord, isMac)
-            ) {
-              reportConflict(
-                `Keymap: "${candidate.binding.id}" (${candidate.scope}) and "${other.binding.id}" (${other.scope}) conflict — one key sequence is a prefix of the other`
-              );
-            }
+    const reportPrefixes = (candidate: Registration, other: Registration) => {
+      for (const chord of candidate.chords) {
+        for (const otherChord of other.chords) {
+          if (
+            isStrictPrefix(chord, otherChord, isMac) ||
+            isStrictPrefix(otherChord, chord, isMac)
+          ) {
+            reportConflict(
+              `Keymap: "${candidate.binding.id}" (${candidate.scope}) and "${other.binding.id}" (${other.scope}) conflict — one key sequence is a prefix of the other`
+            );
           }
         }
+      }
+    };
+    for (const candidate of incoming) {
+      // The registered bindings with a chord that is a prefix of one of the candidate's or extends
+      // it. Each conflicts with the candidate, so the scan of `registrations` below runs only where
+      // a report follows.
+      const near = new Set<Registration>();
+      for (const { prefixes, whole } of candidate.texts) {
+        for (const prefix of prefixes) {
+          for (const other of byChord.get(prefix) ?? []) near.add(other);
+        }
+        for (const other of byPrefix.get(whole) ?? []) near.add(other);
+      }
+      // As a compare of every pair meets them: the registered ones in their order, then incoming.
+      if (near.size > 0) {
+        for (const other of registrations) {
+          if (near.has(other)) reportPrefixes(candidate, other);
+        }
+      }
+      for (const other of incoming) {
+        if (other !== candidate) reportPrefixes(candidate, other);
       }
     }
   };
@@ -466,6 +570,8 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     for (let depth = stack.length - 1; depth >= 0; depth -= 1) {
       const scope = stack[depth];
       let exact: Registration | undefined;
+      // A fallback binding of the scope takes the press only where no other binding does.
+      let fallback: Registration | undefined;
       let partial = false;
       for (const registration of registrations) {
         const { binding } = registration;
@@ -481,13 +587,16 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
           }
           if (chord.length > presses.length) {
             partial = true;
+          } else if (binding.fallback === true) {
+            if (fallback === undefined && binding.when?.() !== false) fallback = registration;
           } else if (exact === undefined && binding.when?.() !== false) {
             exact = registration;
           }
         }
       }
-      if (exact !== undefined || partial) {
-        return { exact, partial };
+      const chosen = exact ?? fallback;
+      if (chosen !== undefined || partial) {
+        return { exact: chosen, partial };
       }
     }
     return { exact: undefined, partial: false };
@@ -573,6 +682,39 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       }
       return offered;
     },
+    conflicts() {
+      // A press goes to the focused control, where a text field passes through only the
+      // bindings that fire in one; a fallback acts only where no other binding does.
+      const editable = isEditableTarget(document.activeElement);
+      const enabled = registrations.filter(
+        ({ binding }) =>
+          binding.fallback !== true &&
+          (!editable || binding.inEditable === true) &&
+          binding.when?.() !== false
+      );
+      const found: KeyConflict[] = [];
+      enabled.forEach((first, index) => {
+        for (const second of enabled.slice(index + 1)) {
+          if (second.scope !== first.scope) continue;
+          first.chords.forEach((chord, at) => {
+            const clash = second.chords.some(
+              (other) =>
+                other.length === chord.length &&
+                other.every((combo, step) => sameCombo(combo, chord[step] as KeyCombo, isMac))
+            );
+            if (clash) {
+              found.push({
+                first: first.binding.id,
+                keys: keysOf(first.binding)[at] ?? "",
+                scope: first.scope,
+                second: second.binding.id,
+              });
+            }
+          });
+        }
+      });
+      return found;
+    },
     describe() {
       const described = new Map<string, KeyBindingDescription>();
       for (const { binding, scope } of registrations) {
@@ -640,18 +782,29 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       };
     },
     register(scope, bindings) {
-      const incoming = bindings.map((binding) => ({
-        binding,
-        chords: keysOf(binding).map((keys) => keys.trim().split(/\s+/).map(parseCombo)),
-        scope,
-      }));
+      const incoming = bindings.map((binding) => {
+        const chords = keysOf(binding).map((keys) => keys.trim().split(/\s+/).map(parseCombo));
+        return { binding, chords, scope, texts: chords.map((chord) => chordText(chord, isMac)) };
+      });
       checkPrefixConflicts(incoming);
       registrations.push(...incoming);
+      for (const registration of incoming) {
+        for (const { map, text } of entriesOf(registration)) {
+          const filed = map.get(text) ?? new Set<Registration>();
+          filed.add(registration);
+          map.set(text, filed);
+        }
+      }
       return () => {
         for (const registration of incoming) {
           const index = registrations.indexOf(registration);
           if (index !== -1) {
             registrations.splice(index, 1);
+            for (const { map, text } of entriesOf(registration)) {
+              const filed = map.get(text);
+              filed?.delete(registration);
+              if (filed?.size === 0) map.delete(text);
+            }
           }
         }
       };

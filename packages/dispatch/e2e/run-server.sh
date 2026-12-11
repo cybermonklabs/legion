@@ -12,7 +12,7 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 # cookie signing key, an Envoy token or a dashboard origin from other work.
 # Dispatch presents e2e/fake-listener-account-token as its identity at the fake
 # listener, which checks no bearer: a Dispatch with no identity refuses every
-# send for a role: route, and the rows mention roles.
+# send before it calls the listener.
 #
 # DATABASE_URL is the one required caller input. The harness has no fake
 # Postgres and e2e/seed.ts truncates the named database before every scenario,
@@ -161,6 +161,21 @@ case "${DISPATCH_E2E_SIGNIN:-}" in
     ;;
 esac
 
+# Only the two-build dev-sign-in fixture sets these values. Use its existing loopback proxy
+# as the intake; do not read any caller-supplied DISPATCH_RUM_* settings.
+rum_env=()
+rum_application_id=''
+rum_client_token=''
+if [ "${DISPATCH_E2E_RUM_FIXTURE:-}" = "1" ] && [ "${DISPATCH_E2E_PROCESSES:-1}" = "2" ] && [ -z "${DISPATCH_E2E_SIGNIN:-}" ]; then
+  rum_application_id=$(bun -e 'process.stdout.write(crypto.randomUUID())')
+  rum_client_token="pub$(openssl rand -hex 16)"
+  rum_env=(
+    DISPATCH_RUM_SITE=us3.datadoghq.com
+    DISPATCH_RUM_ENV=rolling-release-e2e
+    DISPATCH_TEST_RUM_INTAKE_ORIGIN="$dashboard_origin"
+  )
+fi
+
 # The secrets broker the server relays credential requests to, read before
 # the sweep below drops every DISPATCH_* variable. DISPATCH_E2E_AGENT_SECRETS_URL
 # is the harness's one switch, which e2e/harness-broker.ts reads the same way
@@ -230,6 +245,41 @@ if [ "${DISPATCH_E2E_EMBEDDER:-}" = "fake" ]; then
     AWS_ACCESS_KEY_ID=e2e
     AWS_SECRET_ACCESS_KEY=e2e
     AWS_EC2_METADATA_DISABLED=true
+  )
+fi
+
+# Rewrite and Define's model group, read before the sweep below. A caller that sets
+# DISPATCH_REWRITE_DEFINE_MODEL_KIND gives the server its own group: every
+# DISPATCH_REWRITE_DEFINE_MODEL_* variable it set reaches the server as it set it (a relative
+# DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE made absolute against the caller's directory, since this
+# script changes directory below), and the server gets no stand-in, so Rewrite and Define call the
+# caller's model. That holds for an anthropic group, whose key file is its credential; an azure
+# group also needs the keyless Azure sign-in (DISPATCH_AZURE_*), which the sweep removes, so the
+# server refuses it at boot. Otherwise the group is the stand-in's: FAKE_MODEL_PORT names
+# e2e/fake-model.ts, which the harness starts beside the fake Envoy (e2e/harness-listeners.ts),
+# and the server takes it as DISPATCH_TEST_MODEL_URL under the DISPATCH_TEST_HOOKS=1 below, so
+# every model group a run sets calls it, over plain HTTP and with no credential. The one group set
+# then is Rewrite and Define's, which a person chooses to use and which answers 503 with no group:
+# its calls name the deployment stand-in-rewrite-define, which the rows of e2e/ask-card-*.e2e.ts
+# script the stand-in by (e2e/ask-card.ts), and nothing calls it unless a row presses Rewrite or
+# Define. A caller that sets neither (an acceptance script, the skill-scenarios rig) gives its
+# server no group, so it calls no model.
+model_env=()
+if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
+  mapfile -t model_names < <(compgen -e DISPATCH_REWRITE_DEFINE_MODEL_)
+  for name in "${model_names[@]}"; do
+    value="${!name}"
+    if [ "$name" = DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE ] && [ -n "$value" ] && [[ "$value" != /* ]]; then
+      value="$PWD/$value"
+    fi
+    model_env+=("$name=$value")
+  done
+elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
+  model_env=(
+    DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
+    DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic
+    DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT=stand-in-rewrite-define
+    DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE=1000000
   )
 fi
 
@@ -447,17 +497,24 @@ if [ -z "$server_bin" ]; then
   flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch
   server_bin=./dispatch-e2e
 fi
-# The settings that hold a secret, the caller's DATABASE_URL (password and all), the App key made
-# above and the sign-in keys (signin_secret_env), are exported and so reach the server through the
-# environment held-port.py and env hand on, never through their arguments, which every user of
-# the machine reads for as long as each runs. Every other setting is env's, as before.
+# The server inherits the database URL, App key and sign-in keys through its
+# process environment, not through command arguments. The two-build fixture
+# also exports its public browser monitoring application ID and client token.
+# The server inherits both, and neither appears in the argument list.
+# The other settings stay as arguments to `env`.
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
 [ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"
+if [ -n "$rum_application_id" ]; then
+  export DISPATCH_RUM_APPLICATION_ID="$rum_application_id"
+  export DISPATCH_RUM_CLIENT_TOKEN="$rum_client_token"
+fi
 exec "${listen[@]}" env \
   "${broker_env[@]}" \
   "${file_store_env[@]}" \
   "${fake_embedder_env[@]}" \
+  "${model_env[@]}" \
   "${signin_env[@]}" \
+  "${rum_env[@]}" \
   DISPATCH_AGENT_TOKEN=e2e-token \
   DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
   DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$fake_github_port" \

@@ -404,6 +404,22 @@ func endedPastBound(bound time.Duration) string {
 // endSuspended is a suspension's cause, naming who suspended the claim.
 func endSuspended(by SuspendSource) string { return fmt.Sprintf("it was suspended (%s)", by) }
 
+// The suspension causes keepsWakePlace compares against, built once rather than at every let-go.
+var (
+	endSuspendedByController = endSuspended(SuspendedByController)
+	endSuspendedByOperator   = endSuspended(SuspendedByOperator)
+)
+
+// keepsWakePlace is whether a let-go under cause keeps a waiting launch's position for the claim's
+// next launch (Machine.keepWakePlace): the controller's or the operator's stop (endStopped) or
+// suspension. Any other end — a daemon's park or close, a pause, a retirement — keeps no position
+// of its own: the waiting launch gives its place up, and a position an earlier suspension or stop
+// kept stays as it stands unless the pacer let out a place it returned, which spends it, or the
+// claim's next let-out or ready agent ends it (Machine.letGo).
+func keepsWakePlace(cause string) bool {
+	return cause == endStopped || cause == endSuspendedByController || cause == endSuspendedByOperator
+}
+
 // endFailed is a failure's cause, with the sentence the failure is recorded under (fail), quoted:
 // it can carry the provider's refusal or the launcher's error.
 func endFailed(why string) string { return "its claim failed: " + strconv.Quote(why) }
@@ -452,10 +468,12 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // (endState): while a compaction runs with no turn started under it, since compactStart puts the
 // claim in working in no turn; once a gone verdict has dropped such a compaction with its process
 // (compactionLostProcess), until the let-go, which a parked relaunch makes a wake's turn after the
-// death or the displacement that calls this first; and while a held suspension runs at the end of
-// the turn or the compaction the claim was working for (suspendHeldAtEnd). The let-go there cuts
-// off no turn: the record is not Turn, its task is in no turn cut off unless the let-go's own
-// decision takes it back (above), and whether the process ran a turn is read from the state that
+// death or the displacement that calls this first, a turn's start or end over the claim
+// (turnStarted, turnStartedWhileBusy, turnEnded), or a running verdict that gives it back
+// (returnDroppedCompaction); and while a held suspension runs at the end of the turn or the
+// compaction the claim was working for (suspendHeldAtEnd). The let-go there cuts off no
+// turn: the record is not Turn, its task is in no turn cut off unless the let-go's own decision
+// takes it back (above), and whether the process ran a turn is read from the state that
 // compaction or that end gives the claim back in, ready or idle. A turn Oh My Pi started under
 // the compaction (compacting.inTurn) is a turn as any other.
 //

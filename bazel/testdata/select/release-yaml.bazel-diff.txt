@@ -1,0 +1,27 @@
+# changed: .github/workflows/release.yaml
+# bazel-diff v81.1.0's answer (get-impacted-targets), kept by bazel/affected.sh d14c128a <a scratch commit changing that file alone> (BAZEL_AFFECTED_DIR), in the pod on 2026-12-03
+//:.github/workflows/release.yaml
+//.github/ci/jobs:lint_release_paths_steps
+//.github/scripts:actionlint
+//.github/scripts:check_workflow_files
+//.github/scripts:ci_citations_test
+//.github/scripts:ci_ok_test
+//.github/scripts:ci_router_carry_test
+//.github/scripts:ci_router_outputs_test
+//.github/scripts:go_test_step_expansion_test
+//.github/scripts:release_push_test
+//:all_files
+//:github_workflows
+//:reads_claude_envoy_build
+//:reads_pi_shared
+//:tree
+//packages/claude-envoy:bun_test
+//packages/claude-envoy:bun_test_build_inputs
+//packages/claude-envoy:bun_test_stall
+//packages/claude-envoy:pack
+//packages/claude-envoy:typecheck
+//packages/claude-envoy:verify_build
+//packages/daemon/cmd/legion:legion_test
+//packages/daemon/internal/textcheck:textcheck_test
+//packages/pi-shared:bun_test
+//scripts/e2e/lib:bun_test_nats_image

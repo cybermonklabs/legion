@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "deliveryrank",
+    srcs = [
+        "answer.go",
+        "load.go",
+        "rank.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/deliveryrank",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/refs",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "deliveryrank_test",
+    srcs = [
+        "load_test.go",
+        "rank_test.go",
+    ],
+    embed = [":deliveryrank"],
+    deps = [
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

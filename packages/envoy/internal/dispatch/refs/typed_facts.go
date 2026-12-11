@@ -8,13 +8,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // readHeld reads what the store holds of each typed node that fits its key, in one statement:
 // the node's supertag and state (heldNodes), and the newest tuple of each value it holds and of
 // its decided_by and its authored_by (held). It then names the author of each decision and
 // reading that holds none from sources (authored), and each decision's decided_by (decidedBy).
-func (f *TypedFacts) readHeld(ctx context.Context, q Queryer, sources TypedSources) error {
+func (f *TypedFacts) readHeld(ctx context.Context, q store.Queryer, sources TypedSources) error {
 	refKey := f.document.RefKey
 	addresses := make([]string, 0, len(f.typed))
 	for _, id := range f.typed {
@@ -241,13 +242,15 @@ func (f TypedFacts) indexedFacts(versionAt time.Time, written []graphstore.Node)
 		}
 		address := blockNodeAddress(refKey, id)
 		held, holds := f.heldNodes[address]
-		if !holds || held.supertag == f.supertags[id] && held.state == graphstore.StateLive {
+		if !holds || held.supertag == f.supertags[id] && held.state != graphstore.StateGone {
 			continue
 		}
 		if _, indexed := writes[address]; indexed {
 			continue
 		}
-		nodes = append(nodes, blockNode(address, f.document, versionAt, graphstore.StateLive, f.supertags[id]))
+		// The block index marks the blocks whose words the version moved changed (blockNode's
+		// changed); this pass moves a node's type or brings it back, never its words.
+		nodes = append(nodes, blockNode(address, f.document, versionAt, graphstore.StateLive, f.supertags[id], false))
 	}
 	authors, tuples := f.typedValues(versionAt)
 	return append(nodes, authors...), tuples

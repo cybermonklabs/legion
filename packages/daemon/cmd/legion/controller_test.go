@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -93,13 +94,19 @@ func (m *memoryController) RegisterController(_ context.Context, _ string, gener
 // set, as `<issue>=<status>`, and in sequences the sequence of the reading each of those writes
 // was fenced on, in the same order. An issue standsAt placed at a last_seq refuses a write fenced
 // on any other sequence with ISSUE_CHANGED and keeps none of it, as Dispatch does. Any other
-// Dispatch call is a test failure (the embedded nil Client panics).
+// Dispatch call is a test failure: a read-back fails t (IssueEvent), and every other call panics
+// on the embedded nil Client.
 type statusWrites struct {
 	dispatch.Client
 	mu        sync.Mutex
 	writes    []string
 	sequences []int64
 	lastSeq   map[string]int64
+	t         testing.TB
+}
+
+func (s *statusWrites) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(s.t, "statusWrites", key, id)
 }
 
 // standsAt has Dispatch hold issue at lastSeq from here on.
@@ -121,6 +128,11 @@ func (s *statusWrites) SetStatusAt(_ context.Context, reading dispatch.Issue, st
 	s.writes = append(s.writes, reading.Key+"="+status)
 	s.sequences = append(s.sequences, reading.LastSeq)
 	return dispatch.Issue{}, nil
+}
+
+// SetStatusMarked is this stand-in's own SetStatusAt too: the marked write is a status write.
+func (s *statusWrites) SetStatusMarked(ctx context.Context, reading dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return s.SetStatusAt(ctx, reading, status)
 }
 
 // controllerDaemon is the daemon's HTTP surface as `legion controller start` and `legion issue status`
@@ -246,6 +258,11 @@ func (f fixedStateSource) State(context.Context, pgx.Tx) (api.State, []supervise
 	return api.State{Repositories: api.RepositoriesView{Live: live}}, nil, nil
 }
 
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (f fixedStateSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	return f.State(ctx, tx)
+}
+
 // ObservedState answers the empty state for the observed view: `legion controller start` reads the
 // whole state.
 func (fixedStateSource) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
@@ -257,7 +274,7 @@ func (fixedStateSource) ObservedState(context.Context, pgx.Tx) (api.State, []sup
 // and Dispatch, on a loopback port, with every request that reached it recorded.
 func newControllerDaemonWithOptions(t *testing.T, opts controllerDaemonOptions) *controllerDaemon {
 	t.Helper()
-	d := &controllerDaemon{t: t, controller: &memoryController{}, dispatch: &statusWrites{}}
+	d := &controllerDaemon{t: t, controller: &memoryController{}, dispatch: &statusWrites{t: t}}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Project: controllerProject, OperatorToken: controllerOperatorToken, Controller: d.controller,
 		Steps: opts.steps, WatchedWorkflows: opts.watched, Dispatch: d.dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),

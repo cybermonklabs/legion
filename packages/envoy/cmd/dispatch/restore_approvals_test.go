@@ -265,7 +265,7 @@ func requireEveryAskBlockKept(t *testing.T, ctx context.Context, database *pgx.C
 		if node.Type != "ask" {
 			return true
 		}
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		if id := node.ID(); id != "" {
 			blocks = append(blocks, id)
 		} else {
 			t.Errorf("%s: an ask block holds no id, so no ask's node can be read for it:\n%s", what, markdown)
@@ -283,7 +283,7 @@ func requireEveryAskBlockKept(t *testing.T, ctx context.Context, database *pgx.C
 		}
 		states[block] = ""
 		var held []string
-		for name, value := range storedAskBlock(t, markdown, block).Attrs {
+		for name, value := range storedAskBlock(t, markdown, block).Attrs.Block {
 			if slices.Contains(serverOwnedAskAttributes, name) {
 				held = append(held, name+"="+mustJSON(t, value))
 			}

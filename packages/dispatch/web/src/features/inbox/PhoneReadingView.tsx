@@ -26,8 +26,8 @@ import { ReadingViewSlotsContext } from "./reading-view-slots";
 /** The reading view's way to the rows beside the open one, in the order the list draws them:
  *  undefined where the open row has no row that side (`PaneSelection.neighbour`). */
 interface ReadingViewSteps {
-  readonly next: (() => void) | undefined;
-  readonly previous: (() => void) | undefined;
+  readonly next: ((event: Event) => void) | undefined;
+  readonly previous: ((event: Event) => void) | undefined;
 }
 
 /** What the Inbox may do with a phone reading view's More from outside it: a key that reaches a
@@ -42,7 +42,8 @@ export interface PhoneMore {
  *  of five characters or fewer whole ("TSK-4"; `AskOwnerLink`'s `StripTitle`). Only when the
  *  strip cannot hold that does the key give way down to its first character and an ellipsis.
  *  The whole text stays its accessible name and title. A thread's title keeps a zero basis and
- *  `min-w-0`. */
+ *  `min-w-0`. Its text is the Inbox's first-screen target on a phone (`FIRST_SCREEN_TARGETS`):
+ *  the view hides the list, and the pane's head stands in the hidden More panel. */
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   return (
     <div
@@ -50,9 +51,13 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
       data-inbox-reading-title=""
     >
       {row.kind === "ask" ? (
-        <InboxOwnerLink ask={row.ask} fitStrip rowOwner={false} />
+        <InboxOwnerLink ask={row.ask} elementTiming="inbox-content" fitStrip rowOwner={false} />
       ) : (
-        <ThreadOwnerLine className="min-w-0 truncate text-sm font-semibold" thread={row.thread} />
+        <ThreadOwnerLine
+          className="min-w-0 truncate text-sm font-semibold"
+          elementTiming="inbox-content"
+          thread={row.thread}
+        />
       )}
     </div>
   );
@@ -216,13 +221,13 @@ export function PhoneReadingView({
   // The next row opens at its top, not where the reader left the last one: the pane's scroller
   // outlives the row. Set before the step, so a flow that places its row (a decision block at
   // its section) places it after this.
-  const step = (go: (() => void) | undefined) =>
+  const step = (go: ((event: Event) => void) | undefined) =>
     go === undefined
       ? undefined
-      : () => {
+      : (event: { nativeEvent: Event }) => {
           const scroller = body.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
           if (scroller !== null && scroller !== undefined) putTheBoxAt(scroller, 0);
-          go();
+          go(event.nativeEvent);
         };
   const previous = step(steps.previous);
   const next = step(steps.next);

@@ -12,6 +12,10 @@
 # `pull_request` envelope on `notifications.github.<owner>.<repo>.pr.<number>`, which is the one
 # path Dispatch's delivery intake reads (verification-results.ts beside this script).
 #
+# Dispatch presents packages/dispatch/e2e/fake-listener-account-token as its identity at the fake
+# listener, which checks no bearer, as packages/dispatch/e2e/run-server.sh does: a Dispatch with no
+# identity refuses every send before it calls the listener.
+#
 # Its cases: the run's first result write, which reaches the record route and is refused 400
 # UNKNOWN_CHECK for a check nobody has; a result recorded and read back under its check (A2); a
 # push that moves the pull request's head, after which the earlier result stands at none of the
@@ -268,7 +272,10 @@ begin dispatch
 agent_token=$(openssl rand -hex 24)
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
 dispatch_url=http://127.0.0.1:$dispatch_port
-start_process dispatch env -i \
+# Its settings are this shell's and reach the server through the environment
+# (start_with_settings), so the database password, the agent token and the throwaway App key are
+# in no process's arguments, which every user of the machine reads while it runs.
+start_with_settings dispatch \
   PATH="$PATH" \
   TMPDIR="$work" \
   HOME=/nonexistent \
@@ -290,9 +297,10 @@ start_process dispatch env -i \
   DISPATCH_TEST_HOOKS=1 \
   DISPATCH_TEST_RECONCILE_AT_START=1 \
   DISPATCH_WEB_DIST="$work/web-dist" \
+  ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
   ENVOY_URL="http://127.0.0.1:$envoy_port" \
   NATS_URLS="$nats_url" \
-  "$dispatch_bin"
+  -- "$dispatch_bin"
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
   curl -fsS --max-time 2 "$dispatch_url/healthz"
 note "envoy-dispatch on $dispatch_url, NATS on, delivery intake reading $nats_url, delivery reconcile every 2s"

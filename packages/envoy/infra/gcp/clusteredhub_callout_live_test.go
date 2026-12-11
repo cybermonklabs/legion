@@ -5,6 +5,7 @@ package gcp_test
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,6 +46,7 @@ func authConfOf(t *testing.T, args *gcp.ClusteredNatsHubArgs) string {
 // The users-change reload is the control: it shows a reload is taken at all, so each refusal is
 // the callout's and not the path's.
 func TestClusteredNatsHubReloadRefusesACalloutChange(t *testing.T) {
+	t.Parallel()
 	without := withoutTailnet(clusteredArgs())
 	without.Users = append(without.Users, authServiceUser())
 	with := calloutClusteredHub()
@@ -154,6 +156,7 @@ func startRefusingAuthService(t *testing.T, uri, serviceSeed string, issuer, cur
 // requests rather than timing an unanswered one keeps the control from racing the server's first
 // PING (core/nats_callout.go says why that PING can beat a 2 s authorization timeout).
 func TestAClusteredHubsSeededListenerSkipsTheCallout(t *testing.T) {
+	t.Parallel()
 	listenerSeed, listenerKey := testnats.User(t)
 	serviceSeed, serviceKey := testnats.User(t)
 	issuer, err := nkeys.CreateAccount()
@@ -353,6 +356,7 @@ func requireRunning(t *testing.T, process *cmdtest.Process, name string) {
 // becomes the session user, as any such client does, and the server asks the auth service
 // nothing.
 func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
+	t.Parallel()
 	const (
 		machineID    = "envoy-hub"
 		listenerUser = "listener/" + machineID
@@ -390,9 +394,8 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 		server, uri := testnats.StartConfig(t, conf, []string{"-js"}, true)
 		return server, uri, startAdmittingAuthService(t, uri, serviceSeed, issuer, curve, token, machineID)
 	}
-	// start runs the listener in the rendered environment, on a port reserved for it, against the
-	// server at natsURL, presenting the token presented holds from a file of the test's, or no NATS
-	// credential at all when presented is "".
+	// A bind failure opens no NATS connection and sends the stub no request.
+	// The listener binds before connecting (cmd/listener/main.go).
 	start := func(t *testing.T, name, natsURL, presented string) *cmdtest.Process {
 		t.Helper()
 		file := ""
@@ -400,26 +403,37 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 			file = filepath.Join(t.TempDir(), "nats-token")
 			require.NoError(t, os.WriteFile(file, []byte(presented), 0o600))
 		}
-		var env []string
-		for variable, value := range rendered {
-			text, ok := value.(string)
-			require.True(t, ok, "%s is rendered from a Secret, which this machine cannot read", variable)
-			switch variable {
-			case "PORT":
-				text = strconv.Itoa(reservePorts(t, 1)[0])
-			case "NATS_URLS":
-				text = natsURL
-			case bus.ServiceTokenFileEnvVar:
-				if file == "" {
-					continue
+		var listener *cmdtest.Process
+		startFirstTime(t, name, func() ([]*cmdtest.Process, error) {
+			var env []string
+			for variable, value := range rendered {
+				text, ok := value.(string)
+				require.True(t, ok, "%s is rendered from a Secret, which this machine cannot read", variable)
+				switch variable {
+				case "PORT":
+					text = strconv.Itoa(reservePorts(t, 1)[0])
+				case "NATS_URLS":
+					text = natsURL
+				case bus.ServiceTokenFileEnvVar:
+					if file == "" {
+						continue
+					}
+					text = file
 				}
-				text = file
+				env = append(env, variable+"="+text)
 			}
-			env = append(env, variable+"="+text)
-		}
-		cmd := exec.Command(binary)
-		cmd.Env = env
-		return startLogged(t, name, cmd)
+			cmd := exec.Command(binary)
+			cmd.Env = env
+			var err error
+			listener, err = startReady(t, name, cmd, func(p *cmdtest.Process) error {
+				if !strings.Contains(p.Output.String(), "envoy-listener listening") {
+					return errors.New("not listening yet")
+				}
+				return nil
+			})
+			return []*cmdtest.Process{listener}, err
+		})
+		return listener
 	}
 
 	t.Run("the listener presenting its token is admitted as listener/envoy-hub", func(t *testing.T) {

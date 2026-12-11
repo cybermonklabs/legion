@@ -29,12 +29,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -176,9 +176,16 @@ const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 // stored answer, a first upload still running, one that committed and lost its answer - goes on to
 // that layer whatever the issue's state now: an upload that landed before the issue closed is
 // replayed its 201, and one still running is told KEY_IN_FLIGHT, unspooled, until the first
-// answers.
+// answers. A request whose run withinGoingRun refused and left to its key (goingRunRefused) goes on
+// to that layer before anything here is looked at, so the layer answers it from the key alone, and
+// a key that stops answering between the two looks is answered the run's refusal here as on every
+// other route.
 func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if _, refused := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused); refused {
+			handler(w, r)
+			return
+		}
 		requestKey, keyed, err := requestKeyHeader(r)
 		if keyed && err != nil {
 			handler(w, r)
@@ -207,12 +214,8 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		// key holds, and a check that failed is answered with its own error.
 		var ownerRefusal *apiError
 		if keyed && errors.As(refusal, &ownerRefusal) && ownerRefusal.statusFor(r) < http.StatusInternalServerError {
-			answers, err := s.requestKeyAnswersItself(r.Context(), requestKeyLogin(actor, human), requestKey)
-			if err != nil {
-				// As the keyed layer answers its own failed lookup: under the key, which nothing has
-				// claimed, so the client asks again under it.
-				w.Header().Set(contracts.IdempotencyKeyHeader, requestKey)
-				s.writeHandlerError(w, r, err)
+			answers, failed := s.lookUpRequestKeyAnswers(r.Context(), w, r, requestKeyLogin(actor, human), requestKey)
+			if failed {
 				return
 			}
 			if answers {
@@ -739,7 +742,7 @@ func (s *server) writeUploadNoTokenError(w http.ResponseWriter, r *http.Request,
 // from its row (fleetServesFilesFromRows, read here in the read phase through db).
 func (s *server) queueFileVersion(
 	ctx context.Context,
-	db processes.Querier,
+	db store.Queryer,
 	ledger *docs.Ledger,
 	artifactID string,
 	input artifactUploadInput,
@@ -1253,6 +1256,14 @@ func (s *server) storeArtifact(
 	}
 }
 
+// getArtifact answers the read of one artifact on its four routes: by id, an issue's or a
+// project's document by its slug or filename, and an agent's conversation's file by its slug. A
+// retired document (model.Artifact.Retired, which docs.ArtifactColumns reads from
+// artifact_retirements, and at a cut from that table's shadow at the cut) answers as any other,
+// with Dispatch-Document-Retired (contracts.DispatchDocumentRetiredHeader) beside its body: the
+// body keeps the shape every client of a release before reads strictly, and no list of its owner's
+// documents names it, so the header is how a reader that named it learns it is retired. A
+// refusal at a cut drops the header with the rest of the answer's (refusedAnswerHeaders).
 func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1270,6 +1281,9 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	read.shape(reader)
 	reader.resolve()
 	approvalAtTheCut(r.Context(), artifact.Approval, "")
+	if artifact.Retired {
+		w.Header().Set(contracts.DispatchDocumentRetiredHeader, contracts.DispatchDocumentRetiredValue)
+	}
 	WriteJSON(w, http.StatusOK, read)
 }
 
@@ -1291,8 +1305,8 @@ type artifactText struct {
 	Markdown string          `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
 	// sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
-	Token        string            `json:"token"`
+	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
+	Token        string                   `json:"token"`
 	// Version is the newest version whose stored markdown is Markdown, read after the markdown by
 	// that markdown (versionOfText), so a review naming it approves the text this read answered,
 	// and Unsettled is false. Unsettled is true when Markdown equals no stored version's markdown:
@@ -1564,7 +1578,7 @@ type artifactVersionText struct {
 	Markdown string `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
 	// sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
+	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
 	model.Version
 	Blocks *[]model.ArtifactBlock `json:"blocks,omitempty"`
 }
@@ -1675,17 +1689,18 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		if download {
 			// The download is the Markdown file itself, not the JSON that wraps it: the text the
 			// JSON's `markdown` field holds, with no display tree read. /api/v2 tags it with the
-			// entity-tag of that text and its file name (versionETag) and answers a reader who holds
-			// that tag 304; /api/v1 sends no ETag and reads no If-None-Match so its answers do not
-			// change.
+			// entity-tag of that text, its file name and its type (versionETag) and answers a reader
+			// who holds that tag 304; /api/v1 sends no ETag and reads no If-None-Match so its answers
+			// do not change.
+			const answerType = "text/markdown; charset=utf-8"
 			if requestAPIVersion(r) == apiV2 {
-				tag := versionETag(markdown, filename)
+				tag := versionETag(markdown, filename, answerType)
 				if versionNotModified(w, r, tag, downloadCacheControl) {
 					return
 				}
 				w.Header().Set("ETag", tag)
 			}
-			w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+			w.Header().Set("Content-Type", answerType)
 			w.Header().Set("Content-Disposition", attachmentDisposition(filename))
 			w.Header().Set("Cache-Control", downloadCacheControl)
 			w.Header().Set("Content-Length", strconv.Itoa(len(markdown)))
@@ -1742,31 +1757,43 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	s.serveFileVersion(w, r, artifact.ID, filename, number, download, content, contentType, sha, size)
 }
 
-// versionsMarkdown is the stored markdown of each of numbers that the document has, by number, in
-// one read; a number the document has no version of has no entry. The change set reads its two
-// versions' own text here (twoVersionsMarkdown).
-func (s *server) versionsMarkdown(ctx context.Context, artifactID string, numbers []int) (map[int]string, error) {
+// storedVersion is what one version of a document stores, as the change set and the footnote read
+// read it: its Markdown, nil for a version that stores none, and whether the version stores a
+// file's bytes instead, in its row or by its hash in the file store, which a document holds from
+// before a Markdown upload made the file or the image it was that document (storeArtifact). A
+// version that stores neither has no type its row records.
+type storedVersion struct {
+	markdown *string
+	file     bool
+}
+
+// versionsMarkdown is what each of numbers that the document has stores, by number, in one read
+// (storedVersion); a number the document has no version of has no entry. It reads whether a
+// version holds bytes or a hash and never the bytes, which are a whole file's. The change set
+// reads its two versions here (twoVersionsMarkdown), and the footnote read the version a pin names
+// (documentMarkdownAt).
+func (s *server) versionsMarkdown(ctx context.Context, artifactID string, numbers []int) (map[int]storedVersion, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select number, coalesce(markdown, '') from artifact_versions
+		select number, markdown, content is not null or sha256 is not null from artifact_versions
 		where artifact_id = $1::uuid and number = any($2::int[])
 	`, artifactID, numbers)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	markdown := make(map[int]string, len(numbers))
+	stored := make(map[int]storedVersion, len(numbers))
 	for rows.Next() {
 		var number int
-		var text string
-		if err := rows.Scan(&number, &text); err != nil {
+		var version storedVersion
+		if err := rows.Scan(&number, &version.markdown, &version.file); err != nil {
 			return nil, err
 		}
-		markdown[number] = text
+		stored[number] = version
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return markdown, nil
+	return stored, nil
 }
 
 // deref is the string a nullable column holds, or "".
@@ -2001,6 +2028,13 @@ type editArtifactResponse struct {
 	// moved, in document order, and a line for each one it removed or emptied. It is empty for a
 	// batch that left the document as it was.
 	Written string `json:"written"`
+	// UnguardedBlocks is, for an edit under a block guard, each typed block a replace's with of
+	// blocks rewrote in place under its own id that the guard did not name, with the token the
+	// edit read it at (docs.EditOutcome.UnguardedBlocks): the guard did not name them, and a named
+	// block that holds one may still cover it; naming them in it refuses the edit when one
+	// changed. It is absent where there is none. A block the edit would remove that the guard does
+	// not cover refuses it instead (editPreconditionError.UnguardedBlocks).
+	UnguardedBlocks []model.EditBlockPrecondition `json:"unguarded_blocks,omitempty"`
 }
 
 func (s *server) editArtifact(w http.ResponseWriter, r *http.Request) {
@@ -2184,13 +2218,14 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		unchanged = []int{}
 	}
 	responsePayload := editArtifactResponse{
-		Applied:      edit.Applied,
-		Changed:      edit.Changed,
-		LostOps:      lostOps(ledger, artifact.ID),
-		Token:        edit.Token,
-		UnchangedOps: unchanged,
-		Version:      version,
-		Written:      edit.Written,
+		Applied:         edit.Applied,
+		Changed:         edit.Changed,
+		LostOps:         lostOps(ledger, artifact.ID),
+		Token:           edit.Token,
+		UnchangedOps:    unchanged,
+		Version:         version,
+		Written:         edit.Written,
+		UnguardedBlocks: edit.UnguardedBlocks,
 	}
 	// The ask blocks the edit added, read from the documents the batch was applied to: whether an
 	// operation's markdown makes a block depends on where it lands and on the parser's reading of

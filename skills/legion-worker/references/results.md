@@ -12,9 +12,13 @@ A gap that a result lists, and that its author could close with the data and too
   A check that reads production or another live system after the merge names what it reads in `subject` (`production`, or `graph` for Dispatch's stored graph) and `program`.
   The architect writes the checks; one carrying `ci_check` is CI's (`skill://legion-worker/references/ci-checks.md`).
 
-- **A result** is one run of one check: `dispatch result --issue <issue> --check <block id> --role <your role> --verdict pass --commit <sha>`, with `--surface`, `--run`, `--observed` and `--negative-control`.
+- **A result** is one run of one check: `dispatch result --issue <issue> --check <block id> --verdict pass --commit <sha>`, with `--surface`, `--run`, `--observed` and `--negative-control`.
   These refuse a bare `-`: use `--run-file` and its kin, one reading stdin per call.
   Put the printed line into the body unchanged.
+
+- Dispatch records the role that your session holds on the issue; the Legion daemon gives your session that role.
+  Pass no `--role`: the command does not send it.
+  If the answer says that your result has no role, do what the answer says: it says when a second record helps.
 
 - The surface is production-like (the real-process harness, a sandbox repository, a real browser, a development stack, staging) and has the resource the change touches;
   `--run` or `--observed` links to the run.
@@ -50,6 +54,8 @@ A gap that a result lists, and that its author could close with the data and too
   A pass needs that deploy to hold the merge.
   Where production does not carry the merge, or `dispatch results` names no deploy of the program, a fail names the merge commit, as for any other check.
   Dispatch then reads the check as not known, and the production check's report carries the fail.
+
+For a next change with no pull request, follow `skill://legion-worker/references/next-change-with-no-pull-request.md`.
 
 ## The rules every phase's evidence follows
 
