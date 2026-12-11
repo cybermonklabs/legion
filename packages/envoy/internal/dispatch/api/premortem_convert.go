@@ -503,9 +503,7 @@ func listItemText(lines []string, label string) (string, bool) {
 //     it holds the word math on a build that creates math, that the stamp's grammar cannot read on
 //     its own, wrapping the reader's refusal: where a heading line inside a typed block cuts a
 //     base-stamped section there, the cut `:::decision{#d1}\nCosts $5.` holds a typed block no
-//     line closes;
-//   - a cut its version's grammar reads that this build's writer then refuses, saying the cut was
-//     read and wrapping the writer's refusal (pmdoc.UnwrittenError).
+//     line closes.
 //
 // A panic (pmdoc.ErrPanic) is none of these: it is answered naming the section alone
 // (premortemReadError).
@@ -530,14 +528,11 @@ func (p *premortem) inInputGrammar(stampMath bool) error {
 	for _, at := range sections {
 		written, err := pmdoc.InputGrammarText(*at.text, stampMath)
 		var unheld *pmdoc.UnheldError
-		var unwritten *pmdoc.UnwrittenError
 		switch {
 		case errors.Is(err, pmdoc.ErrPanic):
 			return fmt.Errorf("%s: %w", at.name, err)
 		case errors.As(err, &unheld):
 			return fmt.Errorf("%s holds %s", at.name, unheld.Holds)
-		case errors.As(err, &unwritten):
-			return fmt.Errorf("%s is read in its version's grammar, but %w", at.name, err)
 		case err != nil:
 			return fmt.Errorf("%s cannot be read on its own in its version's grammar: %w", at.name, err)
 		}
