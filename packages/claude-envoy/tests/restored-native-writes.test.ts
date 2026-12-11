@@ -402,10 +402,10 @@ test("a restored Send whose tagged row the bridge writes after the restore's tra
 })
 
 // The restore's read of the bridge transcript fails, so the restored Send A of attempt 7 waits
-// unknown, and a Stop withdraws A meanwhile. The next pass's read finds A's tagged row, and
-// records no take of A: the state names no withdrawn attempt as written evidence
-// (`UserTurnState.newWrittenEvidence`), so the answers reader does not list a Send its Stop
-// withdrew.
+// unknown, and a Stop withdraws A meanwhile. The next pass's read finds A's tagged row, so that
+// pass confirms A's write to Dispatch, and the read records no take of A: the state names no
+// withdrawn attempt as written evidence (`UserTurnState.newWrittenEvidence`), so the answers
+// reader does not list a Send its Stop withdrew.
 test("a restored Send a Stop withdrew before a later transcript read found its tagged row records no take from that read", async () => {
   const pane = await restartedPane({
     restored: { handled: [SEND_KEY], receipt_states: [[SEND_KEY, "reserved"]] },
@@ -416,11 +416,16 @@ test("a restored Send a Stop withdrew before a later transcript read found its t
     await routing.router.recover()
     const failedReads = pane.reads.length
     expect(failedReads).toBeGreaterThanOrEqual(1)
+    expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
     await routing.state.withdraw(SEND_KEY, "stopped")
     expect(routing.state.withdrawal(SEND_KEY)).toBeDefined()
+    expect(pane.requests).not.toContain(`written ${SEND}`)
     await writeFile(pane.transcript, sendRow(SEND, 7))
     await routing.router.recover()
     expect(pane.reads.length).toBe(failedReads + 1)
+    expect(pane.requests.filter((request) => request === `written ${SEND}`)).toEqual([
+      `written ${SEND}`,
+    ])
     expect(pane.takes).toEqual([])
   } finally {
     await settled()
