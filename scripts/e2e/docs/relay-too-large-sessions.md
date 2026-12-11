@@ -145,7 +145,8 @@ The mutations cover a missing fixture, source or expected value; a missing, dupl
 Both entry points use `discoveryFailures` and `healthzFailures` from [`lib/relay-too-large-files.ts`](../lib/relay-too-large-files.ts).
 Each supplies its file names and independent expected values.
 The fixture mutations therefore exercise the live judge's discovery and health rules.
-The baseline uses `discoveryFailures` with no `/varz` file and runs no health check, because no baseline `/varz` or `/healthz` body was captured.
+The baseline fixture check uses `discoveryFailures` with no `/varz` file and runs no health check.
+The committed baseline fixtures hold no `/varz` or `/healthz` body.
 [`lib/relay-too-large-parser.test.ts`](../lib/relay-too-large-parser.test.ts) runs the check, each reader, each mutation and the judge.
 
 | Fixture | Source in its capture | Read as |
