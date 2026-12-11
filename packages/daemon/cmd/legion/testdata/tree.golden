@@ -53,6 +53,10 @@ legion project resume	--config string	--json bool	--operator-token-file string	-
 legion project set-p0-bound	--bound int	--config string	--json bool	--none bool	--operator-token-file string	--port int	--reason string
 legion rank-readers	--config string	--dispatch-token-file string	--dispatch-url string	--since string
 legion restart
+legion review-read
+legion review-read diff
+legion review-read file	--base bool
+legion review-read ls	--base bool
 legion sessions
 legion sessions import	--claims string	--dsn-file string	--tree string	--tree-volume string
 legion start	--config string
