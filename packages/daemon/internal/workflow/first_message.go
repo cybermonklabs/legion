@@ -27,9 +27,6 @@ func (e *Engine) FirstMessageWorker(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil || root == nil {
 		return "", "", false, err
 	}
-	if !pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow) {
-		return "", "", false, nil
-	}
 	_, walks, err := readWalks(ctx, e.store, tx, issue)
 	if err != nil {
 		return "", "", false, err
