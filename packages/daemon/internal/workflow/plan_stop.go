@@ -75,6 +75,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	if err := e.store.StopTask(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, why); err != nil {
 		return nil, err
 	}
+	forgetWaitedStep(ctx, s.issue.Key, s.issue.Generation, s.walk.Task)
 	// Where the issue stood before the stop, which holdBegan reads: the record's own phase, not the
 	// copy's, since the copy of a task that waits stands at admitted while another task's stop
 	// holds the issue.

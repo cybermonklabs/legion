@@ -43,6 +43,7 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 		if err := e.store.DeletePlan(ctx, tx, fact.Issue, earlier.Generation); err != nil {
 			return intake.Result{}, err
 		}
+		forgetWaitedGeneration(ctx, fact.Issue, earlier.Generation)
 		e.logOnCommit(ctx, "workflow: a plan of an earlier owner is set aside for a plan its owner gave", "issue", fact.Issue,
 			"generation", earlier.Generation, "version", earlier.Version, "document", earlier.ArtifactID, "giver", giversOf(*earlier))
 	}
@@ -452,6 +453,9 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if len(removed) > 0 {
 		if err := e.store.DeleteTasks(ctx, tx, fact.Issue, fact.Generation, removed); err != nil {
 			return writtenVersion{}, err
+		}
+		for _, task := range removed {
+			forgetWaitedStep(ctx, fact.Issue, fact.Generation, task)
 		}
 	}
 	if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {

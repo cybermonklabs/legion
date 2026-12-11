@@ -18,6 +18,7 @@ import (
 )
 
 func TestJoinedTracerObservesRealQueryBatchAndCopy(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var first, second []string
 	var firstTime, secondTime time.Duration

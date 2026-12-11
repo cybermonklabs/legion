@@ -4742,6 +4742,7 @@ func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 	if err := e.store.StopTask(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, why); err != nil {
 		return err
 	}
+	forgetWaitedStep(ctx, s.issue.Key, s.issue.Generation, s.walk.Task)
 	kept := s.issue.Status
 	s.walk.State, s.walk.StoppedReason = record.TaskStopped, why
 	if _, err := e.putScope(ctx, tx, &s); err != nil {

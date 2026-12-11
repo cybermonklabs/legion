@@ -459,9 +459,9 @@ func (s refusingStore) Enqueue(ctx context.Context, tx pgx.Tx, row record.Outbox
 	return s.Store.Enqueue(ctx, tx, row)
 }
 
-func (s refusingStore) EnqueueStart(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
+func (s refusingStore) EnqueueStart(ctx context.Context, tx pgx.Tx, row record.OutboxRow) (int64, error) {
 	if row.Kind == s.kind {
-		return s.err
+		return 0, s.err
 	}
 	return s.Store.EnqueueStart(ctx, tx, row)
 }

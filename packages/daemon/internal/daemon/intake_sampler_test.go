@@ -27,6 +27,7 @@ import (
 )
 
 func TestDaemonSamplesPendingIntake(t *testing.T) {
+	t.Parallel()
 	_, address := testnats.StartInProcess(t)
 	js := workflowJetStream(t, address)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
@@ -115,6 +116,7 @@ func (s samplerStream) GetMsg(ctx context.Context, seq uint64, opts ...jetstream
 }
 
 func TestSamplerWarnsWhenOnlyOldestReadFails(t *testing.T) {
+	t.Parallel()
 	_, address := testnats.StartInProcess(t)
 	js := workflowJetStream(t, address)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})

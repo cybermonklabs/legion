@@ -412,11 +412,21 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 		seed(t, start("OTHERPROJECT-2", "Implement it."))
 		before := rowsOf(t, "OTHERPROJECT-2")
 		write(t, func(tx pgx.Tx) error {
-			return records.EnqueueStart(ctx, tx, start("OTHERPROJECT-2", "Implement it again."))
+			id, err := records.EnqueueStart(ctx, tx, start("OTHERPROJECT-2", "Implement it again."))
+			if id != 0 {
+				t.Errorf("ignored start returned row %d, want zero", id)
+			}
+			return err
 		})
 		refused(t, record.OutboxKindSupervise, "OTHERPROJECT-2", before)
 		seed(t, start("LEGION-2", "Implement it."))
-		write(t, func(tx pgx.Tx) error { return records.EnqueueStart(ctx, tx, start("LEGION-2", "Implement it again.")) })
+		write(t, func(tx pgx.Tx) error {
+			id, err := records.EnqueueStart(ctx, tx, start("LEGION-2", "Implement it again."))
+			if err == nil && id <= 0 {
+				t.Error("accepted start returned no row id")
+			}
+			return err
+		})
 		if got := rowsOf(t, "LEGION-2"); len(got) != 1 || !strings.Contains(got[0], "Implement it again.") {
 			t.Errorf("the project's own rows keyed LEGION-2 = %q, want the one start, carrying the new task", got)
 		}

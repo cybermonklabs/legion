@@ -61,6 +61,9 @@ func (s *seriesSampler) warnRead(read *seriesRead, err error, now time.Time) {
 	if errors.As(err, &classified) {
 		kind = classified.SeriesFailureKind()
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		kind += " timeout"
+	}
 	if read.lastWarning == nil {
 		read.lastWarning = make(map[string]time.Time)
 	}

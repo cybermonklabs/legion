@@ -37,7 +37,7 @@ type supervisor struct {
 	store     *store.Store
 	project   string
 	stateDir  string
-	stepClock *stepClock
+	stepClock metrics.StepClock
 	log       *slog.Logger
 	// restored closes once every stored claim has its machine and the boot has replayed their
 	// terminal facts: a hello waits for it, so a shim reconnecting across a restart is admitted by a
@@ -80,7 +80,7 @@ type member struct {
 func newSupervisor(ctx context.Context, st *store.Store, project, stateDir string, log *slog.Logger) *supervisor {
 	s := &supervisor{
 		ctx: ctx, store: st, project: project, stateDir: stateDir, log: log,
-		stepClock: stepClockFrom(ctx), restored: make(chan struct{}),
+		stepClock: metrics.From(ctx).StepClock(), restored: make(chan struct{}),
 	}
 	metrics.From(ctx).RegisterClaims(supervise.ClaimSeries(s.supervised))
 	return s
@@ -385,7 +385,7 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 	m.OnDurableState(s.durableState)
 	if s.stepClock != nil {
-		m.OnTurnStart(func(issue string, role claim.Role, at time.Time) { s.stepClock.firstTurn(issue, role, at) })
+		m.OnTurnStart(func(rowID int64, at time.Time) { s.stepClock.FirstTurn(rowID, at) })
 	}
 	queue := newInbox()
 	s.members.Store(token, &member{machine: m, inbox: queue, issue: m.Claim().Issue})

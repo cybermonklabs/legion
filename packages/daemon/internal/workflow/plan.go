@@ -65,6 +65,7 @@ func (e *Engine) passOverEarlierOwners(ctx context.Context, tx pgx.Tx, issue rec
 		if err := e.store.DeletePlan(ctx, tx, issue.Key, version.Generation); err != nil {
 			return nil, err
 		}
+		forgetWaitedGeneration(ctx, issue.Key, version.Generation)
 	}
 	return earlier, nil
 }
@@ -198,6 +199,7 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 		if err := e.store.DeletePlan(ctx, tx, issue.Key, version.Generation); err != nil {
 			return nil, nil, err
 		}
+		forgetWaitedGeneration(ctx, issue.Key, version.Generation)
 		if stored != nil && version.Generation == stored.Version.Generation {
 			stored = nil
 		}

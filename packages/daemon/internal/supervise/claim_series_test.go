@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"strings"
@@ -186,4 +187,93 @@ func TestWakesCountByOutcome(t *testing.T) {
 			t.Errorf("missing %q", sample)
 		}
 	})
+}
+
+func TestCountersFollowOwedButNotRefusedClaimWrites(t *testing.T) {
+	checkRepair := func(t *testing.T, h *harness, reg *metrics.Registry, want string) {
+		t.Helper()
+		h.store.fail("PutClaim", nil)
+		h.m.mu.Lock()
+		if h.m.owedWrite == nil {
+			h.m.unlock()
+			t.Fatal("the failed write left no repair to exercise")
+		}
+		h.m.repair(h.ctx)
+		owed := h.m.owedWrite != nil
+		state := h.m.claim.State
+		h.m.unlock()
+		if owed || h.store.load(h.token).State != state {
+			t.Fatal("the owed claim write was not repaired")
+		}
+		if !strings.Contains(scrapeClaims(reg), "\n"+want+"\n") {
+			t.Fatalf("repair changed the count; want %q", want)
+		}
+	}
+	for _, failure := range []struct {
+		name string
+		err  error
+		want int
+	}{{"owed", errBoom, 1}, {"refused", checkRefusal(), 0}} {
+		t.Run(failure.name, func(t *testing.T) {
+			t.Run("retirement", func(t *testing.T) {
+				reg := claimMetrics(t)
+				h := newHarness(t)
+				h.m.mu.Lock()
+				h.m.ctx = metrics.With(h.m.ctx, reg)
+				h.m.mu.Unlock()
+				h.store.fail("PutClaim", failure.err)
+				if err := h.handle(RequestStop{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, failure.err) {
+					t.Fatalf("retirement = %v, want %v", err, failure.err)
+				}
+				want := fmt.Sprintf(`legion_claims_retired_total{project="TEST"} %d`, failure.want)
+				if !strings.Contains(scrapeClaims(reg), "\n"+want+"\n") {
+					t.Fatalf("missing %q", want)
+				}
+				if failure.want == 1 {
+					checkRepair(t, h, reg, want)
+				}
+			})
+			t.Run("refused turn", func(t *testing.T) {
+				reg := claimMetrics(t)
+				h := newHarness(t)
+				h.reach(StateReady)
+				h.m.mu.Lock()
+				h.m.ctx = metrics.With(h.m.ctx, reg)
+				h.m.mu.Unlock()
+				h.store.fail("PutClaim", failure.err)
+				err := h.handle(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true, Message: "refused"})
+				if !errors.Is(err, failure.err) {
+					t.Fatalf("turn outcome = %v, want %v", err, failure.err)
+				}
+				want := fmt.Sprintf(`legion_turns_total{outcome="refused",project="TEST",role="implementer"} %d`, failure.want)
+				if !strings.Contains(scrapeClaims(reg), "\n"+want+"\n") {
+					t.Fatalf("missing %q", want)
+				}
+				if failure.want == 1 {
+					checkRepair(t, h, reg, want)
+				}
+			})
+			t.Run("held wake", func(t *testing.T) {
+				reg := claimMetrics(t)
+				h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
+				h.m.mu.Lock()
+				h.m.ctx = metrics.With(h.m.ctx, reg)
+				h.m.mu.Unlock()
+				h.store.fail("PutClaim", failure.err)
+				h.m.mu.Lock()
+				err := h.m.waitOutLaunchFailures(h.ctx, h.clock.Now().Add(time.Hour), "test", false, false)
+				h.m.unlock()
+				if !errors.Is(err, failure.err) {
+					t.Fatalf("held wake = %v, want %v", err, failure.err)
+				}
+				want := fmt.Sprintf(`legion_wakes_total{outcome="held",project="TEST"} %d`, failure.want)
+				if !strings.Contains(scrapeClaims(reg), "\n"+want+"\n") {
+					t.Fatalf("missing %q", want)
+				}
+				if failure.want == 1 {
+					checkRepair(t, h, reg, want)
+				}
+			})
+		})
+	}
 }

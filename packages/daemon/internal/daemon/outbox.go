@@ -4224,7 +4224,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// StartedBy can send a held task before returning, so record the request first.
 		if r.supervisor.stepClock != nil {
-			r.supervisor.stepClock.started(issue.Key, payload.Role, r.now())
+			r.supervisor.stepClock.Started(row.ID, r.now())
 		}
 		// The claim remembers the newest start run against it, so a stop written before this one
 		// is finished rather than acted on however late it arrives (see "suspend" below). A claim

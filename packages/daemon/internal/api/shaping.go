@@ -1085,7 +1085,7 @@ const quietTimeContract = 111
 // shapedAnswersContract is the daemon contract dispatch://INFRA-2694 landed under (version.go's
 // 193), and the contract that added three keys of its own: `lowestPluginContract` on the state,
 // the lowest contract among the claims whose locator names a pod and that record a contract
-// (recordsContract), and each claim view's `updateState` and `wake`. A plugin before it reads
+// (Claim.RecordsContract), and each claim view's `updateState` and `wake`. A plugin before it reads
 // the state with a schema that names none of the three and refuses the whole body for one of
 // them, so a caller below this contract is served the state without them
 // (withoutLowestPluginContract, withoutClaimRoundReport).
@@ -1820,7 +1820,7 @@ func podContracts(claims []supervise.Claim, pod string) (lowest, highest int, re
 }
 
 // lowestPluginContract is the lowest contract the claims that hold a process record, over every
-// pod of the project rather than one caller's: the claims recordsContract answers true for, with
+// pod of the project rather than one caller's: the claims Claim.RecordsContract answers true for, with
 // the pod left out of the question podContracts asks. Nil where no such claim exists.
 func lowestPluginContract(claims []supervise.Claim) *int {
 	lowest := 0

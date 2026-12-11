@@ -61,6 +61,7 @@ go_library(
         "silence.go",
         "standing.go",
         "status_repair.go",
+        "step_clock.go",
         "step_models.go",
         "steps.go",
         "stranded.go",

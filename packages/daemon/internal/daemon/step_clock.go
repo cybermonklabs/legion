@@ -1,22 +1,20 @@
 package daemon
 
 import (
-	"context"
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/metrics"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-type stepClockKey struct {
-	issue string
-	role  claim.Role
+type waitedStepKey struct {
+	issue      string
+	generation uint64
+	task       string
 }
 
 type stepTiming struct {
-	phase          phase.Phase
+	phase          metrics.Phase
 	ended, started time.Time
 }
 
@@ -24,32 +22,55 @@ type stepTiming struct {
 type stepClock struct {
 	mu       sync.Mutex
 	registry *metrics.Registry
-	entries  map[stepClockKey]stepTiming
+	entries  map[int64]stepTiming
+	waited   map[waitedStepKey]stepTiming
 }
 
 func newStepClock(registry *metrics.Registry) *stepClock {
-	return &stepClock{registry: registry, entries: make(map[stepClockKey]stepTiming)}
+	return &stepClock{registry: registry, entries: make(map[int64]stepTiming), waited: make(map[waitedStepKey]stepTiming)}
 }
 
-type stepClockContextKey struct{}
-
-// withStepClock shares one clock with workflow transactions and supervision.
-func withStepClock(ctx context.Context, c *stepClock) context.Context {
-	ctx = context.WithValue(ctx, stepClockContextKey{}, c)
-	return metrics.WithStepEnded(ctx, func(issue, role, p string, at time.Time) {
-		c.ended(issue, claim.Role(role), phase.Phase(p), at)
-	})
-}
-
-func stepClockFrom(ctx context.Context) *stepClock {
-	c, _ := ctx.Value(stepClockContextKey{}).(*stepClock)
-	return c
-}
-
-func (c *stepClock) ended(issue string, role claim.Role, p phase.Phase, at time.Time) {
+func (c *stepClock) Ended(rowID int64, phase string, at time.Time) {
+	if rowID <= 0 {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries[stepClockKey{issue, role}] = stepTiming{phase: p, ended: at}
+	c.entries[rowID] = stepTiming{phase: metrics.Phase(phase), ended: at}
+}
+
+func (c *stepClock) Waited(issue string, generation uint64, task, phase string, at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := waitedStepKey{issue, generation, task}
+	c.waited[key] = stepTiming{phase: metrics.Phase(phase), ended: at}
+}
+
+func (c *stepClock) HandedOn(issue string, generation uint64, task string, rowID int64, at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := waitedStepKey{issue, generation, task}
+	entry, ok := c.waited[key]
+	delete(c.waited, key)
+	if ok && rowID > 0 && !at.Before(entry.ended) && at.Sub(entry.ended) < 6*time.Hour {
+		c.entries[rowID] = entry
+	}
+}
+
+func (c *stepClock) Forget(issue string, generation uint64, task string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.waited, waitedStepKey{issue, generation, task})
+}
+
+func (c *stepClock) ForgetGeneration(issue string, generation uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key := range c.waited {
+		if key.issue == issue && key.generation == generation {
+			delete(c.waited, key)
+		}
+	}
 }
 
 func (c *stepClock) sweep(now time.Time) {
@@ -60,14 +81,18 @@ func (c *stepClock) sweep(now time.Time) {
 			delete(c.entries, key)
 		}
 	}
+	for key, entry := range c.waited {
+		if now.Sub(entry.ended) >= 6*time.Hour {
+			delete(c.waited, key)
+		}
+	}
 }
 
-func (c *stepClock) started(issue string, role claim.Role, at time.Time) {
+func (c *stepClock) Started(rowID int64, at time.Time) {
 	c.mu.Lock()
-	key := stepClockKey{issue, role}
-	entry, ok := c.entries[key]
+	entry, ok := c.entries[rowID]
 	if ok && at.Sub(entry.ended) >= 6*time.Hour {
-		delete(c.entries, key)
+		delete(c.entries, rowID)
 		ok = false
 	}
 	if !ok || !entry.started.IsZero() || at.Before(entry.ended) {
@@ -75,24 +100,23 @@ func (c *stepClock) started(issue string, role claim.Role, at time.Time) {
 		return
 	}
 	entry.started = at
-	c.entries[key] = entry
+	c.entries[rowID] = entry
 	c.mu.Unlock()
-	c.registry.StepNextStart(metrics.Phase(entry.phase), at.Sub(entry.ended))
+	c.registry.StepNextStart(entry.phase, at.Sub(entry.ended))
 }
 
-func (c *stepClock) firstTurn(issue string, role claim.Role, at time.Time) {
+func (c *stepClock) FirstTurn(rowID int64, at time.Time) {
 	c.mu.Lock()
-	key := stepClockKey{issue, role}
-	entry, ok := c.entries[key]
+	entry, ok := c.entries[rowID]
 	if ok && at.Sub(entry.ended) >= 6*time.Hour {
-		delete(c.entries, key)
+		delete(c.entries, rowID)
 		ok = false
 	}
 	if !ok || entry.started.IsZero() || at.Before(entry.started) {
 		c.mu.Unlock()
 		return
 	}
-	delete(c.entries, key)
+	delete(c.entries, rowID)
 	c.mu.Unlock()
-	c.registry.StepFirstTurn(metrics.Phase(entry.phase), at.Sub(entry.ended))
+	c.registry.StepFirstTurn(entry.phase, at.Sub(entry.ended))
 }

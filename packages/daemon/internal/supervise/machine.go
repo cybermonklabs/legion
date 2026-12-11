@@ -1957,7 +1957,7 @@ type Machine struct {
 	log            *slog.Logger
 	claim          Claim
 	onDurableState func(Claim, ClaimState)
-	onTurnStart    func(string, claim.Role, time.Time)
+	onTurnStart    func(int64, time.Time)
 
 	// keptPlace is the position a controller's or operator's suspension or stop kept for this
 	// claim's waiting launch (keepWakePlace), which its next launch takes back (placeFor). The
@@ -3998,7 +3998,7 @@ func (m *Machine) logTurn(line, delivery string) {
 func (m *Machine) startTurn(delivery string) {
 	m.claim.LastTurnStart = m.deps.Clock.Now()
 	if m.onTurnStart != nil {
-		m.onTurnStart(m.claim.Issue, m.claim.Role, m.claim.LastTurnStart)
+		m.onTurnStart(m.claim.LastStartRow, m.claim.LastTurnStart)
 	}
 	m.turnsDelivery = delivery
 	m.logTurn(turnStartedLine, delivery)
@@ -6258,15 +6258,17 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 	// another run's, which the start that brings it back marks afresh with a newer row.
 	m.claim.MessageMarkAt = time.Time{}
 	m.claim.endSignOffMark()
+	var writeErr error
 	if drops {
-		if err := m.retirePending(ctx); err != nil {
-			return err
-		}
-	} else if err := m.persist(ctx); err != nil {
-		return err
+		writeErr = m.retirePending(ctx)
+	} else {
+		writeErr = m.persist(ctx)
 	}
-	if !wasRetired {
+	if !wasRetired && m.countClaimTransition(writeErr) {
 		m.metrics().ClaimRetired()
+	}
+	if writeErr != nil {
+		return writeErr
 	}
 	// Every drop of a delivery answers the question a restart armed for it; a retired claim is
 	// answered nothing there (answerAskFirstAfterDrop).

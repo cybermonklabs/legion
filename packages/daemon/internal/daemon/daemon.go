@@ -495,7 +495,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	reg := newDaemonMetrics(cfg)
 	clock := newStepClock(reg)
-	ctx = withStepClock(metrics.With(ctx, reg), clock)
+	reg.SetStepClock(clock)
+	ctx = metrics.With(ctx, reg)
 	samplerCtx, stopSampler := context.WithCancel(ctx)
 	defer stopSampler()
 	sampler := &seriesSampler{log: log}
@@ -4522,15 +4523,16 @@ func (s projectRecords) Enqueue(ctx context.Context, tx pgx.Tx, row record.Outbo
 // record.Store.EnqueueStart), so without the wake here the worker whose phase has just been
 // handed its work would wait for the lane's next sweep, up to one outbox lease after its
 // transition committed.
-func (s projectRecords) EnqueueStart(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
+func (s projectRecords) EnqueueStart(ctx context.Context, tx pgx.Tx, row record.OutboxRow) (int64, error) {
 	if !s.ownsKey(row.Kind, row.Issue) {
-		return nil
+		return 0, nil
 	}
-	if err := s.Store.EnqueueStart(ctx, tx, row); err != nil {
-		return err
+	id, err := s.Store.EnqueueStart(ctx, tx, row)
+	if err != nil {
+		return 0, err
 	}
 	s.wakeOnCommit(ctx, row)
-	return nil
+	return id, nil
 }
 
 // NameUndeliveredHookPrompt refuses a key of another project and wakes the lane of the message row

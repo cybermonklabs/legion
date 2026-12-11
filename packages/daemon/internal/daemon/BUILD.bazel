@@ -859,6 +859,7 @@ go_test(
         "status_scratch_dispatch_test.go",
         "step_agent_lock_test.go",
         "step_agent_test.go",
+        "step_clock_live_test.go",
         "step_clock_test.go",
         "step_commits_scratch_dispatch_test.go",
         "step_commits_test.go",

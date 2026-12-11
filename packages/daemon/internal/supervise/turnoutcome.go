@@ -177,19 +177,17 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 				"generation", r.Generation, "sequence", r.Sequence, "unprompted", r.Unprompted)
 		}
 	case r.Unprompted:
-		if err := m.unpromptedTurnEnded(ctx, r); err != nil {
-			return err
+		err := m.unpromptedTurnEnded(ctx, r)
+		if m.countClaimTransition(err) {
+			m.metrics().TurnRefused(metrics.Role(m.claim.Role))
 		}
-		m.metrics().TurnRefused(metrics.Role(m.claim.Role))
-		return nil
-	}
-	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	if kept && r.Refused && r.Generation == m.claim.Generation {
+	err := m.persist(ctx)
+	if kept && r.Refused && r.Generation == m.claim.Generation && m.countClaimTransition(err) {
 		m.metrics().TurnRefused(metrics.Role(m.claim.Role))
 	}
-	return nil
+	return err
 }
 
 // newestTurnOutcome is whether o is the newest report the claim's window holds, in the order the

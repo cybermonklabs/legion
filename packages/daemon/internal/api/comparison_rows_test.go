@@ -75,7 +75,7 @@ func TestACallerAboveTheDaemonsOwnContractIsLogged(t *testing.T) {
 // A number below one is no contract, in each place the daemon reads one. A caller whose header
 // states 0 or a negative number states none (statedContract's `contract <= 0`), so it is placed by
 // its pod, as a caller that states nothing is. A claim whose record holds 0 records none
-// (recordsContract's `c.PluginContract != 0`), so a pod of such claims reports no contract and its
+// (Claim.RecordsContract's `c.PluginContract != 0`), so a pod of such claims reports no contract and its
 // callers are served this daemon's own body. The image probe's settings refuse a contract below one
 // before anything is created (the sandbox probe's `p.Contract < 1`), which
 // internal/runtime/sandbox's test of this name drives. One, the lowest number a contract can be,

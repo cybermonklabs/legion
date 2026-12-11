@@ -5879,15 +5879,16 @@ const phaseStartRow = `kind = 'supervise'
 // A partial unique index on the pending start would be the other way to keep one row, and is not
 // available: Enqueue allows one `on conflict` target per statement and already spends it on
 // ready_merge (readyMergeConflict).
-func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
 	if !json.Valid(row.Payload) {
-		return fmt.Errorf("enqueue the start of %s: payload is not JSON", row.Issue)
+		return 0, fmt.Errorf("enqueue the start of %s: payload is not JSON", row.Issue)
 	}
 	// The row taken out is one that waits for what row waits for, read from the payload the
 	// caller hands over rather than asked of the caller again: a payload that names no mark
 	// carries the mark's zero (SuperviseRequest.NeedsSlot is omitempty), which is a start that
 	// waits for no slot.
-	if _, err := tx.Exec(ctx, `with owed as (
+	var id int64
+	if err := tx.QueryRow(ctx, `with owed as (
 			delete from outbox where id = (select id from outbox
 				where `+pendingPhaseStart+`
 					and coalesce(payload->>'needsSlot', 'false') = coalesce(($2::jsonb)->>'needsSlot', 'false')
@@ -5907,11 +5908,11 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 				else $2::jsonb end,
 			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
 			coalesce(owed.created_at, now()), '', null
-		from (values (1)) as caller(one) left join owed on true`,
-		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError); err != nil {
-		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
+		from (values (1)) as caller(one) left join owed on true returning id`,
+		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError).Scan(&id); err != nil {
+		return 0, fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
-	return nil
+	return id, nil
 }
 
 // OwedStarts is every pending worker start of project's issues that waits for its issue's

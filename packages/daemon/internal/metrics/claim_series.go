@@ -1,7 +1,6 @@
 package metrics
 
 import (
-	"context"
 	"sync"
 	"time"
 
@@ -15,8 +14,8 @@ type ClaimSnapshot struct {
 	PluginContract                     int
 }
 
-// TurnRefused counts a distinct provider refusal report without recording a
-// second duration for the turn's stream end.
+// TurnRefused counts a distinct provider refusal report. The same turn is also
+// counted as ended when its stream ends, so summing outcomes overcounts turns.
 func (r *Registry) TurnRefused(role Role) { r.add("turns_total", 1, string(role), "refused") }
 func (r *Registry) TurnWithoutDuration(role Role, outcome TurnOutcome) {
 	r.add("turns_total", 1, string(role), string(outcome))
@@ -25,18 +24,35 @@ func (r *Registry) TurnWithoutDuration(role Role, outcome TurnOutcome) {
 // ClaimSource reads the supervisor's current machines without taking their locks.
 type ClaimSource func() []ClaimSnapshot
 
-type stepEndedKey struct{}
-
-// WithStepEnded binds the workflow's committed start callback to this daemon.
-func WithStepEnded(ctx context.Context, fn func(string, string, string, time.Time)) context.Context {
-	return context.WithValue(ctx, stepEndedKey{}, fn)
+// StepClock pairs committed step ends with the start rows that follow them.
+type StepClock interface {
+	Ended(rowID int64, phase string, at time.Time)
+	Waited(issue string, generation uint64, task, phase string, at time.Time)
+	HandedOn(issue string, generation uint64, task string, rowID int64, at time.Time)
+	Forget(issue string, generation uint64, task string)
+	ForgetGeneration(issue string, generation uint64)
+	Started(rowID int64, at time.Time)
+	FirstTurn(rowID int64, at time.Time)
 }
 
-// StepEnded reports a committed workflow start to the daemon's step clock.
-func StepEnded(ctx context.Context, issue, role, phase string, at time.Time) {
-	if fn, ok := ctx.Value(stepEndedKey{}).(func(string, string, string, time.Time)); ok && fn != nil {
-		fn(issue, role, phase, at)
+type stepClockCell struct{ clock StepClock }
+
+// SetStepClock publishes this daemon's shared step clock.
+func (r *Registry) SetStepClock(clock StepClock) {
+	if r != nil && r.registry != nil {
+		r.stepClock.Store(&stepClockCell{clock: clock})
 	}
+}
+
+// StepClock returns the daemon's clock, or nil when none was installed.
+func (r *Registry) StepClock() StepClock {
+	if r == nil {
+		return nil
+	}
+	if cell := r.stepClock.Load(); cell != nil {
+		return cell.clock
+	}
+	return nil
 }
 
 type claimCollector struct {
