@@ -29,9 +29,11 @@
 # It refuses to start while $SKILL_TOOL_WORK/STOP exists. It publishes the held list to the Dispatch
 # issue SKILL_TOOL_DISPATCH_ISSUE before the cell, and refuses when that fails. It writes
 # batch-<label>-<world id>.tsv and collect-<label>-<world id>.out in $SKILL_TOOL_WORK, and prints
-# the Jobs, their store key, the collection's exit status and the cell's lines. With --store-key,
-# both halves resume that earlier key of the same cell (job.sh --store-key), and its files take the
-# suffix -resumed-<time>. It exits with the collection's status.
+# the Jobs, their store key, the collection's exit status and the cell's lines. A key job.sh prints
+# that is not one path segment of [A-Za-z0-9_.-] other than . and .. (lib.sh, need_segment) refuses
+# with exit 2 before the batch file holds it. With --store-key, both halves resume that earlier key
+# of the same cell (job.sh --store-key), and its files take the suffix -resumed-<time>. It exits
+# with the collection's status.
 #
 # Inputs (README.md, "Inputs"): SKILL_TOOL_WORK, SKILL_TOOL_RIG_CHECKOUT (the rig at <commit>, with
 # its node_modules), SKILL_TOOL_HELD_PREFIX, SKILL_REBUILD_STAGING_PREFIX,
@@ -143,7 +145,6 @@ tag=$label-$wid${store_key:+-resumed-$(date -u +%Y%m%dt%H%M%Sz)}
 publish_held "$hold_log" "The held copies of the staged bundles (submit-hold.sh), and each release; read before the cell $label $wid" ||
   die "the publication of the held list to Dispatch failed before the cell $label $wid ($work/held-upload.log)"
 batch=$work/batch-$tag.tsv
-printf 'cell\tjob\tkey\n' >"$batch"
 key=$store_key
 for family in claude gpt; do
   out=$("$here/job.sh" "$commit" "$scenario" "$label" "$kind" "${args[@]}" --family "$family" ${key:+--store-key "$key"} 2>&1) || {
@@ -161,9 +162,13 @@ for family in claude gpt; do
   done <<<"$out"
   got=${got#store "$SKILL_TOOL_STORE_PREFIX"}
   got=${got%/}
-  [ -n "$job" ] && [[ $got =~ ^[A-Za-z0-9_.-]+$ ]] || die "job.sh printed no job and store for the $family half: $out"
+  [ -n "$job" ] && [ -n "$got" ] || die "job.sh printed no job and store for the $family half: $out"
+  # The key names store/<key> in forward-collect.sh, which deletes it with rm -rf.
+  need_segment "job.sh's store line for the $family half names the key" "$got"
   [ -z "$key" ] || [ "$got" = "$key" ] || die "the $family half got key $got, not $key"
   key=$got
+  # The batch file starts with the first key checked.
+  [ "$family" != claude ] || printf 'cell\tjob\tkey\n' >"$batch"
   printf '%s:%s:%s\t%s\t%s\n' "$scenario" "$label" "$kind" "$job" "$key" >>"$batch"
   echo "cell $tag: $family half job $job created $(date -u +%FT%TZ), key $key"
 done

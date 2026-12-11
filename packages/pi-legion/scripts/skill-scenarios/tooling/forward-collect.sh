@@ -5,7 +5,9 @@
 #   forward-collect.sh <batch tsv> [<rig checkout>]
 #
 # <batch tsv> is a header line, then cell, Job name and store key, tab-separated, where cell is
-# <scenario>:<label>:<world>, one line per Job job.sh created (run-cell.sh writes it). In order:
+# <scenario>:<label>:<world>, one line per Job job.sh created (run-cell.sh writes it). A store key
+# that is not one path segment of [A-Za-z0-9_.-] other than . and .. (lib.sh, need_segment) is
+# refused with exit 2 before any call or write. In order:
 #   1. It waits until each Job has ended: its condition Complete or Failed on the manager, or the
 #      Job gone. It reads the Job's conditions on the MultiKueue manager and its pods on the worker
 #      (SKILL_TOOL_WORKER_KUBECONFIG), every 60 s, never a pod's phase alone. Each attempt (pod)
@@ -67,8 +69,10 @@ wk() { KUBECONFIG=$SKILL_TOOL_WORKER_KUBECONFIG kubectl -n "$ns" "$@"; }
 cases=() jobs=() keys=()
 while IFS=$'\t' read -r c j k; do
   [ "$c" != cell ] || continue
-  [[ $c =~ ^forward-(only|owner):[a-z0-9-]+:[a-z-]+$ ]] && [[ $j =~ ^[a-z0-9-]+$ ]] && [[ $k =~ ^[A-Za-z0-9_.-]+$ ]] ||
+  [[ $c =~ ^forward-(only|owner):[a-z0-9-]+:[a-z-]+$ ]] && [[ $j =~ ^[a-z0-9-]+$ ]] ||
     die "the line '$c $j $k' of $tsv is no cell, job and key"
+  # The key names store/<key>, which the download deletes with rm -rf and fills.
+  need_segment "$tsv names the store key" "$k"
   cases+=("$c") jobs+=("$j") keys+=("$k")
 done <"$tsv"
 [ ${#jobs[@]} -gt 0 ] || die "$tsv names no Job"

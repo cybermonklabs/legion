@@ -1,16 +1,35 @@
 #!/usr/bin/env bun
 /** forward-logs.ts <job> <dir> <namespace> <project>: every Cloud Logging page of the last 30 days.
  * Write each pod's lines to <dir>/<pod>.log; print pod, first timestamp and file, tab-separated,
- * in first-seen order. Retry HTTP 429 after 60 seconds; other failures exit 1.
+ * in first-seen order. Retry HTTP 429 after 60 seconds; other failures exit 1. A pod name that is
+ * not one path segment (path-segment.ts) is refused, exit 1, before its file is opened.
  * lib.sh supplies SKILL_TOOL_METADATA_ENDPOINT and SKILL_TOOL_LOGGING_ENDPOINT. */
 import { closeSync, openSync, writeSync } from "node:fs";
 import path from "node:path";
+import { segmentRefusal } from "./path-segment";
 
 function object(value: unknown, source: string): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`${source} is no JSON object`);
   }
   return value as Record<string, unknown>;
+}
+
+/** A fresh access token from the metadata server; every failure names the metadata server. */
+async function metadataToken(metadata: string): Promise<string> {
+  const url = `${metadata}/computeMetadata/v1/instance/service-accounts/default/token`;
+  const init = { headers: { "Metadata-Flavor": "Google" }, signal: AbortSignal.timeout(30_000) };
+  const failed = (error: unknown): never => {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`the metadata server's token request failed: ${message}`);
+  };
+  const response = await fetch(url, init).catch(failed);
+  if (!response.ok) {
+    throw new Error(`the metadata server answered ${response.status} to the token request`);
+  }
+  const token = object(await response.json().catch(failed), "metadata answer").access_token;
+  if (typeof token !== "string") throw new Error("metadata answer has no access_token");
+  return token;
 }
 
 async function main() {
@@ -30,13 +49,7 @@ async function main() {
   const pods = new Map<string, { first: string; file: string; fd: number }>();
   let page = "";
   for (;;) {
-    const tokenResponse = await fetch(
-      `${metadata}/computeMetadata/v1/instance/service-accounts/default/token`,
-      { headers: { "Metadata-Flavor": "Google" }, signal: AbortSignal.timeout(30_000) }
-    );
-    if (!tokenResponse.ok) throw new Error(`metadata server answered ${tokenResponse.status}`);
-    const token = object(await tokenResponse.json(), "metadata answer").access_token;
-    if (typeof token !== "string") throw new Error("metadata answer has no access_token");
+    const token = await metadataToken(metadata);
     const response = await fetch(`${logging}/v2/entries:list`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -70,11 +83,12 @@ async function main() {
       const labels = object(object(entry.resource, "log resource").labels, "log labels");
       const name = labels.pod_name;
       if (typeof name !== "string") throw new Error("log entry has no pod_name");
+      const refusal = segmentRefusal("Cloud Logging names the pod", name);
+      if (refusal) throw new Error(refusal);
       const text = entry.textPayload ?? JSON.stringify(entry.jsonPayload ?? {});
       if (typeof text !== "string") throw new Error(`log text of ${name} is no string`);
       let pod = pods.get(name);
       if (!pod) {
-        // Keep the existing unchecked pod-to-path behaviour until its separate fix.
         const file = path.resolve(out, `${name}.log`);
         pod = { first: String(entry.timestamp ?? ""), file, fd: openSync(file, "w") };
         pods.set(name, pod);

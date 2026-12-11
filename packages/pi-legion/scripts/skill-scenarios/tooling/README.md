@@ -17,6 +17,7 @@ Some of those files hold the text of real sessions (case files, held lists, run 
 The scripts run in a pod or machine whose metadata server gives an access token that can read and write the storage prefixes below, read Cloud Logging, and trade a token for the session-store login.
 No token enters an argument, a file of the checkout or a log: each request reads a fresh token and hands it to `curl` on a file descriptor.
 A Job's manifest holds no credential either; the Job reads its tokens from its own pod's metadata server.
+When a token request to the metadata server fails, `collect-final.ts` and `forward-logs.ts` name the metadata server in what they print, not the API the token was for.
 
 The scripts call `bash`, `jq`, `curl`, `sha256sum`, `git`, `tar`, `kubectl`, `bun` and `dispatch`.
 `collect-final.ts` uses GNU `tar` and its compression programs `gzip`, `bzip2` and `xz`, all on `PATH`: a pack named `.tar.gz` may contain plain tar, gzip, bzip2, XZ or LZMA data.
@@ -87,6 +88,10 @@ The Job itself always uses the public endpoints.
 
 `lib.sh` holds the input checks and the storage calls the shell scripts share; `forward-job.yaml` is the Job template `job.sh` fills, and `worlds.tsv` maps each world of the case catalog to its scenario and its `scored-job.sh` world.
 `forward-logs.ts` is `forward-collect.sh`'s read of Cloud Logging.
+`path-segment.ts` holds the one rule for a name the scripts make a path of: a store key, a Job name or a pod name is exactly one path segment of `[A-Za-z0-9_.-]`, other than `.` and `..`; `lib.sh`'s `need_segment` is the same rule, in the same words, for the shell scripts.
+`collect-final.ts` refuses a batch with any other Job name or store key (exit 2) before any call or write, so no key deletes or fills a directory outside `store/` and no Job's record is written outside `jobs/`.
+`forward-collect.sh` refuses a batch with any other store key (exit 2) before any call or write, so its download deletes no directory outside `store/`, and `run-cell.sh` refuses any other key that `job.sh` prints (exit 2) before the batch file holds it.
+`collect-final.ts` and `forward-logs.ts` exit 1 when Cloud Logging names any other pod, before they write that pod's log, so no log is written outside the logs directory.
 The approved file map names `collect-final.py` and `held-cases.py` in its rows 190-191; `collect-final.ts` and `held-cases.ts` replace them by the architect's decision (dispatch://INFRA-5581/comment/bb60f85e-4957-440f-bf56-970e9f7b4939).
 
 ## Stage and hold the cases
@@ -137,8 +142,8 @@ packages/pi-legion/scripts/skill-scenarios/tooling/collect-final.sh "$SKILL_TOOL
 `launch-final.sh` takes one held case of each world of `worlds.tsv` and runs it once on the plain model stand-in (`job.sh --smoke --standin`), checking each rendered manifest: no gateway, no model, no family, no retry.
 No smoke runs a real model or a scored cell, and its store keeps the run under `smoke/`, apart from scored rows.
 `collect-final.sh` makes one pass and never waits: call it again until it exits 0 (every Job collected, none at fault).
-It exits 3 while a Job runs or its log has not reached Cloud Logging, and 1 when a Job is at fault: a stored object whose sha256 differs from its logged line (named in the fault), a smoke missing one of its seven stages (`world`, `seed`, `walk`, `ready`, `firstTurn`, `end`, `score`), or a Job whose end no log shows.
-Its report is `$SKILL_TOOL_WORK/collect/<batch>/report.md`.
+It exits 3 while a Job runs or its log has not reached Cloud Logging, and 1 when a Job is at fault: a stored object whose sha256 differs from its logged line (named in the fault), a smoke missing one of its seven stages (`world`, `seed`, `walk`, `ready`, `firstTurn`, `end`, `score`), a Job whose end no log shows, a `job: memory:` line with no `peak <n> MiB`, or a rig-error smoke whose `stages` is no JSON object.
+Its report is `$SKILL_TOOL_WORK/collect/<batch>/report.md`, written with every fault; its `job end` column is the whole text after `job: end:`, with leading spaces trimmed.
 
 ## The count's live controls
 

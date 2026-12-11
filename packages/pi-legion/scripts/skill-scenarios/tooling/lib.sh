@@ -60,6 +60,14 @@ need_gs() {
   [[ ${!1} != *..* ]] || die "$1 '${!1}' holds '..'"
 }
 
+# need_segment WHAT NAME: NAME is exactly one path segment of [A-Za-z0-9_.-], other than `.` and
+# `..`: path-segment.ts's rule, for a name a script makes a path of under the work directory (a
+# store key). Else the refusal names WHAT, NAME and the rule, in path-segment.ts's words.
+need_segment() {
+  [[ $2 =~ ^[A-Za-z0-9_.-]+$ ]] && [ "$2" != . ] && [ "$2" != .. ] ||
+    die "$1 '$2', which is not one path segment of [A-Za-z0-9_.-] other than . and .."
+}
+
 # need_map NAME: a JSON object of label or annotation names to string values ({} for none).
 need_map() {
   need "$1"

@@ -2,7 +2,9 @@
 /** collect-final.ts <batch tsv> <jobs.json>: one collection pass for collect-final.sh.
  * Save each ended Job's pod logs, hash-checked store and run evidence, then jobs/<job>.json,
  * to-delete and report.md. Exit 0 when all Jobs are collected without faults, 1 on faults,
- * 3 while collection is pending, and 2 on missing inputs. Check inputs before any call or write.
+ * 3 while collection is pending, and 2 on a missing input or a batch's Job name or store key that
+ * is not one path segment (path-segment.ts). Check inputs before any call or write. A pod name
+ * from Cloud Logging that is not one path segment ends the pass (exit 1) before its log is written.
  * Packs go through GNU tar with argv, never a shell or filesystem extraction. README.md lists
  * the required inputs and compression programs. */
 import { createHash } from "node:crypto";
@@ -19,6 +21,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { segmentRefusal } from "./path-segment";
 
 type JsonObject = Record<string, unknown>;
 interface Attempt {
@@ -45,16 +48,28 @@ interface Run {
   causes: string[];
   collected?: boolean;
 }
+/** A request answered other than 2xx: by the API it asked, or, with `token`, by the metadata server
+ * asked for the token of that request. */
 class HTTPError extends Error {
-  constructor(readonly code: number) {
+  constructor(
+    readonly code: number,
+    readonly token = false
+  ) {
     super(`HTTP ${code}`);
   }
+  /** `<what> answered <status>`; for a token request, the metadata server's answer to it. */
+  answered(what: string, status = String(this.code)): string {
+    return this.token
+      ? `the metadata server answered ${status} to the token request for ${what}`
+      : `${what} answered ${status}`;
+  }
+}
+function isJsonObject(value: unknown): value is JsonObject {
+  return !!value && typeof value === "object" && !Array.isArray(value);
 }
 function object(value: unknown, source: string): JsonObject {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`${source} is no JSON object`);
-  }
-  return value as JsonObject;
+  if (!isJsonObject(value)) throw new Error(`${source} is no JSON object`);
+  return value;
 }
 function objects(value: unknown, source: string): JsonObject[] {
   if (!Array.isArray(value)) throw new Error(`${source} is no array`);
@@ -113,15 +128,23 @@ function keySince(key: string): string {
   const stamp = `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`;
   return new Date(parseTime(stamp) - 3_600_000).toISOString().replace(".000Z", "Z");
 }
-async function request(url: string, data?: object): Promise<Buffer> {
+/** A fresh access token from the metadata server. Its HTTP failure is an HTTPError of the token,
+ * which the caller's next call retries; every other failure names the metadata server too. */
+async function metadataToken(): Promise<string> {
   const metadata = process.env.SKILL_TOOL_METADATA_ENDPOINT || "http://metadata.google.internal";
-  const response = await fetch(
-    `${metadata}/computeMetadata/v1/instance/service-accounts/default/token`,
-    { headers: { "Metadata-Flavor": "Google" }, signal: AbortSignal.timeout(30_000) }
-  );
-  if (!response.ok) throw new HTTPError(response.status);
-  const token = object(await response.json(), "metadata answer").access_token;
+  const url = `${metadata}/computeMetadata/v1/instance/service-accounts/default/token`;
+  const init = { headers: { "Metadata-Flavor": "Google" }, signal: AbortSignal.timeout(30_000) };
+  const failed = (error: unknown): never => {
+    throw new Error(`the metadata server's token request failed: ${oneLine(error)}`);
+  };
+  const response = await fetch(url, init).catch(failed);
+  if (!response.ok) throw new HTTPError(response.status, true);
+  const token = object(await response.json().catch(failed), "metadata answer").access_token;
   if (typeof token !== "string") throw new Error("metadata answer has no access_token");
+  return token;
+}
+async function request(url: string, data?: object): Promise<Buffer> {
+  const token = await metadataToken();
   const answer = await fetch(url, {
     method: data === undefined ? "GET" : "POST",
     headers: {
@@ -152,6 +175,7 @@ const GONE_WITHOUT_END =
   "the Job is gone from the manager, and its newest log has no " +
   "`job: end:` line: its end is unknown";
 const ARCHIVE_OPTIONS = ["TAR_OPTIONS", "GZIP", "BZIP", "BZIP2", "XZ_OPT", "XZ_DEFAULTS"];
+const PEAK_MEMORY = /peak (\d+ MiB)/;
 async function tar(args: string[]): Promise<Buffer> {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => !ARCHIVE_OPTIONS.includes(name))
@@ -431,10 +455,8 @@ function report(batch: string, rows: string[][], col: string, faultsNow: number)
     const endLines = strings(job.end_lines, "end_lines");
     const end = endLines.find((line) => line.startsWith("job: end:"));
     const memory = endLines.find((line) => line.startsWith("job: memory:"));
-    const peak = memory === undefined ? null : /peak (\d+ MiB)/.exec(memory);
-    if (memory !== undefined && peak === null) {
-      throw new Error("job: memory: line has no peak N MiB");
-    }
+    // A memory line with no peak is a fault of its Job (main); its column reads "?".
+    const peak = memory === undefined ? null : PEAK_MEMORY.exec(memory);
     const runs = objects(job.runs, "runs");
     const counts = [
       runs.length,
@@ -459,7 +481,7 @@ function report(batch: string, rows: string[][], col: string, faultsNow: number)
         job.world,
         job.job,
         job.conditions,
-        end === undefined ? "no end line" : end.slice("job: end: ".length),
+        end === undefined ? "no end line" : end.slice("job: end:".length).trimStart(),
         peak?.[1] ?? "?",
         logs,
         model,
@@ -497,9 +519,10 @@ function report(batch: string, rows: string[][], col: string, faultsNow: number)
         score =
           `unscored-smoke, ${r.smoke_status}, diagnostic pass ${reportValue(r.pass)}, ` +
           String(r.clauses);
-        // Keep the existing report failure for non-object stages on a rig-error smoke.
-        const stages = object(r.stages, "smoke stages");
-        const stageText = Object.entries(stages).map(([k, v]) => `${k}=${reportValue(v)}`);
+        // Stages that are no JSON object are a fault of the Job (main).
+        const stageText = isJsonObject(r.stages)
+          ? Object.entries(r.stages).map(([k, v]) => `${k}=${reportValue(v)}`)
+          : ["no JSON object"];
         score += `, stages ${stageText.join(", ")}`;
       }
       output.push(
@@ -595,11 +618,25 @@ async function main(): Promise<number> {
   const col = path.join(work, "collect", batch);
   const logsDir = path.join(work, "logs");
   const storeDir = path.join(work, "store");
-  mkdirSync(path.join(col, "jobs"), { recursive: true });
-  mkdirSync(logsDir, { recursive: true });
   const rows = lines(readFileSync(tsv, "utf8"))
     .slice(1)
     .map((line) => line.split("\t"));
+  // A row's Job names jobs/<job>.json, and its key store/<key>, which a collection deletes and
+  // fills: every name is checked first, and the refusal names each bad one.
+  const refusals: string[] = [];
+  for (const row of rows) {
+    if (row.length !== 3) throw new Error(`${tsv}: expected cell, Job and key`);
+    for (const [what, name] of [
+      ["Job", row[1]],
+      ["store key", row[2]],
+    ]) {
+      const refusal = segmentRefusal(`${tsv} names the ${what}`, name);
+      if (refusal) refusals.push(refusal);
+    }
+  }
+  if (refusals.length > 0) refuse(refusals.join("; "));
+  mkdirSync(path.join(col, "jobs"), { recursive: true });
+  mkdirSync(logsDir, { recursive: true });
   const worldsFile = readFileSync(path.join(import.meta.dir, "worlds.tsv"), "utf8");
   const worlds = new Map(
     lines(worldsFile).map((line): [string, string] => {
@@ -645,6 +682,8 @@ async function main(): Promise<number> {
         const labels = object(object(entry.resource, "log resource").labels, "log labels");
         const name = labels.pod_name;
         if (typeof name !== "string") throw new Error("log entry has no pod_name");
+        const refusal = segmentRefusal("Cloud Logging names the pod", name);
+        if (refusal) throw new Error(refusal);
         const text = entry.textPayload ?? JSON.stringify(entry.jsonPayload ?? {});
         if (typeof text !== "string") throw new Error("log text is no string");
         if (!pods.has(name)) pods.set(name, []);
@@ -658,7 +697,6 @@ async function main(): Promise<number> {
   let faultsNow = 0;
   const toDelete: string[] = [];
   for (const row of rows) {
-    if (row.length !== 3) throw new Error(`${tsv}: expected cell, Job and key`);
     const [cell, job, key] = row;
     const done = path.join(col, "jobs", `${job}.json`);
     if (existsSync(done)) {
@@ -675,7 +713,7 @@ async function main(): Promise<number> {
       pods = await fromLogging(job, keySince(key));
     } catch (error) {
       if (!(error instanceof HTTPError)) throw error;
-      console.log(`${job}: ended; Cloud Logging answered ${error.code}; the next call tries again`);
+      console.log(`${job}: ended; ${error.answered("Cloud Logging")}; the next call tries again`);
       continue;
     }
     if (!pods.size) {
@@ -737,7 +775,10 @@ async function main(): Promise<number> {
         "scored-job: rig error",
       ].some((prefix) => line.startsWith(prefix))
     );
-    // Preserve the existing unchecked key and pod paths; their fixes are separate from this port.
+    const memory = endLines.find((line) => line.startsWith("job: memory:"));
+    if (memory !== undefined && !PEAK_MEMORY.test(memory)) {
+      faults.push("its `job: memory:` line has no `peak <n> MiB`");
+    }
     const kdir = path.resolve(storeDir, key);
     try {
       if (lstatSync(kdir).isDirectory()) rmSync(kdir, { recursive: true, force: true });
@@ -768,7 +809,7 @@ async function main(): Promise<number> {
     } catch (error) {
       if (!(error instanceof HTTPError)) throw error;
       console.log(
-        `${job}: the list of its store answered ${error.code}; ` + "the next call tries again"
+        `${job}: ${error.answered("the list of its store")}; ` + "the next call tries again"
       );
       continue;
     }
@@ -784,7 +825,7 @@ async function main(): Promise<number> {
         data = await request(`${api}/${encodeURIComponent(name)}?alt=media`);
       } catch (error) {
         if (!(error instanceof HTTPError)) throw error;
-        faults.push(`the get of ${name} answered HTTP ${error.code}`);
+        faults.push(error.answered(`the get of ${name}`, `HTTP ${error.code}`));
         continue;
       }
       writeFileSync(path.join(kdir, relative), data);
@@ -836,6 +877,10 @@ async function main(): Promise<number> {
             matched.has(`${folder}/${pack}`) && matched.has(`${folder}/${run}.${artifact}`);
           if (!r.collected) throw new Error("pack or artifact has no matching stored hash");
           if (r.smoke_status === "rig-error") faults.push(`${run}: ${r.causes.join("; ")}`);
+          // readPack checks a complete smoke's stages; a rig-error smoke keeps what it wrote.
+          if (!isJsonObject(r.stages)) {
+            faults.push(`${folder}/${run}: smoke stages is no JSON object`);
+          }
           runs.push(r);
         } catch (error) {
           faults.push(`${folder}/${run}: ${oneLine(error)}`);

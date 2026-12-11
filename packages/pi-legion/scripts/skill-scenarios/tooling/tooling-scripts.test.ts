@@ -24,6 +24,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -145,12 +146,25 @@ class Service {
   failDelete = new Set<string>();
   pageSize = 2;
   private next = 1_765_000_000_000_001n;
+  /** The metadata server's token requests since the last reset or `failToken`, and the one of them
+   * that fails. */
+  private tokenRequests = 0;
+  private tokenFault: { nth: number; answer: 503 | "no JSON" } | null = null;
 
   reset() {
     this.objects.clear();
     this.requests = [];
     this.logs.clear();
     this.failDelete.clear();
+    this.tokenRequests = 0;
+    this.tokenFault = null;
+  }
+
+  /** Fail the `nth` token request from now on, counting from 1: with HTTP 503, or with an answer
+   * whose body is no JSON. */
+  failToken(nth: number, answer: 503 | "no JSON") {
+    this.tokenRequests = 0;
+    this.tokenFault = { nth, answer };
   }
 
   put(uri: string, bytes: string | Uint8Array): StoredObject {
@@ -183,6 +197,12 @@ class Service {
     const url = new URL(request.url);
     this.requests.push(`${request.method} ${url.pathname}${url.search}`);
     if (url.pathname === "/computeMetadata/v1/instance/service-accounts/default/token") {
+      this.tokenRequests += 1;
+      if (this.tokenFault?.nth === this.tokenRequests) {
+        return this.tokenFault.answer === 503
+          ? new Response("unavailable", { status: 503 })
+          : new Response("<html>the metadata server is unavailable</html>");
+      }
       return request.headers.get("metadata-flavor") === "Google"
         ? Response.json({ access_token: TOKEN, expires_in: 3599, token_type: "Bearer" })
         : new Response("no Metadata-Flavor", { status: 403 });
@@ -1276,8 +1296,9 @@ describe.skipIf(missing)("the scored-runs tooling", () => {
 
   const SMOKE_KEY = `20261211t000000z-${COMMIT.slice(0, 12)}-forward-only-head-retro-defect-cases1-standin-smoke-abc123`;
 
-  /** One smoke Job's store and log: a pack with every stage's evidence and its smoke.json. */
-  function smoke(fx: Fixture, job: string, key: string, running = false) {
+  /** One smoke Job's store and log: a pack with every stage's evidence and its smoke.json, with
+   * `change` over the smoke.json's fields. */
+  function smoke(fx: Fixture, job: string, key: string, running = false, change: object = {}) {
     const runDir = path.join(fx.root, "pack", job, RUN);
     mkdirSync(runDir, { recursive: true });
     const artifact = {
@@ -1295,6 +1316,7 @@ describe.skipIf(missing)("the scored-runs tooling", () => {
         score: true,
       },
       diagnostics: { row: { pass: true, noticed: true }, clauses: [{ id: "a", pass: true }] },
+      ...change,
     };
     writeFileSync(path.join(runDir, "smoke.json"), JSON.stringify(artifact));
     writeFileSync(
@@ -1481,6 +1503,247 @@ describe.skipIf(missing)("the scored-runs tooling", () => {
     expect(result.out).toContain(`FAULT ${job}: smoke/${RUN}:`);
     expect(result.out).toContain("0 stored runs");
     expect(result.out).not.toContain("Cannot exec");
+  });
+
+  // ---- collect-final.ts and forward-logs.ts: names made into paths, faults, token requests ----
+
+  /** collect-final.ts as collect-final.sh runs it, over `batch` and the manager's answer `jobs`. */
+  const collectFinal = (batch: string, jobs: string) => [
+    process.execPath,
+    tool("collect-final.ts"),
+    batch,
+    jobs,
+  ];
+  /** forward-logs.ts as forward-collect.sh runs it: the pod logs of `job` into `dir`. */
+  const forwardLogs = (job: string, dir: string) => [
+    process.execPath,
+    tool("forward-logs.ts"),
+    job,
+    dir,
+    "fixture-ns",
+    "fixture-project",
+  ];
+  /** The report.md collect-final.ts wrote for the batch `name`. */
+  const reportOf = (fx: Fixture, name: string) =>
+    readFileSync(path.join(fx.work, "collect", name, "report.md"), "utf8");
+
+  /** The manager's answer for `jobs`, each ended Complete, as collect-final.sh hands it on. */
+  function endedJobs(fx: Fixture, ...jobs: string[]): string {
+    const file = path.join(fx.root, "jobs.json");
+    const ended = { type: "Complete", status: "True", lastTransitionTime: "2026-12-10T00:00:00Z" };
+    const items = jobs.map((name) => ({ metadata: { name }, status: { conditions: [ended] } }));
+    writeFileSync(file, JSON.stringify({ kind: "List", items }));
+    return file;
+  }
+
+  /** A batch file `<name>.tsv` beside the work directory: a forward-only head row of each Job. */
+  function smokeBatch(fx: Fixture, name: string, rows: [job: string, key: string][]): string {
+    const file = path.join(fx.root, `${name}.tsv`);
+    const body = rows.map(([job, key]) => `forward-only:head:retro-defect\t${job}\t${key}\n`);
+    writeFileSync(file, `cell\tjob\tkey\n${body.join("")}`);
+    return file;
+  }
+
+  /** Replace the last line of `job`'s log, its `job: end:` line, with `end`. */
+  function smokeEnd(job: string, ...end: string[]) {
+    const log = service.logs.get(job)?.[0];
+    if (!log) throw new Error(`the stand-in holds no log of ${job}`);
+    log.lines = [...log.lines.slice(0, -1), ...end];
+  }
+
+  /** Every file under `dir`, by its path from there, in order. */
+  function filesUnder(dir: string): string[] {
+    const entries = readdirSync(dir, { recursive: true }) as string[];
+    return entries.filter((file) => statSync(path.join(dir, file)).isFile()).sort();
+  }
+
+  const SEGMENT_RULE = "which is not one path segment of [A-Za-z0-9_.-] other than . and ..";
+
+  // Catches: a Job name, store key or pod name made into a path unchecked: an empty key or one
+  // holding `..` that deletes outside the store (collect-final.ts, or forward-collect.sh's rm -rf),
+  // or a Job's record or a pod's log written outside its directory.
+  test.each([
+    ["an empty name", ""],
+    ["'.'", "."],
+    ["'..'", ".."],
+    ["a name holding '/'", "20261211t000000z/../../outside"],
+    ["a name holding a character outside [A-Za-z0-9_.-]", "20261211t000000z-key*"],
+  ] as const)(
+    "collect-final.ts, forward-collect.sh and forward-logs.ts refuse %s as a Job name, a store key or a pod name before any delete, read or write for it",
+    async (_shape, name) => {
+      const fx = fixture();
+      const keyJob = "legion-forward-only-seg01";
+      const podJob = "legion-forward-only-seg02";
+      const jobs = endedJobs(fx, keyJob, podJob);
+      service.logs.set(keyJob, [{ pod: `${keyJob}-p0`, lines: ["job: end: exit 0, wall 1 s"] }]);
+      service.logs.set(podJob, [{ pod: name, lines: ["job: end: exit 0, wall 1 s"] }]);
+      // What a bad key reaches: the store itself (empty, `.`), the work directory (`..`), the
+      // directory beside the store that the key holding `/` names, and the work directory's parent.
+      mkdirSync(path.join(fx.work, "store"));
+      writeFileSync(path.join(fx.work, "store", "planted"), "another key's store\n");
+      mkdirSync(path.join(fx.work, "outside"));
+      writeFileSync(path.join(fx.work, "outside", "planted"), "beside the store\n");
+      const beside = path.join(fx.root, "planted");
+      writeFileSync(beside, "beside the work directory\n");
+      const cloud = path.join(fx.work, "cloud");
+      mkdirSync(cloud);
+      const tree = readdirSync(fx.work, { recursive: true });
+      const files = filesUnder(fx.work);
+
+      // collect-final.ts: one row with the name as its store key, one with it as its Job.
+      const namesBatch = smokeBatch(fx, "segment-names", [
+        [keyJob, name],
+        [name, KEY],
+      ]);
+      const names = await run(collectFinal(namesBatch, jobs), environment(fx));
+      expect(names.code).toBe(2);
+      expect(names.err).toContain(`names the store key '${name}', ${SEGMENT_RULE}`);
+      expect(names.err).toContain(`names the Job '${name}', ${SEGMENT_RULE}`);
+      expect(service.requests).toEqual([]);
+      expect(readdirSync(fx.work, { recursive: true })).toEqual(tree);
+
+      // forward-collect.sh, whose download deletes store/<key> with rm -rf.
+      const forwardBatch = smokeBatch(fx, "segment-forward", [[keyJob, name]]);
+      const forward = await run([tool("forward-collect.sh"), forwardBatch], environment(fx));
+      expect(forward.code).toBe(2);
+      expect(forward.err).toContain(`names the store key '${name}', ${SEGMENT_RULE}`);
+      expect(outsideCalls(fx)).toEqual([]);
+      expect(readdirSync(fx.work, { recursive: true })).toEqual(tree);
+      expect(readFileSync(beside, "utf8")).toBe("beside the work directory\n");
+
+      const logs = await run(forwardLogs(podJob, cloud), environment(fx));
+      expect(logs.code).toBe(1);
+      expect(logs.err).toContain(`Cloud Logging names the pod '${name}', ${SEGMENT_RULE}`);
+      expect(readdirSync(fx.work, { recursive: true })).toEqual(tree);
+
+      const podBatch = smokeBatch(fx, "segment-pod", [[podJob, KEY]]);
+      const pod = await run(collectFinal(podBatch, jobs), environment(fx));
+      expect(pod.code).toBe(1);
+      expect(pod.err).toContain(`Cloud Logging names the pod '${name}', ${SEGMENT_RULE}`);
+      expect(filesUnder(fx.work)).toEqual(files);
+      expect(readFileSync(beside, "utf8")).toBe("beside the work directory\n");
+    }
+  );
+
+  // Catches: a store key job.sh printed as `..` written to the batch file, whose collection then
+  // deletes store/.. with rm -rf.
+  test("run-cell.sh refuses a store key from job.sh that is not one path segment before it writes the batch file", async () => {
+    const fx = fixture();
+    cellWorld(fx);
+    // The tooling directory, with a job.sh stand-in that prints the key `..` for the cell's half.
+    const tooling = path.join(fx.root, "tooling");
+    mkdirSync(tooling);
+    for (const file of readdirSync(HERE)) {
+      if (file !== "job.sh") symlinkSync(path.join(HERE, file), path.join(tooling, file));
+    }
+    writeExecutable(
+      path.join(tooling, "job.sh"),
+      `#!/usr/bin/env bash\necho "job legion-forward-only-dots1"\necho "store ${STORE}../"\n`
+    );
+    const args = [COMMIT, "forward-only", "ctl-forward-only", "W1", "retro-defect"];
+    const cell = await run([path.join(tooling, "run-cell.sh"), ...args], environment(fx));
+    expect(cell.code).toBe(2);
+    expect(cell.err).toContain(
+      `job.sh's store line for the claude half names the key '..', ${SEGMENT_RULE}`
+    );
+    expect(readdirSync(fx.work).filter((file) => /^(batch|collect)-/.test(file))).toEqual([]);
+  });
+
+  // Catches: a `job: memory:` line with no peak that ends the pass with no report.md.
+  test("collect-final.ts records a `job: memory:` line with no peak as a fault of its Job and still writes the report", async () => {
+    const fx = fixture();
+    const job = "legion-forward-only-mem01";
+    smoke(fx, job, SMOKE_KEY);
+    smokeEnd(job, "job: memory: peak unknown, limit 3072 MiB", "job: end: exit 0, wall 30 s");
+    const batch = smokeBatch(fx, "smoke-memory", [[job, SMOKE_KEY]]);
+    const result = await run(collectFinal(batch, endedJobs(fx, job)), environment(fx));
+    const fault = "its `job: memory:` line has no `peak <n> MiB`";
+    expect({ code: result.code, err: result.err }).toEqual({ code: 1, err: "" });
+    expect(result.out).toContain(`FAULT ${job}: ${fault}`);
+    const report = reportOf(fx, "smoke-memory");
+    expect(report).toContain(`| ${job} | Complete | exit 0, wall 30 s | ? |`);
+    expect(report).toContain(`  - FAULT ${fault}`);
+  });
+
+  // Catches: a rig-error smoke whose stages are no JSON object ending the pass with no report.md.
+  test("collect-final.ts records a rig-error smoke whose stages are no JSON object as a fault of its Job and still writes the report", async () => {
+    const fx = fixture();
+    const job = "legion-forward-only-stg01";
+    smoke(fx, job, SMOKE_KEY, false, {
+      status: "rig-error",
+      stages: ["world", "seed"],
+      error: "the walk stopped",
+    });
+    const batch = smokeBatch(fx, "smoke-stages", [[job, SMOKE_KEY]]);
+    const result = await run(collectFinal(batch, endedJobs(fx, job)), environment(fx));
+    expect({ code: result.code, err: result.err }).toEqual({ code: 1, err: "" });
+    expect(result.out).toContain(`FAULT ${job}: smoke/${RUN}: smoke stages is no JSON object`);
+    expect(result.out).toContain(`FAULT ${job}: ${RUN}: smoke rig failure: the walk stopped`);
+    const report = reportOf(fx, "smoke-stages");
+    expect(report).toContain(
+      "unscored-smoke, rig-error, diagnostic pass True, 1 pass, 0 fail of 1, stages no JSON object"
+    );
+    expect(report).toContain(`  - FAULT smoke/${RUN}: smoke stages is no JSON object`);
+  });
+
+  // Catches: a job end column that drops the first character after `job: end:` when no space
+  // follows it, or keeps the spaces that do.
+  test("collect-final.ts reports the whole text after `job: end:` as the Job's end, leading spaces trimmed", async () => {
+    const fx = fixture();
+    const tight = "legion-forward-only-end01";
+    const spaced = "legion-forward-only-end02";
+    const spacedKey = SMOKE_KEY.replace("abc123", "def456");
+    smoke(fx, tight, SMOKE_KEY);
+    smoke(fx, spaced, spacedKey);
+    smokeEnd(tight, "job: end:exit 0, wall 30 s");
+    smokeEnd(spaced, "job: end:   exit 0, wall 31 s");
+    const batch = smokeBatch(fx, "smoke-end", [
+      [tight, SMOKE_KEY],
+      [spaced, spacedKey],
+    ]);
+    const result = await run(collectFinal(batch, endedJobs(fx, tight, spaced)), environment(fx));
+    expect({ code: result.code, err: result.err }).toEqual({ code: 0, err: "" });
+    const report = reportOf(fx, "smoke-end");
+    expect(report).toContain(`| ${tight} | Complete | exit 0, wall 30 s |`);
+    expect(report).toContain(`| ${spaced} | Complete | exit 0, wall 31 s |`);
+  });
+
+  // Catches: a token request the metadata server failed, reported as Cloud Logging's or the store
+  // list's answer, or as an error that names no server.
+  test("collect-final.ts and forward-logs.ts name the metadata server when a token request fails", async () => {
+    const fx = fixture();
+    const job = "legion-forward-only-tok01";
+    smoke(fx, job, SMOKE_KEY);
+    const batch = smokeBatch(fx, "smoke-token", [[job, SMOKE_KEY]]);
+    const collect = collectFinal(batch, endedJobs(fx, job));
+
+    service.failToken(1, 503);
+    const logging = await run(collect, environment(fx));
+    expect({ code: logging.code, err: logging.err }).toEqual({ code: 3, err: "" });
+    expect(logging.out).toContain(
+      `${job}: ended; the metadata server answered 503 to the token request for Cloud Logging; the next call tries again`
+    );
+
+    service.failToken(2, 503);
+    const list = await run(collect, environment(fx));
+    expect({ code: list.code, err: list.err }).toEqual({ code: 3, err: "" });
+    expect(list.out).toContain(
+      `${job}: the metadata server answered 503 to the token request for the list of its store; the next call tries again`
+    );
+
+    service.failToken(3, 503);
+    const get = await run(collect, environment(fx));
+    expect(get.code).toBe(1);
+    expect(get.out).toContain(
+      `FAULT ${job}: the metadata server answered HTTP 503 to the token request for the get of out/runs/${SMOKE_KEY}/smoke/${RUN}.smoke.json`
+    );
+
+    const cloud = path.join(fx.root, "cloud");
+    mkdirSync(cloud);
+    service.failToken(1, "no JSON");
+    const logs = await run(forwardLogs(job, cloud), environment(fx));
+    expect(logs.code).toBe(1);
+    expect(logs.err).toContain("forward-collect.sh: the metadata server's token request failed: ");
   });
 
   // ---- stage-world.sh, submit-hold.sh, held-cases.ts and live-check.sh ----
