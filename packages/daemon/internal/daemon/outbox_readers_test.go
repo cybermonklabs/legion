@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -86,13 +87,17 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		r.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: now})
 		readWakes := func() []struct {
 			Issue string `json:"issue"`
-		} { var state struct {
-			Wakes []struct {
-				Issue string `json:"issue"`
-			} `json:"wakesWaiting"`
-		}; if err := json.Unmarshal(r.getState(t), &state); err != nil {
-			t.Fatal(err)
-		}; return state.Wakes }
+		} {
+			var state struct {
+				Wakes []struct {
+					Issue string `json:"issue"`
+				} `json:"wakesWaiting"`
+			}
+			if err := json.Unmarshal(r.getState(t), &state); err != nil {
+				t.Fatal(err)
+			}
+			return state.Wakes
+		}
 		if wakes := readWakes(); len(wakes) != 1 || wakes[0].Issue != issue.Key {
 			t.Fatalf("readable waiting notice is listed as %#v", wakes)
 		}
@@ -278,6 +283,74 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		remaining := r.stateRows(t)
 		if len(remaining) != 2 || remaining[0].id != ids[1] || remaining[1].id != ids[2] {
 			t.Fatalf("remaining state rows = %#v, want unreadable row and its successor", remaining)
+		}
+	})
+	t.Run("RoleRuns-admission-does-not-duplicate-a-start", func(t *testing.T) {
+		for _, unreadable := range []bool{false, true} {
+			t.Run(map[bool]string{false: "no-queued-start", true: "unreadable-start"}[unreadable], func(t *testing.T) {
+				ctx := t.Context()
+				pool := isolatedOutboxPool(t)
+				records := record.NewStore()
+				st, err := store.Open(ctx, pool.Config().ConnString())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(st.Close)
+				project, err := claim.ProjectToken(bootProject)
+				if err != nil {
+					t.Fatal(err)
+				}
+				root, child := "LEGION-1", "LEGION-2"
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					if err := records.PutIssue(ctx, tx, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
+						return err
+					}
+					if err := records.PutIssue(ctx, tx, bootIssue(child, root, "in_progress", phase.Implementing)); err != nil {
+						return err
+					}
+					if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Now()}); err != nil {
+						return err
+					}
+					return openTreeTx(ctx, tx, bootProject, root)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				token, err := claim.NewToken(project, child, claim.RoleImplementer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: project, Tree: root, Issue: child,
+					Role: claim.RoleImplementer, Generation: 1, State: supervise.StateSuspended,
+					SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_implementer", SessionFile: "/dev/null"}); err != nil {
+					t.Fatal(err)
+				}
+				if unreadable {
+					row := mustOutboxRow(t, child, record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleImplementer,
+						Phase: phase.Implementing, Generation: 1, Task: "resume the implementer"}, time.Now())
+					var fields map[string]json.RawMessage
+					if err := json.Unmarshal(row.Payload, &fields); err != nil {
+						t.Fatal(err)
+					}
+					fields["crit"] = json.RawMessage(`["probeKey"]`)
+					fields["probeKey"] = json.RawMessage(`1`)
+					row.Payload, err = json.Marshal(fields)
+					if err != nil {
+						t.Fatal(err)
+					}
+					enqueueOutbox(t, pool, records, row)
+				}
+				if _, err := intake.ApplyFact(ctx, pool, "daemon", "boot-opaque-reader", intake.DaemonBooted{Boot: 1}, bootHandlers(t, records, 1)...); err != nil {
+					t.Fatalf("apply admission pass: %v", err)
+				}
+				var starts int
+				if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
+					and payload->>'op' = 'start' and payload->>'role' = 'implementer'`, child).Scan(&starts); err != nil {
+					t.Fatal(err)
+				}
+				if starts != 1 {
+					t.Fatalf("admission left %d implementer starts, want one", starts)
+				}
+			})
 		}
 	})
 	// An added reader needs an explicit choice rather than inheriting another reader's behavior.
