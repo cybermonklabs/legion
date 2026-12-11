@@ -42,8 +42,10 @@ import (
 // never stored (resultRoleOf); the response reports when it differs from the held role.
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
+const resultCommitHexLength = 40
+
 // resultCommitSHA is the commit a result ran at, as the column's own check spells it.
-var resultCommitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+var resultCommitSHA = regexp.MustCompile(fmt.Sprintf(`^[0-9a-f]{%d}$`, resultCommitHexLength))
 
 // The two values of a check's `when`, beside before_merge (docs.CheckWhenBeforeMerge), that the
 // closed enum pmdoc/schema/blocks.json declares under `choices`.
@@ -832,6 +834,12 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	// cut reads nothing from GitHub and derives nothing.
 	var reader *comparisonReader
 	if !atCut {
+		if s.deps.GitHub != nil {
+			if err := s.takeResultsRead(ctx); err != nil {
+				return issueCheckResults{}, nil, err
+			}
+			defer func() { <-s.resultsReads }()
+		}
 		reader = newComparisonReader(ctx, s, at)
 		reader.learn(ctx, checks)
 		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks)

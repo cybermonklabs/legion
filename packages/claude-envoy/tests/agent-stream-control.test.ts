@@ -297,6 +297,7 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
     }),
     sessionId: () => SESSION,
     state,
+    taken: () => undefined,
     warn: (text) => void warned.push(text),
   })
   const { frame, paneCards } = paneDeliveries(() => ({ router, state }))

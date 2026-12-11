@@ -384,6 +384,13 @@ export interface RolloutFollowing {
   readonly inboxDirectory: string
   /** The live view the rollout is drawn into, which answers "Load earlier turns" from it. */
   readonly stream: CodexAgentStream | undefined
+  /** Takes each line, where it starts in the file and the events the reader read from it, before
+   *  any of its events goes on. */
+  readonly onLine?: (
+    line: string,
+    at: TranscriptLineAt,
+    events: readonly CodexTranscriptEvent[],
+  ) => void
   /** Takes each event, in rollout order, before the live view does. */
   readonly onEvent?: (event: CodexTranscriptEvent) => void
   readonly warn: (text: string) => void
@@ -392,9 +399,10 @@ export interface RolloutFollowing {
 
 /**
  * Reads the session's rollout at `path` from its first line, then each line Codex appends, with a
- * reader that names each row this plugin delivered from the session's own inbox. Each event goes
- * to `onEvent`, then to the live view with where it was read. The live view draws this rollout
- * from now on, and answers "Load earlier turns" from its index (`CodexRollout`).
+ * reader that names each row this plugin delivered from the session's own inbox. Each line goes
+ * to `onLine`, then each of its events to `onEvent` and to the live view with where it was read.
+ * The live view draws this rollout from now on, and answers "Load earlier turns" from its index
+ * (`CodexRollout`).
  */
 export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const { path, stream, warn } = options
@@ -408,6 +416,7 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
     path,
     (line, at) => {
       const events = read(line, UNDATED_LINE_AT)
+      options.onLine?.(line, at, events)
       const where = rollout?.line(at, events)
       for (const event of events) {
         options.onEvent?.(event)

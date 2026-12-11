@@ -46,7 +46,7 @@ import {
   sessionAdmission,
 } from "../channel-connection"
 import type { ChannelConnection } from "../channel-topics"
-import { configuredValue } from "../claude-session"
+import { configuredValue, pluginDataDirectory } from "../claude-session"
 import {
   type ChannelSession,
   type ChannelToolRuntime,
@@ -62,13 +62,7 @@ import { processStarted, SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
-import {
-  askSideQuestion,
-  type CodexCommand,
-  codexProcessEnv,
-  fitArgument,
-  queueMessage,
-} from "./codex-cli"
+import { askSideQuestion, type CodexCommand, codexProcessEnv, fitArgument } from "./codex-cli"
 import { createCodexDelivery } from "./codex-delivery"
 import { followRollout } from "./codex-history"
 import { codexInboxDirectory, discardWaiting, recordQueued } from "./codex-inbox"
@@ -105,9 +99,15 @@ import {
 } from "./codex-session-record"
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "./codex-standby"
 import { ThreadStartBackoff } from "./codex-start-backoff"
+import { codexTakes } from "./codex-takes"
 import { threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
-import { findTranscript, latestTurnCwd, type TranscriptFollower } from "./codex-transcript"
+import {
+  findTranscript,
+  latestTurnCwd,
+  type TranscriptFollower,
+  transcriptReader,
+} from "./codex-transcript"
 import { createCodexUserTurnRouter } from "./codex-user-turns"
 
 /**
@@ -565,11 +565,12 @@ export function runDispatchCommand(
   })
 }
 
-/** The plugin's state directory: the one Codex hands its hooks, worked out from where it
- *  installed the plugin, else a directory of the plugin's own under the person's state home. */
+/** The plugin's state directory: the one Codex names (`pluginDataDirectory`), else the one it
+ *  hands its hooks, worked out from where it installed the plugin, else a directory of the
+ *  plugin's own under the person's state home. */
 function stateDirectoryFor(pluginRoot: string): string {
   return (
-    configuredValue(process.env["PLUGIN_DATA"]) ??
+    pluginDataDirectory(process.env, "codex") ??
     codexPluginDataDirectory(pluginRoot) ??
     join(
       configuredValue(process.env["XDG_STATE_HOME"]) ?? join(homedir(), ".local", "state"),
@@ -1347,16 +1348,29 @@ function startCodexThreadRuntime(
      *  inbox are addressed by, which moves at `/new` before the Envoy session code adopts the new
      *  id from the hand-off file. */
     const runningSession = (): string => record.session_id
+    const takes = codexTakes(stateDirectory, warn)
+    await takes.restore(bound.session_id)
     const codexDelivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(stateDirectory, sessionId),
       queue: async (item) => {
         if (legacy === undefined) await requireActive()
-        const running = runningSession()
+        const target = record
+        const transcript =
+          target.transcript_path ?? (await findTranscript(target.codex_home, target.session_id))
+        if (
+          follower === undefined &&
+          transcript !== null &&
+          record.session_id === target.session_id
+        ) {
+          follow(target.session_id, transcript)
+        }
         const message = fitArgument(item.content, join(stateDirectory, "codex-long-messages"))
         // Kept before the run, so the transcript reader finds whose message it is however soon
         // Codex writes it.
-        recordQueued(codexInboxDirectory(stateDirectory, running), message, item)
-        await queueMessage(command(), running, message)
+        recordQueued(codexInboxDirectory(stateDirectory, target.session_id), message, item)
+        // `message` already fits what `codex queue` takes, so the take fits it again unchanged
+        // and queues the same words the inbox kept (`fitArgument`, `./codex-cli`).
+        await takes.queue(command(), target.session_id, { ...item, content: message }, transcript)
       },
       sessionId: runningSession,
       warn,
@@ -1390,16 +1404,24 @@ function startCodexThreadRuntime(
     // An end the watcher saw before the delivery existed.
     if (recordEnded) codexDelivery.sessionEnded()
 
-    /** Reads the transcript of the session `sessionId` into the delivery's turn state and the
-     *  live view, from its first line, naming each row it delivered from that session's own
-     *  inbox; the live view answers "Load earlier turns" from it. A `/new` starts this again on
+    /** Reads the transcript of the session `sessionId` into the delivery's turn state, the takes
+     *  and the live view, from its first line, naming each row it delivered from that session's
+     *  own inbox; the live view answers "Load earlier turns" from it. A `/new` starts this again on
      *  the new session's transcript and inbox. */
     const follow = (sessionId: string, path: string | null): void => {
       follower?.stop()
       follower = undefined
       if (path === null) return
+      // A take is the words `codex queue` was handed, seen again as a user row (`codexTakes`).
+      // The reader that names rows from the inbox draws a long message's file as `[local path]`,
+      // so a line it drew a person's message from is read again without the inbox's names.
+      const unnamed = transcriptReader()
       follower = followRollout({
         inboxDirectory: codexInboxDirectory(stateDirectory, sessionId),
+        onLine: (line, at, events) => {
+          if (!events.some((event) => event.kind === "user")) return
+          for (const event of unnamed(line)) takes.observe(sessionId, event, at.start)
+        },
         onEvent: (event) => {
           if (event.kind === "turn-started") codexDelivery.turnStarted()
           else if (event.kind === "turn-ended") {
@@ -1413,9 +1435,15 @@ function startCodexThreadRuntime(
     }
 
     moveTo = (next) => {
-      void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
-      stream?.rebind(next.session_id)
-      follow(next.session_id, next.transcript_path)
+      void takes
+        .restore(next.session_id)
+        .then(() => {
+          if (stopping.signal.aborted || record.session_id !== next.session_id) return
+          stream?.rebind(next.session_id)
+          follow(next.session_id, next.transcript_path)
+          void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
+        })
+        .catch((error: unknown) => warn(`could not restore queued takes — ${messageFor(error)}`))
     }
 
     await requireActive()
@@ -1519,12 +1547,16 @@ function startCodexThreadRuntime(
           ? {}
           : { reportOutagesTo: dialled.reportOutagesTo }),
         notifier: {
-          notification: ({ content, eventId }) =>
-            deliver({ content, ...(eventId === undefined ? {} : { eventId }) }),
+          notification: ({ content, eventId, take }) =>
+            deliver({
+              content,
+              ...(eventId === undefined ? {} : { eventId }),
+              ...(take === undefined ? {} : { take }),
+            }),
         },
         pluginVersion: installedPluginVersion(bundlePath) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,
-        router: (state, reply) =>
+        router: (state, reply, taken) =>
           createCodexUserTurnRouter({
             ask: async (question) => {
               if (legacy === undefined) await requireActive()
@@ -1538,6 +1570,7 @@ function startCodexThreadRuntime(
               )
               return active === null ? undefined : codexDispatchClient(active, ms)
             },
+            taken,
             reply,
             sessionId: () => id.id,
             state,

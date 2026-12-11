@@ -1,4 +1,3 @@
-// Package api serves Dispatch's native workspace HTTP API.
 package api
 
 import (
@@ -17,7 +16,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -160,11 +158,14 @@ type Deps struct {
 	// resolveIssueRef read, and owes the merge window the reads the process's own Attributor does.
 	Attributor *delivery.Attributor
 	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
-	// names them, and none where it does not run; MergeWindowQueueCaps is each one's queue cap
+	// names them, and none where it does not run; MergeWindowQueueCaps is each one's configured cap
 	// (DepsInput.MergeWindowQueueCaps). GET /api/v1/merge-window/repos/{owner}/{name}/tail plans
-	// the removal of a queue's tail for these repositories alone, with that cap.
+	// the removal of a queue's tail for these repositories alone, with the effective cap: 0 unless
+	// the recorded base-branch required checks include merge-window.
 	MergeWindowRepos     []string
 	MergeWindowQueueCaps mergewindow.QueueCaps
+	// ConflictWorker is shared with the merge window; repository reads use its same protocol and bound.
+	ConflictWorker *ForwardMergeWorker
 	// OIDC verifies a JWT-shaped bearer as a Kubernetes pod's projected
 	// service-account token; nil is the unconfigured deployment, where a
 	// JWT-shaped bearer is only ever an unknown personal token. A configured
@@ -264,6 +265,16 @@ type Deps struct {
 	// the test judges the deadline from. It is not Clock, so a test whose server's clock stands at
 	// a fixed date still has each drain bounded bodyDrainLimit past the wall clock's now.
 	BodyDrainClock clock.Clock
+	// PollClock is what the server's polls and the retries of its background reads wait on: the
+	// event feed head's waits and the bound they run to (eventFeedHead), the delivery hub's waits
+	// before it reads its change cursor or takes its feed again (intake, seedEvents), and a boot's
+	// wait for the parent status fix's record, with the moments its log line is throttled by
+	// (RunParentStatusFixAtBoot). The event stream relay's waits run on the relay's own clock
+	// (eventStreamRelay.clock). Nil is clock.Real(), as a deployment leaves it; only a test sets
+	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
+	// holds the server's clock still, as many of this package's do, still has these waits end on
+	// the wall clock.
+	PollClock clock.Clock
 	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
 	// the listener rather than reading the stored answer every process shares (the route_roster
@@ -430,6 +441,8 @@ type DepsInput struct {
 	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS (cmd/dispatch's main); a repository it does not name has
 	// none. See Deps.MergeWindowQueueCaps.
 	MergeWindowQueueCaps mergewindow.QueueCaps
+	// ConflictWorker is the production client also used by the merge-window evaluator.
+	ConflictWorker *ForwardMergeWorker
 
 	// App is the loaded GitHub App credentials (nil when unconfigured);
 	// GitHubAPIBase overrides the GitHub API origin (DISPATCH_GITHUB_API_BASE).
@@ -586,6 +599,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Attributor:             delivery.NewAttributor(input.Renames).WithMergeWindow(input.MergeWindowRepos),
 		MergeWindowRepos:       input.MergeWindowRepos,
 		MergeWindowQueueCaps:   input.MergeWindowQueueCaps,
+		ConflictWorker:         input.ConflictWorker,
 		OIDC:                   input.OIDC,
 		BrokerTokens:           input.BrokerTokens,
 		AgentStream:            input.AgentStream,
@@ -798,7 +812,7 @@ type Background struct {
 // receipt timeout. Queued publishes also have the NATS exit deadline, if supplied; no such
 // deadline changes the database work this wait holds the pool open for.
 func (s *server) waitBackground() {
-	s.detached.wait()
+	s.detached.Wait()
 	s.liveSockets.wait()
 	if count := s.natsExit.abandonedSubscriptions.Swap(0); count != 0 {
 		slog.Warn("dispatch: stopped waiting for agent-stream subscriptions at exit", "subscriptions", count)
@@ -811,36 +825,7 @@ func (s *server) waitBackground() {
 	}
 }
 
-// backgroundWork counts the work a server runs past its requests' clients, and waits for none to
-// be left. Unlike a sync.WaitGroup, work may start while wait is already waiting: a request still
-// in flight when shutdown stops waiting for the HTTP drain starts its keyed run then, and wait
-// returns only once it sees nothing running.
-type backgroundWork struct {
-	mu      sync.Mutex
-	running int
-	// idle is closed when running last fell to zero, and replaced when work starts again.
-	idle chan struct{}
-}
-
-func (b *backgroundWork) start() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.running == 0 {
-		b.idle = make(chan struct{})
-	}
-	b.running++
-}
-
-func (b *backgroundWork) done() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.running--
-	if b.running == 0 {
-		close(b.idle)
-	}
-}
-
-// detachedFrom is ctx for work a request hands to the server's background work (goDetached),
+// detachedFrom is ctx for work a request hands to the server's background work (detached.Go),
 // which runs on past the request: the request's values without its cancellation
 // (context.WithoutCancel), and without its access-log line (accesslog.Detached), so the work's
 // statements and waits for a connection add nothing to the request's db_ms, db_calls and
@@ -851,35 +836,14 @@ func detachedFrom(ctx context.Context) context.Context {
 	return accesslog.Detached(context.WithoutCancel(ctx))
 }
 
-// goDetached runs work on a goroutine of its own, counted until it returns.
-func (b *backgroundWork) goDetached(work func()) {
-	b.start()
-	go func() {
-		defer b.done()
-		work()
-	}()
-}
-
 // goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
 // and starts the same goroutine without a counter.
 func (s *server) goReadWorker(work func()) {
 	if workers := s.readWorkers; workers != nil {
-		workers.goDetached(work)
+		workers.Go(work)
 		return
 	}
 	go work()
-}
-
-func (b *backgroundWork) wait() {
-	for {
-		b.mu.Lock()
-		running, idle := b.running, b.idle
-		b.mu.Unlock()
-		if running == 0 {
-			return
-		}
-		<-idle
-	}
 }
 
 const meaningSearchLimit = 4
@@ -1098,11 +1062,11 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	}); ok {
 		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
 		// re-checks that cookie and nothing the request carries beside it (signInStillResolves).
-		const pattern = "/ws/doc/{room}"
-		mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
+		pattern := documentSocketPath.Pattern()
+		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
 			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock()))
 	}
-	mux.Handle("GET "+liveSocketPattern, s.liveSocketHandler(s.serveLiveSocket))
+	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
 	return s
 }
 
@@ -1767,9 +1731,10 @@ func actScopes(credential *model.Credential) []string {
 // to one session — decides it instead, so such a caller need not name itself at all. A body
 // actor is then only an agreement: one that names the same session is taken, for its Origin,
 // which nothing else carries; one that names any other writer is 403 ACTOR_SESSION_MISMATCH,
-// naming the session the credential proved, rather than silently recording the write as a
-// session the caller merely asked for. Every credential that proves no session — a cookie, a
-// personal token, a Kubernetes service-account token — keeps the rule above exactly.
+// rather than silently recording the write as a session the caller merely asked for. The refusal
+// names no session ID: it points the caller at whoami, which names the session the credential
+// proved. Every credential that proves no session — a cookie, a personal token, a Kubernetes
+// service-account token — keeps the rule above exactly.
 func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	if credentialProvesSession(authenticated) {
 		// A body that names no writer at all leaves the session to the credential; one that names
@@ -1777,7 +1742,7 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 		named := actorNamesWriter(supplied)
 		if named && (supplied.Kind != "session" || strings.TrimSpace(supplied.ID) != authenticated.ID) {
 			return model.Actor{}, errorf(apicode.ActorSessionMismatch,
-				"this request's credential acts for session %s; its actor names another writer", authenticated.ID)
+				"this request's credential acts for a session of its own, and its actor names another writer; GET /api/v1/whoami names the credential's session")
 		}
 		// Recorded: the actor a handler writes and compares carries no credential, as a stored
 		// actor decoded from JSON carries none (model.Actor.Recorded). It keeps the Proven mark
@@ -2324,8 +2289,8 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 		named := requestSession(r)
 		if named != "" {
 			if session != "" && named != session {
-				writeError(w, r, apicode.ActorSessionMismatch, fmt.Sprintf(
-					"this request's credential acts for session %s; its session parameter names another session", session))
+				writeError(w, r, apicode.ActorSessionMismatch,
+					"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 				return model.Actor{}, false
 			}
 			session = named
@@ -2373,8 +2338,8 @@ func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Acto
 		return actor, true
 	}
 	if actor.Act.Session != "" && actor.Act.Session != named {
-		writeError(w, r, apicode.ActorSessionMismatch, fmt.Sprintf(
-			"this request acts for session %s; its actor names another session", actor.Act.Session))
+		writeError(w, r, apicode.ActorSessionMismatch,
+			"this request acts for a session of its own, and its actor names another session; GET /api/v1/whoami names the session its credential proved, and otherwise its session parameter names it")
 		return model.Actor{}, false
 	}
 	// A copy, so a handler holding the actor actingPerson answered keeps the act it was given.
@@ -2757,6 +2722,15 @@ func (s *server) publish(ctx context.Context, events ...model.Event) {
 func (s *server) clock() clock.Clock {
 	if s.deps.Clock != nil {
 		return s.deps.Clock
+	}
+	return clock.Real()
+}
+
+// pollClock is what the server's polls and the retries of its background reads wait on
+// (Deps.PollClock names each): Deps.PollClock, clock.Real() where that is nil.
+func (s *server) pollClock() clock.Clock {
+	if s.deps.PollClock != nil {
+		return s.deps.PollClock
 	}
 	return clock.Real()
 }

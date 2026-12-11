@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -44,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -81,6 +83,7 @@ const apiTestParallelism = 8
 // broker harness wraps the run. Once the tests end it removes the counted test binary that the
 // walks of the list of terms share (removeCountedWalkBuild).
 func TestMain(m *testing.M) {
+	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
@@ -159,6 +162,7 @@ type testServerOptions struct {
 	// mergeWindowQueueCaps is each of those repositories' queue cap
 	// (DepsInput.MergeWindowQueueCaps); nil gives none a cap.
 	mergeWindowQueueCaps mergewindow.QueueCaps
+	conflictWorker       *conflicts.Client
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
@@ -308,6 +312,10 @@ type testServerOptions struct {
 	// production's duplicateGateTimeout. A case that reads the gate's verdict passes
 	// nearCopyVerdictBound, so whether the machine met duplicateGateTimeout is not what it measures.
 	duplicateBound time.Duration
+	// referencesBound is the bound an issue's references read runs under
+	// (server.referencesBound); zero is testReferencesClosureBound. A test of the bound itself
+	// passes referencesClosureBound.
+	referencesBound time.Duration
 	// issueMapWalkLimit replaces the issue map's 10,000-descendant bound on this server.
 	issueMapWalkLimit int
 	// inboxStatementBound is the mark-all's and the dismissal's statement_timeout
@@ -391,6 +399,15 @@ type testServerOptions struct {
 // try took under half a second, which a test whose take-over answers on the second try relies on,
 // and the second, 500 ms later, never does, so a window run out costs about a quarter second.
 const testTakeoverWindow = 750 * time.Millisecond
+
+// testReferencesClosureBound is the bound an issue's references read runs under on a test server
+// that sets none. Production's referencesClosureBound measures the machine as much as the read: on
+// a CI database the package's other tests share, a read with nothing wrong in it can pass it and
+// be refused 503 REFERENCES_TIMEOUT. A product bound a test does not mean to race takes a value
+// past any run
+// (docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md),
+// so a read that hangs is ended by the test binary's deadline, not by this bound.
+const testReferencesClosureBound = pastTheRun
 
 // testServerURL is the public origin every test server serves under: what a link a handler
 // writes names, and what a DPoP proof's 'htu' is checked against (broker_token_test.go).
@@ -585,6 +602,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Events:           broker,
 		Renames:          options.renames,
 		MergeWindowRepos: options.mergeWindowRepos,
+		ConflictWorker:   options.conflictWorker,
 		App:              options.app,
 		GitHubAPIBase:    options.githubAPIBase,
 		TestHooksEnabled: options.testHooks,
@@ -638,6 +656,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
+	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
 	if options.issueMapWalkLimit > 0 {
 		served.issueMapWalkLimit = options.issueMapWalkLimit
 	}
@@ -904,7 +923,7 @@ func awaitBackgroundWrites(t *testing.T, srv *server) {
 	}
 	idle := make(chan struct{})
 	go func() {
-		srv.detached.wait()
+		srv.detached.Wait()
 		close(idle)
 	}()
 	testwait.Receive(t, "the server's detached work to end", idle)
@@ -2719,7 +2738,7 @@ func awaitSettledDocuments(t *testing.T, database *store.Store) {
 //
 // It waits on that work itself, not on a spell of quiet. Each read (quietBusy) asks every server
 // registered on database (registerQuietServer), in this order: whether its boot mark is still
-// being taken; whether it counts detached work or a read worker running (backgroundWork); whether
+// being taken; whether it counts detached work or a read worker running (duty.Work); whether
 // its mention sender holds a send (mentionSender.idle); then, joining each, whether a refresh of a
 // project's statistics runs (termStats) and whether its document service has work
 // (docs.Service.IdleForTest). It then reads the database once: another backend's xid and, where
@@ -2845,15 +2864,16 @@ func quietProjects(t testing.TB, database *store.Store) []string {
 	return projects
 }
 
-// workRunning reports whether work counts work running now, without waiting for it; a nil counter,
-// a server's read workers where nothing counts them, counts none.
-func workRunning(work *backgroundWork) bool {
+// workRunning reports whether work counts work running now, without waiting for it: its
+// WaitContext on a context that has already ended answers nil only when no work runs. A nil
+// counter, a server's read workers where nothing counts them, counts none.
+func workRunning(work *duty.Work) bool {
 	if work == nil {
 		return false
 	}
-	work.mu.Lock()
-	defer work.mu.Unlock()
-	return work.running > 0
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	return work.WaitContext(ended) != nil
 }
 
 // idle reports whether the sender holds no send: none queued, parked or in flight (held, from
@@ -2895,7 +2915,7 @@ func registerQuietServer(t testing.TB, database *store.Store, served *server, do
 // wait sees them; a test that sets a counter of its own afterwards, as the drive rig does, replaces
 // this one, and the wait reads whichever the field holds when it reads.
 func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service) {
-	served.readWorkers = &backgroundWork{}
+	served.readWorkers = &duty.Work{}
 	name := database.Pool.Config().ConnConfig.Database
 	entry := &quietServer{served: served, documents: documents}
 	quietServers.Lock()
