@@ -877,12 +877,12 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 // below names with its reason, names the `person` scope now, and no other route of the /api/v1
 // table declares a scope: the routes that declare one are exactly the list's, read from the
 // declarations alone with nothing mounted. Two routes are the exceptions.
-// `PATCH /api/v1/comments/{id}` names no scope since INFRA-1523: an agent's comment has an
+// `PATCH /api/v1/comments/{id}` names no scope: an agent's comment has an
 // author of kind session, so a person scope would shut every author of one out of its own edit, and
 // the route holds the caller to that author instead (editComment). `GET
 // /api/v1/issues/{key}/subscribers` names none either: which sessions hear an issue is what any
 // credential that reads the issue's project may read, an agent's among them, so the route holds the
-// caller to that project instead (readableIssue).
+// caller to that project instead (readsProjectOf).
 func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	t.Parallel()
 	browserOnly := []string{

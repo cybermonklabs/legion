@@ -42,32 +42,16 @@ func loadCommentRecipients(ctx context.Context, db store.Queryer, commentIDs []s
 	return loadThreadRecipients(ctx, db, "load comment recipients", threadreach.RecipientsQuery, commentIDs, threadreach.MaxDepth)
 }
 
-// primaryDocumentAuthorsQuery is loadPrimaryDocumentAuthors' one statement. $1 is the issue keys.
-// The documents are the issues' primary artifacts (artifacts.is_primary, one per issue at most).
-const primaryDocumentAuthorsQuery = `
-	with documents as (
-		select issue_key as key, id as artifact_id
-		from artifacts
-		where issue_key = any($1::text[]) and is_primary
-	),
-	credited as (` + threadreach.DocumentCreditsSQL + `)
-	select key, author->>'id'
-	from credited
-	where ` + threadreach.SessionCreditSQL + `
-	group by key, author->>'id'
-	order by key, min(rank)
-`
-
 // loadPrimaryDocumentAuthors reads, in one query for a whole batch, the sessions the primary
-// document of each issue of issueKeys credits (threadreach.DocumentCreditsSQL), keyed by the
-// issue's key: its creator first, then each version's authors, each once. People, and session
-// credits with no id, are left out (threadreach.SessionCreditSQL). An issue with no primary
-// document, or with no row, has no entry.
+// document of each issue of issueKeys credits (threadreach.PrimaryDocumentAuthorsQuery, which the
+// API's list of a thread's followers reads too), keyed by the issue's key: its creator first,
+// then each version's authors, each once. People, and session credits with no id, are left out
+// (threadreach.SessionCreditSQL). An issue with no primary document, or with no row, has no entry.
 func loadPrimaryDocumentAuthors(ctx context.Context, db store.Queryer, issueKeys []string) (map[string][]string, error) {
 	if len(issueKeys) == 0 {
 		return map[string][]string{}, nil
 	}
-	return loadKeyedSessions(ctx, db, "load primary document authors", primaryDocumentAuthorsQuery, issueKeys)
+	return loadKeyedSessions(ctx, db, "load primary document authors", threadreach.PrimaryDocumentAuthorsQuery, issueKeys)
 }
 
 // loadKeyedSessions runs query, one statement for a whole batch whose every row is a key and a
@@ -117,16 +101,14 @@ func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query str
 // primary document (addPrimaryDocumentAuthors): it is a comment.created, a comment.edited or a
 // comment.deleted, it notifies (only a person's comment does, events.Broker.Notify), it names an
 // issue, and that issue has no route and no session claimant (routing), either of which hears it
-// in their place. The comment's thread does not matter.
+// in their place (threadreach.ReachesSpecCredits, which the API's list of a thread's followers
+// asks too). The comment's thread does not matter.
 func takesPrimaryAuthors(event model.Event, routing routing) bool {
 	kind := event.Type
 	if !event.Notify || (kind != "comment.created" && kind != "comment.edited" && kind != "comment.deleted") {
 		return false
 	}
-	if event.IssueKey == nil || routing.claimant != "" {
-		return false
-	}
-	return routing.route == nil || *routing.route == ""
+	return event.IssueKey != nil && threadreach.ReachesSpecCredits(routing.route, routing.claimant)
 }
 
 // takesClaimantRoute reports whether an event reaches the session that holds its issue's claim on

@@ -272,9 +272,11 @@ func (f *answersFixture) threadFollowersOf(t *testing.T, version, commentID stri
 // The deployment's shared token, which holds no scope, reads who follows a comment thread on both
 // versions: the session that wrote in it, the session its document credits and nothing else names,
 // and the session that followed it without writing there, in that order, each with the title it
-// stamped and how the thread reaches it. A reply's id names the same thread as its first comment's.
-// Each session that leaves the thread is gone from the list, until nobody follows it and the list
-// is empty.
+// stamped and how the thread reaches it. The document is the issue's spec, which credits the
+// editor too on this issue nobody routes or claims, and the editor is listed once, as document,
+// the way that comes first. A reply's id names the same thread as its first comment's. Each
+// session that leaves the thread is gone from the list, until nobody follows it and the list is
+// empty.
 func TestTheThreadFollowersReadListsEachSessionTheThreadReachesToTheSharedToken(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -331,8 +333,9 @@ func TestTheThreadFollowersReadListsEachSessionTheThreadReachesToTheSharedToken(
 
 // The followers read refuses, on both versions, a comment in an ask's thread with 409 ASK_THREAD
 // naming the ask's followers route, and a comment no row holds with 404 COMMENT_NOT_FOUND. Once the
-// comment's project is private and the shared token does not read it, the comment answers exactly
-// as one that does not exist, and the project's owner still reads its followers.
+// comment's project is private and the shared token does not read it, a comment of it, one in an
+// ask's thread among them, answers exactly as one that does not exist, and the project's owner
+// still reads the followers of the thread that is no ask's.
 func TestTheThreadFollowersReadRefusesAnAsksThreadAMissingCommentAndAProjectTheCallerCannotRead(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -362,12 +365,14 @@ func TestTheThreadFollowersReadRefusesAnAsksThreadAMissingCommentAndAProjectTheC
 		t.Fatalf("make the issue's project private: %v", err)
 	}
 	for _, version := range versions {
-		hidden := dispatchRequestBearer(t, f.handler, version+"/comments/"+root+"/followers")
 		absent := dispatchRequestBearer(t, f.handler, version+"/comments/"+missing+"/followers")
-		if want := strings.ReplaceAll(absent.Body.String(), missing, root); hidden.Code != http.StatusNotFound ||
-			hidden.Code != absent.Code || hidden.Body.String() != want {
-			t.Fatalf("%s: the followers of a comment of a project the shared token cannot read: status=%d body=%s, want what a comment that does not exist answers: status=%d body=%s",
-				version, hidden.Code, hidden.Body.String(), absent.Code, want)
+		for _, comment := range []string{root, askReply} {
+			hidden := dispatchRequestBearer(t, f.handler, version+"/comments/"+comment+"/followers")
+			if want := strings.ReplaceAll(absent.Body.String(), missing, comment); hidden.Code != http.StatusNotFound ||
+				hidden.Code != absent.Code || hidden.Body.String() != want {
+				t.Fatalf("%s: the followers of comment %s, of a project the shared token cannot read: status=%d body=%s, want what a comment that does not exist answers: status=%d body=%s",
+					version, comment, hidden.Code, hidden.Body.String(), absent.Code, want)
+			}
 		}
 		owner := dispatchRequest(t, f.handler, http.MethodGet, version+"/comments/"+root+"/followers", nil, "alice")
 		if owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), `"session_id":"`+answersSession+`"`) {
@@ -375,4 +380,117 @@ func TestTheThreadFollowersReadRefusesAnAsksThreadAMissingCommentAndAProjectTheC
 				version, owner.Code, owner.Body.String(), answersSession)
 		}
 	}
+}
+
+// specSession is a session the spec tests credit through the fixture issue's spec alone.
+const specSession = "session-spec"
+
+// creditTitled writes a version of the fixture issue's spec as session, stamping title, so the
+// issue's spec credits session and the session's stored title is title.
+func (f *answersFixture) creditTitled(t *testing.T, session, title string) {
+	t.Helper()
+	response := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/artifacts/spec/edits", map[string]any{
+		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A line " + session + " wrote."}},
+		"summary": session + "'s line",
+		"actor":   claimActorBody(session, title),
+	})
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s writes a version of %s's spec: status=%d body=%s", session, f.issue, response.Code, response.Body.String())
+	}
+}
+
+// requireThreadFollowers fails t unless both versions list exactly want as the followers of the
+// thread of commentID; when says at which step of the test.
+func (f *answersFixture) requireThreadFollowers(t *testing.T, commentID, when string, want []commentThreadFollower) {
+	t.Helper()
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		if got := f.threadFollowersOf(t, version, commentID); !slices.Equal(got, want) {
+			t.Fatalf("%s, %s/comments/%s/followers lists %+v, want %+v", when, version, commentID, got, want)
+		}
+	}
+}
+
+// A person's comment in any thread of an issue that has no route and no session claimant reaches
+// each session the issue's spec credits (the outbox's addPrimaryDocumentAuthors), so the followers
+// read lists such a session, with how spec and its stored title, on a thread that is on no
+// document at all. Once the session leaves the thread, the list no longer names it.
+func TestTheThreadFollowersReadListsASessionOnlyTheIssuesSpecCreditsUntilItLeaves(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	f.creditTitled(t, specSession, "The spec writer")
+	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+	reply := f.comment(t, map[string]any{"body": "Friday?", "reply_to": root}, "bob")
+
+	listed := []commentThreadFollower{{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec}}
+	for _, comment := range []string{root, reply} {
+		f.requireThreadFollowers(t, comment, "on an issue nobody routes or claims", listed)
+	}
+	f.followThread(t, http.MethodDelete, root, specSession)
+	f.requireThreadFollowers(t, reply, "after "+specSession+" left the thread", []commentThreadFollower{})
+}
+
+// A session claimant hears a person's comment on its issue in the place of the sessions the
+// issue's spec credits (takesPrimaryAuthors), so once a session claims the issue the followers
+// read no longer lists a session the spec alone credits. The issue keeps no route, so the claim
+// alone takes the session off the list.
+func TestTheThreadFollowersReadListsNoSpecSessionOnceASessionClaimsTheIssue(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	f.creditTitled(t, specSession, "The spec writer")
+	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+	f.requireThreadFollowers(t, root, "before the claim", []commentThreadFollower{
+		{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec},
+	})
+
+	claimed := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/claim", map[string]any{
+		"actor": claimActorBody(answersOther, "The claimant"),
+	})
+	if claimed.Code != http.StatusOK {
+		t.Fatalf("claim %s as %s: status=%d body=%s", f.issue, answersOther, claimed.Code, claimed.Body.String())
+	}
+	var routed bool
+	if err := f.database.Pool.QueryRow(context.Background(), `
+		select coalesce(route, '') <> '' from issues where key = $1
+	`, f.issue).Scan(&routed); err != nil || routed {
+		t.Fatalf("after the claim, %s has a route (%v, %v): want none, so the claim alone decides", f.issue, routed, err)
+	}
+	f.requireThreadFollowers(t, root, "once "+answersOther+" claims the issue", []commentThreadFollower{})
+}
+
+// A route's holder hears a person's comment on its issue in the place of the sessions the
+// issue's spec credits (takesPrimaryAuthors), so on an issue that has a route and no claimant the
+// followers read lists no session the spec alone credits.
+func TestTheThreadFollowersReadListsNoSpecSessionOnARoutedIssue(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	f.creditTitled(t, specSession, "The spec writer")
+	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+	f.requireThreadFollowers(t, root, "before the route", []commentThreadFollower{
+		{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec},
+	})
+
+	f.route(t, "role:reviewer")
+	f.requireThreadFollowers(t, root, "once the issue is routed to role:reviewer", []commentThreadFollower{})
+}
+
+// A session that wrote in the thread and that the issue's spec credits too is listed once, as a
+// writer: the thread's own ways come before the spec's, and each session is listed by the first.
+// The session the spec alone credits follows it, as spec.
+func TestTheThreadFollowersReadListsAWriterTheSpecAlsoCreditsOnceAsAWriter(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	f.creditTitled(t, answersSession, "The writer")
+	f.creditTitled(t, specSession, "The spec writer")
+	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+	replied := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{
+		"body": "Friday.", "reply_to": root, "actor": claimActorBody(answersSession, "The writer"),
+	})
+	if replied.Code != http.StatusCreated {
+		t.Fatalf("%s replies in the thread: status=%d body=%s", answersSession, replied.Code, replied.Body.String())
+	}
+
+	f.requireThreadFollowers(t, root, "with a writer the spec credits too", []commentThreadFollower{
+		{SessionID: answersSession, Title: "The writer", How: threadreach.HowWriter},
+		{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec},
+	})
 }

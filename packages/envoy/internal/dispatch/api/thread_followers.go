@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -33,7 +34,14 @@ import (
 //
 // Who follows a thread is read by GET /comments/{id}/followers, which both versions serve
 // (listCommentThreadFollowers): every session a person's later reply there reaches by the thread
-// itself, which is the outbox's rule read through the same statements (threadreach).
+// itself, and, while the comment's issue has no route and no session claimant, every session the
+// issue's spec credits, which is the outbox's rule read through the same statements
+// (threadreach). The list names four ways to follow: explicit, writer, document and spec
+// (threadreach.HowExplicit, HowWriter, HowDocument, HowSpec). It does not model the rest of
+// delivery: for a person's comment on an issue a session claims, delivery skips a session the
+// thread's document alone credits (the outbox's takesClaimantRoute), which the list still names;
+// and the issue's claim holder, its route holder and a mentioned session are reached by their own
+// rules and are not listed.
 
 // PUT /api/v1/comments/{id}/followers/{session_id}
 func (s *server) followCommentThread(w http.ResponseWriter, r *http.Request) {
@@ -137,8 +145,8 @@ type threadFollowState struct {
 
 // following is whether the thread's replies reach the session by the thread itself: its choice
 // to follow, or a comment it wrote there that no later leave stands over. It is the outbox's rule
-// (threadreach.RecipientsQuery) without the credits of the thread's document, which a thread
-// names no session by.
+// (threadreach.RecipientsQuery) without the credits of the thread's document and of the issue's
+// spec, which a thread names no session by.
 func (state threadFollowState) following() bool {
 	if state.recorded && state.follows {
 		return true
@@ -250,7 +258,7 @@ type commentThreadFollower struct {
 	// Title is the newest title the session stamped on anything it wrote
 	// (delivery.ResolveSessionTitles), and empty for a session that stamped none.
 	Title string `json:"title" description:"The newest title the session stamped on anything it wrote; empty where it stamped none."`
-	How   string `json:"how" enum:"explicit,writer,document" description:"Why the thread reaches the session: explicit, it followed the thread (PUT /api/v1/comments/{id}/followers/{session_id}); writer, it wrote a comment in the thread; document, the thread's document credits it and nothing else names it."`
+	How   string `json:"how" enum:"explicit,writer,document,spec" description:"Why the thread reaches the session: explicit, it followed the thread (PUT /api/v1/comments/{id}/followers/{session_id}); writer, it wrote a comment in the thread; document, the thread's document credits it and nothing else names it; spec, the spec of the comment's issue credits it and nothing else names it, listed only while that issue has no route and no session claimant."`
 }
 
 // commentThreadFollowers is the body GET /comments/{id}/followers answers.
@@ -261,29 +269,21 @@ type commentThreadFollowers struct {
 // listCommentThreadFollowers answers GET /api/v1/comments/{id}/followers and GET
 // /api/v2/comments/{id}/followers: every session a person's later reply in the thread of the
 // comment {id} reaches by the thread itself, in the order the outbox reads them
-// (threadreach.RecipientsQuery), less the sessions whose leave of it stands
-// (threadreach.LeavesQuery), each with its stored title. A comment of a project the caller does
-// not read answers as one that does not exist (viewerReadsProject). A comment of an ask's thread
-// is refused 409 ASK_THREAD, and one whose thread reaches no root comment 409 THREAD_ROOTLESS, as
-// the follow and the leave refuse them.
+// (threadreach.RecipientsQuery), then, while the comment's issue has no route and no session
+// claimant, every other session the issue's spec credits (threadreach.HowSpec), less the sessions
+// whose leave of the thread stands (threadreach.LeavesQuery), each with its stored title
+// (readCommentThreadFollowers). A comment of a project the caller does not read answers as one
+// that does not exist (readsProjectOf). A comment of an ask's thread is refused 409 ASK_THREAD, and
+// one whose thread reaches no root comment 409 THREAD_ROOTLESS, as the follow and the leave refuse
+// them.
 func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Request) {
-	_, viewer, ok := s.actingViewer(w, r)
-	if !ok {
-		return
-	}
 	ctx, pool, id := r.Context(), s.deps.Store.Pool, r.PathValue("id")
 	missing := errorf(apicode.CommentNotFound, "no comment has the id %s", id)
 	if _, err := uuid.Parse(id); err != nil {
 		s.writeHandlerError(w, r, missing)
 		return
 	}
-	project, _, err := s.projectOfComment(ctx, pool, r)
-	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the project of comment %s: %w", id, err))
-		return
-	}
-	if project == "" || !viewerReadsProject(viewer, project) {
-		s.writeHandlerError(w, r, missing)
+	if !s.readsProjectOf(w, r, s.projectOfComment, missing) {
 		return
 	}
 	root, askID, err := threadRootOf(ctx, pool, id)
@@ -301,7 +301,7 @@ func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		writeThreadRootless(w, r, id)
 		return
 	}
-	followers, err := readCommentThreadFollowers(ctx, pool, root)
+	followers, err := readCommentThreadFollowers(ctx, pool, id, root)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -309,13 +309,31 @@ func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 	WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
 }
 
-// readCommentThreadFollowers reads the followers of the thread rooted at root: the rows of
-// threadreach.RecipientsQuery in its order, less the sessions of threadreach.LeavesQuery, both
-// sent in one batch, then the stored title of each (delivery.ResolveSessionTitles). It answers an
-// empty list, never nil, for a thread nobody follows.
-func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]commentThreadFollower, error) {
+// commentIssueReachQuery reads the issue the comment $1 is on, that issue's route and its session
+// claimant (threadreach.IssueSessionClaimantSQL): what threadreach.ReachesSpecCredits decides from,
+// as the outbox's batch read gives it a comment event's issue. A comment on a project document is
+// on no issue and has no row.
+const commentIssueReachQuery = `
+	select i.key, i.route, ` + threadreach.IssueSessionClaimantSQL + `
+	from comments c
+	join issues i on i.key = c.issue_key
+	where c.id = $1
+`
+
+// readCommentThreadFollowers reads the followers of the thread rooted at root, of which commentID
+// is a comment: the rows of threadreach.RecipientsQuery in its order; then, where commentID's issue
+// has no route and no session claimant (commentIssueReachQuery, threadreach.ReachesSpecCredits),
+// the sessions the issue's spec credits that those rows do not name (specCredits); less the
+// sessions of threadreach.LeavesQuery, spec credits included, as the outbox leaves them out
+// (threadLeave); then the stored title of each (delivery.ResolveSessionTitles). Each session is
+// listed once, by the first way that names it. The thread's recipients, its leaves and its issue's
+// reach go in one batch; the spec's read follows it, since its issue and whether it runs at all are
+// the batch's answer. It answers an empty list, never nil, for a thread nobody follows.
+func readCommentThreadFollowers(ctx context.Context, q queryer, commentID, root string) ([]commentThreadFollower, error) {
 	followers := []commentThreadFollower{}
 	left := map[string]bool{}
+	var issueKey, claimant string
+	var route *string
 	thread := []string{root}
 	batch := &pgx.Batch{}
 	batch.Queue(threadreach.RecipientsQuery, thread, threadreach.MaxDepth).Query(func(rows pgx.Rows) error {
@@ -334,8 +352,20 @@ func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]
 		})
 		return err
 	})
+	batch.Queue(commentIssueReachQuery, commentID).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(&issueKey, &route, &claimant); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, fmt.Errorf("read who follows the thread of comment %s: %w", root, err)
+	}
+	if issueKey != "" && threadreach.ReachesSpecCredits(route, claimant) {
+		var err error
+		if followers, err = specCredits(ctx, q, issueKey, followers); err != nil {
+			return nil, err
+		}
 	}
 	followers = slices.DeleteFunc(followers, func(follower commentThreadFollower) bool { return left[follower.SessionID] })
 	sessions := make([]string, len(followers))
@@ -348,6 +378,31 @@ func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]
 	}
 	for index := range followers {
 		followers[index].Title = titles[followers[index].SessionID]
+	}
+	return followers, nil
+}
+
+// specCredits appends to followers, after them and in threadreach.PrimaryDocumentAuthorsQuery's
+// order, each session the spec of issueKey credits that followers do not already name, as
+// threadreach.HowSpec: the statement the outbox reads them by (loadPrimaryDocumentAuthors).
+func specCredits(ctx context.Context, q queryer, issueKey string, followers []commentThreadFollower) ([]commentThreadFollower, error) {
+	listed := make(map[string]bool, len(followers))
+	for _, follower := range followers {
+		listed[follower.SessionID] = true
+	}
+	rows, err := q.Query(ctx, threadreach.PrimaryDocumentAuthorsQuery, []string{issueKey})
+	if err != nil {
+		return nil, fmt.Errorf("read the sessions the spec of %s credits: %w", issueKey, err)
+	}
+	var sessionID string
+	if _, err := pgx.ForEachRow(rows, []any{nil, &sessionID}, func() error {
+		if !listed[sessionID] {
+			listed[sessionID] = true
+			followers = append(followers, commentThreadFollower{SessionID: sessionID, How: threadreach.HowSpec})
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the sessions the spec of %s credits: %w", issueKey, err)
 	}
 	return followers, nil
 }

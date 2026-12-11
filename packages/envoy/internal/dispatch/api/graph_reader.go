@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 
@@ -65,13 +66,31 @@ func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Act
 	return actor.Recorded(), viewer, true
 }
 
-// viewerReadsProject is whether viewer reads what belongs to project: a viewer that sees every
-// project reads it, and so does one whose projects (access.Resolve's Sees) name it, as the read of
-// a search record's hit decides it (search_records_read.go). The reads that answer an item of a
-// project the caller does not read as one that does not exist ask it: GET /comments/{id}/followers
-// (listCommentThreadFollowers) and both versions of an issue's subscribers (readableIssue).
-func viewerReadsProject(viewer model.Viewer, project string) bool {
-	return viewer.All || slices.Contains(viewer.Sees, project)
+// readsProjectOf answers whether the object r's path names belongs to a project the caller of r
+// reads now, and where it does not, writes the refusal and answers false. A credential that does
+// not resolve and a viewer that cannot be read are refused as actingViewer refuses them, and a
+// failed read of the object's project (resolve) is a 500. An object that resolves to no project,
+// one that does not exist among them, or to a project the caller does not read writes missing, so
+// an object of a project the caller does not read answers exactly as one that does not exist. A
+// viewer that sees every project reads it, and so does one whose projects (access.Resolve's Sees)
+// name it, as the read of a search record's hit decides it (search_records_read.go). Both versions
+// of an issue's subscribers ask it of the issue (projectOfIssue), and both versions of a comment
+// thread's followers ask it of the comment (projectOfComment).
+func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, missing error) bool {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
+		return false
+	}
+	project, _, err := resolve(r.Context(), s.deps.Store.Pool, r)
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
+		return false
+	}
+	if project == "" || !viewer.All && !slices.Contains(viewer.Sees, project) {
+		s.writeHandlerError(w, r, missing)
+		return false
+	}
+	return true
 }
 
 // callerViewer is the projects the caller of a request a gate already admitted may read now

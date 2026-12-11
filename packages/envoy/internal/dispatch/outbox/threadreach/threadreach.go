@@ -1,10 +1,14 @@
 // Package threadreach holds the statements that read whom a person's later reply in a comment
 // thread reaches by the thread itself: the sessions that wrote in it, the sessions its document
 // credits and the sessions that follow it (RecipientsQuery), less the sessions whose leave of it
-// stands (LeavesQuery), and the bound every walk of a thread stops at (MaxDepth). The outbox runs
-// them to deliver a reply (internal/dispatch/outbox), and the API runs them to list a thread's
-// followers (GET /api/v1/comments/{id}/followers, internal/dispatch/api), so the list names what a
-// reply reaches. It imports neither package: the outbox's tests import the API.
+// stands (LeavesQuery), and the bound every walk of a thread stops at (MaxDepth). It also holds
+// the rule by which a person's comment in any thread of an issue reaches the sessions the issue's
+// spec credits, while the issue has no route and no session claimant (ReachesSpecCredits, over
+// the claimant IssueSessionClaimantSQL reads), and the statement that reads those sessions
+// (PrimaryDocumentAuthorsQuery). The outbox runs them to deliver a reply
+// (internal/dispatch/outbox), and the API runs them to list a thread's followers (GET
+// /api/v1/comments/{id}/followers, internal/dispatch/api), so the list names what a reply reaches
+// by these rules. It imports neither package: the outbox's tests import the API.
 package threadreach
 
 // MaxDepth bounds every walk along comments.reply_to, up to a thread's root and down from it, so a
@@ -12,16 +16,23 @@ package threadreach
 // spinning the recursive query.
 const MaxDepth = 32
 
-// How a session follows a thread, as RecipientsQuery's third column names it.
+// How a session follows a thread: RecipientsQuery's third column names the first three, and the
+// API names HowSpec for a row of PrimaryDocumentAuthorsQuery that no row of RecipientsQuery names.
 const (
 	// HowExplicit is a session whose recorded follow of the thread names it
 	// (comment_thread_follows.follows, the PUT of /api/v1/comments/{id}/followers/{session_id}),
-	// whether or not it also wrote there or the thread's document credits it.
+	// whether or not it also wrote there, the thread's document credits it or the issue's spec
+	// credits it.
 	HowExplicit = "explicit"
 	// HowWriter is a session that wrote a comment in the thread and recorded no follow of it.
 	HowWriter = "writer"
 	// HowDocument is a session the thread's document credits alone.
 	HowDocument = "document"
+	// HowSpec is a session the primary document (the spec) of the comment's issue credits and
+	// that none of the three above names (PrimaryDocumentAuthorsQuery). It is listed only while
+	// that issue has no route and no session claimant (ReachesSpecCredits), since delivery
+	// reaches it only then.
+	HowSpec = "spec"
 )
 
 // DocumentCreditsSQL is the body of a CTE that lists, for each row of a relation
@@ -32,8 +43,8 @@ const (
 // credits no one. A version's authors are a JSON array, or JSON null where a writer encoded a nil
 // list, which every Go reader of the column decodes as no authors; the CTE reads null the same way
 // rather than failing on jsonb_array_elements' refusal of a scalar. Every read of a document's
-// credits reads it (RecipientsQuery, and the outbox's reads of a document's and of an issue's
-// primary document's credits), so a document credits the same sessions for each.
+// credits reads it (RecipientsQuery, PrimaryDocumentAuthorsQuery, and the outbox's read of a
+// document's credits), so a document credits the same sessions for each.
 const DocumentCreditsSQL = `
 	select d.key, a.created_by as author, array[1, 0, 0]::bigint[] as rank
 	from documents d
@@ -184,4 +195,42 @@ const LeavesQuery = `
 		  and c.created_at > l.since
 	)
 	order by 1, 2
+`
+
+// IssueSessionClaimantSQL is the id of the session that holds the claim of the issue aliased i,
+// or the empty string where none does: an issue nobody claims, or one a person claims, since a
+// person has no Envoy topic. The outbox's batch read takes each event's claimant from it
+// (readBatchSQL), and the API reads the claim of a comment's issue through it to list the
+// thread's followers, so both decide ReachesSpecCredits over one reading of the claim.
+const IssueSessionClaimantSQL = `coalesce(case when i.claimed_by ->> 'kind' = 'session' then i.claimed_by ->> 'id' end, '')`
+
+// ReachesSpecCredits reports whether a person's comment on an issue reaches the sessions the
+// issue's primary document credits (PrimaryDocumentAuthorsQuery), given the issue's route and its
+// session claimant (IssueSessionClaimantSQL): only where the issue has neither, since the holder
+// of either hears the comment in their place. The outbox asks it of each comment event
+// (takesPrimaryAuthors), and the API asks it of the comment whose thread's followers it lists.
+func ReachesSpecCredits(route *string, claimant string) bool {
+	return claimant == "" && (route == nil || *route == "")
+}
+
+// PrimaryDocumentAuthorsQuery reads the sessions the primary document (the spec) of each issue of
+// $1 (a text[] of issue keys) credits (DocumentCreditsSQL). Each row is the issue's key and a
+// session's id: the document's creator first, then each version's authors, each once. People, and
+// session credits with no id, are left out (SessionCreditSQL). The documents are the issues'
+// primary artifacts (artifacts.is_primary, one per issue at most), so an issue with no primary
+// document has no row. The outbox runs it for the issues of a batch whose comments
+// ReachesSpecCredits admits (loadPrimaryDocumentAuthors), and the API for the issue of a comment
+// whose thread's followers it lists (HowSpec).
+const PrimaryDocumentAuthorsQuery = `
+	with documents as (
+		select issue_key as key, id as artifact_id
+		from artifacts
+		where issue_key = any($1::text[]) and is_primary
+	),
+	credited as (` + DocumentCreditsSQL + `)
+	select key, author->>'id'
+	from credited
+	where ` + SessionCreditSQL + `
+	group by key, author->>'id'
+	order by key, min(rank)
 `

@@ -1,11 +1,12 @@
 {
   "properties": {
     "how": {
-      "description": "Why the thread reaches the session: explicit, it followed the thread (PUT /api/v1/comments/{id}/followers/{session_id}); writer, it wrote a comment in the thread; document, the thread's document credits it and nothing else names it.",
+      "description": "Why the thread reaches the session: explicit, it followed the thread (PUT /api/v1/comments/{id}/followers/{session_id}); writer, it wrote a comment in the thread; document, the thread's document credits it and nothing else names it; spec, the spec of the comment's issue credits it and nothing else names it, listed only while that issue has no route and no session claimant.",
       "enum": [
         "explicit",
         "writer",
-        "document"
+        "document",
+        "spec"
       ],
       "type": "string"
     },

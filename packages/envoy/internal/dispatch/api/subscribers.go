@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"sort"
@@ -101,34 +100,13 @@ func exactTopics(topics []string, base string) []string {
 
 // listIssueSubscribers answers GET /api/v1/issues/{key}/subscribers: any credential that reads the
 // issue's project, an agent's that holds no person scope among them; an issue of a project the
-// caller does not read answers 404 NOT_FOUND, as one that does not exist (readableIssue).
+// caller does not read answers 404 NOT_FOUND, as one that does not exist (readsProjectOf).
 func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.readableIssue(w, r, key, errorf(apicode.NotFound, "no issue %s", key)) {
+	if !s.readsProjectOf(w, r, s.projectOfIssue, errorf(apicode.NotFound, "no issue %s", key)) {
 		return
 	}
 	s.writeSubscribers(w, r, issueSubscriberBase(key))
-}
-
-// readableIssue answers whether the issue key names exists and the caller of r reads its project
-// (issueProject, viewerReadsProject), and where either fails writes missing: an issue of a project
-// the caller does not read answers exactly as one that does not exist. Both versions of an issue's
-// subscribers ask it, each with its own not-found.
-func (s *server) readableIssue(w http.ResponseWriter, r *http.Request, key string, missing error) bool {
-	_, viewer, ok := s.actingViewer(w, r)
-	if !ok {
-		return false
-	}
-	project, _, err := issueProject(r.Context(), s.deps.Store.Pool, key)
-	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the project of issue %s: %w", key, err))
-		return false
-	}
-	if project != "" && viewerReadsProject(viewer, project) {
-		return true
-	}
-	s.writeHandlerError(w, r, missing)
-	return false
 }
 
 func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request) {

@@ -1,17 +1,20 @@
 kind: Added
 body: |-
   `GET /api/v1/comments/{id}/followers` and `GET /api/v2/comments/{id}/followers` list the
-  sessions a person's later reply in a comment's thread reaches by the thread itself: each session
-  that followed it (`how: explicit`), wrote a comment in it (`how: writer`) or wrote its document
-  (`how: document`), less each session whose leave of it stands. Each entry carries the session's
-  id and the newest title it stamped, empty where it stamped none, in the order the outbox reads
-  them; `{id}` is any comment of the thread. Any credential that can read the comment's project may
-  call it, an agent's token with no `person` scope included; a comment of a project the caller
-  cannot read answers `404 COMMENT_NOT_FOUND`, as a comment that does not exist does. A comment in
-  an ask's thread answers `409 ASK_THREAD`, which `/api/v2` now answers too, and a thread that
-  reaches no first comment `409 THREAD_ROOTLESS` (`INVALID_COMMENT` under `/api/v1`). The outbox
-  and the route read the thread through the same statements, now in
-  `internal/dispatch/outbox/threadreach`.
+  sessions a person's later reply in a comment's thread reaches, in four ways: each session that
+  followed the thread (`how: explicit`), wrote a comment in it (`how: writer`) or wrote its
+  document (`how: document`), and, while the comment's issue has no route and no session claimant,
+  each session that wrote the issue's spec (`how: spec`), less each session whose leave of the
+  thread stands. Each session is listed once, under the first of these ways that names it. Each
+  entry carries the session's id and the newest title it stamped, empty where it stamped none, in
+  the order the outbox reads them, the spec's sessions last; `{id}` is any comment of the thread.
+  Any credential that can read the comment's project may call it, an agent's token with no
+  `person` scope included; a comment of a project the caller cannot read answers
+  `404 COMMENT_NOT_FOUND`, as a comment that does not exist does. A comment in an ask's thread
+  answers `409 ASK_THREAD`, which `/api/v2` now answers too, and a thread that reaches no first
+  comment `409 THREAD_ROOTLESS` (`INVALID_COMMENT` under `/api/v1`). The outbox and the route read
+  the thread and the issue's spec through the same statements, and decide whether the spec's
+  sessions are reached by one rule, now in `internal/dispatch/outbox/threadreach`.
 time: 2026-12-11T17:46:16Z
 custom:
     Issue: comment-thread-followers-read

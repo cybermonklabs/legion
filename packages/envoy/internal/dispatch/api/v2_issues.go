@@ -1138,10 +1138,10 @@ func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 
 // listIssueSubscribersV2 answers GET /api/v2/issues/{key}/subscribers: one page of the sessions GET
 // /api/v1/issues/{key}/subscribers lists (subscribersOf), the issue held to exist and to be of a
-// project the caller reads first (readableIssue), either failing 404 ISSUE_NOT_FOUND.
+// project the caller reads first (readsProjectOf), either failing 404 ISSUE_NOT_FOUND.
 func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.readableIssue(w, r, key, errorf(apicode.IssueNotFound, "no issue %s", key)) {
+	if !s.readsProjectOf(w, r, s.projectOfIssue, errorf(apicode.IssueNotFound, "no issue %s", key)) {
 		return
 	}
 	subscribers, ok := s.subscribersOf(w, r, issueSubscriberBase(key))
