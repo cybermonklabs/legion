@@ -27,14 +27,14 @@ import (
 // of the package, and the orphans of the machine's other processes would never reach it.
 const helperEnv = "LEGION_SUBREAPER_TEST_HELPER"
 
-// helperBoundEnv carries R/2 in Go's duration form, where R is testwait.Remaining(t) in
-// helperCommand. runHelper reads it once and makes a monotonic wait-allocation deadline.
-// h.share() allocates half the time remaining to that deadline to each explicit wait only.
-// It does not bound the helper's whole runtime or guarantee completion by R/2.
+// helperBoundEnv carries, in Go's duration form, the helper's wait-allocation horizon: half of
+// testwait.Remaining(t) when helperCommand starts it. A helper runs from TestMain, where no t reads
+// the test binary's deadline, so its test hands the horizon down here. Each explicit wait takes
+// h.share() of what is left of it; the horizon bounds those waits, not the helper's whole run.
 // Diagnostics reach the parent before its context kills the helper only if work outside those
 // shares leaves enough time: startup, guarded's cmd.Wait, together's twenty rounds and foreground
 // sleeps, noSpin's one-second sleep, polling/scheduling overrun, printing and exit all reduce
-// the nominal R/2 headroom. A missing, invalid or non-positive duration is refused at once.
+// that headroom. A missing, invalid or non-positive duration is refused at once.
 const helperBoundEnv = "LEGION_SUBREAPER_TEST_HELPER_BOUND"
 
 // helperDirEnv names the parent-owned directory in which the helper writes its release file.
@@ -92,8 +92,8 @@ func runHelper(helper string) int {
 		err = fmt.Errorf("no helper case %q", helper)
 	}
 	if h.delay != nil {
-		// Release the reaper before it is stopped: on an error path together and orphan return
-		// without releasing it, and a reaper parked in record on the delay would make h.stop hang.
+		// An error can return while record is parked. Release it first so the underlying
+		// stop can join the reaper instead of exhausting the wrapper's wait share.
 		h.delay.done()
 	}
 	if h.stop != nil {
@@ -247,10 +247,9 @@ func (h *helperRun) counts(pid int) (passes, reapedPID int) {
 
 // serve starts the guard's reaper, printing each line it logs, and gives h the reaper's stop with
 // its entry and its return noted. A stop entered while the reaper is parked in its record cannot
-// return, so the noted stop takes h.share() of the remaining wait-allocation deadline. It notes
-// "stop-hung" if that wait's last read found no return. The helper can still print its lines and
-// exit with the reaper left parked, provided work outside the explicit waits leaves time before
-// the parent context kills it.
+// return, so the noted stop waits h.share() for it and notes "stop-hung" if it sees no return
+// within that share. The helper can still print its lines and exit with the reaper left parked,
+// provided work outside the explicit waits leaves time before the parent context kills it.
 func (h *helperRun) serve() error {
 	stop, err := h.guard.Serve(func(format string, args ...any) { fmt.Printf("reaper-log="+format+"\n", args...) })
 	if err != nil {
@@ -387,11 +386,9 @@ func (h *helperRun) together(delay *recordDelay, injectError bool) error {
 				return fmt.Errorf("round %d: the reaper did not enter its record within its share of the wait-allocation deadline %s; last read: record not entered", round, h.deadline.Format(time.RFC3339Nano))
 			}
 			if injectError {
-				// The reaper is parked in record on the delay's release. This returns the error
-				// path's own way (without delay.done()), so the control proves runHelper releases
-				// the delay before it stops the reaper; otherwise stop would hang and this error
-				// line would never be printed. The error is a step of the release order that
-				// TestAHelperErrorWithTheReaperParkedReachesTheTest reads (helperRun.events).
+				// Deliberately return while record is parked to exercise runHelper's error-path
+				// release. Stopping before that release records stop-hung, which the
+				// release-order assertion rejects even when the error line reaches the test.
 				h.note("error")
 				return fmt.Errorf("round %d: a forced helper error while the reaper is parked in its record", round)
 			}
@@ -640,13 +637,12 @@ func helperCommand(t *testing.T, name string) (*exec.Cmd, context.Context) {
 }
 
 // runCase runs the test binary as the helper of name and answers its `key=value` lines and its
-// whole output for a failure's message. helperCommand gives explicit waits R/2 through
-// helperBoundEnv; h.share() allocates half the remaining wait-allocation deadline to each wait,
-// not to the whole helper runtime. Diagnostics precede the parent's testwait.Context kill only
-// when work outside those shares leaves enough time: startup, guarded's cmd.Wait, together's
-// twenty rounds and foreground sleeps, noSpin's one-second sleep, polling/scheduling overrun,
-// printing and exit. Those costs reduce the nominal R/2 headroom; the shares do not guarantee
-// completion by R/2.
+// whole output for a failure's message. helperCommand hands the helper half of
+// testwait.Remaining(t) as its wait-allocation horizon (helperBoundEnv), which bounds its explicit
+// waits, not its whole run. Diagnostics precede the parent's testwait.Context kill only when work
+// outside those shares leaves enough time: startup, guarded's cmd.Wait, together's twenty rounds
+// and foreground sleeps, noSpin's one-second sleep, polling/scheduling overrun, printing and exit.
+// Those costs reduce the horizon's headroom; the shares do not guarantee completion within it.
 func runCase(t *testing.T, name string) (map[string]string, string) {
 	t.Helper()
 	helper, _ := helperCommand(t, name)
@@ -712,15 +708,15 @@ func TestAGuardedChildAndAnOrphanEndingTogetherAreEachReapedOnce(t *testing.T) {
 //
 // The verdict is the order in which the helper's steps happened (release-order), never how long
 // they took: the reaper parked in its record, together returned its forced error, the delay let
-// the reaper go, the stop was entered, and the stop returned. A machine that holds the helper back
-// at any of these steps changes no order. A missing release, or a stop entered first, shows as a
-// stop with no release before it. h.share() allocates half the remaining wait-allocation deadline
-// to explicit waits only; if stop has not returned at its share's last read, the helper notes
-// stop-hung. Diagnostics precede the parent's testwait.Context kill only when work outside those
-// shares leaves enough time: startup, guarded's cmd.Wait, together's twenty rounds and foreground
-// sleeps, noSpin's one-second sleep, polling/scheduling overrun, printing and exit. Those costs
-// reduce the nominal R/2 headroom. The shares neither bound the whole helper runtime nor
-// guarantee completion by R/2; the parent's context supplies the outer deadline when it has one.
+// the reaper go, the stop was entered, and the stop returned. A missing release, or a stop entered
+// first, shows as a stop with no release before it. Each explicit wait takes h.share() of the
+// helper's wait-allocation horizon (helperBoundEnv); if the stop's wait sees no return within its
+// share, the helper notes stop-hung. Diagnostics precede the parent's testwait.Context kill only
+// when work outside those shares leaves enough time: startup, guarded's cmd.Wait, together's
+// twenty rounds and foreground sleeps, noSpin's one-second sleep, polling/scheduling overrun,
+// printing and exit. Those costs reduce the horizon's headroom. The shares neither bound the whole
+// helper runtime nor guarantee completion within the horizon; the parent's context supplies the
+// outer deadline when it has one.
 func TestAHelperErrorWithTheReaperParkedReachesTheTest(t *testing.T) {
 	helper, ctx := helperCommand(t, "together-delayed-error")
 	out, err := helper.CombinedOutput()
