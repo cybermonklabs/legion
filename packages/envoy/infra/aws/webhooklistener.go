@@ -187,12 +187,9 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 	if args.SecurityGroupId != nil {
 		taskGroup = args.SecurityGroupId.ToStringOutput()
 	} else {
-		var vpcCidr pulumi.StringInput
-		if network.made != nil || args.IngressFromVpcCidr {
-			vpcCidr = network.cidrOf(ctx, invoke)
-		}
 		taskGroup, groupRules, err = newTaskSecurityGroup(ctx, name, "The listener task of "+name, network.vpcId, taskIngress{
-			ports: []int{rendering.ListenerPort}, vpcCidr: vpcCidr, cidrBlocks: args.IngressCidrBlocks, clients: args.Clients,
+			ports: []int{rendering.ListenerPort}, vpcCidr: network.ingressVpcCidr(ctx, invoke, args.IngressFromVpcCidr),
+			cidrBlocks: args.IngressCidrBlocks, clients: args.Clients,
 		}, tags, child)
 		if err != nil {
 			return nil, err

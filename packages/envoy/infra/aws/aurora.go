@@ -61,22 +61,13 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 		policy := ids.ApplyT(func(value any) string {
 			id := value.(brokerIDs)
 			via := core.Object{{Key: "kms:CallerAccount", Value: id.account}, {Key: "kms:ViaService", Value: "secretsmanager." + id.region + ".amazonaws.com"}}
-			grant := func(sid string, principal core.Object, actions []string, condition core.Object) core.Object {
-				return core.Object{{Key: "Sid", Value: sid}, {Key: "Effect", Value: "Allow"}, {Key: "Principal", Value: principal},
-					{Key: "Action", Value: actions}, {Key: "Resource", Value: "*"}, {Key: "Condition", Value: condition}}
-			}
 			rotation := id.rdsRotation()
-			grants := []core.Object{
-				grant("BootstrapDecryptViaSecretsManager", core.Object{{Key: "AWS", Value: "arn:aws:iam::" + id.account + ":root"}}, []string{"kms:Decrypt", "kms:DescribeKey"},
-					append(core.Object{{Key: "StringEquals", Value: via}}, arnCondition("ArnLike", readers(id))...)),
-				grant("SecretsManagerServiceUse", core.Object{{Key: "Service", Value: "secretsmanager.amazonaws.com"}},
-					[]string{"kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:DescribeKey", "kms:CreateGrant"},
-					core.Object{{Key: "StringEquals", Value: via}}),
-				grant("RdsManagedSecretRotation", everyone(), []string{"kms:Decrypt", "kms:GenerateDataKey*"},
-					append(core.Object{{Key: "StringEquals", Value: via}, {Key: "StringLike", Value: core.Object{
-						{Key: "kms:EncryptionContext:SecretARN", Value: "arn:aws:secretsmanager:" + id.region + ":" + id.account + ":secret:rds!cluster-*"},
-					}}}, arnCondition("ArnLike", rotation)...)),
-			}
+			grants := append([]core.Object{{
+				{Key: "Sid", Value: "BootstrapDecryptViaSecretsManager"}, {Key: "Effect", Value: "Allow"},
+				{Key: "Principal", Value: core.Object{{Key: "AWS", Value: "arn:aws:iam::" + id.account + ":root"}}},
+				{Key: "Action", Value: []string{"kms:Decrypt", "kms:DescribeKey"}}, {Key: "Resource", Value: "*"},
+				{Key: "Condition", Value: append(core.Object{{Key: "StringEquals", Value: via}}, arnCondition("ArnLike", readers(id))...)},
+			}}, managedSecretGrants(id)...)
 			return keyPolicy(id, s.base+"-database-master-key-policy", grants, append(readers(id), rotation...), nil, "")
 		}).(pulumi.StringOutput)
 		window := 30

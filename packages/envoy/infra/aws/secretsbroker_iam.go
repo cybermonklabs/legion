@@ -180,6 +180,30 @@ func keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees, me
 		core.PyJSONOptions{EnsureASCII: true})
 }
 
+// managedSecretGrants are the grants every key of an RDS-managed master secret carries beside its
+// readers: Secrets Manager uses the key for itself, and RDS rotates the secret under it.
+func managedSecretGrants(id brokerIDs) []core.Object {
+	inAccount := func() core.Object {
+		return core.Object{{Key: "kms:CallerAccount", Value: id.account}, {Key: "kms:ViaService", Value: "secretsmanager." + id.region + ".amazonaws.com"}}
+	}
+	return []core.Object{
+		{
+			{Key: "Sid", Value: "SecretsManagerServiceUse"}, {Key: "Effect", Value: "Allow"},
+			{Key: "Principal", Value: core.Object{{Key: "Service", Value: "secretsmanager.amazonaws.com"}}},
+			{Key: "Action", Value: []string{"kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:DescribeKey", "kms:CreateGrant"}},
+			{Key: "Resource", Value: "*"}, {Key: "Condition", Value: core.Object{{Key: "StringEquals", Value: inAccount()}}},
+		},
+		{
+			{Key: "Sid", Value: "RdsManagedSecretRotation"}, {Key: "Effect", Value: "Allow"}, {Key: "Principal", Value: everyone()},
+			{Key: "Action", Value: []string{"kms:Decrypt", "kms:GenerateDataKey*"}}, {Key: "Resource", Value: "*"},
+			{Key: "Condition", Value: append(core.Object{
+				{Key: "StringEquals", Value: inAccount()},
+				{Key: "StringLike", Value: core.Object{{Key: "kms:EncryptionContext:SecretARN", Value: "arn:aws:secretsmanager:" + id.region + ":" + id.account + ":secret:rds!cluster-*"}}},
+			}, arnCondition("ArnLike", id.rdsRotation())...)},
+		},
+	}
+}
+
 // agentSecretsKeyPolicy is the agent secrets' key: the broker's task role and the bootstrap's
 // execution role decrypt through Secrets Manager, Secrets Manager uses it for itself, RDS rotates
 // the managed master secret under it, and keyUserRoleArns, while tagged, create and update agent
@@ -195,20 +219,10 @@ func (b *brokerBuild) agentSecretsKeyPolicy(id brokerIDs) string {
 			{Key: "Action", Value: action}, {Key: "Resource", Value: "*"}, {Key: "Condition", Value: condition}}
 	}
 	rds := id.rdsRotation()
-	grants := []core.Object{
+	grants := append([]core.Object{
 		allowAll("BrokerDecryptViaSecretsManager", []string{"kms:Decrypt", "kms:DescribeKey"},
 			append(core.Object{{Key: "StringEquals", Value: inAccount()}}, arnCondition("ArnLike", readers)...)),
-		{
-			{Key: "Sid", Value: "SecretsManagerServiceUse"}, {Key: "Effect", Value: "Allow"},
-			{Key: "Principal", Value: core.Object{{Key: "Service", Value: "secretsmanager.amazonaws.com"}}},
-			{Key: "Action", Value: []string{"kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:DescribeKey", "kms:CreateGrant"}},
-			{Key: "Resource", Value: "*"}, {Key: "Condition", Value: core.Object{{Key: "StringEquals", Value: inAccount()}}},
-		},
-		allowAll("RdsManagedSecretRotation", []string{"kms:Decrypt", "kms:GenerateDataKey*"}, append(core.Object{
-			{Key: "StringEquals", Value: inAccount()},
-			{Key: "StringLike", Value: core.Object{{Key: "kms:EncryptionContext:SecretARN", Value: "arn:aws:secretsmanager:" + id.region + ":" + id.account + ":secret:rds!cluster-*"}}},
-		}, arnCondition("ArnLike", rds)...)),
-	}
+	}, managedSecretGrants(id)...)
 	users := b.args.KeyUserRoleArns
 	if len(users) > 0 {
 		tag := core.Field{Key: "aws:PrincipalTag/" + b.s.accessTag.Key, Value: b.s.accessTag.Value}

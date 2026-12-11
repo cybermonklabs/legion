@@ -201,12 +201,9 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	if args.SecurityGroupId != nil {
 		taskGroup = args.SecurityGroupId.ToStringOutput()
 	} else {
-		var vpcCidr pulumi.StringInput
-		if network.made != nil || args.IngressFromVpcCidr {
-			vpcCidr = network.cidrOf(ctx, invoke)
-		}
 		taskGroup, groupRules, err = newTaskSecurityGroup(ctx, name, "The NATS task of "+name, network.vpcId, taskIngress{
-			ports: []int{rendering.NatsClientPort}, vpcCidr: vpcCidr, cidrBlocks: args.IngressCidrBlocks, clients: args.Clients,
+			ports: []int{rendering.NatsClientPort}, vpcCidr: network.ingressVpcCidr(ctx, invoke, args.IngressFromVpcCidr),
+			cidrBlocks: args.IngressCidrBlocks, clients: args.Clients,
 		}, tags(name), child)
 		if err != nil {
 			return nil, err
