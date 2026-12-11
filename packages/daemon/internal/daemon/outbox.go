@@ -1348,7 +1348,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.PullRequestBranchRead:
 		return r.pullRequestBranchRead(ctx, row, value)
 	case record.CloseRead:
-		return r.closeRead(ctx, row, value)
+		return r.closeRead(ctx, row)
 	case record.CloseWaitPublish:
 		return r.closeWaitPublish(ctx, row, value)
 	case record.MergeRead:

@@ -1623,13 +1623,15 @@ func (f MergeQueueReadDone) namedIssue() (string, bool) { return f.Issue, true }
 
 // CloseChecksRead is the outbox's read of Dispatch's states for the close of Issue
 // (record.CloseRead), carried back as a fact: never decoded from an event. Generation is the
-// generation the read was queued for, and ReadAt the moment its row began its first Dispatch call,
-// so a read in flight across an entry into verifying is not taken as a read after it. Answer is
-// what Dispatch answered, in the layout the close's stored read keeps (record.CheckReadAnswer): the
-// results, the results at the newest merge's final head where the close needs them, the issue's
-// children, and the Verification document's approval. It is nil where the read failed, and Failure
-// then says why. The workflow stores it as the issue's newest read (record.CheckRead) and judges
-// the close on it.
+// generation of the issue snapshot captured before the first Dispatch call, after any merge
+// metadata completion. An open next change counts passes toward resolving a production reason
+// only from its own generation (workflow's productionChecksPass). ReadAt is when that call began,
+// so a read in flight across an entry into verifying is not taken as one after that entry.
+// Answer is what Dispatch answered, in the layout the close's stored read keeps
+// (record.CheckReadAnswer): the results, the results at the newest merge's final head where the
+// close needs them, the issue's children, and the Verification document's approval. It is nil where
+// the read failed, and Failure then says why. The workflow stores it as the issue's newest read
+// (record.CheckRead) and judges the close on it.
 type CloseChecksRead struct {
 	Issue      string
 	Generation uint64
