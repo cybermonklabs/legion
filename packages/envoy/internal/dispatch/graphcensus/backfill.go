@@ -33,6 +33,11 @@ var backfillActor = model.Actor{Kind: "system", ID: "dispatch-backfill-graph-sto
 // KindBackfill is what the run did for one kind.
 type KindBackfill struct {
 	Kind string
+	// ReadAt is when the object pass began its last read of the rows it owes, and ReadRows how
+	// many rows the object pass's or the asks pass's reads answered. ReadAt is zero for every
+	// other pass, and ReadRows for every pass but those two.
+	ReadAt   time.Time
+	ReadRows int64
 	// Rows is how many projection rows it gave a node, Nodes and Tuples how many of each it
 	// wrote, and Skipped how many rows it could not do and left as they were.
 	Rows, Nodes, Tuples, Skipped int64

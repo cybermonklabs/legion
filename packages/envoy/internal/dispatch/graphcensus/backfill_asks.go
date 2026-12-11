@@ -145,6 +145,7 @@ func backfillAsks(ctx context.Context, database *store.Store) (KindBackfill, err
 		if err != nil {
 			return done, fmt.Errorf("read the asks naming no node: %w", err)
 		}
+		done.ReadRows += int64(len(batch))
 		if len(batch) == 0 {
 			break
 		}
@@ -422,6 +423,12 @@ var askPasses = []func(context.Context, *store.Store) (KindBackfill, error){back
 type AsksBackfill struct {
 	Kinds []KindBackfill
 	Moved error
+	// AsksReadAt is when the object pass began its read of the ask rows with no node, zero
+	// where the run stopped before that kind. AsksFound is how many ask rows that read and the
+	// asks pass's read answered, a row the object pass leaves (writableRows) among them. A
+	// process reads them to say whether a run read an ask another build wrote.
+	AsksReadAt time.Time
+	AsksFound  int64
 }
 
 // BackfillAsks is the boot step's first phase (docs' decision step): the object nodes of every
@@ -438,6 +445,12 @@ type AsksBackfill struct {
 func BackfillAsks(ctx context.Context, database *store.Store) (AsksBackfill, error) {
 	objects, err := backfillObjectNodes(ctx, database)
 	done := AsksBackfill{Kinds: objects}
+	for _, kind := range objects {
+		if kind.Kind == graphstore.KindAsk {
+			done.AsksReadAt, done.AsksFound = kind.ReadAt, kind.ReadRows
+			break
+		}
+	}
 	switch {
 	case onlyProjectMoved(err):
 		done.Moved = err
@@ -447,6 +460,7 @@ func BackfillAsks(ctx context.Context, database *store.Store) (AsksBackfill, err
 	for _, write := range askPasses {
 		report, err := write(ctx, database)
 		done.Kinds = append(done.Kinds, report)
+		done.AsksFound += report.ReadRows
 		if err != nil {
 			return done, err
 		}

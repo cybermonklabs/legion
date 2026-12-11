@@ -106,6 +106,18 @@ type DecisionStep struct {
 	// line names it (backfill). Run's goroutine alone writes it, and reads it through the Tick it
 	// calls; Boot, which reads it as zero, runs before Run starts. So it needs no lock.
 	tickStarted time.Time
+	// asksChecked is whether the tick ran probe's graphcensus.AsksOwed check, asksReadAt when
+	// it began its last read of the asks owed, and asksOwed whether that read found an ask row:
+	// where the tick ran phase 1, the object pass's read of the ask rows with no node
+	// (graphcensus.AsksBackfill.AsksReadAt) and whether it or the asks pass read an ask row
+	// (AsksFound > 0); where it did not, the probe's graphcensus.AsksOwed read and its answer.
+	// Probe sets all three together, and Run reads them only where asksChecked, after the Tick
+	// it calls. Before calling backfill, Tick clears asksReadAt and asksOwed, so a backfill that
+	// returns before the ask read leaves asksReadAt zero. Boot and RunByHand also write
+	// asksReadAt and asksOwed through backfill, never beside Run. So they need no lock.
+	asksChecked bool
+	asksReadAt  time.Time
+	asksOwed    bool
 	// catchUpOwed is whether phase 2 owes a pass on a tick that finds the fleet one build: true
 	// until the first such tick runs it, and again after any tick that finds another build live or
 	// on which an ask failed.
@@ -395,6 +407,7 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 	// count reads: the next tick counts again.
 	s.recount = true
 	if work.backfill {
+		s.asksReadAt, s.asksOwed = time.Time{}, false
 		if err := s.backfill(ctx); err != nil {
 			s.log().Error("dispatch: decisions step backfill; the next tick tries again", "error", err)
 		}
@@ -455,13 +468,20 @@ func (s *DecisionStep) UseDocuments(documents *Service) {
 // Run ticks at once and then every interval (BlockIndexReconcileInterval) until ctx ends. It never
 // stops for want of work: a process of another build can go live after a tick found none, and the
 // next tick catches up what it writes. A tick that fails is logged and tried again at the next one.
-// Each tick notes when it started (tickStarted), which phase 1's line names.
+// Each tick notes when it started (tickStarted), which phase 1's line names, and each tick that
+// read the asks owed logs when it read them.
 // kept for one release: decisions-step
 func (s *DecisionStep) Run(ctx context.Context) {
 	runEvery(ctx, s.interval, func(ctx context.Context) {
 		s.tickStarted = time.Now()
+		s.asksChecked = false
 		if err := s.Tick(ctx); err != nil && ctx.Err() == nil {
 			s.log().Warn("dispatch: decisions step tick; the next tick tries again", "error", err)
+		}
+		// Phase 1 logs a line only for rows it stated, so this line tells a reader that a
+		// tick read an ask another build wrote and left it.
+		if s.asksChecked {
+			s.log().Info("dispatch: decisions step read the asks owed", "tick_started", s.tickStarted, "asks_read_at", s.asksReadAt, "asks_owed", s.asksOwed)
 		}
 		s.tickStarted = time.Time{}
 	})
@@ -470,7 +490,7 @@ func (s *DecisionStep) Run(ctx context.Context) {
 // runEvery calls tick at once and then starts each later call interval after the previous call
 // started, or at once where that call ran longer, until ctx ends, which it reads after each call.
 // The wait counts from a call's start rather than its end so that a row written during a tick,
-// after the tick read it, is read by the next tick, which starts within one interval of the write.
+// after the tick read it, is read by the next tick.
 // kept for one release: decisions-step
 func runEvery(ctx context.Context, interval time.Duration, tick func(context.Context)) {
 	for {
@@ -520,9 +540,11 @@ func (s *DecisionStep) probe(ctx context.Context) (decisionStepWork, error) {
 	}
 	// kept for one release: catch-up
 	if s.backfillUnknown || s.catchUpOwed {
+		readAt := time.Now()
 		if work.backfill, err = graphcensus.AsksOwed(ctx, s.database); err != nil {
 			return decisionStepWork{}, err
 		}
+		s.asksChecked, s.asksReadAt, s.asksOwed = true, readAt, work.backfill
 		s.backfillUnknown = work.backfill || work.other
 	}
 	return work, nil
@@ -660,6 +682,7 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 // kept for one release: decisions-step
 func (s *DecisionStep) backfill(ctx context.Context) error {
 	done, err := graphcensus.BackfillAsks(ctx, s.database)
+	s.asksReadAt, s.asksOwed = done.AsksReadAt, done.AsksFound > 0
 	for _, kind := range done.Kinds {
 		if kind.Rows > 0 {
 			line := make([]any, 0, 10)

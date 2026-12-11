@@ -306,10 +306,12 @@ func writeObjectKind(ctx context.Context, database *store.Store, kind objectKind
 			left, err := writableRowLeft(ctx, database, kind, after)
 			return report, left, moved, err
 		}
+		report.ReadAt = time.Now()
 		nodes, err := readObjectNodes(ctx, database, kind.kind, kind.read, after, backfillBatch)
 		if err != nil {
 			return report, false, moved, err
 		}
+		report.ReadRows += int64(len(nodes))
 		if len(nodes) == 0 {
 			return report, false, moved, nil
 		}

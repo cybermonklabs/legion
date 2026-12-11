@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -140,21 +142,16 @@ const candidateTickApplication = "twobuild-candidate-tick"
 
 // An ask a process of the first-rollout build opens without its node after the step-on
 // candidate's first /readyz 200 is stated by the first candidate DecisionStep.Run tick whose
-// read of the asks owed follows the write. That tick starts no later than one tick interval
-// after the write, and every /readyz read answers 200 meanwhile. A tick may start before the
-// write and read after it. The test rejects backfill and tick failure lines: each tick reads
-// the asks owed while the earlier build is live and states every owed row, so with no failures
-// the stating tick is the first whose read follows the write. It logs both times from the
-// ask's write: when the node was written, and when the stating tick started, read from that
-// tick's line in the candidate's log (requireAskTick).
+// read of the asks owed follows the committed write, and every /readyz read answers 200
+// meanwhile. requireAskTick says how the candidate's log shows which tick that was.
 func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t *testing.T) {
 	b, old, issue := mixedDecisionPair(t)
 	b.b = b.launchCurrent(t, releaseDSN(t, b.databaseURL(t), "application_name", candidateTickApplication), nil)
 	waitReadyz(t, b.b)
 	ready := startLaneReadStream(t, b.b, "/readyz", 25*time.Millisecond)
 	ready.waitForAnswer(t)
-	ask := openEarlierAsk(t, old, issue)
-	requireAskTick(t, b, ask, true)
+	ask, answered := openEarlierAsk(t, old, issue)
+	requireAskTick(t, b, ask, answered)
 	ready.finish(t, 0)
 	requireReadyz(t, b.b.url(""), time.Second)
 }
@@ -169,7 +166,7 @@ func TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep(t *tes
 	reads.waitForAnswer(t)
 	unlock := holdServingRegistry(t, b.database)
 	b.b = b.launchCurrent(t, releaseDSN(t, b.databaseURL(t), "application_name", candidateTickApplication), nil)
-	ask := openEarlierAsk(t, old, issue)
+	ask, _ := openEarlierAsk(t, old, issue)
 	testwait.Eventually(t, "the candidate's registration waiting on the held registry", func() bool {
 		return migrateRead[bool](t, b.database, `select exists (select from pg_stat_activity
 			where datname = current_database() and application_name = $1
@@ -183,7 +180,7 @@ func TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep(t *tes
 	}
 	unlock()
 	waitReadyz(t, b.b)
-	requireAskTick(t, b, ask, false)
+	requireAskTick(t, b, ask, time.Time{})
 	reads.finish(t, 0)
 }
 
@@ -216,14 +213,15 @@ func mixedDecisionPair(t *testing.T) (*twoBuilds, *dispatchProcess, string) {
 	return b, old, issue
 }
 
-func openEarlierAsk(t *testing.T, old *dispatchProcess, issue string) string {
+func openEarlierAsk(t *testing.T, old *dispatchProcess, issue string) (string, time.Time) {
 	t.Helper()
 	body := old.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", `{"question":"When should this be stated?"}`, http.StatusCreated)
+	answered := time.Now()
 	var ask struct{ ID string }
 	if err := json.Unmarshal(body, &ask); err != nil || ask.ID == "" {
 		t.Fatalf("earlier build's create ask: %v: %s", err, body)
 	}
-	return ask.ID
+	return ask.ID, answered
 }
 
 func markedAsk(t *testing.T, db *store.Store, ask string) bool {
@@ -234,79 +232,139 @@ func markedAsk(t *testing.T, db *store.Store, ask string) bool {
 }
 
 // requireAskTick waits for the candidate's decisions tick to state ask on its node, and checks
-// that the candidate wrote the node. Where openedWhileReady, the ask was written after the
-// step-on candidate's first /readyz 200. Its stating tick must start no later than one tick
-// interval after the write; a tick that started before the write can read the asks owed after
-// it and state the ask. The candidate must log no backfill or tick failure: each tick reads
-// the asks owed while the earlier build is live and states every owed row, so no failure means
-// the stating tick is the first whose read follows the write. Both times from the ask's write
-// are logged: when the node was written, read from the database, and when the stating tick
-// started, read from tick_started in its backfill line. The database and the candidate run
-// on one host, so both times use one clock. The wait allows two intervals, so both times are
-// logged before the check of one interval fails.
-func requireAskTick(t *testing.T, b *twoBuilds, ask string, openedWhileReady bool) {
+// that the candidate wrote the node. Where answered is set, it is when the earlier build's 201
+// for ask came back, after the step-on candidate's first /readyz 200. Each tick logs when it read
+// the asks owed and whether it found one owed. The insert's trigger time (opened) and answered
+// bracket the commit. The stating tick must read an ask owed, and no earlier tick may read
+// after answered, or after opened and find an ask owed, and leave it. The stating tick must
+// start no later than one tick interval after answered. The database, candidate and test share
+// one host clock. The wait allows two intervals, so the node write and tick start times are
+// logged before the check of one interval fails. A backfill or tick failure while the ask was
+// owed is a defect of its own.
+func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) {
 	t.Helper()
 	if migrateRead[bool](t, b.database, `select marked from twobuild_harness.ask_writes where ask_id = $1 and action = 'INSERT'`, ask) {
 		t.Fatalf("earlier build opened ask %s with its node already marked", ask)
 	}
 	const backfill = `msg="dispatch: decisions step stated rows written before this release on the store" kind=asks rows=1 `
 	testwait.WithinPolling(t, 2*docs.BlockIndexReconcileInterval, 25*time.Millisecond, "the candidate's decisions tick to state ask "+ask, func() bool {
-		return markedAsk(t, b.database, ask) && strings.Contains(b.b.Output.String(), backfill)
+		for range completeLines(b.b.Output.String(), backfill) {
+			return markedAsk(t, b.database, ask)
+		}
+		return false
 	})
 	if writer := migrateRead[string](t, b.database, `select writer from twobuild_harness.ask_writes where ask_id = $1 and action = 'UPDATE'`, ask); writer != candidateTickApplication {
 		t.Fatalf("ask %s was stated by %q, want %q", ask, writer, candidateTickApplication)
 	}
-	if openedWhileReady {
+	if !answered.IsZero() {
 		opened := migrateRead[time.Time](t, b.database, `select written_at from twobuild_harness.ask_writes where ask_id = $1 and action = 'INSERT'`, ask)
 		ms := migrateRead[float64](t, b.database, `select extract(epoch from (u.written_at - i.written_at))::float8 * 1000
 			from twobuild_harness.ask_writes i join twobuild_harness.ask_writes u using (ask_id)
 			where i.ask_id = $1 and i.action = 'INSERT' and u.action = 'UPDATE'`, ask)
 		t.Logf("ask %s was stated %.1f ms after the earlier build opened it", ask, ms)
-		started := statingTickStarted(t, b.b.Output.String(), backfill, ask, opened.Add(-docs.BlockIndexReconcileInterval))
+		started := requireStatingTick(t, b.b.Output.String(), backfill, ask)
 		t.Logf("the tick that stated ask %s started %.1f ms after the earlier build opened it", ask, float64(started.Sub(opened).Microseconds())/1000)
-		if started.Sub(opened) > docs.BlockIndexReconcileInterval {
-			t.Errorf("the tick that stated ask %s started %s after the earlier build opened it, want at most one %s tick interval", ask, started.Sub(opened), docs.BlockIndexReconcileInterval)
+		output := waitForAskTickRead(t, b.b, started)
+		var statingRead time.Time
+		for line := range completeLines(output, asksReadLine) {
+			tick := decisionStepLogTime(t, line, "tick_started")
+			readAt := decisionStepLogTime(t, line, "asks_read_at")
+			owed, err := strconv.ParseBool(decisionStepLogAttr(t, line, "asks_owed"))
+			if err != nil {
+				t.Fatalf("parse the asks_owed of the candidate's line %q: %v", line, err)
+			}
+			if !tick.After(started) && readAt.IsZero() {
+				t.Errorf("the candidate tick that started at %s checked asks owed and ran backfill without recording asks_read_at: %q", tick, line)
+				continue
+			}
+			if tick.Equal(started) {
+				statingRead = readAt
+				if !owed {
+					t.Errorf("the tick that stated ask %s started at %s but read asks_owed=false at %s", ask, tick, readAt)
+				}
+			}
+			if tick.Before(started) && (readAt.After(answered) || readAt.After(opened) && owed) {
+				t.Errorf("the first tick whose read followed the write did not state ask %s: tick started at %s, read at %s (%s after opened, %s after answered), asks_owed=%t", ask, tick, readAt, readAt.Sub(opened), readAt.Sub(answered), owed)
+			}
 		}
-		for line := range strings.Lines(b.b.Output.String()) {
+		t.Logf("the tick that stated ask %s started %s and read the asks owed %s after the earlier build's 201; the 201 was %s after its insert trigger", ask, started.Sub(answered), statingRead.Sub(answered), answered.Sub(opened))
+		if started.Sub(answered) > docs.BlockIndexReconcileInterval {
+			t.Errorf("the tick that stated ask %s started %s after the earlier build's 201, want at most one %s tick interval", ask, started.Sub(answered), docs.BlockIndexReconcileInterval)
+		}
+		for line := range strings.Lines(output) {
 			if strings.Contains(line, "decisions step backfill; the next tick tries again") ||
 				strings.Contains(line, "decisions step tick; the next tick tries again") {
-				t.Errorf("ask %s may have missed the first tick whose read followed its write; candidate failure: %s", ask, line)
+				t.Errorf("the candidate had a decisions step failure while ask %s was owed: %s", ask, line)
 			}
 		}
 	}
 	t.Logf("the candidate's decisions tick stated ask %s", ask)
 }
 
-// statingTickStarted is the tick_started of the line in output, among those that hold backfill,
-// of the candidate's tick that stated ask: the only such line, or of several the first whose tick
-// started no earlier than from, one tick interval before the ask's write, and the last where none
-// did. It fails where that line has no tick_started.
-func statingTickStarted(t *testing.T, output, backfill, ask string, from time.Time) time.Time {
+// completeLines yields each line of output that ends in a newline and holds every one of parts,
+// without its newline, so a line the candidate is still writing is never read.
+func completeLines(output string, parts ...string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for line := range strings.Lines(output) {
+			if strings.HasSuffix(line, "\n") && holdsAll(line, parts...) && !yield(strings.TrimSuffix(line, "\n")) {
+				return
+			}
+		}
+	}
+}
+
+// requireStatingTick answers the tick_started of the candidate's only line that holds backfill.
+// With one ask owed, no other line can identify the tick that stated it.
+func requireStatingTick(t *testing.T, output, backfill, ask string) time.Time {
 	t.Helper()
 	var line string
-	var started time.Time
-	for next := range strings.Lines(output) {
-		if !strings.Contains(next, backfill) {
-			continue
-		}
-		line, started = strings.TrimSuffix(next, "\n"), time.Time{}
-		_, value, ok := strings.Cut(line, " tick_started=")
-		if !ok {
-			continue
-		}
-		value, _, _ = strings.Cut(value, " ")
-		var err error
-		if started, err = time.Parse(time.RFC3339Nano, value); err != nil {
-			t.Fatalf("parse the tick_started of the candidate's line %q: %v", line, err)
-		}
-		if !started.Before(from) {
-			return started
-		}
+	var count int
+	for next := range completeLines(output, backfill) {
+		line = next
+		count++
 	}
-	if started.IsZero() {
-		t.Fatalf("the candidate's line that stated ask %s has no tick_started, so its log does not say which tick stated it: %q", ask, line)
+	if count != 1 {
+		t.Fatalf("the candidate logged %d lines stating ask %s, want exactly one holding %q:\n%s", count, ask, backfill, output)
 	}
-	return started
+	return decisionStepLogTime(t, line, "tick_started")
+}
+
+const asksReadLine = `msg="dispatch: decisions step read the asks owed"`
+
+// waitForAskTickRead waits for the read line of the tick that started at started and answers
+// the output through that line, so a caller can read every earlier tick's read too.
+func waitForAskTickRead(t *testing.T, p *dispatchProcess, started time.Time) string {
+	t.Helper()
+	var output string
+	testwait.WithinPolling(t, docs.BlockIndexReconcileInterval, 25*time.Millisecond, "the stating tick's read of the asks owed", func() bool {
+		output = p.Output.String()
+		for line := range completeLines(output, asksReadLine) {
+			if decisionStepLogTime(t, line, "tick_started").Equal(started) {
+				return true
+			}
+		}
+		return false
+	})
+	return output
+}
+
+func decisionStepLogTime(t *testing.T, line, key string) time.Time {
+	t.Helper()
+	value := decisionStepLogAttr(t, line, key)
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		t.Fatalf("parse the %s of the candidate's line %q: %v", key, line, err)
+	}
+	return parsed
+}
+
+func decisionStepLogAttr(t *testing.T, line, key string) string {
+	t.Helper()
+	value, ok := logAttributes(line)[key]
+	if !ok {
+		t.Fatalf("the candidate's line has no %s: %q", key, line)
+	}
+	return value
 }
 
 // laneRead gives requests a deadline above the runner's per-attempt lock wait. The caller can
