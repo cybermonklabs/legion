@@ -49,12 +49,11 @@ export function Margin({
     hasMargin,
     isCompactViewport,
     railShown,
-    width: marginWidth,
+    width: preferredWidth,
   } = useMarginLayout({ collapsed, width });
   const resizePointer = useRef<
     { pointerId: number; startWidth: number; startX: number } | undefined
   >(undefined);
-  const maxWidth = maxMarginWidth();
   const setClampedMarginWidth = (nextWidth: number) => {
     onWidthChange?.(clampMarginWidth(nextWidth));
   };
@@ -98,7 +97,7 @@ export function Margin({
         drawer={drawer}
         model={model}
         onWidthChange={setClampedMarginWidth}
-        width={marginWidth}
+        width={preferredWidth}
       />
     );
   }
@@ -112,6 +111,9 @@ export function Margin({
   if (!isCompactViewport && !hasMargin) {
     return null;
   }
+
+  const maxWidth = maxMarginWidth();
+  const marginWidth = clampMarginWidth(preferredWidth, maxWidth);
 
   // Where the margin stands is CSS's, from the same `xl:` breakpoint the shell's `xl:flex` reads
   // (`web/src/app.tsx`): the desktop column, the rail, and the compact sheet that the wrapper's
@@ -365,6 +367,9 @@ function DetailsDrawer({
     return () => drawerBox.removeEventListener("click", closeOnLink, true);
   }, [isPhoneViewport, open]);
 
+  const maxWidth = isPhoneViewport ? undefined : maxMarginWidth();
+  const marginWidth = maxWidth === undefined ? width : clampMarginWidth(width, maxWidth);
+
   return (
     <>
       {open ? (
@@ -391,14 +396,18 @@ function DetailsDrawer({
           sheet.containerRef.current = element;
         }}
         role={isPhoneViewport ? "dialog" : undefined}
-        style={isPhoneViewport ? undefined : { width: `${width}px` }}
+        style={isPhoneViewport ? undefined : { width: `${marginWidth}px` }}
         // On the phone the sheet is a modal dialog, so a press on its text keeps the focus in it:
         // with no focusable box there the press moves the focus to the body, and the sheet's own
         // `Shift+M` above, which acts only while the focus is inside, no longer closes it.
         tabIndex={isPhoneViewport ? -1 : undefined}
       >
-        {isPhoneViewport ? null : (
-          <DetailsResizeHandle onWidthChange={onWidthChange} width={width} />
+        {maxWidth === undefined ? null : (
+          <DetailsResizeHandle
+            maxWidth={maxWidth}
+            onWidthChange={onWidthChange}
+            width={marginWidth}
+          />
         )}
         {page === undefined ? null : (
           <div
@@ -432,9 +441,11 @@ function DetailsDrawer({
  * page under the drawer is scrolled.
  */
 function DetailsResizeHandle({
+  maxWidth,
   onWidthChange,
   width,
 }: {
+  maxWidth: number;
   onWidthChange: (width: number) => void;
   width: number;
 }): ReactNode {
@@ -446,7 +457,7 @@ function DetailsResizeHandle({
       aria-controls="review-margin"
       aria-label="Resize margin"
       aria-orientation="vertical"
-      aria-valuemax={maxMarginWidth()}
+      aria-valuemax={maxWidth}
       aria-valuemin={MIN_MARGIN_WIDTH}
       aria-valuenow={width}
       className={`fixed top-0 z-50 h-dvh w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}

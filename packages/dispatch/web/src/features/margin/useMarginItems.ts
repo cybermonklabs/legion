@@ -358,12 +358,15 @@ export function useMarginItems(
 ) {
   const queryClient = useQueryClient();
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
-  const commentsQueryKey =
-    owner?.kind === "issue"
-      ? ["comments", owner.key]
-      : owner?.kind === "document"
-        ? ["artifact", owner.artifactId, "comments"]
-        : ["comments", undefined];
+  const commentsQueryKey = useMemo(
+    () =>
+      owner?.kind === "issue"
+        ? ["comments", owner.key]
+        : owner?.kind === "document"
+          ? ["artifact", owner.artifactId, "comments"]
+          : ["comments", undefined],
+    [owner]
+  );
   const asks = useQuery(inboxQuery());
   const inboxOpenAsks = useMemo(
     () =>
@@ -645,9 +648,21 @@ export function useMarginItems(
     },
   });
 
-  const answeredAskError = answeredAsks.error;
-  const retryAnsweredAsk =
-    answeredAskError === undefined ? undefined : () => void answeredAskError.refetch();
+  const refetchAnsweredAsk = answeredAsks.error?.refetch;
+  const retryAnsweredAsk = useMemo(
+    () => (refetchAnsweredAsk === undefined ? undefined : () => void refetchAnsweredAsk()),
+    [refetchAnsweredAsk]
+  );
+  const refetchComments = comments.refetch;
+  const retryComments = useCallback(() => void refetchComments(), [refetchComments]);
+  const editComment = useCallback<SaveCommentEdit>(
+    async (_id, save) => {
+      const saved = await save();
+      void queryClient.invalidateQueries({ queryKey: commentsQueryKey });
+      return saved;
+    },
+    [commentsQueryKey, queryClient]
+  );
 
   return {
     actionFailure,
@@ -660,11 +675,7 @@ export function useMarginItems(
     decisions,
     /** One attempt of an edit's save, as the composer's press made it (`SaveCommentEdit`): what
      *  it saved is read again once it lands. */
-    editComment: (async (_id, save) => {
-      const saved = await save();
-      void queryClient.invalidateQueries({ queryKey: commentsQueryKey });
-      return saved;
-    }) satisfies SaveCommentEdit,
+    editComment,
     items,
     marginItems,
     needsYou,
@@ -677,7 +688,7 @@ export function useMarginItems(
     resolvedThreads,
     isClosed: owner?.kind === "document" ? false : undefined,
     retryAnsweredAsk,
-    retryComments: () => void comments.refetch(),
+    retryComments,
     retryItem,
     threads,
   };

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { Artifact, HandoffSummary } from "../../api/types";
@@ -106,8 +106,9 @@ export function runKeys(
   return keys;
 }
 
-/** One entry of the history (`HistoryEntry`). */
-export function Entry({
+/** One entry of the history (`HistoryEntry`), memoized so drawing the next slice need not render
+ *  unchanged entries again. */
+export const Entry = memo(function Entry({
   addressed,
   bodies,
   drawnId,
@@ -314,7 +315,7 @@ export function Entry({
       )}
     </li>
   );
-}
+});
 
 /** The line of a handoff of the list, which names its phase and its version, in the words of
  *  `main`'s line of its event (`activityDescription`), which carries the same three members: the

@@ -8,7 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
@@ -29,6 +29,7 @@ import { ApiError, api } from "../../api/client";
 import type { EventPages } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
+import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
@@ -44,6 +45,8 @@ import type {
   IssueSteps,
   MessageRead,
   StepRecord,
+  UserIssueState,
+  UserState,
 } from "../../api/types";
 import { linkText, pageInkText } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
@@ -55,6 +58,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import { defaultRuns, stepRecord } from "../steps/step-record-fixture";
+import { type WriteOutcome, writesOf } from "../writes/write-store";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { measureNearWords } from "./clamp-fixtures";
 import {
@@ -1108,6 +1112,106 @@ test("the entry of one author's uploads has Pin, as every other line of the hist
   } finally {
     unmount?.();
     restoreReads();
+  }
+});
+
+test("a mounted entry follows arriving pin state and its Unpin action", async () => {
+  const { restore: restoreReads } = stubHistoryReads([claim(1)]);
+  const stateRead = Promise.withResolvers<UserState>();
+  const getMyState = spyOn(api, "getMyState").mockImplementation(() => stateRead.promise);
+  const stateWrite = Promise.withResolvers<UserIssueState>();
+  const putIssueState = spyOn(api, "putIssueState").mockReturnValue(stateWrite.promise);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["agents"], []);
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
+  let renderedState: UserState | undefined;
+  function HistoryOverState(): ReactNode {
+    const state = useQuery(userStateQuery()).data;
+    renderedState = state;
+    return (
+      <HeldHistory
+        activityFollowing={undefined}
+        issue={issue}
+        item={undefined}
+        state={state}
+        visitMark={99}
+      />
+    );
+  }
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <HistoryOverState />
+        </QueryClientProvider>
+      </MemoryRouter>
+    ).unmount;
+    const pin = await screen.findByRole("button", { name: CONTROL_LABELS.pin });
+    const entry = pin.closest<HTMLElement>('[data-history-entry="event:1"]');
+    if (entry === null) throw new Error("the claim's Pin has no history entry");
+    expect(pin).toHaveAttribute("aria-pressed", "false");
+    await waitFor(() =>
+      expect(
+        queryClient.isFetching({ predicate: ({ queryKey }) => queryKey[0] !== "user-state" })
+      ).toBe(0)
+    );
+
+    await act(async () =>
+      stateRead.resolve({
+        [KEY]: {
+          dismissed: null,
+          last_read_seq: 99,
+          pinned: false,
+          seq: 0,
+        },
+      })
+    );
+    await waitFor(() => expect(renderedState?.[KEY]?.dismissed).toBeNull());
+    expect(within(entry).getByRole("button", { name: CONTROL_LABELS.pin })).toBe(pin);
+    expect(pin).toHaveAttribute("aria-pressed", "false");
+
+    getMyState.mockResolvedValue({
+      [KEY]: {
+        dismissed: [pinnedItemMarker("event:1")],
+        last_read_seq: 99,
+        pinned: false,
+        seq: 0,
+      },
+    });
+    await act(async () => queryClient.refetchQueries({ queryKey: ["user-state"] }));
+    const unpin = await within(entry).findByRole("button", { name: CONTROL_LABELS.unpin });
+    expect(unpin).toHaveAttribute("aria-pressed", "true");
+
+    const completed = Promise.withResolvers<WriteOutcome>();
+    const heard = writesOf(queryClient).onOutcome((outcome) => {
+      if (outcome.kind === "landed") completed.resolve(outcome);
+    });
+    try {
+      // The click's async wrapper turns off the act environment until it finishes.
+      // Hold the server answer until then so the write cannot land inside that wrapper.
+      await userEvent.click(unpin);
+      await act(async () => {
+        stateWrite.resolve({ dismissed: [], last_read_seq: 99, pinned: false, seq: 1 });
+        expect((await completed.promise).kind).toBe("landed");
+      });
+    } finally {
+      heard();
+    }
+    const again = await within(entry).findByRole("button", { name: CONTROL_LABELS.pin });
+    expect(again).toHaveAttribute("aria-pressed", "false");
+    expect(again).toBe(pin);
+    expect(entry.isConnected).toBe(true);
+  } finally {
+    unmount?.();
+    queryClient.clear();
+    restoreReads();
+    getMyState.mockRestore();
+    putIssueState.mockRestore();
   }
 });
 
