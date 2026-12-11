@@ -884,11 +884,11 @@ func (r *renderer) writeInlineText(node *Node, index int, spanEnds bool, positio
 		// A code span's text is written as it is; a line feed in it still ends a line. Outside a
 		// table cell each of its line endings is recorded where it is written (codeBreak), so the
 		// run can write it again as a space where the line after it changes the paragraph
-		// (codeLinesWritten). A lone CR is no line ending here: asWritten has written each one as
-		// a line feed before the writer (literalLineFeeds). In a table cell each pipe is written
-		// `\|`, which both parsers read back as the code's pipe. Code holding an odd run of
-		// backslashes before a pipe has no spelling there, and tableRow takes each such pipe out of
-		// the code before it reaches here (codePipesOutOfCode).
+		// (codeLinesWritten). No lone CR reaches here: charactersWrittenTree, which asWritten and
+		// RenderExchange both call, writes each one as a line feed (literalLineFeeds). In a table
+		// cell each pipe is written `\|`, which both parsers read back as the code's pipe. Code
+		// holding an odd run of backslashes before a pipe has no spelling there, and tableRow takes
+		// each such pipe out of the code before it reaches here (codePipesOutOfCode).
 		value := escapeTablePipes(node.Text, context.tableCell)
 		record := !context.tableCell
 		endsLine := false

@@ -345,8 +345,7 @@ func (run *codeLineRun) write() bool {
 // reach and a fragment for each line ending kept. Ordinary line feeds partition joinOnward's
 // chains: only the first break in such a group can have !afterBreak, and runsOn stops its walk at
 // the next ordinary line feed, so boundary joins cannot walk the same chain twice. codeLineAbove
-// scans backward only to the preceding line feed; where several code breaks share that line, its
-// first branch reads only the preceding fragment.
+// scans backward only to the preceding line feed.
 func (r *renderer) codeLinesJoined(nodes []*Node, from int, probe *codeLineProbe) []bool {
 	breaks := r.codeBreaks
 	if len(breaks) == 0 {
@@ -580,10 +579,6 @@ func (r *renderer) codeLineAbove(dst []byte, breaks []codeBreak, index, from int
 	written := r.b.Bytes()
 	at := breaks[index].at
 	end := at + breaks[index].width - 1
-	// The line ending before it is on the same markdown line unless a line feed stands between.
-	if index > 0 && bytes.IndexByte(written[breaks[index-1].at:at], '\n') < 0 {
-		return append(dst, written[breaks[index-1].at+breaks[index-1].width:end]...), 0, true
-	}
 	start := markdownLineStart(written, at)
 	text = len(prefix)
 	afterBreak = index > 0 && breaks[index-1].at+breaks[index-1].width == start
