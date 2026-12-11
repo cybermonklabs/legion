@@ -21,6 +21,7 @@ go_library(
 go_test(
     name = "contracts_test",
     srcs = [
+        "approval_frame_test.go",
         "dedupe_test.go",
         "dispatch_frame_test.go",
         "generated_test.go",
@@ -31,6 +32,7 @@ go_test(
         "subject_project_test.go",
     ],
     data = [
+        "//packages/contracts:fixtures/approval-readers/events.json",  # keep
         "//packages/contracts:fixtures/daemon-api/plan-rating-cases.json",  # keep
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/contracts:fixtures/dispatch-frame-verdicts.json",  # keep

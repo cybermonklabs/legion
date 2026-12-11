@@ -72,6 +72,7 @@ var sharedFiles = []string{
 	"internal/contracts/dispatch_frame_generated.go", "internal/contracts/generated.go",
 	"internal/contracts/listenerwire.go", "internal/contracts/plan_rating.go", "internal/contracts/step_answers.go",
 	"internal/contracts/step_place.go", "internal/contracts/subject_project.go",
+	"internal/contracts/approval_frame_test.go",
 	"internal/contracts/dedupe_test.go", "internal/contracts/dispatch_frame_test.go",
 	"internal/contracts/generated_test.go", "internal/contracts/parallel_rule_test.go",
 	"internal/contracts/plan_rating_test.go", "internal/contracts/push_subject_test.go",
