@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A phase row's entry is its role's own (record.PhaseRowOf), so the tester's step of key a's agent,
+// A run's entry is counted within its role, so the tester's step of key a's agent,
 // `…-implementer`, stands at the tester's entry 1 though the implementer's step reached entry 1
 // too. The claim was given the implementer's entry 1 and its worker served it; the start of the
 // tester's entry 1 gives the claim the tester's role (supervise.Machine.Rerole), which starts the
@@ -26,7 +26,7 @@ import (
 // as owed the tester's entry 1 (workflow.OwedEntry over record.Store.RoleRun), and once the start
 // has queued the tester's task it reads as level. Before the start the claim holds the
 // implementer's role, so the record reads it as given none of the tester's entries
-// (supervise.EntriesCount) and owed the tester's entry 1 already; once the re-role has stored the
+// and owed the tester's entry 1 already; once the re-role has stored the
 // tester's role, the numbers starting over is what keeps it owed, since the implementer's entry 1
 // it was given is level with the tester's entry and must not be carried over. The claims are the
 // rig's database's, the claim store the record reads.
@@ -78,7 +78,7 @@ func TestAReroledClaimIsOwedTheNewRolesEntryUntilItsStartQueuesTheTask(t *testin
 		return workflow.OwedEntry(run, *issue, claim.RoleTester, 1)
 	}
 	if !owed() {
-		t.Fatal("before the tester's start the claim, which holds the implementer's role, reads as level with the tester's entry 1, want it owed: the implementer's entry 1 is none of the tester's (supervise.EntriesCount)")
+		t.Fatal("before the tester's start the claim, which holds the implementer's role, reads as level with the tester's entry 1, want it owed: the implementer's entry 1 is none of the tester's")
 	}
 
 	var owedBeforeTask, reached bool

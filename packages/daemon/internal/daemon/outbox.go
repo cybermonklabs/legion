@@ -3769,9 +3769,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// run's open retro and its agent (retroHolds), and the wake of a tree root's architect for a
 	// finding that retro publishes (RetroWake) on the tree's open retros (retroWakeHolds).
 	var check *record.ProductionCheck
-	// roleRun is the run whose start raised the role's highest entry, as startFenceOf answers it,
-	// read once, by the entry fence; the design gate's fence of a first phase reads its move from
-	// the same run (firstPhaseStart). A start the fence does not read it for keeps the zero run.
+	// roleRun is the run of the start's claim, read once by startFenceOf's entry fence.
+	// The design gate's first-phase fence reads its move from the same run (firstPhaseStart).
+	// An architect start or a start that reads no entry keeps the zero run.
 	var roleRun record.Run
 	// A claim no start has run against, of an issue that no longer stands in the workflow, is
 	// retired here, before the fences below finish that start's retry and every later start of the
@@ -6309,15 +6309,15 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 	return news, false, nil
 }
 
-// designGateHoldsStart is the fence of a start the design gate holds (R4 of dispatch://INFRA-6065):
-// nil for every other start, and for one the gate lets act. Those starts are a merger's start,
+// designGateHoldsStart is the fence of a start the design gate holds: nil for every other start,
+// and for one the gate lets act. Those starts are a merger's start,
 // which waits while its tree's gate is closed or its news unrecorded and then on Dispatch's
 // approval (mergerWaitsForTheDesignGate), and each member's first phase (firstPhaseStart, over
-// roleRun, the run of the role's highest entry the executor read), which the waiting line gives only while the
-// gate is open (record.Waiting), and which waits here while the record reads it closed
+// roleRun, the claim's run the executor read), which the waiting line gives only while the gate
+// is open (record.Waiting), and which waits here while the record reads it closed
 // (readGateSnapshot) and then on Dispatch's approval (designGateStandsInDispatch). A merger's
 // start queued for news alone (record.SuperviseRequest.News) is a merger already at work, which
-// reads no Dispatch again (R3): it waits on the record alone (mergerHeldOnTheRecord). Of the work
+// reads no Dispatch again: it waits on the record alone (mergerHeldOnTheRecord). Of the work
 // in progress only the merge waits on a closed gate, so no other start reads the gate here.
 func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, roleRun record.Run) error {
 	switch {
@@ -6341,9 +6341,9 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, p
 }
 
 // firstPhaseStart says whether payload, a start of a role, is the start of its issue's first
-// phase, by a rule over run, the run whose start raised the role's highest entry, rather than a
-// field of the start (R4 of dispatch://INFRA-6065): a start that names a phase and the entry its
-// task is of, that hands the role no entry it already stood on (record.SuperviseRequest.ResendEntry,
+// phase, by a rule over run, the run of the start's claim, rather than a field of the start:
+// a start that names a phase and the entry its task is of, that hands the role no entry it already
+// stood on (record.SuperviseRequest.ResendEntry,
 // the held phase's retry), and whose role stands on that entry, raised by the move out of admitted
 // (record.RunEntry.From), which StartFirstPhase's transition (workflow's TriggerGateOpened) alone
 // makes. A later phase's start was raised from the phase before it, the return out of

@@ -396,8 +396,8 @@ func TestANewsStartForTheRolesOwnClaimDoesNotCountForAKeyedHolder(t *testing.T) 
 	}
 }
 
-// A key's claim holds the role of the step its agent was last started for, and the entries it was
-// handed are that role's alone (supervise.EntriesCount). Here key a's agent, `…-implementer`, was
+// A key's claim holds the role of the step its agent was last started for, and its entry counters
+// describe that role alone. Here key a's agent, `…-implementer`, was
 // given the implementer's entry 1, its step ended and the daemon suspended its claim, and the issue
 // moved to the tester's step, which the same agent works, at the tester's entry 1. The spec's news
 // comes before the tester's start gives the claim the tester's role. The claim is named the step's

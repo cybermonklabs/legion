@@ -526,8 +526,7 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 }
 
 // legionProjectHandler serves PUT /v1/legion/projects/<legion_project>: the project's answering
-// record, `{"answering":<bool>,"updated_at":"<RFC 3339 UTC>"}`, which the Legion daemon writes at
-// boot and every minute while it answers for the project's stopped agents (legionagents.Project).
+// record, `{"answering":<bool>,"updated_at":"<RFC 3339 UTC>"}` (legionagents.Project).
 // It answers the record as stored. It is refused as every registry write may be
 // (refuseRegistryWrite); a path that is not a Legion project token, a body without answering, or
 // an updated_at that is not an RFC 3339 UTC time is a 400; and none writes anything.

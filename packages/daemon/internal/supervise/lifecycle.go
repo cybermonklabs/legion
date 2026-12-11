@@ -636,9 +636,9 @@ var ErrRunsAProcess = errors.New("the claim still runs a process")
 //
 // The numbers the claim keeps of the phase entries it was handed start over with the role, in the
 // same write: the entry it was last given (Claim.GivenEntry), the entry it last served
-// (ServedEntry) and the handshake of the last entry it was given (Handshake). A phase row's entry
-// is its role's own (record.PhaseRowOf), so the new role's entries count from 1 whatever the earlier
-// role reached. Queue declines an entry already given to that role (GivenEntryOf), and admission
+// (ServedEntry) and the handshake of the last entry it was given (Handshake). Entries are counted
+// by role, so the new role's entry numbers do not depend on the earlier role's counter.
+// Queue declines an entry already given to that role (GivenEntryOf), and admission
 // reads the same role-local entry (workflow.GivenEntry). A re-role resets the claim's own counters;
 // RoleEntries keeps deliveries of another role apart from those counters. A news-only
 // start reaches only a claim given the entry its role's

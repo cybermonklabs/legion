@@ -1876,8 +1876,8 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		// A task of an entry its role has left is dropped rather than sent, the rule the outbox's
 		// start fence judges a start of that entry by (entryHolds), under the same guard the fence
 		// reads it at (the outbox's start): only a task that carries an entry and names a phase is
-		// held to it, against the entry the role stands on now, read as the fence reads it
-		// (roleEntryTx). It closes the window between that fence's read and the delivery: a move
+		// held to it, against the entry of the claim's run, read as the fence reads it
+		// (record.Store.RunOfClaim). It closes the window between that fence's read and the delivery: a move
 		// that raises the entry between them leaves the task dropped.
 		if (d.Entry > 0 || d.PlanTask != "") && d.Phase != "" {
 			run, found, err := w.records.RunOfClaim(ctx, tx, c.Issue, generation, c.Token)
@@ -1906,17 +1906,17 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 
 // stepStandsIn is the one rule of whether the step a task or a start of token's claim was queued
 // for, at phase at on run generation of issue, still stands, read in tx: the claim runs an open
-// run there whose task is neither held nor stopped (record.Store.StepStands). Its two judges are
-// the supervisor's, of a delivery and of a start under the machine's lock (workflowRuntime's
-// stepStands, supervise.Deps.StepStands), and the outbox's, of a start row before it acts
-// (outbox's supervise).
+// run there whose task is neither held nor stopped (record.Store.StepStands). The supervisor
+// checks it for a delivery and a start under the machine's lock (workflowRuntime.stepStands).
+// The outbox checks it before a start acts (outbox.supervise) and again under the machine's
+// lock before a re-role (outbox.stepStands).
 //
 // The retro after the close, or beside the merge, of run generation (record.RunRetro.Open) keeps
 // its run open while the issue has left its phases, and decides a task of the retro phase on its
 // own: such a task stands where that retro was running at the close (its Entry set). The close
-// keeps that retro's turn and sends it no task of its own (workflow's retroAtClose, P4 of
-// dispatch://INFRA-5602), so this task is the retro's whole work: one the claim holds and no turn
-// has taken yet, its claim booting after a resume, queued behind a turn of the agent's own or in a
+// keeps that retro's turn and sends it no task of its own (workflow's retroAtClose), so this task
+// is the retro's whole work: one the claim holds and no turn has taken yet, its claim booting
+// after a resume, queued behind a turn of the agent's own or in a
 // send's backoff, and one a provider error took back from the turn that had it, which goes again
 // on the ladder. Dropped, it would leave the retro to end at its bound with no rating; held, its
 // turn's completion is the retro's report (api's servedRetroRun, on the record's entry). A retro

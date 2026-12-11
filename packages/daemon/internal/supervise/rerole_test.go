@@ -207,7 +207,7 @@ func TestARoleChangeIsToldToAGenerationThatHoldsNoTask(t *testing.T) {
 	}
 }
 
-// A phase row's entry is its role's own (record.PhaseRowOf), so the tester's first entry on a key
+// A run's entry is counted within its role, so the tester's first entry on a key
 // is 1 whatever entry the implementer's step reached. A key's claim given the implementer's entry 1,
 // whose worker served it, takes the tester's role for the tester's step at the tester's entry 1:
 // the re-role starts over the numbers the claim keeps of the entries it was handed (Claim.GivenEntry,

@@ -242,7 +242,7 @@ Any other step may carry a key after its role, as in `planner:a implementer:a te
 which runs one agent on one claim and session across roles, with each step's own role, prompt and GitHub App.
 A key holds lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes.
 To a `tester` or `reviewer` step that attests the work of a task, the owner gives a key that no implementation step of that task holds.
-An agent cannot attest work it wrote.
+This independence is the owner's responsibility, and Legion does not check it.
 Each step with no key gets an agent of its own.
 This release stores each key and its agent's name, and starts each named non-owner step on that agent's claim in a plan of one task or several.
 A key keeps the name it held in an earlier version.

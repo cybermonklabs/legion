@@ -105,14 +105,11 @@ package supervise
 // no write, session hold, plan read or lifecycle check, that is the whole outage. The lane pays
 // that rather than make the retry wait: a retry that gave its credit back would have to wait for a
 // free one before it entered the pacing, and a launch of a claim that records no process waits for
-// no credit (dispatch://INFRA-4110 R2). A wake the pause's gate holds keeps it until the pause's stop
-// drops the wake or the resume lets it out; and a try parked at its issue pod's start gate keeps
-// it until the grant. In two refresh waves of the INFRA daemon on 2026-11-25, 3 of 30 and 4 of 31
-// lane wakes parked at the pod's start gate, for 20 to 101 s, so about one credit in ten was held
-// up to about 100 s past its turn. While credits are held so, the gate admits fewer than K new
-// refreshes at a sweep, though fewer than K of the lane's wakes wait in the pacing, and a wave
-// drains a little more slowly; the bound does not change, and the other lanes keep the share of
-// the pacing it leaves them.
+// no credit. A wake the pause's gate holds keeps it until the pause's stop drops the wake or the
+// resume lets it out; and a try parked at its issue pod's start gate keeps it until the grant.
+// While credits are held so, the gate admits fewer than K new refreshes at a sweep, though fewer
+// than K of the lane's wakes wait in the pacing, and a wave drains a little more slowly; the bound
+// does not change, and the other lanes keep the share of the pacing it leaves them.
 //
 // It lives in this package rather than in internal/daemon because Deps already carries the rest
 // of the lane's facts (PluginContract, PluginRelaunchable, NoPluginInstall, WakePace) and because

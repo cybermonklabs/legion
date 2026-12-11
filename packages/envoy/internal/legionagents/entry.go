@@ -1,7 +1,7 @@
 // Package legionagents is the Legion agent registry the listener keeps in the legion_agents KV
 // bucket (bus.LegionAgentBucket): one entry per Legion session the daemon ran, which outlives the
-// session, so a finished issue's agents can still be named and asked. The daemon writes it through
-// the listener's PUT routes; Dispatch reads it through the GET routes (cmd/listener/api.go).
+// session, so a finished issue's agents can still be named and asked. The listener exposes PUT
+// routes for writes and GET routes for reads (cmd/listener/api.go).
 //
 // Key layout. session.<session_id> holds the entry, and two index keys hold the same entry JSON:
 // issue.<ISSUE>.<session_id> and role.<role_token>.<session_id>, the role token being the claim
@@ -29,10 +29,10 @@ import (
 // Entry is one Legion session as the registry stores it, which the listener's wire package
 // declares (listenerwire.LegionAgentEntry). Its role is a role of an issue (legionclaim.IsRole: one
 // of legionclaim.Roles or a role the deployment defines), the role of the step its agent runs as
-// of the entry's latest write. Its role token is the claim token of that agent, which ends in the
-// agent's name, the role of its first step. Readers ignore fields they do not know, so a later
-// writer may add some, and an entry an earlier writer stored with a field since dropped, such as
-// the `released` of an idle-released claim, reads as the entry without it.
+// of the entry's latest write. Its role token is the stable claim token of that agent, not the
+// role of its current step. Readers ignore fields they do not know, so a later writer may add
+// some, and an entry an earlier writer stored with a field since dropped, such as the `released`
+// of an idle-released claim, reads as the entry without it.
 type Entry = listenerwire.LegionAgentEntry
 
 // Agent is an entry with what a read derives from the other sessions of its role token, ordered by

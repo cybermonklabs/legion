@@ -249,8 +249,8 @@ func (r *outbox) standsAgain(ctx context.Context, row record.OutboxRow, what str
 // reroleWaitsForCredential is the fence the start of an entry, a look or the retro after a close
 // that re-roles its claim, token, into role carries where the claim's slot in the issue's live pod
 // runs a launcher runtime.DriftCredentialWait names (runtime.IssuePodRoles'
-// SlotWaitsForCredential): the re-role has just written the new role's credential into the slot
-// (the sandbox runtime's writeLaunchCredential), and such a launcher would start the child as the
+// SlotWaitsForCredential): the launch after the re-role writes the new role's credential into
+// the slot (the sandbox runtime's writeLaunchCredential), and such a launcher would start the child as the
 // App its gh files held, the earlier role's, until the next refresh and the kubelet's sync, or
 // ready the child's workspace by its slot. It answers a wait, told as every wait of a start on its
 // pod by the start's own fence is (podWaitPrefix, with the pod made before

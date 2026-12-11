@@ -27,7 +27,7 @@ var (
 // the pod lacks, an exchange identity its roles are still served a credential under, the roles
 // a pod was built without (every role it was built with keeps working in it) and launchers named
 // by DriftCredentialWait drain; the account, the two gh layouts from before contract 152, the
-// enrollment, the exchange identity a launch into the pod is refused for (R7 of #5285, spec v26),
+// enrollment, the exchange identity a launch into the pod is refused for,
 // the session store, a recorded shape that cannot be read, the floor, a repository the issue's
 // record has left and a pod made below the workspace-merged-heads entry whose issue's record names
 // a merged head break. The roles a pod was built without and DriftCredentialWait are the kinds a
