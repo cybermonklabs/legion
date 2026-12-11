@@ -30,7 +30,7 @@ import { askCard, paneScroller } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
 import { highlightedRow, pickerRows, refPicker } from "./ref-picker";
 import { holdPosts, pasteFile, pastePicture } from "./sends";
-import { expect, type Locator, test } from "./test";
+import { expect, type Page, test } from "./test";
 import {
   approvalReasonBox,
   BEFORE_QUOTE,
@@ -223,11 +223,7 @@ test("comment: Chromium's own Undo command takes back a typed run as Ctrl+Z does
   page,
 }) => {
   const play = await withinRunPause(browser, page, SPLIT_RUNS, async (page) => {
-    const world = await seedWritingBoxes();
-    await page.goto(`/issues/${world.host}/conversation`);
-    const field = commentBox(page);
-    await expect(field).toBeVisible();
-    await expect(field).toHaveValue("");
+    const field = await listBox(page, "comment");
     const { redo } = await chords(page);
     // Each `historyUndo` the page is sent, read before any handler of the box's.
     const sent = await field.evaluateHandle((node) => {
@@ -857,18 +853,9 @@ for (const box of ["comment", "agent live composer"] as const) {
   // SLOW(>=2s): opens the box's page, types a trigger, picks a person and undoes the pick, in up to
   // three plays.
   test(`${box}: a picked person is an undo step of its own`, async ({ browser, page }) => {
-    const typed = `@${OFF_ISSUE_PERSON}`;
+    const typed = PERSON_TRIGGER;
     const play = await withinRunPause(browser, page, [[0, 0]], async (page) => {
-      const world = await seedWritingBoxes();
-      let field: Locator;
-      if (box === "comment") {
-        await page.goto(`/issues/${world.host}/conversation`);
-        field = commentBox(page);
-      } else {
-        await page.goto(`/agents/${SESSION.session_id}/live`);
-        field = liveComposer(page);
-      }
-      await expect(field).toBeVisible();
+      const field = await listBox(page, box);
       await field.pressSequentially(typed);
       const row = refPicker(page)
         .locator('[data-ref-kind="person"]')
@@ -1039,6 +1026,73 @@ test("agent live composer: a picked delivery mode is an undo step of its own", a
   await field.press(undo);
   expect([edited, await reading(field)]).toEqual([at(""), at("/bt")]);
 });
+
+/** Takes `document.execCommand` away in `page`, so a pick has no native edit and the composer's
+ *  own write stands in for it, and answers the function that puts it back. */
+async function withoutExecCommand(page: Page): Promise<() => Promise<void>> {
+  const restore = await page.evaluateHandle(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(document, "execCommand");
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: undefined,
+      writable: true,
+    });
+    return () => {
+      if (descriptor === undefined) Reflect.deleteProperty(document, "execCommand");
+      else Object.defineProperty(document, "execCommand", descriptor);
+    };
+  });
+  return async () => {
+    await restore.evaluate((putBack) => putBack());
+    await restore.dispose();
+  };
+}
+
+for (const command of ["native edit", "unavailable command"] as const) {
+  // A mode pick removes its token and one space, leaving the caret at the token's start even
+  // with text on both sides. Only the pick is claimed as one undo step, not the preceding typing.
+  // Native textarea editing and undo, including the host write when execCommand is unavailable.
+  // SLOW(>=2s): opens the live composer, types around a mode trigger, then picks, undoes and redoes.
+  test(`agent live composer: a mode pick between words undoes and redoes its caret through ${command} @webkit @firefox`, async ({
+    page,
+  }) => {
+    const field = await listBox(page, "agent live composer");
+    const { redo, undo } = await chords(page);
+    const mode = page.getByRole("combobox", { name: "Delivery mode" });
+    await expect(mode).toHaveValue("steer");
+    await field.pressSequentially("hello  tail");
+    await field.press("Home");
+    for (let key = 0; key < 6; key += 1) await page.keyboard.press("ArrowRight");
+    await field.pressSequentially("/bt");
+    const list = page.getByRole("listbox", { name: "Slash commands" });
+    await expect(list.getByRole("option")).toHaveText([/^BTW/]);
+    const before = await reading(field);
+    expect(before).toEqual(at("hello /bt tail", 9));
+    await expect(field).toBeFocused();
+    expect(await page.evaluate(() => typeof document.execCommand)).toBe("function");
+    const unavailable = command === "unavailable command";
+    const restore = unavailable ? await withoutExecCommand(page) : async () => {};
+    try {
+      if (unavailable) {
+        expect(await page.evaluate(() => typeof document.execCommand)).toBe("undefined");
+      }
+      const readings = [before];
+      for (const key of ["Enter", undo, redo]) {
+        readings.push(...(await readKeys(page, field, [key])));
+        await expect(mode).toHaveValue("btw");
+        await expect(field).toBeFocused();
+      }
+      expect(readings).toEqual([
+        at("hello /bt tail", 9),
+        at("hello tail", 6),
+        at("hello /bt tail", 9),
+        at("hello tail", 6),
+      ]);
+    } finally {
+      await restore();
+    }
+  });
+}
 
 for (const box of ["comment", "agent live composer", "ask answer", "ask reply"] as const) {
   // An attachment's reference that lands while its box holds the focus is an edit the box makes

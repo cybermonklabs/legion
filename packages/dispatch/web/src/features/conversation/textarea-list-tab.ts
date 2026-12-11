@@ -285,7 +285,7 @@ export function textareaListKey(
   const edit = listTabEdit(field.value, field.selectionStart, event.shiftKey);
   if (edit === undefined) return false;
   const { scrollTop } = field;
-  // Native insertText can truncate a replacement at maxLength, so refuse the whole edit.
+  // replaceInTextarea lifts maxLength, so refuse a Tab that would exceed the box's limit.
   const maxLength = field.maxLength;
   if (
     (edit.start === edit.end && edit.replacement === "") ||

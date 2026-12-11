@@ -35,7 +35,7 @@ export function selectionOf(field: HTMLTextAreaElement): TextRange {
 /** One of the app's own native edits of a box (`insertTextCommand`): the selection the box held
  *  before the edit's helper moved the focus or the selection (`found`), and the selection the
  *  helper sets once the edit is made (`settled`), where it sets one. */
-export interface NativeEdit {
+interface NativeEdit {
   readonly found: TextRange;
   readonly settled?: TextRange;
 }
@@ -57,14 +57,14 @@ export function nativeEditOf(field: HTMLTextAreaElement): NativeEdit | undefined
  *  (`selectionOf`) before the helper moved the focus or selected the stretch the edit writes, a
  *  selection a script set among them. `settled` is the selection the helper sets once the edit is
  *  made, where it sets another than the caret after `text` that the browser leaves. */
-export function insertTextCommand(
+function insertTextCommand(
   field: HTMLTextAreaElement,
   found: TextRange,
   text: string,
   settled?: TextRange
 ): boolean {
   const outer = nativeEdit;
-  nativeEdit = settled === undefined ? { field, found } : { field, found, settled };
+  nativeEdit = { field, found, settled };
   try {
     return field.ownerDocument.execCommand("insertText", false, text);
   } finally {

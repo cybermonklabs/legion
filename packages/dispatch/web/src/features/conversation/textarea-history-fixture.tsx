@@ -1,7 +1,7 @@
 // biome-ignore lint/style/noRestrictedImports: an input method's composition and the browser's own edits have no user-event form, so these fixtures dispatch the events the browser sends for them.
 import { fireEvent, screen } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-import { type ReactNode, type RefObject, useCallback, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useRef, useState } from "react";
 
 import { appendToDraft } from "../artifacts/ArtifactUpload";
 import { appendUploadText, markHostEdit } from "./textarea-edit";
@@ -37,14 +37,13 @@ function Box({
   onText: (text: string) => void;
   text: string;
 }): ReactNode {
-  const attachHistory = useTextareaHistory({ draft, normalize, value: text, write: onText });
-  const ref = useCallback(
-    (node: HTMLTextAreaElement | null) => {
-      if (field !== undefined) field.current = node;
-      attachHistory(node);
-    },
-    [attachHistory, field]
-  );
+  const ref = useTextareaHistory({
+    draft,
+    hostRef: field,
+    normalize,
+    value: text,
+    write: onText,
+  });
   return (
     <textarea
       aria-label={label}
