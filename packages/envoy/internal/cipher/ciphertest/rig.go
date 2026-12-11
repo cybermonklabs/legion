@@ -549,6 +549,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Store: st, Policy: cur, Secrets: secretStore, PendingTTL: 12 * time.Hour,
 		Audience: srv.URL, EdgeAudience: edgeURL, Skew: time.Minute, Replay: enr.Replay, Minters: config.minters,
 		PodOperators: podOperators, Subjects: identities, Issuers: booted.Issuers,
+		PendingGenerationUnready: requests.NewPendingGenerationUnready(registry),
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	// The request machine reads a credential's project from the same entries the exchange mints

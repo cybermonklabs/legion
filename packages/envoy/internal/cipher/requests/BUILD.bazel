@@ -45,10 +45,12 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@org_golang_x_sync//errgroup",
     ],
 )

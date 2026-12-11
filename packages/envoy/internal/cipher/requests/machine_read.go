@@ -2147,8 +2147,8 @@ const pendingStoredFilter = pendingListFrom + `(
 
 // pendingForApproverQuery and pendingOrExpiredForApproverQuery compose, byte for byte, the
 // statements from before explicit pages, so the complete list does no more work than it did:
-// records that tie on state and created_at come in no set order. The page statements
-// (pending_page.go) also order the same filters by cr.id desc, the unique key their cursor needs.
+// records that tie on state and created_at come in no set order. Explicit pages
+// use the membership index and a unique id tie-breaker (pending_page.go).
 const pendingForApproverQuery = pendingStoredFilter + ` order by cr.created_at desc`
 
 // pendingOrExpiredForApproverQuery is PendingForApprover's statement for a caller that asks for
@@ -2225,13 +2225,17 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	return m.pendingRows(ctx, login, states, query, args, nil)
 }
 
-// pendingRows shares record decoding and visibility with bounded pages. A scan
-// tracks every SQL candidate, even one whose signed body cannot be verified.
+// pendingRows shares record decoding and visibility with bounded pages. A page's
+// loading statement uses scan's snapshot and commits it before visibility calls.
 // Explicit pages fail a visibility read rather than turn it into a false end.
 func (m *Machine) pendingRows(ctx context.Context, login string, states PendingStates, query string, args []any, scan *pendingScan) ([]PendingSummary, error) {
 	approver := login
 	byState := states != (PendingStates{})
-	rows, err := m.Store.Pool.Query(ctx, query, args...)
+	read := m.Store.Pool.Query
+	if scan != nil {
+		read = scan.tx.Query
+	}
+	rows, err := read(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2260,10 +2264,6 @@ func (m *Machine) pendingRows(ctx context.Context, login string, states PendingS
 			asked.credentialDest(), current.credentialDest())...); err != nil {
 			return nil, err
 		}
-		if scan != nil {
-			scan.count++
-			scan.last = pendingKey{CreatedAt: createdAt, ID: id, Expired: state == "expired"}
-		}
 		identifiers, reason, service, err := m.requestedIdentifiers(canonical, createdAt)
 		if err != nil {
 			if !byState || state != "expired" {
@@ -2282,6 +2282,11 @@ func (m *Machine) pendingRows(ctx context.Context, login string, states PendingS
 		return nil, err
 	}
 	rows.Close()
+	if scan != nil {
+		if err := scan.tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+	}
 	// Every agent-secret row here waits on the reader as one of its approvers: by their own login,
 	// record.AnyoneApprover or a group; and so does every service's machine login an older broker
 	// opened, which waits on record.AnyoneApprover or on a person it named, and is no person's own.

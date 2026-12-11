@@ -215,6 +215,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 		Store: st, Policy: cur, Secrets: local,
 		PendingTTL: 12 * time.Hour,
 		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay, Subjects: enr.Subjects, Issuers: enr.Issuers,
+		PendingGenerationUnready: requests.NewPendingGenerationUnready(registry),
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	provider := ciphertest.NewOAuthProvider(t, st, issuer, providerOptions...)

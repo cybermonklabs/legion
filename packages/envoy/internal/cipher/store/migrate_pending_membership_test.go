@@ -19,7 +19,7 @@ import (
 func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T) {
 	for _, name := range []string{
 		"size_one_pool", "seed_checkpoint", "cutover_contention", "backfill_checkpoint",
-		"reconciliation_restart", "cancel", "unready_boot", "completed_activation",
+		"reconciliation_restart", "cancel", "unready_boot", "completed_activation", "unready_generation_answers_legacy_complete",
 		"seed_trigger_after_pending_grant", "seed_trigger_contention",
 		"readback_reports_generation_progress_completion_failure_stage", "new_generation_requires_reconciliation",
 	} {
@@ -44,9 +44,9 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
 					t.Fatal(err)
 				}
 				membershipComplete(t, s)
-			case "seed_checkpoint", "backfill_checkpoint", "unready_boot":
+			case "seed_checkpoint", "backfill_checkpoint", "unready_boot", "unready_generation_answers_legacy_complete":
 				field, stage := "seeded_rows", "seed"
-				if name == "backfill_checkpoint" {
+				if name == "backfill_checkpoint" || name == "unready_generation_answers_legacy_complete" {
 					field, stage = "backfilled_rows", "backfill"
 				}
 				membershipExec(t, s, fmt.Sprintf(`alter table pending_membership_generations add constraint checkpoint check (%s<=1000)`, field))
@@ -59,6 +59,14 @@ func TestExplicitMigrateResumesPendingMembershipWithoutBootBackfill(t *testing.T
 				var count int
 				if err := s.Pool.QueryRow(ctx, `select `+field+` from pending_membership_generations where generation=1`).Scan(&count); err != nil || count != 1000 {
 					t.Fatalf("checkpoint=%d, %v; want 1000", count, err)
+				}
+				if name == "unready_generation_answers_legacy_complete" {
+					var ready bool
+					var uncomputed int
+					if err := s.Pool.QueryRow(ctx, `select ready,(select count(*) from pending_memberships where not computed)
+						from pending_membership_generations where generation=pending_membership_version()`).Scan(&ready, &uncomputed); err != nil || ready || uncomputed == 0 {
+						t.Fatalf("partially initialized generation ready=%v uncomputed=%d error=%v", ready, uncomputed, err)
+					}
 				}
 				before := membershipSnapshot(t, s)
 				if err := s.Migrate(ctx); err != nil {

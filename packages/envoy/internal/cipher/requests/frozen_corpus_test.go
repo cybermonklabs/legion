@@ -118,14 +118,17 @@ func requirePendingEquality(t testing.TB, m *Machine, baseline map[string]string
 			if err != nil {
 				t.Fatal(err)
 			}
+			if next == nil {
+				t.Fatal("initialized fixture answered through the legacy fallback")
+			}
 			paged = append(paged, page...)
-			if next == "" {
+			if *next == "" {
 				break
 			}
-			if len(paged) > len(want) || len(page) == 0 {
+			if len(paged) > len(want) || *next == after {
 				t.Fatal("pending traversal did not advance")
 			}
-			after = next
+			after = *next
 		}
 		if !slices.Equal(ids(paged), ids(want)) {
 			t.Fatalf("states %+v: pages=%v baseline=%v", states, ids(paged), ids(want))

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -21,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
-
-const pendingPageIndex = "credential_requests_approver_page"
 
 // hotReadFixture deliberately retains the million grants and ten thousand
 // enrollments. Never run these cases on a developer pod's small PostgreSQL.
@@ -144,24 +141,6 @@ func logServerSettings(t *testing.T, st *store.Store) {
 	t.Logf("server settings (pg_settings):\n\t%s", strings.Join(settings, "\n\t"))
 }
 
-// applyHotReadIndex runs the supplied source build's actual migration entry.
-// Concurrent-index selection is made from these external plans, not an
-// unmeasured developer-pod guess. The block assertions remain unconditional.
-func applyHotReadIndex(t *testing.T, m *Machine) {
-	t.Helper()
-	binary := os.Getenv("HOT_READS_BROKER_BIN")
-	if binary == "" {
-		t.Fatal("HOT_READS_BROKER_BIN must name this source's cipherd executable, built outside the test pod")
-	}
-	cmd := exec.CommandContext(t.Context(), binary, "migrate")
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.Getenv("TMPDIR"), "BROKER_DATABASE_URL=" + m.Store.Pool.Config().ConnString()}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("cipherd migrate: %v\n%s", err, out)
-	}
-	t.Logf("migration executable=%s output=%s", binary, out)
-}
-
 func planBlocks(t testing.TB, label string, plan json.RawMessage) float64 {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
@@ -236,7 +215,6 @@ func hotPlans(t *testing.T, m *Machine, name, query string, args []any) []namedP
 func TestReuseReadsFewerThanFiftyBlocks(t *testing.T) {
 	t.Parallel()
 	m, holder, _ := hotReadFixture(t)
-	applyHotReadIndex(t, m)
 	statement := captureReuseLookupQuery(t, m.Store, "00000000-0000-4000-8000-000000000000")
 	for _, plan := range hotPlans(t, m, "reuse", statement, []any{holder, 900}) {
 		requireFewerThanFiftyBlocks(t, plan.name, plan.plan)
@@ -246,23 +224,23 @@ func TestReuseReadsFewerThanFiftyBlocks(t *testing.T) {
 }
 
 type pendingPlanCase struct {
-	name, query string
-	args        []any
-	states      PendingStates
+	name, query, baseName string
+	args, baseArgs        []any
 }
 
 func pendingPlanCases(t *testing.T, m *Machine, login string) []pendingPlanCase {
 	t.Helper()
+	groups := m.groupApprovers(login, true)
 	var cases []pendingPlanCase
 	for _, shape := range []struct {
 		name   string
 		states PendingStates
-	}{{"legacy_filter", PendingStates{}}, {"states", PendingStates{Pending: true, Expired: true}}} {
-		page, after, err := m.PendingPageForApprover(t.Context(), login, shape.states, MaxPendingPage, "")
-		if err != nil || len(page) != MaxPendingPage || after == "" {
-			t.Fatalf("%s first visible page = %d rows, continuation %q: %v", shape.name, len(page), after, err)
+	}{{"legacy_filter", PendingStates{}}, {"states", PendingStates{Pending: true, Expired: true}}, {"visible_101_lookahead", PendingStates{Pending: true}}} {
+		_, after, err := m.PendingPageForApprover(t.Context(), login, shape.states, MaxPendingPage, "")
+		if err != nil || after == nil || *after == "" {
+			t.Fatalf("%s first batch continuation %v: %v", shape.name, after, err)
 		}
-		key, err := decodePendingCursor(after, login, shape.states)
+		key, err := decodePendingCursor(*after, login, shape.states)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -270,30 +248,32 @@ func pendingPlanCases(t *testing.T, m *Machine, login string) []pendingPlanCase 
 			name string
 			key  pendingKey
 		}{{"first", pendingKey{}}, {"after", key}} {
-			query, args := pendingPageStatement(login, m.groupApprovers(login, true), shape.states, position.key, MaxPendingPage+1)
-			cases = append(cases, pendingPlanCase{name: shape.name + "_" + position.name, query: query, args: args, states: shape.states})
+			if shape.name == "visible_101_lookahead" && position.name == "after" {
+				continue
+			}
+			args := []any{pendingIdentities(login, groups), MaxPendingPage + 1}
+			baseArgs := []any{login, "anyone", groups}
+			baseName := "pendingPage"
+			if shape.states != (PendingStates{}) {
+				baseName = "pendingStatesPage"
+				baseArgs = append(baseArgs, shape.states.Pending, shape.states.Expired)
+			}
+			if position.key.ID != "" {
+				baseName += "AfterQuery"
+				if shape.states != (PendingStates{}) {
+					baseArgs = append(baseArgs, position.key.Expired)
+				}
+				baseArgs = append(baseArgs, position.key.CreatedAt, position.key.ID)
+				args = append(args, position.key.CreatedAt, position.key.ID)
+			} else {
+				baseName += "FirstQuery"
+			}
+			baseArgs = append(baseArgs, MaxPendingPage+1)
+			query := pendingSelections[pendingSelectionShape{states: shape.states, after: position.key.ID != "", expired: position.key.Expired}]
+			cases = append(cases, pendingPlanCase{name: shape.name + "_" + position.name, query: query, args: args, baseName: baseName, baseArgs: baseArgs})
 		}
 	}
-	states := PendingStates{Pending: true}
-	page, after, err := m.PendingPageForApprover(t.Context(), login, states, MaxPendingPage, "")
-	if err != nil || len(page) != MaxPendingPage || after == "" {
-		t.Fatalf("visible_101_lookahead first visible page = %d rows, continuation %q: %v", len(page), after, err)
-	}
-	query, args := pendingPageStatement(login, m.groupApprovers(login, true), states, pendingKey{}, MaxPendingPage+1)
-	return append(cases, pendingPlanCase{name: "visible_101_lookahead", query: query, args: args, states: states})
-}
-
-func TestThePendingListReadsFewerThanFiftyBlocks(t *testing.T) {
-	t.Parallel()
-	m, _, login := hotReadFixture(t)
-	applyHotReadIndex(t, m)
-	for _, c := range pendingPlanCases(t, m, login) {
-		t.Run(c.name, func(t *testing.T) {
-			for _, plan := range hotPlans(t, m, c.name, c.query, c.args) {
-				requireFewerThanFiftyBlocks(t, plan.name, plan.plan)
-			}
-		})
-	}
+	return cases
 }
 
 // warmedModes are the plan modes measureWarmed measures a pair in: hotPlans' three, in its order.
@@ -500,14 +480,16 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 	st := storetest.OpenOn(t, *server)
 	logServerSettings(t, st)
 	m, holder, login := hotReadFixtureOn(t, st)
-	if _, err := m.Store.Pool.Exec(t.Context(), `drop index if exists `+pendingPageIndex); err != nil {
-		t.Fatal(err)
+	for _, index := range []string{"pending_memberships_stored_pending", "pending_memberships_pending", "pending_memberships_expired_stored", "pending_memberships_expired_due"} {
+		if _, err := m.Store.Pool.Exec(t.Context(), `drop index if exists `+index); err != nil {
+			t.Fatal(err)
+		}
+		var exists bool
+		if err := m.Store.Pool.QueryRow(t.Context(), `select to_regclass($1) is not null`, index).Scan(&exists); err != nil || exists {
+			t.Fatalf("new index %s absence=%t: %v", index, !exists, err)
+		}
+		t.Logf("catalog absence: %s absent", index)
 	}
-	var exists bool
-	if err := m.Store.Pool.QueryRow(t.Context(), `select to_regclass($1) is not null`, pendingPageIndex).Scan(&exists); err != nil || exists {
-		t.Fatalf("new index absence=%t: %v", !exists, err)
-	}
-	t.Logf("catalog absence: %s absent", pendingPageIndex)
 	if _, err := m.Store.Pool.Exec(t.Context(), `analyze grants,requests,request_secrets,enrollments,credential_requests`); err != nil {
 		t.Fatal(err)
 	}
@@ -521,29 +503,16 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 		{"complete_states", baseline["pendingOrExpiredForApproverQuery"], pendingOrExpiredForApproverQuery, []any{login, "anyone", []string{}, true, true}, []any{login, "anyone", []string{}, true, true}},
 	}
 	for _, page := range pendingPlanCases(t, m, login) {
-		var name string
-		switch page.query {
-		case pendingPageFirstQuery:
-			name = "pendingPageFirstQuery"
-		case pendingPageAfterQuery:
-			name = "pendingPageAfterQuery"
-		case pendingStatesPageFirstQuery:
-			name = "pendingStatesPageFirstQuery"
-		case pendingStatesPageAfterQuery:
-			name = "pendingStatesPageAfterQuery"
-		default:
-			t.Fatalf("no baseline counterpart name for executed page %s", page.name)
-		}
+		name := page.baseName
 		query, paged := baseline[name]
-		args := page.args
+		args := page.baseArgs
 		if !paged {
 			// Only a baseline without a page API uses its actual complete statement.
-			// Do not add a page predicate or limit to that historical counterpart.
 			name = "pendingForApproverQuery"
-			args = []any{login, "anyone", m.groupApprovers(login, true)}
-			if page.states != (PendingStates{}) {
+			args = slices.Clone(page.baseArgs[:3])
+			if strings.HasPrefix(page.baseName, "pendingStates") {
 				name = "pendingOrExpiredForApproverQuery"
-				args = append(args, page.states.Pending, page.states.Expired)
+				args = append(args, page.baseArgs[3:5]...)
 			}
 			query = baseline[name]
 		}

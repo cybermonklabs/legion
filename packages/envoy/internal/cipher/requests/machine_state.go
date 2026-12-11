@@ -60,6 +60,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -348,6 +349,9 @@ type Machine struct {
 	// (store.LogGrantEvent) among them. nil is slog.Default(), read at each line (logger), which is
 	// what cmd/cipherd leaves it: a test hands it a logger of its own and reads the lines there.
 	Log *slog.Logger
+	// PendingGenerationUnready counts explicit pending reads that fall back to
+	// the complete reader, labelled by the generation. Nil counts nothing.
+	PendingGenerationUnready *metrics.Counter
 	// NarrowingChecks bounds, per enrollment, the checks that reach GitHub; nil means
 	// DefaultNarrowingChecks. An enrollment past the bound has the GitHub part of its check
 	// skipped and its request goes to its approver unchecked.

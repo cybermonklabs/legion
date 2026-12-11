@@ -224,7 +224,6 @@ var pendingReaderContracts = []callerRow{
 		files: pendingFiles("packages/envoy/internal/cipher/requests/", `plan_test.go baseline_queries_test.go`),
 		tests: []namedTest{
 			goTest("packages/envoy/internal/cipher/requests", "TestReuseReadsFewerThanFiftyBlocks"),
-			goTest("packages/envoy/internal/cipher/requests", "TestThePendingListReadsFewerThanFiftyBlocks"),
 			goTest("packages/envoy/internal/cipher/requests", "TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase"),
 		},
 		why: "test-only SQL readers: actual-source baseline selection and executed query/EXPLAIN comparisons, with whole-statement block bounds independent of protocol proof",

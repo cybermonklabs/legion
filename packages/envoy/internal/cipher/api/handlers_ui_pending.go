@@ -54,13 +54,11 @@ func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
 		if limit == 0 || limit > requests.MaxPendingPage {
 			limit = requests.MaxPendingPage
 		}
-		var after string
-		rows, after, err = s.deps.Machine.PendingPageForApprover(r.Context(), approver, states, int(limit), query.Get("after"))
+		rows, next, err = s.deps.Machine.PendingPageForApprover(r.Context(), approver, states, int(limit), query.Get("after"))
 		if errors.Is(err, requests.ErrPendingCursor) {
 			writeError(w, http.StatusBadRequest, "PAGE_INVALID", "after is not a pending cursor for this approver and these states")
 			return
 		}
-		next = &after
 	} else {
 		rows, err = s.deps.Machine.PendingForApprover(r.Context(), approver, states)
 	}
