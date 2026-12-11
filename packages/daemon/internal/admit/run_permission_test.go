@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -165,6 +166,121 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 			if request.Op != "start" {
 				t.Fatalf("the send-back queued %+v for the unchanged other run", request)
 			}
+		}
+	})
+	t.Run("a send-back waits on a prerequisite and returns above a full ceiling", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 1)
+		const back, holder, blocker = "LEGION-807", "LEGION-808", "LEGION-809"
+		slottedRoot(t, pool, back, phase.Accepting, "needs_review", "b", 0)
+		seedSlottedInPhase(t, pool, testProject, holder, "a", phase.Implementing, nil)
+		seedMirror(t, pool, blocker, "in_progress")
+		tick(t, pool, admission, "before-send-back-with-prerequisite")
+		permit := issue(t, pool, back).RunPermit
+		if permit == nil {
+			t.Fatal("the returning root has no run permit before its send-back")
+		}
+		initialSlots := slots(t, pool)
+		holderIndex := slices.IndexFunc(initialSlots, func(slot record.Slot) bool { return slot.Issue == holder })
+		if holderIndex < 0 {
+			t.Fatalf("slots = %+v, want the other runnable run holding its row", initialSlots)
+		}
+		holderSlot := initialSlots[holderIndex]
+		by, generation, entry := rootArchitectsRead(t, pool, back)
+		accepted(t, pool, "send-back-before-prerequisite", intake.BackwardMove{Issue: back, Requester: claim.RoleArchitect,
+			To: phase.Implementing, Reason: "acceptance found more work", By: by, Generation: generation, Entry: entry}, admission.engine)
+		onItsSlot(t, pool, back, claim.RoleImplementer, "the send-back queued the implementer start on its existing slot")
+		implementerStartID := func() int64 {
+			t.Helper()
+			var id int64
+			if err := pool.QueryRow(t.Context(), `select id from outbox where issue = $1 and kind = 'supervise'
+				and payload->>'op' = 'start' and payload->>'role' = $2`, back, string(claim.RoleImplementer)).Scan(&id); err != nil {
+				t.Fatalf("read the implementer start of %s: %v", back, err)
+			}
+			return id
+		}
+		originalStartID := implementerStartID()
+
+		accepted(t, pool, "add-prerequisite-after-send-back", intake.DispatchIssue{
+			Key: back, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress",
+			Title: back, Rank: "b", HandedOver: handed, Blockers: []string{blocker},
+		}, Handlers(record.NewStore(), testProject, admission.engine, admission)...)
+		waiting := issue(t, pool, back)
+		if waiting.Phase != phase.Implementing || waiting.RunPermit == nil || *waiting.RunPermit != *permit {
+			t.Fatalf("blocked send-back = phase %s, permit %+v; want its original run implementing", waiting.Phase, waiting.RunPermit)
+		}
+		if holdsSlot(t, pool, back) || waiting.ReleasedForWaitAt == nil {
+			t.Fatalf("blocked send-back holds a slot %t with release mark %v, want its row released for the wait",
+				holdsSlot(t, pool, back), waiting.ReleasedForWaitAt)
+		}
+		blockedSlots := slots(t, pool)
+		if len(blockedSlots) != 1 || blockedSlots[0].Issue != holderSlot.Issue ||
+			blockedSlots[0].Index != holderSlot.Index || !blockedSlots[0].AdmittedAt.Equal(holderSlot.AdmittedAt) {
+			t.Fatalf("slots while blocked = %+v, want only the other run's unchanged row %+v", blockedSlots, holderSlot)
+		}
+		if got := record.MainRule.CapCounted(record.HoldersOf([]record.Issue{waiting}, blockedSlots)); got != 0 {
+			t.Fatalf("the blocked send-back contributes %d to the ceiling, want zero", got)
+		}
+		if got := record.MainRule.CapCounted(record.HoldersOf([]record.Issue{waiting, issue(t, pool, holder)}, blockedSlots)); got != 1 {
+			t.Fatalf("the ceiling count while blocked = %d, want only the other run's one row", got)
+		}
+		blockedStart := theOneStart(t, pool, back)
+		if blockedStart.role != claim.RoleImplementer || blockedStart.task == "" || blockedStart.claimable || !blockedStart.needsSlot {
+			t.Fatalf("the blocked implementer start = %+v, want its task present but unclaimable while slotless", blockedStart)
+		}
+		if got := implementerStartID(); got != originalStartID {
+			t.Fatalf("the blocked implementer start id = %d, want the original start %d", got, originalStartID)
+		}
+
+		readRank := func() record.RankState {
+			t.Helper()
+			state, err := store.ReadOnly(t.Context(), pool, "read the combined continuation's rank", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
+				return record.NewStore().RankState(ctx, tx, testProject)
+			})
+			if err != nil {
+				t.Fatalf("read the accepted rank state: %v", err)
+			}
+			return state
+		}
+		beforeRank := readRank()
+		if beforeRank.Decision == nil {
+			t.Fatal("the blocked run has no accepted rank decision before its prerequisite closes")
+		}
+		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "prerequisite-after-send-back-finishes", intake.DispatchIssue{
+			Key: blocker, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: blocker, Rank: "z",
+		}, Handlers(record.NewStore(), testProject, admission.engine, admission)...)
+		if err != nil || result.Refusal != nil {
+			t.Fatalf("finish the prerequisite after the send-back = %+v, %v", result.Refusal, err)
+		}
+
+		returned := issue(t, pool, back)
+		if returned.Phase != phase.Implementing || returned.RunPermit == nil || *returned.RunPermit != *permit || returned.ReleasedForWaitAt != nil {
+			t.Fatalf("returned send-back = phase %s, permit %+v, release mark %v; want its original run holding a row",
+				returned.Phase, returned.RunPermit, returned.ReleasedForWaitAt)
+		}
+		afterSlots := slots(t, pool)
+		if len(afterSlots) != 2 || !holdsSlot(t, pool, back) {
+			t.Fatalf("slots after the prerequisite close = %+v, want the continuation above the full ceiling", afterSlots)
+		}
+		if !slices.ContainsFunc(afterSlots, func(slot record.Slot) bool {
+			return slot.Issue == holderSlot.Issue && slot.Index == holderSlot.Index && slot.AdmittedAt.Equal(holderSlot.AdmittedAt)
+		}) {
+			t.Fatalf("slots after the prerequisite close = %+v, want the other run's unchanged row %+v", afterSlots, holderSlot)
+		}
+		resumedStart := theOneStart(t, pool, back)
+		if resumedStart.role != claim.RoleImplementer || resumedStart.task == "" || !resumedStart.claimable || !resumedStart.needsSlot {
+			t.Fatalf("the resumed implementer start = %+v, want its original task claimable on its slot", resumedStart)
+		}
+		if got := implementerStartID(); got != originalStartID {
+			t.Fatalf("the resumed implementer start id = %d, want the original start %d", got, originalStartID)
+		}
+		for _, request := range superviseRequests(t, pool, holder) {
+			if request.Op != "start" {
+				t.Fatalf("the prerequisite close queued %+v for the unchanged other run", request)
+			}
+		}
+		if afterRank := readRank(); !reflect.DeepEqual(afterRank.Decision, beforeRank.Decision) {
+			t.Fatalf("the prerequisite close changed the accepted rank decision: got %+v, want %+v", afterRank.Decision, beforeRank.Decision)
 		}
 	})
 }
