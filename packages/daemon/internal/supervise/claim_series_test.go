@@ -213,7 +213,7 @@ func TestCountersFollowOwedButNotRefusedClaimWrites(t *testing.T) {
 		name string
 		err  error
 		want int
-	}{{"owed", errBoom, 1}, {"refused", checkRefusal(), 0}} {
+	}{{"owed", errBoom, 0}, {"refused", checkRefusal(), 0}} {
 		t.Run(failure.name, func(t *testing.T) {
 			t.Run("retirement", func(t *testing.T) {
 				reg := claimMetrics(t)
@@ -229,8 +229,8 @@ func TestCountersFollowOwedButNotRefusedClaimWrites(t *testing.T) {
 				if !strings.Contains(scrapeClaims(reg), "\n"+want+"\n") {
 					t.Fatalf("missing %q", want)
 				}
-				if failure.want == 1 {
-					checkRepair(t, h, reg, want)
+				if failure.name == "owed" {
+					checkRepair(t, h, reg, `legion_claims_retired_total{project="TEST"} 1`)
 				}
 			})
 			t.Run("refused turn", func(t *testing.T) {
@@ -249,8 +249,8 @@ func TestCountersFollowOwedButNotRefusedClaimWrites(t *testing.T) {
 				if !strings.Contains(scrapeClaims(reg), "\n"+want+"\n") {
 					t.Fatalf("missing %q", want)
 				}
-				if failure.want == 1 {
-					checkRepair(t, h, reg, want)
+				if failure.name == "owed" {
+					checkRepair(t, h, reg, `legion_turns_total{outcome="refused",project="TEST",role="implementer"} 1`)
 				}
 			})
 			t.Run("held wake", func(t *testing.T) {
@@ -270,10 +270,111 @@ func TestCountersFollowOwedButNotRefusedClaimWrites(t *testing.T) {
 				if !strings.Contains(scrapeClaims(reg), "\n"+want+"\n") {
 					t.Fatalf("missing %q", want)
 				}
-				if failure.want == 1 {
-					checkRepair(t, h, reg, want)
+				if failure.name == "owed" {
+					checkRepair(t, h, reg, `legion_wakes_total{outcome="held",project="TEST"} 1`)
 				}
 			})
+		})
+	}
+}
+
+func TestCountersDropAnOwedWriteWhenItsRepairIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		newHarness func(*testing.T) *harness
+		transition func(*harness) error
+		want       string
+	}{
+		{
+			name:       "retirement",
+			newHarness: newHarness,
+			transition: func(h *harness) error {
+				return h.handle(RequestStop{Claim: h.token, By: SuspendedByOperator})
+			},
+			want: `legion_claims_retired_total{project="TEST"} 1`,
+		},
+		{
+			name:       "refused turn",
+			newHarness: func(t *testing.T) *harness { h := newHarness(t); h.reach(StateReady); return h },
+			transition: func(h *harness) error {
+				return h.handle(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true, Message: "refused"})
+			},
+			want: `legion_turns_total{outcome="refused",project="TEST",role="implementer"} 1`,
+		},
+		{
+			name:       "held wake",
+			newHarness: func(t *testing.T) *harness { return windowHarnessOf(t, failedWithinTheHour(failureLimit), true) },
+			transition: func(h *harness) error {
+				h.m.mu.Lock()
+				err := h.m.waitOutLaunchFailures(h.ctx, h.clock.Now().Add(time.Hour), "test", false, false)
+				h.m.unlock()
+				return err
+			},
+			want: `legion_wakes_total{outcome="held",project="TEST"} 1`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := tc.newHarness(t)
+			reg := claimMetrics(t)
+			h.m.mu.Lock()
+			h.m.ctx = metrics.With(h.m.ctx, reg)
+			h.m.mu.Unlock()
+			h.store.fail("PutClaim", errBoom)
+			if err := tc.transition(h); !errors.Is(err, errBoom) {
+				t.Fatalf("initial write = %v, want transient failure", err)
+			}
+			refusal := checkRefusal()
+			h.store.fail("PutClaim", refusal)
+			h.m.mu.Lock()
+			h.m.repair(h.ctx)
+			h.m.unlock()
+			h.store.fail("PutClaim", nil)
+			h.clock.Advance(testProbe)
+			if err := tc.transition(h); err != nil {
+				t.Fatalf("retry after refused repair = %v", err)
+			}
+			if !strings.Contains(scrapeClaims(reg), "\n"+tc.want+"\n") {
+				t.Fatalf("after refused repair and retry, want %q", tc.want)
+			}
+		})
+	}
+}
+
+func TestRetirementCountWaitsForItsDeliveryWrite(t *testing.T) {
+	for _, alreadyGone := range []bool{false, true} {
+		t.Run(fmt.Sprintf("delivery already gone=%t", alreadyGone), func(t *testing.T) {
+			h := updateHarness(t, PodUpdateContract)
+			h.launch()
+			h.helloWithIdentity()
+			h.reach(StateIdle)
+			h.openUpdate(testRound, testReasons)
+			h.unsentAsk(testRound)
+			reg := claimMetrics(t)
+			h.m.mu.Lock()
+			h.m.ctx = metrics.With(h.m.ctx, reg)
+			h.m.mu.Unlock()
+			if alreadyGone {
+				h.store.mu.Lock()
+				delete(h.store.deliveries, h.token)
+				h.store.mu.Unlock()
+			} else {
+				h.store.fail("RetireDelivery", errBoom)
+			}
+			err := h.handle(RequestStop{Claim: h.token, By: SuspendedByOperator})
+			if (alreadyGone && err != nil) || (!alreadyGone && !errors.Is(err, errBoom)) {
+				t.Fatalf("retirement = %v", err)
+			}
+			if !strings.Contains(scrapeClaims(reg), "\n"+`legion_claims_retired_total{project="TEST"} 0`+"\n") {
+				t.Fatal("the unfinished retirement was counted")
+			}
+			h.store.fail("RetireDelivery", nil)
+			h.m.mu.Lock()
+			h.m.repair(h.ctx)
+			owed := h.m.owedWrite != nil
+			h.m.unlock()
+			if owed || !strings.Contains(scrapeClaims(reg), "\n"+`legion_claims_retired_total{project="TEST"} 1`+"\n") {
+				t.Fatal("the repaired retirement was not counted once")
+			}
 		})
 	}
 }

@@ -6264,8 +6264,8 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 	} else {
 		writeErr = m.persist(ctx)
 	}
-	if !wasRetired && m.countClaimTransition(writeErr) {
-		m.metrics().ClaimRetired()
+	if !wasRetired {
+		m.countClaimTransition(writeErr, transitionRetired)
 	}
 	if writeErr != nil {
 		return writeErr

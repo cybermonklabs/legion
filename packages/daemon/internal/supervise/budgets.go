@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -428,9 +427,7 @@ func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, ca
 	m.relaunch.until = until
 	m.awaitRecord(after)
 	err := m.persist(ctx)
-	if m.countClaimTransition(err) {
-		m.metrics().Wake(metrics.WakeHeld)
-	}
+	m.countClaimTransition(err, transitionHeldWake)
 	return err
 }
 

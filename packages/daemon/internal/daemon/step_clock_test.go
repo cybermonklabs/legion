@@ -8,11 +8,32 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 )
+
+func TestBootedSupervisorReceivesStepClock(t *testing.T) {
+	t.Parallel()
+	_, address := testnats.StartInProcess(t)
+	js := workflowJetStream(t, address)
+	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+	cfg := workflowConfig(t, address)
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
+	clock := make(chan metrics.StepClock, 1)
+	o.supervising = func(sup *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		clock <- sup.stepClock
+	}
+	startDaemon(t, cfg, o)
+	if <-clock == nil {
+		t.Fatal("the booted supervisor has no step clock")
+	}
+}
 
 func TestStepClockMeasuresNextStartAndFirstTurn(t *testing.T) {
 	t.Parallel()

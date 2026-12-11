@@ -21,8 +21,57 @@ func (c Claim) RecordsContract() bool {
 
 func (m *Machine) metrics() *metrics.Registry { return metrics.From(m.ctx) }
 
-func (m *Machine) countClaimTransition(err error) bool {
-	return err == nil || (SortClaimWriteFailure(err) == WriteOwed && (m.owedWrite != nil || m.unsaved))
+type claimTransitionCounts struct {
+	retired, refused, held int
+}
+
+type claimTransition uint8
+
+const (
+	transitionRetired claimTransition = iota
+	transitionRefusedTurn
+	transitionHeldWake
+)
+
+// countClaimTransition delays a count for an owed write until the write lands.
+// A refused repair drops the owed mark, including its counts.
+func (m *Machine) countClaimTransition(err error, transition claimTransition) {
+	if err != nil && SortClaimWriteFailure(err) != WriteOwed {
+		return
+	}
+	if m.owedWrite != nil {
+		switch transition {
+		case transitionRetired:
+			m.owedWrite.counts.retired++
+		case transitionRefusedTurn:
+			m.owedWrite.counts.refused++
+		case transitionHeldWake:
+			m.owedWrite.counts.held++
+		}
+		return
+	}
+	if err == nil {
+		switch transition {
+		case transitionRetired:
+			m.metrics().ClaimRetired()
+		case transitionRefusedTurn:
+			m.metrics().TurnRefused(metrics.Role(m.claim.Role))
+		case transitionHeldWake:
+			m.metrics().Wake(metrics.WakeHeld)
+		}
+	}
+}
+
+func (m *Machine) emitClaimTransitions(counts claimTransitionCounts) {
+	for range counts.retired {
+		m.metrics().ClaimRetired()
+	}
+	for range counts.refused {
+		m.metrics().TurnRefused(metrics.Role(m.claim.Role))
+	}
+	for range counts.held {
+		m.metrics().Wake(metrics.WakeHeld)
+	}
 }
 
 // OnTurnStart installs a callback for turns started by this machine.

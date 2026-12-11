@@ -5,7 +5,6 @@ import (
 	"context"
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
@@ -178,14 +177,12 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 		}
 	case r.Unprompted:
 		err := m.unpromptedTurnEnded(ctx, r)
-		if m.countClaimTransition(err) {
-			m.metrics().TurnRefused(metrics.Role(m.claim.Role))
-		}
+		m.countClaimTransition(err, transitionRefusedTurn)
 		return err
 	}
 	err := m.persist(ctx)
-	if kept && r.Refused && r.Generation == m.claim.Generation && m.countClaimTransition(err) {
-		m.metrics().TurnRefused(metrics.Role(m.claim.Role))
+	if kept && r.Refused && r.Generation == m.claim.Generation {
+		m.countClaimTransition(err, transitionRefusedTurn)
 	}
 	return err
 }
