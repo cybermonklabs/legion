@@ -52,19 +52,19 @@ func (input *patchIssueV2Input) dependencyMembers() issueDependencyMembers {
 // handling. Keep the decoded targets so the write does not parse the dependency payload again.
 func (input *createIssueInput) validateJSONBody(body []byte) error {
 	var err error
-	input.waits, err = decodeIssueWaits(input, body)
+	input.waits, err = decodeIssueWaits(input.dependencyMembers(), body)
 	return err
 }
 
 func (input *updateIssueInput) validateJSONBody(body []byte) error {
 	var err error
-	input.waits, err = decodeIssueWaits(input, body)
+	input.waits, err = decodeIssueWaits(input.dependencyMembers(), body)
 	return err
 }
 
 func (input *patchIssueV2Input) validateJSONBody(body []byte) error {
 	var err error
-	input.waits, err = decodeIssueWaits(input, body)
+	input.waits, err = decodeIssueWaits(input.dependencyMembers(), body)
 	return err
 }
 
@@ -75,11 +75,12 @@ func (members issueDependencyMembers) selectsNeeds() bool {
 	return !absentOrNull(members.needs) && !bytes.Equal(members.needs, members.blockedBy)
 }
 
-// decodeIssueWaits decodes the dependency list selectsNeeds picks from source's members. A null
-// member names no dependency change. The whole body preserves type faults in repeated blocked_by
-// members.
-func decodeIssueWaits(source issueDependencyBody, body []byte) (issueWaitsInput, error) {
-	members := source.dependencyMembers()
+// decodeIssueWaits decodes the dependency list selectsNeeds picks from members. A null member
+// names no dependency change. body is what the request decoder had read once the first JSON value
+// decoded: that value, then none, part or all of the bytes after it. A selected blocked_by is read
+// from body's first JSON value alone (decodeBlockedByJSON), which keeps type faults in repeated
+// blocked_by members; json.Unmarshal of body would refuse the bytes after that value.
+func decodeIssueWaits(members issueDependencyMembers, body []byte) (issueWaitsInput, error) {
 	if members.selectsNeeds() {
 		input := issueWaitsInput{field: needsMember}
 		if err := json.Unmarshal(members.needs, &input.targets); err != nil {
@@ -101,8 +102,9 @@ func decodeIssueWaits(source issueDependencyBody, body []byte) (issueWaitsInput,
 	return input, nil
 }
 
-// decodeBlockedByJSON reads every occurrence as []string, retaining the first type fault even
-// when a later valid occurrence supplies the final list. Other body members are ignored.
+// decodeBlockedByJSON reads every blocked_by occurrence in body's first JSON value as []string,
+// retaining the first type fault even when a later valid occurrence supplies the final list. It
+// decodes that value alone, so bytes after it are not read. Other body members are ignored.
 func decodeBlockedByJSON(body []byte, owner string) ([]string, error) {
 	var input struct {
 		BlockedBy []string `json:"blocked_by"`

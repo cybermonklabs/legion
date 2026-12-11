@@ -216,6 +216,7 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 			name, raw, code, text string
 		}{
 			{"trailing bytes", head + `","needs":["SPELL-2"]}{}`, "INVALID_JSON", "request body must contain one JSON value"},
+			{"a malformed needs before trailing bytes", head + `","needs":"bad"}{}`, "NEEDS_INPUT", "needs must be an array of issue keys"},
 			{"blocked_by before trailing bytes", head + `","blocked_by":"bad"}{}`, "INVALID_JSON", "Go struct field " + route.owner + ".blocked_by of type []string"},
 			{"an element of blocked_by before trailing bytes", head + `","blocked_by":[7]}{}`, "INVALID_JSON", "cannot unmarshal number into " + route.owner + ".blocked_by.0 of type string"},
 			{"blocked_by before labels", head + `","blocked_by":"bad","labels":42}`, "INVALID_JSON", "Go struct field " + route.owner + ".blocked_by of type []string"},
@@ -579,14 +580,6 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 	requireIssueWaits(t, "the replayed OLD-1 entry", answer.Changed[1].Issue, []string{"OLD-8", "OLD-9"})
 }
 
-// dependencyMembersOf is an issueDependencyBody that holds its members as given, for a decode of
-// one blocked_by value under a route type's name.
-type dependencyMembersOf issueDependencyMembers
-
-func (members dependencyMembersOf) dependencyMembers() issueDependencyMembers {
-	return issueDependencyMembers(members)
-}
-
 // TestIssueBlockedByDecodeKeepsTheStringListDecoderText compares the route's refusal with the
 // []string decoder reading the same body through each route's shape without the needs member.
 // The local types keep those names and the v2 embedding, so the toolchain supplies the exact field
@@ -620,7 +613,7 @@ func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 			if stringListErr == nil {
 				t.Fatalf("%s accepted malformed blocked_by %s", route.owner, raw)
 			}
-			_, got := decodeIssueWaits(dependencyMembersOf{blockedBy: json.RawMessage(raw), owner: route.owner}, []byte(body))
+			_, got := decodeIssueWaits(issueDependencyMembers{blockedBy: json.RawMessage(raw), owner: route.owner}, []byte(body))
 			want := "invalid JSON body: " + stringListErr.Error()
 			if got == nil || got.Error() != want {
 				t.Fatalf("%s blocked_by %s: the route's refusal %v, the []string decoder's %q", route.owner, raw, got, want)
