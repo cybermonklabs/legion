@@ -33,7 +33,7 @@ import { asTheHost } from "../src/whole-text-input";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { type MarksEditor, pressKey, typeText, withMarksEditor } from "./marks-editor";
 import { placeCaret, withDomGlobals } from "./paste";
-import { SHARED_UNDO, withTwoEditors } from "./two-editors";
+import { type Room, SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 /** The position before the first occurrence of `quote` in the document's text. */
 function before(doc: Node, quote: string): number {
@@ -251,19 +251,14 @@ for (const [words, kept] of [
   });
 }
 
-/** Each text block of `doc`, in order, as its type and its words: a hard break that stores a line
- *  break reads `⏎`, a line feed of a text reads `\n`, and any other inline leaf reads `￼`. */
+/** Each text block of `doc`, in order, as its type and its words (`wordsOf`): a hard break that
+ *  stores a line break reads `⏎`, a line feed of a text reads `\n`, and any other inline leaf reads
+ *  `￼`. */
 function blocks(doc: Node): string[][] {
   const read: string[][] = [];
   doc.descendants((node) => {
     if (!node.isTextblock) return true;
-    let words = "";
-    node.forEach((child) => {
-      if (child.isText) words += child.text;
-      else if (child.type.name === "hardbreak" && child.attrs.isInline === false) words += "⏎";
-      else words += "\uFFFC";
-    });
-    read.push([node.type.name, words]);
+    read.push([node.type.name, wordsOf(node)]);
     return false;
   });
   return read;
@@ -1876,8 +1871,7 @@ for (const composed of [false, true]) {
  *  ProseMirror's own listeners: the plugin records it as one composition that started again. */
 function zedStartedAgain(view: EditorView, caret: number, words = "Zeds"): void {
   composeOnThePage(view, "compositionstart");
-  composeOnThePage(view, "compositionupdate", "Zed");
-  readOver(view, caret, caret, "Zed");
+  growAt(view, caret, ["Zed"]);
   composeOnThePage(view, "compositionstart");
   composeOnThePage(view, "compositionupdate", words);
   readOver(view, caret, caret + "Zed".length, words);
@@ -2264,6 +2258,18 @@ function pictures(doc: Node): string[] {
   return found;
 }
 
+/** Puts the pending picture at the end of Charlie, as the editor puts one in for a file the reader
+ *  inserts, here out of the undo history, as one the document already held. */
+function pendingPictureAtCharlie(view: EditorView): void {
+  const charlie = before(view.state.doc, "Charlie") + "Charlie".length;
+  const picture = view.state.schema.nodes.image.create({
+    alt: "shot.png",
+    src: PENDING,
+    title: "",
+  });
+  view.dispatch(view.state.tr.insert(charlie, picture).setMeta("addToHistory", false));
+}
+
 /**
  * A multiline composition before Bravo, its events sent through ProseMirror's own listeners,
  * committed as Zed\nMore, or `cancelled`, while the pending picture at the end of Charlie waits for
@@ -2281,15 +2287,7 @@ async function settleAsTheHost(
   await withMarksEditor(
     TWO_PARAGRAPHS,
     async ({ handle, press, view }) => {
-      const charlie = before(view.state.doc, "Charlie") + "Charlie".length;
-      const picture = view.state.schema.nodes.image.create({
-        alt: "shot.png",
-        src: PENDING,
-        title: "",
-      });
-      // The picture the editor puts in for a file the reader inserts, here out of the undo
-      // history, as one the document already held.
-      view.dispatch(view.state.tr.insert(charlie, picture).setMeta("addToHistory", false));
+      pendingPictureAtCharlie(view);
       const caret = before(view.state.doc, "Bravo");
       placeCaret(view, caret);
       const original = view.state.doc;
@@ -2487,13 +2485,7 @@ for (const undo of ["local", "shared"] as const) {
       await withMarksEditor(
         TWO_PARAGRAPHS,
         async ({ handle, press, view }) => {
-          const charlie = before(view.state.doc, "Charlie") + "Charlie".length;
-          const picture = view.state.schema.nodes.image.create({
-            alt: "shot.png",
-            src: PENDING,
-            title: "",
-          });
-          view.dispatch(view.state.tr.insert(charlie, picture).setMeta("addToHistory", false));
+          pendingPictureAtCharlie(view);
           const caret = before(view.state.doc, "Bravo");
           placeCaret(view, caret);
           const original = view.state.doc;
@@ -2539,16 +2531,10 @@ for (const undo of ["local", "shared"] as const) {
 /** A Retry place at the end of Charlie, made from a picture outside history. The later Retry
  *  goes through the real handle and adds an Undo step of its own. */
 function pictureForTheHost({ handle, view }: MarksEditor) {
-  const charlie = before(view.state.doc, "Charlie") + "Charlie".length;
-  const picture = { address: PENDING, name: "shot.png" };
-  view.dispatch(
-    view.state.tr
-      .insert(charlie, view.state.schema.nodes.image.create({ alt: picture.name, src: PENDING }))
-      .setMeta("addToHistory", false)
-  );
+  pendingPictureAtCharlie(view);
   const place = handle.removePendingPicture(PENDING);
   if (place === undefined) throw new Error("the pending picture has no Retry place");
-  return { picture, place };
+  return { picture: { address: PENDING, name: "shot.png" }, place };
 }
 
 /**
@@ -2581,36 +2567,32 @@ async function composeWithTheHostsPicture(
       const caret = before(original, "Bravo");
       placeCaret(view, caret);
       const words = multiline ? "Zed\nMore" : "Zed";
-      const first = multiline ? "Zed\nM" : "Z";
+      // The update to `words`, which ProseMirror reads over all the composition read before it.
+      const updateToWords = () => {
+        composeOnThePage(view, "compositionupdate", words);
+        readOver(view, caret, before(view.state.doc, "Bravo"), words);
+      };
       if (multiline) growOnThePage(view, caret);
       else {
         composeOnThePage(view, "compositionstart");
-        composeOnThePage(view, "compositionupdate", first);
-        readOver(view, caret, caret, first);
+        growAt(view, caret, ["Z"]);
       }
-      if (afterTheEnd) {
-        composeOnThePage(view, "compositionupdate", words);
-        readOver(view, caret, before(view.state.doc, "Bravo"), words);
-      }
+      if (afterTheEnd) updateToWords();
       // Close captures as in the paced rows, without sleeping through a capture window.
       separateUndoStep(view);
       if (afterTheEnd) composeOnThePage(view, "compositionend", words);
       expect(handle.insertPendingPicture(place, picture), "the host adds its own entry").toBe(true);
       separateUndoStep(view);
       if (!afterTheEnd) {
-        composeOnThePage(view, "compositionupdate", words);
-        readOver(view, caret, before(view.state.doc, "Bravo"), words);
+        updateToWords();
         composeOnThePage(view, "compositionend", cancelled ? "" : words);
       }
       await endOfTask();
-      const hostOnly = typed.map(([block, text]) => [
-        block,
-        text === "Charlie" ? "Charlie\uFFFC" : text,
-      ]);
-      const committed = blocksWith(original, caret, cancelled ? "" : words).map(([block, text]) => [
-        block,
-        text === "Charlie" ? "Charlie\uFFFC" : text,
-      ]);
+      // A document as `blocks` reads it, with the host's picture at the end of Charlie.
+      const withPicture = (read: string[][]) =>
+        read.map(([block, text]) => [block, text === "Charlie" ? "Charlie\uFFFC" : text]);
+      const hostOnly = withPicture(typed);
+      const committed = withPicture(blocksWith(original, caret, cancelled ? "" : words));
       expect(blocks(view.state.doc)).toEqual(committed);
       expect(pictures(view.state.doc)).toEqual([PENDING]);
       if (!cancelled) {
@@ -2711,8 +2693,7 @@ for (const undo of ["local", "shared"] as const) {
         const caret = before(view.state.doc, "Bravo");
         placeCaret(view, caret);
         composeOnThePage(view, "compositionstart");
-        composeOnThePage(view, "compositionupdate", "Z");
-        readOver(view, caret, caret, "Z");
+        growAt(view, caret, ["Z"]);
         asTheHost(() => {
           view.dispatch(
             view.state.tr.insertText("Host", before(view.state.doc, "Charlie") + "Charlie".length)
@@ -2809,8 +2790,9 @@ for (const cancelled of [false, true]) {
   });
 }
 
-/** The words of `block`, read as `blocks` reads a text block's, with those of each block it holds
- *  after them, each after a `|` where words came before. */
+/** The words of `block`: its text, `⏎` for a hard break that stores a line break and `￼` for any
+ *  other inline leaf, with those of each block it holds after them, each after a `|` where words
+ *  came before. */
 function wordsOf(block: Node): string {
   let words = "";
   block.forEach((child) => {
@@ -2997,6 +2979,36 @@ function undoesTo(
   }
 }
 
+/** Checks that Alice's and Bob's editors both read `done` (`outline`), as the check `what` names,
+ *  and hold one document, and then that they read each document of `undone`, newest first, as each
+ *  Undo in Alice's editor gives it back, and each back up to `done` as each Redo does, with the
+ *  relay run after each press. The name of each check begins with `label`. */
+function undoesInBoth(
+  { alice, bob, sync }: Pick<Room, "alice" | "bob" | "sync">,
+  done: string[][],
+  undone: readonly string[][][],
+  what: string,
+  label = ""
+): void {
+  const both = (read: string[][], name: string) => {
+    for (const view of [alice, bob]) {
+      expect(outline(view.state.doc), `${label}${name}`).toEqual(read);
+    }
+    expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+  };
+  both(done, what);
+  for (const [index, back] of undone.entries()) {
+    pressKey(alice, "Mod-z");
+    sync();
+    both(back, `Undo ${index + 1}`);
+  }
+  for (const [index, forward] of [...undone.slice(0, -1).reverse(), done].entries()) {
+    pressKey(alice, "Mod-Shift-z");
+    sync();
+    both(forward, `Redo ${index + 1}`);
+  }
+}
+
 // A host menu's Insert Callout can run while a composition is open, at its caret. The callout
 // splits the very paragraph the composition reads into, and Chromium starts the composition again
 // after the callout, where it writes the composed text once more. The repair takes back the
@@ -3044,21 +3056,7 @@ for (const { grow, name, words } of CALLOUT_SHAPES) {
           await endOfTask();
           sync();
           const [done, ...undone] = aroundTheCallout(end, words);
-          const both = (read: string[][], what: string) => {
-            for (const view of [alice, bob]) expect(outline(view.state.doc), what).toEqual(read);
-            expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
-          };
-          both(done, "the repaired document");
-          for (const [index, back] of undone.entries()) {
-            pressKey(alice, "Mod-z");
-            sync();
-            both(back, `Undo ${index + 1}`);
-          }
-          for (const [index, forward] of [...undone.slice(0, -1).reverse(), done].entries()) {
-            pressKey(alice, "Mod-Shift-z");
-            sync();
-            both(forward, `Redo ${index + 1}`);
-          }
+          undoesInBoth({ alice, bob, sync }, done, undone, "the repaired document");
         },
         { ...SHARED_UNDO, blockSchema: serverBlockSchema }
       );
@@ -3098,22 +3096,13 @@ for (const undo of ["local", "shared"] as const) {
                 ["paragraph", peer === "word" ? "CharliePeer" : "Charlie"],
               ]);
               const [done, ...undone] = expected;
-              const both = (read: string[][], what: string) => {
-                for (const view of [alice, bob])
-                  expect(outline(view.state.doc), `${peer}: ${what}`).toEqual(read);
-                expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
-              };
-              both(done, "the repaired document");
-              for (const [index, back] of undone.entries()) {
-                pressKey(alice, "Mod-z");
-                sync();
-                both(back, `Undo ${index + 1}`);
-              }
-              for (const [index, forward] of [...undone.slice(0, -1).reverse(), done].entries()) {
-                pressKey(alice, "Mod-Shift-z");
-                sync();
-                both(forward, `Redo ${index + 1}`);
-              }
+              undoesInBoth(
+                { alice, bob, sync },
+                done,
+                undone,
+                "the repaired document",
+                `${peer}: `
+              );
             },
             { awareness: true, blockSchema: serverBlockSchema, undo }
           );
@@ -3530,27 +3519,11 @@ for (const shape of MULTILINE_PICKS) {
         sync();
         const { done, undone } = composeAndPick(alice, aliceHandle, shape, false, "Kilo");
         sync();
-        const both = (words: string, what: string) => {
-          for (const view of [alice, bob]) {
-            expect(outline(view.state.doc), what).toEqual(withCharlie(words));
-          }
-          expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
-        };
-        both(done, "after x");
         expect(links(bob.state.doc), "the other editor holds the mention").toEqual([
           `@Keyboard alpha -> ${KEYBOARD}`,
         ]);
         const all = [...undone, "Alpha Bravo"];
-        for (const [index, words] of all.entries()) {
-          pressKey(alice, "Mod-z");
-          sync();
-          both(words, `Undo ${index + 1}`);
-        }
-        for (const [index, words] of [...all.slice(0, -1).reverse(), done].entries()) {
-          pressKey(alice, "Mod-Shift-z");
-          sync();
-          both(words, `Redo ${index + 1}`);
-        }
+        undoesInBoth({ alice, bob, sync }, withCharlie(done), all.map(withCharlie), "after x");
       },
       SHARED_UNDO
     );

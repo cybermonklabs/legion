@@ -16,6 +16,7 @@ import { cellAround } from "@milkdown/kit/prose/tables";
 import {
   AddMarkStep,
   AttrStep,
+  type Mappable,
   Mapping,
   RemoveMarkStep,
   ReplaceAroundStep,
@@ -30,8 +31,10 @@ import { diffSpans } from "./editor/schema/block-ids-plugin";
 import { lineFeedText } from "./line-feeds";
 import {
   diffStep,
+  historyKeeps,
   holdLocalCompositionStep,
   type LocalCompositionStep,
+  NO_WRITES,
 } from "./local-composition-step";
 import { docViewOf, domObserverOf, isTheDocumentsOwn } from "./progressive-build";
 import { type CompositionStep, holdCompositionStep, separateUndoStep } from "./shared-undo";
@@ -281,9 +284,8 @@ interface RecordedStep {
   /** The document the editor's own step applied to, which it is inverted against; null for a
    *  collaborator's change, which stays, and which the steps taken back are mapped over. */
   readonly doc: Node | null;
-  /** Whether prosemirror-history keeps an undo step for the editor's own step: neither its
-   *  transaction nor the one that transaction was appended to carries `addToHistory: false`, as
-   *  prosemirror-history reads them. False for a collaborator's change. */
+  /** Whether prosemirror-history keeps an undo step for the editor's own step (`historyKeeps`).
+   *  False for a collaborator's change. */
   readonly undoable: boolean;
   /** The write of the host's the step belongs to (`asTheHost`), for a step of the host's the
    *  repair takes back with the composition's own (`repair`). */
@@ -733,9 +735,7 @@ export function writesOfTheHost<T extends object>(handle: T): T {
  */
 function recordedSteps(tr: Transaction, before: EditorState): RecordedChange[] {
   if (isTheDocumentsOwn(tr)) return [{ after: tr.doc, before: tr.before }];
-  const appendedTo: Transaction | undefined = tr.getMeta("appendedTransaction");
-  const undoable =
-    tr.getMeta("addToHistory") !== false && appendedTo?.getMeta("addToHistory") !== false;
+  const undoable = historyKeeps(tr);
   const write = hostWrite();
   if (write === null)
     return tr.steps.map((step, index) => ({ doc: tr.docs[index], step, undoable }));
@@ -798,10 +798,7 @@ function changesBlocks(step: Step, doc: Node): boolean {
   if (!(step instanceof ReplaceStep)) return false;
   const { content, openEnd, openStart } = step.slice;
   if (openStart > 0 || openEnd > 0) return true;
-  let blocks = false;
-  content.forEach((node) => {
-    if (!node.isInline) blocks = true;
-  });
+  const blocks = content.content.some((node) => !node.isInline);
   const $from = doc.resolve(step.from);
   return blocks || !$from.parent.inlineContent || !$from.sameParent(doc.resolve(step.to));
 }
@@ -845,32 +842,44 @@ interface HostEnding {
   readonly after: Pick<EditorState, "doc" | "selection" | "storedMarks">;
 }
 
-/**
- * Appends to `tr` the change `ending` made, put in again over the composed text, whose end is
- * `head`: the range of `ending.before` it replaced (`diffSpans`), which ends where the caret stood
- * before it or before the caret, is found from that end in `tr`'s document, where the same words
- * must stand, and what `ending.after` holds in its place goes there, with the caret and the stored
- * marks the write left. The range can start before the composed text, as a trigger typed before
- * the composition does. Answers false, and appends nothing, where those words do not stand there.
- */
-function putBackTheEnding(tr: Transaction, ending: HostEnding, head: number): boolean {
+/** The change a write of the host's that ended ProseMirror's composition made (`HostEnding`), as
+ *  `putBackTheEnding` finds it again: one step over the range of `ending.before` it replaced
+ *  (`diffStep`), which ends where the caret stood before it or before the caret, in the caret's
+ *  text block, and the words of that range up to the caret. */
+interface EndingChange {
+  readonly change: ReplaceStep;
+  readonly ending: HostEnding;
+  readonly words: string;
+}
+
+/** `ending`'s change (`EndingChange`); null where it changed nothing, or where the range it
+ *  replaced does not end at or before the caret, in the caret's text block. */
+function endingChange(ending: HostEnding): EndingChange | null {
   const { after, before } = ending;
-  const {
-    before: [was],
-    after: [made],
-  } = diffSpans(before.doc, after.doc);
+  const change = diffStep(before.doc, after.doc);
   const caret = before.selection.head;
-  if (!was || !made || caret < was.to) return false;
-  if (!before.doc.resolve(caret).sameParent(before.doc.resolve(was.from))) return false;
-  const from = head - (caret - was.from);
+  if (change === null || caret < change.to) return null;
+  if (!before.doc.resolve(caret).sameParent(before.doc.resolve(change.from))) return null;
+  return { change, ending, words: before.doc.textBetween(change.from, caret, "", "\uFFFC") };
+}
+
+/**
+ * Appends to `tr` the change `found` holds (`endingChange`), put in again over the composed text,
+ * whose end is `head`: its range is found from that end in `tr`'s document, where the same words
+ * must stand, and what the step puts in goes there, with the caret and the stored marks the write
+ * left. The range can start before the composed text, as a trigger typed before the composition
+ * does. Answers false, and appends nothing, where those words do not stand there.
+ */
+function putBackTheEnding(tr: Transaction, found: EndingChange, head: number): boolean {
+  const { change, ending, words } = found;
+  const from = head - (ending.before.selection.head - change.from);
   if (from < 0 || !tr.doc.resolve(from).sameParent(tr.doc.resolve(head))) return false;
-  const composed = tr.doc.textBetween(from, head, "", "\uFFFC");
-  if (composed !== before.doc.textBetween(was.from, caret, "", "\uFFFC")) return false;
-  tr.replace(from, from + was.to - was.from, after.doc.slice(made.from, made.to));
-  const moved = after.selection.head - made.from;
+  if (tr.doc.textBetween(from, head, "", "\uFFFC") !== words) return false;
+  tr.replace(from, from + change.to - change.from, change.slice);
+  const moved = ending.after.selection.head - change.from;
   if (moved >= 0 && from + moved <= tr.doc.content.size)
     tr.setSelection(TextSelection.create(tr.doc, from + moved));
-  tr.setStoredMarks(after.storedMarks);
+  tr.setStoredMarks(ending.after.storedMarks);
   return true;
 }
 
@@ -1056,6 +1065,13 @@ interface Place {
   to: number;
 }
 
+/** Moves `place` over `map`: its start after what `map` puts in at it, and its end before, never
+ *  before its start. */
+function movePlace(place: Place, map: Mappable): void {
+  place.from = map.map(place.from);
+  place.to = Math.max(place.from, map.map(place.to, -1));
+}
+
 /**
  * Where the text of a composition goes in `tr`'s document, which has the editor's own steps taken
  * back (`mapping`, whose first `recorded` maps are the recorded steps', `theirMaps`, the indices of
@@ -1204,8 +1220,7 @@ function repair(
   const { before, meta } = recording;
   const shared = recording.composition.step;
   const replay = replayedWrites(recording.steps, shared !== null && ending === null);
-  const taken = new Set(replay);
-  if (ending !== null) taken.add(ending.write);
+  const taken = ending === null ? replay : new Set(replay).add(ending.write);
   const steps = resolvedSteps(recording.steps, taken);
   const theirMaps: number[] = [];
   steps.forEach(({ doc }, index) => {
@@ -1283,39 +1298,38 @@ function repair(
   }
   const unreverted = view.state.doc;
   const reverted = tr.doc;
-  // The host's writes go in again over the reverted document, oldest first: each maps over
-  // the steps taken back after it and over the steps already put in again, which mirror the steps
-  // that took them back, so a step inside a block an earlier one put in finds that block again.
-  // A copy: `tr` appends the map of each step put in again to its own maps as well.
-  const again = new Mapping(tr.mapping.maps.slice());
   const first = tr.steps.length;
   const hostSteps: { before: Node; steps: Step[]; write: number }[] = [];
-  for (let index = writes.length - 1; index >= 0; index -= 1) {
-    const { at, step, write } = writes[index];
-    const remap = again.slice(at + 1);
-    const beforeWrite = tr.doc;
-    let mapped = step.map(remap);
-    if (mapped === null && step instanceof ReplaceStep) {
-      // A replacement of characters that went with the reads keeps its inserted content alone.
-      const from = remap.map(step.from, 1);
-      mapped = new ReplaceStep(from, Math.max(from, remap.map(step.to, -1)), step.slice);
+  if (writes.length > 0) {
+    // The host's writes go in again over the reverted document, oldest first: each maps over
+    // the steps taken back after it and over the steps already put in again, which mirror the
+    // steps that took them back, so a step inside a block an earlier one put in finds that block
+    // again. A copy: `tr` appends the map of each step put in again to its own maps as well.
+    const again = new Mapping(tr.mapping.maps.slice());
+    for (let index = writes.length - 1; index >= 0; index -= 1) {
+      const { at, step, write } = writes[index];
+      const remap = again.slice(at + 1);
+      const beforeWrite = tr.doc;
+      let mapped = step.map(remap);
+      if (mapped === null && step instanceof ReplaceStep) {
+        // A replacement of characters that went with the reads keeps its inserted content alone.
+        const from = remap.map(step.from, 1);
+        mapped = new ReplaceStep(from, Math.max(from, remap.map(step.to, -1)), step.slice);
+      }
+      if (mapped === null || tr.maybeStep(mapped).failed) return;
+      const last = hostSteps.at(-1);
+      if (last?.write === write) last.steps.push(mapped);
+      else hostSteps.push({ before: beforeWrite, steps: [mapped], write });
+      again.appendMap(mapped.getMap(), at);
     }
-    if (mapped === null || tr.maybeStep(mapped).failed) return;
-    const last = hostSteps.at(-1);
-    if (last?.write === write) last.steps.push(mapped);
-    else hostSteps.push({ before: beforeWrite, steps: [mapped], write });
-    again.appendMap(mapped.getMap(), at);
   }
-  if (place !== null) {
-    const moved = tr.mapping.slice(first);
-    place.from = moved.map(place.from);
-    place.to = Math.max(place.from, moved.map(place.to, -1));
-  }
+  if (place !== null) movePlace(place, tr.mapping.slice(first));
   const replayed = tr.doc;
-  const pick = ending !== null && !replay.has(ending.write) ? ending : null;
-  if (pick !== null) {
+  let pick: EndingChange | null = null;
+  if (ending !== null && !replay.has(ending.write)) {
     // The pick must find its words again over the composed text before anything is dispatched.
-    if (place === null) return;
+    pick = endingChange(ending);
+    if (pick === null || place === null) return;
     putOver(view.state, tr, place.from, place.to, place.all, text, place.marks);
     if (!putBackTheEnding(tr, pick, tr.selection.head)) return;
   }
@@ -1329,19 +1343,21 @@ function repair(
     if (view.state.doc === unreverted) return;
   }
   if (shared === null) {
-    const writesAgain = view.state.tr;
-    if (
-      !stepsOnto(
-        writesAgain,
-        hostSteps.flatMap(({ steps }) => steps),
-        diffStep(reverted, view.state.doc)?.getMap()
+    if (hostSteps.length > 0) {
+      const writesAgain = view.state.tr;
+      if (
+        !stepsOnto(
+          writesAgain,
+          hostSteps.flatMap(({ steps }) => steps),
+          diffStep(reverted, view.state.doc)?.getMap()
+        )
       )
-    )
-      return;
-    if (writesAgain.docChanged) view.dispatch(writesAgain.setMeta("addToHistory", false));
+        return;
+      if (writesAgain.docChanged) view.dispatch(writesAgain.setMeta("addToHistory", false));
+    }
     // The rebuilt history puts the host's block writes in again below as events of their own, up
     // to the document as it now stands, and drops the pick, which goes in again after the text.
-    const discard = new Set(pick === null ? [] : [pick.write]);
+    const discard = pick === null ? NO_WRITES : new Set([pick.ending.write]);
     if (!recording.composition.history?.end(view, true, discard)) {
       const settled = view.state.doc;
       const popped = (undo: Transaction) => view.dispatch(undo.setMeta("addToHistory", false));
@@ -1368,10 +1384,7 @@ function repair(
   if (place === null) return;
   const at = place;
   const moved = diffStep(replayed, view.state.doc)?.getMap();
-  if (moved) {
-    at.from = moved.map(at.from);
-    at.to = Math.max(at.from, moved.map(at.to, -1));
-  }
+  if (moved) movePlace(at, moved);
   const insert = closeHistory(view.state.tr);
   // ProseMirror's own transaction flag, as the insert of the `beforeinput` path below sets it: the
   // editor keeps the caret in sight on the text the reader has just composed, as a typed key does.

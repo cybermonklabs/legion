@@ -556,8 +556,9 @@ export class EditorUndoManager extends Y.UndoManager {
       own[0].meta.delete(listKeyCarets);
     }
     // The host's steps keep their order below the composition's one step, but those of `above`.
-    const below = host.filter(({ write }) => write !== above).map(({ step }) => step);
-    const after = host.filter(({ write }) => write === above).map(({ step }) => step);
+    const below: UndoItem[] = [];
+    const after: UndoItem[] = [];
+    for (const { step, write } of host) (write === above ? after : below).push(step);
     this.undoStack.splice(at, this.undoStack.length - at, ...below, own[0], ...after);
   }
 

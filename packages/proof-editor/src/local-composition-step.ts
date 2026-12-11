@@ -26,17 +26,22 @@ export interface LocalCompositionStep {
   keep(view: EditorView): void;
 }
 
-/** Appended transactions inherit their root's history decision. History's own commands are not
+/** Whether prosemirror-history keeps an undo step for `tr`: neither it nor the transaction it was
+ *  appended to carries `addToHistory: false`, as an appended transaction inherits its root's
+ *  history decision. */
+export function historyKeeps(tr: Transaction): boolean {
+  const appendedTo: Transaction | undefined = tr.getMeta("appendedTransaction");
+  return tr.getMeta("addToHistory") !== false && appendedTo?.getMeta("addToHistory") !== false;
+}
+
+/** Whether `tr` is a new edit that history keeps (`historyKeeps`). History's own commands are not
  *  new edits, even though their transactions change the document. */
 function addsToHistory(tr: Transaction): boolean {
-  const appendedTo: Transaction | undefined = tr.getMeta("appendedTransaction");
-  return (
-    tr.docChanged &&
-    !isHistoryTransaction(tr) &&
-    tr.getMeta("addToHistory") !== false &&
-    appendedTo?.getMeta("addToHistory") !== false
-  );
+  return tr.docChanged && !isHistoryTransaction(tr) && historyKeeps(tr);
 }
+
+/** No write of the host's: what a history rebuild discards where it discards none. */
+export const NO_WRITES: ReadonlySet<number> = new Set();
 
 /** One step over the least range that differs, or null for equal documents. */
 export function diffStep(before: Node, after: Node): ReplaceStep | null {
@@ -170,13 +175,12 @@ function publishHistory(view: EditorView, rebuilt: EditorState, open = false): v
       tr.setMeta(plugin, history ? { ...meta, historyState: plugin.getState(rebuilt) } : meta);
     }
   };
-  const closed =
-    !open &&
-    undoNoScroll(rebuilt, (undo) => {
-      redoNoScroll(rebuilt.apply(undo), (redo) => publish(redo, false));
-    });
-  if (!closed && !undoNoScroll(rebuilt, (undo) => publish(undo, true)))
-    redoNoScroll(rebuilt, (redo) => publish(redo, true));
+  const published = open
+    ? undoNoScroll(rebuilt, (undo) => publish(undo, true))
+    : undoNoScroll(rebuilt, (undo) => {
+        redoNoScroll(rebuilt.apply(undo), (redo) => publish(redo, false));
+      });
+  if (!published) redoNoScroll(rebuilt, (redo) => publish(redo, true));
   view.dispatch(tr);
 }
 
@@ -253,14 +257,13 @@ export function holdLocalCompositionStep(
       // History's depth limit can discard older events as it adds a new one.
       for (let opened = to > from ? to - from : 1; opened > 0; opened -= 1) events.push(host);
     },
-    end(view, withoutReads = false, discard = new Set()) {
+    end(view, withoutReads = false, discard = NO_WRITES) {
       if (finished) return false;
       finished = true;
       if (!kept) return false;
       const first = events.indexOf(null);
       if (!joined && first === -1 && !withoutReads) return false;
-      let moved = withoutReads ? events : events.slice(first);
-      if (joined) moved = [null, ...events];
+      const moved = joined ? [null, ...events] : withoutReads ? events : events.slice(first);
       if (!moved.some((write) => write !== null)) return false;
       const rebuilt = putTheHostsBelow(
         latest,
@@ -290,7 +293,7 @@ export function holdLocalCompositionStep(
           beforePick,
           joined ? beforeComposition : null,
           null,
-          new Set()
+          NO_WRITES
         );
         const pick = closeHistory(rebuilt.tr);
         for (let index = undo.steps.length - 1; index >= 0; index -= 1)
