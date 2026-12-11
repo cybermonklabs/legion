@@ -189,6 +189,7 @@ go_test(
         "fanout_left_out_test.go",
         "fanout_refusal_reports_test.go",
         "finished_role_handoff_test.go",
+        "first_message_keep_test.go",
         "followed_topic_wake_test.go",
         "followed_wake_inventory_test.go",
         "forced_order_dedupe_window_test.go",

@@ -1152,6 +1152,7 @@ go_test(
         "file_upload_project_refusals_test.go",
         "file_upload_refusals_test.go",
         "files_test.go",
+        "first_message_mention_test.go",
         "github_app_installation_test.go",
         "going_answer_test.go",
         "going_catalogue_description_test.go",

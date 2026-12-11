@@ -1,0 +1,112 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestARoleWakeNamesAKeptMessageOnlyAfterItsCopyIsStored(t *testing.T) {
+	t.Parallel()
+	d, client := keptRoleDeps(t)
+	useDispatchPrincipal(d, rigDispatchPrincipal)
+	wakes := reportWakes(t, d)
+	role := legionclaim.RoleToken("infra", "INFRA-301", "tester")
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	original := d.delivery.keepPublish
+	d.delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, id string, keep bus.Keep) (bus.StoredAck, error) {
+		once.Do(func() { close(entered) })
+		select {
+		case <-release:
+			return original(ctx, subject, item, id, keep)
+		case <-ctx.Done():
+			return bus.StoredAck{}, ctx.Err()
+		}
+	}
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	issuer := newClusterIssuer(t)
+	routes := http.NewServeMux()
+	routes.Handle("/v1/messages/publish", publishHandler(d, listenerRigLogger(t, "first-message")))
+	listener := apiAuth(listenerAPIAuth{token: rigSharedToken, verifier: issuer.verifier,
+		accounts: []string{rigDispatchPrincipal}, logger: listenerRigLogger(t, "first-message auth")}, routes)
+	body, err := json.Marshal(dispatchRolePublish(role))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := issuer.token(t, rigDispatchPrincipal)
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answers <- publishAs(listener, body, "Bearer "+token) }()
+	select {
+	case <-entered:
+	case <-testwait.Context(t).Done():
+		t.Fatal("the publish never reached its retained-copy write")
+	}
+	awaitNoWakeInFlight(t, d.wakes)
+	if keptWakeCount(t, client.Conn, wakes, role) != 0 {
+		t.Fatal("a kept-message wake was sent before the copy was stored")
+	}
+	unblock()
+	var answer *httptest.ResponseRecorder
+	select {
+	case answer = <-answers:
+	case <-testwait.Context(t).Done():
+		t.Fatal("the publish did not finish after its retained-copy write")
+	}
+	if answer.Code != http.StatusAccepted {
+		t.Fatalf("publish = %d %s, want 202", answer.Code, answer.Body.String())
+	}
+	if _, err := client.LastStoredMessage(testwait.Context(t), bus.KeptRoleSubject(role)); err != nil {
+		t.Fatalf("read the retained copy: %v", err)
+	}
+	awaitNoWakeInFlight(t, d.wakes)
+	if got := keptWakeCount(t, client.Conn, wakes, role); got != 1 {
+		t.Fatalf("kept-message wakes after storage = %d, want one", got)
+	}
+}
+
+func keptWakeCount(t *testing.T, conn *nats.Conn, wakes *nats.Subscription, role string) int {
+	t.Helper()
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the wake subscriber: %v", err)
+	}
+	pending, _, err := wakes.Pending()
+	if err != nil {
+		t.Fatalf("read pending wakes: %v", err)
+	}
+	count := 0
+	for range pending {
+		msg, err := wakes.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("read a pending wake: %v", err)
+		}
+		var envelope contracts.Envelope
+		if err := json.Unmarshal(msg.Data, &envelope); err != nil {
+			t.Fatalf("decode wake envelope: %v", err)
+		}
+		var report struct {
+			Kind string `json:"kind"`
+			Role string `json:"role"`
+			Kept bool   `json:"kept"`
+		}
+		if err := json.Unmarshal([]byte(envelope.Payload), &report); err != nil {
+			t.Fatalf("decode wake payload: %v", err)
+		}
+		if report.Kind == wakeKindRole && report.Role == role && report.Kept {
+			count++
+		}
+	}
+	return count
+}
