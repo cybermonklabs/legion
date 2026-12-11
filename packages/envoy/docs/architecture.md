@@ -1096,6 +1096,11 @@ When either is unset or empty, an ordinary connection keeps NATS's default and a
 A hub whose grant admits Dispatch's replies under `_INBOX.>` alone (`natsgrant.Dispatch`) admits a Dispatch prefix inside it, `_INBOX.<name>`, and no other.
 An explicit edge prefix must lie within that machine's existing inbox grant for the connection to work: no grant widens, no prefix is rewritten and no new startup refusal is added.
 Tests give separate processes distinct children of that edge root; a push consumer is adopted only when its deliver subject fits the connection's own inbox prefix.
+Session receipt subjects do not take either configured API inbox prefix.
+The listener's session relay and connection probe use a plain `_INBOX.<nuid>` from `nats.NewInbox()` on a non-edge listener, followed by the session id and the random reply token (`bus.SessionReplySubject`).
+This keeps replies inside the session's unchanged `_INBOX.*.<session id>.>` publish grant (`bus.SessionReplies`, `natsgrant.Session`) and the listener's `_INBOX.>` subscribe grant.
+At the edge, both use the machine's existing receipt family and a new nuid (`natsgrant.EdgeRelayReplyPrefix(machineID)`), followed by the session id and token; sessions answer frames over their relay socket, and the edge's unchanged grant publishes every machine's receipts and subscribes only its own.
+Every other inbox keeps the configured prefix, so the recorder still attributes API requests by process.
 
 The exempt-program inventory has three entries:
 

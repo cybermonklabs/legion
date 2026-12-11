@@ -408,10 +408,11 @@ func WithWriteDeadline(d time.Duration) DialOption {
 }
 
 // WithInboxPrefix has every connection the client makes name its inboxes under prefix in place
-// of nats.go's _INBOX (nats.CustomInboxPrefix): its request replies, and every inbox named by the
-// connection's NewInbox, which is how this module names each one. An edge listener takes it
-// (cmd/listener, natsgrant.EdgeInboxPrefix), so its user may subscribe its own inboxes and no other
-// client's.
+// of nats.go's _INBOX (nats.CustomInboxPrefix): its request replies and every inbox named by the
+// connection's NewInbox. Session receipt subjects are separate: the listener uses a plain inbox
+// for a non-edge session and its machine's receipt family at the edge (SessionReplySubject).
+// An edge listener takes this option (cmd/listener, natsgrant.EdgeInboxPrefix), so its user may
+// subscribe its own API inboxes and no other client's.
 func WithInboxPrefix(prefix string) DialOption {
 	return func(o *connectOpts) { o.inboxPrefix = prefix }
 }

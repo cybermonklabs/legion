@@ -984,7 +984,6 @@ GROUPS = [
         "TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget",
         "TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem",
         "TestTheListenerLogsItsOldFormCounterAndStart",
-        "TestTheListenerNamesEveryInboxByItsConnection",
         "TestTheListenerStartEndsAtTheCredentialBound",
         "TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects",
         "TestTheListenersNATSClientReportsASilentCutWithinSeconds",
