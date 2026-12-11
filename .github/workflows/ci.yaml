@@ -996,7 +996,7 @@ jobs:
       job: browser-image
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: .github/ci-notes/ci.md#why-the-pgvector-textsearch-image-build-runs-on-every-change
+  # why: .github/ci-notes/ci.md#why-the-pgvector-textsearch-image-build-runs
   pgvector-textsearch-image:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.pgvector_textsearch_image == 'true') }}

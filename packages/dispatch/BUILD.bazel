@@ -415,7 +415,7 @@ step_test(
     ],
 )
 
-# Prepared ask-card target; CI runs this suite as a separate complete native job.
+# Selects CI's ask-card unit; the job executes the suite natively.
 # It writes e2e/test-results in the checkout, so this target runs alone.
 step_test(
     name = "e2e_ask_card",
